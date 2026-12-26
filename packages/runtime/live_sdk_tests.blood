@@ -130,8 +130,96 @@ test "issue_155_tag_has_reads_mounted_clot_slots_bin_tables_and_vanilla_mtag" {
 
         // Clearing vanilla MTAG config clears cached entries.
         b.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), "")
+        b.vanilla_mtag_synced = false
         assert !rtw_tag_has(mut b, tag_block, resource.key_from_bits(oak_log))
         assert rtw_tag_has(mut b, tag_item, resource.key_from_bits(iron))
+    }
+}
+
+test "cfg_table_sync_flags_skip_rehash_until_host_writes_again" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+
+        let tag_a: u64 = content.id_hash("minecraft", "logs")
+        let entry_a: u64 = content.id_hash("minecraft", "oak_log")
+        let entry_b: u64 = content.id_hash("minecraft", "birch_log")
+        let mt_a: Vec<u8> = lst_build_mtag_single(0u64, tag_a, entry_a, entry_a)
+        let mt_b: Vec<u8> = lst_build_mtag_single(0u64, tag_a, entry_b, entry_b)
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_HEX, lst_to_lower_hex(mt_a.view_of())) == 0i32
+
+        let bh: u64 = bridge_handle()
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert !b.vanilla_mtag_synced
+            assert rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_a))
+            assert !rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_b))
+            assert b.vanilla_mtag_synced
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        assert test_set_cfg(0u64, "ui.viewport_w", "1280") == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.vanilla_mtag_synced
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_HEX, lst_to_lower_hex(mt_b.view_of())) == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert !b.vanilla_mtag_synced
+            assert !rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_a))
+            assert rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_b))
+            assert b.vanilla_mtag_synced
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_HEX, "") == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert !b.vanilla_mtag_synced
+            assert !rtw_tag_has(mut b, tag_a, resource.key_from_bits(entry_b))
+            assert b.vanilla_mtag_synced
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        let item_a: u64 = content.id_hash("minecraft", "apple")
+        let item_b: u64 = content.id_hash("minecraft", "bread")
+        assert test_set_cfg(0u64, RT_VCAT_CFG_KEY, lt_f1_build_vcat([
+            (0u8, item_a, "minecraft:apple"),
+        ])) == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert !b.vcat_item_names_synced
+            rtw_sync_vcat_item_names(mut b)
+            assert b.vcat_item_names_synced
+            assert b.item_id_names.lookup(item_a) == .Some("minecraft:apple")
+            assert b.item_id_names.lookup(item_b).is_none()
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        assert test_set_cfg(0u64, "ui.viewport_w", "1280") == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.vcat_item_names_synced
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        assert test_set_cfg(0u64, RT_VCAT_CFG_KEY, lt_f1_build_vcat([
+            (0u8, item_b, "minecraft:bread"),
+        ])) == 0i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert !b.vcat_item_names_synced
+            rtw_sync_vcat_item_names(mut b)
+            assert b.vcat_item_names_synced
+            assert b.item_id_names.lookup(item_b) == .Some("minecraft:bread")
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        assert test_set_cfg(0u64, RT_VCAT_CFG_KEY, "") == 0i32
+        rt_shutdown()
     }
 }
 

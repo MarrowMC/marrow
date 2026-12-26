@@ -452,7 +452,19 @@ priv fn rt_mtag_has_any_std_kind(raw: [u8], tag_hash: u64, entry_hash: u64) -> b
     false
 }
 
+priv fn rt_invalidate_cfg_table_sync(mut b: HostBridge, key: str) {
+    if key == CFG_VANILLA_TAGS_MTAG_HEX {
+        b.vanilla_mtag_synced = false
+    } else if key == RT_VCAT_CFG_KEY {
+        b.vcat_item_names_synced = false
+    }
+}
+
 priv fn rtw_sync_vanilla_mtag(mut b: HostBridge) {
+    if b.vanilla_mtag_synced {
+        return
+    }
+    b.vanilla_mtag_synced = true
     let (present, hlen, hdig): (bool, u64, u64) = match b.config.get_view(CFG_VANILLA_TAGS_MTAG_HEX) {
         .Some(hex) => {
             if hex.len() == 0u64 {
@@ -2340,6 +2352,10 @@ pub fn rtw_port_slot_get(
 }
 
 priv fn rtw_sync_vcat_item_names(mut b: HostBridge) {
+    if b.vcat_item_names_synced {
+        return
+    }
+    b.vcat_item_names_synced = true
     let .Some(hex) = b.config.lookup(RT_VCAT_CFG_KEY) else {
         return
     }
@@ -9361,6 +9377,7 @@ priv fn rtw_save_cfg_set(mut b: HostBridge, mod_id: str, key: str, val: str) {
         if changed_u && !rt_is_ephemeral_bs_key(key) && rt_cfg_is_mod_scoped_key(key) {
             b.mod_cfg.host_gen_dirty = true
         }
+        rt_invalidate_cfg_table_sync(mut b, key)
         b.config.insert(key.clone(), val.clone())
         return
     }

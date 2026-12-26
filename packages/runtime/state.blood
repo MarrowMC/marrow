@@ -1261,6 +1261,7 @@ pub struct HostBridge {
     pub vcat_item_names_len: u64
     /// Cached `xxh64` digest of `ui.vanilla_catalog_vcat_hex` already hydrated into `item_id_names`.
     pub vcat_item_names_hash: u64
+    priv vcat_item_names_synced: bool
     /// Cached off-heap `DualSpscRing` address parsed from `CFG_PORT_MIRROR_RING` (`0` when unset).
     pub port_mirror_ring_addr: u64
     /// Cached off-heap `DualSpscRing` total byte length parsed from `CFG_PORT_MIRROR_RING`.
@@ -1307,6 +1308,7 @@ pub struct HostBridge {
     pub vanilla_mtag_len: u64
     /// `xxh64` digest of the last decoded `CFG_VANILLA_TAGS_MTAG_HEX` string.
     pub vanilla_mtag_hash: u64
+    priv vanilla_mtag_synced: bool
     /// Cached off-heap `DualSpscRing` address parsed from `CFG_REDSTONE_MIRROR_RING` (`0` when unset).
     pub redstone_mirror_ring_addr: u64
     /// Cached off-heap `DualSpscRing` total byte length parsed from `CFG_REDSTONE_MIRROR_RING`.
@@ -2302,6 +2304,7 @@ pub fn HostBridge.new() -> HostBridge {
         net_ring_epoch: 0u8,
         vcat_item_names_len: 0u64,
         vcat_item_names_hash: 0u64,
+        vcat_item_names_synced: false,
         port_mirror_ring_addr: 0u64,
         port_mirror_ring_len: 0u64,
         port_mirror_ring_cfg: "",
@@ -2325,6 +2328,7 @@ pub fn HostBridge.new() -> HostBridge {
         vanilla_mtag: Vec.new<u8>(),
         vanilla_mtag_len: 0u64,
         vanilla_mtag_hash: 0u64,
+        vanilla_mtag_synced: false,
         redstone_mirror_ring_addr: 0u64,
         redstone_mirror_ring_len: 0u64,
         redstone_mirror_ring_cfg: "",
@@ -6358,6 +6362,7 @@ pub fn sync_bridge_content_pack(mut b: HostBridge) needs { sys.SysC } {
     b.item_hash_by_id28.clear()
     b.vcat_item_names_len = 0u64
     b.vcat_item_names_hash = 0u64
+    b.vcat_item_names_synced = false
     if !b.def_id_append_mode {
         b.block_hash_by_def_id.clear()
     }

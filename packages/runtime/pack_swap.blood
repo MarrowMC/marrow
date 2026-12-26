@@ -2367,10 +2367,12 @@ priv fn ps_teardown_for_full_swap(mut core: RuntimeCore) needs { sys.SysC, RtC, 
         b_sl[0u64].vanilla_mtag.clear()
         b_sl[0u64].vanilla_mtag_len = 0u64
         b_sl[0u64].vanilla_mtag_hash = 0u64
+        b_sl[0u64].vanilla_mtag_synced = false
         b_sl[0u64].item_id_names.clear()
         b_sl[0u64].item_hash_by_id28.clear()
         b_sl[0u64].vcat_item_names_len = 0u64
         b_sl[0u64].vcat_item_names_hash = 0u64
+        b_sl[0u64].vcat_item_names_synced = false
         b_sl[0u64].sim.def_ids.clear()
         b_sl[0u64].sim.canonical_hashes.clear()
         b_sl[0u64].sim.clot_sections.clear()

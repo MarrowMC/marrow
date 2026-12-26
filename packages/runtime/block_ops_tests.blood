@@ -278,6 +278,7 @@ test "issue_784_data_tag_entries_mtag_vanilla_hex_merge_and_zero_alloc" {
         bs2.is_server_hook = true
         bs2.host_flags = wire.HOST_FLAG_SERVER
         bs2.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), "")
+        bs2.vanilla_mtag_synced = false
         rt_slot_put<HostBridge>(bh, move bs2)
 
         let hdr2: [u8; 20] = [0u8; 20]
@@ -535,6 +536,7 @@ test "issue_931_tag_kind_structure_mtag_custom_and_names" {
         bs.clot_addrs[0u64] = a0
         bs.clot_lens[0u64] = c0.len()
         bs.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), lst_to_lower_hex(mt_van.view_of()))
+        bs.vanilla_mtag_synced = false
         bs.is_server_hook = true
         bs.host_flags = wire.HOST_FLAG_SERVER
         rt_slot_put<HostBridge>(bh, move bs)
@@ -606,6 +608,7 @@ test "issue_931_tag_kind_structure_mtag_custom_and_names" {
         bs2.is_server_hook = false
         bs2.host_flags = 0u32
         bs2.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), lst_to_lower_hex(mt_remote.view_of()))
+        bs2.vanilla_mtag_synced = false
         rt_slot_put<HostBridge>(bh, move bs2)
         provide { marrow.VtableInvoker = LtMrtInvoker } {
             provide { marrow.Data = marrow.BmodDataLayer(ctx) } {
@@ -617,6 +620,7 @@ test "issue_931_tag_kind_structure_mtag_custom_and_names" {
 
         let bs3: HostBridge = rt_slot_take<HostBridge>(bh)
         bs3.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), "")
+        bs3.vanilla_mtag_synced = false
         let sim_m: Vec<u64> = Vec.new<u64>()
         sim_m.push(s_hi)
         bs3.sim.block_ops.named_tags.push(marrow.SimNamedTag {

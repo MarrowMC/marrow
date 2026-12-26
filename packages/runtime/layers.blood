@@ -760,6 +760,7 @@ priv layer RuntimeHost(h: u64): RtHost needs { sys.SysC } {
         let b_bx25: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx25)
         let b_sl25: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx25)
+        rt_invalidate_cfg_table_sync(mut b_sl25[0u64], key)
         b_sl25[0u64].config.insert(key.clone(), val.clone())
     }
     fn log(level: marrow.LogLevel, msg: str) {

@@ -11501,6 +11501,8 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].vanilla_mtag.clear()
     b_sl62[0u64].vanilla_mtag_len = 0u64
     b_sl62[0u64].vanilla_mtag_hash = 0u64
+    b_sl62[0u64].vanilla_mtag_synced = false
+    b_sl62[0u64].vcat_item_names_synced = false
     b_sl62[0u64].sim.host_caps_mask = abi_vtable.SVC_ALL_MASK
     b_sl62[0u64].sim.rng_seed = prim.CANONICAL_SEED
     b_sl62[0u64].sim.seed = 0u64
@@ -15915,6 +15917,7 @@ priv fn apply_config_inner(
     if clear_hidden_hud_tree {
         b_sl87[0u64].menu.ui_text_focused = false
     }
+    rt_invalidate_cfg_table_sync(mut b_sl87[0u64], key)
     b_sl87[0u64].config.insert(key, val)
     if clear_stale_look {
         b_sl87[0u64].config.insert("bloodstream.look", "")

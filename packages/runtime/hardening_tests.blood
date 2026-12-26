@@ -774,6 +774,7 @@ test "hardening: folded id28 collisions fail closed while same-hash block-items 
             b2.config.insert(RT_VCAT_CFG_KEY.clone(), lt_f1_build_vcat([
                 (0u8, h_a, "demo:col_5354"),
             ]))
+            b2.vcat_item_names_synced = false
             assert rtw_resolve_item_hash_by_id28(mut b2, id_ab).is_none()
             assert b2.item_hash_by_id28.lookup(id_ab) == .Some(0u64)
         }
