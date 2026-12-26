@@ -6383,6 +6383,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_block_meta(b_sl[0u64], state_id)
     }
+    fn block_properties(state_id: u32) -> Option<marrow.BlockProperties> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_block_properties(b_sl[0u64], state_id)
+    }
     fn block_class_name(state_id: u32, mut out: [u8]) -> i64 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

@@ -54,6 +54,10 @@ pub const CLIENT_CLIP_MAX_DIST: f32 = 64.0f32
 pub const CLIENT_CLIP_MAX_HORIZ_COORD: f64 = 30_000_000.0f64
 /// Inclusive vertical magnitude bound for `WorldRead.client_clip` origins (`[-20_000_000, 20_000_000]`).
 pub const CLIENT_CLIP_MAX_ABS_Y: f64 = 20_000_000.0f64
+/// Fixed wire size in bytes of an `OP_WR_BLOCK_PROPERTIES` request (`4` bytes: `state_id: u32`).
+pub const BLOCK_PROPERTIES_REQ_WIRE_BYTES: u64 = 4u64
+/// Fixed wire size in bytes of a present `OP_WR_BLOCK_PROPERTIES` response (`25` bytes: `present: u8, destroy_time: f32, explosion_resistance: f32, jump_factor: f32, speed_factor: f32, ignite_odds: i32, burn_odds: i32`).
+pub const BLOCK_PROPERTIES_RESP_WIRE_BYTES: u64 = 25u64
 /// Fixed wire size in bytes of an `OP_WW_DROP_BLOCK_LOOT` request (`48` bytes, matches `wire.CMD_DROP_BLOCK_LOOT_BYTES`).
 pub const DROP_BLOCK_LOOT_WIRE_BYTES: u64 = 48u64
 /// Fixed wire size in bytes of an `OP_WW_PLACE_BLOCK_AS` request (`32` bytes).
@@ -611,6 +615,92 @@ pub fn decode_client_clip_resp(src: [u8]) -> Option<ClientClipResult> {
     })
 }
 
+/// Base `BlockBehaviour.Properties` values and state-dependent `FireBlock` odds returned by
+/// `WorldRead.block_properties`, independent of player tools or mining effects.
+@derive(Copy, Eq)
+pub struct BlockProperties {
+    /// Base block destroy time (`BlockBehaviour.Properties.destroyTime`). Preserves `0.0`,
+    /// positive values, and negative values (such as `-1.0` for unbreakable blocks like bedrock);
+    /// `-0.0` is folded to `+0.0`.
+    pub destroy_time: f32
+    /// Base blast resistance (`Block.getExplosionResistance()`); `-0.0` is folded to `+0.0`.
+    pub explosion_resistance: f32
+    /// Entity jump multiplier (`Block.getJumpFactor()`, `1.0` by default, `0.5` for honey block); `-0.0` is folded to `+0.0`.
+    pub jump_factor: f32
+    /// Entity movement speed multiplier (`Block.getSpeedFactor()`, `1.0` by default, `0.4` for soul sand and honey block); `-0.0` is folded to `+0.0`.
+    pub speed_factor: f32
+    /// State-dependent `FireBlock.getIgniteOdds(state)` (`0` when non-flammable or waterlogged).
+    pub ignite_odds: i32
+    /// State-dependent `FireBlock.getBurnOdds(state)` (`0` when non-flammable or waterlogged).
+    pub burn_odds: i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bp_norm_f32(v: f32) -> f32 {
+    if v == 0.0f32 { 0.0f32 } else { v }
+}
+
+/// Normalizes a `BlockProperties` record, folding `-0.0` to `+0.0` on all four floats while
+/// preserving zero, positive, and negative finite values (such as `-1.0` for `destroy_time`).
+/// Returns `.None` if any float is `NaN` or infinite.
+@budget(max_heap_allocs: 0)
+pub fn normalize_block_properties(props: BlockProperties) -> Option<BlockProperties> {
+    if !std.f32.is_finite(props.destroy_time)
+        || !std.f32.is_finite(props.explosion_resistance)
+        || !std.f32.is_finite(props.jump_factor)
+        || !std.f32.is_finite(props.speed_factor)
+    {
+        return .None
+    }
+    .Some(BlockProperties {
+        destroy_time: bp_norm_f32(props.destroy_time),
+        explosion_resistance: bp_norm_f32(props.explosion_resistance),
+        jump_factor: bp_norm_f32(props.jump_factor),
+        speed_factor: bp_norm_f32(props.speed_factor),
+        ignite_odds: props.ignite_odds,
+        burn_odds: props.burn_odds,
+    })
+}
+
+/// Encodes a 4-byte little-endian `OP_WR_BLOCK_PROPERTIES` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_properties_req(mut dst: [u8], state_id: u32) -> bool {
+    if dst.len() < BLOCK_PROPERTIES_REQ_WIRE_BYTES { return false }
+    wire.put_u32_le(mut dst, 0u64, state_id)
+    true
+}
+
+/// Encodes a present 25-byte little-endian `OP_WR_BLOCK_PROPERTIES` response into `dst`.
+/// Returns `false` if `dst` is too short or any float is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_properties_resp(mut dst: [u8], props: BlockProperties) -> bool {
+    if dst.len() < BLOCK_PROPERTIES_RESP_WIRE_BYTES { return false }
+    let .Some(norm) = normalize_block_properties(props) else { return false }
+    dst[0u64] = 1u8
+    wire.put_u32_le(mut dst, 1u64, norm.destroy_time.to_bits())
+    wire.put_u32_le(mut dst, 5u64, norm.explosion_resistance.to_bits())
+    wire.put_u32_le(mut dst, 9u64, norm.jump_factor.to_bits())
+    wire.put_u32_le(mut dst, 13u64, norm.speed_factor.to_bits())
+    wire.put_i32_le(mut dst, 17u64, norm.ignite_odds)
+    wire.put_i32_le(mut dst, 21u64, norm.burn_odds)
+    true
+}
+
+/// Decodes a present 25-byte little-endian `OP_WR_BLOCK_PROPERTIES` response.
+/// Returns `.None` for absent (`[0]`), wrong-length, invalid-tag, or non-finite-float buffers.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_properties_resp(src: [u8]) -> Option<BlockProperties> {
+    if src.len() != BLOCK_PROPERTIES_RESP_WIRE_BYTES || src[0u64] != 1u8 { return .None }
+    normalize_block_properties(BlockProperties {
+        destroy_time: f32.from_bits(wire.get_u32_le(src, 1u64)),
+        explosion_resistance: f32.from_bits(wire.get_u32_le(src, 5u64)),
+        jump_factor: f32.from_bits(wire.get_u32_le(src, 9u64)),
+        speed_factor: f32.from_bits(wire.get_u32_le(src, 13u64)),
+        ignite_odds: wire.get_i32_le(src, 17u64),
+        burn_odds: wire.get_i32_le(src, 21u64),
+    })
+}
+
 /// Extended static metadata for one block state (`WorldRead.block_meta`).
 @derive(Copy, Eq)
 pub struct BlockMeta {
@@ -1079,6 +1169,8 @@ pub struct SimBlockOpsState {
     pub destroy_info: Vec<SimBlockDestroyInfoEntry>
     /// Explicit `client_clip` fixtures keyed by `(block_mode, fluid_mode)`.
     pub client_clip: Vec<SimClientClipEntry>
+    /// Explicit `block_properties` fixtures keyed by `state_id`.
+    pub block_properties: Map<u32, BlockProperties>
     /// Active client mining progress `(x, y, z, progress)`.
     pub break_progress: Option<(i32, i32, i32, f32)>
     /// Explicit `block_placement_state` overrides.
@@ -1118,6 +1210,7 @@ pub fn SimBlockOpsState.new() -> SimBlockOpsState {
         tool_checks: Vec.new<SimToolCheckEntry>(),
         destroy_info: Vec.new<SimBlockDestroyInfoEntry>(),
         client_clip: Vec.new<SimClientClipEntry>(),
+        block_properties: Map.new<u32, BlockProperties>(),
         break_progress: .None,
         placements: Vec.new<SimPlacementEntry>(),
         default_may_interact: true,
@@ -1264,6 +1357,32 @@ pub fn sim_set_block_meta(s: std.sync.Shared<std.sync.Mutex<SimState>>, state_id
             .Some(v) => { st.block_ops.block_meta.insert(state_id, v) },
             .None => { let _ = st.block_ops.block_meta.remove(state_id) },
         }
+    })
+}
+
+/// Sets or replaces a simulated `WorldRead.block_properties` entry for `state_id`.
+/// Folds `-0.0` floats to `+0.0`; if any float is non-finite, clears any existing entry for `state_id`.
+pub fn sim_set_block_properties(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    state_id: u32,
+    props: BlockProperties,
+) {
+    let norm: Option<BlockProperties> = normalize_block_properties(props)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        match norm {
+            .Some(v) => { st.block_ops.block_properties.insert(state_id, v) },
+            .None => { let _ = st.block_ops.block_properties.remove(state_id) },
+        }
+    })
+}
+
+/// Clears any simulated `WorldRead.block_properties` entry for `state_id`.
+pub fn sim_clear_block_properties(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    state_id: u32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let _ = st.block_ops.block_properties.remove(state_id)
     })
 }
 
@@ -1716,6 +1835,15 @@ pub fn sim_client_clip_locked(
         i += 1u64
     }
     .None
+}
+
+/// Evaluates `WorldRead.block_properties` against a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_properties_locked(st: SimState, state_id: u32) -> Option<BlockProperties> {
+    match st.block_ops.block_properties.lookup(state_id) {
+        .None => .None,
+        .Some(p) => normalize_block_properties(p),
+    }
 }
 
 priv fn sim_block_placement_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, face: u8, item_hash: u64) -> Option<u32> {

@@ -11168,6 +11168,62 @@ public final class Mc264HooksTest {
                             && methodInvokes(patched, "getBurnOdds", "(Lnet/minecraft/world/level/block/state/BlockState;)I")
                                 .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireBurnOdds"),
                             "patched 26.4.1 FireBlock filters ignite and burn odds");
+                        ClassModel fbModel = ClassFile.of().parse(patched);
+                        check(fbModel.interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.FIRE_BLOCK_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 FireBlock implements FireBlockAccess");
+                        String fbDesc = "(Lnet/minecraft/world/level/block/state/BlockState;)I";
+                        check(fbModel.methods().stream()
+                                .anyMatch(mm -> "marrow$getIgniteOdds".equals(mm.methodName().stringValue())
+                                    && fbDesc.equals(mm.methodType().stringValue())
+                                    && mm.code().isPresent()
+                                    && mm.code().get().elementStream().anyMatch(ce ->
+                                        ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                            && inv.opcode() == java.lang.classfile.Opcode.INVOKESPECIAL
+                                            && Mc264Hooks.CLS_FIRE_BLOCK.equals(inv.owner().asInternalName())
+                                            && "getIgniteOdds".equals(inv.name().stringValue())
+                                            && fbDesc.equals(inv.typeSymbol().descriptorString()))),
+                            "patched 26.4.1 FireBlock exposes marrow$getIgniteOdds via INVOKESPECIAL");
+                        check(fbModel.methods().stream()
+                                .anyMatch(mm -> "marrow$getBurnOdds".equals(mm.methodName().stringValue())
+                                    && fbDesc.equals(mm.methodType().stringValue())
+                                    && mm.code().isPresent()
+                                    && mm.code().get().elementStream().anyMatch(ce ->
+                                        ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                            && inv.opcode() == java.lang.classfile.Opcode.INVOKESPECIAL
+                                            && Mc264Hooks.CLS_FIRE_BLOCK.equals(inv.owner().asInternalName())
+                                            && "getBurnOdds".equals(inv.name().stringValue())
+                                            && fbDesc.equals(inv.typeSymbol().descriptorString()))),
+                            "patched 26.4.1 FireBlock exposes marrow$getBurnOdds via INVOKESPECIAL");
+                        check(ClassFileHooker.implementFieldAccessors(
+                                patched,
+                                Mc264Hooks.FIRE_BLOCK_ACCESS,
+                                List.of(),
+                                List.of(
+                                    new ClassFileHooker.MethodInvoker("getIgniteOdds", fbDesc, "marrow$getIgniteOdds"),
+                                    new ClassFileHooker.MethodInvoker("getBurnOdds", fbDesc, "marrow$getBurnOdds")
+                                ),
+                                resolver) == null,
+                            "FireBlockAccess accessor injection is idempotent");
+                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.FIRE_BLOCK_ACCESS.equals(ie.asInternalName())),
+                            "dedicated-server 26.4.1 FireBlock implements FireBlockAccess");
+                        check(srvPatched != null
+                                && methodInvokes(srvPatched, "getIgniteOdds", fbDesc)
+                                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireIgniteOdds")
+                                && methodInvokes(srvPatched, "getBurnOdds", fbDesc)
+                                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireBurnOdds"),
+                            "dedicated-server 26.4.1 FireBlock keeps ignite and burn odds filters");
+                        Set<String> fbBaseline = new java.util.HashSet<>();
+                        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                            fbBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+                        }
+                        List<VerifyError> fbErrs = ClassFileHooker.verify(srvPatched, resolver).stream()
+                            .filter(e -> !fbBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                            .toList();
+                        check(fbErrs.isEmpty(),
+                            "dedicated-server patched 26.4.1 FireBlock introduces no ClassFile.verify errors: " + fbErrs);
                     } else if (Mc264Hooks.CLS_CAMPFIRE_BLOCK.equals(internal)) {
                         check(methodInvokes(patched, "isSmokeSource", "(Lnet/minecraft/world/level/block/state/BlockState;)Z")
                                 .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterCampfireSmokeSource"),

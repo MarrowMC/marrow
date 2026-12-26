@@ -1198,6 +1198,28 @@ priv fn mock_dispatch(
                 mock_finish(lm, n)
             }
         },
+        0x07C4u32 => {
+            if in_bytes.len() != BLOCK_PROPERTIES_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let sid: u32 = wire.get_u32_le(in_bytes, 0u64)
+            if sid == 0xDEADu32 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            if sid == 0xBAD1u32 { out[0u64] = 1u8; return mock_finish(lm, 24u64) }
+            if sid == 0xBAD2u32 { out[0u64] = 2u8; return mock_finish(lm, 25u64) }
+            if sid == 0xBAD3u32 { return abi_vtable.SVC_ERR_DENIED }
+            if sid == 0xBAD4u32 {
+                out[0u64] = 1u8
+                wire.put_u32_le(mut out, 1u64, 0x7FC0_0000u32)
+                return mock_finish(lm, 25u64)
+            }
+            let _ = encode_block_properties_resp(mut out, BlockProperties {
+                destroy_time: if sid == 7u32 { -1.0f32 } else { 2.0f32 },
+                explosion_resistance: if sid == 7u32 { 3_600_000.0f32 } else { 3.0f32 },
+                jump_factor: 0.5f32,
+                speed_factor: 0.4f32,
+                ignite_odds: if sid == 7u32 { 0i32 } else { 5i32 },
+                burn_odds: if sid == 7u32 { 0i32 } else { 20i32 },
+            })
+            mock_finish(lm, 25u64)
+        },
         0x081Fu32 => { out[0u64] = act_reply_id(.Full); mock_finish(lm, 1u64) },
 
         // 8: WorldWrite
@@ -8002,6 +8024,52 @@ test "issue_1207_bmod_comparator_output_signal_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.comparator_output_signal(0i32, 1i32, 64i32, 0i32) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1208_bmod_block_properties_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            let .Some(ok) = WorldRead.block_properties(42u32) else { assert false; return }
+            assert ok == BlockProperties {
+                destroy_time: 2.0f32, explosion_resistance: 3.0f32,
+                jump_factor: 0.5f32, speed_factor: 0.4f32,
+                ignite_odds: 5i32, burn_odds: 20i32,
+            }
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PROPERTIES)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 4u64 && wire.get_u32_le(req.view_of(), 0u64) == 42u32
+
+            let .Some(br) = WorldRead.block_properties(7u32) else { assert false; return }
+            assert br.destroy_time == -1.0f32 && br.explosion_resistance == 3_600_000.0f32 && br.ignite_odds == 0i32 && br.burn_odds == 0i32
+
+            assert WorldRead.block_properties(0xDEADu32) is .None
+            assert WorldRead.block_properties(0xBAD1u32) is .None
+            assert WorldRead.block_properties(0xBAD2u32) is .None
+            assert WorldRead.block_properties(0xBAD3u32) is .None
+            assert WorldRead.block_properties(0xBAD4u32) is .None
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_WR_BLOCK_PROPERTIES && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.block_properties(42u32) is .None
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
+            assert WorldRead.block_properties(42u32) is .None
         }
         assert mock_call_count(s) == before_no
     }

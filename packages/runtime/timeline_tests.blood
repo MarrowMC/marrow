@@ -2082,6 +2082,50 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 43i32
         }
+        if op_u == HC_BLOCK_PROPERTIES && out_cap >= 25i32 {
+            let sid: u32 = 0u32
+            if in_addr != 0u64 && in_len == 4i32 {
+                let ib: [u8; 4] = [0u8; 4]
+                sys.SysC.msys_mem_copy(in_addr, mut ib)
+                sid = wire.get_u32_le(ib, 0u64)
+            }
+            if sid == 900u32 {
+                let a: [u8; 1] = [0u8]
+                sys.SysC.msys_mem_write(out_addr, a)
+                return 1i32
+            }
+            if sid == 901u32 { return -2i32 }
+            if sid == 902u32 {
+                let s: [u8; 24] = [1u8; 24]
+                sys.SysC.msys_mem_write(out_addr, s)
+                return 24i32
+            }
+            if sid == 903u32 {
+                let r: [u8; 25] = [0u8; 25]
+                r[0u64] = 1u8
+                wire.put_u32_le(mut r, 1u64, 0x7FC0_0000u32)
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 25i32
+            }
+            if sid == 904u32 {
+                let r: [u8; 25] = [0u8; 25]
+                let _ = marrow.encode_block_properties_resp(mut r, marrow.BlockProperties {
+                    destroy_time: -1.0f32, explosion_resistance: 3_600_000.0f32,
+                    jump_factor: 1.0f32, speed_factor: 1.0f32,
+                    ignite_odds: 0i32, burn_odds: 0i32,
+                })
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 25i32
+            }
+            let r: [u8; 25] = [0u8; 25]
+            let _ = marrow.encode_block_properties_resp(mut r, marrow.BlockProperties {
+                destroy_time: 2.0f32, explosion_resistance: 3.0f32,
+                jump_factor: 1.0f32, speed_factor: 1.0f32,
+                ignite_odds: 5i32, burn_odds: 20i32,
+            })
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 25i32
+        }
         if op_u == HC_BLOCK_DESTROY_INFO && out_cap >= 10i32 {
             let mc_id: u32 = 0u32
             let rx: i32 = 0i32
@@ -2390,7 +2434,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 103] = [
+        let read_ops: [u32; 104] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2488,6 +2532,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             HC_TRIAL_SPAWNER_COOLDOWN_TICKS,
             HC_CLIENT_CLIP,
             HC_COMPARATOR_OUTPUT_SIGNAL,
+            HC_BLOCK_PROPERTIES,
             SYNC_OP_CLIPBOARD_GET,
             SYNC_OP_CHAT_INPUT_GET,
             SYNC_OP_SAMPLE_GEN_COLUMNS,
@@ -3055,8 +3100,9 @@ test "timeline_sim_sink_guards_sync_call_bridges_and_preserves_pending_flushes" 
                 assert marrow.WorldRead.copper_golem_weather_state(eid) == .Some(marrow.COPPER_WEATHER_OXIDIZED)
                 assert marrow.WorldRead.copper_golem_is_waxed(eid) == .Some(false)
                 assert marrow.WorldRead.sign_is_waxed(0i32, 1i32, 64i32, 2i32) == .Some(true)
+                assert marrow.WorldRead.block_properties(12u32) == .Some(marrow.BlockProperties { destroy_time: 2.0f32, explosion_resistance: 3.0f32, jump_factor: 1.0f32, speed_factor: 1.0f32, ignite_odds: 5i32, burn_odds: 20i32 })
             }
-            assert tlt_spy_read(spy_mem).0 == 32u64
+            assert tlt_spy_read(spy_mem).0 == 33u64
             assert rt_sim_sink_stats().suppressed == sup_before_reads
 
             let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)

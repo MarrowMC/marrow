@@ -7239,6 +7239,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.block_ops.block_meta.lookup(state_id)
         })
     }
+    fn block_properties(state_id: u32) -> Option<BlockProperties> {
+        std.sync.Shared.with_mutex<SimState, Option<BlockProperties>>(s, |mut st: SimState| -> Option<BlockProperties> {
+            sim_block_properties_locked(st, state_id)
+        })
+    }
     fn block_class_name(state_id: u32, mut out: [u8]) -> i64 {
         let cap: u64 = out.len()
         let staged: SimBytesBuf = std.sync.Shared.with_mutex<SimState, SimBytesBuf>(s, |mut st: SimState| -> SimBytesBuf {

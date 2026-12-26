@@ -67,6 +67,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BonemealableBlock;
 import net.minecraft.world.level.block.CactusBlock;
 import net.minecraft.world.level.block.CocoaBlock;
@@ -1315,6 +1316,7 @@ public final class Mc264BlockOps {
             case HostCallCodec.HC_BLOCK_TOOL_CHECK -> hcBlockToolCheck(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_BLOCK_DESTROY_INFO -> hcBlockDestroyInfo(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_CLIENT_CLIP -> hcClientClip(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_BLOCK_PROPERTIES -> hcBlockProperties(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_GET_BLOCK -> Mc264CustomFeatures.hcFeatureGetBlock(in, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_SET_BLOCK -> Mc264CustomFeatures.hcFeatureSetBlock(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_PLACE_FEATURE -> Mc264CustomFeatures.hcPlaceFeature(ad, in, inLen, out, outCap);
@@ -1880,6 +1882,77 @@ public final class Mc264BlockOps {
             state[3] != 0, hit.isInside(), face,
             hp.getX(), hp.getY(), hp.getZ(),
             state[2], loc.x, loc.y, loc.z
+        );
+    }
+
+    /**
+     * Common (server and client), read-only handler for {@link HostCallCodec#HC_BLOCK_PROPERTIES}
+     * ({@code WorldRead.block_properties}). Performs a pure {@link Block#BLOCK_STATE_REGISTRY}
+     * lookup with zero chunk reads, zero reflection, zero world mutation, and no
+     * {@code net.minecraft.client.*} dependency.
+     */
+    static int hcBlockProperties(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null
+            || inLen != HostCallCodec.BLOCK_PROPERTIES_REQ_WIRE_BYTES
+            || in.length < HostCallCodec.BLOCK_PROPERTIES_REQ_WIRE_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (outCap < HostCallCodec.BLOCK_PROPERTIES_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (ad == null) {
+            return HostCallCodec.HC_ERR_UNBOUND;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isShutdown()) {
+            out[0] = 0;
+            return 1;
+        }
+        int stateId = HostCallCodec.getLe32(in, 0);
+        FireBlockAccess fire = Blocks.FIRE instanceof FireBlockAccess fa ? fa : null;
+        return encodeBlockProperties(stateId, fire, out, outCap);
+    }
+
+    /**
+     * Evaluates and encodes {@link HostCallCodec#HC_BLOCK_PROPERTIES} for {@code stateId} using
+     * {@link Block#BLOCK_STATE_REGISTRY}{@code .byId(stateId)} (never {@code Block.stateById},
+     * which silently falls back to {@code AIR}) and the woven {@link FireBlockAccess}. Returns
+     * {@code 1} with {@code out[0] == 0} for negative/unknown state IDs, unpatched/null
+     * {@code fire}, or non-finite property floats.
+     */
+    static int encodeBlockProperties(int stateId, FireBlockAccess fire, byte[] out, int outCap) {
+        if (out == null || outCap < HostCallCodec.BLOCK_PROPERTIES_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (stateId < 0 || fire == null) {
+            out[0] = 0;
+            return 1;
+        }
+        BlockState state = Block.BLOCK_STATE_REGISTRY.byId(stateId);
+        if (state == null) {
+            out[0] = 0;
+            return 1;
+        }
+        Block block = state.getBlock();
+        if (block == null) {
+            out[0] = 0;
+            return 1;
+        }
+        float destroyTime = state.getDestroySpeed(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+        float explosionResistance = block.getExplosionResistance();
+        float jumpFactor = block.getJumpFactor();
+        float speedFactor = block.getSpeedFactor();
+        if (!Float.isFinite(destroyTime) || !Float.isFinite(explosionResistance)
+            || !Float.isFinite(jumpFactor) || !Float.isFinite(speedFactor)) {
+            out[0] = 0;
+            return 1;
+        }
+        int igniteOdds = fire.marrow$getIgniteOdds(state);
+        int burnOdds = fire.marrow$getBurnOdds(state);
+        return HostCallCodec.encodeBlockProperties(
+            out, 0, outCap,
+            destroyTime, explosionResistance, jumpFactor, speedFactor,
+            igniteOdds, burnOdds
         );
     }
 

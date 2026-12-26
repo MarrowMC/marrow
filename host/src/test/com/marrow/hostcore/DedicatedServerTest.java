@@ -301,6 +301,9 @@ public final class DedicatedServerTest {
         if (!serverTargets.contains(Mc264Hooks.CLS_TRIAL_SPAWNER_STATE_DATA)) {
             throw new AssertionError("Mc264Hooks must target TrialSpawnerStateData on dedicated server");
         }
+        if (!serverTargets.contains(Mc264Hooks.CLS_FIRE_BLOCK)) {
+            throw new AssertionError("Mc264Hooks must target FireBlock on dedicated server");
+        }
         if (!serverTargets.contains(Mc264Hooks.CLS_ABSTRACT_VILLAGER)) {
             throw new AssertionError("Mc264Hooks must target AbstractVillager on dedicated server");
         }

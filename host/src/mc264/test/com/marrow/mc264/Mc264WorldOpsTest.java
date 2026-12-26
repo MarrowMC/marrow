@@ -344,6 +344,7 @@ public final class Mc264WorldOpsTest {
         testPlayerItemCooldownPure();
         testBlockDestroyInfoPure();
         testClientClipPure();
+        testBlockPropertiesPure();
         if (ranDigBoot) {
             testChunkBlockEntitiesBootstrapped();
             ContainerInUseBootstrapChecks.run();
@@ -355,6 +356,7 @@ public final class Mc264WorldOpsTest {
             ComparatorOutputSignalBootstrapChecks.run();
             BlockDestroyInfoBootstrapChecks.run();
             ClientClipBootstrapChecks.run();
+            BlockPropertiesBootstrapChecks.run();
             SignIsWaxedBootstrapChecks.run();
         }
 
@@ -1633,6 +1635,326 @@ public final class Mc264WorldOpsTest {
                 }
                 try {
                     java.nio.file.Files.deleteIfExists(tmpDed);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+            }
+        }
+    }
+
+    private static void testBlockPropertiesPure() {
+        final int op = com.marrow.hostcore.HostCallCodec.HC_BLOCK_PROPERTIES;
+        final int reqLen = com.marrow.hostcore.HostCallCodec.BLOCK_PROPERTIES_REQ_WIRE_BYTES;
+        final int respLen = com.marrow.hostcore.HostCallCodec.BLOCK_PROPERTIES_RESP_WIRE_BYTES;
+        checkEq(184, op, "bp: HC_BLOCK_PROPERTIES == 184");
+        checkEq(4, reqLen, "bp: reqLen == 4");
+        checkEq(25, respLen, "bp: respLen == 25");
+        check(com.marrow.hostcore.HostCallCodec.isHostCallOp(op), "bp: in HostCallCodec range");
+
+        byte[] req = new byte[reqLen];
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 0, 1);
+        byte[] out = new byte[respLen];
+
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcBlockProperties(null, null, reqLen, out, respLen), "bp: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcBlockProperties(null, req, reqLen, null, respLen), "bp: null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcBlockProperties(null, req, reqLen - 1, out, respLen), "bp: short inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcBlockProperties(null, new byte[reqLen + 1], reqLen + 1, out, respLen), "bp: long inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcBlockProperties(null, new byte[reqLen - 1], reqLen, out, respLen), "bp: short backing in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.hcBlockProperties(null, req, reqLen, out, respLen - 1), "bp: short outCap");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.hcBlockProperties(null, req, reqLen, new byte[respLen - 1], respLen), "bp: short backing out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.hcBlockProperties(null, req, reqLen, out, respLen), "bp: null ad direct");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.handleHostCall(null, op, req, reqLen, out, respLen), "bp: null ad dispatch");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.encodeBlockProperties(0, null, out, respLen - 1), "bp: encode short cap");
+        out[0] = 1;
+        checkEq(1, Mc264BlockOps.encodeBlockProperties(0, null, out, respLen), "bp: null fire len");
+        checkEq(0, out[0], "bp: null fire absent");
+        out[0] = 1;
+        checkEq(1, Mc264BlockOps.encodeBlockProperties(-1, null, out, respLen), "bp: neg stateId len");
+        checkEq(0, out[0], "bp: neg stateId absent");
+
+        // Bytecode audit: FireBlockAccess has zero client refs; Mc264BlockOps dispatches hcBlockProperties,
+        // uses IdMapper.byId (never Block.stateById), reads all 4 property getters + FireBlockAccess,
+        // and performs zero reflection and zero chunk lookups.
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("FireBlockAccess.class")) {
+            check(is != null, "bp: readable FireBlockAccess.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean refsClient = false;
+            for (java.lang.classfile.constantpool.PoolEntry pe : cm.constantPool()) {
+                if (pe instanceof java.lang.classfile.constantpool.ClassEntry ce
+                    && ce.asInternalName().startsWith("net/minecraft/client/")) {
+                    refsClient = true;
+                    break;
+                }
+            }
+            check(!refsClient, "bp: FireBlockAccess has zero net/minecraft/client/ refs");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading FireBlockAccess.class", ioe);
+        }
+
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264BlockOps.class")) {
+            check(is != null, "bp: readable Mc264BlockOps.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean dispatches = false;
+            boolean callsById = false;
+            boolean callsStateById = false;
+            boolean callsDestroy = false;
+            boolean callsBlast = false;
+            boolean callsJump = false;
+            boolean callsSpeed = false;
+            boolean callsIgnite = false;
+            boolean callsBurn = false;
+            boolean callsChunk = false;
+            boolean callsReflect = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                boolean inBp = mn.equals("hcBlockProperties") || mn.equals("encodeBlockProperties");
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (mn.equals("handleHostCall") && name.equals("hcBlockProperties")) {
+                            dispatches = true;
+                        } else if (inBp) {
+                            if (name.equals("byId")) callsById = true;
+                            if (name.equals("stateById")) callsStateById = true;
+                            if (name.equals("getDestroySpeed")) callsDestroy = true;
+                            if (name.equals("getExplosionResistance")) callsBlast = true;
+                            if (name.equals("getJumpFactor")) callsJump = true;
+                            if (name.equals("getSpeedFactor")) callsSpeed = true;
+                            if (name.equals("marrow$getIgniteOdds")) callsIgnite = true;
+                            if (name.equals("marrow$getBurnOdds")) callsBurn = true;
+                            if (name.equals("getChunk") || name.equals("getChunkNow") || name.equals("getChunkAt")) {
+                                callsChunk = true;
+                            }
+                            if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")) {
+                                callsReflect = true;
+                            }
+                        }
+                    }
+                }
+            }
+            check(dispatches, "bp: handleHostCall dispatches hcBlockProperties");
+            check(callsById, "bp: encodeBlockProperties calls IdMapper.byId");
+            check(!callsStateById, "bp: encodeBlockProperties never calls Block.stateById");
+            check(callsDestroy && callsBlast && callsJump && callsSpeed, "bp: reads all 4 property getters");
+            check(callsIgnite && callsBurn, "bp: calls FireBlockAccess ignite and burn getters");
+            check(!callsChunk, "bp: zero chunk lookups");
+            check(!callsReflect, "bp: zero reflection");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264BlockOps.class", ioe);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never loads Blocks, FireBlock, or Bootstrap. */
+    private static final class BlockPropertiesBootstrapChecks {
+        private BlockPropertiesBootstrapChecks() {}
+
+        private static final class SingleClassLoader extends ClassLoader {
+            SingleClassLoader(ClassLoader parent) {
+                super(parent);
+            }
+
+            Class<?> define(String binaryName, byte[] bytes) {
+                return defineClass(binaryName, bytes, 0, bytes.length);
+            }
+        }
+
+        private static FireBlockAccess loadPatchedFire(Object unsafe, boolean dedicatedServer) throws Exception {
+            ClassLoader baseCl = net.minecraft.world.level.block.FireBlock.class.getClassLoader();
+            byte[] raw;
+            try (java.io.InputStream in = baseCl.getResourceAsStream(
+                com.marrow.hostcore.Mc264Hooks.CLS_FIRE_BLOCK + ".class")) {
+                check(in != null, "bp: FireBlock.class resource present");
+                raw = in.readAllBytes();
+            }
+            byte[] patched = com.marrow.hostcore.Mc264Hooks.patchClass(
+                com.marrow.hostcore.Mc264Hooks.CLS_FIRE_BLOCK,
+                raw,
+                dedicatedServer,
+                com.marrow.hostcore.ClassFileHooker.resolverFor(baseCl));
+            check(patched != null, "bp: Mc264Hooks patches FireBlock (ded=" + dedicatedServer + ")");
+            List<VerifyError> vErrs = com.marrow.hostcore.ClassFileHooker.verify(
+                patched, com.marrow.hostcore.ClassFileHooker.resolverFor(baseCl));
+            check(vErrs.isEmpty(), "bp: patched FireBlock passes ClassFile.verify (ded=" + dedicatedServer + "): " + vErrs);
+            SingleClassLoader loader = new SingleClassLoader(baseCl);
+            Class<?> cls = loader.define("net.minecraft.world.level.block.FireBlock", patched);
+            Object inst = ContainerInUseBootstrapChecks.alloc(unsafe, cls);
+            check(inst instanceof FireBlockAccess, "bp: patched FireBlock implements FireBlockAccess");
+
+            java.lang.reflect.Field fIgn = net.minecraft.world.level.block.FireBlock.class.getDeclaredField("igniteOdds");
+            java.lang.reflect.Field fBurn = net.minecraft.world.level.block.FireBlock.class.getDeclaredField("burnOdds");
+            fIgn.setAccessible(true);
+            fBurn.setAccessible(true);
+            ContainerInUseBootstrapChecks.setField(inst, cls, "igniteOdds", fIgn.get(Blocks.FIRE));
+            ContainerInUseBootstrapChecks.setField(inst, cls, "burnOdds", fBurn.get(Blocks.FIRE));
+            return (FireBlockAccess) inst;
+        }
+
+        private static void checkProps(
+            FireBlockAccess fire,
+            BlockState state,
+            float expDestroy, float expBlast, float expJump, float expSpeed,
+            int expIgnite, int expBurn,
+            String label
+        ) {
+            int sid = Block.getId(state);
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.BLOCK_PROPERTIES_RESP_WIRE_BYTES];
+            int rc = Mc264BlockOps.encodeBlockProperties(sid, fire, out, out.length);
+            checkEq(25, rc, "bp: " + label + " rc");
+            checkEq(1, out[0] & 0xFF, "bp: " + label + " present");
+            int dBits = com.marrow.hostcore.HostCallCodec.getLe32(out, 1);
+            int bBits = com.marrow.hostcore.HostCallCodec.getLe32(out, 5);
+            int jBits = com.marrow.hostcore.HostCallCodec.getLe32(out, 9);
+            int sBits = com.marrow.hostcore.HostCallCodec.getLe32(out, 13);
+            check(dBits != 0x8000_0000 && bBits != 0x8000_0000 && jBits != 0x8000_0000 && sBits != 0x8000_0000,
+                "bp: " + label + " no -0.0f");
+            checkNear(expDestroy, Float.intBitsToFloat(dBits), "bp: " + label + " destroy_time");
+            checkNear(expBlast, Float.intBitsToFloat(bBits), "bp: " + label + " explosion_resistance");
+            checkNear(expJump, Float.intBitsToFloat(jBits), "bp: " + label + " jump_factor");
+            checkNear(expSpeed, Float.intBitsToFloat(sBits), "bp: " + label + " speed_factor");
+            checkEq(expIgnite, com.marrow.hostcore.HostCallCodec.getLe32(out, 17), "bp: " + label + " ignite_odds");
+            checkEq(expBurn, com.marrow.hostcore.HostCallCodec.getLe32(out, 21), "bp: " + label + " burn_odds");
+        }
+
+        private static void checkAbsent(FireBlockAccess fire, int sid, String label) {
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.BLOCK_PROPERTIES_RESP_WIRE_BYTES];
+            out[0] = 1;
+            int rc = Mc264BlockOps.encodeBlockProperties(sid, fire, out, out.length);
+            checkEq(1, rc, "bp: " + label + " rc");
+            checkEq(0, out[0] & 0xFF, "bp: " + label + " absent");
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] BlockPropertiesBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+            FireBlockAccess clientFire = loadPatchedFire(unsafe, false);
+            FireBlockAccess serverFire = loadPatchedFire(unsafe, true);
+
+            BlockState oakSlabDry = Blocks.OAK_SLAB.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED, false);
+            BlockState oakSlabWet = Blocks.OAK_SLAB.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED, true);
+            BlockState oakStairsDry = Blocks.OAK_STAIRS.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.StairBlock.WATERLOGGED, false);
+            BlockState oakStairsWet = Blocks.OAK_STAIRS.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.StairBlock.WATERLOGGED, true);
+
+            for (boolean ded : new boolean[] { false, true }) {
+                FireBlockAccess fire = ded ? serverFire : clientFire;
+                String tag = ded ? "srv/" : "cli/";
+                checkProps(fire, Blocks.AIR.defaultBlockState(), 0.0f, 0.0f, 1.0f, 1.0f, 0, 0, tag + "air");
+                checkProps(fire, Blocks.STONE.defaultBlockState(), 1.5f, 6.0f, 1.0f, 1.0f, 0, 0, tag + "stone");
+                checkProps(fire, Blocks.HONEY_BLOCK.defaultBlockState(), 0.0f, 0.0f, 0.5f, 0.4f, 0, 0, tag + "honey");
+                checkProps(fire, Blocks.SOUL_SAND.defaultBlockState(), 0.5f, 0.5f, 1.0f, 0.4f, 0, 0, tag + "soul_sand");
+                checkProps(fire, Blocks.OAK_PLANKS.defaultBlockState(), 2.0f, 3.0f, 1.0f, 1.0f, 5, 20, tag + "oak_planks");
+                checkProps(fire, oakSlabDry, 2.0f, 3.0f, 1.0f, 1.0f, 5, 20, tag + "oak_slab_dry");
+                checkProps(fire, oakSlabWet, 2.0f, 3.0f, 1.0f, 1.0f, 0, 0, tag + "oak_slab_wet");
+                checkProps(fire, oakStairsDry, 2.0f, 3.0f, 1.0f, 1.0f, 5, 20, tag + "oak_stairs_dry");
+                checkProps(fire, oakStairsWet, 2.0f, 3.0f, 1.0f, 1.0f, 0, 0, tag + "oak_stairs_wet");
+                checkProps(fire, Blocks.BEDROCK.defaultBlockState(), -1.0f, 3_600_000.0f, 1.0f, 1.0f, 0, 0, tag + "bedrock");
+                checkProps(fire, Blocks.OAK_LEAVES.defaultBlockState(), 0.2f, 0.2f, 1.0f, 1.0f, 30, 60, tag + "oak_leaves");
+                checkProps(fire, Blocks.BOOKSHELF.defaultBlockState(), 1.5f, 1.5f, 1.0f, 1.0f, 30, 20, tag + "bookshelf");
+                checkProps(fire, Blocks.TNT.defaultBlockState(), 0.0f, 0.0f, 1.0f, 1.0f, 15, 100, tag + "tnt");
+            }
+
+            // Custom Marrow flammability filter runs through patched FireBlock.getIgniteOdds/getBurnOdds.
+            BlockState stoneSlabDry = Blocks.STONE_SLAB.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED, false);
+            BlockState stoneSlabWet = Blocks.STONE_SLAB.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED, true);
+            Mc264CraftBlockOps.registerFireOdds(Blocks.STONE_SLAB, 12, 34);
+            try {
+                checkProps(clientFire, stoneSlabDry, 2.0f, 6.0f, 1.0f, 1.0f, 12, 34, "custom_fire_dry");
+                checkProps(clientFire, stoneSlabWet, 2.0f, 6.0f, 1.0f, 1.0f, 0, 0, "custom_fire_wet");
+            } finally {
+                java.lang.reflect.Field fMap = Mc264CraftBlockOps.class.getDeclaredField("FIRE_ODDS");
+                fMap.setAccessible(true);
+                ((Map<?, ?>) fMap.get(null)).remove(Blocks.STONE_SLAB);
+            }
+
+            // Invalid/out-of-range state IDs and null FireBlockAccess fail closed (never fall back to AIR).
+            int regSize = Block.BLOCK_STATE_REGISTRY.size();
+            check(regSize > 1000, "bp: BLOCK_STATE_REGISTRY populated");
+            checkAbsent(clientFire, -1, "sid -1");
+            checkAbsent(clientFire, Integer.MIN_VALUE, "sid MIN_VALUE");
+            checkAbsent(clientFire, regSize, "sid == size");
+            checkAbsent(clientFire, regSize + 1000, "sid == size+1000");
+            checkAbsent(clientFire, 0x4000_0000, "sid MOD_BLOCK_STATE_BIT");
+            checkAbsent(clientFire, Integer.MAX_VALUE, "sid MAX_VALUE");
+            checkAbsent(null, Block.getId(Blocks.OAK_PLANKS.defaultBlockState()), "unpatched fire");
+
+            // Full-registry sweep: every vanilla 26.4.1 state encodes cleanly and matches defaultDestroyTime().
+            byte[] sweepOut = new byte[com.marrow.hostcore.HostCallCodec.BLOCK_PROPERTIES_RESP_WIRE_BYTES];
+            int badStates = 0;
+            for (int sid = 0; sid < regSize; sid++) {
+                BlockState st = Block.BLOCK_STATE_REGISTRY.byId(sid);
+                if (st == null) continue;
+                float ds = st.getDestroySpeed(
+                    net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
+                if (Float.compare(ds, st.getBlock().defaultDestroyTime()) != 0) {
+                    badStates++;
+                    continue;
+                }
+                int rc = Mc264BlockOps.encodeBlockProperties(sid, clientFire, sweepOut, sweepOut.length);
+                if (rc != 25 || sweepOut[0] != 1) {
+                    badStates++;
+                    continue;
+                }
+                if (com.marrow.hostcore.HostCallCodec.getLe32(sweepOut, 17) < 0
+                    || com.marrow.hostcore.HostCallCodec.getLe32(sweepOut, 21) < 0) {
+                    badStates++;
+                }
+            }
+            checkEq(0, badStates, "bp: all " + regSize + " registry states match defaultDestroyTime and encode cleanly");
+
+            // End-to-end handleHostCall: unpatched Blocks.FIRE fails closed (or succeeds if agent-woven),
+            // and shutdown runtime fails closed.
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-wops-bp-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                byte[] req = new byte[4];
+                com.marrow.hostcore.HostCallCodec.putLe32(req, 0, Block.getId(Blocks.OAK_PLANKS.defaultBlockState()));
+                byte[] out = new byte[25];
+                int rc = Mc264BlockOps.handleHostCall(
+                    ad, com.marrow.hostcore.HostCallCodec.HC_BLOCK_PROPERTIES, req, 4, out, 25);
+                if (Blocks.FIRE instanceof FireBlockAccess) {
+                    checkEq(25, rc, "bp: agent-woven handleHostCall");
+                    checkEq(5, com.marrow.hostcore.HostCallCodec.getLe32(out, 17), "bp: agent-woven oak ignite");
+                } else {
+                    checkEq(1, rc, "bp: unpatched Blocks.FIRE fails closed rc");
+                    checkEq(0, out[0] & 0xFF, "bp: unpatched Blocks.FIRE fails closed tag");
+                }
+                rt.shutdown();
+                out[0] = 1;
+                checkEq(1, Mc264BlockOps.handleHostCall(
+                    ad, com.marrow.hostcore.HostCallCodec.HC_BLOCK_PROPERTIES, req, 4, out, 25),
+                    "bp: shutdown rt rc");
+                checkEq(0, out[0] & 0xFF, "bp: shutdown rt absent");
+            } finally {
+                if (!rt.isShutdown()) rt.shutdown();
+                try {
+                    java.nio.file.Files.deleteIfExists(tmp);
                 } catch (java.io.IOException ignored) {
                     // Best-effort temp directory cleanup.
                 }

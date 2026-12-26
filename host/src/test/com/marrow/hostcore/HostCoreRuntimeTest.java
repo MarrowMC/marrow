@@ -17196,7 +17196,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-778.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x7DF47DB2147D6F30L, 0L, 5141, "0.3.14"),
             HostAbi.MC_26_4_1, true).ok(), "i1207: prior 778-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 161, "i1207: at least 161 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-779.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD12A34EF2D35C529L, 0L, 5141, "0.3.14"),
+            HostAbi.MC_26_4_1, true).ok(), "i1208: prior 779-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 162, "i1208: at least 162 compatible ABI v4 hashes");
         checkEq(44, HostQueryCodec.OP_CLIENT_TEXT, "i1179: HostQueryCodec.OP_CLIENT_TEXT == 44");
         checkEq(45, HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, "i1180: HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45");
         checkEq(46, HostQueryCodec.OP_SCOREBOARD, "i1181: HostQueryCodec.OP_SCOREBOARD == 46");
@@ -17346,6 +17349,30 @@ public final class HostCoreRuntimeTest {
             checkEq(0L, HostCallCodec.getLe64(ccb, 19), "i1201: hit -0.0 folded to +0.0");
             check(Double.longBitsToDouble(HostCallCodec.getLe64(ccb, 27)) == 64.5, "i1201: hit py");
             check(Double.longBitsToDouble(HostCallCodec.getLe64(ccb, 35)) == 3.25, "i1201: hit pz");
+        }
+        checkEq(184, HostCallCodec.HC_BLOCK_PROPERTIES, "i1208: HC_BLOCK_PROPERTIES == 184");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PROPERTIES), "i1208: HC_BLOCK_PROPERTIES in range");
+        checkEq(4, HostCallCodec.BLOCK_PROPERTIES_REQ_WIRE_BYTES, "i1208: req == 4");
+        checkEq(25, HostCallCodec.BLOCK_PROPERTIES_RESP_WIRE_BYTES, "i1208: resp == 25");
+        {
+            byte[] bpb = new byte[25];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeBlockProperties(null, 0, 25, 1.0f, 1.0f, 1.0f, 1.0f, 0, 0), "i1208: null dst");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeBlockProperties(bpb, 0, 24, 1.0f, 1.0f, 1.0f, 1.0f, 0, 0), "i1208: short cap");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeBlockProperties(bpb, 0, 25, Float.NaN, 1.0f, 1.0f, 1.0f, 0, 0), "i1208: nan destroy");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeBlockProperties(bpb, 0, 25, 1.0f, Float.POSITIVE_INFINITY, 1.0f, 1.0f, 0, 0), "i1208: inf blast");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeBlockProperties(bpb, 0, 25, 1.0f, 1.0f, Float.NEGATIVE_INFINITY, 1.0f, 0, 0), "i1208: -inf jump");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeBlockProperties(bpb, 0, 25, 1.0f, 1.0f, 1.0f, Float.NaN, 0, 0), "i1208: nan speed");
+            checkEq(25, HostCallCodec.encodeBlockProperties(bpb, 0, 25, -0.0f, -0.0f, 0.5f, 0.4f, 5, 20), "i1208: encode -0.0");
+            checkEq(1, bpb[0] & 0xFF, "i1208: present");
+            checkEq(0, HostCallCodec.getLe32(bpb, 1), "i1208: -0.0 destroy folded");
+            checkEq(0, HostCallCodec.getLe32(bpb, 5), "i1208: -0.0 blast folded");
+            check(Float.intBitsToFloat(HostCallCodec.getLe32(bpb, 9)) == 0.5f, "i1208: jump 0.5");
+            check(Float.intBitsToFloat(HostCallCodec.getLe32(bpb, 13)) == 0.4f, "i1208: speed 0.4");
+            checkEq(5, HostCallCodec.getLe32(bpb, 17), "i1208: ignite 5");
+            checkEq(20, HostCallCodec.getLe32(bpb, 21), "i1208: burn 20");
+            checkEq(25, HostCallCodec.encodeBlockProperties(bpb, 0, 25, -1.0f, 3_600_000.0f, 1.0f, 1.0f, 0, 0), "i1208: encode bedrock");
+            check(Float.intBitsToFloat(HostCallCodec.getLe32(bpb, 1)) == -1.0f, "i1208: destroy -1.0");
+            check(Float.intBitsToFloat(HostCallCodec.getLe32(bpb, 5)) == 3_600_000.0f, "i1208: blast 3600000");
         }
         checkEq(611, ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DROP_HELD, "i1061: SYNC_OP_LOCAL_PLAYER_DROP_HELD == 611");
         checkEq(1, ClientMediaCodec.DROP_HELD_REQ_BYTES, "i1061: DROP_HELD_REQ_BYTES == 1");

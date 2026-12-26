@@ -4115,6 +4115,17 @@ pub shareable service WorldRead {
     /// Returns extended static metadata (clone/pick-block item, `InfestedBlock` host state,
     /// fluid and bucket item hashes, and light emission `0..=15`) for `state_id`, or `.None`.
     fn block_meta(state_id: u32) -> Option<BlockMeta>
+    /// Returns base `BlockBehaviour.Properties` values (`destroy_time`, `explosion_resistance`,
+    /// `jump_factor`, `speed_factor`) and state-dependent `FireBlock` odds (`ignite_odds`,
+    /// `burn_odds`, returning `0` for waterlogged states and reflecting Marrow's custom block
+    /// flammability) for a global `Block.BLOCK_STATE_REGISTRY` `state_id`, independent of player
+    /// tools or mining effects. Preserves zero, unit factors, and negative `destroy_time` (such as
+    /// `-1.0` for bedrock), folding `-0.0` to `+0.0`. Works on both client and server hooks (pure
+    /// registry lookup; no chunk reads or world mutation). Returns `.None` for invalid or
+    /// out-of-range `state_id` (never falls back to `minecraft:air`), non-finite values, or
+    /// unavailable host context (including unpatched `FireBlock`). In `SimHost`, configure
+    /// fixtures with `sim_set_block_properties` and `sim_clear_block_properties`.
+    fn block_properties(state_id: u32) -> Option<BlockProperties>
     /// Copies up to `out.len()` bytes of `state_id`'s Java `Block` simple class name into `out`
     /// and returns the full UTF-8 byte length, or `-1` when unknown.
     fn block_class_name(state_id: u32, mut out: [u8]) -> i64
