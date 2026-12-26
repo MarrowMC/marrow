@@ -225,3 +225,47 @@ test "hide_client_message_sim_host_behavior_and_cleanup" {
     })
     assert after_clear == 0u64
 }
+
+test "hide_sidebar_chars_validates_bounds_and_clears" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    provide { SimHost(s) } {
+        assert !Ui.hide_sidebar_chars(0xE001u32, 0xE000u32)
+        assert !Ui.hide_sidebar_chars(0xE000u32, 0x11_0000u32)
+        assert !Ui.hide_sidebar_chars(0xFFFF_FFFFu32, 0xFFFF_FFFFu32)
+        assert !Ui.hide_sidebar_chars(0xD800u32, 0xD800u32)
+        assert !Ui.hide_sidebar_chars(0xDFFFu32, 0xDFFFu32)
+        assert !Ui.hide_sidebar_chars(0xD000u32, 0xE000u32)
+        assert sidebar_char_range_valid(0u32, 0xD7FFu32)
+        assert sidebar_char_range_valid(0xE000u32, 0x10_FFFFu32)
+        let i: u64 = 0u64
+        while i < SIDEBAR_HIDDEN_RANGES_MAX {
+            let cp: u32 = 0xE000u32 + i.to_u32()
+            assert Ui.hide_sidebar_chars(cp, cp)
+            i += 1u64
+        }
+        // Duplicate range succeeds without using another slot; a 65th distinct range returns false.
+        assert Ui.hide_sidebar_chars(0xE000u32, 0xE000u32)
+        assert !Ui.hide_sidebar_chars(0xE100u32, 0xE100u32)
+        // Ranges last one frame.
+        sim_advance_frame(s)
+        assert Ui.hide_sidebar_chars(0xE000u32, 0x10_FFFFu32)
+    }
+    let after_frame: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.hidden_sidebar_chars.len()
+    })
+    assert after_frame == 1u64
+    // sim_clear_client_hud clears hidden_sidebar_chars on simulated disconnect.
+    sim_clear_client_hud(s)
+    let after_clear: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.hidden_sidebar_chars.len()
+    })
+    assert after_clear == 0u64
+    // Without .Hud, hiding returns false.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = 0u64
+    })
+    provide { SimHost(s) } {
+        assert !Ui.hide_sidebar_chars(0xE001u32, 0xE001u32)
+    }
+}

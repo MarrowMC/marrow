@@ -426,6 +426,9 @@ public final class Mc264ScreenHooks {
                 }
                 case ScreenMetaCodec.ACT_CLEAR_SLOT_MENU -> {
                     Mc264ClientSession.cancelSlot(act.ownerSlot());
+                    if (ad.styledText() != null) {
+                        ad.styledText().clearSidebarHiddenForSlot(act.ownerSlot());
+                    }
                     if (MENU_BUTTONS.removeIf(b -> b.ownerSlot() == act.ownerSlot())) {
                         menuDirty = true;
                     }
@@ -436,6 +439,9 @@ public final class Mc264ScreenHooks {
                 }
                 case ScreenMetaCodec.ACT_CLEAR_ALL_MENU -> {
                     Mc264ClientSession.reset();
+                    if (ad.styledText() != null) {
+                        ad.styledText().clearSidebarHidden();
+                    }
                     if (!MENU_BUTTONS.isEmpty()) {
                         MENU_BUTTONS.clear();
                         menuDirty = true;

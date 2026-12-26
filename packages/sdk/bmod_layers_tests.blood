@@ -1130,6 +1130,20 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, seq == 7u64)
             mock_finish(lm, 1u64)
         },
+        0x058Du32 => {
+            if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let first: u32 = wire.get_u32_le(in_bytes, 0u64)
+            let last: u32 = wire.get_u32_le(in_bytes, 4u64)
+            if first == 99u32 {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+            if !sidebar_char_range_valid(first, last) {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x0587u32 => {
             if in_bytes.len() != CLIENT_TEXT_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8250,6 +8264,49 @@ test "issue_1209_bmod_mannequin_description_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.mannequin_description(m3) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1187_bmod_ui_hide_sidebar_chars_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.hide_sidebar_chars(0xE000u32, 0xE0FFu32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_HIDE_SIDEBAR_CHARS)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 8u64
+            assert wire.get_u32_le(req.view_of(), 0u64) == 0xE000u32
+            assert wire.get_u32_le(req.view_of(), 4u64) == 0xE0FFu32
+            // Invalid ranges and surrogates return false locally without invoking the vtable.
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.hide_sidebar_chars(0xE001u32, 0xE000u32)
+            assert !Ui.hide_sidebar_chars(0xD800u32, 0xDFFFu32)
+            assert !Ui.hide_sidebar_chars(0xD000u32, 0xE000u32)
+            assert !Ui.hide_sidebar_chars(0xE000u32, 0x11_0000u32)
+            assert mock_call_count(s) == before_bad
+            assert !Ui.hide_sidebar_chars(99u32, 99u32)
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64
+        assert errs[0u64].op == OP_UI_HIDE_SIDEBAR_CHARS && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert !Ui.hide_sidebar_chars(0xE000u32, 0xE000u32)
+        }
+        provide { marrow.Ui = BmodUiLayer(unbound) } {
+            assert !Ui.hide_sidebar_chars(0xE000u32, 0xE000u32)
         }
         assert mock_call_count(s) == before_no
     }

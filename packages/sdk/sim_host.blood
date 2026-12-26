@@ -2178,6 +2178,8 @@ pub struct SimState {
     pub hud_suppress_mask: u32
     /// Chat message sequence numbers hidden with `Ui.hide_client_message`, in call order.
     pub hidden_messages: Vec<u64>
+    /// `Ui.hide_sidebar_chars` ranges queued since the last `sim_advance_frame`, in call order.
+    pub hidden_sidebar_chars: Vec<(u32, u32)>
     /// Simulated `Ui.client_text` and `Ui.scoreboard` entries.
     pub client_texts: Vec<SimClientText>
     /// Simulated `Ui.client_option` entries.
@@ -2949,6 +2951,7 @@ pub fn SimState.new() -> SimState {
         hud_bars: .None
         hud_suppress_mask: 0u32
         hidden_messages: Vec.new<u64>()
+        hidden_sidebar_chars: Vec.new<(u32, u32)>()
         client_texts: Vec.new<SimClientText>()
         client_options: Vec.new<SimClientOption>()
         player_skins: Vec.new<SimPlayerSkin>()
@@ -3567,6 +3570,21 @@ pub fn sim_hide_client_message_locked(mut st: SimState, seq: u64) -> bool {
         return false
     }
     st.hidden_messages.push(seq)
+    true
+}
+
+/// Records one `Ui.hide_sidebar_chars` range on a locked `SimState`, deduplicating exact matches.
+pub fn sim_hide_sidebar_chars_locked(mut st: SimState, first: u32, last: u32) -> bool {
+    if !sidebar_char_range_valid(first, last) {
+        return false
+    }
+    if st.hidden_sidebar_chars.contains((first, last)) {
+        return true
+    }
+    if st.hidden_sidebar_chars.len() >= SIDEBAR_HIDDEN_RANGES_MAX {
+        return false
+    }
+    st.hidden_sidebar_chars.push((first, last))
     true
 }
 
@@ -5768,6 +5786,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.right_clicks = Set.new<str>()
         st.double_clicks = Set.new<str>()
         st.hovered_ingredient = .None
+        st.hidden_sidebar_chars.clear()
         st.hud.tooltip_lines.clear()
         st.hud.tooltip_line_bytes = 0u64
         st.current_layer = UiLayer.Base

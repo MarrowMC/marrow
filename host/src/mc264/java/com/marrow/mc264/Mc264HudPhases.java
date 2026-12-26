@@ -402,6 +402,28 @@ public final class Mc264HudPhases {
         return rt != null && (rt.hudSuppressMask() & HudPhaseCodec.SUPPRESS_DEBUG_CROSSHAIR) != 0;
     }
 
+    /** {@code REDIRECT_INVOKE} on every {@code GuiGraphicsExtractor.text} in {@code Hud.displayScoreboardSidebar}. */
+    public static void drawSidebarText(
+        GuiGraphicsExtractor graphics,
+        Font font,
+        net.minecraft.network.chat.Component text,
+        int x,
+        int y,
+        int color,
+        boolean shadow
+    ) {
+        if (graphics == null || text == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        Mc264ClientText lines = ad != null ? ad.styledText() : null;
+        if (lines == null || !lines.hidesSidebarChars()) {
+            graphics.text(font, text, x, y, color, shadow);
+            return;
+        }
+        graphics.text(font, lines.filterSidebarLine(text.getVisualOrderText()), x, y, color, shadow);
+    }
+
     /** {@code HEAD_VETO} on {@code Hud.displayScoreboardSidebar(GuiGraphicsExtractor, Objective)}. */
     public static boolean shouldSuppressSidebar() {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();

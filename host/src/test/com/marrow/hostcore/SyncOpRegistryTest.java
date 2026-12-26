@@ -344,6 +344,8 @@ public final class SyncOpRegistryTest {
         check(HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45, "HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45");
         check(HostQueryCodec.OP_SCOREBOARD == 46, "HostQueryCodec.OP_SCOREBOARD == 46");
         check(HostQueryCodec.OP_CLIENT_OPTION == 47, "HostQueryCodec.OP_CLIENT_OPTION == 47");
+        check(HostQueryCodec.OP_PLAYER_SKIN == 48, "HostQueryCodec.OP_PLAYER_SKIN == 48");
+        check(HostQueryCodec.OP_HIDE_SIDEBAR_CHARS == 49, "HostQueryCodec.OP_HIDE_SIDEBAR_CHARS == 49");
         checkUniqueIntPrefix(PlayerOpsCodec.class, "SUB_");
         checkUniqueIntPrefix(DebugScreenCodec.class, "OPT_");
 

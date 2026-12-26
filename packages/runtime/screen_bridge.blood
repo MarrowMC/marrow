@@ -233,6 +233,8 @@ pub struct ScreenMetaState {
     pub rate_window_count: u32
     /// Most recent slot whose `MSA1_CLIENT_SESSION` was flushed to the host (`NO_ACTIVE_MOD_SLOT` if none).
     pub last_session_owner: u32
+    /// Bitset of mod slots (`0..1023`) that queued `Ui.hide_sidebar_chars` so slot cleanup clears them on the host.
+    pub sidebar_hide_slots: [u64; 16]
 }
 
 /// Constructs an empty `ScreenMetaState`.
@@ -282,6 +284,7 @@ pub fn rt_screen_meta_state_new() -> ScreenMetaState {
         rate_window_start_ns: 0u64,
         rate_window_count: 0u32,
         last_session_owner: NO_ACTIVE_MOD_SLOT,
+        sidebar_hide_slots: [0u64; 16],
     }
 }
 
@@ -435,6 +438,14 @@ pub fn rt_screen_meta_clear_slot(mut b: HostBridge, slot: u32) {
         b.screen_meta.last_session_owner = NO_ACTIVE_MOD_SLOT
         had = true
     }
+    if slot < MAX_MOD_SLOTS {
+        let wi: u64 = (slot >> 6u32).to_u64()
+        let bit: u64 = 1u64 << (slot & 63u32)
+        if (b.screen_meta.sidebar_hide_slots[wi] & bit) != 0u64 {
+            b.screen_meta.sidebar_hide_slots[wi] = b.screen_meta.sidebar_hide_slots[wi] & (~bit)
+            had = true
+        }
+    }
     let i: u64 = 0u64
     while i < b.screen_meta.menu_buttons.len() {
         if b.screen_meta.menu_buttons[i].owner_slot == slot {
@@ -529,6 +540,7 @@ pub fn rt_screen_meta_clear_all_pack(mut b: HostBridge) {
     b.screen_meta.last_config_open_status = marrow.CONFIG_OPEN_NONE
     rt_screen_stack_reset(mut b.screen_meta)
     b.screen_meta.last_session_owner = NO_ACTIVE_MOD_SLOT
+    b.screen_meta.sidebar_hide_slots = [0u64; 16]
     b.screen_meta.pending_actions.clear()
     let w: prim.ByteWriter = rt_msa_header(MSA1_CLEAR_ALL_MENU, 0u32, 0u64)
     let _ = rt_msa_enqueue(mut b.screen_meta, w.into_vec())

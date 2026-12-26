@@ -1458,6 +1458,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         itemComponents.setClientTextHandler(null);
         if (styledText != null) {
             styledText.clearHidden(client);
+            styledText.clearSidebarHidden();
             styledText.clearMessages();
             styledText.closeSkins(client != null && client.isSameThread());
         }
@@ -9749,6 +9750,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (ad.styledText != null) {
             ad.styledText.clearHidden(ad.client != null ? ad.client : Minecraft.getInstance());
+            ad.styledText.clearSidebarHidden();
         }
         if (ad.playerTab != null) {
             ad.playerTab.clear();
@@ -10329,6 +10331,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.clientSenses.clear();
         if (ad.styledText != null) {
             ad.styledText.clearHidden(mc != null ? mc : ad.client);
+            ad.styledText.clearSidebarHidden();
         }
         if (ad.playerTab != null) {
             ad.playerTab.clear();
@@ -10495,6 +10498,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad.styledText != null) {
             Minecraft closeMc = mc != null ? mc : ad.client;
             ad.styledText.clearHidden(closeMc);
+            ad.styledText.clearSidebarHidden();
             ad.styledText.closeSkins(closeMc != null && closeMc.isSameThread());
         }
         if (ad.playerTab != null) {
@@ -10607,6 +10611,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad != null) {
             ad.syncPerfAccelHooks();
             ad.syncViewport(ad.client);
+            if (ad.styledText != null) {
+                ad.styledText.beginFrame();
+            }
             // A new world can be drawn before its first tick.
             ad.syncLocalPlayerId(ad.client);
             boolean renderActive = ad.runtime.isRenderFrameActive() || ad.runtime.isAgentEnabled();
@@ -12884,6 +12891,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     || ad.chunkIngestQueue.pendingUnloadCount() > 0)) {
                 if (ad.styledText != null) {
                     ad.styledText.clearHidden(ad.client);
+                    ad.styledText.clearSidebarHidden();
                 }
                 if (ad.playerTab != null) {
                     ad.playerTab.clear();

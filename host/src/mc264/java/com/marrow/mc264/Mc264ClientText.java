@@ -1,5 +1,6 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.ClientMediaCodec;
 import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.PlayerOpsCodec;
 import java.io.ByteArrayOutputStream;
@@ -21,6 +22,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FontDescription;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.StringDecomposer;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
@@ -39,8 +41,9 @@ import net.minecraft.world.scores.Scoreboard;
  * account name/UUID (never tokens or session credentials), and
  * {@link HostQueryCodec#OP_HIDE_CLIENT_MESSAGE} (op 45) for selective chat-box hiding, and
  * {@link HostQueryCodec#OP_SCOREBOARD} (op 46) for the scores of one display slot, and
- * {@link HostQueryCodec#OP_CLIENT_OPTION} (op 47) for allowlisted vanilla options (see {@link Mc264ClientOptions}), and
- * {@link HostQueryCodec#OP_PLAYER_SKIN} (op 48) for player skin pixels (see {@link Mc264PlayerSkins}).
+ * {@link HostQueryCodec#OP_CLIENT_OPTION} (op 47) for allowlisted vanilla options (see {@link Mc264ClientOptions}),
+ * {@link HostQueryCodec#OP_PLAYER_SKIN} (op 48) for player skin pixels (see {@link Mc264PlayerSkins}), and
+ * {@link HostQueryCodec#OP_HIDE_SIDEBAR_CHARS} (op 49) for per-frame, per-slot sidebar character filtering.
  */
 final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Source IDs matching {@code packages/sdk/client_text.blood}. */
@@ -67,7 +70,10 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     static final int MESSAGE_CAP = 256;
     /** Matches {@code ChatComponent.MAX_CHAT_HISTORY} in Minecraft 26.4.1. */
     static final int CHAT_CAP = 100;
+    /** Matches {@code SIDEBAR_HIDDEN_RANGES_MAX} in {@code packages/sdk/client_text.blood}. */
+    static final int SIDEBAR_HIDDEN_RANGES_MAX = 64;
 
+    private static final int[] EMPTY_INTS = new int[0];
     private static final byte[] EMPTY_BYTES = new byte[0];
     private static final byte[] NEW_LINE_BYTES = new byte[] { '\n' };
     static final EncodedRuns EMPTY_ENCODED = new EncodedRuns(0, EMPTY_BYTES);
@@ -89,6 +95,13 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     private Predicate<GuiMessage> baseFilter;
     private List<Component> sidebar = List.of();
     private final Mc264PlayerSkins skins;
+    /** Per-slot inclusive scalar-value ranges as {@code (ownerSlot, first, last)} triples. */
+    private int[] sidebarHidden = new int[SIDEBAR_HIDDEN_RANGES_MAX * 3];
+    private int[] sidebarHiddenNext = new int[SIDEBAR_HIDDEN_RANGES_MAX * 3];
+    private int sidebarHiddenCount;
+    private int sidebarHiddenNextCount;
+    /** Immutable {@code (first, last)} snapshot for the active frame (empty when inactive). */
+    private volatile int[] activeSidebarSnapshot = EMPTY_INTS;
 
     Mc264ClientText(Mc264Adapter adapter, Mc264PlayerTab playerTab) {
         this.adapter = adapter;
@@ -135,6 +148,130 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Releases cached skin state and any live GPU readback targets when on the render thread. */
     void closeSkins(boolean onRenderThread) {
         skins.close(onRenderThread);
+    }
+
+    /** Returns {@code true} when {@code first..=last} is an ordered range of Unicode scalar values (no surrogates). */
+    static boolean isValidSidebarCharRange(int first, int last) {
+        if (first < 0 || first > last || last > Character.MAX_CODE_POINT) {
+            return false;
+        }
+        return first > Character.MAX_SURROGATE || last < Character.MIN_SURROGATE;
+    }
+
+    /** Clears active and queued per-frame sidebar character filter ranges (on disconnect, level drop, close, or uninstall). */
+    synchronized void clearSidebarHidden() {
+        sidebarHiddenCount = 0;
+        sidebarHiddenNextCount = 0;
+        activeSidebarSnapshot = EMPTY_INTS;
+    }
+
+    /** Removes only {@code ownerSlot}'s active and queued sidebar character ranges (on unload, disable, or quarantine). */
+    synchronized void clearSidebarHiddenForSlot(int ownerSlot) {
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS) {
+            return;
+        }
+        int newActive = compactWithoutOwner(sidebarHidden, sidebarHiddenCount, ownerSlot);
+        if (newActive != sidebarHiddenCount) {
+            sidebarHiddenCount = newActive;
+            activeSidebarSnapshot = buildRangeSnapshot(sidebarHidden, sidebarHiddenCount);
+        }
+        sidebarHiddenNextCount = compactWithoutOwner(sidebarHiddenNext, sidebarHiddenNextCount, ownerSlot);
+    }
+
+    /** Promotes sidebar character ranges queued during the previous frame to active for the frame starting now. */
+    synchronized void beginFrame() {
+        if (sidebarHiddenCount == 0 && sidebarHiddenNextCount == 0) {
+            return;
+        }
+        int[] next = sidebarHiddenNext;
+        sidebarHiddenNext = sidebarHidden;
+        sidebarHidden = next;
+        sidebarHiddenCount = sidebarHiddenNextCount;
+        sidebarHiddenNextCount = 0;
+        activeSidebarSnapshot = buildRangeSnapshot(sidebarHidden, sidebarHiddenCount);
+    }
+
+    synchronized boolean hideSidebarChars(int ownerSlot, int first, int last) {
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || !isValidSidebarCharRange(first, last)) {
+            return false;
+        }
+        for (int i = 0, off = 0; i < sidebarHiddenNextCount; i++, off += 3) {
+            if (sidebarHiddenNext[off] == ownerSlot
+                && sidebarHiddenNext[off + 1] == first
+                && sidebarHiddenNext[off + 2] == last) {
+                return true;
+            }
+        }
+        if (sidebarHiddenNextCount >= SIDEBAR_HIDDEN_RANGES_MAX) {
+            return false;
+        }
+        int off = sidebarHiddenNextCount * 3;
+        sidebarHiddenNext[off] = ownerSlot;
+        sidebarHiddenNext[off + 1] = first;
+        sidebarHiddenNext[off + 2] = last;
+        sidebarHiddenNextCount++;
+        return true;
+    }
+
+    /** Lock-free, zero-allocation fast-path check for whether any sidebar character range is active this frame. */
+    boolean hidesSidebarChars() {
+        return activeSidebarSnapshot.length > 0;
+    }
+
+    /** Returns {@code line} without the hidden sidebar characters of the active frame. */
+    FormattedCharSequence filterSidebarLine(FormattedCharSequence line) {
+        if (line == null) {
+            return FormattedCharSequence.EMPTY;
+        }
+        // Immutable per-frame snapshot because GuiGraphicsExtractor draws after the next frame may swap ranges.
+        final int[] ranges = activeSidebarSnapshot;
+        if (ranges.length == 0) {
+            return line;
+        }
+        return sink -> {
+            final int[] outPos = { 0 };
+            return line.accept((pos, style, codePoint) ->
+                isInRanges(ranges, codePoint) || sink.accept(outPos[0]++, style, codePoint));
+        };
+    }
+
+    private static int compactWithoutOwner(int[] triples, int count, int ownerSlot) {
+        int dst = 0;
+        for (int i = 0; i < count; i++) {
+            int s = i * 3;
+            if (triples[s] != ownerSlot) {
+                if (dst != i) {
+                    int d = dst * 3;
+                    triples[d] = triples[s];
+                    triples[d + 1] = triples[s + 1];
+                    triples[d + 2] = triples[s + 2];
+                }
+                dst++;
+            }
+        }
+        return dst;
+    }
+
+    private static int[] buildRangeSnapshot(int[] triples, int count) {
+        if (count == 0) {
+            return EMPTY_INTS;
+        }
+        int[] snap = new int[count * 2];
+        for (int i = 0; i < count; i++) {
+            snap[i * 2] = triples[i * 3 + 1];
+            snap[i * 2 + 1] = triples[i * 3 + 2];
+        }
+        return snap;
+    }
+
+    private static boolean isInRanges(int[] ranges, int codePoint) {
+        for (int i = 0; i < ranges.length; i += 2) {
+            if (codePoint >= ranges[i] && codePoint <= ranges[i + 1]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     Mc264PlayerSkins skins() {
@@ -330,6 +467,23 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
                 return HostQueryCodec.ERR_NOT_FOUND;
             }
             return skins.handle(mc, in, out);
+        }
+        if (op == HostQueryCodec.OP_HIDE_SIDEBAR_CHARS) {
+            if (in == null || out == null
+                || in.length != HostQueryCodec.HIDE_SIDEBAR_CHARS_REQ_BYTES
+                || out.length < 1
+                || (adapter != null && adapter.hostRuntime().isDedicatedServer())) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread()) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            int ownerSlot = Mc264ServerMenu.le32(in, 0);
+            int first = Mc264ServerMenu.le32(in, 4);
+            int last = Mc264ServerMenu.le32(in, 8);
+            out[0] = (byte) (hideSidebarChars(ownerSlot, first, last) ? 1 : 0);
+            return 1L;
         }
         if (op != HostQueryCodec.OP_CLIENT_TEXT
             || in == null || out == null

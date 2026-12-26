@@ -543,6 +543,7 @@ test "every operation keeps its number" {
         OP_UI_SCOREBOARD, OP_UI_CLIENT_OPTION,
         OP_UI_CLIENT_SESSION,
         OP_UI_PLAYER_SKIN,
+        OP_UI_HIDE_SIDEBAR_CHARS,
     ])
     check_opcodes(abi_vtable.SVC_GPU, [
         OP_GPU_MESH_REGISTER, OP_GPU_MESH_DRAW_INSTANCED, OP_GPU_BONES_UPLOAD, OP_GPU_PARTICLES_DRAW, OP_GPU_SET_CAMERA,

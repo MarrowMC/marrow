@@ -139,6 +139,11 @@ public final class HostQueryCodec {
     public static final int OP_CLIENT_OPTION = 47;
     /** Client: read the 64x64 RGBA8 skin of one listed or signed-in player (model byte + pixels). */
     public static final int OP_PLAYER_SKIN = 48;
+    /** Client: omit one Unicode scalar-value range from the vanilla sidebar next frame (12-byte req, 1-byte bool resp). */
+    public static final int OP_HIDE_SIDEBAR_CHARS = 49;
+
+    /** Request byte size for {@link #OP_HIDE_SIDEBAR_CHARS}: {@code owner_slot: u32, first: u32, last: u32}. */
+    public static final int HIDE_SIDEBAR_CHARS_REQ_BYTES = 12;
 
     /** Request byte size for {@link #OP_PLAYER_SKIN}: {@code uuid_hi: u64, uuid_lo: u64}. */
     public static final int PLAYER_SKIN_REQ_BYTES = 16;

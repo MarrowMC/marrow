@@ -239,10 +239,114 @@ public final class Mc264TooltipBridgeTest {
             checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, req, out), "reject source 255");
             checkEq(0, Mc264ClientText.encodeRuns(List.of()).totalBytes(), "empty lines -> 0");
             runHiddenMessageChecks();
+            runHideSidebarCharsChecks();
             runScoreboardChecks(ct);
             runClientOptionChecks(ct);
             runPlayerSkinChecks(ct);
             return checks;
+        }
+
+        private static void runHideSidebarCharsChecks() {
+            Mc264ClientText sidebar = new Mc264ClientText(null, null);
+            int op = HostQueryCodec.OP_HIDE_SIDEBAR_CHARS;
+            byte[] req = new byte[HostQueryCodec.HIDE_SIDEBAR_CHARS_REQ_BYTES];
+            byte[] out = new byte[1];
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, sidebar.handle(op, null, out), "sidebar-hide: reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, sidebar.handle(op, req, null), "sidebar-hide: reject null out");
+            for (int len : new int[] {0, 8, 11, 13}) {
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, sidebar.handle(op, new byte[len], out),
+                    "sidebar-hide: reject request of " + len);
+            }
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, sidebar.handle(op, req, new byte[0]), "sidebar-hide: reject short out");
+
+            // Scalar-value and ownerSlot validation (including UTF-16 surrogates 0xD800..0xDFFF).
+            check(sidebar.hideSidebarChars(1, 0xE000, 0xE001), "sidebar-hide: valid BMP PUA range accepted");
+            check(sidebar.hideSidebarChars(1, 0xE000, 0xE001), "sidebar-hide: duplicate same-slot range deduplicated");
+            check(sidebar.hideSidebarChars(1, 0x1F600, 0x10FFFF), "sidebar-hide: supplementary range accepted");
+            check(!sidebar.hideSidebarChars(1, 0xE001, 0xE000), "sidebar-hide: reversed range refused");
+            check(!sidebar.hideSidebarChars(1, -1, 0), "sidebar-hide: negative first refused");
+            check(!sidebar.hideSidebarChars(1, 0, -1), "sidebar-hide: negative last refused");
+            check(!sidebar.hideSidebarChars(1, 0xE000, Character.MAX_CODE_POINT + 1), "sidebar-hide: >MAX_CODE_POINT refused");
+            check(!sidebar.hideSidebarChars(1, 0xD800, 0xD800), "sidebar-hide: high surrogate refused");
+            check(!sidebar.hideSidebarChars(1, 0xDFFF, 0xDFFF), "sidebar-hide: low surrogate refused");
+            check(!sidebar.hideSidebarChars(1, 0xD7FF, 0xD800), "sidebar-hide: range ending in surrogate refused");
+            check(!sidebar.hideSidebarChars(1, 0xDFFF, 0xE000), "sidebar-hide: range starting in surrogate refused");
+            check(!sidebar.hideSidebarChars(1, 0xD000, 0xE000), "sidebar-hide: range spanning surrogates refused");
+            check(!sidebar.hideSidebarChars(-1, 0xE000, 0xE000), "sidebar-hide: negative slot refused");
+            check(!sidebar.hideSidebarChars(com.marrow.hostcore.ClientMediaCodec.MAX_MOD_SLOTS, 0xE000, 0xE000),
+                "sidebar-hide: OOB slot refused");
+            check(!sidebar.hidesSidebarChars(), "sidebar-hide: queued range waits for next frame");
+
+            net.minecraft.network.chat.Style bold = net.minecraft.network.chat.Style.EMPTY.withBold(true);
+            net.minecraft.util.FormattedCharSequence passthrough =
+                net.minecraft.util.FormattedCharSequence.forward("ok", net.minecraft.network.chat.Style.EMPTY);
+            check(sidebar.filterSidebarLine(passthrough) == passthrough,
+                "sidebar-hide: inactive frame returns sequence unchanged");
+            check(sidebar.filterSidebarLine(null) == net.minecraft.util.FormattedCharSequence.EMPTY,
+                "sidebar-hide: null sequence returns EMPTY");
+
+            sidebar.beginFrame();
+            check(sidebar.hidesSidebarChars(), "sidebar-hide: beginFrame activates queued ranges");
+            net.minecraft.util.FormattedCharSequence line =
+                sidebar.filterSidebarLine(net.minecraft.util.FormattedCharSequence.forward("\uE001a\uE000b\uE002", bold));
+            // Real UTF-16 surrogate pair for U+1F600 through FormattedCharSequence.forward.
+            net.minecraft.util.FormattedCharSequence supp =
+                sidebar.filterSidebarLine(net.minecraft.util.FormattedCharSequence.forward("x\uD83D\uDE00y", bold));
+            // Next frame replaces active ranges; already-built sequences keep their immutable snapshot.
+            sidebar.beginFrame();
+            check(!sidebar.hidesSidebarChars(), "sidebar-hide: ranges last one frame");
+            StringBuilder shown = new StringBuilder();
+            java.util.List<Integer> positions = new java.util.ArrayList<>();
+            boolean[] stylesOk = { true };
+            line.accept((pos, style, cp) -> {
+                positions.add(pos);
+                if (!style.isBold()) stylesOk[0] = false;
+                return shown.appendCodePoint(cp) != null;
+            });
+            checkEq("ab\uE002", shown.toString(), "sidebar-hide: hidden BMP chars omitted on deferred draw");
+            checkEq(List.of(0, 1, 2), positions, "sidebar-hide: surviving positions re-indexed from 0");
+            check(stylesOk[0], "sidebar-hide: style preserved");
+            StringBuilder suppShown = new StringBuilder();
+            supp.accept((pos, style, cp) -> suppShown.appendCodePoint(cp) != null);
+            checkEq("xy", suppShown.toString(), "sidebar-hide: hidden supplementary surrogate pair omitted");
+
+            // Per-slot ownership: clearing slot 1 keeps slot 2's identical and distinct ranges (active and queued).
+            check(sidebar.hideSidebarChars(1, 0xE000, 0xE000), "sidebar-hide: slot 1 shared");
+            check(sidebar.hideSidebarChars(1, 0xE001, 0xE001), "sidebar-hide: slot 1 unique");
+            check(sidebar.hideSidebarChars(2, 0xE000, 0xE000), "sidebar-hide: slot 2 shared");
+            check(sidebar.hideSidebarChars(2, 0xE002, 0xE002), "sidebar-hide: slot 2 unique");
+            sidebar.beginFrame();
+            check(sidebar.hideSidebarChars(1, 0xE010, 0xE010), "sidebar-hide: slot 1 queued");
+            check(sidebar.hideSidebarChars(2, 0xE011, 0xE011), "sidebar-hide: slot 2 queued");
+            sidebar.clearSidebarHiddenForSlot(1);
+            StringBuilder afterSlot1 = new StringBuilder();
+            sidebar.filterSidebarLine(net.minecraft.util.FormattedCharSequence.forward(
+                "\uE000\uE001\uE002z", net.minecraft.network.chat.Style.EMPTY))
+                .accept((pos, style, cp) -> afterSlot1.appendCodePoint(cp) != null);
+            checkEq("\uE001z", afterSlot1.toString(), "sidebar-hide: clearing slot 1 preserves slot 2 active ranges");
+            sidebar.beginFrame();
+            StringBuilder nextAfterSlot1 = new StringBuilder();
+            sidebar.filterSidebarLine(net.minecraft.util.FormattedCharSequence.forward(
+                "\uE010\uE011z", net.minecraft.network.chat.Style.EMPTY))
+                .accept((pos, style, cp) -> nextAfterSlot1.appendCodePoint(cp) != null);
+            checkEq("\uE010z", nextAfterSlot1.toString(), "sidebar-hide: clearing slot 1 preserves slot 2 queued ranges");
+            sidebar.clearSidebarHiddenForSlot(2);
+            check(!sidebar.hidesSidebarChars(), "sidebar-hide: clearing last owner deactivates filter");
+
+            // 64-range cap (distinct ranges, plus same-slot duplicate still succeeds at cap).
+            for (int i = 0; i < Mc264ClientText.SIDEBAR_HIDDEN_RANGES_MAX; i++) {
+                check(sidebar.hideSidebarChars(3, 0xE000 + i, 0xE000 + i), "sidebar-hide: range fits up to max");
+            }
+            check(sidebar.hideSidebarChars(3, 0xE000, 0xE000), "sidebar-hide: duplicate fits at cap");
+            check(!sidebar.hideSidebarChars(3, 0xE100, 0xE100), "sidebar-hide: range count is bounded at 64");
+
+            // clearSidebarHidden clears both active and queued next-frame ranges.
+            sidebar.beginFrame();
+            check(sidebar.hideSidebarChars(3, 0xE000, 0xE000), "sidebar-hide: queue range for next frame");
+            sidebar.clearSidebarHidden();
+            check(!sidebar.hidesSidebarChars(), "sidebar-hide: clearSidebarHidden drops active ranges");
+            sidebar.beginFrame();
+            check(!sidebar.hidesSidebarChars(), "sidebar-hide: clearSidebarHidden drops queued ranges");
         }
 
         private static void runPlayerSkinChecks(Mc264ClientText ct) {

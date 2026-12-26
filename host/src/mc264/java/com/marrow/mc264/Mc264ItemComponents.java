@@ -190,7 +190,7 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
         this.clientMenuHandler = handler;
     }
 
-    /** Installs or clears the client-only text, chat-hide, scoreboard, option, and skin {@link HostQueryCodec.Handler} (ops 44..48). */
+    /** Installs or clears the client-only text, chat-hide, scoreboard, option, skin, and sidebar-filter {@link HostQueryCodec.Handler} (ops 44..49). */
     void setClientTextHandler(HostQueryCodec.Handler handler) {
         this.clientTextHandler = handler;
     }
@@ -290,7 +290,8 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
                  HostQueryCodec.OP_HIDE_CLIENT_MESSAGE,
                  HostQueryCodec.OP_SCOREBOARD,
                  HostQueryCodec.OP_CLIENT_OPTION,
-                 HostQueryCodec.OP_PLAYER_SKIN -> {
+                 HostQueryCodec.OP_PLAYER_SKIN,
+                 HostQueryCodec.OP_HIDE_SIDEBAR_CHARS -> {
                 HostQueryCodec.Handler h = this.clientTextHandler;
                 yield h != null ? h.handle(op, in, out) : HostQueryCodec.ERR_NOT_FOUND;
             }

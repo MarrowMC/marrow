@@ -17205,7 +17205,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-781.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0B1596A81E03676DL, 0L, 5141, "0.3.14"),
             HostAbi.MC_26_4_1, true).ok(), "i1209: prior 781-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 164, "i1209: at least 164 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-782.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2B7B0B6020651815L, 0L, 5141, "0.3.14"),
+            HostAbi.MC_26_4_1, true).ok(), "i1187: prior 782-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 165, "i1187: at least 165 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -17218,6 +17221,7 @@ public final class HostCoreRuntimeTest {
         checkEq(46, HostQueryCodec.OP_SCOREBOARD, "i1181: HostQueryCodec.OP_SCOREBOARD == 46");
         checkEq(47, HostQueryCodec.OP_CLIENT_OPTION, "i1184: HostQueryCodec.OP_CLIENT_OPTION == 47");
         checkEq(48, HostQueryCodec.OP_PLAYER_SKIN, "i1186: HostQueryCodec.OP_PLAYER_SKIN == 48");
+        checkEq(49, HostQueryCodec.OP_HIDE_SIDEBAR_CHARS, "i1187: HostQueryCodec.OP_HIDE_SIDEBAR_CHARS == 49");
         checkEq(11, ScreenMetaCodec.ACT_CLIENT_SESSION, "i1185: ScreenMetaCodec.ACT_CLIENT_SESSION == 11");
         checkEq(45, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE, "i1171: SYNC_OP_COPPER_GOLEM_WEATHER_STATE == 45");
         checkEq(46, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_IS_WAXED, "i1171: SYNC_OP_COPPER_GOLEM_IS_WAXED == 46");

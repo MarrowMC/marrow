@@ -4171,6 +4171,15 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         wire.put_u64_le(mut req, 0u64, seq)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_HIDE_CLIENT_MESSAGE, req)
     }
+    fn hide_sidebar_chars(first: u32, last: u32) -> bool {
+        if !sidebar_char_range_valid(first, last) {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u32_le(mut req, 0u64, first)
+        wire.put_u32_le(mut req, 4u64, last)
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_HIDE_SIDEBAR_CHARS, req)
+    }
     fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
         bmod_call_client_text(ctx, OP_UI_CLIENT_TEXT, source, index, mut out)
     }

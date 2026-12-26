@@ -9133,6 +9133,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64 && sim_hide_client_message_locked(mut st, seq)
         })
     }
+    fn hide_sidebar_chars(first: u32, last: u32) -> bool {
+        if !sidebar_char_range_valid(first, last) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64 && sim_hide_sidebar_chars_locked(mut st, first, last)
+        })
+    }
     fn player_skin(uuid_hi: u64, uuid_lo: u64, mut rgba: [u8]) -> u8 {
         if rgba.len() < PLAYER_SKIN_BYTES { return PLAYER_SKIN_NONE }
         let (model, data): (u8, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (u8, Vec<u8>)>(s, |mut st: SimState| -> (u8, Vec<u8>) {
@@ -13610,6 +13618,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hud.msg_head = 0u64
         st.hud.msg_len = 0u64
         st.hidden_messages.clear()
+        st.hidden_sidebar_chars.clear()
         let i: u64 = 0u64
         while i < st.client_texts.len() {
             if st.client_texts[i].source >= SIM_TEXT_SCOREBOARD { st.client_texts[i].runs.clear() }

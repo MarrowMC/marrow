@@ -139,6 +139,10 @@ public final class ClientTextTest {
         }
         check(calls.contains("com/marrow/mc264/Mc264ItemComponents.setClientTextHandler"),
             "Mc264Adapter wires Mc264ItemComponents.setClientTextHandler");
+        check(calls.contains("com/marrow/mc264/Mc264ClientText.beginFrame"),
+            "Mc264Adapter advances sidebar char filter in onFrameBegin");
+        check(calls.contains("com/marrow/mc264/Mc264ClientText.clearSidebarHidden"),
+            "Mc264Adapter clears sidebar char filter on lifecycle teardown");
 
         // Security and zero-reflection bytecode audit for Ui.client_text (Mc264ClientText).
         Set<String> ctCalls = new HashSet<>();
@@ -201,6 +205,39 @@ public final class ClientTextTest {
             "Mc264ClientText reads Display.TextDisplay via TextDisplayAccess.marrow$getText");
         check(ctCalls.contains("com/marrow/mc264/Mc264TooltipBridge.styledHoverNameSuppressed"),
             "Mc264ClientText reads item hover names with tooltip hooks suppressed");
+
+        // Mc264HudPhases.drawSidebarText is visual-only: filters via filterSidebarLine and forwards to GuiGraphicsExtractor.text.
+        Set<String> sidebarDrawCalls = new HashSet<>();
+        for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(dir.resolve("Mc264HudPhases.class"))).methods()) {
+            if ("drawSidebarText".equals(method.methodName().stringValue()) && method.code().isPresent()) {
+                for (CodeElement element : method.code().get()) {
+                    if (element instanceof InvokeInstruction call) {
+                        sidebarDrawCalls.add(call.owner().asInternalName() + "." + call.name().stringValue());
+                    }
+                }
+            }
+        }
+        check(sidebarDrawCalls.contains("com/marrow/mc264/Mc264ClientText.filterSidebarLine"),
+            "Mc264HudPhases.drawSidebarText filters through Mc264ClientText.filterSidebarLine");
+        check(sidebarDrawCalls.contains("net/minecraft/client/gui/GuiGraphicsExtractor.text"),
+            "Mc264HudPhases.drawSidebarText forwards to GuiGraphicsExtractor.text");
+        for (String call : sidebarDrawCalls) {
+            check(!call.startsWith("net/minecraft/world/scores/"),
+                "Mc264HudPhases.drawSidebarText never touches Scoreboard/Objective/PlayerTeam: " + call);
+        }
+        boolean hooksClearsSidebarSlot = false;
+        for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(dir.resolve("Mc264ScreenHooks.class"))).methods()) {
+            if ("drainActions".equals(method.methodName().stringValue()) && method.code().isPresent()) {
+                for (CodeElement element : method.code().get()) {
+                    if (element instanceof InvokeInstruction call
+                        && "com/marrow/mc264/Mc264ClientText".equals(call.owner().asInternalName())
+                        && "clearSidebarHiddenForSlot".equals(call.name().stringValue())) {
+                        hooksClearsSidebarSlot = true;
+                    }
+                }
+            }
+        }
+        check(hooksClearsSidebarSlot, "Mc264ScreenHooks.drainActions clears sidebar filter per slot");
 
         // Mc264TooltipBridge.resolve must guard against active native dispatch so upcalls never poison nameCache.
         Path tbClass = dir.resolve("Mc264TooltipBridge.class");
@@ -459,6 +496,8 @@ public final class ClientTextTest {
         check(HostQueryCodec.OP_SCOREBOARD == 46, "OP_SCOREBOARD == 46");
         check(HostQueryCodec.OP_CLIENT_OPTION == 47, "OP_CLIENT_OPTION == 47");
         check(HostQueryCodec.OP_PLAYER_SKIN == 48, "OP_PLAYER_SKIN == 48");
+        check(HostQueryCodec.OP_HIDE_SIDEBAR_CHARS == 49, "OP_HIDE_SIDEBAR_CHARS == 49");
+        check(HostQueryCodec.HIDE_SIDEBAR_CHARS_REQ_BYTES == 12, "HIDE_SIDEBAR_CHARS_REQ_BYTES == 12");
         check(HostQueryCodec.PLAYER_SKIN_REQ_BYTES == 16, "PLAYER_SKIN_REQ_BYTES == 16");
         check(HostQueryCodec.PLAYER_SKIN_REPLY_BYTES == 16_385, "PLAYER_SKIN_REPLY_BYTES == 16385");
         check(HostQueryCodec.PLAYER_SKIN_REPLY_BYTES <= HostQueryCodec.MAX_BUFFER_BYTES,
