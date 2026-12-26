@@ -17193,7 +17193,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-777.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFF541E69427F3C2BL, 0L, 5141, "0.3.14"),
             HostAbi.MC_26_4_1, true).ok(), "i1185: prior 777-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 160, "i1185: at least 160 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-778.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x7DF47DB2147D6F30L, 0L, 5141, "0.3.14"),
+            HostAbi.MC_26_4_1, true).ok(), "i1207: prior 778-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 161, "i1207: at least 161 compatible ABI v4 hashes");
         checkEq(44, HostQueryCodec.OP_CLIENT_TEXT, "i1179: HostQueryCodec.OP_CLIENT_TEXT == 44");
         checkEq(45, HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, "i1180: HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45");
         checkEq(46, HostQueryCodec.OP_SCOREBOARD, "i1181: HostQueryCodec.OP_SCOREBOARD == 46");
@@ -17293,6 +17296,11 @@ public final class HostCoreRuntimeTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_TRIAL_SPAWNER_COOLDOWN_TICKS), "i1170: HC_TRIAL_SPAWNER_COOLDOWN_TICKS in range");
         checkEq(16, HostCallCodec.TRIAL_SPAWNER_COOLDOWN_TICKS_REQ_WIRE_BYTES, "i1170: TRIAL_SPAWNER_COOLDOWN_TICKS_REQ_WIRE_BYTES == 16");
         checkEq(5, HostCallCodec.TRIAL_SPAWNER_COOLDOWN_TICKS_RESP_WIRE_BYTES, "i1170: TRIAL_SPAWNER_COOLDOWN_TICKS_RESP_WIRE_BYTES == 5");
+        checkEq(183, HostCallCodec.HC_COMPARATOR_OUTPUT_SIGNAL, "i1207: HC_COMPARATOR_OUTPUT_SIGNAL == 183");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_COMPARATOR_OUTPUT_SIGNAL), "i1207: HC_COMPARATOR_OUTPUT_SIGNAL in range");
+        checkEq(16, HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_REQ_WIRE_BYTES, "i1207: COMPARATOR_OUTPUT_SIGNAL_REQ_WIRE_BYTES == 16");
+        checkEq(2, HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES, "i1207: COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES == 2");
+        checkEq(15, HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_MAX, "i1207: COMPARATOR_OUTPUT_SIGNAL_MAX == 15");
         checkEq(182, HostCallCodec.HC_CLIENT_CLIP, "i1201: HC_CLIENT_CLIP == 182");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_CLIP), "i1201: HC_CLIENT_CLIP in range");
         checkEq(54, HostCallCodec.CLIENT_CLIP_REQ_WIRE_BYTES, "i1201: req == 54");

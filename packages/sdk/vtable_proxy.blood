@@ -7335,6 +7335,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_trial_spawner_cooldown_ticks_locked(st, dim, x, y, z)
         })
     }
+    fn comparator_output_signal(dim: i32, x: i32, y: i32, z: i32) -> Option<u8> {
+        std.sync.Shared.with_mutex<SimState, Option<u8>>(s, |mut st: SimState| -> Option<u8> {
+            sim_comparator_output_signal_locked(st, dim, x, y, z)
+        })
+    }
     fn sign_is_waxed(dim: i32, x: i32, y: i32, z: i32) -> Option<bool> {
         std.sync.Shared.with_mutex<SimState, Option<bool>>(s, |mut st: SimState| -> Option<bool> {
             sim_sign_is_waxed_locked(st, dim, x, y, z)

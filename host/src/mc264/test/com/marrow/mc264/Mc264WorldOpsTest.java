@@ -338,6 +338,7 @@ public final class Mc264WorldOpsTest {
         testContainerNamePure();
         testCampfireInfoPure();
         testTrialSpawnerCooldownPure();
+        testComparatorOutputSignalPure();
         testSignIsWaxedPure();
         testChunkTicketsPure();
         testPlayerItemCooldownPure();
@@ -351,6 +352,7 @@ public final class Mc264WorldOpsTest {
             PlayerItemCooldownBootstrapChecks.run();
             CampfireInfoBootstrapChecks.run();
             TrialSpawnerCooldownBootstrapChecks.run();
+            ComparatorOutputSignalBootstrapChecks.run();
             BlockDestroyInfoBootstrapChecks.run();
             ClientClipBootstrapChecks.run();
             SignIsWaxedBootstrapChecks.run();
@@ -4592,6 +4594,460 @@ public final class Mc264WorldOpsTest {
                 out[0] = 9;
                 checkAbsent(Mc264BlockOps.handleHostCall(ad, op, reqNormal, 16, out, respBytes),
                     out, "TS stopped");
+            } finally {
+                rt.shutdown();
+                try {
+                    java.nio.file.Files.deleteIfExists(tmpDir);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+            }
+        }
+    }
+
+    private static byte[] comparatorOutputReq(int dim, int x, int y, int z) {
+        byte[] req = new byte[com.marrow.hostcore.HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_REQ_WIRE_BYTES];
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 0, dim);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 4, x);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 8, y);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 12, z);
+        return req;
+    }
+
+    private static void testComparatorOutputSignalPure() {
+        final int op = com.marrow.hostcore.HostCallCodec.HC_COMPARATOR_OUTPUT_SIGNAL;
+        final int respBytes = com.marrow.hostcore.HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES;
+        checkEq(183, op, "HC_COMPARATOR_OUTPUT_SIGNAL == 183");
+        check(com.marrow.hostcore.HostCallCodec.isHostCallOp(op), "HC_COMPARATOR_OUTPUT_SIGNAL in HostCallCodec range");
+        checkEq(16, com.marrow.hostcore.HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_REQ_WIRE_BYTES, "CO req wire bytes == 16");
+        checkEq(2, respBytes, "CO resp wire bytes == 2");
+        checkEq(15, com.marrow.hostcore.HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_MAX, "CO max == 15");
+
+        byte[] req = comparatorOutputReq(0, 1, 64, 2);
+        byte[] out = new byte[respBytes];
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, null, 16, out, out.length), "CO null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, req, 16, null, out.length), "CO null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, req, 15, out, out.length), "CO short inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, new byte[17], 17, out, out.length), "CO long inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, new byte[8], 16, out, out.length), "CO short in backing");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.handleHostCall(null, op, req, 16, out, 0), "CO outCap == 0");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.handleHostCall(null, op, req, 16, new byte[1], 2), "CO short out backing");
+        out[0] = 9;
+        checkEq(1, Mc264PortBeOps.handleHostCall(null, op, req, 16, out, out.length), "CO null adapter len");
+        checkEq(0, out[0], "CO null adapter absent");
+
+        check(Mc264PortBeOps.resolveComparator(null, null) == null, "CO resolve null level");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.encodeComparatorOutputSignal(null, null, 1), "CO encode null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.encodeComparatorOutputSignal(null, out, 0), "CO encode outCap 0");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.encodeComparatorOutputSignal(null, new byte[1], 2), "CO encode short out backing");
+        out[0] = 7;
+        checkEq(1, Mc264PortBeOps.encodeComparatorOutputSignal(null, out, 1), "CO encode null be len");
+        checkEq(0, out[0], "CO encode null be absent");
+
+        // Verify 26.4.1 ComparatorBlockEntity exposes public getOutputSignal()I and does not sync to clients.
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getClassLoader()
+            .getResourceAsStream("net/minecraft/world/level/block/entity/ComparatorBlockEntity.class")) {
+            check(is != null, "CO ComparatorBlockEntity.class readable");
+            java.lang.classfile.ClassModel cbe = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean hasPublicGetter = cbe.methods().stream().anyMatch(mm ->
+                "getOutputSignal".equals(mm.methodName().stringValue())
+                    && "()I".equals(mm.methodType().stringValue())
+                    && mm.flags().has(java.lang.reflect.AccessFlag.PUBLIC));
+            boolean overridesSync = cbe.methods().stream().anyMatch(mm -> {
+                String n = mm.methodName().stringValue();
+                return "getUpdatePacket".equals(n) || "getUpdateTag".equals(n);
+            });
+            check(hasPublicGetter, "CO ComparatorBlockEntity.getOutputSignal()I is public");
+            check(!overridesSync, "CO ComparatorBlockEntity does not override getUpdatePacket/getUpdateTag");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("[Mc264WorldOpsTest] CO ComparatorBlockEntity audit failed", e);
+        }
+
+        // Bytecode audit: non-blocking, CHECK-only, reflection-free, NBT-free, neighbor-update-free, mutation-free.
+        try (java.io.InputStream is = Mc264PortBeOps.class.getResourceAsStream("Mc264PortBeOps.class")) {
+            check(is != null, "CO Mc264PortBeOps.class readable");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            java.util.Set<String> forbidden = java.util.Set.of(
+                "getChunk", "getChunkAt", "getUpdateTag", "getUpdatePacket",
+                "saveAdditional", "loadAdditional", "setOutputSignal", "setChanged",
+                "setBlock", "updateNeighborsAt", "updateNeighbourForOutputSignal",
+                "neighborChanged", "refreshOutputState", "calculateOutputSignal",
+                "getAnalogOutputSignal", "getSignal", "getDirectSignal", "scheduleTick"
+            );
+            boolean sawGetChunkNow = false;
+            boolean sawCheckType = false;
+            boolean sawGetOutputSignal = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"resolveComparator".equals(mn)
+                    && !"encodeComparatorOutputSignal".equals(mn)
+                    && !"hcComparatorOutputSignal".equals(mn)) {
+                    continue;
+                }
+                for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        String name = ii.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/"), "CO no reflection in " + mn + ": " + owner);
+                        check(!forbidden.contains(name)
+                                && !name.startsWith("saveCustom")
+                                && !name.startsWith("saveWith"),
+                            "CO forbidden call in " + mn + ": " + owner + "." + name);
+                        if ("getChunkNow".equals(name)) sawGetChunkNow = true;
+                        if ("getOutputSignal".equals(name)
+                            && "net/minecraft/world/level/block/entity/ComparatorBlockEntity".equals(owner)) {
+                            sawGetOutputSignal = true;
+                        }
+                    } else if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+                        if ("net/minecraft/world/level/chunk/LevelChunk$EntityCreationType"
+                                .equals(fi.owner().asInternalName())) {
+                            check("CHECK".equals(fi.name().stringValue()),
+                                "CO must only use EntityCreationType.CHECK, saw " + fi.name().stringValue());
+                            sawCheckType = true;
+                        }
+                    }
+                }
+            }
+            check(sawGetChunkNow, "CO resolveComparator uses getChunkNow");
+            check(sawCheckType, "CO resolveComparator uses EntityCreationType.CHECK");
+            check(sawGetOutputSignal, "CO encode invokes ComparatorBlockEntity.getOutputSignal");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("[Mc264WorldOpsTest] CO bytecode audit failed", e);
+        }
+    }
+
+    private static final class ComparatorOutputSignalBootstrapChecks {
+        private ComparatorOutputSignalBootstrapChecks() {}
+
+        private static final class StubChunk extends net.minecraft.world.level.chunk.LevelChunk {
+            Map<net.minecraft.core.BlockPos, BlockState> states;
+            Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.entity.BlockEntity> bes;
+            boolean empty;
+
+            StubChunk() {
+                super(null, null);
+            }
+
+            @Override
+            public boolean isEmpty() {
+                return empty;
+            }
+
+            @Override
+            public BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return states.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            }
+
+            @Override
+            public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(
+                net.minecraft.core.BlockPos pos,
+                net.minecraft.world.level.chunk.LevelChunk.EntityCreationType type
+            ) {
+                check(type == net.minecraft.world.level.chunk.LevelChunk.EntityCreationType.CHECK,
+                    "CO must use EntityCreationType.CHECK");
+                return bes.get(pos);
+            }
+        }
+
+        private static final class StubChunkCache extends net.minecraft.server.level.ServerChunkCache {
+            Map<Long, net.minecraft.world.level.chunk.LevelChunk> loaded;
+
+            StubChunkCache() {
+                super(null, null, null, null, null, null, 0, 0, false, null);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkNow(int cx, int cz) {
+                return loaded.get(net.minecraft.world.level.ChunkPos.pack(cx, cz));
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.ChunkAccess getChunk(
+                int cx, int cz, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load
+            ) {
+                throw new AssertionError("CO unexpected synchronous getChunk(" + cx + ", " + cz + ")");
+            }
+        }
+
+        private static final class StubLevel extends net.minecraft.server.level.ServerLevel {
+            StubChunkCache cache;
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimKey;
+            int blockEntityChangedCalls;
+            int neighborUpdateCalls;
+
+            StubLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override public net.minecraft.server.level.ServerChunkCache getChunkSource() { return cache; }
+            @Override public net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension() { return dimKey; }
+            @Override public int getMinY() { return -64; }
+            @Override public int getHeight() { return 384; }
+
+            @Override
+            public void blockEntityChanged(net.minecraft.core.BlockPos pos) {
+                blockEntityChangedCalls++;
+            }
+
+            @Override
+            public void updateNeighbourForOutputSignal(net.minecraft.core.BlockPos pos, Block block) {
+                neighborUpdateCalls++;
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkAt(net.minecraft.core.BlockPos pos) {
+                throw new AssertionError("CO unexpected getChunkAt(" + pos + ")");
+            }
+        }
+
+        private static final class StubServer extends net.minecraft.server.dedicated.DedicatedServer {
+            net.minecraft.core.RegistryAccess.Frozen regAccess;
+
+            StubServer() {
+                super(null, null, null, null, java.util.Optional.empty(), null, null, null, null, null);
+            }
+
+            @Override
+            public net.minecraft.core.RegistryAccess.Frozen registryAccess() {
+                return regAccess;
+            }
+        }
+
+        private static void checkAbsent(int len, byte[] out, String label) {
+            checkEq(1, len, label + " len");
+            checkEq(0, out[0] & 0xFF, label + " absent tag");
+        }
+
+        private static void checkPresent(int len, byte[] out, int expectedSignal, String label) {
+            checkEq(com.marrow.hostcore.HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES, len, label + " len");
+            checkEq(1, out[0] & 0xFF, label + " present tag");
+            checkEq(expectedSignal, out[1] & 0xFF, label + " signal");
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] ComparatorOutputSignalBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            final int op = com.marrow.hostcore.HostCallCodec.HC_COMPARATOR_OUTPUT_SIGNAL;
+            final int respBytes = com.marrow.hostcore.HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES;
+            net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(2, 64, 3);
+            BlockState compareOff = Blocks.COMPARATOR.defaultBlockState();
+            BlockState subtractOn = compareOff
+                .setValue(net.minecraft.world.level.block.ComparatorBlock.MODE,
+                    net.minecraft.world.level.block.state.properties.ComparatorMode.SUBTRACT)
+                .setValue(net.minecraft.world.level.block.ComparatorBlock.POWERED, true);
+
+            // 1. Vanilla ComparatorBlock creates ComparatorBlockEntity defaulting to 0.
+            net.minecraft.world.level.block.entity.BlockEntity created =
+                ((net.minecraft.world.level.block.ComparatorBlock) Blocks.COMPARATOR).newBlockEntity(pos, compareOff);
+            check(created instanceof net.minecraft.world.level.block.entity.ComparatorBlockEntity,
+                "CO block creates ComparatorBlockEntity");
+            net.minecraft.world.level.block.entity.ComparatorBlockEntity comp =
+                (net.minecraft.world.level.block.entity.ComparatorBlockEntity) created;
+            checkEq(0, comp.getOutputSignal(), "CO default output is 0");
+
+            byte[] out = new byte[respBytes];
+            // 2. Genuine 0..=15 all encode as [1, v]; outCap 1 fails with HC_ERR_TOO_SMALL even for 0.
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264PortBeOps.encodeComparatorOutputSignal(comp, out, 1),
+                "CO outCap 1 too small when present (0)");
+            for (int v = 0; v <= 15; v++) {
+                comp.setOutputSignal(v);
+                out[0] = 9;
+                out[1] = 99;
+                checkPresent(Mc264PortBeOps.encodeComparatorOutputSignal(comp, out, respBytes),
+                    out, v, "CO signal " + v);
+            }
+
+            // 3. Out-of-range stored ints clamp to 0..=15 without mutating the backing field.
+            int[][] clampCases = {
+                { -1, 0 },
+                { Integer.MIN_VALUE, 0 },
+                { 16, 15 },
+                { 99, 15 },
+                { Integer.MAX_VALUE, 15 },
+            };
+            for (int[] c : clampCases) {
+                comp.setOutputSignal(c[0]);
+                checkPresent(Mc264PortBeOps.encodeComparatorOutputSignal(comp, out, respBytes),
+                    out, c[1], "CO clamp " + c[0]);
+                checkEq(c[0], comp.getOutputSignal(), "CO backing field untouched for " + c[0]);
+            }
+            comp.setOutputSignal(0);
+
+            // 4. Subtract-mode powered comparator still reports exact stored value (including 0 mid-transition).
+            net.minecraft.core.BlockPos negPos = new net.minecraft.core.BlockPos(-1, -16, -1);
+            net.minecraft.world.level.block.entity.ComparatorBlockEntity subComp =
+                new net.minecraft.world.level.block.entity.ComparatorBlockEntity(negPos, subtractOn);
+            subComp.setOutputSignal(0);
+            checkPresent(Mc264PortBeOps.encodeComparatorOutputSignal(subComp, out, respBytes),
+                out, 0, "CO subtract powered stored 0");
+            subComp.setOutputSignal(15);
+            checkPresent(Mc264PortBeOps.encodeComparatorOutputSignal(subComp, out, respBytes),
+                out, 15, "CO subtract powered stored 15");
+
+            // 5. Removed and non-comparator block entities return 1 B absent (even with outCap == 1).
+            net.minecraft.world.level.block.entity.ComparatorBlockEntity remComp =
+                new net.minecraft.world.level.block.entity.ComparatorBlockEntity(pos, compareOff);
+            remComp.setOutputSignal(9);
+            remComp.setRemoved();
+            out[0] = 9;
+            checkAbsent(Mc264PortBeOps.encodeComparatorOutputSignal(remComp, out, 1), out, "CO removed");
+            net.minecraft.world.level.block.entity.ChestBlockEntity chest =
+                new net.minecraft.world.level.block.entity.ChestBlockEntity(pos, Blocks.CHEST.defaultBlockState());
+            net.minecraft.world.level.block.entity.FurnaceBlockEntity furnace =
+                new net.minecraft.world.level.block.entity.FurnaceBlockEntity(pos, Blocks.FURNACE.defaultBlockState());
+            out[0] = 9;
+            checkAbsent(Mc264PortBeOps.encodeComparatorOutputSignal(chest, out, respBytes), out, "CO chest");
+            out[0] = 9;
+            checkAbsent(Mc264PortBeOps.encodeComparatorOutputSignal(furnace, out, respBytes), out, "CO furnace");
+
+            // 6. End-to-end Mc264BlockOps -> Mc264PortBeOps dispatch over stub ServerLevel.
+            Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+            java.nio.file.Path tmpDir = java.nio.file.Files.createTempDirectory("marrow-wops-co-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpDir, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                StubChunk chunk00 = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+                chunk00.states = new HashMap<>();
+                chunk00.bes = new HashMap<>();
+                chunk00.states.put(pos, compareOff);
+                chunk00.bes.put(pos, comp);
+
+                chunk00.states.put(new net.minecraft.core.BlockPos(3, 64, 3), Blocks.STONE.defaultBlockState());
+                chunk00.states.put(new net.minecraft.core.BlockPos(4, 64, 3), Blocks.REPEATER.defaultBlockState());
+                chunk00.states.put(new net.minecraft.core.BlockPos(5, 64, 3), Blocks.REDSTONE_WIRE.defaultBlockState());
+                net.minecraft.core.BlockPos chestPos = new net.minecraft.core.BlockPos(6, 64, 3);
+                chunk00.states.put(chestPos, Blocks.CHEST.defaultBlockState());
+                chunk00.bes.put(chestPos, chest);
+                net.minecraft.core.BlockPos remPos = new net.minecraft.core.BlockPos(7, 64, 3);
+                chunk00.states.put(remPos, compareOff);
+                chunk00.bes.put(remPos, remComp);
+                // Comparator blockstate whose BE is missing: CHECK must return null without creating one.
+                chunk00.states.put(new net.minecraft.core.BlockPos(8, 64, 3), compareOff);
+
+                StubChunk chunkNeg = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+                chunkNeg.states = new HashMap<>();
+                chunkNeg.bes = new HashMap<>();
+                chunkNeg.states.put(negPos, subtractOn);
+                chunkNeg.bes.put(negPos, subComp);
+
+                StubChunk emptyChunk = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+                emptyChunk.states = new HashMap<>();
+                emptyChunk.bes = new HashMap<>();
+                emptyChunk.empty = true;
+
+                StubChunkCache cache = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunkCache.class);
+                cache.loaded = new HashMap<>();
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(0, 0), chunk00);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(-1, -1), chunkNeg);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(2, 0), emptyChunk);
+
+                StubLevel overworld = ContainerInUseBootstrapChecks.alloc(unsafe, StubLevel.class);
+                overworld.cache = cache;
+                overworld.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+
+                byte[] reqPos = comparatorOutputReq(0, 2, 64, 3);
+                out[0] = 9;
+                checkAbsent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes), out, "CO null server");
+
+                StubServer srv = ContainerInUseBootstrapChecks.alloc(unsafe, StubServer.class);
+                srv.regAccess = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "levels", Map.of(net.minecraft.world.level.Level.OVERWORLD, overworld));
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", new Thread("marrow-co-other-thread"));
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "server", srv);
+
+                out[0] = 9;
+                checkAbsent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes), out, "CO off-thread");
+
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", Thread.currentThread());
+                checkPresent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes),
+                    out, 0, "CO e2e genuine 0");
+                comp.setOutputSignal(15);
+                checkPresent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes),
+                    out, 15, "CO e2e 15");
+                comp.setOutputSignal(6);
+                checkPresent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes),
+                    out, 6, "CO e2e 6");
+                comp.setOutputSignal(0);
+                checkPresent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes),
+                    out, 0, "CO e2e transition to 0");
+                checkPresent(Mc264BlockOps.handleHostCall(ad, op, comparatorOutputReq(0, -1, -16, -1), 16, out, respBytes),
+                    out, 15, "CO e2e negative coords");
+
+                // Target replacement: comparator -> repeater -> chest -> fresh comparator (0).
+                chunk00.states.put(pos, Blocks.REPEATER.defaultBlockState());
+                chunk00.bes.remove(pos);
+                out[0] = 9;
+                checkAbsent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes),
+                    out, "CO replaced with repeater");
+                chunk00.states.put(pos, Blocks.CHEST.defaultBlockState());
+                chunk00.bes.put(pos, chest);
+                out[0] = 9;
+                checkAbsent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes),
+                    out, "CO replaced with chest");
+                net.minecraft.world.level.block.entity.ComparatorBlockEntity fresh =
+                    new net.minecraft.world.level.block.entity.ComparatorBlockEntity(pos, compareOff);
+                chunk00.states.put(pos, compareOff);
+                chunk00.bes.put(pos, fresh);
+                checkPresent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes),
+                    out, 0, "CO replaced with fresh comparator");
+
+                int[][] absentCoords = {
+                    { 0, 0, 64, 0 },           // air
+                    { 0, 3, 64, 3 },           // stone
+                    { 0, 4, 64, 3 },           // repeater
+                    { 0, 5, 64, 3 },           // redstone wire
+                    { 0, 6, 64, 3 },           // chest
+                    { 0, 7, 64, 3 },           // removed comparator
+                    { 0, 8, 64, 3 },           // comparator state with missing BE
+                    { 0, 32, 64, 0 },          // empty chunk (2, 0)
+                    { 0, 160, 64, 160 },       // unloaded chunk (10, 10)
+                    { 0, 2, -65, 3 },          // below minY
+                    { 0, 2, 320, 3 },          // at/above maxY
+                    { 0, 30_000_001, 64, 3 },  // out-of-bounds X
+                    { 0, 2, 64, -30_000_001 }, // out-of-bounds Z
+                    { -1, 2, 64, 3 },          // unregistered nether
+                    { 999, 2, 64, 3 },         // unknown dim
+                };
+                for (int[] c : absentCoords) {
+                    out[0] = 9;
+                    checkAbsent(Mc264BlockOps.handleHostCall(ad, op,
+                            comparatorOutputReq(c[0], c[1], c[2], c[3]), 16, out, respBytes),
+                        out, "CO absent (" + c[0] + "," + c[1] + "," + c[2] + "," + c[3] + ")");
+                }
+
+                checkEq(0, overworld.blockEntityChangedCalls, "CO read never marks BE changed");
+                checkEq(0, overworld.neighborUpdateCalls, "CO read never triggers neighbor updates");
+
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopping", true);
+                out[0] = 9;
+                checkAbsent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes), out, "CO stopping");
+
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopping", false);
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopped", true);
+                out[0] = 9;
+                checkAbsent(Mc264BlockOps.handleHostCall(ad, op, reqPos, 16, out, respBytes), out, "CO stopped");
             } finally {
                 rt.shutdown();
                 try {

@@ -948,3 +948,104 @@ test "issue_1170_trial_spawner_cooldown_ticks_codec_and_sim_host" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn pbe_comparator_output_roundtrip_no_alloc(signal: Option<u8>) -> Option<u8> {
+    let buf: [u8; 2] = [0u8; 2]
+    let n: u64 = encode_comparator_output_signal_resp(signal, mut buf)
+    if n == 0u64 { return .None }
+    decode_comparator_output_signal_resp(buf[0u64..n])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pbe_decode_comparator_output_no_alloc(src: [u8]) -> Option<u8> {
+    decode_comparator_output_signal_resp(src)
+}
+
+test "issue_1207_comparator_output_signal_codec_and_sim_host" {
+    assert COMPARATOR_OUTPUT_SIGNAL_REQ_WIRE_BYTES == 16u64
+    assert COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES == 2u64
+    assert COMPARATOR_OUTPUT_SIGNAL_MAX == 15u8
+    assert OP_WR_COMPARATOR_OUTPUT_SIGNAL == 0x07C3u32
+
+    // Codec: absent, genuine 0..=15, encode clamp, buffer-too-small, malformed tag/length/signal.
+    let out0: [u8; 0] = []
+    let out1: [u8; 1] = [9u8]
+    let out2: [u8; 2] = [9u8, 9u8]
+    assert encode_comparator_output_signal_resp(.None, mut out0) == 0u64
+    assert encode_comparator_output_signal_resp(.None, mut out1) == 1u64
+    assert out1[0u64] == 0u8
+    assert encode_comparator_output_signal_resp(.Some(0u8), mut out1) == 0u64
+    assert encode_comparator_output_signal_resp(.Some(15u8), mut out1) == 0u64
+
+    assert pbe_comparator_output_roundtrip_no_alloc(.None) is .None
+    let v: u8 = 0u8
+    while v <= 15u8 {
+        assert pbe_comparator_output_roundtrip_no_alloc(.Some(v)) == .Some(v)
+        v += 1u8
+    }
+    assert encode_comparator_output_signal_resp(.Some(0u8), mut out2) == 2u64
+    assert out2[0u64] == 1u8 && out2[1u64] == 0u8
+    assert encode_comparator_output_signal_resp(.Some(16u8), mut out2) == 2u64
+    assert out2[0u64] == 1u8 && out2[1u64] == 15u8
+    assert encode_comparator_output_signal_resp(.Some(255u8), mut out2) == 2u64
+    assert out2[0u64] == 1u8 && out2[1u64] == 15u8
+
+    assert pbe_decode_comparator_output_no_alloc([]) is .None
+    assert pbe_decode_comparator_output_no_alloc([0u8]) is .None
+    assert pbe_decode_comparator_output_no_alloc([0u8, 0u8]) is .None
+    assert pbe_decode_comparator_output_no_alloc([1u8]) is .None
+    assert pbe_decode_comparator_output_no_alloc([2u8]) is .None
+    assert pbe_decode_comparator_output_no_alloc([2u8, 0u8]) is .None
+    assert pbe_decode_comparator_output_no_alloc([1u8, 0u8, 0u8]) is .None
+    assert pbe_decode_comparator_output_no_alloc([1u8, 16u8]) is .None
+    assert pbe_decode_comparator_output_no_alloc([1u8, 255u8]) is .None
+
+    // SimHost parity: absent vs genuine 0, full strength 15, clamp, in-place replace, dim isolation,
+    // independence from comparator_signal, raw out-of-range clamp, and clear/removal.
+    let s = sim_new()
+    sim_clear_comparator_output_signal(s, 0i32, 4i32, 64i32, -2i32)
+    provide { SimHost(s) } {
+        assert WorldRead.comparator_output_signal(0i32, 4i32, 64i32, -2i32) is .None
+    }
+    sim_set_comparator_output_signal(s, 0i32, 4i32, 64i32, -2i32, 0u8)
+    sim_set_comparator_output_signal(s, -1i32, 4i32, 64i32, -2i32, 15u8)
+    sim_set_comparator_output_signal(s, 0i32, -1i32, -16i32, -1i32, 99u8)
+    sim_set_comparator_signal(s, 0i32, 4i32, 64i32, -2i32, 11u8)
+    provide { SimHost(s) } {
+        assert WorldRead.comparator_output_signal(0i32, 4i32, 64i32, -2i32) == .Some(0u8)
+        assert WorldRead.comparator_output_signal(-1i32, 4i32, 64i32, -2i32) == .Some(15u8)
+        assert WorldRead.comparator_output_signal(0i32, -1i32, -16i32, -1i32) == .Some(15u8)
+        assert WorldRead.comparator_output_signal(1i32, 4i32, 64i32, -2i32) is .None
+        assert WorldRead.comparator_output_signal(0i32, 5i32, 64i32, -2i32) is .None
+        assert WorldRead.comparator_signal(0i32, 4i32, 64i32, -2i32, prim.FACE_NORTH) == 11u8
+    }
+    // Replace 0 -> 15 -> 7 -> 0 in place without duplicating entries.
+    sim_set_comparator_output_signal(s, 0i32, 4i32, 64i32, -2i32, 15u8)
+    provide { SimHost(s) } {
+        assert WorldRead.comparator_output_signal(0i32, 4i32, 64i32, -2i32) == .Some(15u8)
+    }
+    sim_set_comparator_output_signal(s, 0i32, 4i32, 64i32, -2i32, 7u8)
+    provide { SimHost(s) } {
+        assert WorldRead.comparator_output_signal(0i32, 4i32, 64i32, -2i32) == .Some(7u8)
+    }
+    sim_set_comparator_output_signal(s, 0i32, 4i32, 64i32, -2i32, 0u8)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.port_be.comparator_outputs.len() == 3u64
+        st.port_be.comparator_outputs.push(SimPosI32Entry { dim: 0i32, x: 9i32, y: 10i32, z: 11i32, val: -5i32 })
+        st.port_be.comparator_outputs.push(SimPosI32Entry { dim: 0i32, x: 9i32, y: 10i32, z: 12i32, val: 42i32 })
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.comparator_output_signal(0i32, 4i32, 64i32, -2i32) == .Some(0u8)
+        assert WorldRead.comparator_output_signal(0i32, 9i32, 10i32, 11i32) == .Some(0u8)
+        assert WorldRead.comparator_output_signal(0i32, 9i32, 10i32, 12i32) == .Some(15u8)
+    }
+    // Target removal leaves other dimensions and comparator_signal intact.
+    sim_clear_comparator_output_signal(s, 0i32, 4i32, 64i32, -2i32)
+    provide { SimHost(s) } {
+        assert WorldRead.comparator_output_signal(0i32, 4i32, 64i32, -2i32) is .None
+        assert WorldRead.comparator_output_signal(-1i32, 4i32, 64i32, -2i32) == .Some(15u8)
+        assert WorldRead.comparator_signal(0i32, 4i32, 64i32, -2i32, prim.FACE_NORTH) == 11u8
+    }
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

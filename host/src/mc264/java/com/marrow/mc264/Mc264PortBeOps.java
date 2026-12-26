@@ -49,6 +49,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BrewingStandBlockEntity;
 import net.minecraft.world.level.block.entity.CampfireBlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
+import net.minecraft.world.level.block.entity.ComparatorBlockEntity;
 import net.minecraft.world.level.block.entity.JukeboxBlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SkullBlockEntity;
@@ -78,6 +79,7 @@ final class Mc264PortBeOps {
             case HostCallCodec.HC_CONTAINER_NAME -> hcContainerName(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_CAMPFIRE_INFO -> hcCampfireInfo(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_TRIAL_SPAWNER_COOLDOWN_TICKS -> hcTrialSpawnerCooldownTicks(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_COMPARATOR_OUTPUT_SIGNAL -> hcComparatorOutputSignal(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_SIGN_IS_WAXED -> hcSignIsWaxed(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_CONTAINER_SLOT_GET -> hcContainerSlotGet(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_CONTAINER_SLOT_NAME -> hcContainerSlotName(ad, in, inLen, out, outCap);
@@ -861,6 +863,84 @@ final class Mc264PortBeOps {
         }
         TrialSpawnerBlockEntity spawnerBe = resolveTrialSpawner(sl, new BlockPos(x, y, z));
         return encodeTrialSpawnerCooldownTicks(sl, spawnerBe, out, outCap);
+    }
+
+    /**
+     * Resolves a loaded, non-removed vanilla {@link ComparatorBlockEntity} without loading chunks,
+     * creating missing block entities, triggering neighbor updates, mutating state, or reading NBT.
+     */
+    static ComparatorBlockEntity resolveComparator(ServerLevel sl, BlockPos pos) {
+        if (sl == null || pos == null || !sl.isInWorldBounds(pos)) {
+            return null;
+        }
+        LevelChunk chunk = sl.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null || chunk.isEmpty()) {
+            return null;
+        }
+        BlockState state = chunk.getBlockState(pos);
+        if (state == null || state.isAir() || !state.hasBlockEntity()) {
+            return null;
+        }
+        if (state.getBlock() instanceof MarrowBlockBases.MarrowBlockRef) {
+            return null;
+        }
+        BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+        if (!(be instanceof ComparatorBlockEntity comparator) || comparator.isRemoved()) {
+            return null;
+        }
+        return comparator;
+    }
+
+    /**
+     * Encodes the stored output signal of a loaded {@link ComparatorBlockEntity}: {@code 0} (1 B)
+     * when absent, removed, or not a comparator; otherwise {@code 1, signal:u8} (2 B) with
+     * {@link ComparatorBlockEntity#getOutputSignal()} clamped to {@code 0..=15} (preserving a
+     * genuine {@code 0} as {@code [1, 0]}). Never mutates the block entity, recalculates redstone,
+     * triggers neighbor updates, uses reflection, or serializes NBT.
+     */
+    static int encodeComparatorOutputSignal(BlockEntity be, byte[] out, int outCap) {
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (!(be instanceof ComparatorBlockEntity comparator) || comparator.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        if (outCap < HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int clamped = Math.clamp(comparator.getOutputSignal(), 0, HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_MAX);
+        out[0] = 1;
+        out[1] = (byte) clamped;
+        return HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES;
+    }
+
+    // in: dim:i32, x:i32, y:i32, z:i32 (16 B)
+    // out: 0:u8 (1 B, absent) | 1:u8, signal:u8 (2 B, 0..=15)
+    private static int hcComparatorOutputSignal(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null
+            || inLen != HostCallCodec.COMPARATOR_OUTPUT_SIGNAL_REQ_WIRE_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            out[0] = 0;
+            return 1;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        int x = HostCallCodec.getLe32(in, 4);
+        int y = HostCallCodec.getLe32(in, 8);
+        int z = HostCallCodec.getLe32(in, 12);
+        ServerLevel sl = serverLevelOnThread(ad, dim);
+        if (sl == null) {
+            out[0] = 0;
+            return 1;
+        }
+        ComparatorBlockEntity comparator = resolveComparator(sl, new BlockPos(x, y, z));
+        return encodeComparatorOutputSignal(comparator, out, outCap);
     }
 
     // in: dim:i32, x:i32, y:i32, z:i32, slot:u16 (18 B)

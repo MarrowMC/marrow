@@ -85,6 +85,12 @@ pub const CAMPFIRE_INFO_RESP_WIRE_BYTES: u64 = 129u64
 pub const TRIAL_SPAWNER_COOLDOWN_TICKS_REQ_WIRE_BYTES: u64 = 16u64
 /// Fixed little-endian wire size of a present `OP_WR_TRIAL_SPAWNER_COOLDOWN_TICKS` reply (`1` B tag + `ticks: i32` LE).
 pub const TRIAL_SPAWNER_COOLDOWN_TICKS_RESP_WIRE_BYTES: u64 = 5u64
+/// Fixed little-endian request size for `OP_WR_COMPARATOR_OUTPUT_SIGNAL` (`dim, x, y, z: i32`).
+pub const COMPARATOR_OUTPUT_SIGNAL_REQ_WIRE_BYTES: u64 = 16u64
+/// Fixed little-endian wire size of a present `OP_WR_COMPARATOR_OUTPUT_SIGNAL` reply (`present: u8 = 1`, `signal: u8` in `0..=15`).
+pub const COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES: u64 = 2u64
+/// Maximum redstone output signal returned by `WorldRead.comparator_output_signal` (`15`).
+pub const COMPARATOR_OUTPUT_SIGNAL_MAX: u8 = 15u8
 /// Fixed little-endian request size for `OP_WR_SIGN_IS_WAXED` (`dim, x, y, z: i32`).
 pub const SIGN_IS_WAXED_REQ_WIRE_BYTES: u64 = 16u64
 /// Fixed little-endian wire size of a present `OP_WR_SIGN_IS_WAXED` reply (`present: u8 = 1`, `waxed: u8 = 0 | 1`).
@@ -380,6 +386,37 @@ pub fn decode_trial_spawner_cooldown_ticks_resp(src: [u8]) -> Option<i32> {
         return .None
     }
     .Some(ticks)
+}
+
+/// Encodes an `OP_WR_COMPARATOR_OUTPUT_SIGNAL` response into `out` (`0` = `1` B for `.None`,
+/// `1, signal: u8` = `2` B for `.Some(signal)` with `signal` clamped to `0..=15`).
+/// Returns `0` when `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_comparator_output_signal_resp(signal: Option<u8>, mut out: [u8]) -> u64 {
+    let .Some(v) = signal else {
+        if out.len() < 1u64 { return 0u64 }
+        out[0u64] = 0u8
+        return 1u64
+    }
+    if out.len() < COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES { return 0u64 }
+    out[0u64] = 1u8
+    out[1u64] = if v > COMPARATOR_OUTPUT_SIGNAL_MAX { COMPARATOR_OUTPUT_SIGNAL_MAX } else { v }
+    COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES
+}
+
+/// Decodes an `OP_WR_COMPARATOR_OUTPUT_SIGNAL` response (`0` for `.None`, exact `2` B with tag `1`
+/// and `signal` in `0..=15` for `.Some`). Distinguishes genuine `.Some(0)` from `.None`.
+/// Returns `.None` when absent, wrong length, `present != 1`, or `signal > 15`.
+@budget(max_heap_allocs: 0)
+pub fn decode_comparator_output_signal_resp(src: [u8]) -> Option<u8> {
+    if src.len() != COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES || src[0u64] != 1u8 {
+        return .None
+    }
+    let sig: u8 = src[1u64]
+    if sig > COMPARATOR_OUTPUT_SIGNAL_MAX {
+        return .None
+    }
+    .Some(sig)
 }
 
 /// Snapshot of one slot exposed by a `PortBus` endpoint (`WorldRead.port_slots_query` / `port_io_reply`).
@@ -876,6 +913,8 @@ pub struct SimPortBeState {
     pub campfires: Vec<SimCampfireEntry>
     /// Simulated remaining trial spawner cooldown ticks (strictly positive `1..=i32.MAX`).
     pub trial_spawner_cooldowns: Vec<SimPosI32Entry>
+    /// Simulated stored `ComparatorBlockEntity` output signals (`0..=15`).
+    pub comparator_outputs: Vec<SimPosI32Entry>
     /// Simulated standing, wall, and hanging sign wax states.
     pub sign_waxed: Vec<SimSignWaxedEntry>
     /// Simulated beacon active levels (`0..=4`).
@@ -897,6 +936,7 @@ pub fn SimPortBeState.new() -> SimPortBeState {
         block_entities: Vec.new<SimBlockEntityEntry>(),
         campfires: Vec.new<SimCampfireEntry>(),
         trial_spawner_cooldowns: Vec.new<SimPosI32Entry>(),
+        comparator_outputs: Vec.new<SimPosI32Entry>(),
         sign_waxed: Vec.new<SimSignWaxedEntry>(),
         beacons: Vec.new<SimPosI32Entry>(),
         redstone_sided: Vec.new<SimRedstoneSidedEntry>(),
@@ -1328,6 +1368,36 @@ pub fn sim_clear_trial_spawner_cooldown_ticks(
     })
 }
 
+/// Sets or replaces the simulated stored `ComparatorBlockEntity` output signal at `(dim, x, y, z)`,
+/// clamped to `0..=15` (including genuine `0`, which reads back as `.Some(0)`).
+pub fn sim_set_comparator_output_signal(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    signal: u8,
+) {
+    let clamped: u8 = if signal > COMPARATOR_OUTPUT_SIGNAL_MAX { COMPARATOR_OUTPUT_SIGNAL_MAX } else { signal }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        spbe_set_pos_i32(mut st.port_be.comparator_outputs, dim, x, y, z, clamped.to_i32())
+    })
+}
+
+/// Removes any simulated stored `ComparatorBlockEntity` output signal entry at `(dim, x, y, z)`
+/// so `WorldRead.comparator_output_signal` returns `.None`.
+pub fn sim_clear_comparator_output_signal(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        spbe_remove_pos_i32(mut st.port_be.comparator_outputs, dim, x, y, z)
+    })
+}
+
 /// Sets the simulated active beacon level at `(dim, x, y, z)` (`-1` removes, else clamped `0..=4`).
 pub fn sim_set_beacon_level(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
@@ -1657,6 +1727,18 @@ pub fn sim_trial_spawner_cooldown_ticks_locked(st: SimState, dim: i32, x: i32, y
         if ticks > 0i32 {
             return .Some(ticks)
         }
+    }
+    .None
+}
+
+/// Locked `SimHost` implementation of `WorldRead.comparator_output_signal`.
+@budget(max_heap_allocs: 0)
+pub fn sim_comparator_output_signal_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> Option<u8> {
+    if spbe_find_pos_i32(st.port_be.comparator_outputs, dim, x, y, z) is .Some(idx) {
+        let raw: i32 = st.port_be.comparator_outputs[idx].val
+        if raw <= 0i32 { return .Some(0u8) }
+        if raw >= 15i32 { return .Some(COMPARATOR_OUTPUT_SIGNAL_MAX) }
+        return .Some(raw.to_u8())
     }
     .None
 }

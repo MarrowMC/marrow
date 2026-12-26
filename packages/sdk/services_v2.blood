@@ -4426,6 +4426,15 @@ pub shareable service WorldRead {
     /// block-entity types, unloaded chunks, out-of-bounds coordinates, unknown dimensions, client hooks, remote
     /// sessions, off-thread calls, or stopping/stopped servers.
     fn trial_spawner_cooldown_ticks(dim: i32, x: i32, y: i32, z: i32) -> Option<i32>
+    /// Returns the stored `ComparatorBlockEntity.getOutputSignal()` value (clamped to `0..=15`) for a loaded
+    /// redstone comparator at `(dim, x, y, z)`, without loading chunks, triggering neighbor updates, mutating
+    /// state, or serializing NBT. Unlike `comparator_signal` (which queries a block's analog output measured by
+    /// a comparator) and `redstone_signal` (face-dependent emitted power), this reads the comparator block
+    /// entity's stored field directly and distinguishes genuine `.Some(0)` from `.None`. Server-only (vanilla
+    /// does not sync `ComparatorBlockEntity` output to clients); returns `.None` for non-comparator blocks,
+    /// missing or removed block entities, unloaded or empty chunks, out-of-bounds coordinates, unknown dimensions,
+    /// client hooks, remote sessions, off-thread calls, or stopping/stopped servers.
+    fn comparator_output_signal(dim: i32, x: i32, y: i32, z: i32) -> Option<u8>
     /// Returns the synced wax flag (`SignBlockEntity.isWaxed()`) for a loaded standing, wall, or
     /// hanging sign (`HangingSignBlockEntity`) at `(dim, x, y, z)` on both server and client hooks
     /// without loading chunks, reading NBT or sign text, or mutating state. Returns `.Some(false)`
