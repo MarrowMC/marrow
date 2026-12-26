@@ -3358,6 +3358,268 @@ public final class Mc264EntityInteractHookTest {
                     }
                 }
 
+                // #1209: WorldRead.mannequin_description (SYNC_OP_MANNEQUIN_DESCRIPTION = 47, client-only, read-only).
+                {
+                    Class<net.minecraft.world.entity.decoration.Mannequin> manCls =
+                        net.minecraft.world.entity.decoration.Mannequin.class;
+                    Field defDescF = manCls.getDeclaredField("DEFAULT_DESCRIPTION");
+                    defDescF.setAccessible(true);
+                    net.minecraft.network.chat.Component vanillaDefault =
+                        (net.minecraft.network.chat.Component) defDescF.get(null);
+                    check(Mc264EntityInspect.defaultMannequinDescription().equals(vanillaDefault),
+                        "i1209: defaultMannequinDescription equals Mannequin.DEFAULT_DESCRIPTION");
+
+                    java.lang.reflect.Method setDescM = manCls.getDeclaredMethod(
+                        "setDescription", net.minecraft.network.chat.Component.class);
+                    setDescM.setAccessible(true);
+                    java.lang.reflect.Method setHideM = manCls.getDeclaredMethod("setHideDescription", boolean.class);
+                    setHideM.setAccessible(true);
+
+                    // Two client-tracked mannequins sharing the exact same custom name, plus edge-case variants.
+                    var mDefault = new net.minecraft.client.entity.ClientMannequin(serverMob.level(), null);
+                    mDefault.setId(701);
+                    mDefault.setCustomName(net.minecraft.network.chat.Component.literal("Alex"));
+
+                    var mCustom = new net.minecraft.client.entity.ClientMannequin(serverMob.level(), null);
+                    mCustom.setId(702);
+                    mCustom.setCustomName(net.minecraft.network.chat.Component.literal("Alex"));
+                    setDescM.invoke(mCustom, net.minecraft.network.chat.Component.literal("Harbor Guide"));
+
+                    var mAbsent = new net.minecraft.client.entity.ClientMannequin(serverMob.level(), null);
+                    mAbsent.setId(703);
+                    mAbsent.setCustomName(net.minecraft.network.chat.Component.literal("Alex"));
+                    setHideM.invoke(mAbsent, true);
+
+                    var mEmpty = new net.minecraft.client.entity.ClientMannequin(serverMob.level(), null);
+                    mEmpty.setId(704);
+                    setDescM.invoke(mEmpty, net.minecraft.network.chat.Component.empty());
+
+                    var mLitNpc = new net.minecraft.client.entity.ClientMannequin(serverMob.level(), null);
+                    mLitNpc.setId(705);
+                    setDescM.invoke(mLitNpc, net.minecraft.network.chat.Component.literal("NPC"));
+
+                    var mStyledDef = new net.minecraft.client.entity.ClientMannequin(serverMob.level(), null);
+                    mStyledDef.setId(706);
+                    setDescM.invoke(mStyledDef, net.minecraft.network.chat.Component
+                        .translatable(PlayerOpsCodec.MANNEQUIN_DEFAULT_DESCRIPTION_KEY)
+                        .withStyle(net.minecraft.ChatFormatting.RED));
+
+                    var mTrans = new net.minecraft.client.entity.ClientMannequin(serverMob.level(), null);
+                    mTrans.setId(707);
+                    setDescM.invoke(mTrans, net.minecraft.network.chat.Component
+                        .translatableWithFallback("marrow.test.npc.role", "Quartermaster"));
+
+                    String longDesc = "a".repeat(1022) + "\u4E2D" + "tail"; // 1022 + 3 + 4 = 1029 UTF-8 bytes
+                    var mLong = new net.minecraft.client.entity.ClientMannequin(serverMob.level(), null);
+                    mLong.setId(708);
+                    setDescM.invoke(mLong, net.minecraft.network.chat.Component.literal(longDesc));
+
+                    var mPlain = new net.minecraft.world.entity.decoration.Mannequin(
+                        EntityTypes.MANNEQUIN, serverMob.level());
+                    mPlain.setId(709);
+
+                    var mSrvLevel = new net.minecraft.client.entity.ClientMannequin(serverLevel, null);
+                    mSrvLevel.setId(710);
+
+                    var nonMan = new net.minecraft.world.entity.animal.golem.CopperGolem(
+                        EntityTypes.COPPER_GOLEM, serverMob.level());
+                    nonMan.setId(711);
+
+                    // Direct readClientMannequinDescription checks.
+                    check(Mc264ClientParticles.readClientMannequinDescription(null) == null, "i1209: null -> null");
+                    check(Mc264ClientParticles.readClientMannequinDescription(nonMan) == null, "i1209: non-mannequin -> null");
+                    check(Mc264ClientParticles.readClientMannequinDescription(mPlain) == null, "i1209: plain Mannequin -> null");
+                    check(Mc264ClientParticles.readClientMannequinDescription(mSrvLevel) == null, "i1209: ServerLevel -> null");
+                    var absentOpt = Mc264ClientParticles.readClientMannequinDescription(mAbsent);
+                    check(absentOpt != null && absentOpt.isEmpty(), "i1209: hidden -> Optional.empty()");
+                    var defOpt = Mc264ClientParticles.readClientMannequinDescription(mDefault);
+                    check(defOpt != null && defOpt.isPresent() && defOpt.get().equals(vanillaDefault),
+                        "i1209: default -> Optional.of(DEFAULT_DESCRIPTION)");
+
+                    Field clF = Mc264BiomeClimate.class.getDeclaredField("clientLookup");
+                    clF.setAccessible(true);
+                    Object savedCl = clF.get(null);
+                    boolean[] onCli = { true };
+                    boolean[] hasLevel = { true };
+                    int[] cliHits = { 0 };
+                    Mc264BiomeClimate.setClientLookup(new Mc264BiomeClimate.ClientLookup() {
+                        @Override public boolean isClientThread() { return onCli[0]; }
+                        @Override public Level clientLevelForDim(int dim) { return null; }
+                        @Override public Entity clientEntityById(int mcId) {
+                            cliHits[0]++;
+                            if (!hasLevel[0]) return null;
+                            return switch (mcId) {
+                                case 701 -> mDefault;
+                                case 702 -> mCustom;
+                                case 703 -> mAbsent;
+                                case 704 -> mEmpty;
+                                case 705 -> mLitNpc;
+                                case 706 -> mStyledDef;
+                                case 707 -> mTrans;
+                                case 708 -> mLong;
+                                case 709 -> mPlain;
+                                case 710 -> mSrvLevel;
+                                case 711 -> nonMan;
+                                default -> null;
+                            };
+                        }
+                        @Override public java.util.Optional<net.minecraft.network.chat.Component> clientMannequinDescription(Entity e) {
+                            return Mc264ClientParticles.readClientMannequinDescription(e);
+                        }
+                        @Override public int[] sampleBlendedBiomeColors(int dim, net.minecraft.core.BlockPos pos) { return null; }
+                        @Override public boolean isNearLocalPlayer(int dim, int x, int y, int z, double maxDistSq) { return false; }
+                    });
+
+                    Path mdCliTmp = Files.createDirectories(tmp.resolve("client-md-1209"));
+                    HostCoreRuntime mdCliRt = new HostCoreRuntime(mod, mdCliTmp, HostAbi.MC_26_4_1, true, false, false);
+                    byte[] mdIn = new byte[8];
+                    byte[] mdOut = new byte[PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES];
+                    try {
+                        Mc264Adapter mdCliAd = alloc(Mc264Adapter.class);
+                        setField(mdCliAd, Mc264Adapter.class, "runtime", mdCliRt);
+                        Mc264PlayerOps mdCliOps = new Mc264PlayerOps(mdCliRt);
+
+                        // Server thread is refused without touching ClientLookup (even on integrated client runtime).
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(701));
+                        checkEq(1, mdCliOps.handleSyncCall(fakeSrv, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length),
+                            "i1209: server thread unavailable");
+                        checkEq(0, mdOut[0] & 0xFF, "i1209: server thread tag 0");
+                        checkEq(0, cliHits[0], "i1209: server thread never calls clientLookup");
+
+                        // Dedicated server is refused without touching ClientLookup (even off server thread).
+                        setField(fakeSrv, MinecraftServer.class, "serverThread", new Thread("other-srv-1209"));
+                        checkEq(1, Mc264EntityInspect.syncMannequinDescription(fakeSrv, adapter, mdIn, 8, mdOut, mdOut.length),
+                            "i1209: dedicated server unavailable");
+                        checkEq(0, mdOut[0] & 0xFF, "i1209: dedicated server tag 0");
+                        checkEq(0, cliHits[0], "i1209: dedicated server never calls clientLookup");
+
+                        // Default description (701, custom name "Alex").
+                        int nDef = mdCliOps.handleSyncCall(fakeSrv, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length);
+                        String expectedDefText = vanillaDefault.getString();
+                        byte[] expectedDefBytes = expectedDefText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        String defKey = PlayerOpsCodec.MANNEQUIN_DEFAULT_DESCRIPTION_KEY;
+                        checkEq(10 + expectedDefBytes.length + defKey.length(), nDef, "i1209: default len");
+                        checkEq(1, mdOut[0] & 0xFF, "i1209: default available");
+                        checkEq(PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT | PlayerOpsCodec.MANNEQUIN_DESC_FLAG_DEFAULT,
+                            mdOut[1] & 0xFF, "i1209: default flags");
+                        checkEq(expectedDefBytes.length, PlayerOpsCodec.le32(mdOut, 2), "i1209: default total_bytes");
+                        check(expectedDefText.equals(new String(mdOut, 10, PlayerOpsCodec.le16(mdOut, 6), java.nio.charset.StandardCharsets.UTF_8)),
+                            "i1209: default text");
+                        check(defKey.equals(new String(mdOut, 10 + expectedDefBytes.length, PlayerOpsCodec.le16(mdOut, 8), java.nio.charset.StandardCharsets.UTF_8)),
+                            "i1209: default key");
+
+                        // Custom description (702, same custom name "Alex").
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(702));
+                        int nCus = mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length);
+                        checkEq(10 + 12, nCus, "i1209: custom len");
+                        checkEq(PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT, mdOut[1] & 0xFF, "i1209: custom flags");
+                        checkEq(12, PlayerOpsCodec.le32(mdOut, 2), "i1209: custom total_bytes");
+                        checkEq(0, PlayerOpsCodec.le16(mdOut, 8), "i1209: custom literal key_len 0");
+                        check("Harbor Guide".equals(new String(mdOut, 10, 12, java.nio.charset.StandardCharsets.UTF_8)),
+                            "i1209: custom text");
+                        // Undersized outCap (10..21) returns -1.
+                        checkEq(-1, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, 10),
+                            "i1209: custom undersized outCap");
+
+                        // Absent / hidden description (703, same custom name "Alex").
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(703));
+                        checkEq(10, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, 10),
+                            "i1209: absent len 10");
+                        checkEq(1, mdOut[0] & 0xFF, "i1209: absent available");
+                        checkEq(0, mdOut[1] & 0xFF, "i1209: absent flags 0");
+                        checkEq(0, PlayerOpsCodec.le32(mdOut, 2), "i1209: absent total_bytes 0");
+
+                        // Empty present description (704).
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(704));
+                        checkEq(10, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length),
+                            "i1209: empty len 10");
+                        checkEq(PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT, mdOut[1] & 0xFF, "i1209: empty PRESENT");
+                        checkEq(0, PlayerOpsCodec.le32(mdOut, 2), "i1209: empty total_bytes 0");
+
+                        // Literal "NPC" (705) is NOT default.
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(705));
+                        checkEq(13, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length),
+                            "i1209: literal NPC len");
+                        checkEq(PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT, mdOut[1] & 0xFF, "i1209: literal NPC not default");
+                        checkEq(0, PlayerOpsCodec.le16(mdOut, 8), "i1209: literal NPC no key");
+
+                        // Styled default translation key (706) is NOT default, keeps key.
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(706));
+                        int nSt = mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length);
+                        checkEq(10 + expectedDefBytes.length + defKey.length(), nSt, "i1209: styled default len");
+                        checkEq(PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT, mdOut[1] & 0xFF, "i1209: styled default not default");
+                        check(defKey.equals(new String(mdOut, 10 + expectedDefBytes.length, defKey.length(), java.nio.charset.StandardCharsets.UTF_8)),
+                            "i1209: styled default keeps key");
+
+                        // Custom translatable with fallback (707).
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(707));
+                        int nTr = mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length);
+                        checkEq(10 + 13 + 20, nTr, "i1209: translatable len");
+                        checkEq(PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT, mdOut[1] & 0xFF, "i1209: translatable flags");
+                        check("Quartermaster".equals(new String(mdOut, 10, 13, java.nio.charset.StandardCharsets.UTF_8)),
+                            "i1209: translatable fallback text");
+                        check("marrow.test.npc.role".equals(new String(mdOut, 23, 20, java.nio.charset.StandardCharsets.UTF_8)),
+                            "i1209: translatable key");
+
+                        // Truncated multi-byte UTF-8 description (708): 1029 total, 1022 kept.
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(708));
+                        int nLg = mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length);
+                        checkEq(10 + 1022, nLg, "i1209: truncated len");
+                        checkEq(1029, PlayerOpsCodec.le32(mdOut, 2), "i1209: truncated total_bytes");
+                        checkEq(1022, PlayerOpsCodec.le16(mdOut, 6), "i1209: truncated text_len");
+
+                        // Wrong type, plain Mannequin, ServerLevel, missing, zero, bad gen, transient gen -> unavailable.
+                        for (long missId : new long[] {
+                            0L, 701L, 1L << 32, (2L << 32) | 701L,
+                            (EntityAliasCodec.TRANSIENT_ENTITY_GEN << 32) | 701L,
+                            Mc264Adapter.liveEntityId(709),
+                            Mc264Adapter.liveEntityId(710),
+                            Mc264Adapter.liveEntityId(711),
+                            Mc264Adapter.liveEntityId(799)
+                        }) {
+                            PlayerOpsCodec.putLe64(mdIn, 0, missId);
+                            mdOut[0] = 9;
+                            checkEq(1, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length),
+                                "i1209: miss id=" + missId);
+                            checkEq(0, mdOut[0] & 0xFF, "i1209: miss tag 0 id=" + missId);
+                        }
+
+                        // Missing client level -> unavailable.
+                        hasLevel[0] = false;
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(701));
+                        checkEq(1, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length),
+                            "i1209: missing client level");
+                        checkEq(0, mdOut[0] & 0xFF, "i1209: missing client level tag 0");
+                        hasLevel[0] = true;
+
+                        // Off client thread -> unavailable.
+                        onCli[0] = false;
+                        checkEq(1, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length),
+                            "i1209: off client thread");
+                        checkEq(0, mdOut[0] & 0xFF, "i1209: off client thread tag 0");
+                        onCli[0] = true;
+
+                        // Removed ClientMannequin -> unavailable.
+                        setField(mDefault, Entity.class, "removalReason", Entity.RemovalReason.DISCARDED);
+                        check(mDefault.isRemoved(), "i1209: mDefault removed");
+                        check(Mc264ClientParticles.readClientMannequinDescription(mDefault) == null, "i1209: removed read null");
+                        checkEq(1, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length),
+                            "i1209: removed unavailable");
+                        checkEq(0, mdOut[0] & 0xFF, "i1209: removed tag 0");
+
+                        // Missing ClientLookup -> unavailable.
+                        Mc264BiomeClimate.setClientLookup(null);
+                        PlayerOpsCodec.putLe64(mdIn, 0, Mc264Adapter.liveEntityId(702));
+                        checkEq(1, mdCliOps.handleSyncCall(null, mdCliAd, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, mdIn, 8, mdOut, mdOut.length),
+                            "i1209: null lookup unavailable");
+                        checkEq(0, mdOut[0] & 0xFF, "i1209: null lookup tag 0");
+                    } finally {
+                        mdCliRt.shutdown();
+                        clF.set(null, savedCl);
+                        setField(fakeSrv, MinecraftServer.class, "serverThread", Thread.currentThread());
+                    }
+                }
+
                 // #1049: WorldWrite.entity_play_ambient_sound calls Mob.playAmbientSound() on live server mobs.
                 TestServerLevel soundLevel = alloc(TestServerLevel.class);
                 setField(soundLevel, Level.class, "isClientSide", false);

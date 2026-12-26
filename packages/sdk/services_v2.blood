@@ -4244,6 +4244,24 @@ pub shareable service WorldRead {
     /// non-`CopperGolem`, null/invalid/unknown/removed/unloaded entities, client hooks, remote
     /// sessions, off-thread calls, or stopping/stopped servers.
     fn copper_golem_is_waxed(entity: ai.EntityId) -> Option<bool>
+    /// Client-only, read-only: returns the synced `Mannequin.getDescription()` (`DATA_DESCRIPTION`)
+    /// for a client-tracked `Mannequin` independently of its custom or display name, without
+    /// reflection, chunk loads, server entity serialization, or mutation.
+    ///
+    /// Distinguishes absent (`present == false`, e.g. `hide_description: true`), empty
+    /// (`present == true && text == ""`), default (`present == true && is_default == true`, equal
+    /// to `Mannequin.DEFAULT_DESCRIPTION` with key `MANNEQUIN_DEFAULT_DESCRIPTION_KEY`), and custom
+    /// descriptions (`text` localized via `Component.getString()`, capped at
+    /// `MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES` (`1024`) UTF-8 bytes on a code-point boundary, with
+    /// `total_bytes` reporting the complete UTF-8 byte length before truncation, and
+    /// `translation_key` carrying the root `TranslatableContents` key capped at
+    /// `MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES` (`256`) UTF-8 bytes or `""`).
+    ///
+    /// Returns `.None` when unavailable (wrong entity type, null/invalid/stale/removed handle,
+    /// missing `ClientLevel`, off-thread call, `.Server` hook, or dedicated server; `.Server` hooks
+    /// and dedicated servers also return `SVC_ERR_DENIED` on the raw vtable). In `SimHost`,
+    /// configure fixtures with `sim_set_mannequin_description` and `sim_clear_mannequin_description`.
+    fn mannequin_description(entity: ai.EntityId) -> Option<MannequinDescription>
     /// Returns the server-only remaining drop or cooldown timer for an already loaded `Chicken`
     /// (`ENTITY_DROP_TIMER_EGG`, raw `Chicken.eggTime`), `Armadillo` (`ENTITY_DROP_TIMER_SCUTE`,
     /// raw `Armadillo.scuteTime`), or `Sniffer` (`ENTITY_DROP_TIMER_SNIFF`, remaining

@@ -2007,6 +2007,9 @@ public final class Mc264PlayerOps {
         if (op == PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE) {
             return Mc264EntityInspect.syncCopperGolemWeatherState(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION) {
+            return Mc264EntityInspect.syncMannequinDescription(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == PlayerOpsCodec.SYNC_OP_PLAYER_ITEM_COOLDOWN) {
             return Mc264WorldOps.syncPlayerItemCooldown(srv, adapter, in, inLen, out, outCap);
         }

@@ -21,6 +21,7 @@ import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -35,6 +36,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.Attribute;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.decoration.Mannequin;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.cubemob.AbstractCubeMob;
 import net.minecraft.world.item.Item;
@@ -68,6 +70,14 @@ public final class Mc264BiomeClimate {
         boolean isClientThread();
         Level clientLevelForDim(int dim);
         Entity clientEntityById(int mcId);
+        /**
+         * Returns the synced {@code Mannequin.getDescription()} component for a client-tracked
+         * mannequin wrapped in {@link Optional#ofNullable(Object)}, or {@code null} when
+         * {@code entity} is not a client mannequin or is unavailable.
+         */
+        default Optional<Component> clientMannequinDescription(Entity entity) {
+            return null;
+        }
         /** Returns {@code {waterRgb, foliageRgb, grassRgb, dryFoliageRgb}} blended via {@code BiomeColors}, or {@code null}. */
         int[] sampleBlendedBiomeColors(int dim, BlockPos pos);
         /** Returns {@code true} when {@code (dim, x, y, z)} matches the active client level and is within {@code maxDistSq} of the local player. */
@@ -171,6 +181,24 @@ public final class Mc264BiomeClimate {
             return null;
         }
         return cl.clientEntityById(mcId);
+    }
+
+    /**
+     * Returns the synced {@code Mannequin.getDescription()} component for the client-tracked
+     * mannequin {@code mcId} as {@code Optional.ofNullable(desc)} only when called on the client
+     * thread, or {@code null} when unavailable (no lookup, off-thread, missing/removed entity,
+     * server-level entity, or not a client mannequin).
+     */
+    static Optional<Component> clientMannequinDescriptionOnClientThread(int mcId) {
+        ClientLookup cl = clientLookup;
+        if (cl == null || !cl.isClientThread()) {
+            return null;
+        }
+        Entity e = cl.clientEntityById(mcId);
+        if (e == null || e.isRemoved() || !(e instanceof Mannequin) || e.level() instanceof ServerLevel) {
+            return null;
+        }
+        return cl.clientMannequinDescription(e);
     }
 
     /** Returns the active client level matching {@code dim} only when called on the client thread. */

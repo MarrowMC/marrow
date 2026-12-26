@@ -56,6 +56,8 @@ pub const SYNC_OP_ENTITY_POSE_INFO: u32 = 44u32
 pub const SYNC_OP_COPPER_GOLEM_WEATHER_STATE: u32 = 45u32
 /// Synchronous host upcall opcode: read server-only `CopperGolem.isWaxed()`.
 pub const SYNC_OP_COPPER_GOLEM_IS_WAXED: u32 = 46u32
+/// Synchronous host upcall opcode: read client-only synced `Mannequin.getDescription()`.
+pub const SYNC_OP_MANNEQUIN_DESCRIPTION: u32 = 47u32
 
 /// Runtime implementation of `Ui.display_item_activation` (client-only).
 pub fn rtu_display_item_activation(mut b: HostBridge, item_hash: u64, meta_id: u32) -> bool needs { sys.SysC } {
@@ -247,6 +249,24 @@ pub fn rtw_copper_golem_is_waxed(b: HostBridge, entity: ai.EntityId) -> Option<b
         return marrow.decode_copper_golem_is_waxed(resp)
     }
     marrow.sim_copper_golem_is_waxed_locked(b.sim, entity)
+}
+
+/// Runtime implementation of `WorldRead.mannequin_description` (client-only).
+pub fn rtw_mannequin_description(b: HostBridge, entity: ai.EntityId) -> Option<marrow.MannequinDescription> needs { sys.SysC } {
+    if b.is_server_hook || svc_recipes_is_dedicated_server(b) {
+        return .None
+    }
+    if ai.EntityId.is_null(entity) { return .None }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 1290] = [0u8; 1290]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_MANNEQUIN_DESCRIPTION, req, mut resp)
+        if rc < 1i32 || rc.to_u64() > resp.len() { return .None }
+        return marrow.decode_mannequin_description(resp[0u64..rc.to_u64()])
+    }
+    marrow.sim_mannequin_description_locked(b.sim, entity)
 }
 
 
@@ -940,6 +960,35 @@ priv fn svc_wr_entity_inspect(
             }
         }
         svc_reply_bytes(out_ptr, out_cap, buf[0u64..1u64])
+    } else if op == marrow.OP_WR_MANNEQUIN_DESCRIPTION {
+        if in_bytes.len() != marrow.MANNEQUIN_DESCRIPTION_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].is_server_hook || svc_recipes_is_dedicated_server(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < marrow.MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES.to_u32() {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let v: Option<marrow.MannequinDescription> = rtw_mannequin_description(b_sl[0u64], eid)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        match v {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some(desc) => {
+                let buf: [u8; 1290] = [0u8; 1290]
+                let n: i64 = marrow.encode_mannequin_description(mut buf, desc)
+                if n <= 0i64 { return svc_reply_u8(out_ptr, out_cap, 0u8) }
+                if out_cap < n.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+                svc_reply_bytes(out_ptr, out_cap, buf[0u64..n.to_u64()])
+            },
+        }
     } else if op == marrow.OP_WR_ENTITY_DROP_TIMER {
         if in_bytes.len() != marrow.ENTITY_DROP_TIMER_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 10u32 { return abi_vtable.SVC_ERR_TOO_SMALL }

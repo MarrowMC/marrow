@@ -8037,6 +8037,7 @@ priv fn svc_dispatch_world_read(
         || op == marrow.OP_WR_ENTITY_POSE_INFO
         || op == marrow.OP_WR_COPPER_GOLEM_WEATHER_STATE
         || op == marrow.OP_WR_COPPER_GOLEM_IS_WAXED
+        || op == marrow.OP_WR_MANNEQUIN_DESCRIPTION
         || op == marrow.OP_WR_BLOCK_STATE_WITH
     {
         svc_wr_entity_inspect(bh, op, in_bytes, out_ptr, out_cap)

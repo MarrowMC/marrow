@@ -1216,6 +1216,8 @@ pub struct SimEntityInspectState {
     pub pose_info: Map<u64, EntityPoseInfo>
     /// Simulated `CopperGolem` weathering stage and wax state keyed by `EntityId.bits`.
     pub copper_golem_state: Map<u64, SimCopperGolemState>
+    /// Simulated client-side `MannequinDescription` snapshots keyed by `EntityId.bits`.
+    pub mannequin_descriptions: Map<u64, MannequinDescription>
     /// Simulated `EntityDropTimer` snapshots keyed by `EntityId.bits`.
     pub drop_timers: Map<u64, EntityDropTimer>
     /// Simulated `EntityEffect` lists keyed by `EntityId.bits`.
@@ -1277,6 +1279,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         zombie_villager_conversion: Map.new<u64, SimZombieVillagerConversion>(),
         pose_info: Map.new<u64, EntityPoseInfo>(),
         copper_golem_state: Map.new<u64, SimCopperGolemState>(),
+        mannequin_descriptions: Map.new<u64, MannequinDescription>(),
         drop_timers: Map.new<u64, EntityDropTimer>(),
         effects: Map.new<u64, Vec<EntityEffect>>(),
         effects_ex: Map.new<u64, Vec<EntityEffectEx>>(),
@@ -2454,6 +2457,249 @@ pub fn sim_clear_copper_golem_state(
         let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
         if ai.EntityId.is_null(resolved) { return }
         let _ = st.ei.copper_golem_state.remove(resolved.bits)
+    })
+}
+
+/// Vanilla Minecraft 26.4.1 translation key used by `Mannequin.DEFAULT_DESCRIPTION`
+/// (`Component.translatable("entity.minecraft.mannequin.label")`, `"NPC"` in `en_us`).
+pub const MANNEQUIN_DEFAULT_DESCRIPTION_KEY: str = "entity.minecraft.mannequin.label"
+/// Wire byte length of an `OP_WR_MANNEQUIN_DESCRIPTION` request (`entity: u64` LE).
+pub const MANNEQUIN_DESCRIPTION_REQ_WIRE_BYTES: u64 = 8u64
+/// Fixed wire header byte length of an available `OP_WR_MANNEQUIN_DESCRIPTION` response
+/// (`available: u8`, `flags: u8`, `total_bytes: u32`, `text_len: u16`, `key_len: u16`).
+pub const MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES: u64 = 10u64
+/// Maximum retained UTF-8 byte length of `MannequinDescription.text` (`1024`).
+pub const MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES: u64 = 1024u64
+/// Maximum retained UTF-8 byte length of `MannequinDescription.translation_key` (`256`).
+pub const MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES: u64 = 256u64
+/// Maximum total wire byte length of an `OP_WR_MANNEQUIN_DESCRIPTION` response
+/// (`10 + 1024 + 256 = 1290`, within the 4096 B FFM scratch buffer).
+pub const MANNEQUIN_DESCRIPTION_MAX_RESP_WIRE_BYTES: u64 = 1290u64
+/// `OP_WR_MANNEQUIN_DESCRIPTION` wire flag bit 0: `Mannequin.getDescription()` is non-null
+/// (present, including when `text` is `""`). Clear when absent/hidden (`hide_description: true`).
+pub const MANNEQUIN_DESC_FLAG_PRESENT: u8 = 1u8 << 0u8
+/// `OP_WR_MANNEQUIN_DESCRIPTION` wire flag bit 1: synced component equals vanilla
+/// `Mannequin.DEFAULT_DESCRIPTION`. Bits `2..7` are reserved and ignored on decode.
+pub const MANNEQUIN_DESC_FLAG_DEFAULT: u8 = 1u8 << 1u8
+
+/// Synced client-side `Mannequin.getDescription()` snapshot returned by
+/// `WorldRead.mannequin_description`, independent of the entity's custom or display name.
+///
+/// Distinguishes absent (`present == false`), empty (`present == true && text == ""`), default
+/// (`present == true && is_default == true`), and custom (`present == true && is_default == false`).
+/// An unavailable entity, wrong entity type, stale handle, off-thread call, `.Server` hook, or
+/// dedicated server returns `.None` instead of a `MannequinDescription`.
+pub struct MannequinDescription {
+    /// `true` when `Mannequin.getDescription()` is non-null (`DATA_DESCRIPTION` is present),
+    /// including when `text` is `""`. `false` when hidden/absent (`Optional.empty()`).
+    pub present: bool
+    /// `true` when `present` is `true` and the synced component equals vanilla
+    /// `Mannequin.DEFAULT_DESCRIPTION` (`Component.translatable("entity.minecraft.mannequin.label")`).
+    pub is_default: bool
+    /// Complete UTF-8 byte length of the localized plain-text `Component.getString()` before
+    /// truncation (`0` when absent or empty). Truncation occurred when
+    /// `total_bytes.to_u64() > text.len()`.
+    pub total_bytes: u32
+    /// Localized plain-text `Component.getString()`, truncated on a valid UTF-8 code-point
+    /// boundary to at most `MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES` (`1024`) bytes. Always `""`
+    /// when `present` is `false`.
+    pub text: str
+    /// Translation key when the synced component's root content is `TranslatableContents` (such
+    /// as `MANNEQUIN_DEFAULT_DESCRIPTION_KEY`), or `""` otherwise, truncated on a valid UTF-8
+    /// code-point boundary to at most `MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES` (`256`) bytes. Always
+    /// `""` when `present` is `false`.
+    pub translation_key: str
+}
+
+/// Returns a canonical absent `MannequinDescription` (`present == false`, matching
+/// `Mannequin.getDescription() == null` / `hide_description: true`).
+pub fn mannequin_description_absent() -> MannequinDescription {
+    MannequinDescription {
+        present: false,
+        is_default: false,
+        total_bytes: 0u32,
+        text: "",
+        translation_key: "",
+    }
+}
+
+/// Returns a deep clone of `desc`.
+pub fn mannequin_description_clone(desc: MannequinDescription) -> MannequinDescription {
+    MannequinDescription {
+        present: desc.present,
+        is_default: desc.is_default,
+        total_bytes: desc.total_bytes,
+        text: desc.text.clone(),
+        translation_key: desc.translation_key.clone(),
+    }
+}
+
+/// Normalizes a `MannequinDescription` for `SimHost` fixtures: canonicalizes `present == false`
+/// to `mannequin_description_absent()`, truncates `text` and `translation_key` on valid UTF-8
+/// code-point boundaries to their wire caps, and ensures `total_bytes` is at least the original
+/// UTF-8 byte length of `desc.text` (clamped to `u32` max) while preserving larger caller-supplied
+/// `total_bytes` values for pre-truncated fixtures.
+pub fn normalize_mannequin_description(desc: MannequinDescription) -> MannequinDescription {
+    if !desc.present {
+        return mannequin_description_absent()
+    }
+    let raw_len: u64 = desc.text.len()
+    let min_total: u32 = if raw_len > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { raw_len.to_u32() }
+    let total_bytes: u32 = if desc.total_bytes > min_total { desc.total_bytes } else { min_total }
+    MannequinDescription {
+        present: true,
+        is_default: desc.is_default,
+        total_bytes,
+        text: ei_clamp_utf8(desc.text, MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES),
+        translation_key: ei_clamp_utf8(desc.translation_key, MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES),
+    }
+}
+
+/// Encodes an available `OP_WR_MANNEQUIN_DESCRIPTION` response (`10 + text_len + key_len` bytes)
+/// into `out`. When `desc.present` is `false`, writes the canonical 10-byte absent record.
+/// Returns the encoded byte length (`10..=1290`), or `-1` when `out` is too small, either string
+/// exceeds its UTF-8 byte cap, or `desc.present` is `true` with `desc.total_bytes < desc.text.len()`.
+@budget(max_heap_allocs: 0)
+pub fn encode_mannequin_description(mut out: [u8], desc: MannequinDescription) -> i64 {
+    if !desc.present {
+        if out.len() < MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES {
+            return -1i64
+        }
+        out[0u64] = 1u8
+        out[1u64] = 0u8
+        wire.put_u32_le(mut out, 2u64, 0u32)
+        wire.put_u16_le(mut out, 6u64, 0u16)
+        wire.put_u16_le(mut out, 8u64, 0u16)
+        return MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES.to_i64()
+    }
+    let tb: [u8] = desc.text
+    let kb: [u8] = desc.translation_key
+    if tb.len() > MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES
+        || kb.len() > MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES
+        || desc.total_bytes.to_u64() < tb.len()
+    {
+        return -1i64
+    }
+    let total: u64 = MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES + tb.len() + kb.len()
+    if total > MANNEQUIN_DESCRIPTION_MAX_RESP_WIRE_BYTES || out.len() < total {
+        return -1i64
+    }
+    let flags: u8 = if desc.is_default {
+        MANNEQUIN_DESC_FLAG_PRESENT | MANNEQUIN_DESC_FLAG_DEFAULT
+    } else {
+        MANNEQUIN_DESC_FLAG_PRESENT
+    }
+    out[0u64] = 1u8
+    out[1u64] = flags
+    wire.put_u32_le(mut out, 2u64, desc.total_bytes)
+    wire.put_u16_le(mut out, 6u64, tb.len().to_u16())
+    wire.put_u16_le(mut out, 8u64, kb.len().to_u16())
+    let pos: u64 = MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES
+    let i: u64 = 0u64
+    while i < tb.len() {
+        out[pos + i] = tb[i]
+        i += 1u64
+    }
+    pos += tb.len()
+    i = 0u64
+    while i < kb.len() {
+        out[pos + i] = kb[i]
+        i += 1u64
+    }
+    total.to_i64()
+}
+
+/// Decodes an `OP_WR_MANNEQUIN_DESCRIPTION` response (`0` for unavailable, or `1` + 9-byte LE
+/// header + UTF-8 `text` and `translation_key`). Unknown future `flags` bits (`2..7`) are ignored
+/// for forward compatibility. Returns `.None` when unavailable, truncated, carrying trailing
+/// bytes, over cap, non-canonical when absent (`is_default`, `total_bytes`, `text_len`, or
+/// `key_len` non-zero), having `total_bytes < text_len`, or containing invalid UTF-8.
+pub fn decode_mannequin_description(src: [u8]) -> Option<MannequinDescription> {
+    if src.len() < 1u64 || src[0u64] != 1u8 {
+        return .None
+    }
+    if src.len() < MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES || src.len() > MANNEQUIN_DESCRIPTION_MAX_RESP_WIRE_BYTES {
+        return .None
+    }
+    let flags: u8 = src[1u64]
+    let present: bool = (flags & MANNEQUIN_DESC_FLAG_PRESENT) != 0u8
+    let is_default: bool = (flags & MANNEQUIN_DESC_FLAG_DEFAULT) != 0u8
+    let total_bytes: u32 = wire.get_u32_le(src, 2u64)
+    let tlen: u64 = wire.get_u16_le(src, 6u64).to_u64()
+    let klen: u64 = wire.get_u16_le(src, 8u64).to_u64()
+    if tlen > MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES || klen > MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES {
+        return .None
+    }
+    if MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES + tlen + klen != src.len() {
+        return .None
+    }
+    if !present {
+        if is_default || total_bytes != 0u32 || tlen != 0u64 || klen != 0u64 {
+            return .None
+        }
+        return .Some(mannequin_description_absent())
+    }
+    if total_bytes.to_u64() < tlen {
+        return .None
+    }
+    let p0: u64 = MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES
+    let p1: u64 = p0 + tlen
+    let p2: u64 = p1 + klen
+    let text: str = std.text.from_utf8_slice(src[p0..p1]) catch {
+        std.Malformed { .. } => return .None,
+    }
+    let translation_key: str = std.text.from_utf8_slice(src[p1..p2]) catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(MannequinDescription {
+        present: true,
+        is_default,
+        total_bytes,
+        text,
+        translation_key,
+    })
+}
+
+/// Reads simulated `MannequinDescription` for `entity` from a locked `SimState`.
+pub fn sim_mannequin_description_locked(st: SimState, entity: ai.EntityId) -> Option<MannequinDescription> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    let .Some(v) = st.ei.mannequin_descriptions.get_view(resolved.bits) else { return .None }
+    .Some(mannequin_description_clone(v))
+}
+
+/// Sets the simulated `MannequinDescription` returned by `WorldRead.mannequin_description` for
+/// `entity`, normalized with `normalize_mannequin_description` (so overlong `text` is truncated on
+/// a UTF-8 boundary while `total_bytes` preserves the full length, and `present == false` stores a
+/// canonical absent record). Ignores null or unresolvable handles. Cleared automatically on
+/// `WorldWrite.entity_despawn`.
+pub fn sim_set_mannequin_description(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    desc: MannequinDescription,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let norm: MannequinDescription = normalize_mannequin_description(desc)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let owned: MannequinDescription = mannequin_description_clone(norm)
+        st.ei.mannequin_descriptions.insert(resolved.bits, move owned)
+    })
+}
+
+/// Removes the simulated `MannequinDescription` for `entity` (making `WorldRead.mannequin_description`
+/// return `.None` / unavailable).
+pub fn sim_clear_mannequin_description(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let _ = st.ei.mannequin_descriptions.remove(resolved.bits)
     })
 }
 

@@ -6511,6 +6511,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_copper_golem_is_waxed_locked(st, entity)
         })
     }
+    fn mannequin_description(entity: ai.EntityId) -> Option<MannequinDescription> {
+        std.sync.Shared.with_mutex<SimState, Option<MannequinDescription>>(s, |mut st: SimState| -> Option<MannequinDescription> {
+            sim_mannequin_description_locked(st, entity)
+        })
+    }
     fn entity_drop_timer(entity: ai.EntityId) -> Option<EntityDropTimer> {
         std.sync.Shared.with_mutex<SimState, Option<EntityDropTimer>>(s, |mut st: SimState| -> Option<EntityDropTimer> {
             sim_entity_drop_timer_locked(st, entity)
@@ -10221,6 +10226,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 let _ = st.ei.zombie_villager_conversion.remove(resolved.bits)
                 let _ = st.ei.pose_info.remove(resolved.bits)
                 let _ = st.ei.copper_golem_state.remove(resolved.bits)
+                let _ = st.ei.mannequin_descriptions.remove(resolved.bits)
                 let _ = st.ei.effects.remove(resolved.bits)
                 let _ = st.ei.effects_ex.remove(resolved.bits)
                 let _ = st.ei.drop_timers.remove(resolved.bits)

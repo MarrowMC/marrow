@@ -2118,3 +2118,230 @@ test "issue_1171_copper_golem_codec_and_sim_host" {
         assert st.ei.copper_golem_state.lookup(cg.bits) is .None
     })
 }
+
+priv fn ei_md_make_str(prefix_len: u64, prefix_byte: u8, suffix: [u8]) -> str {
+    let raw: Vec<u8> = Vec.with_capacity<u8>(prefix_len + suffix.len())
+    let i: u64 = 0u64
+    while i < prefix_len {
+        raw.push(prefix_byte)
+        i += 1u64
+    }
+    i = 0u64
+    while i < suffix.len() {
+        raw.push(suffix[i])
+        i += 1u64
+    }
+    std.text.from_utf8_slice(raw.view_of()) catch { std.Malformed { .. } => "" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ei_md_encode_zero_alloc(mut out: [u8], desc: MannequinDescription) -> i64 {
+    encode_mannequin_description(mut out, desc)
+}
+
+test "issue_1209_mannequin_description_codec_and_sim_host" {
+    assert OP_WR_MANNEQUIN_DESCRIPTION == 0x07C5u32
+    assert MANNEQUIN_DEFAULT_DESCRIPTION_KEY == "entity.minecraft.mannequin.label"
+    assert MANNEQUIN_DESCRIPTION_REQ_WIRE_BYTES == 8u64
+    assert MANNEQUIN_DESCRIPTION_HDR_WIRE_BYTES == 10u64
+    assert MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES == 1024u64
+    assert MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES == 256u64
+    assert MANNEQUIN_DESCRIPTION_MAX_RESP_WIRE_BYTES == 1290u64
+    assert MANNEQUIN_DESC_FLAG_PRESENT == 1u8
+    assert MANNEQUIN_DESC_FLAG_DEFAULT == 2u8
+
+    let buf: [u8; 1290] = [0u8; 1290]
+    let short9: [u8; 9] = [0u8; 9]
+
+    // Absent canonicalizes on encode and round-trips (zero heap allocs on encode).
+    let abs_dirty: MannequinDescription = MannequinDescription {
+        present: false, is_default: true, total_bytes: 99u32, text: "ignored", translation_key: "ignored.key",
+    }
+    assert ei_md_encode_zero_alloc(mut short9, abs_dirty) == -1i64
+    let n_abs: i64 = ei_md_encode_zero_alloc(mut buf, abs_dirty)
+    assert n_abs == 10i64
+    assert buf[0u64] == 1u8 && buf[1u64] == 0u8
+    assert wire.get_u32_le(buf, 2u64) == 0u32
+    assert wire.get_u16_le(buf, 6u64) == 0u16 && wire.get_u16_le(buf, 8u64) == 0u16
+    let .Some(d_abs) = decode_mannequin_description(buf[0u64..10u64]) else { assert false; return }
+    assert !d_abs.present && !d_abs.is_default && d_abs.total_bytes == 0u32
+    assert d_abs.text == "" && d_abs.translation_key == ""
+
+    // Forward-compatible unknown future flag bits (2..7) are ignored on both absent and present.
+    buf[1u64] = 0xFCu8
+    let .Some(d_abs_fut) = decode_mannequin_description(buf[0u64..10u64]) else { assert false; return }
+    assert !d_abs_fut.present && !d_abs_fut.is_default
+
+    // Empty present description is distinct from absent.
+    let emp: MannequinDescription = MannequinDescription {
+        present: true, is_default: false, total_bytes: 0u32, text: "", translation_key: "",
+    }
+    assert ei_md_encode_zero_alloc(mut buf, emp) == 10i64
+    assert buf[1u64] == MANNEQUIN_DESC_FLAG_PRESENT
+    let .Some(d_emp) = decode_mannequin_description(buf[0u64..10u64]) else { assert false; return }
+    assert d_emp.present && !d_emp.is_default && d_emp.total_bytes == 0u32 && d_emp.text == "" && d_emp.translation_key == ""
+
+    // Default description round-trip + unknown future flags ignored.
+    let def: MannequinDescription = MannequinDescription {
+        present: true,
+        is_default: true,
+        total_bytes: 3u32,
+        text: "NPC",
+        translation_key: MANNEQUIN_DEFAULT_DESCRIPTION_KEY,
+    }
+    let n_def: i64 = ei_md_encode_zero_alloc(mut buf, def)
+    assert n_def == (10u64 + 3u64 + MANNEQUIN_DEFAULT_DESCRIPTION_KEY.len()).to_i64()
+    buf[1u64] = buf[1u64] | 0xFCu8
+    let .Some(d_def) = decode_mannequin_description(buf[0u64..n_def.to_u64()]) else { assert false; return }
+    assert d_def.present && d_def.is_default && d_def.total_bytes == 3u32
+    assert d_def.text == "NPC" && d_def.translation_key == MANNEQUIN_DEFAULT_DESCRIPTION_KEY
+
+    // Encode rejects undersized buffer, total_bytes < text.len(), and over-cap text/key.
+    assert encode_mannequin_description(mut buf[0u64..(n_def.to_u64() - 1u64)], def) == -1i64
+    assert encode_mannequin_description(mut buf, MannequinDescription {
+        present: true, is_default: false, total_bytes: 2u32, text: "NPC", translation_key: "",
+    }) == -1i64
+    let over_text: str = ei_md_make_str(1025u64, 0x61u8, [])
+    let over_key: str = ei_md_make_str(257u64, 0x6Bu8, [])
+    assert encode_mannequin_description(mut buf, MannequinDescription {
+        present: true, is_default: false, total_bytes: 1025u32, text: over_text, translation_key: "",
+    }) == -1i64
+    assert encode_mannequin_description(mut buf, MannequinDescription {
+        present: true, is_default: false, total_bytes: 0u32, text: "", translation_key: over_key,
+    }) == -1i64
+
+    // Exact max-size (1024 text + 256 key = 1290 B) round-trip.
+    let max_text: str = ei_md_make_str(1020u64, 0x61u8, [0xF0u8, 0x9Fu8, 0x98u8, 0x80u8])
+    let max_key: str = ei_md_make_str(256u64, 0x6Bu8, [])
+    assert max_text.len() == 1024u64 && max_key.len() == 256u64
+    let n_max: i64 = encode_mannequin_description(mut buf, MannequinDescription {
+        present: true, is_default: false, total_bytes: 4099u32, text: max_text.clone(), translation_key: max_key.clone(),
+    })
+    assert n_max == 1290i64
+    let .Some(d_max) = decode_mannequin_description(buf) else { assert false; return }
+    assert d_max.present && !d_max.is_default && d_max.total_bytes == 4099u32
+    assert d_max.text == max_text && d_max.translation_key == max_key
+
+    // UTF-8 boundary truncation in normalize_mannequin_description (2-, 3-, 4-byte code points).
+    let s2: str = ei_md_make_str(1023u64, 0x61u8, [0xC3u8, 0xA9u8, 0x7Au8]) // 1026 B
+    let norm2: MannequinDescription = normalize_mannequin_description(MannequinDescription {
+        present: true, is_default: false, total_bytes: 0u32, text: s2, translation_key: "",
+    })
+    assert norm2.text.len() == 1023u64 && norm2.total_bytes == 1026u32
+
+    let s3: str = ei_md_make_str(1022u64, 0x61u8, [0xE4u8, 0xB8u8, 0xADu8, 0x21u8]) // 1026 B
+    let k3: str = ei_md_make_str(255u64, 0x6Bu8, [0xE4u8, 0xB8u8, 0xADu8]) // 258 B
+    let norm3: MannequinDescription = normalize_mannequin_description(MannequinDescription {
+        present: true, is_default: false, total_bytes: 100u32, text: s3, translation_key: k3,
+    })
+    assert norm3.text.len() == 1022u64 && norm3.total_bytes == 1026u32 && norm3.translation_key.len() == 255u64
+
+    let s4: str = ei_md_make_str(1021u64, 0x61u8, [0xF0u8, 0x9Fu8, 0x98u8, 0x80u8, 0x78u8]) // 1026 B
+    let norm4: MannequinDescription = normalize_mannequin_description(MannequinDescription {
+        present: true, is_default: false, total_bytes: 5000u32, text: s4, translation_key: "",
+    })
+    assert norm4.text.len() == 1021u64 && norm4.total_bytes == 5000u32
+
+    // Decode rejects unavailable, malformed, non-canonical absent, trailing, over-cap, and invalid UTF-8.
+    assert decode_mannequin_description([]) is .None
+    assert decode_mannequin_description([0u8]) is .None
+    assert decode_mannequin_description([2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) is .None
+    assert decode_mannequin_description([1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) is .None
+    assert decode_mannequin_description([1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) is .None
+    // Non-canonical absent: DEFAULT bit, non-zero total_bytes, non-zero text_len, non-zero key_len.
+    assert decode_mannequin_description([1u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) is .None
+    assert decode_mannequin_description([1u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) is .None
+    assert decode_mannequin_description([1u8, 0u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0x61u8]) is .None
+    assert decode_mannequin_description([1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0x61u8]) is .None
+    // total_bytes < text_len.
+    assert decode_mannequin_description([1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0x61u8]) is .None
+    // Invalid UTF-8 in text and in translation_key.
+    assert decode_mannequin_description([1u8, 1u8, 1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0xC3u8]) is .None
+    assert decode_mannequin_description([1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0x80u8]) is .None
+    // Over-cap buffer (1291 B) and over-cap text_len (1025) / key_len (257).
+    let over_buf: [u8; 1291] = [0u8; 1291]
+    over_buf[0u64] = 1u8
+    over_buf[1u64] = 1u8
+    assert decode_mannequin_description(over_buf) is .None
+    let bad_cap: [u8; 1035] = [0x61u8; 1035]
+    bad_cap[0u64] = 1u8
+    bad_cap[1u64] = 1u8
+    wire.put_u32_le(mut bad_cap, 2u64, 1025u32)
+    wire.put_u16_le(mut bad_cap, 6u64, 1025u16)
+    wire.put_u16_le(mut bad_cap, 8u64, 0u16)
+    assert decode_mannequin_description(bad_cap) is .None
+    let bad_kcap: [u8; 267] = [0x6Bu8; 267]
+    bad_kcap[0u64] = 1u8
+    bad_kcap[1u64] = 1u8
+    wire.put_u32_le(mut bad_kcap, 2u64, 0u32)
+    wire.put_u16_le(mut bad_kcap, 6u64, 0u16)
+    wire.put_u16_le(mut bad_kcap, 8u64, 257u16)
+    assert decode_mannequin_description(bad_kcap) is .None
+
+    // SimHost fixtures: unavailable, absent, empty, default, custom, truncated, independent of name, clear, despawn.
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let gen0: ai.EntityId = ai.EntityId { bits: 77u64 }
+    let unknown: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 999u64 }
+    let m_a: ai.EntityId = ai.ENTITY_NULL
+    let m_b: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        m_a = WorldWrite.spawn_entity(1u32, 0i32, pos, 0.3f32, 1.8f32, 20.0f32)
+        m_b = WorldWrite.spawn_entity(1u32, 0i32, pos, 0.3f32, 1.8f32, 20.0f32)
+        assert WorldRead.mannequin_description(m_a) is .None
+        assert WorldRead.mannequin_description(m_b) is .None
+        assert WorldRead.mannequin_description(ai.ENTITY_NULL) is .None
+        assert WorldRead.mannequin_description(gen0) is .None
+        assert WorldRead.mannequin_description(unknown) is .None
+    }
+
+    // Same display name, different descriptions; null/gen0 writes ignored.
+    sim_set_entity_display_name(s, m_a, "Alex")
+    sim_set_entity_display_name(s, m_b, "Alex")
+    sim_set_mannequin_description(s, ai.ENTITY_NULL, def)
+    sim_set_mannequin_description(s, gen0, def)
+    sim_set_mannequin_description(s, m_a, mannequin_description_absent())
+    sim_set_mannequin_description(s, m_b, def)
+    provide { SimHost(s) } {
+        let .Some(ga) = WorldRead.mannequin_description(m_a) else { assert false; return }
+        assert !ga.present && !ga.is_default && ga.total_bytes == 0u32 && ga.text == ""
+        let .Some(gb) = WorldRead.mannequin_description(m_b) else { assert false; return }
+        assert gb.present && gb.is_default && gb.total_bytes == 3u32 && gb.text == "NPC"
+        assert gb.translation_key == MANNEQUIN_DEFAULT_DESCRIPTION_KEY
+    }
+
+    // Empty, custom, and truncated updates.
+    sim_set_mannequin_description(s, m_a, emp)
+    provide { SimHost(s) } {
+        let .Some(ge) = WorldRead.mannequin_description(m_a) else { assert false; return }
+        assert ge.present && !ge.is_default && ge.total_bytes == 0u32 && ge.text == ""
+    }
+    sim_set_mannequin_description(s, m_a, MannequinDescription {
+        present: true, is_default: false, total_bytes: 0u32, text: "Merchant", translation_key: "npc.merchant",
+    })
+    provide { SimHost(s) } {
+        let .Some(gc) = WorldRead.mannequin_description(m_a) else { assert false; return }
+        assert gc.present && !gc.is_default && gc.total_bytes == 8u32 && gc.text == "Merchant" && gc.translation_key == "npc.merchant"
+    }
+    let long_s: str = ei_md_make_str(1023u64, 0x61u8, [0xC3u8, 0xA9u8, 0x7Au8])
+    sim_set_mannequin_description(s, m_a, MannequinDescription {
+        present: true, is_default: false, total_bytes: 0u32, text: long_s, translation_key: "",
+    })
+    provide { SimHost(s) } {
+        let .Some(gt) = WorldRead.mannequin_description(m_a) else { assert false; return }
+        assert gt.present && !gt.is_default && gt.text.len() == 1023u64 && gt.total_bytes == 1026u32
+    }
+
+    // Clear and entity_despawn both revert to .None (unavailable).
+    sim_clear_mannequin_description(s, m_a)
+    provide { SimHost(s) } {
+        assert WorldRead.mannequin_description(m_a) is .None
+        assert WorldRead.mannequin_description(m_b) is .Some { .. }
+        assert WorldWrite.entity_despawn(m_b)
+        assert WorldRead.mannequin_description(m_b) is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.ei.mannequin_descriptions.get_view(m_b.bits) is .None
+    })
+}

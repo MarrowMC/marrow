@@ -403,6 +403,46 @@ public final class Mc264PillarOPr4Test {
         checkEq(1, Mc264EntityInspect.encodeCopperGolemIsWaxed(null, cgxOut, 2), "encodeCopperGolemIsWaxed null len");
         checkEq(0, cgxOut[0], "encodeCopperGolemIsWaxed null absent");
         verifyEntityInspectCopperGolemBytecode();
+        // #1209: SYNC_OP_MANNEQUIN_DESCRIPTION (47, client-only, read-only).
+        checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "SYNC_OP_MANNEQUIN_DESCRIPTION");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "isPlayerSyncOp 47");
+        checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "MANNEQUIN_DESCRIPTION_REQ_BYTES");
+        checkEq(10, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_HDR_BYTES, "MANNEQUIN_DESCRIPTION_HDR_BYTES");
+        checkEq(1024, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES, "MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES");
+        checkEq(256, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES, "MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES");
+        checkEq(1290, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES, "MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES");
+        check(PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES <= 4096, "mannequin desc fits 4096 B scratch");
+        byte[] mdOut = new byte[PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES];
+        PlayerOpsCodec.putLe64(vReq, 0, (1L << 32) | 47L);
+        checkEq(-1, Mc264EntityInspect.syncMannequinDescription(null, null, null, 8, mdOut, mdOut.length), "md null in");
+        checkEq(-1, Mc264EntityInspect.syncMannequinDescription(null, null, vReq, 7, mdOut, mdOut.length), "md short inLen");
+        checkEq(-1, Mc264EntityInspect.syncMannequinDescription(null, null, vReq, 9, mdOut, mdOut.length), "md long inLen");
+        checkEq(-1, Mc264EntityInspect.syncMannequinDescription(null, null, new byte[7], 8, mdOut, mdOut.length), "md short in");
+        checkEq(-1, Mc264EntityInspect.syncMannequinDescription(null, null, vReq, 8, null, 10), "md null out");
+        checkEq(-1, Mc264EntityInspect.syncMannequinDescription(null, null, vReq, 8, mdOut, 9), "md short outCap");
+        checkEq(-1, Mc264EntityInspect.syncMannequinDescription(null, null, vReq, 8, new byte[9], 10), "md short out");
+        for (long badId : new long[] { 0L, 47L, 1L << 32, (2L << 32) | 47L, (0x8000_0000L << 32) | 47L, (1L << 32) | 47L }) {
+            PlayerOpsCodec.putLe64(vReq, 0, badId);
+            mdOut[0] = 9;
+            checkEq(1, pOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, vReq, 8, mdOut, mdOut.length),
+                "md routed before server-thread check for id=" + badId);
+            checkEq(0, mdOut[0], "md unavailable for null srv/adapter id=" + badId);
+        }
+        checkEq(-1, Mc264EntityInspect.encodeMannequinDescription(null, null, 10), "encodeMannequinDescription null out");
+        checkEq(-1, Mc264EntityInspect.encodeMannequinDescription(null, mdOut, 9), "encodeMannequinDescription short outCap");
+        checkEq(10, Mc264EntityInspect.encodeMannequinDescription(null, mdOut, 10), "encodeMannequinDescription null -> absent 10 B");
+        checkEq(1, mdOut[0] & 0xFF, "encodeMannequinDescription absent available=1");
+        checkEq(0, mdOut[1] & 0xFF, "encodeMannequinDescription absent flags=0");
+        checkEq(0, PlayerOpsCodec.le32(mdOut, 2), "encodeMannequinDescription absent total_bytes=0");
+        Mc264BiomeClimate.ClientLookup stubBc = new Mc264BiomeClimate.ClientLookup() {
+            @Override public boolean isClientThread() { return false; }
+            @Override public net.minecraft.world.level.Level clientLevelForDim(int dim) { return null; }
+            @Override public net.minecraft.world.entity.Entity clientEntityById(int mcId) { return null; }
+            @Override public int[] sampleBlendedBiomeColors(int dim, net.minecraft.core.BlockPos pos) { return null; }
+            @Override public boolean isNearLocalPlayer(int dim, int x, int y, int z, double maxDistSq) { return false; }
+        };
+        check(stubBc.clientMannequinDescription(null) == null, "default ClientLookup.clientMannequinDescription fails closed");
+        verifyEntityInspectMannequinBytecode();
 
 
         // #1159: SYNC_OP_ENTITY_EFFECTS_EX (39, server-only) + monotonic timing helpers.
@@ -866,6 +906,91 @@ public final class Mc264PillarOPr4Test {
             check(readsNextTick && loadsMinusTwo, "CopperGolem.isWaxed() compares nextWeatheringTick to -2L");
         } catch (java.io.IOException ex) {
             throw new AssertionError("failed reading CopperGolem.class", ex);
+        }
+    }
+
+    private static void verifyEntityInspectMannequinBytecode() {
+        final String manInternal = "net/minecraft/world/entity/decoration/Mannequin";
+        final String cliManInternal = "net/minecraft/client/entity/ClientMannequin";
+        for (String cls : new String[] {
+            "/com/marrow/mc264/Mc264EntityInspect.class",
+            "/com/marrow/mc264/Mc264BiomeClimate.class",
+            "/com/marrow/mc264/Mc264BiomeClimate$ClientLookup.class"
+        }) {
+            try (InputStream in = Mc264PillarOPr4Test.class.getResourceAsStream(cls)) {
+                check(in != null, cls + " present for mannequin check");
+                ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+                for (var pe : cm.constantPool()) {
+                    if (pe instanceof java.lang.classfile.constantpool.Utf8Entry ue) {
+                        String s = ue.stringValue();
+                        check(!s.contains("net/minecraft/client/"), cls + " never references net/minecraft/client/");
+                        check(!s.contains("java/lang/reflect/"), cls + " never uses java.lang.reflect");
+                    } else if (pe instanceof MethodRefEntry mr) {
+                        String owner = mr.owner().asInternalName();
+                        String name = mr.name().stringValue();
+                        if (manInternal.equals(owner)) {
+                            check(!"setDescription".equals(name) && !"setHideDescription".equals(name)
+                                && !"addAdditionalSaveData".equals(name) && !"readAdditionalSaveData".equals(name),
+                                cls + " never mutates or serializes Mannequin");
+                        }
+                    }
+                }
+            } catch (java.io.IOException ex) {
+                throw new AssertionError("failed reading " + cls, ex);
+            }
+        }
+        try (InputStream in = Mc264PillarOPr4Test.class.getResourceAsStream("/com/marrow/mc264/Mc264ClientParticles.class")) {
+            check(in != null, "Mc264ClientParticles.class present for mannequin check");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            boolean callsBelowName = false;
+            for (var pe : cm.constantPool()) {
+                if (pe instanceof MethodRefEntry mr
+                    && cliManInternal.equals(mr.owner().asInternalName())
+                    && "belowNameDisplay".equals(mr.name().stringValue())
+                    && "()Lnet/minecraft/network/chat/Component;".equals(mr.type().stringValue())) {
+                    callsBelowName = true;
+                }
+            }
+            check(callsBelowName, "Mc264ClientParticles invokes ClientMannequin.belowNameDisplay()");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("failed reading Mc264ClientParticles.class", ex);
+        }
+        // Confirm vanilla 26.4.1 ClientMannequin.belowNameDisplay() is public and delegates directly to getDescription().
+        try (InputStream in = Mc264PillarOPr4Test.class.getResourceAsStream("/" + cliManInternal + ".class")) {
+            check(in != null, "ClientMannequin.class present");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            var bnd = cm.methods().stream()
+                .filter(m -> "belowNameDisplay".equals(m.methodName().stringValue())
+                    && "()Lnet/minecraft/network/chat/Component;".equals(m.methodType().stringValue()))
+                .findFirst().orElse(null);
+            check(bnd != null && bnd.flags().has(java.lang.reflect.AccessFlag.PUBLIC),
+                "ClientMannequin.belowNameDisplay() is public in 26.4.1");
+            boolean callsGetDesc = bnd.code().orElseThrow().elementStream().anyMatch(ce ->
+                ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                    && "getDescription".equals(ii.name().stringValue())
+                    && "()Lnet/minecraft/network/chat/Component;".equals(ii.type().stringValue()));
+            check(callsGetDesc, "ClientMannequin.belowNameDisplay() delegates to getDescription()");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("failed reading ClientMannequin.class", ex);
+        }
+        // Confirm vanilla 26.4.1 Mannequin.<clinit> builds DEFAULT_DESCRIPTION from entity.minecraft.mannequin.label.
+        try (InputStream in = Mc264PillarOPr4Test.class.getResourceAsStream("/" + manInternal + ".class")) {
+            check(in != null, "Mannequin.class present");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            var clinit = cm.methods().stream()
+                .filter(m -> "<clinit>".equals(m.methodName().stringValue()))
+                .findFirst().orElse(null);
+            check(clinit != null, "Mannequin.<clinit> present");
+            boolean loadsKey = clinit.code().orElseThrow().elementStream().anyMatch(ce ->
+                ce instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction lci
+                    && PlayerOpsCodec.MANNEQUIN_DEFAULT_DESCRIPTION_KEY.equals(lci.constantValue()));
+            boolean storesDefault = clinit.code().orElseThrow().elementStream().anyMatch(ce ->
+                ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                    && fi.opcode() == java.lang.classfile.Opcode.PUTSTATIC
+                    && "DEFAULT_DESCRIPTION".equals(fi.name().stringValue()));
+            check(loadsKey && storesDefault, "Mannequin.DEFAULT_DESCRIPTION uses entity.minecraft.mannequin.label");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("failed reading Mannequin.class", ex);
         }
     }
 

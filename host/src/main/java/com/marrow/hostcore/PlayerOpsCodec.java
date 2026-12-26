@@ -432,6 +432,34 @@ public final class PlayerOpsCodec {
     /** Exact response byte size of {@link #SYNC_OP_COPPER_GOLEM_IS_WAXED} when present. */
     public static final int COPPER_GOLEM_IS_WAXED_RESP_BYTES = 2;
 
+    /**
+     * Client-only, read-only: read synced {@code Mannequin.getDescription()}
+     * ({@code DATA_DESCRIPTION}) independently of the entity's name without reflection, chunk
+     * loads, server entity serialization, or mutation. Request is 8 B ({@code entity_id:u64});
+     * response is 1 B ({@code 0}) when unavailable, or {@code 10 + text_len + key_len} B
+     * ({@code available:u8=1, flags:u8, total_bytes:u32, text_len:u16, key_len:u16} LE followed by
+     * UTF-8 {@code text} and {@code translation_key}) when the client-tracked mannequin is found.
+     */
+    public static final int SYNC_OP_MANNEQUIN_DESCRIPTION = 47;
+
+    /** Exact request byte size of {@link #SYNC_OP_MANNEQUIN_DESCRIPTION} ({@code entity_id:u64}). */
+    public static final int MANNEQUIN_DESCRIPTION_REQ_BYTES = 8;
+    /** Fixed header byte size of an available {@link #SYNC_OP_MANNEQUIN_DESCRIPTION} response. */
+    public static final int MANNEQUIN_DESCRIPTION_HDR_BYTES = 10;
+    /** Maximum retained UTF-8 byte length of the localized plain-text mannequin description. */
+    public static final int MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES = 1024;
+    /** Maximum retained UTF-8 byte length of the root {@code TranslatableContents} key. */
+    public static final int MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES = 256;
+    /** Maximum total response byte size of {@link #SYNC_OP_MANNEQUIN_DESCRIPTION} ({@code 10 + 1024 + 256 = 1290 <= 4096} B FFM scratch). */
+    public static final int MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES =
+        MANNEQUIN_DESCRIPTION_HDR_BYTES + MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES + MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES;
+    /** {@link #SYNC_OP_MANNEQUIN_DESCRIPTION} flag bit 0: {@code Mannequin.getDescription()} is non-null (present, possibly empty). */
+    public static final int MANNEQUIN_DESC_FLAG_PRESENT = 1 << 0;
+    /** {@link #SYNC_OP_MANNEQUIN_DESCRIPTION} flag bit 1: synced component equals vanilla {@code Mannequin.DEFAULT_DESCRIPTION}. */
+    public static final int MANNEQUIN_DESC_FLAG_DEFAULT = 1 << 1;
+    /** Vanilla Minecraft 26.4.1 translation key used by {@code Mannequin.DEFAULT_DESCRIPTION}. */
+    public static final String MANNEQUIN_DEFAULT_DESCRIPTION_KEY = "entity.minecraft.mannequin.label";
+
 
     /** Fixed header byte size of a {@link #SYNC_OP_SPAWN_ENTITY_NBT} request ({@code dim:i32, snbtLen:u32, x/y/z:f64, typeHash:u64}). */
     public static final int SYNC_SPAWN_ENTITY_NBT_HDR_BYTES = 40;
@@ -1052,6 +1080,100 @@ public final class PlayerOpsCodec {
         dst[off] = 1;
         dst[off + 1] = (byte) (waxed ? 1 : 0);
         return COPPER_GOLEM_IS_WAXED_RESP_BYTES;
+    }
+
+    /**
+     * Encodes an available {@link #SYNC_OP_MANNEQUIN_DESCRIPTION} response
+     * ({@code 10 + text_len + key_len} bytes, with {@code text} and {@code translationKey}
+     * truncated on valid UTF-8 code-point boundaries) into {@code dst[off..off+cap)}. When
+     * {@code present} is {@code false}, writes the canonical 10-byte absent record
+     * ({@code flags = 0, total_bytes = 0, text_len = 0, key_len = 0}). When {@code present} is
+     * {@code true}, {@code total_bytes} records the complete UTF-8 byte length of {@code text}
+     * before truncation (matching {@code StandardCharsets.UTF_8}, clamped to {@code 0xFFFF_FFFF}).
+     * Returns the encoded byte count ({@code 10..=1290}), or {@code -1} on invalid bounds or
+     * insufficient {@code cap}.
+     */
+    public static int encodeMannequinDescription(
+        byte[] dst,
+        int off,
+        int cap,
+        boolean present,
+        boolean isDefault,
+        String text,
+        String translationKey
+    ) {
+        if (dst == null || off < 0 || cap < MANNEQUIN_DESCRIPTION_HDR_BYTES || off > dst.length - cap) {
+            return -1;
+        }
+        if (!present) {
+            dst[off] = 1;
+            dst[off + 1] = 0;
+            putLe32(dst, off + 2, 0);
+            putLe16(dst, off + 6, 0);
+            putLe16(dst, off + 8, 0);
+            return MANNEQUIN_DESCRIPTION_HDR_BYTES;
+        }
+        byte[] tb = ItemDetailsCodec.encodeBoundedUtf8(text, MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES);
+        byte[] kb = ItemDetailsCodec.encodeBoundedUtf8(translationKey, MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES);
+        int total = MANNEQUIN_DESCRIPTION_HDR_BYTES + tb.length + kb.length;
+        if (total > MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES || total > cap) {
+            return -1;
+        }
+        long fullBytes = utf8ByteLength(text);
+        if (fullBytes < tb.length) {
+            fullBytes = tb.length;
+        }
+        if (fullBytes > 0xFFFF_FFFFL) {
+            fullBytes = 0xFFFF_FFFFL;
+        }
+        int flags = MANNEQUIN_DESC_FLAG_PRESENT | (isDefault ? MANNEQUIN_DESC_FLAG_DEFAULT : 0);
+        dst[off] = 1;
+        dst[off + 1] = (byte) flags;
+        putLe32(dst, off + 2, (int) fullBytes);
+        putLe16(dst, off + 6, tb.length);
+        putLe16(dst, off + 8, kb.length);
+        int p = off + MANNEQUIN_DESCRIPTION_HDR_BYTES;
+        if (tb.length > 0) {
+            System.arraycopy(tb, 0, dst, p, tb.length);
+            p += tb.length;
+        }
+        if (kb.length > 0) {
+            System.arraycopy(kb, 0, dst, p, kb.length);
+        }
+        return total;
+    }
+
+    /**
+     * Computes the exact UTF-8 byte length that {@code s.getBytes(StandardCharsets.UTF_8)} produces
+     * (including 1-byte {@code '?'} replacement for unpaired surrogates) without allocating a byte
+     * array.
+     */
+    static long utf8ByteLength(String s) {
+        if (s == null || s.isEmpty()) {
+            return 0L;
+        }
+        long total = 0L;
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                total += 1L;
+            } else if (c < 0x800) {
+                total += 2L;
+            } else if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    total += 4L;
+                    i++;
+                } else {
+                    total += 1L;
+                }
+            } else if (Character.isLowSurrogate(c)) {
+                total += 1L;
+            } else {
+                total += 3L;
+            }
+        }
+        return total;
     }
 
 

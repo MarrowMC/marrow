@@ -684,6 +684,110 @@ public final class PlayerOpsTest {
         checkEq(-1, PlayerOpsCodec.encodeCopperGolemIsWaxed(buf, Integer.MAX_VALUE, 2, true), "cg waxed overflow");
     }
 
+    private static void testMannequinDescriptionSyncCodec() {
+        checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "47 in player sync op range");
+        checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "mannequin desc req == 8");
+        checkEq(10, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_HDR_BYTES, "mannequin desc hdr == 10");
+        checkEq(1024, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES, "mannequin desc max text == 1024");
+        checkEq(256, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES, "mannequin desc max key == 256");
+        checkEq(1290, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES, "mannequin desc max resp == 1290");
+        check(PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES <= 4096, "mannequin desc fits 4096 B FFM scratch");
+        checkEq(1, PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT, "MANNEQUIN_DESC_FLAG_PRESENT bit 0");
+        checkEq(2, PlayerOpsCodec.MANNEQUIN_DESC_FLAG_DEFAULT, "MANNEQUIN_DESC_FLAG_DEFAULT bit 1");
+        check("entity.minecraft.mannequin.label".equals(PlayerOpsCodec.MANNEQUIN_DEFAULT_DESCRIPTION_KEY),
+            "MANNEQUIN_DEFAULT_DESCRIPTION_KEY matches 26.4.1");
+
+        byte[] buf = new byte[1300];
+        java.util.Arrays.fill(buf, (byte) 0x5A);
+
+        // Absent canonicalizes isDefault/text/key away to 10 bytes.
+        checkEq(10, PlayerOpsCodec.encodeMannequinDescription(buf, 3, 10, false, true, "ignored", "ignored.key"),
+            "absent canonical len");
+        checkEq(0x5A, buf[2] & 0xFF, "absent prefix untouched");
+        checkEq(1, buf[3] & 0xFF, "absent available tag");
+        checkEq(0, buf[4] & 0xFF, "absent flags 0");
+        checkEq(0, PlayerOpsCodec.le32(buf, 5), "absent total_bytes 0");
+        checkEq(0, PlayerOpsCodec.le16(buf, 9), "absent text_len 0");
+        checkEq(0, PlayerOpsCodec.le16(buf, 11), "absent key_len 0");
+        checkEq(0x5A, buf[13] & 0xFF, "absent suffix untouched");
+
+        // Empty present component (distinct from absent).
+        checkEq(10, PlayerOpsCodec.encodeMannequinDescription(buf, 0, buf.length, true, false, "", ""),
+            "empty present len");
+        checkEq(1, buf[0] & 0xFF, "empty available");
+        checkEq(PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT, buf[1] & 0xFF, "empty flags PRESENT only");
+        checkEq(0, PlayerOpsCodec.le32(buf, 2), "empty total_bytes 0");
+        checkEq(0, PlayerOpsCodec.le16(buf, 6), "empty text_len 0");
+        checkEq(0, PlayerOpsCodec.le16(buf, 8), "empty key_len 0");
+
+        // Default component.
+        String defKey = PlayerOpsCodec.MANNEQUIN_DEFAULT_DESCRIPTION_KEY;
+        int defLen = PlayerOpsCodec.encodeMannequinDescription(buf, 0, buf.length, true, true, "NPC", defKey);
+        checkEq(10 + 3 + defKey.length(), defLen, "default len");
+        checkEq(PlayerOpsCodec.MANNEQUIN_DESC_FLAG_PRESENT | PlayerOpsCodec.MANNEQUIN_DESC_FLAG_DEFAULT,
+            buf[1] & 0xFF, "default flags");
+        checkEq(3, PlayerOpsCodec.le32(buf, 2), "default total_bytes");
+        checkEq(3, PlayerOpsCodec.le16(buf, 6), "default text_len");
+        checkEq(defKey.length(), PlayerOpsCodec.le16(buf, 8), "default key_len");
+        check("NPC".equals(new String(buf, 10, 3, java.nio.charset.StandardCharsets.UTF_8)), "default text");
+        check(defKey.equals(new String(buf, 13, defKey.length(), java.nio.charset.StandardCharsets.UTF_8)), "default key");
+
+        // UTF-8 boundary truncation: 2-byte, 3-byte, and 4-byte code points straddling byte 1024.
+        String s2 = "a".repeat(1023) + "\u00E9" + "z"; // 1023 + 2 + 1 = 1026 B
+        int n2 = PlayerOpsCodec.encodeMannequinDescription(buf, 0, buf.length, true, false, s2, null);
+        checkEq(10 + 1023, n2, "2-byte boundary cuts at 1023");
+        checkEq(1026, PlayerOpsCodec.le32(buf, 2), "2-byte total_bytes == 1026");
+        checkEq(1023, PlayerOpsCodec.le16(buf, 6), "2-byte text_len == 1023");
+        check("a".repeat(1023).equals(new String(buf, 10, 1023, java.nio.charset.StandardCharsets.UTF_8)), "2-byte kept");
+
+        String s3 = "a".repeat(1022) + "\u4E2D" + "!"; // 1022 + 3 + 1 = 1026 B
+        int n3 = PlayerOpsCodec.encodeMannequinDescription(buf, 0, buf.length, true, false, s3, "");
+        checkEq(10 + 1022, n3, "3-byte boundary cuts at 1022");
+        checkEq(1026, PlayerOpsCodec.le32(buf, 2), "3-byte total_bytes == 1026");
+        checkEq(1022, PlayerOpsCodec.le16(buf, 6), "3-byte text_len == 1022");
+
+        String s4 = "a".repeat(1021) + "\uD83D\uDE00" + "xy"; // 1021 + 4 + 2 = 1027 B
+        int n4 = PlayerOpsCodec.encodeMannequinDescription(buf, 0, buf.length, true, false, s4, "");
+        checkEq(10 + 1021, n4, "4-byte boundary cuts at 1021");
+        checkEq(1027, PlayerOpsCodec.le32(buf, 2), "4-byte total_bytes == 1027");
+        checkEq(1021, PlayerOpsCodec.le16(buf, 6), "4-byte text_len == 1021");
+
+        // Surrogate pair split at UTF-16 index 1024 (1023 'a' + high + low).
+        String s4b = "a".repeat(1023) + "\uD83D\uDE00"; // 1027 B
+        int n4b = PlayerOpsCodec.encodeMannequinDescription(buf, 0, buf.length, true, false, s4b, "");
+        checkEq(10 + 1023, n4b, "4-byte surrogate at 1023 cuts at 1023");
+        checkEq(1027, PlayerOpsCodec.le32(buf, 2), "4-byte surrogate total_bytes == 1027");
+
+        // Exact 1024-byte fit with 4-byte emoji + 256-byte key truncation on 3-byte boundary.
+        String sExact = "a".repeat(1020) + "\uD83D\uDE00";
+        String kOver = "k".repeat(255) + "\u4E2D"; // 258 B -> cuts at 255
+        int nEx = PlayerOpsCodec.encodeMannequinDescription(buf, 0, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES,
+            true, false, sExact, kOver);
+        checkEq(10 + 1024 + 255, nEx, "exact 1024 text + 255 key");
+        checkEq(1024, PlayerOpsCodec.le32(buf, 2), "exact total_bytes == 1024");
+        checkEq(1024, PlayerOpsCodec.le16(buf, 6), "exact text_len == 1024");
+        checkEq(255, PlayerOpsCodec.le16(buf, 8), "key truncated to 255");
+
+        // utf8ByteLength matches StandardCharsets.UTF_8 including unpaired surrogates.
+        for (String sample : new String[] {
+            "", "ascii", "caf\u00E9", "\u4E2D\u6587", "\uD83D\uDE00",
+            "x\uD800y", "x\uDC00y", "\uD800", "\uDC00", "\uD800\uD83D\uDE00\uDC00",
+            "a".repeat(1023) + "\uD800" + "b"
+        }) {
+            checkEq(sample.getBytes(java.nio.charset.StandardCharsets.UTF_8).length,
+                PlayerOpsCodec.utf8ByteLength(sample), "utf8ByteLength parity");
+        }
+
+        // Bounds and short-cap rejections.
+        checkEq(-1, PlayerOpsCodec.encodeMannequinDescription(null, 0, 10, false, false, null, null), "null dst");
+        checkEq(-1, PlayerOpsCodec.encodeMannequinDescription(buf, -1, 10, false, false, null, null), "neg off");
+        checkEq(-1, PlayerOpsCodec.encodeMannequinDescription(buf, 0, 9, false, false, null, null), "short cap absent");
+        checkEq(-1, PlayerOpsCodec.encodeMannequinDescription(buf, 0, 12, true, false, "NPC", ""), "short cap text");
+        checkEq(-1, PlayerOpsCodec.encodeMannequinDescription(buf, 1295, 10, false, false, null, null), "off+cap > len");
+        checkEq(-1, PlayerOpsCodec.encodeMannequinDescription(buf, Integer.MAX_VALUE, 10, false, false, null, null), "overflow");
+    }
+
     public static void main(String[] args) throws Throwable {
         testFieldAccessorInjection();
         testCodecs();
@@ -696,6 +800,7 @@ public final class PlayerOpsTest {
         testZombieVillagerConversionSyncCodecs();
         testEntityPoseInfoSyncCodec();
         testCopperGolemSyncCodecs();
+        testMannequinDescriptionSyncCodec();
         testMcstParser();
         testFfmSyncUpcall();
         System.out.println("PlayerOpsTest: OK");

@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.block.BlockTintSource;
+import net.minecraft.client.entity.ClientMannequin;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
@@ -29,6 +30,7 @@ import net.minecraft.core.particles.ParticleType;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
@@ -141,6 +143,11 @@ public final class Mc264ClientParticles {
             }
 
             @Override
+            public Optional<Component> clientMannequinDescription(Entity entity) {
+                return readClientMannequinDescription(entity);
+            }
+
+            @Override
             public int[] sampleBlendedBiomeColors(int dim, BlockPos pos) {
                 Minecraft mc = Minecraft.getInstance();
                 ClientLevel lvl = mc != null ? mc.level : null;
@@ -172,6 +179,20 @@ public final class Mc264ClientParticles {
                 return dx * dx + dy * dy + dz * dz <= maxDistSq;
             }
         });
+    }
+
+    /**
+     * Reads {@link ClientMannequin#belowNameDisplay()} (which in Minecraft 26.4.1 returns
+     * {@code Mannequin.getDescription()} directly) without reflection or bytecode patching.
+     * Returns {@code null} when {@code entity} is not a live {@link ClientMannequin}, or
+     * {@code Optional.ofNullable(desc)} to distinguish an absent/hidden description from an
+     * unavailable entity.
+     */
+    static Optional<Component> readClientMannequinDescription(Entity entity) {
+        if (!(entity instanceof ClientMannequin cm) || cm.isRemoved() || cm.level() instanceof ServerLevel) {
+            return null;
+        }
+        return Optional.ofNullable(cm.belowNameDisplay());
     }
 
     /** Resets the per-tick {@code Gpu.spawn_client_particle} budget and steps wind-coupled particles. */

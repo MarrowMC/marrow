@@ -17202,7 +17202,17 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-780.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x4F0E8EE967DD3D49L, 0L, 5141, "0.3.14"),
             HostAbi.MC_26_4_1, true).ok(), "i1186: prior 780-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 163, "i1186: at least 163 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-781.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0B1596A81E03676DL, 0L, 5141, "0.3.14"),
+            HostAbi.MC_26_4_1, true).ok(), "i1209: prior 781-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 164, "i1209: at least 164 compatible ABI v4 hashes");
+        checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
+        checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
+        checkEq(10, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_HDR_BYTES, "i1209: hdr == 10");
+        checkEq(1024, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_TEXT_BYTES, "i1209: max text == 1024");
+        checkEq(256, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_KEY_BYTES, "i1209: max key == 256");
+        checkEq(1290, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_MAX_RESP_BYTES, "i1209: max resp == 1290");
         checkEq(44, HostQueryCodec.OP_CLIENT_TEXT, "i1179: HostQueryCodec.OP_CLIENT_TEXT == 44");
         checkEq(45, HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, "i1180: HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45");
         checkEq(46, HostQueryCodec.OP_SCOREBOARD, "i1181: HostQueryCodec.OP_SCOREBOARD == 46");

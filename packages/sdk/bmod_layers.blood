@@ -8804,6 +8804,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != COPPER_GOLEM_IS_WAXED_RESP_WIRE_BYTES { return .None }
         decode_copper_golem_is_waxed(resp)
     }
+    fn mannequin_description(entity: ai.EntityId) -> Option<MannequinDescription> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 1290] = [0u8; 1290]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_MANNEQUIN_DESCRIPTION, req, mut resp) else { return .None }
+        if n > MANNEQUIN_DESCRIPTION_MAX_RESP_WIRE_BYTES { return .None }
+        decode_mannequin_description(resp[0u64..n])
+    }
     fn entity_drop_timer(entity: ai.EntityId) -> Option<EntityDropTimer> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
         let req: [u8; 8] = [0u8; 8]

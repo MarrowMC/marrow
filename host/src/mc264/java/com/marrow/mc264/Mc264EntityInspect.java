@@ -1733,6 +1733,99 @@ public final class Mc264EntityInspect {
         return PlayerOpsCodec.encodeCopperGolemIsWaxed(out, 0, outCap, golem.isWaxed());
     }
 
+    private static volatile Component cachedDefaultMannequinDescription;
+
+    /**
+     * Returns a cached {@link Component} matching vanilla Minecraft 26.4.1
+     * {@code Mannequin.DEFAULT_DESCRIPTION}
+     * ({@code Component.translatable("entity.minecraft.mannequin.label")}), initialized lazily so
+     * loading {@code Mc264EntityInspect} does not touch chat codecs on compile-only classpaths.
+     */
+    static Component defaultMannequinDescription() {
+        Component c = cachedDefaultMannequinDescription;
+        if (c == null) {
+            c = Component.translatable(PlayerOpsCodec.MANNEQUIN_DEFAULT_DESCRIPTION_KEY);
+            cachedDefaultMannequinDescription = c;
+        }
+        return c;
+    }
+
+    /**
+     * Strictly client-only, read-only handler for
+     * {@link PlayerOpsCodec#SYNC_OP_MANNEQUIN_DESCRIPTION}
+     * ({@code WorldRead.mannequin_description}). Resolves the client-tracked mannequin through
+     * {@link Mc264BiomeClimate#clientMannequinDescriptionOnClientThread(int)} (never importing or
+     * loading {@code net.minecraft.client.*} here and never invoking {@code ClientLookup} on a
+     * dedicated server or server thread). Never uses reflection, loads chunks, serializes server
+     * entity data, or mutates state. Returns {@code -1} on malformed/undersized buffers, {@code 1}
+     * with {@code out[0] == 0} when unavailable, or {@code 10..=1290} when the mannequin is found.
+     */
+    static int syncMannequinDescription(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES
+            || in.length < PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES
+            || out == null || outCap < PlayerOpsCodec.MANNEQUIN_DESCRIPTION_HDR_BYTES
+            || out.length < outCap) {
+            return -1;
+        }
+        if ((srv != null && srv.isSameThread()) || adapter == null) {
+            out[0] = 0;
+            return 1;
+        }
+        HostCoreRuntime rt = adapter.hostRuntime();
+        if (rt == null || rt.isDedicatedServer()) {
+            out[0] = 0;
+            return 1;
+        }
+        long rawId = PlayerOpsCodec.le64(in, 0);
+        long gen = rawId >>> 32;
+        int lowId = (int) rawId;
+        if (rawId == 0L || gen != 1L || lowId == 0) {
+            out[0] = 0;
+            return 1;
+        }
+        Optional<Component> descOpt = Mc264BiomeClimate.clientMannequinDescriptionOnClientThread(lowId);
+        if (descOpt == null) {
+            out[0] = 0;
+            return 1;
+        }
+        return encodeMannequinDescription(descOpt.orElse(null), out, outCap);
+    }
+
+    /**
+     * Encodes a client-tracked mannequin's synced {@code Mannequin.getDescription()} component
+     * ({@code null} when absent/hidden) into {@code out[0..outCap)}. Distinguishes absent
+     * ({@code desc == null}), empty (non-null component whose {@link Component#getString()} is
+     * {@code ""}), default ({@code desc.equals(defaultMannequinDescription())}), and custom values,
+     * and records the complete UTF-8 byte length before truncation alongside the root
+     * {@link TranslatableContents} key when present. Returns {@code -1} on invalid or undersized
+     * output buffers.
+     */
+    static int encodeMannequinDescription(Component desc, byte[] out, int outCap) {
+        if (out == null || outCap < PlayerOpsCodec.MANNEQUIN_DESCRIPTION_HDR_BYTES || out.length < outCap) {
+            return -1;
+        }
+        if (desc == null) {
+            return PlayerOpsCodec.encodeMannequinDescription(out, 0, outCap, false, false, null, null);
+        }
+        boolean isDefault = desc.equals(defaultMannequinDescription());
+        String plain = desc.getString();
+        if (plain == null) {
+            plain = "";
+        }
+        String key = "";
+        if (desc.getContents() instanceof TranslatableContents tc && tc.getKey() != null) {
+            key = tc.getKey();
+        }
+        return PlayerOpsCodec.encodeMannequinDescription(out, 0, outCap, true, isDefault, plain, key);
+    }
+
 
     /**
      * Strictly read-only, server-thread handler for {@link PlayerOpsCodec#SYNC_OP_ENTITY_DROP_TIMER}
