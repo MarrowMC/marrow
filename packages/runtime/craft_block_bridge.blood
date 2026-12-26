@@ -26,9 +26,11 @@ priv const MATCH_CRAFTING_UNMATCHED_HDR_BYTES: u64 = 16u64
 priv const MATCH_CRAFTING_REQ_VANILLA_ONLY: u8 = 1u8 << 0u8
 priv const MATCH_CRAFTING_REQ_CUSTOM_ONLY: u8 = 1u8 << 1u8
 priv const MATCH_CRAFTING_REQ_WILL_GROW: u8 = 1u8 << 2u8
+priv const MATCH_CRAFTING_REQ_DEFAULT_REMAINDERS: u8 = 1u8 << 3u8
 priv const MATCH_CRAFTING_RESP_TRUNCATED: u8 = 1u8 << 0u8
 priv const MATCH_CRAFTING_RESP_CAP_EXCEEDED: u8 = 1u8 << 1u8
-priv const MATCH_CRAFTING_RESP_FLAGS_MASK: u8 = MATCH_CRAFTING_RESP_TRUNCATED | MATCH_CRAFTING_RESP_CAP_EXCEEDED
+priv const MATCH_CRAFTING_RESP_CRAFT_DAMAGE: u8 = 1u8 << 2u8
+priv const MATCH_CRAFTING_RESP_FLAGS_MASK: u8 = MATCH_CRAFTING_RESP_TRUNCATED | MATCH_CRAFTING_RESP_CAP_EXCEEDED | MATCH_CRAFTING_RESP_CRAFT_DAMAGE
 
 priv const CRF1_MAGIC: u32 = 0x3146_5243u32
 priv const CRF1_VERSION: u32 = 1u32
@@ -753,17 +755,17 @@ priv fn rt_eval_custom_crafting_hashes(
     payload_ptr: u64,
     locked_here: bool,
     targets: [CraftEvalTarget],
-    w: u8,
-    left: u64,
-    top: u64,
-    tw: u8,
-    th: u8,
+    hc_ctx: HostSyncCtx,
+    req: [u8; 152],
+    hdr: MatchCraftingUnmatchedHdr,
     trimmed: [marrow.StackHandle; 9],
     hashes: [u8],
     count: u64,
     mut out: [u8; 168],
-) -> bool needs { RtC, LoaderDyn } {
+) -> bool needs { sys.SysC, RtC, LoaderDyn } {
     if count == 0u64 || hashes.len() < count * 8u64 { return false }
+    let tw: u8 = hdr.tw
+    let th: u8 = hdr.th
     let allowed_svc: u64 = manifest.ext_hook_allowed_svc_mask(wire.EXT_HOOK_CRAFT_EVAL)
     let ri: u64 = 0u64
     while ri < count {
@@ -834,13 +836,23 @@ priv fn rt_eval_custom_crafting_hashes(
                 while rr < th.to_u64() {
                     let cc: u64 = 0u64
                     while cc < tw.to_u64() {
-                        let dst_idx: u64 = (top + rr) * w.to_u64() + (left + cc)
+                        let dst_idx: u64 = (hdr.top + rr) * req[4u64].to_u64() + hdr.left + cc
                         let doff: u64 = 24u64 + dst_idx * 16u64
                         let _er: bool = marrow.encode_craft_stack(mut out[doff..(doff + 16u64)], rem[rr * tw.to_u64() + cc])
                         cc += 1u64
                     }
                     rr += 1u64
                 }
+            } else if (hdr.flags & MATCH_CRAFTING_RESP_CRAFT_DAMAGE) != 0u8 {
+                let defaults: [u8; 152] = req
+                defaults[6u64] = MATCH_CRAFTING_REQ_DEFAULT_REMAINDERS
+                let reply: [u8; 168] = [0u8; 168]
+                let rc: i32 = rt_host_sync_call_read_ctx(hc_ctx, HC_MATCH_CRAFTING, defaults, mut reply)
+                if rc != 168i32 || reply[0u64] != 1u8 {
+                    out = [0u8; 168]
+                    return true
+                }
+                for i in 24u64..168u64 { out[i] = reply[i] }
             }
             return true
         }
@@ -917,7 +929,7 @@ priv fn rt_svc_match_crafting_with_dyn(
     let first_end: u64 = MATCH_CRAFTING_UNMATCHED_HDR_BYTES + hdr.written * 8u64
     if hdr.written > 0u64 && rt_eval_custom_crafting_hashes(
         bh, mod_slot, payload_ptr, locked_here, targets.view_of(),
-        w, hdr.left, hdr.top, hdr.tw, hdr.th, trimmed,
+        hc_ctx, req, hdr, trimmed,
         resp[MATCH_CRAFTING_UNMATCHED_HDR_BYTES..first_end], hdr.written, mut out,
     ) {
         return .Some(svc_reply_bytes(out_ptr, out_cap, out))
@@ -946,7 +958,7 @@ priv fn rt_svc_match_crafting_with_dyn(
                 let s_off: u64 = MATCH_CRAFTING_UNMATCHED_HDR_BYTES + start * 8u64
                 let _m2: bool = rt_eval_custom_crafting_hashes(
                     bh, mod_slot, payload_ptr, locked_here, targets.view_of(),
-                    w, hdr.left, hdr.top, hdr.tw, hdr.th, trimmed,
+                    hc_ctx, req, hdr, trimmed,
                     rview[s_off..second_end], hdr2.written - start, mut out,
                 )
             }

@@ -152,6 +152,18 @@ pub fn pickaxe_wear(raw_cost: u32, unbreaking_lvl: u32, seed: u64) -> u32 {
 }
 ```
 
+### Wear down a crafting tool {#craft-damage}
+
+To spend two durability points each time a recipe uses the pickaxe, add this line in `register_gear` after registering it.
+
+```blood
+assert pack.set_item_craft_damage("ember", "ember_pickaxe", 2u8)
+```
+
+The setter returns `false` if the item is missing. A cost of `1..=255` returns one copy with its name, enchantments, and other components intact. The last craft still produces the recipe output, then the tool disappears. Unbreaking can reduce wear. Unbreakable tools and items without durability return unchanged. Two pickaxes alone in the grid still repair into one, and a pickaxe burned as fuel is gone.
+
+Set the cost to `0` to restore the item's usual remainder behavior. Explicit remainders in `marrow:custom_crafting` always take priority. `WorldRead.match_crafting` answers the worn tool, so autocrafters pay as well. `WorldRead.item_craft_props` only looks an item up and answers it unworn.
+
 :::details Show attribute stack modifiers & powered durability (combat.AttributeStack)
 ```blood title=ember/gear_attributes.blood
 namespace ember

@@ -21,6 +21,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.references.BlockItemIds;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
@@ -49,6 +50,9 @@ import net.minecraft.world.item.component.Weapon;
 import net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.item.crafting.RepairItemRecipe;
+import net.minecraft.world.item.enchantment.EnchantmentEffectComponents;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Repairable;
 import net.minecraft.world.item.equipment.EquipmentAssets;
 import net.minecraft.world.item.equipment.Equippable;
@@ -85,9 +89,10 @@ public final class Mc264ItemProps {
     private static final java.util.concurrent.ConcurrentHashMap<Item, net.minecraft.world.item.ItemStackTemplate>
         RESOLVED_CRAFT_REMAINDERS = new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile boolean hasResolvedCraftRemainders;
-    private static final java.util.Set<Item> KEEP_CRAFT_REMAINDER_ITEMS =
-        java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.concurrent.ConcurrentHashMap<Item, Integer> SELF_REMAINDER_COSTS =
+        new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile boolean hasKeepCraftRemainderItems;
+    private static volatile boolean hasCraftDamageItems;
 
     private Mc264ItemProps() {
     }
@@ -107,18 +112,65 @@ public final class Mc264ItemProps {
     }
 
     /**
-     * Returns {@code true} when {@code item} was registered with
+     * Makes {@code item} its own crafting remainder that loses {@code cost} durability per craft.
+     *
+     * <p>Registers no {@code Item.getCraftingRemainder()} template: furnaces and brewing stands read
+     * that one too and would return a new, undamaged tool.
+     */
+    private static void registerCraftDamage(Item item, int cost) {
+        SELF_REMAINDER_COSTS.put(item, cost);
+        hasCraftDamageItems = true;
+        hasKeepCraftRemainderItems = true;
+    }
+
+    /**
+     * Returns {@code true} when {@code item} was registered with {@code MIT2.craft_damage}, or with
      * {@link ItemExtras#FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS} and a self (or empty) crafting remainder.
      */
     static boolean keepsCraftRemainderComponents(Item item) {
-        return hasKeepCraftRemainderItems && item != null && KEEP_CRAFT_REMAINDER_ITEMS.contains(item);
+        return hasKeepCraftRemainderItems && item != null && SELF_REMAINDER_COSTS.containsKey(item);
+    }
+
+    /** Returns {@code true} when {@code input} holds an item with {@code MIT2.craft_damage}. */
+    static boolean hasCraftDamage(CraftingInput input) {
+        if (!hasCraftDamageItems) return false;
+        for (int i = 0; i < input.size(); i++) {
+            if (SELF_REMAINDER_COSTS.getOrDefault(input.getItem(i).getItem(), 0) > 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Returns one copy of {@code input} that paid {@code cost} durability, or an empty stack when it broke.
+     *
+     * <p>On the server, enchantments such as Unbreaking roll through vanilla's
+     * {@code EnchantmentHelper.processDurabilityChange}. Client prediction never rolls: it leaves tools
+     * with such an enchantment unworn and waits for the server. {@code input} is never changed.
+     */
+    private static ItemStack selfRemainder(ItemStack input, int cost) {
+        ItemStack copy = input.copyWithCount(1);
+        if (cost == 0 || !copy.isDamageableItem()) return copy;
+        ServerLevel level = Mc264PortBeOps.serverLevelOnThread(Mc264Adapter.activeAdapter(), 0);
+        if (level != null) {
+            cost = EnchantmentHelper.processDurabilityChange(level, copy, cost);
+        } else if (EnchantmentHelper.has(copy, EnchantmentEffectComponents.ITEM_DAMAGE)) {
+            return copy;
+        }
+        int wear = Mc264EntityTraits.filterDurabilityChange(cost, copy);
+        if (wear == 0) return copy;
+        if (wear >= copy.getMaxDamage() - copy.getDamageValue()) return ItemStack.EMPTY;
+        copy.setDamageValue(copy.getDamageValue() + wear);
+        return copy;
     }
 
     /**
      * {@code tailFilterReturn} on {@code CraftingRecipe.defaultCraftingReminder(CraftingInput)}
      * returning {@code copyWithCount(1)} of the input stack (keeping its data components without
      * duplicating stacked inputs) for items with
-     * {@link ItemExtras#FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS}.
+     * {@link ItemExtras#FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS} or {@code MIT2.craft_damage}.
+     *
+     * <p>Two damageable tools that {@code RepairItemRecipe} combines are used up. The client calls this
+     * without knowing the recipe, so the grid itself has to tell.
      */
     public static NonNullList<ItemStack> filterDefaultCraftingRemainder(
         NonNullList<ItemStack> orig,
@@ -127,12 +179,13 @@ public final class Mc264ItemProps {
         if (!hasKeepCraftRemainderItems || orig == null || input == null) {
             return orig;
         }
+        boolean repair = RepairItemRecipe.INSTANCE.matches(input, null);
         int n = Math.min(orig.size(), input.size());
         for (int i = 0; i < n; i++) {
             ItemStack in = input.getItem(i);
-            if (in != null && !in.isEmpty() && KEEP_CRAFT_REMAINDER_ITEMS.contains(in.getItem())) {
-                orig.set(i, in.copyWithCount(1));
-            }
+            if (in == null || in.isEmpty()) continue;
+            Integer cost = SELF_REMAINDER_COSTS.get(in.getItem());
+            if (cost != null) orig.set(i, repair ? ItemStack.EMPTY : selfRemainder(in, cost));
         }
         return orig;
     }
@@ -288,6 +341,19 @@ public final class Mc264ItemProps {
             if (it.display != null && it.display.secondaryBar != null) {
                 Mc264ItemDisplay.registerSecondaryBar(reg, it.display.secondaryBar);
             }
+            var ext2 = runtime == null ? null : runtime.itemExt2(Mc264RegistrySwap.effectiveHash(it.idHash, it.id));
+            if (ext2 != null && ext2.maxAnvilNameLen() > 0) {
+                Mc264ItemDisplay.registerMaxAnvilNameLen(reg, ext2.maxAnvilNameLen());
+            }
+            if (ext2 != null && ext2.craftDamage() > 0) {
+                registerCraftDamage(reg, ext2.craftDamage());
+                HostDiagRing diag = runtime.diagnostics();
+                if (diag != null && (it.durability <= 0 || it.maxStack > 1)) {
+                    diag.warn("MIT2_CRAFT_DAMAGE",
+                        "Item " + it.id + " sets craft_damage without durability and will return unchanged");
+                }
+                return reg;
+            }
             if (!ex.craftRemainder.isEmpty() && reg.getCraftingRemainder() == null) {
                 Identifier crId = Identifier.tryParse(ex.craftRemainder);
                 if (crId != null) {
@@ -312,7 +378,7 @@ public final class Mc264ItemProps {
                 if (!ex.craftRemainder.isEmpty()) {
                     Identifier crId = Identifier.tryParse(ex.craftRemainder);
                     if (crId != null && crId.equals(parsed)) {
-                        KEEP_CRAFT_REMAINDER_ITEMS.add(reg);
+                        SELF_REMAINDER_COSTS.put(reg, 0);
                         hasKeepCraftRemainderItems = true;
                     } else if (diag != null) {
                         diag.warn("MITX_CRAFT_REMAINDER",
@@ -322,18 +388,11 @@ public final class Mc264ItemProps {
                 } else if (reg.getCraftingRemainder() == null) {
                     RESOLVED_CRAFT_REMAINDERS.put(reg, new ItemStackTemplate(reg));
                     hasResolvedCraftRemainders = true;
-                    KEEP_CRAFT_REMAINDER_ITEMS.add(reg);
+                    SELF_REMAINDER_COSTS.put(reg, 0);
                     hasKeepCraftRemainderItems = true;
                 } else if (diag != null) {
                     diag.warn("MITX_CRAFT_REMAINDER",
                         "Item " + it.id + " sets MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS with a default non-self craft_remainder; keeping template remainder");
-                }
-            }
-            if (runtime != null) {
-                long effHash = Mc264RegistrySwap.effectiveHash(it.idHash, it.id);
-                com.marrow.hostcore.McntExtDir.ItemExt2Def ext2 = runtime.itemExt2(effHash);
-                if (ext2 != null && ext2.maxAnvilNameLen() > 0) {
-                    Mc264ItemDisplay.registerMaxAnvilNameLen(reg, ext2.maxAnvilNameLen());
                 }
             }
         }
@@ -584,7 +643,10 @@ public final class Mc264ItemProps {
         if (it.enchantability > 0) {
             props.enchantable(it.enchantability);
         }
-        if (!ex.craftRemainder.isEmpty()) {
+        long effHash = runtime == null ? 0L : Mc264RegistrySwap.effectiveHash(it.idHash, it.id);
+        var ext2 = runtime == null ? null : runtime.itemExt2(effHash);
+        boolean selfRemainder = ext2 != null && ext2.craftDamage() > 0;
+        if (!selfRemainder && !ex.craftRemainder.isEmpty()) {
             Identifier crId = Identifier.tryParse(ex.craftRemainder);
             if (crId == null) {
                 if (diag != null) {
@@ -598,7 +660,7 @@ public final class Mc264ItemProps {
             }
             // Self- and forward-referencing craft_remainder IDs resolve in registerResolvedItem /
             // resolveDeferredCraftRemainders once the registration pass finishes.
-        } else if (it.category == ItemDef88.ITEM_BUCKET && clampedStack == 1) {
+        } else if (!selfRemainder && it.category == ItemDef88.ITEM_BUCKET && clampedStack == 1) {
             props.craftRemainder(Items.BUCKET);
         }
 
@@ -697,12 +759,8 @@ public final class Mc264ItemProps {
         boolean hasExplicitTransformer = false;
         boolean isShearsBase = false;
         if (runtime != null) {
-            long effHash = Mc264RegistrySwap.effectiveHash(it.idHash, it.id);
-            com.marrow.hostcore.McntExtDir.ItemExt2Def ext2 = runtime.itemExt2(effHash);
             if (ext2 != null) {
                 isShearsBase = ext2.itemBase() == com.marrow.hostcore.McntExtDir.ITEM_BASE_SHEARS;
-            }
-            if (ext2 != null) {
                 if (ext2.disableBlockingSecs() > 0.0f) {
                     int dmgPerAtk = ex.hasFlag(ItemExtras.FLAG_HAS_WEAPON_DAMAGE)
                         ? ex.weaponDamagePerAttack : (isWeapon ? 1 : (isTool ? 2 : 1));

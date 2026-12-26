@@ -611,7 +611,10 @@ public final class Mc264CraftBlockOps {
         boolean vanillaOnly = (reqFlags & HostCallCodec.MATCH_CRAFTING_REQ_VANILLA_ONLY) != 0;
         boolean customOnly = (reqFlags & HostCallCodec.MATCH_CRAFTING_REQ_CUSTOM_ONLY) != 0;
         boolean willGrow = (reqFlags & HostCallCodec.MATCH_CRAFTING_REQ_WILL_GROW) != 0;
-        if (vanillaOnly && customOnly) return HostCallCodec.HC_ERR_BAD_ARG;
+        boolean defaults = (reqFlags & HostCallCodec.MATCH_CRAFTING_REQ_DEFAULT_REMAINDERS) != 0;
+        if ((vanillaOnly && customOnly) || (defaults && reqFlags != HostCallCodec.MATCH_CRAFTING_REQ_DEFAULT_REMAINDERS)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
 
         int hdr = HostCallCodec.MATCH_CRAFTING_UNMATCHED_HDR_BYTES;
         Arrays.fill(out, 0, hdr, (byte) 0);
@@ -624,6 +627,7 @@ public final class Mc264CraftBlockOps {
             return hdr;
         }
 
+        boolean craftDamage = false;
         int left = 0;
         int top = 0;
         int tw = 0;
@@ -657,6 +661,11 @@ public final class Mc264CraftBlockOps {
             top = pos.top();
             tw = trimmed.width();
             th = trimmed.height();
+            if (defaults) {
+                Arrays.fill(out, 0, 168, (byte) 0);
+                out[0] = 1;
+                return writeRemainders(ad, CraftingRecipe.defaultCraftingReminder(trimmed), pos, w, out);
+            }
 
             // Note: MarrowCustomRecipe.matches returns false while isInNativeDispatch() is true;
             // if no vanilla recipe matches, we return loaded custom recipe hashes so Blood evaluates
@@ -679,36 +688,49 @@ public final class Mc264CraftBlockOps {
                     HostCallCodec.putLe64(out, 8, rh);
                     HostCallCodec.putLe32(out, 16, result.getCount());
                     HostCallCodec.putLe32(out, 20, rm);
-                    NonNullList<ItemStack> rems = rec.getRemainingItems(trimmed);
-                    for (int r = 0; r < th; r++) {
-                        for (int c = 0; c < tw; c++) {
-                            int ri = r * tw + c;
-                            if (ri >= rems.size()) break;
-                            ItemStack rs = rems.get(ri);
-                            if (rs == null || rs.isEmpty()) continue;
-                            long sh = Mc264PortBeOps.itemHashOf(rs.getItem());
-                            int sm = rs.getComponentsPatch().isEmpty()
-                                ? ComponentInternBridge.META_ID_EMPTY
-                                : ad.internItemStackMeta(rs);
-                            if (sh == 0L || sm == ComponentInternBridge.META_ID_INVALID) continue;
-                            int dst = (top + r) * w + (left + c);
-                            int doff = 24 + dst * 16;
-                            HostCallCodec.putLe64(out, doff, sh);
-                            HostCallCodec.putLe32(out, doff + 8, rs.getCount());
-                            HostCallCodec.putLe32(out, doff + 12, sm);
-                        }
-                    }
-                    return 168;
+                    return writeRemainders(ad, rec.getRemainingItems(trimmed), pos, w, out);
                 }
             }
             if (vanillaOnly) {
                 return hdr;
             }
+            craftDamage = Mc264ItemProps.hasCraftDamage(trimmed);
         }
         HostCoreRuntime rt = ad.runtime();
         HostDiagRing diag = rt != null ? rt.diagnostics() : null;
-        return writeCustomRecipeHashes(
+        int size = writeCustomRecipeHashes(
             srv.getRecipeManager().getRecipes(), left, top, tw, th, willGrow, out, outCap, diag);
+        if (craftDamage) out[1] |= HostCallCodec.MATCH_CRAFTING_RESP_CRAFT_DAMAGE;
+        return size;
+    }
+
+    /** Writes the grid's remainders, or answers "no match" when one cannot be encoded, so no tool gets lost. */
+    private static int writeRemainders(Mc264Adapter ad, NonNullList<ItemStack> rems,
+                                       CraftingInput.Positioned pos, int w, byte[] out) {
+        int tw = pos.input().width();
+        int th = pos.input().height();
+        for (int r = 0; r < th; r++) {
+            for (int c = 0; c < tw; c++) {
+                int ri = r * tw + c;
+                if (ri >= rems.size()) break;
+                ItemStack rs = rems.get(ri);
+                if (rs == null || rs.isEmpty()) continue;
+                long sh = Mc264PortBeOps.itemHashOf(rs.getItem());
+                int sm = rs.getComponentsPatch().isEmpty()
+                    ? ComponentInternBridge.META_ID_EMPTY
+                    : ad.internItemStackMeta(rs);
+                if (sh == 0L || sm == ComponentInternBridge.META_ID_INVALID) {
+                    Arrays.fill(out, 0, 168, (byte) 0);
+                    return HostCallCodec.MATCH_CRAFTING_UNMATCHED_HDR_BYTES;
+                }
+                int dst = (pos.top() + r) * w + pos.left() + c;
+                int doff = 24 + dst * 16;
+                HostCallCodec.putLe64(out, doff, sh);
+                HostCallCodec.putLe32(out, doff + 8, rs.getCount());
+                HostCallCodec.putLe32(out, doff + 12, sm);
+            }
+        }
+        return 168;
     }
 
     /** Returns how many 8-byte custom recipe hashes fit in an unmatched {@code HC_MATCH_CRAFTING} buffer. */

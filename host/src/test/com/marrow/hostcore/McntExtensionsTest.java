@@ -61,6 +61,7 @@ public final class McntExtensionsTest {
         testMvprV1AndV2HeroGift();
         testMbapV1AndV2CfgKey();
         testMitxKeepCraftRemainderComponentsFlag();
+        testMit2CraftDamage();
         testMblbFallingBlock();
         testMvblVanillaBlockLight();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
@@ -1307,6 +1308,33 @@ public final class McntExtensionsTest {
         bb.putInt(rec + 40, sRem[0]);
         bb.putInt(rec + 44, sRem[1]);
         return raw;
+    }
+
+    private static void testMit2CraftDamage() {
+        for (int version : new int[] { McntExtDir.MIT2_VERSION, McntExtDir.MIT2_VERSION_V2 }) {
+            int stride = version == 1 ? McntExtDir.STRIDE_ITEM_EXT2 : McntExtDir.STRIDE_ITEM_EXT2_V2;
+            int table = align8(ItemDef88.MCNT_HEADER_AND_DIR_BYTES);
+            int record = table + 16;
+            int dir = record + stride;
+            int total = dir + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+            ByteBuffer bb = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN);
+            bb.putInt(ItemDef88.MCNT_MAGIC).putInt(ItemDef88.MCNT_VERSION)
+                .putInt(McntExtDir.MCNT_FLAG_EXT_DIR).putInt(ItemDef88.MCNT_TABLE_COUNT).putLong(total);
+            bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, dir);
+            bb.position(table).putInt(McntExtDir.MIT2_MAGIC).putInt(1).putInt(stride).putInt(version);
+            bb.putLong(Xxh64.hash("hc:hammer"));
+            bb.put(record + 14, (byte) 150).putFloat(record + 16, 2.5f);
+            bb.position(dir).putInt(McntExtDir.MEXT_MAGIC).putShort((short) McntExtDir.MEXT_VERSION).putShort((short) 1);
+            bb.position(dir + 16).putInt(McntExtDir.MIT2_MAGIC).putInt(table).putInt(16 + stride).putShort((short) version);
+            for (int cost : new int[] { 0, 1, 128, 255 }) {
+                bb.put(record + 15, (byte) cost);
+                var def = McntExtDir.parse(bb.array()).itemExt2()[0];
+                check(def.craftDamage() == cost && def.maxAnvilNameLen() == 150 && def.disableBlockingSecs() == 2.5f,
+                    "MIT2 v" + version + " unsigned craft damage " + cost + " preserves adjacent fields");
+            }
+            bb.put(record + 14, (byte) 201);
+            checkThrows(() -> McntExtDir.parse(bb.array()), "MIT2 still checks anvil bounds");
+        }
     }
 
     private static void testMitxKeepCraftRemainderComponentsFlag() {

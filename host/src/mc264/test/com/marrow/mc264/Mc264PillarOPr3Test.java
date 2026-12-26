@@ -51,8 +51,8 @@ public final class Mc264PillarOPr3Test {
                 + Mc264CraftBlockOps.MAX_CUSTOM_RECIPE_HASHES * 8 <= 1024 * 1024,
             "max unmatched HC_MATCH_CRAFTING reply fits 1 MiB FFM sync cap");
         checkEq(16, HostCallCodec.MATCH_CRAFTING_UNMATCHED_HDR_BYTES, "MATCH_CRAFTING_UNMATCHED_HDR_BYTES");
-        checkEq(7, HostCallCodec.MATCH_CRAFTING_REQ_FLAGS_MASK, "MATCH_CRAFTING_REQ_FLAGS_MASK");
-        checkEq(3, HostCallCodec.MATCH_CRAFTING_RESP_FLAGS_MASK, "MATCH_CRAFTING_RESP_FLAGS_MASK");
+        checkEq(15, HostCallCodec.MATCH_CRAFTING_REQ_FLAGS_MASK, "MATCH_CRAFTING_REQ_FLAGS_MASK");
+        checkEq(7, HostCallCodec.MATCH_CRAFTING_RESP_FLAGS_MASK, "MATCH_CRAFTING_RESP_FLAGS_MASK");
 
         checkEq(422, ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW, "SYNC_OP_WORLD_ENTITY_DRAW");
         check(ClientVfxCodec.isClientSyncOp(422), "isClientSyncOp 422");
@@ -257,7 +257,7 @@ public final class Mc264PillarOPr3Test {
             "match_crafting h=4");
         req[5] = 2;
 
-        req[6] = 1 << 3;
+        req[6] = 1 << 4;
         checkEq(HostCallCodec.HC_ERR_BAD_ARG,
             Mc264CraftBlockOps.handleHostCall(null, HostCallCodec.HC_MATCH_CRAFTING, req, 152, resp, 168),
             "match_crafting unknown req flag");
@@ -278,6 +278,7 @@ public final class Mc264PillarOPr3Test {
             HostCallCodec.MATCH_CRAFTING_REQ_VANILLA_ONLY,
             HostCallCodec.MATCH_CRAFTING_REQ_CUSTOM_ONLY,
             HostCallCodec.MATCH_CRAFTING_REQ_WILL_GROW,
+            HostCallCodec.MATCH_CRAFTING_REQ_DEFAULT_REMAINDERS,
         };
         for (int fl : validFlags) {
             req[6] = (byte) fl;

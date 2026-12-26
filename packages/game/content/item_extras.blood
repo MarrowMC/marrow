@@ -27,7 +27,7 @@ namespace content
 //   26      consume_eff_count        u8   (0..=32)
 //   27      stew_eff_count           u8   (0..=32)
 //   28..30  effect_start             u16  (index into effect pool; consume then stew)
-//   30..32  reserved                 u16  (must be 0)
+//   30..32  attack_knockback_milli   i16  (used when MITX_FLAG_HAS_ATTACK_KNOCKBACK is set)
 //   32..104 9 string-pool refs (off: u32, len: u32), (0, 0) when absent:
 //           0: use_remainder, 1: craft_remainder, 2: repair_id ("#ns:path" or "ns:path"),
 //           3: mineable_tag, 4: block_id, 5: dispense_behavior,

@@ -334,6 +334,7 @@ public final class McntExtDir {
         float armorPiercePct,
         float velocityMult,
         int maxAnvilNameLen,
+        int craftDamage,
         float drawSpeedMult,
         float bonusDamage
     ) {
@@ -1394,7 +1395,7 @@ public final class McntExtDir {
             int range = le16u(mcnt, at + 10);
             int draw = le16u(mcnt, at + 12);
             int maxAnvilLen = mcnt[at + 14] & 0xFF;
-            int rsv = mcnt[at + 15] & 0xFF;
+            int craftDamage = mcnt[at + 15] & 0xFF;
             float dis = Float.intBitsToFloat(Xxh64.le32(mcnt, at + 16));
             float bdel = Float.intBitsToFloat(Xxh64.le32(mcnt, at + 20));
             float bfac = Float.intBitsToFloat(Xxh64.le32(mcnt, at + 24));
@@ -1409,8 +1410,7 @@ public final class McntExtDir {
             float vm = Float.intBitsToFloat(Xxh64.le32(mcnt, at + 60));
             float dsm = ver == MIT2_VERSION_V2 ? Float.intBitsToFloat(Xxh64.le32(mcnt, at + 64)) : 0.0f;
             float bdmg = ver == MIT2_VERSION_V2 ? Float.intBitsToFloat(Xxh64.le32(mcnt, at + 68)) : 0.0f;
-            if (rsv != 0
-                || (maxAnvilLen != 0 && (maxAnvilLen < MIT2_MIN_ANVIL_NAME_LEN || maxAnvilLen > MIT2_MAX_ANVIL_NAME_LEN))
+            if ((maxAnvilLen != 0 && (maxAnvilLen < MIT2_MIN_ANVIL_NAME_LEN || maxAnvilLen > MIT2_MAX_ANVIL_NAME_LEN))
                 || ib > ITEM_BASE_MAX || (flags & ~MIT2_FLAGS_MASK) != 0
                 || rLen < 0 || tLen < 0 || eLen < 0 || (ib == ITEM_BASE_ARROW && rLen == 0)
                 || !Float.isFinite(dis) || dis < 0.0f || dis > 3600.0f
@@ -1426,7 +1426,7 @@ public final class McntExtDir {
             String ref = rLen == 0 ? "" : readUtf8(mcnt, poolOff, poolLen, rOff, rLen);
             String tr = tLen == 0 ? "" : readUtf8(mcnt, poolOff, poolLen, tOff, tLen);
             String en = eLen == 0 ? "" : readUtf8(mcnt, poolOff, poolLen, eOff, eLen);
-            out[i] = new ItemExt2Def(ih, ib, flags, range, draw, dis, bdel, bfac, bang, ref, tr, en, ap, vm, maxAnvilLen, dsm, bdmg);
+            out[i] = new ItemExt2Def(ih, ib, flags, range, draw, dis, bdel, bfac, bang, ref, tr, en, ap, vm, maxAnvilLen, craftDamage, dsm, bdmg);
             prev = ih;
         }
         return out;

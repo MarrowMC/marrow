@@ -1068,3 +1068,44 @@ test "mext_mvbl_vanilla_block_light_roundtrip_merge_and_validation" {
     let .Ok { value: r_extra_new } = ContentPackBuilder.finish_checked(move b_extra_new) else { assert false; return }
     assert merge_content_packs_keep_first([r_cap, r_extra_new]) is .Err(.InvalidInput { error: .TableOutOfBounds, .. })
 }
+
+test "MIT2 craft damage needs an item and preserves adjacent fields across versions and merge" {
+    let a: ContentPackBuilder = ContentPackBuilder.new()
+    assert !a.set_item_craft_damage("forge", "missing", 1u8)
+    a.add_item("forge", "hammer", mitx_test_item())
+    assert a.set_item_craft_damage("forge", "hammer", 1u8)
+    a.set_item_max_anvil_name_len("forge", "hammer", 150u8)
+    assert a.set_item_craft_damage("forge", "hammer", 255u8)
+    let .Ok(first) = a.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(first.view_of()) else { assert false; return }
+    assert v1.item_ext2_count() == 1u32
+    let .Some(hammer) = v1.item_ext2_at(first.view_of(), 0u32) else { assert false; return }
+    assert hammer.craft_damage == 255u8
+    assert hammer.max_anvil_name_len == 150u8
+
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_item("forge", "saw", mitx_test_item())
+    let spec: ItemExt2Spec = item_ext2_empty()
+    assert spec.craft_damage == 0u8
+    spec.disable_blocking_secs = 2.5f32
+    spec.draw_speed_mult = 1.5f32
+    spec.craft_damage = 128u8
+    b.set_item_ext2("forge", "saw", spec)
+    b.add_item("forge", "file", mitx_test_item())
+    assert b.set_item_craft_damage("forge", "file", 2u8)
+    assert b.set_item_craft_damage("forge", "file", 0u8)
+    let .Ok(second) = b.finish_checked() else { assert false; return }
+    let .Ok(merged) = merge_content_packs_strict([first, second]) else { assert false; return }
+    let .Ok(view) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert view.item_ext2_count() == 3u32
+    for i in 0u32..3u32 {
+        let .Some(d) = view.item_ext2_at(merged.view_of(), i) else { assert false; return }
+        if d.item_hash == id_hash("forge", "hammer") {
+            assert d.craft_damage == 255u8 && d.max_anvil_name_len == 150u8
+        } else if d.item_hash == id_hash("forge", "saw") {
+            assert d.craft_damage == 128u8 && d.disable_blocking_secs == 2.5f32
+        } else {
+            assert d.item_hash == id_hash("forge", "file") && d.craft_damage == 0u8
+        }
+    }
+}

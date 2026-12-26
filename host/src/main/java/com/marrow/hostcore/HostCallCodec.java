@@ -133,16 +133,21 @@ public final class HostCallCodec {
     public static final int MATCH_CRAFTING_REQ_CUSTOM_ONLY = 1 << 1;
     /** {@link #HC_MATCH_CRAFTING} request flag ({@code in[6]}): caller retries with a larger buffer below the hard cap. */
     public static final int MATCH_CRAFTING_REQ_WILL_GROW = 1 << 2;
+    /** {@link #HC_MATCH_CRAFTING} request flag ({@code in[6]}), alone: only fill the default remainders of the grid. */
+    public static final int MATCH_CRAFTING_REQ_DEFAULT_REMAINDERS = 1 << 3;
     /** Bitmask of valid {@link #HC_MATCH_CRAFTING} request flags in {@code in[6]}. */
     public static final int MATCH_CRAFTING_REQ_FLAGS_MASK =
-        MATCH_CRAFTING_REQ_VANILLA_ONLY | MATCH_CRAFTING_REQ_CUSTOM_ONLY | MATCH_CRAFTING_REQ_WILL_GROW;
+        MATCH_CRAFTING_REQ_VANILLA_ONLY | MATCH_CRAFTING_REQ_CUSTOM_ONLY | MATCH_CRAFTING_REQ_WILL_GROW
+            | MATCH_CRAFTING_REQ_DEFAULT_REMAINDERS;
     /** {@link #HC_MATCH_CRAFTING} unmatched response flag ({@code out[1]}): {@code total_active > written}. */
     public static final int MATCH_CRAFTING_RESP_TRUNCATED = 1 << 0;
     /** {@link #HC_MATCH_CRAFTING} unmatched response flag ({@code out[1]}): {@code total_active > MATCH_CRAFTING_MAX_CUSTOM_RECIPES}. */
     public static final int MATCH_CRAFTING_RESP_CAP_EXCEEDED = 1 << 1;
+    /** {@link #HC_MATCH_CRAFTING} unmatched response flag ({@code out[1]}): the grid holds a tool that wears down. */
+    public static final int MATCH_CRAFTING_RESP_CRAFT_DAMAGE = 1 << 2;
     /** Bitmask of valid {@link #HC_MATCH_CRAFTING} unmatched response flags in {@code out[1]}. */
     public static final int MATCH_CRAFTING_RESP_FLAGS_MASK =
-        MATCH_CRAFTING_RESP_TRUNCATED | MATCH_CRAFTING_RESP_CAP_EXCEEDED;
+        MATCH_CRAFTING_RESP_TRUNCATED | MATCH_CRAFTING_RESP_CAP_EXCEEDED | MATCH_CRAFTING_RESP_CRAFT_DAMAGE;
     public static final int RANDOM_TICK_MAX_PER_SLOT = 512;
     public static final int RANDOM_TICK_MAX_PER_TICK = 2048;
     public static final int DEFERRED_CROP_OP_MAX = 1024;

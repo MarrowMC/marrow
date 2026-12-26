@@ -4,6 +4,7 @@ import com.marrow.hostcore.ClassFileHooker;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.ComponentInternBridge.ComponentEntry;
 import com.marrow.hostcore.HostAbi;
+import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.HostQueryCodec;
@@ -12,6 +13,7 @@ import com.marrow.hostcore.ItemDetailsCodec;
 import com.marrow.hostcore.ItemExtras;
 import com.marrow.hostcore.Mc264Hooks;
 import com.marrow.hostcore.McntDefs;
+import com.marrow.hostcore.McntExtDir;
 import com.marrow.hostcore.NativeBackend;
 import com.marrow.hostcore.OffHeapRegion;
 import com.marrow.hostcore.Xxh64;
@@ -63,11 +65,15 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.ReloadableServerRegistries;
+import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ServerPlayerGameMode;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.RandomSource;
+import net.minecraft.util.Unit;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -111,6 +117,7 @@ import net.minecraft.world.item.component.Weapon;
 import net.minecraft.world.item.consume_effects.ApplyStatusEffectsConsumeEffect;
 import net.minecraft.world.item.crafting.CraftingInput;
 import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.RepairItemRecipe;
 import net.minecraft.world.item.crafting.ShapedRecipe;
 import net.minecraft.world.item.crafting.ShapelessRecipe;
 import net.minecraft.world.item.crafting.TransmuteRecipe;
@@ -124,6 +131,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntityTypes;
 import net.minecraft.world.level.block.state.BlockBehaviour;
+import net.minecraft.world.level.block.entity.CrafterBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.storage.loot.LootTable;
@@ -986,6 +994,7 @@ public final class Mc264ItemComponentsTest {
                 };
                 Class<?> hookedRecipe = child.loadClass(binaryName);
                 Method defaultRem = hookedRecipe.getMethod("defaultCraftingReminder", CraftingInput.class);
+                testCraftDamage(rt, reloadable, lookup, defaultRem);
                 List<?> rems = (List<?>) defaultRem.invoke(null, input);
                 checkEq(9, rems.size(), "hooked defaultCraftingReminder returns 9 slots");
 
@@ -1076,6 +1085,168 @@ public final class Mc264ItemComponentsTest {
                         Files.deleteIfExists(p);
                     }
                 }
+            }
+        }
+
+        private static Item craftTool(HostCoreRuntime rt, int index, String path, int durability, int cost, int flags)
+            throws Exception {
+            String id = "crtest:" + path;
+            long hash = Xxh64.hash(id);
+            var ext = new McntExtDir.ItemExt2Def(hash, 0, 0, 0, 0, 0, 0, 0, 0, "", "", "", 0, 0, 0, cost, 0, 0);
+            setField(rt, HostCoreRuntime.class, "itemExt2ByItemHash", Map.of(hash, ext));
+            ItemDef88 def = toolItemDef(index, id, 1, durability, ItemDef88.ITEM_TOOL);
+            if (flags != 0) def = def.withExtras(craftRemainderExtras(flags, ""));
+            return Mc264ItemProps.registerModItem(def, Identifier.parse(id), Map.of(), Map.of(), rt);
+        }
+
+        private static ItemStack remainder(Method method, CraftingInput input, int slot) throws Exception {
+            return (ItemStack) ((List<?>) method.invoke(null, input)).get(slot);
+        }
+
+        private static void testCraftDamage(HostCoreRuntime rt, HolderLookup.Provider reloadable,
+                                            HolderLookup.Provider lookup, Method method) throws Exception {
+            Item hammer = craftTool(rt, 7, "hammer", 12, 3, 0);
+            Item saw = craftTool(rt, 8, "saw", 16, 1, ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS);
+            Item mold = craftTool(rt, 9, "mold", 0, 1, 0);
+            Item file = craftTool(rt, 10, "file", 8, 3, ItemExtras.FLAG_INDESTRUCTIBLE_AT_ONE);
+            for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) pending.apply();
+
+            var enchants = lookup.lookupOrThrow(Registries.ENCHANTMENT);
+            var mending = enchants.getOrThrow(Enchantments.MENDING);
+            ItemStack tool = new ItemStack(hammer, 3);
+            tool.setDamageValue(2);
+            tool.set(DataComponents.CUSTOM_NAME, Component.literal("Smith"));
+            tool.enchant(mending, 1);
+            ItemStack blade = new ItemStack(saw);
+            CraftingInput grid = CraftingInput.of(2, 1, List.of(tool, blade));
+            ItemStack worn = remainder(method, grid, 0);
+            checkEq(5, worn.getDamageValue(), "hammer pays three durability per craft without MITX");
+            check(worn.getItem() == hammer && worn.getCount() == 1, "one tool returned from stacked input");
+            checkEq("Smith", worn.get(DataComponents.CUSTOM_NAME).getString(), "worn tool keeps name");
+            checkEq(1, worn.get(DataComponents.ENCHANTMENTS).getLevel(mending), "worn tool keeps enchantments");
+            checkEq(1, remainder(method, grid, 1).getDamageValue(), "second tool uses its own cost");
+            checkEq(5, remainder(method, grid, 0).getDamageValue(), "asking twice costs once");
+            check(tool.getCount() == 3 && tool.getDamageValue() == 2 && blade.getDamageValue() == 0,
+                "remainder queries leave both input stacks intact");
+            check(Mc264ItemProps.filterCraftingRemainder(null, hammer) == null, "furnaces burn the tool up");
+
+            CrafterBlockEntity crafter = new CrafterBlockEntity(BlockPos.ZERO, Blocks.CRAFTER.defaultBlockState());
+            crafter.setItem(4, worn);
+            checkEq(8, remainder(method, crafter.asCraftInput(), 0).getDamageValue(), "Crafter returns worn tool");
+            for (Item twin : List.of(hammer, saw)) {
+                CraftingInput twins = CraftingInput.of(2, 1, List.of(new ItemStack(twin), new ItemStack(twin)));
+                check(RepairItemRecipe.INSTANCE.matches(twins, null), "vanilla repairs two " + twin);
+                check(remainder(method, twins, 0).isEmpty() && remainder(method, twins, 1).isEmpty(),
+                    "repair uses up both " + twin);
+            }
+            CraftingInput three = CraftingInput.of(3, 1,
+                List.of(new ItemStack(hammer), new ItemStack(hammer), new ItemStack(Items.STICK)));
+            checkEq(3, remainder(method, three, 1).getDamageValue(), "a recipe with two hammers wears both");
+            Method write = Mc264CraftBlockOps.class.getDeclaredMethod("writeRemainders", Mc264Adapter.class,
+                NonNullList.class, CraftingInput.Positioned.class, int.class, byte[].class);
+            write.setAccessible(true);
+            byte[] reply = new byte[168];
+            reply[0] = 1;
+            Object size = write.invoke(null, new Mc264Adapter(rt), NonNullList.of(ItemStack.EMPTY, worn),
+                CraftingInput.ofPositioned(1, 1, List.of(new ItemStack(hammer))), 3, reply);
+            check(size.equals(HostCallCodec.MATCH_CRAFTING_UNMATCHED_HDR_BYTES) && reply[0] == 0,
+                "a tool that cannot be encoded is no match instead of a lost tool");
+            ItemStack repeated = new ItemStack(hammer);
+            int crafts = 0;
+            while (!repeated.isEmpty() && crafts < 5) {
+                repeated = remainder(method, CraftingInput.of(1, 1, List.of(repeated)), 0);
+                crafts++;
+            }
+            check(crafts == 4 && repeated.isEmpty(), "successive crafts stop on the last use");
+            tool.setDamageValue(11);
+            check(remainder(method, grid, 0).isEmpty(), "excess damage leaves no remainder");
+            tool.set(DataComponents.UNBREAKABLE, Unit.INSTANCE);
+            checkEq(11, remainder(method, grid, 0).getDamageValue(), "unbreakable tool survives");
+            ItemStack indestructible = new ItemStack(file);
+            indestructible.setDamageValue(6);
+            CraftingInput pair = CraftingInput.of(2, 1, List.of(indestructible, new ItemStack(mold)));
+            checkEq(7, remainder(method, pair, 0).getDamageValue(), "indestructible tool stays at one");
+            indestructible.setDamageValue(8);
+            checkEq(8, remainder(method, pair, 0).getDamageValue(), "a craft that costs nothing breaks nothing");
+            check(remainder(method, pair, 1).getItem() == mold, "tool without durability survives");
+            checkEq(1L, rt.diagnostics().snapshot().stream().filter(e -> e.message().contains("crtest:mold")
+                && e.message().contains("craft_damage")).count(), "one registration warning for missing durability");
+            blade.enchant(enchants.getOrThrow(Enchantments.UNBREAKING), 3);
+            checkEq(0, remainder(method, grid, 1).getDamageValue(), "prediction defers Unbreaking to server");
+            testServerCraftDamage(rt, reloadable, method, blade, hammer);
+        }
+
+        private static final class CraftServer extends DedicatedServer {
+            ReloadableServerRegistries.Holder registries;
+
+            CraftServer() {
+                super(null, null, null, null, null, null, null, null, null, null);
+            }
+
+            @Override
+            public ReloadableServerRegistries.Holder reloadableRegistries() {
+                return registries;
+            }
+        }
+
+        private static void testServerCraftDamage(HostCoreRuntime rt, HolderLookup.Provider reloadable, Method method,
+                                                  ItemStack blade, Item hammer) throws Exception {
+            Field uf = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            Method bindTags = net.minecraft.core.Holder.Reference.class.getDeclaredMethod("bindTags", java.util.Collection.class);
+            bindTags.setAccessible(true);
+            bindTags.invoke(blade.typeHolder(), List.of());
+            CraftServer server = allocUnsafe(unsafe, CraftServer.class);
+            server.registries = new ReloadableServerRegistries.Holder(reloadable);
+            ServerLevel level = allocUnsafe(unsafe, UseSyncServerLevel.class);
+            setField(level, ServerLevel.class, "server", server);
+            setField(server, MinecraftServer.class, "levels", Map.of(Level.OVERWORLD, level));
+            setField(server, MinecraftServer.class, "serverThread", Thread.currentThread());
+            Mc264Adapter prev = Mc264Adapter.activeAdapter();
+            Mc264Adapter adapter = new Mc264Adapter(rt);
+            setField(adapter, Mc264Adapter.class, "server", server);
+            setField(null, Mc264Adapter.class, "active", adapter);
+            try {
+                var input = CraftingInput.of(1, 1, List.of(blade));
+                RandomSource random = RandomSource.create(123L);
+                setField(level, Level.class, "random", random);
+                int saved = 0;
+                for (int i = 0; i < 32; i++) {
+                    long seed = 1234567L * (i + 1);
+                    random.setSeed(seed);
+                    ItemStack expected = blade.copy();
+                    expected.hurtAndBreak(1, level, null, broken -> {});
+                    random.setSeed(seed);
+                    ItemStack actual = remainder(method, input, 0);
+                    check(ItemStack.isSameItemSameComponents(expected, actual), "Unbreaking agrees with vanilla " + i);
+                    if (actual.getDamageValue() == 0) saved++;
+                }
+                check(saved > 0 && saved < 32 && blade.getDamageValue() == 0, "server rolls Unbreaking on copies");
+                testExplicitRemainder(rt, hammer);
+            } finally {
+                setField(null, Mc264Adapter.class, "active", prev);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static void testExplicitRemainder(HostCoreRuntime rt, Item hammer) throws Exception {
+            MarrowCustomRecipe recipe = new MarrowCustomRecipe(Identifier.parse("crtest:explicit"));
+            var ctor = Class.forName(MarrowCustomRecipe.class.getName() + "$CachedEval").getDeclaredConstructors()[0];
+            ctor.setAccessible(true);
+            Field last = MarrowCustomRecipe.class.getDeclaredField("LAST_EVAL");
+            last.setAccessible(true);
+            ThreadLocal<Object> cache = (ThreadLocal<Object>) last.get(null);
+            var slots = new HostCallCodec.CraftStack[] { new HostCallCodec.CraftStack(hashOf(hammer), 1, 0) };
+            var explicit = new ItemStack[] { new ItemStack(Items.BOWL) };
+            setField(rt, HostCoreRuntime.class, "activeHooksMask", HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            try {
+                cache.set(ctor.newInstance(recipe.recipeHash(), 0, 1, 1, slots, new ItemStack(Items.STICK), true, explicit));
+                var input = CraftingInput.of(1, 1, List.of(new ItemStack(hammer)));
+                check(recipe.getRemainingItems(input).get(0).getItem() == Items.BOWL, "explicit remainder overrides wear");
+            } finally {
+                cache.remove();
+                setField(rt, HostCoreRuntime.class, "activeHooksMask", 0L);
             }
         }
 
