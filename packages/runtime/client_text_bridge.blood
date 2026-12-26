@@ -1,7 +1,7 @@
 namespace runtime
 
 // Runtime bridge for client text and options (`Ui.client_text`, `Ui.hide_client_message`,
-// `Ui.scoreboard`, and `Ui.client_option`, `HostQueryCodec` ops 44..47).
+// `Ui.scoreboard`, `Ui.client_option`, and `Ui.player_skin`, `HostQueryCodec` ops 44..48).
 
 /// `HostQueryCodec.OP_CLIENT_TEXT = 44`.
 pub const HQ_CLIENT_TEXT: u32 = 44u32
@@ -11,6 +11,8 @@ pub const HQ_HIDE_CLIENT_MESSAGE: u32 = 45u32
 pub const HQ_SCOREBOARD: u32 = 46u32
 /// `HostQueryCodec.OP_CLIENT_OPTION = 47`.
 pub const HQ_CLIENT_OPTION: u32 = 47u32
+/// `HostQueryCodec.OP_PLAYER_SKIN = 48`.
+pub const HQ_PLAYER_SKIN: u32 = 48u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -231,4 +233,38 @@ priv fn rt_dispatch_ui_client_option(
         rl = rl + copied
     }
     svc_reply_bytes(out_ptr, out_cap, resp[0u64..rl])
+}
+
+/// Dispatches `OP_UI_PLAYER_SKIN` directly from `svc_dispatch_with_handles_aux_raw`.
+priv fn rt_dispatch_ui_player_skin(bh: u64, in_ptr: u64, in_len: u32, out_ptr: u64, out_cap: u32) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let (denied, live): (bool, bool) = rt_mex_client_state(bh)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len != 16u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let total: u32 = 1u32 + marrow.PLAYER_SKIN_BYTES.to_u32()
+    if out_cap < total { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    if live {
+        // The host writes the model byte and 16,384 RGBA8 bytes straight into `out_ptr`.
+        let rc: i64 = sys.SysC.msys_host_query_call_raw(HQ_PLAYER_SKIN, req, out_ptr, total)
+        if rc == total.to_i64() {
+            let tag: [u8; 1] = [0u8; 1]
+            sys.SysC.msys_mem_copy(out_ptr, mut tag)
+            if tag[0u64] == marrow.PLAYER_SKIN_WIDE || tag[0u64] == marrow.PLAYER_SKIN_SLIM {
+                return total.to_i32()
+            }
+        }
+        return svc_reply_bytes(out_ptr, out_cap, [marrow.PLAYER_SKIN_NONE])
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let buf: Vec<u8> = Vec.filled<u8>(total.to_u64(), 0u8)
+    let bm: [u8] = buf.view_of_mut()
+    let model: u8 = marrow.sim_player_skin_read(b_sl[0u64].sim, wire.get_u64_le(req, 0u64), wire.get_u64_le(req, 8u64), mut bm[1u64..total.to_u64()])
+    rt_box_put<HostBridge>(bh, move b_bx)
+    bm[0u64] = model
+    let n: u64 = if model == marrow.PLAYER_SKIN_NONE { 1u64 } else { total.to_u64() }
+    svc_reply_bytes(out_ptr, out_cap, buf.view_of()[0u64..n])
 }

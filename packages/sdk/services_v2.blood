@@ -1947,6 +1947,23 @@ pub shareable service Ui {
     /// Returns the mounted `LivingEntity` handle when an `AbstractMountInventoryScreen`
     /// (such as `HorseInventoryScreen`) is currently open, or `.None`.
     fn menu_mount_entity() -> Option<ai.EntityId>
+    /// Copies the `64 x 64` RGBA8 skin of a player (rows top to bottom) into `rgba` (at least
+    /// `PLAYER_SKIN_BYTES`), for example for `Gpu.texture_upload_rgba8`, and returns
+    /// `PLAYER_SKIN_WIDE` or `PLAYER_SKIN_SLIM`. Works only for players listed in the current tab
+    /// list and, also outside a world, for the signed-in account (`CLIENT_TEXT_ACCOUNT`).
+    ///
+    /// The first read of a player can start vanilla's own skin load for that player (from its skin
+    /// cache or Mojang's texture host), just as when vanilla draws them. Repeated reads never start
+    /// another load. For the signed-in account, only the profile vanilla already requested at
+    /// startup is used, once finished, without blocking or starting a second profile request.
+    ///
+    /// Returns `PLAYER_SKIN_NONE` (leaving `rgba` unchanged) for any other UUID without starting a
+    /// load, while the GPU readback or startup profile is still arriving, when vanilla could not
+    /// fetch the signed-in profile outside a server, and right after a resource reload or disconnect.
+    /// A skin that vanilla is still loading or could not load reads as the default skin.
+    ///
+    /// Requires `.Hud`. Denied on `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`.
+    fn player_skin(uuid_hi: u64, uuid_lo: u64, mut rgba: [u8]) -> u8
     /// Draws a 2D 8x8 player skin face (via Minecraft `PlayerFaceExtractor`) scaled into `dst`
     /// during `HOOK_HUD_PHASE` (`MHP1`), tinted by `tint_rgba` (`0xRRGGBBAA`) with
     /// `PLAYER_HEAD_FLAG_*` (`HAT`, `UPSIDE_DOWN`, `DEFAULT_FALLBACK`). Returns `false` on a nil

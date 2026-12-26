@@ -137,6 +137,13 @@ public final class HostQueryCodec {
     public static final int OP_SCOREBOARD = 46;
     /** Client: read and optionally set one allowlisted vanilla client option by its {@code options.txt} key. */
     public static final int OP_CLIENT_OPTION = 47;
+    /** Client: read the 64x64 RGBA8 skin of one listed or signed-in player (model byte + pixels). */
+    public static final int OP_PLAYER_SKIN = 48;
+
+    /** Request byte size for {@link #OP_PLAYER_SKIN}: {@code uuid_hi: u64, uuid_lo: u64}. */
+    public static final int PLAYER_SKIN_REQ_BYTES = 16;
+    /** Reply byte size for {@link #OP_PLAYER_SKIN}: {@code model: u8} + {@code 64 * 64 * 4} RGBA8 bytes. */
+    public static final int PLAYER_SKIN_REPLY_BYTES = 1 + 64 * 64 * 4;
 
     /** Request byte size for {@link #OP_CLIENT_TEXT}: {@code source: u8, zero: [u8; 3], want: u32, index: u64}. */
     public static final int CLIENT_TEXT_REQ_BYTES = 16;

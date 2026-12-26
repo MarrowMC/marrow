@@ -71,6 +71,7 @@ public final class DedicatedServerTest {
         "Mc264ClientRecipes",
         "Mc264ClientRegistrySwap",
         "Mc264Keybinds",
+        "Mc264PlayerSkins",
         "Mc264ModMeta",
         "Mc264ScreenHooks",
         "Mc264ContainerScreen",

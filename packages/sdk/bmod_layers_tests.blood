@@ -1069,6 +1069,20 @@ priv fn mock_dispatch(
                 mock_finish(lm, n)
             }
         },
+        0x058Cu32 => {
+            if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 + PLAYER_SKIN_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let lo: u64 = wire.get_u64_le(in_bytes, 8u64)
+            if lo == 99u64 { return abi_vtable.SVC_ERR_DENIED }
+            for i in 1u64..(1u64 + PLAYER_SKIN_BYTES) { out[i] = 0x5Au8 }
+            // 7: slim, 8: unknown model, 9: truncated reply, 10: zero-length rc with non-zero tag, else NONE.
+            if lo == 10u64 {
+                out[0u64] = PLAYER_SKIN_SLIM
+                return 0i32
+            }
+            out[0u64] = if lo == 7u64 || lo == 9u64 { PLAYER_SKIN_SLIM } else if lo == 8u64 { 3u8 } else { PLAYER_SKIN_NONE }
+            mock_finish(lm, if lo == 7u64 || lo == 8u64 { 1u64 + PLAYER_SKIN_BYTES } else if lo == 9u64 { 100u64 } else { 1u64 })
+        },
         0x058Bu32 => {
             if in_bytes.len() < 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8070,6 +8084,50 @@ test "issue_1208_bmod_block_properties_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.block_properties(42u32) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1186_bmod_ui_player_skin_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no_ui: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let rgba: Vec<u8> = Vec.filled<u8>(PLAYER_SKIN_BYTES + 1u64, 0x11u8)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.player_skin(5u64, 7u64, mut rgba.view_of_mut()) == PLAYER_SKIN_SLIM
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_PLAYER_SKIN)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 16u64
+            assert wire.get_u64_le(req.view_of(), 0u64) == 5u64 && wire.get_u64_le(req.view_of(), 8u64) == 7u64
+            assert rgba[0u64] == 0x5Au8 && rgba[PLAYER_SKIN_BYTES - 1u64] == 0x5Au8
+            assert rgba[PLAYER_SKIN_BYTES] == 0x11u8
+
+            // Absent, unknown model, truncated reply, and rc == 0 all leave rgba untouched.
+            rgba[0u64] = 0x22u8
+            assert Ui.player_skin(5u64, 1u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
+            assert Ui.player_skin(5u64, 8u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
+            assert Ui.player_skin(5u64, 9u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
+            assert Ui.player_skin(5u64, 10u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
+            assert rgba[0u64] == 0x22u8
+
+            // Denied reports an error; short buffer fails locally without calling the vtable.
+            assert Ui.player_skin(5u64, 99u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
+            let before_short: u64 = mock_call_count(s)
+            let short: [u8; 16] = [0u8; 16]
+            assert Ui.player_skin(5u64, 7u64, mut short) == PLAYER_SKIN_NONE
+            assert mock_call_count(s) == before_short
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 2u64
+        assert errs[0u64].op == OP_UI_PLAYER_SKIN && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+        assert errs[1u64].op == OP_UI_PLAYER_SKIN && errs[1u64].code == abi_vtable.SVC_ERR_BAD_ARG
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no_ui) } {
+            assert Ui.player_skin(5u64, 7u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
         }
         assert mock_call_count(s) == before_no
     }

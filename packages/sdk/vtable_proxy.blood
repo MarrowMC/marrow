@@ -9128,6 +9128,20 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64 && sim_hide_client_message_locked(mut st, seq)
         })
     }
+    fn player_skin(uuid_hi: u64, uuid_lo: u64, mut rgba: [u8]) -> u8 {
+        if rgba.len() < PLAYER_SKIN_BYTES { return PLAYER_SKIN_NONE }
+        let (model, data): (u8, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (u8, Vec<u8>)>(s, |mut st: SimState| -> (u8, Vec<u8>) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return (PLAYER_SKIN_NONE, Vec.new<u8>()) }
+            let tmp: Vec<u8> = Vec.filled<u8>(PLAYER_SKIN_BYTES, 0u8)
+            let m: u8 = sim_player_skin_read(st, uuid_hi, uuid_lo, mut tmp.view_of_mut())
+            (m, move tmp)
+        })
+        if model == PLAYER_SKIN_WIDE || model == PLAYER_SKIN_SLIM {
+            let _n: u64 = copy_bytes_into(data.view_of(), mut rgba)
+            return model
+        }
+        PLAYER_SKIN_NONE
+    }
     fn client_option(name: str, set: Option<f64>, mut text: [u8]) -> Option<ClientOption> {
         if !client_option_is_allowed(name) {
             return .None

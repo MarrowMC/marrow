@@ -1,0 +1,35 @@
+namespace marrow
+
+test "player_skin_copies_pixels_and_model" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_add_player_skin(s, 1u64, 2u64, PLAYER_SKIN_SLIM, [10u8, 20u8, 30u8, 255u8])
+    // Invalid model values are ignored.
+    sim_add_player_skin(s, 9u64, 9u64, 99u8, [1u8, 1u8, 1u8, 1u8])
+    provide { SimHost(s) } {
+        let rgba: Vec<u8> = Vec.filled<u8>(PLAYER_SKIN_BYTES + 1u64, 0xEEu8)
+        assert Ui.player_skin(2u64, 1u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
+        assert Ui.player_skin(9u64, 9u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
+        assert rgba[0u64] == 0xEEu8
+        assert Ui.player_skin(1u64, 2u64, mut rgba.view_of_mut()) == PLAYER_SKIN_SLIM
+        assert rgba.view_of()[(PLAYER_SKIN_BYTES - 4u64)..PLAYER_SKIN_BYTES] == [10u8, 20u8, 30u8, 255u8]
+        assert rgba[PLAYER_SKIN_BYTES] == 0xEEu8
+        sim_add_player_skin(s, 1u64, 2u64, PLAYER_SKIN_WIDE, [1u8, 2u8, 3u8, 255u8])
+        assert Ui.player_skin(1u64, 2u64, mut rgba.view_of_mut()) == PLAYER_SKIN_WIDE
+        assert rgba[0u64] == 1u8
+        let short: [u8; 16] = [0x33u8; 16]
+        assert Ui.player_skin(1u64, 2u64, mut short) == PLAYER_SKIN_NONE
+        assert short[0u64] == 0x33u8
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        let short: [u8; 4] = [0x44u8; 4]
+        assert sim_player_skin_read(st, 1u64, 2u64, mut short) == PLAYER_SKIN_NONE
+        assert short[0u64] == 0x44u8
+        st.host_caps_mask = 0u64
+    })
+    provide { SimHost(s) } {
+        let rgba: Vec<u8> = Vec.filled<u8>(PLAYER_SKIN_BYTES, 0u8)
+        assert Ui.player_skin(1u64, 2u64, mut rgba.view_of_mut()) == PLAYER_SKIN_NONE
+        assert rgba[0u64] == 0u8
+    }
+    std.sync.Shared.release_mutex(move s)
+}

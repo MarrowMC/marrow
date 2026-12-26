@@ -32,6 +32,7 @@ public final class Mc264Hooks {
     public static final String CREATIVE_SCREEN_ACCESS = "com/marrow/hostcore/CreativeScreenAccess";
     public static final String SLOT_WRAPPER_ACCESS = "com/marrow/hostcore/SlotWrapperAccess";
     public static final String PLAYER_TAB_ACCESS = "com/marrow/hostcore/PlayerTabAccess";
+    public static final String LOCAL_SKIN_ACCESS = "com/marrow/hostcore/LocalSkinAccess";
     public static final String ENTITY_RENDER_STATE_ACCESS = "com/marrow/hostcore/EntityRenderStateAccess";
     public static final String ENTITY_POSE = "com/marrow/mc264/Mc264EntityPose";
     public static final String BANNER_CLOTH = "com/marrow/mc264/Mc264BannerCloth";
@@ -5195,6 +5196,11 @@ public final class Mc264Hooks {
             byte[] next = patchScreenAccess(base, resolver);
             return next != null ? next : patched;
         }
+        if (!dedicatedServer && CLS_MINECRAFT.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = patchLocalSkinAccess(base, resolver);
+            return next != null ? next : patched;
+        }
         return patched;
     }
 
@@ -5929,6 +5935,109 @@ public final class Mc264Hooks {
                 cb.withInterfaceSymbols(ifaces);
                 cb.withMethodBody("marrow$playerInfos", mtdList, pubSynth,
                     c -> c.aload(0).invokevirtual(cdSelf, "getPlayerInfos", mtdList).areturn());
+            }
+        });
+    }
+
+    /**
+     * Implements {@link LocalSkinAccess} on {@code net.minecraft.client.Minecraft} with zero
+     * reflection and no {@code authlib} compile dependency.
+     */
+    static byte[] patchLocalSkinAccess(byte[] classBytes, ClassHierarchyResolver resolver) {
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        java.lang.classfile.ClassModel model = cf.parse(classBytes);
+        if (hasInterface(model, LOCAL_SKIN_ACCESS)) {
+            return null;
+        }
+        String cfDesc = "Ljava/util/concurrent/CompletableFuture;";
+        String smDesc = "Lnet/minecraft/client/resources/SkinManager;";
+        if (!hasField(model, "profileFuture", cfDesc)
+            || !hasField(model, "skinManager", smDesc)
+            || !hasMethod(model, "getUser", "()Lnet/minecraft/client/User;")
+            || !hasMethod(model, "isLocalPlayer", "(Ljava/util/UUID;)Z")) {
+            throw new IllegalArgumentException(
+                "Required Minecraft profileFuture/skinManager/isLocalPlayer member missing for LocalSkinAccess");
+        }
+        java.lang.constant.ClassDesc cdSelf = java.lang.constant.ClassDesc.ofInternalName(CLS_MINECRAFT);
+        java.lang.constant.ClassDesc cdAccess = java.lang.constant.ClassDesc.ofInternalName(LOCAL_SKIN_ACCESS);
+        java.lang.constant.ClassDesc cdFuture = java.lang.constant.ClassDesc.ofDescriptor(cfDesc);
+        java.lang.constant.ClassDesc cdSkinMgr = java.lang.constant.ClassDesc.ofDescriptor(smDesc);
+        java.lang.constant.ClassDesc cdProfileResult =
+            java.lang.constant.ClassDesc.ofInternalName("com/mojang/authlib/services/ProfileResult");
+        java.lang.constant.ClassDesc cdGameProfile =
+            java.lang.constant.ClassDesc.ofInternalName("com/mojang/authlib/GameProfile");
+        int pubSynth = java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_SYNTHETIC;
+        java.util.List<java.lang.constant.ClassDesc> ifaces = new java.util.ArrayList<>();
+        for (java.lang.classfile.constantpool.ClassEntry ie : model.interfaces()) {
+            ifaces.add(ie.asSymbol());
+        }
+        ifaces.add(cdAccess);
+        return cf.transformClass(model, new java.lang.classfile.ClassTransform() {
+            @Override
+            public void accept(java.lang.classfile.ClassBuilder cb, java.lang.classfile.ClassElement ce) {
+                if (ce instanceof java.lang.classfile.Interfaces) {
+                    return;
+                }
+                cb.with(ce);
+            }
+
+            @Override
+            public void atEnd(java.lang.classfile.ClassBuilder cb) {
+                cb.withInterfaceSymbols(ifaces);
+                cb.withMethodBody(
+                    "marrow$profileFuture",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("()Ljava/util/concurrent/CompletableFuture;"),
+                    pubSynth,
+                    c -> c.aload(0).getfield(cdSelf, "profileFuture", cdFuture).areturn());
+                cb.withMethodBody(
+                    "marrow$createOwnSkinLookup",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)Ljava/util/function/Supplier;"),
+                    pubSynth,
+                    c -> {
+                        java.lang.classfile.Label retNull = c.newLabel();
+                        c.aload(1)
+                            .instanceOf(cdProfileResult)
+                            .ifeq(retNull)
+                            .aload(0)
+                            .getfield(cdSelf, "skinManager", cdSkinMgr)
+                            .astore(2)
+                            .aload(2)
+                            .ifnull(retNull)
+                            .aload(0)
+                            .invokevirtual(cdSelf, "getUser",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/client/User;"))
+                            .ifnull(retNull)
+                            .aload(1)
+                            .checkcast(cdProfileResult)
+                            .invokevirtual(cdProfileResult, "profile",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor("()Lcom/mojang/authlib/GameProfile;"))
+                            .astore(3)
+                            .aload(3)
+                            .ifnull(retNull)
+                            .aload(3)
+                            .invokevirtual(cdGameProfile, "id",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor("()Ljava/util/UUID;"))
+                            .astore(4)
+                            .aload(4)
+                            .ifnull(retNull)
+                            .aload(0)
+                            .aload(4)
+                            .invokevirtual(cdSelf, "isLocalPlayer",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor("(Ljava/util/UUID;)Z"))
+                            .ifeq(retNull)
+                            .aload(2)
+                            .aload(3)
+                            .iconst_0()
+                            .invokevirtual(cdSkinMgr, "createLookup",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor(
+                                    "(Lcom/mojang/authlib/GameProfile;Z)Ljava/util/function/Supplier;"))
+                            .areturn()
+                            .labelBinding(retNull)
+                            .aconst_null()
+                            .areturn();
+                    });
             }
         });
     }

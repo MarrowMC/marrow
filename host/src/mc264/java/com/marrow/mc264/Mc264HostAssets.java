@@ -59,6 +59,9 @@ final class Mc264HostAssets {
             localeDirty = true;
             spritesDirty = true;
         }
+        if (ad != null && ad.styledText() != null) {
+            ad.styledText().onResourcesReloaded();
+        }
         sync(ad, mc, true);
     }
 

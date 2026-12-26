@@ -12510,6 +12510,18 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/client/GameLoadCookie;)V")
                                 .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onResourceLoadFinished"),
                             "patched 26.4.1 Minecraft.onResourceLoadFinished calls onResourceLoadFinished");
+                        check(ClassFile.of().parse(patched).interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.LOCAL_SKIN_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 Minecraft implements LocalSkinAccess");
+                        Set<String> skinInv = methodInvokes(patched, "marrow$createOwnSkinLookup",
+                            "(Ljava/lang/Object;)Ljava/util/function/Supplier;");
+                        check(skinInv.contains("com/mojang/authlib/services/ProfileResult.profile")
+                                && skinInv.contains("com/mojang/authlib/GameProfile.id")
+                                && skinInv.contains(Mc264Hooks.CLS_MINECRAFT + ".isLocalPlayer")
+                                && skinInv.contains("net/minecraft/client/resources/SkinManager.createLookup"),
+                            "patched 26.4.1 Minecraft.marrow$createOwnSkinLookup guards local player and calls createLookup: " + skinInv);
+                        check(Mc264Hooks.patchLocalSkinAccess(patched, resolver) == null,
+                            "Minecraft LocalSkinAccess patch is idempotent");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 Minecraft");
                     } else if (Mc264Hooks.CLS_CLIENT_LEVEL.equals(internal)) {

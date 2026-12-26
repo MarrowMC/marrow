@@ -1459,6 +1459,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (styledText != null) {
             styledText.clearHidden(client);
             styledText.clearMessages();
+            styledText.closeSkins(client != null && client.isSameThread());
         }
         watchedRedstone.clear();
         runtime.clearRedstoneMirror();
@@ -1584,6 +1585,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     boolean isBuiltinMarrowScreenOpen() {
         return marrowScreenOpen && activeMarrowScreenId >= ScreenMetaCodec.BUILTIN_SCREEN_MIN;
     }
+    /** Null on a dedicated server. */
+    Mc264ClientText styledText() { return styledText; }
     void beginSuspendForVanillaChild() { suspendedForVanillaChild = true; }
     void clearSuspendedMarrowScreen(Minecraft mc) {
         suspendedForVanillaChild = false;
@@ -10490,7 +10493,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.lastClientLevel = null;
         ad.clientSenses.clear();
         if (ad.styledText != null) {
-            ad.styledText.clearHidden(mc != null ? mc : ad.client);
+            Minecraft closeMc = mc != null ? mc : ad.client;
+            ad.styledText.clearHidden(closeMc);
+            ad.styledText.closeSkins(closeMc != null && closeMc.isSameThread());
         }
         if (ad.playerTab != null) {
             ad.playerTab.clear();

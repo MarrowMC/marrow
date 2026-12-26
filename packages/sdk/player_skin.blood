@@ -1,0 +1,75 @@
+namespace marrow
+
+// Player skin pixels (`Ui.player_skin`).
+//
+// Request: `uuid_hi: u64, uuid_lo: u64` (16 bytes LE).
+// Reply: `model: u8` (`PLAYER_SKIN_NONE` = 1 byte total; `WIDE`/`SLIM` = 1 + `PLAYER_SKIN_BYTES` bytes).
+
+/// `Ui.player_skin` result: no skin is available on this client yet; `rgba` is unchanged.
+pub const PLAYER_SKIN_NONE: u8 = 0u8
+/// `Ui.player_skin` result: wide arm model (4-pixel arms).
+pub const PLAYER_SKIN_WIDE: u8 = 1u8
+/// `Ui.player_skin` result: slim arm model (3-pixel arms).
+pub const PLAYER_SKIN_SLIM: u8 = 2u8
+/// Byte length of one `64 x 64` RGBA8 player skin, rows ordered top to bottom.
+pub const PLAYER_SKIN_BYTES: u64 = 16384u64
+
+/// One simulated player skin entry stored in `SimState`.
+pub struct SimPlayerSkin {
+    /// High and low 64-bit halves of the player UUID.
+    pub uuid: (u64, u64)
+    /// `PLAYER_SKIN_WIDE` or `PLAYER_SKIN_SLIM`.
+    pub model: u8
+    /// `PLAYER_SKIN_BYTES` of RGBA8 pixel data (top to bottom).
+    pub rgba: Vec<u8>
+}
+
+/// Sets the skin returned by `Ui.player_skin(uuid_hi, uuid_lo, ..)` on a locked `SimState`,
+/// filled with one RGBA color. Ignores `model` values other than `PLAYER_SKIN_WIDE` and
+/// `PLAYER_SKIN_SLIM`.
+pub fn sim_add_player_skin_locked(mut st: SimState, uuid_hi: u64, uuid_lo: u64, model: u8, color: [u8; 4]) {
+    if model != PLAYER_SKIN_WIDE && model != PLAYER_SKIN_SLIM {
+        return
+    }
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(PLAYER_SKIN_BYTES)
+    for i in 0u64..PLAYER_SKIN_BYTES {
+        rgba.push(color[i % 4u64])
+    }
+    for i in 0u64..st.player_skins.len() {
+        if st.player_skins[i].uuid == (uuid_hi, uuid_lo) {
+            st.player_skins[i].model = model
+            st.player_skins[i].rgba = move rgba
+            return
+        }
+    }
+    st.player_skins.push(SimPlayerSkin { uuid: (uuid_hi, uuid_lo), model, rgba: move rgba })
+}
+
+/// Sets the skin returned by `Ui.player_skin(uuid_hi, uuid_lo, ..)` in `SimHost`,
+/// filled with one RGBA color.
+pub fn sim_add_player_skin(s: std.sync.Shared<std.sync.Mutex<SimState>>, uuid_hi: u64, uuid_lo: u64, model: u8, color: [u8; 4]) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        sim_add_player_skin_locked(mut st, uuid_hi, uuid_lo, model, color)
+    })
+}
+
+/// Copies a simulated skin into `rgba` (which must hold at least `PLAYER_SKIN_BYTES`) and returns
+/// `PLAYER_SKIN_WIDE` or `PLAYER_SKIN_SLIM`, or `PLAYER_SKIN_NONE` without modifying `rgba`.
+pub fn sim_player_skin_read(st: SimState, uuid_hi: u64, uuid_lo: u64, mut rgba: [u8]) -> u8 {
+    if rgba.len() < PLAYER_SKIN_BYTES {
+        return PLAYER_SKIN_NONE
+    }
+    for i in 0u64..st.player_skins.len() {
+        if st.player_skins[i].uuid == (uuid_hi, uuid_lo) {
+            let m: u8 = st.player_skins[i].model
+            if (m != PLAYER_SKIN_WIDE && m != PLAYER_SKIN_SLIM)
+                || st.player_skins[i].rgba.len() != PLAYER_SKIN_BYTES
+            {
+                return PLAYER_SKIN_NONE
+            }
+            let _n: u64 = copy_bytes_into(st.player_skins[i].rgba.view_of(), mut rgba)
+            return m
+        }
+    }
+    PLAYER_SKIN_NONE
+}

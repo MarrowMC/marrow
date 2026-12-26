@@ -393,3 +393,68 @@ priv fn ct_t_hide(
     sys.SysC.msys_mem_write(in_addr, req)
     svc_dispatch_with_handles(abi_vtable.SVC_UI, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_UI_HIDE_CLIENT_MESSAGE, in_addr, in_len, out_addr, out_cap, 0u64, bh)
 }
+
+test "player_skin_dispatch_replies_and_validates" {
+    provide { sys.SysC, RtC } {
+        let ui: u64 = abi_vtable.SVC_BIT_UI
+        let total: u32 = 1u32 + marrow.PLAYER_SKIN_BYTES.to_u32()
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(total.to_u64())
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        let b: HostBridge = HostBridge.new()
+        marrow.sim_add_player_skin_locked(mut b.sim, 0u64, 7u64, marrow.PLAYER_SKIN_SLIM, [1u8, 2u8, 3u8, 4u8])
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+        assert ct_t_skin(bh, in_addr, out_addr, ui, 7u64, 16u32, total) == total.to_i32()
+        let out: [u8; 5] = [0u8; 5]
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out == [marrow.PLAYER_SKIN_SLIM, 1u8, 2u8, 3u8, 4u8]
+
+        // Unknown player replies with 1-byte PLAYER_SKIN_NONE.
+        assert ct_t_skin(bh, in_addr, out_addr, ui, 8u64, 16u32, total) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == marrow.PLAYER_SKIN_NONE
+
+        // Request length, out_cap (checked before out_ptr == 0), null pointers, null handle, and missing .Hud.
+        assert ct_t_skin(bh, in_addr, out_addr, ui, 7u64, 15u32, total) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_skin(bh, in_addr, out_addr, ui, 7u64, 17u32, total) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_skin(bh, in_addr, out_addr, ui, 7u64, 16u32, total - 1u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert ct_t_skin(bh, in_addr, 0u64, ui, 7u64, 16u32, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert ct_t_skin(bh, in_addr, 0u64, ui, 7u64, 16u32, total) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_PLAYER_SKIN, 0u64, 16u32, out_addr, total, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_skin(0u64, in_addr, out_addr, ui, 7u64, 16u32, total) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert ct_t_skin(bh, in_addr, out_addr, 0u64, 7u64, 16u32, total) == abi_vtable.SVC_ERR_DENIED
+
+        // Denied on .Server hooks and dedicated servers.
+        let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+        sl[0u64].is_server_hook = true
+        rt_box_put<HostBridge>(bh, move bx)
+        assert ct_t_skin(bh, in_addr, out_addr, ui, 7u64, 16u32, total) == abi_vtable.SVC_ERR_DENIED
+
+        let dx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let dl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut dx)
+        dl[0u64].is_server_hook = false
+        dl[0u64].host_flags = dl[0u64].host_flags | wire.HOST_FLAG_SERVER
+        rt_box_put<HostBridge>(bh, move dx)
+        assert ct_t_skin(bh, in_addr, out_addr, ui, 7u64, 16u32, total) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+priv fn ct_t_skin(
+    bh: u64,
+    in_addr: u64,
+    out_addr: u64,
+    caps: u64,
+    uuid_lo: u64,
+    in_len: u32,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    let req: [u8; 16] = [0u8; 16]
+    wire.put_u64_le(mut req, 8u64, uuid_lo)
+    sys.SysC.msys_mem_write(in_addr, req)
+    svc_dispatch_with_handles(abi_vtable.SVC_UI, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_PLAYER_SKIN, in_addr, in_len, out_addr, out_cap, 0u64, bh)
+}

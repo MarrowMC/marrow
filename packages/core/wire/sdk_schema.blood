@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 780 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 781 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(780u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(781u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 42u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -162,7 +162,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 4u32, name: "OP_ADMIN_BROADCAST", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 5u32, name: "OP_ADMIN_EXEC_CMD_REQ", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 4u32, local_idx: 6u32, name: "OP_ADMIN_EXEC_CMD_TAKE", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 5u32, name: "Ui", side: .Client, cap_bit: 1u64 << 5u64, op_count: 139u32 })
+    svcs.push(SdkServiceSpec { id: 5u32, name: "Ui", side: .Client, cap_bit: 1u64 << 5u64, op_count: 140u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 1u32, name: "OP_UI_VIEWPORT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 2u32, name: "OP_UI_TOKENS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 3u32, name: "OP_UI_MEASURE_TEXT", wire_rev: 1u32 })
@@ -302,6 +302,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 137u32, name: "OP_UI_SCOREBOARD", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 138u32, name: "OP_UI_CLIENT_OPTION", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 139u32, name: "OP_UI_CLIENT_SESSION", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 5u32, local_idx: 140u32, name: "OP_UI_PLAYER_SKIN", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 6u32, name: "Gpu", side: .Client, cap_bit: 1u64 << 6u64, op_count: 92u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 1u32, name: "OP_GPU_MESH_REGISTER", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 2u32, name: "OP_GPU_MESH_DRAW_INSTANCED", wire_rev: 1u32 })
@@ -1049,6 +1050,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 780-opcode ABI v4 snapshot (17 services, #1211 WorldRead.block_properties).
+    let p780_counts: [u32; 17] = [42u32, 28u32, 4u32, 22u32, 6u32, 139u32, 92u32, 196u32, 175u32, 6u32, 18u32, 17u32, 9u32, 7u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p780_counts) is .Some(h780) {
+        if !out.contains(h780) {
+            out.push(h780)
+        }
     }
     // 779-opcode ABI v4 snapshot (17 services, #1210 WorldRead.comparator_output_signal).
     let p779_counts: [u32; 17] = [42u32, 28u32, 4u32, 22u32, 6u32, 139u32, 92u32, 195u32, 175u32, 6u32, 18u32, 17u32, 9u32, 7u32, 5u32, 6u32, 8u32]
@@ -2282,7 +2290,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(780u32)
+    assert validate_sdk_schema(schema) == .Ok(781u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -2809,7 +2817,9 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_UI_SCOREBOARD: u32 = 0x0589u32")
     assert emitted.contains("pub const OP_UI_CLIENT_OPTION: u32 = 0x058Au32")
     assert emitted.contains("pub const OP_UI_CLIENT_SESSION: u32 = 0x058Bu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 780u32")
+    assert emitted.contains("pub const OP_UI_PLAYER_SKIN: u32 = 0x058Cu32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 781u32")
+    assert emitted.contains("0x4F0E8EE967DD3D49u64 => true,")
     assert emitted.contains("0xD12A34EF2D35C529u64 => true,")
     assert emitted.contains("0x7DF47DB2147D6F30u64 => true,")
     assert emitted.contains("0xFF541E69427F3C2Bu64 => true,")

@@ -39,7 +39,8 @@ import net.minecraft.world.scores.Scoreboard;
  * account name/UUID (never tokens or session credentials), and
  * {@link HostQueryCodec#OP_HIDE_CLIENT_MESSAGE} (op 45) for selective chat-box hiding, and
  * {@link HostQueryCodec#OP_SCOREBOARD} (op 46) for the scores of one display slot, and
- * {@link HostQueryCodec#OP_CLIENT_OPTION} (op 47) for allowlisted vanilla options (see {@link Mc264ClientOptions}).
+ * {@link HostQueryCodec#OP_CLIENT_OPTION} (op 47) for allowlisted vanilla options (see {@link Mc264ClientOptions}), and
+ * {@link HostQueryCodec#OP_PLAYER_SKIN} (op 48) for player skin pixels (see {@link Mc264PlayerSkins}).
  */
 final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Source IDs matching {@code packages/sdk/client_text.blood}. */
@@ -87,10 +88,12 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     private long clearedThroughOrder;
     private Predicate<GuiMessage> baseFilter;
     private List<Component> sidebar = List.of();
+    private final Mc264PlayerSkins skins;
 
     Mc264ClientText(Mc264Adapter adapter, Mc264PlayerTab playerTab) {
         this.adapter = adapter;
         this.playerTab = playerTab;
+        this.skins = new Mc264PlayerSkins(adapter);
     }
 
     /** Retains the unflattened {@link Component} of the displayed message published as {@code seq}. */
@@ -117,10 +120,25 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
         sidebar = lines != null ? lines : List.of();
     }
 
-    /** Drops all retained messages and sidebar components (for example on disconnect or uninstall). */
+    /** Drops all retained messages, sidebar components, and cached skin pixels (for example on disconnect or uninstall). */
     synchronized void clearMessages() {
         messages.clear();
         sidebar = List.of();
+        skins.clear();
+    }
+
+    /** Drops cached skin pixels after a resource reload because texture contents may have changed. */
+    void onResourcesReloaded() {
+        skins.clear();
+    }
+
+    /** Releases cached skin state and any live GPU readback targets when on the render thread. */
+    void closeSkins(boolean onRenderThread) {
+        skins.close(onRenderThread);
+    }
+
+    Mc264PlayerSkins skins() {
+        return skins;
     }
 
     synchronized Component message(long seq) {
@@ -302,6 +320,16 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             boolean headless = Boolean.getBoolean("marrow.headless")
                 || (adapter != null && adapter.hostRuntime().isHeadless());
             return Mc264ClientOptions.handle(mc, headless, in, out);
+        }
+        if (op == HostQueryCodec.OP_PLAYER_SKIN) {
+            if (!Mc264PlayerSkins.isRequest(in, out)) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread()) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            return skins.handle(mc, in, out);
         }
         if (op != HostQueryCodec.OP_CLIENT_TEXT
             || in == null || out == null
