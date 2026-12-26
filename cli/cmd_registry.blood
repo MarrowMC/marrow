@@ -3153,7 +3153,13 @@ priv fn write_zip_layer_impl(
             continue
         }
         if generated.get_view(rel) is .Some(gen) {
-            let small: Option<Vec<u8>> = pack_shrink_asset_bytes(mut shrink_ctx, rel, gen.view_of())
+            // Fuse stacks `data/` files whose bytes differ, and an official build runs the builder on
+            // top of this layer. Packed byte for byte, both copies count as one file.
+            let small: Option<Vec<u8>> = if fuse_is_stackable_data_path(rel) {
+                .None
+            } else {
+                pack_shrink_asset_bytes(mut shrink_ctx, rel, gen.view_of())
+            }
             try {
                 if small is .Some(bytes) {
                     w.add_file(rel, bytes.view_of(), compress)?
@@ -3214,12 +3220,45 @@ priv struct PackGeneratedStats {
     pub kept: u64
 }
 
+/// Every source of one tag, locale JSON, or atlas, in the order `marrow fuse` merges them.
+priv struct GeneratedMerge {
+    pub path: str
+    pub on_disk: bool
+    pub sources: Vec<Vec<u8>>
+}
+
+priv fn pack_is_merged_path(path: str) -> bool {
+    fuse_is_tag_pack_path(path) || fuse_is_lang_json_pack_path(path) || fuse_is_atlas_json_pack_path(path)
+}
+
+/// Minecraft rejects a tag file without a `values` list, so its `replace` must not clear anything.
+priv fn pack_tag_has_values(raw: [u8]) -> bool {
+    try {
+        std.json.Cursor.new(raw).field("values")?.kind()? is .Array
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+priv fn pack_merge_sources(path: str, sources: [Vec<u8>], mut warnings: Vec<str>) -> Vec<u8> {
+    let paths: Vec<str> = Vec.filled(sources.len(), path.clone())
+    if fuse_is_tag_pack_path(path) {
+        importer.merge_tag_json(sources, paths, mut warnings)
+    } else if fuse_is_lang_json_pack_path(path) {
+        importer.merge_lang_json(sources, paths, mut warnings)
+    } else {
+        importer.merge_atlas_json(sources, paths, mut warnings)
+    }
+}
+
 /// Adds the files a builder generated to the `assets` layer and returns the bytes to write for them.
 ///
-/// Tags, lang files, and atlases that also exist on disk are merged with the functions `marrow fuse`
-/// uses, and for every other path the file on disk wins. Generated files count toward the same limits
-/// as files on disk, before shrinking. A path that differs from another one only in upper and lower
-/// case is left out with a warning, because the archive cannot hold both.
+/// All sources of a tag, locale JSON, or atlas are merged with the functions `marrow fuse` uses, the
+/// file on disk first. For every other path the file on disk wins, then the first generated one.
+/// The result also holds a `data/` file from disk that a builder writes too, so it is not shrunk.
+/// Generated files count toward the same limits as files on disk, before shrinking. A path that
+/// differs from another one only in upper and lower case is left out with a warning, because the
+/// archive cannot hold both.
 priv fn pack_stage_generated_assets(
     mod_dir: str,
     mut generated: Vec<GeneratedAsset>,
@@ -3236,42 +3275,80 @@ priv fn pack_stage_generated_assets(
     for rel in asset_files {
         let _ = on_disk.insert(rel.clone())
     }
+    let merges: Vec<GeneratedMerge> = Vec.new<GeneratedMerge>()
+    let merge_index: Map<str, u64> = Map.new<str, u64>()
+    let claimed: Set<str> = Set.new<str>()
+    let kept: Set<str> = Set.new<str>()
     let i: u64 = 0u64
     while i < generated.len() {
         let path: str = generated[i].path.clone()
         let bytes: Vec<u8> = std.mem.replace(mut generated[i].bytes, Vec.new<u8>())
         i += 1u64
-        if !on_disk.contains(path) {
-            if scan.seen.contains(prim.ascii_to_lower(path)) {
-                warnings.push("generated file '${path}' is not packed: another file differs only in upper and lower case")
-                continue
+        let own: bool = on_disk.contains(path)
+        let merged: bool = pack_is_merged_path(path)
+        if fuse_is_tag_pack_path(path) && !pack_tag_has_values(bytes.view_of()) {
+            warnings.push("generated file '${path}' is not packed: a tag needs a \"values\" list")
+            continue
+        }
+        if merge_index.lookup(path) is .Some(at) {
+            merges[at].sources.push(move bytes)
+            continue
+        }
+        if own && !merged {
+            if kept.insert(path.clone()) {
+                stats.kept += 1u64
+                if fuse_is_stackable_data_path(path) {
+                    let full: str = pjoin(mod_dir, path)
+                    let .Some(disk) = fs_read_bytes(full) else {
+                        return .Err("could not read '${full}'")
+                    }
+                    out.insert(move path, move disk)
+                }
             }
-            pack_asset_scan_record_file(mut scan, path, bytes.len(), manifest.MAX_ASSETS_ARCHIVE_BYTES, manifest.MAX_ASSETS_ENTRY_BYTES)
-            asset_files.push(path.clone())
-            out.insert(move path, move bytes)
-            stats.shipped += 1u64
             continue
         }
-        let is_tag: bool = fuse_is_tag_pack_path(path)
-        let is_lang: bool = !is_tag && fuse_is_lang_json_pack_path(path)
-        if !is_tag && !is_lang && !fuse_is_atlas_json_pack_path(path) {
-            stats.kept += 1u64
+        if out.get_view(path) is .Some(first) {
+            if !std.bytes.eq(first.view_of(), bytes.view_of()) {
+                warnings.push("generated file '${path}' is not packed again: the builder already added other content at this path")
+            }
             continue
         }
-        let full: str = pjoin(mod_dir, path)
-        let .Some(own) = fs_read_bytes(full) else {
-            return .Err("could not read '${full}'")
+        let lower: str = prim.ascii_to_lower(path)
+        if !own && (scan.seen.contains(lower) || claimed.contains(lower)) {
+            warnings.push("generated file '${path}' is not packed: another file differs only in upper and lower case")
+            continue
         }
-        let files: [Vec<u8>; 2] = [move own, move bytes]
-        let paths: [str; 2] = [path.clone(), path.clone()]
-        let merged: Vec<u8> = if is_tag {
-            importer.merge_tag_json(files, paths, mut warnings)
-        } else if is_lang {
-            importer.merge_lang_json(files, paths, mut warnings)
+        if merged {
+            let sources: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+            if own {
+                let full: str = pjoin(mod_dir, path)
+                let .Some(first) = fs_read_bytes(full) else {
+                    return .Err("could not read '${full}'")
+                }
+                sources.push(move first)
+            }
+            sources.push(move bytes)
+            let _ = claimed.insert(move lower)
+            merge_index.insert(path.clone(), merges.len())
+            merges.push(GeneratedMerge { path: move path, on_disk: own, sources: move sources })
+            continue
+        }
+        pack_asset_scan_record_file(mut scan, path, bytes.len(), manifest.MAX_ASSETS_ARCHIVE_BYTES, manifest.MAX_ASSETS_ENTRY_BYTES)
+        asset_files.push(path.clone())
+        out.insert(move path, move bytes)
+        stats.shipped += 1u64
+    }
+    for m in mut merges {
+        let bytes: Vec<u8> = if m.sources.len() == 1u64 {
+            std.mem.replace(mut m.sources[0u64], Vec.new<u8>())
         } else {
-            importer.merge_atlas_json(files, paths, mut warnings)
+            pack_merge_sources(m.path, m.sources, mut warnings)
         }
-        out.insert(move path, move merged)
+        if !m.on_disk {
+            pack_asset_scan_record_file(mut scan, m.path, bytes.len(), manifest.MAX_ASSETS_ARCHIVE_BYTES, manifest.MAX_ASSETS_ENTRY_BYTES)
+            asset_files.push(m.path.clone())
+        }
+        out.insert(m.path.clone(), move bytes)
         stats.shipped += 1u64
     }
     pack_asset_scan_finish(mut scan, manifest.MAX_ASSETS_ARCHIVE_BYTES, manifest.MAX_ASSETS_ARCHIVE_ENTRIES.to_u64())
