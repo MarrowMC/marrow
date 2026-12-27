@@ -24,6 +24,17 @@ Your NeoForge instincts carry straight over to Marrow. You still separate conten
 | Gradle runClient restart | `marrow dev` (fast native reload) | Rebuilds one shadow-copied mod library on save and restores state. |
 | GameTest / JUnit | `marrow.SimHost` (`marrow test`) | Runs all 17 SDK v3 services (799 opcodes) in memory in under 10 ms with no JVM. |
 
+## Start a port with marrow import {#import}
+
+Run `marrow import` on a NeoForge source folder, `.jar`, or `.zip` to scaffold `marrow.blood`, `package.blood`, `lib.blood`, and an unofficial-port `README.md` from `META-INF/neoforge.mods.toml` (or `META-INF/mods.toml`), copy `LICENSE*`/`COPYING*`/`NOTICE*` files, merge resource and generated folders, and upgrade `data/<ns>/` and `assets/<ns>/items/` for Minecraft `26.4.1`. It is strictly offline and static, never extracts or runs `.class`/`.jar`/script/native files, and never overwrites existing files.
+
+```sh title=Terminal
+marrow import ./ember-neoforge.jar -o ./ember
+marrow check ./ember
+```
+
+Pass `--dry-run` to preview, `--id <id>` to override the mod ID, `--json` for a structured report of skipped files and manual TODOs, or `--allow-license` to override the permissive-license gate after verifying terms. See [Coming from Fabric](coming-from-fabric.md#import) for the full list of conversions.
+
 ## 1. Manifest: neoforge.mods.toml to marrow.blood {#manifest}
 
 NeoForge splits metadata into `neoforge.mods.toml` and wires permissions and events in Java. Marrow puts identity, Minecraft versions, engine capabilities, and subscribed hooks in one `marrow.blood` file.

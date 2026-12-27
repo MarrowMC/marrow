@@ -37,6 +37,7 @@ priv fn print_usage() needs { std.sys.Stdio } {
     b.push_str("  fuse <dir> -o <out.clot> [--compile] [--no-vessel-patches] [opts]  pack or compile mod/pack + assets into .clot\n")
     b.push_str("  export-content [mod-dir] [-o <f>] [--check]   export or verify canonical data-only content.mcnt\n")
     b.push_str("  inspect <file.clot|.mcnt|.marrow> [--content] [--json] verify BLAKE3-256 and inspect pack/content\n")
+    b.push_str("  import <folder|jar> [--id <id>] [-o <dir>]    start a 26.4.1 port from a Fabric/NeoForge mod\n")
     b.push_str("  import-assets <mod-dir> <zip> -o <out.clot>   import what the mod's import.bcfg allows to .clot\n")
     b.push_str("  dev <mod-dir> [--game-dir <d>] [--poll]       watch and hot-reload code and assets\n")
     b.push_str("  install --prism <dir|ver> [--mc <ver>] [--build-pack <mods_dir>]  write PrismLauncher patch (optional fuse)\n")
@@ -94,6 +95,7 @@ pub fn registered_cli_subcommands() -> Vec<str> {
         "fuse",
         "export-content",
         "inspect",
+        "import",
         "import-assets",
         "dev",
         "install",
@@ -182,6 +184,8 @@ priv fn run_cli() -> u8 needs {
         return cmd_export_content(args)
     } else if cmd == "inspect" {
         return cmd_inspect(args)
+    } else if cmd == "import" {
+        return cmd_import(args)
     } else if cmd == "import-assets" {
         return cmd_import_assets(args)
     } else if cmd == "dev" {
@@ -2481,7 +2485,8 @@ priv fn main_test_has_cmd(list: [str], name: str) -> bool {
 
 test "cli_blk006_subcommands_registered_and_help" {
     let reg: Vec<str> = registered_cli_subcommands()
-    assert reg.len() == 50u64
+    assert reg.len() == 51u64
+    assert main_test_has_cmd(reg.view_of(), "import")
     assert main_test_has_cmd(reg.view_of(), "export-content")
     assert main_test_has_cmd(reg.view_of(), "fuzz")
     assert main_test_has_cmd(reg.view_of(), "cache")

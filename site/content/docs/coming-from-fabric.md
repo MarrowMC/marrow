@@ -20,6 +20,20 @@ If you like Fabric because it stays small and explicit, Marrow will feel familia
 | ServerPlayNetworking | `marrow.Net.send_server` / `recv` | Framed binary channels keyed by `marrow.channel_hash("ns:id")`. |
 | Loom + IDE hotswap | `marrow dev` (fast native reload) | Rebuilds one shadow-copied mod library on save and restores serialized state. |
 
+## Start a port with marrow import {#import}
+
+Run `marrow import` on an upstream Fabric source folder, `.jar`, or `.zip` to handle the static manifest, license, asset, and data setup before writing Blood code. It runs offline, never executes or extracts bytecode, source files, scripts, or native libraries, and refuses to overwrite any existing file or non-empty output directory.
+
+```sh title=Terminal
+marrow import ./compass-fabric --dry-run
+marrow import ./compass-fabric --id compass -o ./compass
+marrow check ./compass
+```
+
+- **Manifest and license gate:** Reads `fabric.mod.json` (expanding static `gradle.properties` placeholders), writes `marrow.blood` (targeting `26.4.1`, mapping `environment` to `side`, and setting `namespaces` when content namespaces differ from `id`), `package.blood`, `lib.blood`, and an attribution `README.md` labeled as an unofficial Marrow port, and copies `LICENSE*`, `COPYING*`, and `NOTICE*` verbatim. Fails closed when the license is missing, no license text file is present, or the SPDX ID is outside `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `BSD-0-Clause`, `Apache-2.0`, `CC0-1.0`, `Unlicense`, `ISC`, and `Zlib` unless you pass `--allow-license`.
+- **Folders and 26.4.1 JSON upgrades:** Merges `src/main/resources`, `src/generated/resources`, and multi-loader `common/`, `fabric/`, and `neoforge/` resource roots (warning when two copies differ in bytes). Singularizes legacy `data/<ns>/` folders (`recipes`, `loot_tables`, `advancements`, `predicates`, `item_modifiers`, `functions`, `structures`, and `tags/{items,blocks,fluids,entity_types,game_events}`), rewrites legacy recipe ingredients and results (plus `forge:` tags to `c:`), updates advancement icons/backgrounds/item predicates and loot `alternative`/`looting_enchant`, and renames `minecraft:chain`, `minecraft:grass`, and `minecraft:scute` to `iron_chain`, `short_grass`, and `turtle_scute`.
+- **Item definitions and report:** Generates missing `assets/<ns>/items/<id>.json` from `models/item/<id>.json` (pointing straight at the block model and dropping redundant single-`parent` files). Leaves out loader-only files, load conditions, other mods' recipe types, and GameTests, then prints (or emits with `--json`) the manual TODO list for tag-in-list ingredients, `nbt`/`set_nbt`/`copy_nbt`, `random_chance_with_looting`, `overrides`, `builtin/entity`, and custom model loaders.
+
 ## 1. The 17-service capability-split SDK v3 {#sdk-v2-services}
 
 Instead of hunting across dozens of Fabric API callback interfaces, every runtime capability lives in Marrow's 17-service capability-split SDK v3 (**799 opcodes** total) imported from `marrow`. Declare only the services a function calls inside `needs { ... }` so read-only queries never gain write or admin access:

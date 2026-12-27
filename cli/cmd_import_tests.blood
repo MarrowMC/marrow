@@ -1,0 +1,888 @@
+namespace cli
+
+// Unit and CLI integration tests for `marrow import` (`cli/cmd_import_mod.blood`).
+
+priv fn imt_tiny_png() -> Vec<u8> {
+    // Valid 1x1 opaque RGBA PNG (67 bytes).
+    let raw: [u8; 67] = [
+        0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8,
+        0x00u8, 0x00u8, 0x00u8, 0x0Du8, 0x49u8, 0x48u8, 0x44u8, 0x52u8,
+        0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x08u8, 0x06u8, 0x00u8, 0x00u8, 0x00u8, 0x1Fu8, 0x15u8, 0xC4u8,
+        0x89u8, 0x00u8, 0x00u8, 0x00u8, 0x0Au8, 0x49u8, 0x44u8, 0x41u8,
+        0x54u8, 0x78u8, 0x9Cu8, 0x63u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8,
+        0x05u8, 0x00u8, 0x01u8, 0x0Du8, 0x0Au8, 0x2Du8, 0xB4u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x49u8, 0x45u8, 0x4Eu8, 0x44u8, 0xAEu8,
+        0x42u8, 0x60u8, 0x82u8,
+    ]
+    let out: Vec<u8> = Vec.with_capacity<u8>(67u64)
+    let i: u64 = 0u64
+    while i < 67u64 {
+        out.push(raw[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn imt_has_substr(xs: Vec<str>, needle: str) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i].contains(needle) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn imt_has_skip(items: Vec<ImportModSkippedItem>, path_needle: str, cat: str) -> bool {
+    let i: u64 = 0u64
+    while i < items.len() {
+        if items[i].category == cat && items[i].path.contains(path_needle) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Builds a minimal single-entry stored ZIP with an arbitrary raw filename and
+/// external attributes (used to test traversal, control-byte, drive, and symlink rejection).
+priv fn imt_raw_single_entry_zip(name: [u8], ext_attrs: u32, payload: [u8], method: u16, fake_uncomp: u32) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + name.len() * 2u64 + payload.len())
+    let crc: u32 = if method == 0u16 { std.hash.crc32(payload) } else { 0u32 }
+    let comp_len: u32 = payload.len().to_u32()
+    let uncomp_len: u32 = if fake_uncomp > 0u32 { fake_uncomp } else { comp_len }
+    let nlen: u16 = name.len().to_u16()
+
+    // Local file header
+    b.push_u32_le(0x0403_4B50u32)
+    b.push_u16_le(20u16)
+    b.push_u16_le(0u16)
+    b.push_u16_le(method)
+    b.push_u16_le(0u16)
+    b.push_u16_le(0u16)
+    b.push_u32_le(crc)
+    b.push_u32_le(comp_len)
+    b.push_u32_le(uncomp_len)
+    b.push_u16_le(nlen)
+    b.push_u16_le(0u16)
+    b.push_bytes(name)
+    b.push_bytes(payload)
+
+    let cd_off: u32 = b.len().to_u32()
+    // Central directory header
+    b.push_u32_le(0x0201_4B50u32)
+    b.push_u16_le(0x0314u16)
+    b.push_u16_le(20u16)
+    b.push_u16_le(0u16)
+    b.push_u16_le(method)
+    b.push_u16_le(0u16)
+    b.push_u16_le(0u16)
+    b.push_u32_le(crc)
+    b.push_u32_le(comp_len)
+    b.push_u32_le(uncomp_len)
+    b.push_u16_le(nlen)
+    b.push_u16_le(0u16)
+    b.push_u16_le(0u16)
+    b.push_u16_le(0u16)
+    b.push_u16_le(0u16)
+    b.push_u32_le(ext_attrs)
+    b.push_u32_le(0u32)
+    b.push_bytes(name)
+
+    let cd_size: u32 = b.len().to_u32() - cd_off
+    // End of central directory
+    b.push_u32_le(0x0605_4B50u32)
+    b.push_u16_le(0u16)
+    b.push_u16_le(0u16)
+    b.push_u16_le(1u16)
+    b.push_u16_le(1u16)
+    b.push_u32_le(cd_size)
+    b.push_u32_le(cd_off)
+    b.push_u16_le(0u16)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn imt_write_minimal_fabric(dir: str, license_json: str, write_license_file: bool, license_body: str) needs { std.sys.Fs } {
+    assert fs_mkdir_all(dir)
+    let fmj: str = if license_json.len() > 0u64 {
+        "{\"schemaVersion\":1,\"id\":\"demo\",\"version\":\"1.0.0\",\"name\":\"Demo\",\"license\":${license_json}}"
+    } else {
+        "{\"schemaVersion\":1,\"id\":\"demo\",\"version\":\"1.0.0\",\"name\":\"Demo\"}"
+    }
+    assert fs_write_text(pjoin(dir, "fabric.mod.json"), fmj)
+    if write_license_file {
+        assert fs_write_text(pjoin(dir, "LICENSE"), license_body)
+    }
+}
+
+priv fn imt_placeholder(name: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(name.len() + 3u64)
+    b.push_byte('$')
+    b.push_byte('{')
+    b.push_str(name)
+    b.push_byte('}')
+    bytes_to_str_lossy(b)
+}
+
+test "cli_import_args_license_singularize_and_renames" {
+    // Argument parsing
+    match parse_import_mod_args(["import", "--help"]) {
+        .Ok(o) => assert o.show_help,
+        .Err(_) => assert false,
+    }
+    match parse_import_mod_args(["import", "-h"]) {
+        .Ok(o) => assert o.show_help,
+        .Err(_) => assert false,
+    }
+    match parse_import_mod_args(["import", "mods/foo.jar", "--id", "foo-port", "-o", "out/foo", "--allow-license", "--dry-run", "--json"]) {
+        .Ok(o) => {
+            assert !o.show_help
+            assert o.input_path == "mods/foo.jar"
+            assert o.id_override == "foo-port"
+            assert o.out_dir == "out/foo"
+            assert o.allow_license
+            assert o.dry_run
+            assert o.as_json
+        },
+        .Err(_) => assert false,
+    }
+    match parse_import_mod_args(["import", "mods/foo", "--id=bar_2"]) {
+        .Ok(o) => assert o.id_override == "bar_2",
+        .Err(_) => assert false,
+    }
+    assert parse_import_mod_args(["import"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "b"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "--id"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "--id", "BadUpper"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "--id", "1digit"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "-o"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "--bogus"]) is .Err(_)
+    assert parse_import_mod_args(["import", "../escape"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "-o", "../escape"]) is .Err(_)
+    assert parse_import_mod_args(["import", "CON.jar"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a\nb"]) is .Err(_)
+    assert parse_import_mod_args(["import", "a", "-o", "-bad"]) is .Err(_)
+
+    // Permissive license SPDX set (all 9 atoms + AND/OR)
+    assert is_import_permissive_license("MIT")
+    assert is_import_permissive_license("BSD-2-Clause")
+    assert is_import_permissive_license("BSD-3-Clause")
+    assert is_import_permissive_license("BSD-0-Clause")
+    assert is_import_permissive_license("Apache-2.0")
+    assert is_import_permissive_license("CC0-1.0")
+    assert is_import_permissive_license("Unlicense")
+    assert is_import_permissive_license("ISC")
+    assert is_import_permissive_license("Zlib")
+    assert is_import_permissive_license("  MIT AND Apache-2.0 ")
+    assert is_import_permissive_license("MIT OR BSD-0-Clause")
+    assert !is_import_permissive_license("")
+    assert !is_import_permissive_license("   ")
+    assert !is_import_permissive_license("GPL-3.0-only")
+    assert !is_import_permissive_license("LGPL-3.0-or-later")
+    assert !is_import_permissive_license("MPL-2.0")
+    assert !is_import_permissive_license("ARR")
+    assert !is_import_permissive_license("All Rights Reserved")
+    assert !is_import_permissive_license("CC-BY-NC-4.0")
+    assert !is_import_permissive_license("MIT OR GPL-3.0-only")
+    assert !is_import_permissive_license("MIT AND")
+    assert !is_import_permissive_license("AND MIT")
+    assert !is_import_permissive_license("MIT Apache-2.0")
+
+    // Folder singularization
+    assert singularize_data_pack_path("data/m/recipes/sub/a.json") == "data/m/recipe/sub/a.json"
+    assert singularize_data_pack_path("data/m/loot_tables/blocks/a.json") == "data/m/loot_table/blocks/a.json"
+    assert singularize_data_pack_path("data/m/advancements/root.json") == "data/m/advancement/root.json"
+    assert singularize_data_pack_path("data/m/predicates/p.json") == "data/m/predicate/p.json"
+    assert singularize_data_pack_path("data/m/item_modifiers/f.json") == "data/m/item_modifier/f.json"
+    assert singularize_data_pack_path("data/m/functions/tick.mcfunction") == "data/m/function/tick.mcfunction"
+    assert singularize_data_pack_path("data/m/structures/hut.nbt") == "data/m/structure/hut.nbt"
+    assert singularize_data_pack_path("data/m/tags/items/ingots.json") == "data/m/tags/item/ingots.json"
+    assert singularize_data_pack_path("data/m/tags/blocks/ores.json") == "data/m/tags/block/ores.json"
+    assert singularize_data_pack_path("data/m/tags/fluids/oil.json") == "data/m/tags/fluid/oil.json"
+    assert singularize_data_pack_path("data/m/tags/entity_types/mobs.json") == "data/m/tags/entity_type/mobs.json"
+    assert singularize_data_pack_path("data/m/tags/game_events/ping.json") == "data/m/tags/game_event/ping.json"
+    assert singularize_data_pack_path("data/m/recipe/already.json") == "data/m/recipe/already.json"
+    assert singularize_data_pack_path("assets/m/recipes/keep.json") == "assets/m/recipes/keep.json"
+
+    // Renamed vanilla IDs (exact match only)
+    assert remap_vanilla_26_item_or_block_id("minecraft:chain") == "minecraft:iron_chain"
+    assert remap_vanilla_26_item_or_block_id("chain") == "minecraft:iron_chain"
+    assert remap_vanilla_26_item_or_block_id("minecraft:grass") == "minecraft:short_grass"
+    assert remap_vanilla_26_item_or_block_id("grass") == "minecraft:short_grass"
+    assert remap_vanilla_26_item_or_block_id("minecraft:scute") == "minecraft:turtle_scute"
+    assert remap_vanilla_26_item_or_block_id("scute") == "minecraft:turtle_scute"
+    assert remap_vanilla_26_item_or_block_id("minecraft:grass_block") == "minecraft:grass_block"
+    assert remap_vanilla_26_item_or_block_id("minecraft:chain_command_block") == "minecraft:chain_command_block"
+    assert remap_vanilla_26_item_or_block_id("minecraft:chainmail_helmet") == "minecraft:chainmail_helmet"
+    assert remap_vanilla_26_item_or_block_id("mymod:chain") == "mymod:chain"
+    assert remap_vanilla_26_item_or_block_id("mymod:grass") == "mymod:grass"
+    assert remap_vanilla_26_item_or_block_id("mymod:scute") == "mymod:scute"
+}
+
+test "cli_import_fabric_folder_full_pipeline_and_check" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-imp-fab") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        let src: str = pjoin(scratch, "upstream")
+        let out_dir: str = pjoin(scratch, "brass-lanterns")
+        let png: Vec<u8> = imt_tiny_png()
+        let ver_ph: str = imt_placeholder("version")
+
+        // Root license, notice, and gradle.properties
+        assert fs_write_text(pjoin(src, "LICENSE"), "MIT License\nCopyright (c) 2025 Alice\n")
+        assert fs_write_text(pjoin(src, "NOTICE"), "Includes art by Bob.\n")
+        assert fs_write_text(pjoin(src, "gradle.properties"), "# build props\nmod_version = 1.4.2\n")
+
+        // fabric.mod.json (in fabric/src/main/resources to exercise multi-loader root merging)
+        let fmj: str = "{\"schemaVersion\":1,\"id\":\"lanterns\",\"version\":\"${ver_ph}\",\"name\":\"Brass Lanterns\",\"description\":\"Adds warm brass lanterns.\",\"authors\":[\"Alice\",{\"name\":\"Bob\",\"contact\":{\"homepage\":\"https://example.com\"}}],\"license\":[\"MIT\",\"Apache-2.0\"],\"environment\":\"client\",\"icon\":{\"16\":\"assets/lanterns/icon16.png\",\"64\":\"assets/lanterns/icon64.png\"},\"contact\":{\"homepage\":\"https://example.com/lanterns\",\"sources\":\"https://example.com/lanterns.git\",\"issues\":\"https://example.com/lanterns/issues\"},\"depends\":{\"fabricloader\":\">=0.16.0\",\"minecraft\":\"~1.21.1\",\"cloth-config\":\">=15.0.0\"}}"
+        assert fs_write_text(pjoin(src, "fabric/src/main/resources/fabric.mod.json"), fmj)
+        assert fs_write_text(pjoin(src, "fabric/src/main/resources/lanterns.mixins.json"), "{\"package\":\"x\"}")
+        assert fs_write_text(pjoin(src, "fabric/src/main/resources/lanterns.accesswidener"), "accessWidener v2 named\n")
+        assert fs_write_text(pjoin(src, "src/main/resources/pack.mcmeta"), "{\"pack\":{\"pack_format\":48}}")
+        assert fs_write_text(pjoin(src, "src/main/resources/META-INF/accesstransformer.cfg"), "public net.minecraft.Foo\n")
+
+        // Forbidden code/binary/script files (must never be copied)
+        assert fs_write_text(pjoin(src, "src/main/java/dev/Main.java"), "class Main {}")
+        assert fs_write_text(pjoin(src, "src/main/kotlin/dev/App.kt"), "class App")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.class"), "CAFEBABE")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.dll"), "MZ")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.so"), "ELF")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.dylib"), "MACHO")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.exe"), "MZ")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.wasm"), "ASM")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.js"), "1")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.py"), "1")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.sh"), "echo hi")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.bat"), "echo hi")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.ps1"), "echo hi")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/evil.blood"), "namespace x")
+        assert fs_write_text(pjoin(src, "src/main/resources/META-INF/jars/nested.jar"), "PK")
+
+        // Loader-only namespaces & GameTests (must be skipped and listed)
+        assert fs_write_text(pjoin(src, "src/main/resources/data/neoforge/loot_modifiers/global.json"), "{}")
+        assert fs_write_text(pjoin(src, "src/main/resources/data/forge/tags/items/ingots.json"), "{\"values\":[]}")
+        assert fs_write_text(pjoin(src, "src/main/resources/data/fabric/tags/items/x.json"), "{\"values\":[]}")
+        assert fs_write_text(pjoin(src, "src/main/resources/data/lanterns/neoforge/biome_modifier/ore.json"), "{}")
+        assert fs_write_text(pjoin(src, "src/main/resources/data/lanterns/gametest/smoke.snbt"), "{}")
+        assert fs_write_text(pjoin(src, "src/gametest/resources/data/lanterns/test.json"), "{}")
+
+        // Assets: icons, textures, nested LICENSE, blockstate, models, existing item def
+        assert fs_write_bytes(pjoin(src, "common/src/main/resources/assets/lanterns/icon16.png"), png.view_of())
+        assert fs_write_bytes(pjoin(src, "common/src/main/resources/assets/lanterns/icon64.png"), png.view_of())
+        assert fs_write_bytes(pjoin(src, "common/src/main/resources/assets/lanterns/textures/item/brass_ingot.png"), png.view_of())
+        assert fs_write_bytes(pjoin(src, "common/src/main/resources/assets/lanterns/textures/block/brass_block.png"), png.view_of())
+        assert fs_write_text(pjoin(src, "common/src/main/resources/assets/lanterns/textures/LICENSE-art.txt"), "CC0-1.0 textures\n")
+
+        // Merge conflict test (src/main/resources beats src/generated/resources) + identical duplicate
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/lang/en_us.json"), "{\"item.lanterns.brass_ingot\":\"Brass Ingot\"}\n")
+        assert fs_write_text(pjoin(src, "src/generated/resources/assets/lanterns/lang/en_us.json"), "{\"item.lanterns.brass_ingot\":\"Old Brass\"}\n")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/blockstates/brass_block.json"), "{\"variants\":{\"\":{\"model\":\"lanterns:block/brass_block\"}}}\n")
+        assert fs_write_text(pjoin(src, "src/generated/resources/assets/lanterns/blockstates/brass_block.json"), "{\"variants\":{\"\":{\"model\":\"lanterns:block/brass_block\"}}}\n")
+
+        // Models for item-def synthesis & edge cases
+        assert fs_write_text(pjoin(src, "src/generated/resources/assets/lanterns/models/block/brass_block.json"), "{\"parent\":\"minecraft:block/cube_all\",\"textures\":{\"all\":\"lanterns:block/brass_block\"}}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/assets/lanterns/models/block/custom_loader.json"), "{\"loader\":\"neoforge:composite\",\"parent\":\"minecraft:block/block\"}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/assets/lanterns/models/item/brass_ingot.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"lanterns:item/brass_ingot\"}}")
+        // Redundant block-parent item model -> should be dropped!
+        assert fs_write_text(pjoin(src, "src/generated/resources/assets/lanterns/models/item/brass_block.json"), "{\"parent\":\"lanterns:block/brass_block\"}")
+        // Block-parent item model referenced by another model -> must be kept!
+        assert fs_write_text(pjoin(src, "src/generated/resources/assets/lanterns/models/item/base_crate.json"), "{\"parent\":\"lanterns:block/brass_block\"}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/assets/lanterns/models/item/fancy_crate.json"), "{\"parent\":\"lanterns:item/base_crate\",\"textures\":{\"all\":\"lanterns:block/brass_block\"}}")
+        // Existing items/existing.json must be preserved verbatim
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/models/item/existing.json"), "{\"parent\":\"lanterns:block/brass_block\"}")
+        let existing_def: str = "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"lanterns:item/existing\"}}\n"
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/items/existing.json"), existing_def)
+        // overrides + builtin/entity (reported in TODO)
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/models/item/bow_like.json"), "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"lanterns:item/brass_ingot\"},\"overrides\":[{\"predicate\":{\"pulling\":1},\"model\":\"lanterns:item/brass_ingot\"}]}")
+        assert fs_write_text(pjoin(src, "src/main/resources/assets/lanterns/models/item/chest_like.json"), "{\"parent\":\"builtin/entity\"}")
+
+        // Recipes (legacy plural `recipes/`)
+        assert fs_write_text(
+            pjoin(src, "src/generated/resources/data/lanterns/recipes/brass_block.json"),
+            "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"ICI\",\"G#B\"],\"key\":{\"I\":{\"tag\":\"forge:ingots/iron\"},\"C\":{\"item\":\"minecraft:chain\"},\"G\":{\"item\":\"minecraft:grass_block\"},\"#\":{\"item\":\"minecraft:chain_command_block\"},\"B\":{\"item\":\"lanterns:brass_ingot\"}},\"result\":{\"item\":\"lanterns:brass_block\",\"count\":4}}",
+        )
+        assert fs_write_text(
+            pjoin(src, "src/generated/resources/data/lanterns/recipes/single_out.json"),
+            "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[{\"item\":\"minecraft:grass\"},{\"item\":\"minecraft:scute\"}],\"result\":{\"item\":\"lanterns:brass_ingot\",\"count\":1}}",
+        )
+        assert fs_write_text(
+            pjoin(src, "src/generated/resources/data/lanterns/recipes/cut_ingot.json"),
+            "{\"type\":\"minecraft:stonecutting\",\"ingredient\":{\"item\":\"lanterns:brass_block\"},\"result\":\"lanterns:brass_ingot\",\"count\":2}",
+        )
+        assert fs_write_text(
+            pjoin(src, "src/generated/resources/data/lanterns/recipes/smelt_ingot.json"),
+            "{\"type\":\"minecraft:smelting\",\"ingredient\":{\"item\":\"minecraft:chain\"},\"result\":\"minecraft:chain\",\"experience\":0.7,\"cookingtime\":200}",
+        )
+        // Load-condition recipes & other-mod recipe -> skipped
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/recipes/cond_fab.json"), "{\"fabric:load_conditions\":[{\"condition\":\"fabric:all_mods_loaded\",\"values\":[\"x\"]}],\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[],\"result\":{\"id\":\"minecraft:stick\"}}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/recipes/cond_neo.json"), "{\"neoforge:conditions\":[],\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[],\"result\":{\"id\":\"minecraft:stick\"}}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/recipes/cond_forge.json"), "{\"forge:conditions\":[],\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[],\"result\":{\"id\":\"minecraft:stick\"}}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/recipes/cond_bare.json"), "{\"conditions\":[],\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[],\"result\":{\"id\":\"minecraft:stick\"}}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/recipes/create_crush.json"), "{\"type\":\"create:crushing\",\"ingredients\":[],\"results\":[]}")
+        // Self custom recipe type -> kept with TODO
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/recipes/infuse.json"), "{\"type\":\"lanterns:infusing\",\"energy\":100}")
+
+        // Advancements, loot tables, predicates, item modifiers, functions, structures, tags
+        assert fs_write_text(
+            pjoin(src, "src/generated/resources/data/lanterns/advancements/root.json"),
+            "{\"display\":{\"icon\":{\"item\":\"minecraft:scute\",\"nbt\":\"{a:1}\"},\"background\":\"minecraft:textures/gui/advancements/backgrounds/stone.png\",\"title\":{\"text\":\"Hi\"},\"description\":{\"text\":\"Go\"}},\"criteria\":{\"has_item\":{\"trigger\":\"minecraft:inventory_changed\",\"conditions\":{\"items\":[{\"item\":\"minecraft:chain\"},{\"tag\":\"forge:ingots/iron\"},{\"enchantments\":[{\"enchantment\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}]}},\"has_rcp\":{\"trigger\":\"minecraft:recipe_unlocked\",\"conditions\":{\"recipe\":\"lanterns:brass_block\"}}}}",
+        )
+        assert fs_write_text(
+            pjoin(src, "src/generated/resources/data/lanterns/loot_tables/blocks/brass_block.json"),
+            "{\"type\":\"minecraft:block\",\"pools\":[{\"rolls\":1,\"conditions\":[{\"condition\":\"minecraft:alternative\",\"terms\":[{\"condition\":\"minecraft:match_tool\",\"predicate\":{\"enchantments\":[{\"enchantment\":\"minecraft:silk_touch\",\"levels\":{\"min\":1}}]}},{\"condition\":\"minecraft:random_chance_with_looting\",\"chance\":0.1,\"looting_multiplier\":0.02}]}],\"entries\":[{\"type\":\"minecraft:alternatives\",\"children\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:grass\",\"functions\":[{\"function\":\"minecraft:looting_enchant\",\"count\":{\"type\":\"minecraft:uniform\",\"min\":0.0,\"max\":1.0}},{\"function\":\"minecraft:set_nbt\",\"tag\":\"{x:1}\"},{\"function\":\"minecraft:copy_nbt\",\"source\":\"block_entity\",\"ops\":[]}]},{\"type\":\"minecraft:item\",\"name\":\"minecraft:grass_block\"}]}]}]}",
+        )
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/predicates/alt.json"), "{\"condition\":\"minecraft:alternative\",\"terms\":[]}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/item_modifiers/loot.json"), "{\"function\":\"minecraft:looting_enchant\",\"count\":1}")
+        assert fs_write_text(pjoin(src, "src/main/resources/data/lanterns/functions/tick.mcfunction"), "say hi\n")
+        assert fs_write_text(pjoin(src, "src/main/resources/data/lanterns/structures/hut.nbt"), "NBT")
+        assert fs_write_text(
+            pjoin(src, "src/generated/resources/data/c/tags/items/ingots/brass.json"),
+            "{\"replace\":false,\"values\":[\"#forge:ingots/copper\",\"minecraft:chain\",{\"id\":\"minecraft:grass\",\"required\":false},\"minecraft:grass_block\"]}",
+        )
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/minecraft/tags/blocks/mineable/pickaxe.json"), "{\"replace\":false,\"values\":[\"lanterns:brass_block\"]}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/tags/fluids/oil.json"), "{\"values\":[\"#forge:crude_oil\"]}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/tags/entity_types/mobs.json"), "{\"values\":[]}")
+        assert fs_write_text(pjoin(src, "src/generated/resources/data/lanterns/tags/game_events/ping.json"), "{\"values\":[]}")
+
+        // Dry-run first: writes nothing, emits valid JSON.
+        let rc_dry: u8 = cmd_import(["import", src.clone(), "--id", "brass-lanterns", "-o", out_dir.clone(), "--dry-run", "--json"])
+        let dry_out: str = install_capture_take(out_cap)
+        let dry_err: str = install_capture_take(err_cap)
+        assert rc_dry == 0u8
+        assert dry_err.len() == 0u64
+        assert is_valid_json_text(dry_out.trim())
+        assert dry_out.contains("\"ok\":true")
+        assert dry_out.contains("\"dry_run\":true")
+        assert !fs_exists(out_dir)
+
+        // Real import via `run_import_mod` for detailed assertions.
+        let opts: ImportModOptions = ImportModOptions {
+            input_path: src.clone(),
+            id_override: "brass-lanterns",
+            out_dir: out_dir.clone(),
+            allow_license: false,
+            dry_run: false,
+            as_json: false,
+            show_help: false,
+        }
+        let rep: ImportModReport = match run_import_mod(opts) {
+            .Ok(r) => move r,
+            .Err(e) => {
+                err_line("unexpected import failure: ${e}")
+                assert false
+                return
+            },
+        }
+        assert rep.mod_id == "brass-lanterns"
+        assert rep.upstream_id == "lanterns"
+        assert rep.version == "1.4.2"
+        assert rep.license == "MIT AND Apache-2.0"
+        assert rep.side == "Client"
+        assert rep.source_format == "fabric.mod.json"
+        assert rep.namespaces.len() == 1u64
+        assert rep.namespaces[0u64] == "lanterns"
+        assert rep.dropped_item_models == 1u64
+        assert rep.skipped_counts.code_or_binary == 15u64
+        assert rep.skipped_counts.load_condition == 4u64
+        assert rep.skipped_counts.other_mod_recipe == 1u64
+        assert rep.skipped_counts.gametest == 2u64
+        assert rep.skipped_counts.loader_data == 4u64
+        assert imt_has_skip(rep.skipped_items, "lanterns.mixins.json", "loader_or_meta")
+        assert imt_has_skip(rep.skipped_items, "lanterns.accesswidener", "loader_or_meta")
+        assert imt_has_skip(rep.skipped_items, "accesstransformer.cfg", "loader_or_meta")
+        assert imt_has_skip(rep.skipped_items, "pack.mcmeta", "loader_or_meta")
+        assert imt_has_skip(rep.skipped_items, "fabric.mod.json", "loader_or_meta")
+        assert imt_has_skip(rep.skipped_items, "create_crush.json", "other_mod_recipe")
+        assert imt_has_skip(rep.skipped_items, "cond_fab.json", "load_condition")
+
+        // Warnings: conflict on lang/en_us.json (NOT on identical blockstate!), nested license
+        assert imt_has_substr(rep.warnings, "conflict at assets/lanterns/lang/en_us.json")
+        assert !imt_has_substr(rep.warnings, "blockstates/brass_block.json")
+        assert imt_has_substr(rep.warnings, "nested license file 'assets/lanterns/textures/LICENSE-art.txt'")
+
+        // TODOs
+        assert imt_has_substr(rep.todos, "cloth-config")
+        assert imt_has_substr(rep.todos, "lanterns:infusing")
+        assert imt_has_substr(rep.todos, "legacy 'nbt' field")
+        assert imt_has_substr(rep.todos, "minecraft:set_nbt")
+        assert imt_has_substr(rep.todos, "minecraft:copy_nbt")
+        assert imt_has_substr(rep.todos, "minecraft:random_chance_with_looting")
+        assert imt_has_substr(rep.todos, "overrides")
+        assert imt_has_substr(rep.todos, "builtin/entity")
+        assert imt_has_substr(rep.todos, "neoforge:composite")
+
+        // Check generated manifest, package, README, and verbatim license files
+        let man_txt: str = fs_read_text(pjoin(out_dir, "marrow.blood")) ?? ""
+        let pm: manifest.ModManifest = try {
+            manifest.parse_manifest(man_txt)?
+        } catch {
+            _ => {
+                assert false
+                return
+            },
+        }
+        assert pm.id == "brass-lanterns"
+        assert pm.name == "Brass Lanterns"
+        assert pm.version == "1.4.2"
+        assert pm.side == manifest.Side.Client
+        assert pm.mc.len() == 1u64 && pm.mc[0u64] == "26.4.1"
+        assert pm.license == "MIT AND Apache-2.0"
+        assert pm.authors.len() == 2u64 && pm.authors[0u64] == "Alice" && pm.authors[1u64] == "Bob"
+        assert pm.icon == "assets/lanterns/icon64.png"
+        assert pm.description.contains("Unofficial Marrow port")
+        assert pm.namespaces.len() == 1u64 && pm.namespaces[0u64] == "lanterns"
+        assert pm.homepage == "https://example.com/lanterns"
+        assert pm.repo == "https://example.com/lanterns.git"
+        assert pm.issues == "https://example.com/lanterns/issues"
+        assert pm.deps.len() == 0u64
+
+        let readme: str = fs_read_text(pjoin(out_dir, "README.md")) ?? ""
+        assert readme.contains("unofficial Marrow port")
+        assert readme.contains("Alice, Bob")
+        assert (fs_read_text(pjoin(out_dir, "LICENSE")) ?? "") == "MIT License\nCopyright (c) 2025 Alice\n"
+        assert (fs_read_text(pjoin(out_dir, "NOTICE")) ?? "") == "Includes art by Bob.\n"
+        assert (fs_read_text(pjoin(out_dir, "assets/lanterns/lang/en_us.json")) ?? "").contains("Brass Ingot")
+
+        // Verify forbidden & skipped files do NOT exist in output
+        assert !fs_exists(pjoin(out_dir, "assets/lanterns/evil.class"))
+        assert !fs_exists(pjoin(out_dir, "assets/lanterns/evil.dll"))
+        assert !fs_exists(pjoin(out_dir, "assets/lanterns/evil.sh"))
+        assert !fs_exists(pjoin(out_dir, "assets/lanterns/evil.ps1"))
+        assert !fs_exists(pjoin(out_dir, "assets/lanterns/evil.blood"))
+        assert !fs_exists(pjoin(out_dir, "META-INF/jars/nested.jar"))
+        assert !fs_exists(pjoin(out_dir, "data/neoforge"))
+        assert !fs_exists(pjoin(out_dir, "data/forge"))
+        assert !fs_exists(pjoin(out_dir, "data/fabric"))
+        assert !fs_exists(pjoin(out_dir, "data/lanterns/recipes"))
+        assert !fs_exists(pjoin(out_dir, "data/lanterns/recipe/cond_fab.json"))
+        assert !fs_exists(pjoin(out_dir, "data/lanterns/recipe/create_crush.json"))
+        assert !fs_exists(pjoin(out_dir, "data/lanterns/gametest"))
+
+        // Verify singularized folders exist
+        assert fs_exists(pjoin(out_dir, "data/lanterns/function/tick.mcfunction"))
+        assert fs_exists(pjoin(out_dir, "data/lanterns/structure/hut.nbt"))
+        assert fs_exists(pjoin(out_dir, "data/lanterns/tags/fluid/oil.json"))
+        assert fs_exists(pjoin(out_dir, "data/lanterns/tags/entity_type/mobs.json"))
+        assert fs_exists(pjoin(out_dir, "data/lanterns/tags/game_event/ping.json"))
+        assert fs_exists(pjoin(out_dir, "data/minecraft/tags/block/mineable/pickaxe.json"))
+
+        // Verify recipe conversions
+        let r_bb: str = fs_read_text(pjoin(out_dir, "data/lanterns/recipe/brass_block.json")) ?? ""
+        assert r_bb.contains("\"I\": \"#c:ingots/iron\"")
+        assert r_bb.contains("\"C\": \"minecraft:iron_chain\"")
+        assert r_bb.contains("\"G\": \"minecraft:grass_block\"")
+        assert r_bb.contains("\"#\": \"minecraft:chain_command_block\"")
+        assert r_bb.contains("\"id\": \"lanterns:brass_block\"")
+        assert r_bb.contains("\"count\": 4")
+        assert !r_bb.contains("\"item\":")
+
+        let r_so: str = fs_read_text(pjoin(out_dir, "data/lanterns/recipe/single_out.json")) ?? ""
+        assert r_so.contains("\"minecraft:short_grass\"")
+        assert r_so.contains("\"minecraft:turtle_scute\"")
+        assert r_so.contains("\"id\": \"lanterns:brass_ingot\"")
+        assert !r_so.contains("\"count\"")
+
+        let r_cut: str = fs_read_text(pjoin(out_dir, "data/lanterns/recipe/cut_ingot.json")) ?? ""
+        assert r_cut.contains("\"ingredient\": \"lanterns:brass_block\"")
+        assert r_cut.contains("\"id\": \"lanterns:brass_ingot\"")
+        assert r_cut.contains("    \"count\": 2")
+        assert !r_cut.contains("\n  \"count\":")
+
+        let r_smelt: str = fs_read_text(pjoin(out_dir, "data/lanterns/recipe/smelt_ingot.json")) ?? ""
+        assert r_smelt.contains("\"ingredient\": \"minecraft:iron_chain\"")
+        assert r_smelt.contains("\"id\": \"minecraft:iron_chain\"")
+        assert r_smelt.contains("\"experience\": 0.7")
+
+        // Verify advancement conversion
+        let adv: str = fs_read_text(pjoin(out_dir, "data/lanterns/advancement/root.json")) ?? ""
+        assert adv.contains("\"id\": \"minecraft:turtle_scute\"")
+        assert adv.contains("\"background\": \"minecraft:gui/advancements/backgrounds/stone\"")
+        assert adv.contains("\"items\": \"minecraft:iron_chain\"")
+        assert adv.contains("\"items\": \"#c:ingots/iron\"")
+        assert adv.contains("\"minecraft:enchantments\"")
+        assert adv.contains("\"enchantments\": \"minecraft:silk_touch\"")
+        assert adv.contains("\"recipes\": \"lanterns:brass_block\"")
+
+        // Verify loot table conversion
+        let lt: str = fs_read_text(pjoin(out_dir, "data/lanterns/loot_table/blocks/brass_block.json")) ?? ""
+        assert lt.contains("\"condition\": \"minecraft:any_of\"")
+        assert lt.contains("\"type\": \"minecraft:alternatives\"")
+        assert lt.contains("\"function\": \"minecraft:enchanted_count_increase\"")
+        assert lt.contains("\"enchantment\": \"minecraft:looting\"")
+        assert lt.contains("\"max\": 1.0")
+        assert lt.contains("\"name\": \"minecraft:short_grass\"")
+        assert lt.contains("\"name\": \"minecraft:grass_block\"")
+        assert lt.contains("\"minecraft:enchantments\"")
+
+        // Verify tag conversion
+        let tag_b: str = fs_read_text(pjoin(out_dir, "data/c/tags/item/ingots/brass.json")) ?? ""
+        assert tag_b.contains("\"#c:ingots/copper\"")
+        assert tag_b.contains("\"minecraft:iron_chain\"")
+        assert tag_b.contains("\"id\": \"minecraft:short_grass\"")
+        assert tag_b.contains("\"minecraft:grass_block\"")
+        let tag_f: str = fs_read_text(pjoin(out_dir, "data/lanterns/tags/fluid/oil.json")) ?? ""
+        assert tag_f.contains("\"#c:crude_oil\"")
+
+        // Verify item definition synthesis & redundant model drop
+        assert !fs_exists(pjoin(out_dir, "assets/lanterns/models/item/brass_block.json"))
+        let def_bb: str = fs_read_text(pjoin(out_dir, "assets/lanterns/items/brass_block.json")) ?? ""
+        assert def_bb.contains("\"model\": \"lanterns:block/brass_block\"")
+        assert fs_exists(pjoin(out_dir, "assets/lanterns/models/item/brass_ingot.json"))
+        let def_bi: str = fs_read_text(pjoin(out_dir, "assets/lanterns/items/brass_ingot.json")) ?? ""
+        assert def_bi.contains("\"model\": \"lanterns:item/brass_ingot\"")
+        assert fs_exists(pjoin(out_dir, "assets/lanterns/models/item/base_crate.json"))
+        assert (fs_read_text(pjoin(out_dir, "assets/lanterns/items/existing.json")) ?? "") == existing_def
+
+        // Verify formatted text & JSON reports
+        let txt_rep: str = format_import_mod_report_text(rep)
+        assert txt_rep.contains("ok: imported brass-lanterns")
+        assert txt_rep.contains("code_or_binary:")
+        assert txt_rep.contains("manual TODO")
+        let json_rep: str = format_import_mod_report_json(rep)
+        assert is_valid_json_text(json_rep)
+
+        // Run `marrow check` on the generated folder!
+        let rc_chk: u8 = cmd_check(["check", out_dir.clone(), "--strict-wiring", "--json"])
+        let chk_out: str = install_capture_take(out_cap)
+        let _chk_err: str = install_capture_take(err_cap)
+        if rc_chk != 0u8 {
+            err_line("marrow check failed: ${chk_out}")
+        }
+        assert rc_chk == 0u8
+        assert chk_out.contains("\"ok\":true")
+    }
+}
+
+test "cli_import_neoforge_jar_and_check" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-imp-neo") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        let jar_ver_ph: str = imt_placeholder("file.jarVersion")
+        let toml: str = "modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\nlicense=\"BSD-0-Clause\"\nissueTrackerURL=\"https://example.com/gear/issues\"\n\n[[mods]]\nmodId=\"brassgear\"\nversion=\"${jar_ver_ph}\"\ndisplayName=\"Brass Gear\"\ndisplayURL=\"https://example.com/gear\"\nlogoFile=\"logo.png\"\nauthors=\"Ada, Grace\"\ndescription='''\nSimple server-side\nbrass gears.\n'''\n\n[[dependencies.brassgear]]\nmodId=\"neoforge\"\ntype=\"required\"\nside=\"SERVER\"\n\n[[dependencies.brassgear]]\nmodId=\"minecraft\"\ntype=\"required\"\nside=\"SERVER\"\n\n[[dependencies.brassgear]]\nmodId=\"curios\"\ntype=\"required\"\nside=\"BOTH\"\n"
+
+        let png: Vec<u8> = imt_tiny_png()
+        let zw: zip.ZipWriter = zip.ZipWriter.new()
+        let built: Result<Vec<u8>, zip.ZipError> = try {
+            zip.ZipWriter.add_file(mut zw, "META-INF/neoforge.mods.toml", toml, true)?
+            zip.ZipWriter.add_file(mut zw, "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nImplementation-Version: 2.0.1\n", true)?
+            zip.ZipWriter.add_file(mut zw, "META-INF/LICENSE.txt", "BSD Zero Clause License\n", true)?
+            zip.ZipWriter.add_file(mut zw, "META-INF/jars/embedded.jar", "PK-fake", false)?
+            zip.ZipWriter.add_file(mut zw, "logo.png", png.view_of(), false)?
+            zip.ZipWriter.add_file(mut zw, "com/example/BrassGear.class", "CAFEBABE", false)?
+            zip.ZipWriter.add_file(mut zw, "native/libgear.so", "ELF", false)?
+            zip.ZipWriter.add_file(mut zw, "assets/brassgear/sneak.sh", "rm -rf", false)?
+            zip.ZipWriter.add_file(mut zw, "assets/brassgear/textures/item/gear.png", png.view_of(), false)?
+            zip.ZipWriter.add_file(mut zw, "assets/brassgear/models/item/gear.json", "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"brassgear:item/gear\"}}", true)?
+            zip.ZipWriter.add_file(mut zw, "assets/brassgear/lang/en_us.json", "{\"item.brassgear.gear\":\"Brass Gear\"}", true)?
+            zip.ZipWriter.add_file(mut zw, "data/brassgear/recipes/gear.json", "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[{\"tag\":\"forge:ingots/copper\"}],\"result\":{\"item\":\"brassgear:gear\",\"count\":2}}", true)?
+            .Ok(zip.ZipWriter.finish(move zw))
+        } catch {
+            e => .Err(e),
+        }
+        let jar_bytes: Vec<u8> = match built {
+            .Ok(b) => move b,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        let jar_path: str = pjoin(scratch, "brassgear-2.0.1.jar")
+        let out_dir: str = pjoin(scratch, "out-gear")
+        assert fs_write_bytes(jar_path, jar_bytes.view_of())
+
+        let rc: u8 = cmd_import(["import", jar_path, "-o", out_dir.clone(), "--json"])
+        let jout: str = install_capture_take(out_cap)
+        let jerr: str = install_capture_take(err_cap)
+        assert rc == 0u8
+        assert jerr.len() == 0u64
+        assert is_valid_json_text(jout.trim())
+        assert jout.contains("\"source_format\":\"neoforge.mods.toml\"")
+        assert jout.contains("\"version\":\"2.0.1\"")
+        assert jout.contains("\"side\":\"Server\"")
+        assert jout.contains("\"license\":\"BSD-0-Clause\"")
+        assert jout.contains("\"code_or_binary\":4")
+        assert jout.contains("curios")
+
+        let man_txt: str = fs_read_text(pjoin(out_dir, "marrow.blood")) ?? ""
+        assert !man_txt.contains("namespaces:")
+        assert man_txt.contains("icon: \"assets/brassgear/icon.png\"")
+        assert man_txt.contains("authors: [\"Ada\", \"Grace\"]")
+        assert man_txt.contains("homepage: \"https://example.com/gear\"")
+        assert man_txt.contains("issues: \"https://example.com/gear/issues\"")
+        assert man_txt.contains("Simple server-side brass gears. (Unofficial Marrow port.)")
+        assert fs_exists(pjoin(out_dir, "LICENSE.txt"))
+        assert fs_exists(pjoin(out_dir, "assets/brassgear/icon.png"))
+        assert fs_exists(pjoin(out_dir, "assets/brassgear/items/gear.json"))
+        assert !fs_exists(pjoin(out_dir, "com/example/BrassGear.class"))
+        assert !fs_exists(pjoin(out_dir, "META-INF/jars/embedded.jar"))
+        assert !fs_exists(pjoin(out_dir, "assets/brassgear/sneak.sh"))
+
+        let r_gear: str = fs_read_text(pjoin(out_dir, "data/brassgear/recipe/gear.json")) ?? ""
+        assert r_gear.contains("\"#c:ingots/copper\"")
+        assert r_gear.contains("\"id\": \"brassgear:gear\"")
+        assert r_gear.contains("\"count\": 2")
+
+        let rc_chk: u8 = cmd_check(["check", out_dir.clone(), "--strict-wiring", "--json"])
+        let chk_out: str = install_capture_take(out_cap)
+        let _chk_err: str = install_capture_take(err_cap)
+        assert rc_chk == 0u8
+        assert chk_out.contains("\"ok\":true")
+    }
+}
+
+test "cli_import_license_gate_no_overwrite_and_edge_cases" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-imp-gate") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        // 1. Missing license metadata -> fail closed, allow with --allow-license
+        let d_nolic: str = pjoin(scratch, "nolic")
+        let o_nolic: str = pjoin(scratch, "o-nolic")
+        imt_write_minimal_fabric(d_nolic, "", true, "MIT text\n")
+        assert cmd_import(["import", d_nolic.clone(), "-o", o_nolic.clone(), "--json"]) == 1u8
+        let e1: str = install_capture_take(out_cap)
+        assert is_valid_json_text(e1.trim()) && e1.contains("\"ok\":false") && e1.contains("--allow-license")
+        assert !fs_exists(o_nolic)
+        assert cmd_import(["import", d_nolic, "-o", o_nolic.clone(), "--allow-license", "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert fs_exists(pjoin(o_nolic, "marrow.blood"))
+
+        // 2. Non-permissive license (GPL-3.0-only) -> fail closed, allow with --allow-license
+        let d_gpl: str = pjoin(scratch, "gpl")
+        let o_gpl: str = pjoin(scratch, "o-gpl")
+        imt_write_minimal_fabric(d_gpl, "\"GPL-3.0-only\"", true, "GPLv3\n")
+        assert cmd_import(["import", d_gpl.clone(), "-o", o_gpl.clone()]) == 1u8
+        assert install_capture_take(err_cap).contains("GPL-3.0-only")
+        assert !fs_exists(o_gpl)
+        assert cmd_import(["import", d_gpl, "-o", o_gpl.clone(), "--allow-license"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert fs_exists(pjoin(o_gpl, "marrow.blood"))
+
+        // 3. Missing LICENSE* text (NOTICE alone is not enough) & whitespace-only LICENSE
+        let d_notxt: str = pjoin(scratch, "notxt")
+        let o_notxt: str = pjoin(scratch, "o-notxt")
+        imt_write_minimal_fabric(d_notxt, "\"MIT\"", false, "")
+        assert fs_write_text(pjoin(d_notxt, "NOTICE"), "Notice only\n")
+        assert cmd_import(["import", d_notxt.clone(), "-o", o_notxt.clone()]) == 1u8
+        let _ = install_capture_take(err_cap)
+        assert !fs_exists(o_notxt)
+
+        let d_emptylic: str = pjoin(scratch, "emptylic")
+        let o_emptylic: str = pjoin(scratch, "o-emptylic")
+        imt_write_minimal_fabric(d_emptylic, "\"MIT\"", true, "   \n\t ")
+        assert cmd_import(["import", d_emptylic, "-o", o_emptylic.clone()]) == 1u8
+        let _ = install_capture_take(err_cap)
+        assert !fs_exists(o_emptylic)
+
+        // 4. No-overwrite guards (non-empty dir, existing file, same as input, inside input, empty dir ok)
+        let d_ok: str = pjoin(scratch, "ok")
+        imt_write_minimal_fabric(d_ok, "\"MIT\"", true, "MIT License\n")
+        // Also test ingredient-array-with-tag TODO and unparseable JSON preserved verbatim
+        assert fs_write_text(
+            pjoin(d_ok, "data/demo/recipes/mixed_list.json"),
+            "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[[{\"item\":\"minecraft:stick\"},{\"tag\":\"forge:rods/wooden\"}]],\"result\":{\"item\":\"minecraft:torch\"}}",
+        )
+        let broken_json: str = "{\"type\": \"minecraft:smelting\", trailing"
+        assert fs_write_text(pjoin(d_ok, "data/demo/recipes/broken.json"), broken_json)
+
+        let o_busy: str = pjoin(scratch, "o-busy")
+        assert fs_mkdir_all(o_busy)
+        assert fs_write_text(pjoin(o_busy, "keep.txt"), "precious")
+        assert cmd_import(["import", d_ok.clone(), "-o", o_busy.clone()]) == 1u8
+        let _ = install_capture_take(err_cap)
+        assert (fs_read_text(pjoin(o_busy, "keep.txt")) ?? "") == "precious"
+        assert !fs_exists(pjoin(o_busy, "marrow.blood"))
+
+        let o_file: str = pjoin(scratch, "o-file")
+        assert fs_write_text(o_file, "file-data")
+        assert cmd_import(["import", d_ok.clone(), "-o", o_file.clone()]) == 1u8
+        let _ = install_capture_take(err_cap)
+        assert (fs_read_text(o_file) ?? "") == "file-data"
+
+        assert cmd_import(["import", d_ok.clone(), "-o", d_ok.clone()]) == 1u8
+        let _ = install_capture_take(err_cap)
+        assert cmd_import(["import", d_ok.clone(), "-o", pjoin(d_ok, "sub")]) == 1u8
+        let _ = install_capture_take(err_cap)
+        assert !fs_exists(pjoin(d_ok, "marrow.blood"))
+
+        // --dry-run allows overlapping output dir and writes nothing
+        assert cmd_import(["import", d_ok.clone(), "-o", d_ok.clone(), "--dry-run"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert !fs_exists(pjoin(d_ok, "marrow.blood"))
+
+        // Empty existing output directory succeeds; broken JSON copied verbatim; tag-in-list reported
+        let o_empty: str = pjoin(scratch, "o-empty")
+        assert fs_mkdir_all(o_empty)
+        assert cmd_import(["import", d_ok, "-o", o_empty.clone(), "--json"]) == 0u8
+        let ok_json: str = install_capture_take(out_cap)
+        assert ok_json.contains("contains a tag")
+        assert ok_json.contains("invalid JSON")
+        assert (fs_read_text(pjoin(o_empty, "data/demo/recipe/broken.json")) ?? "") == broken_json
+        let mixed: str = fs_read_text(pjoin(o_empty, "data/demo/recipe/mixed_list.json")) ?? ""
+        assert mixed.contains("\"#c:rods/wooden\"")
+
+        // 5. Legacy META-INF/mods.toml fallback + environment: "*" -> Both
+        let d_forge: str = pjoin(scratch, "legacy-forge")
+        let o_forge: str = pjoin(scratch, "o-forge")
+        assert fs_write_text(pjoin(d_forge, "COPYING"), "ISC License\n")
+        assert fs_write_text(pjoin(d_forge, "META-INF/mods.toml"), "license = 'ISC'\n[[mods]]\nmodId = 'OldMod.1'\nversion = '0.5.0'\ndisplayName = 'Old Mod'\n")
+        assert cmd_import(["import", d_forge, "-o", o_forge.clone(), "--json"]) == 0u8
+        let fj: str = install_capture_take(out_cap)
+        assert fj.contains("\"id\":\"oldmod_1\"")
+        assert fj.contains("\"side\":\"Both\"")
+        assert fj.contains("\"source_format\":\"mods.toml\"")
+        assert fs_exists(pjoin(o_forge, "COPYING"))
+    }
+}
+
+test "cli_import_rejects_zip_traversal_symlinks_and_bombs" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let scratch: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-imp-sec") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert scratch.len() > 0u64
+        defer { fs_remove_tree_quiet(scratch) }
+
+        let bad_names: [str; 4] = ["../evil.txt", "/abs/evil.txt", "assets\\evil.txt", "C:evil.txt"]
+        let i: u64 = 0u64
+        while i < bad_names.len() {
+            let zp: str = pjoin(scratch, "bad_${i}.jar")
+            let op: str = pjoin(scratch, "out_${i}")
+            let zb: Vec<u8> = imt_raw_single_entry_zip(bad_names[i], 0x81A4_0000u32, "x", 0u16, 0u32)
+            assert fs_write_bytes(zp, zb.view_of())
+            assert cmd_import(["import", zp, "-o", op.clone(), "--allow-license"]) == 1u8
+            let em: str = install_capture_take(err_cap)
+            assert em.contains("unsafe")
+            assert !fs_exists(op)
+            i += 1u64
+        }
+
+        // NUL byte in ZIP filename
+        let nul_name: [u8; 7] = ['a', 0u8, 'b', '.', 't', 'x', 't']
+        let zp_nul: str = pjoin(scratch, "bad_nul.jar")
+        let op_nul: str = pjoin(scratch, "out_nul")
+        assert fs_write_bytes(zp_nul, imt_raw_single_entry_zip(nul_name, 0x81A4_0000u32, "x", 0u16, 0u32).view_of())
+        assert cmd_import(["import", zp_nul, "-o", op_nul.clone(), "--allow-license"]) == 1u8
+        assert install_capture_take(err_cap).contains("unsafe")
+        assert !fs_exists(op_nul)
+
+        // Unix symlink entry in ZIP (0xA000 << 16)
+        let zp_sym: str = pjoin(scratch, "bad_sym.jar")
+        let op_sym: str = pjoin(scratch, "out_sym")
+        assert fs_write_bytes(zp_sym, imt_raw_single_entry_zip("assets/x/link.png", 0xA1FF_0000u32, "target", 0u16, 0u32).view_of())
+        assert cmd_import(["import", zp_sym, "-o", op_sym.clone(), "--allow-license"]) == 1u8
+        assert install_capture_take(err_cap).contains("symlink")
+        assert !fs_exists(op_sym)
+
+        // Compression-ratio zip bomb (10 bytes claiming 100_000 bytes -> 10_000:1 > 100:1)
+        let zp_bomb: str = pjoin(scratch, "bad_bomb.jar")
+        let op_bomb: str = pjoin(scratch, "out_bomb")
+        assert fs_write_bytes(zp_bomb, imt_raw_single_entry_zip("assets/x/big.json", 0x81A4_0000u32, "0123456789", 8u16, 100_000u32).view_of())
+        assert cmd_import(["import", zp_bomb, "-o", op_bomb.clone(), "--allow-license"]) == 1u8
+        assert install_capture_take(err_cap).contains("ratio")
+        assert !fs_exists(op_bomb)
+
+        // Folder symlink rejection (simulated cross-platform via ParityLinkFs)
+        let d_sym: str = pjoin(scratch, "dir-sym")
+        let o_sym: str = pjoin(scratch, "out-dir-sym")
+        imt_write_minimal_fabric(d_sym, "\"MIT\"", true, "MIT\n")
+        let link_file: str = pjoin(d_sym, "assets/demo/link.json")
+        assert fs_write_text(link_file, "{}")
+        let ci: bool = is_win()
+        let sym_st: std.sync.Shared<std.sync.Mutex<ParityLinkState>> =
+            std.sync.Shared.new_mutex<ParityLinkState>(ParityLinkState {
+                case_insensitive: ci,
+                symlink_keys: [parity_link_key(link_file, ci)],
+                resolve_from_keys: Vec.new<str>(),
+                resolve_to_paths: Vec.new<str>(),
+                blocked_prefix_key: "",
+                blocked_mutations: 0u64,
+            })
+        defer { std.sync.Shared.release_mutex(move sym_st) }
+        provide { ParityLinkFs(sym_st) } {
+            let res: Result<ImportModReport, str> = run_import_mod(ImportModOptions {
+                input_path: d_sym.clone(),
+                id_override: "",
+                out_dir: o_sym.clone(),
+                allow_license: false,
+                dry_run: false,
+                as_json: false,
+                show_help: false,
+            })
+            match res {
+                .Ok(_) => assert false,
+                .Err(msg) => assert msg.contains("symlink"),
+            }
+        }
+        assert !fs_exists(o_sym)
+    }
+}

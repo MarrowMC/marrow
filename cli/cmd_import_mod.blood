@@ -1,0 +1,4334 @@
+namespace cli
+
+// Subcommand: `marrow import <mod folder or jar> [--id <id>] [-o <dir>] [--allow-license] [--dry-run] [--json]`
+//
+// 100% offline, static, pure-Blood starter-port importer. Reads Fabric
+// (`fabric.mod.json`) or NeoForge/Forge (`META-INF/neoforge.mods.toml`,
+// `META-INF/mods.toml`) metadata, enforces a permissive-license gate, copies
+// license/notice files and safe `assets/` + `data/` entries, upgrades legacy
+// folder names and JSON shapes for Minecraft 26.4.1, and scaffolds a new
+// standalone Marrow mod directory without ever executing input code or
+// overwriting any existing file.
+
+priv const IM_MAX_ARCHIVE_BYTES: u64 = 268_435_456u64
+priv const IM_MAX_ENTRIES: u32 = 32_768u32
+priv const IM_MAX_TOTAL_UNCOMP: u64 = 536_870_912u64
+priv const IM_MAX_ENTRY_BYTES: u64 = 67_108_864u64
+priv const IM_MAX_JSON_BYTES: u64 = 16_777_216u64
+priv const IM_MAX_META_BYTES: u64 = 1_048_576u64
+priv const IM_MAX_RATIO: u32 = 100u32
+priv const IM_MAX_JSON_DEPTH: u64 = 64u64
+priv const IM_MAX_DIR_DEPTH: u64 = 32u64
+priv const IM_MAX_CODE_SKIP_ITEMS: u64 = 200u64
+priv const IM_MAX_TEXT_SKIP_LINES: u64 = 120u64
+priv const IM_TARGET_MC: str = "26.4.1"
+priv const IM_PERMISSIVE_LIST: str = "MIT, BSD-2-Clause, BSD-3-Clause, BSD-0-Clause, Apache-2.0, CC0-1.0, Unlicense, ISC, Zlib"
+
+priv const IM_USAGE: str = "usage: marrow import <mod folder or jar> [--id <id>] [-o <dir>] [--allow-license] [--dry-run] [--json]"
+
+// ---------------------------------------------------------------------------
+// Public types & CLI option parsing
+// ---------------------------------------------------------------------------
+
+/// Parsed CLI options for `marrow import`.
+pub struct ImportModOptions {
+    /// Input mod source folder or `.jar`/`.zip` archive path.
+    pub input_path: str
+    /// Optional explicit Marrow mod ID override from `--id` (empty when omitted).
+    pub id_override: str
+    /// Optional destination directory from `-o` (defaults to the resolved mod ID).
+    pub out_dir: str
+    /// Allow missing or non-permissive license metadata or missing license text file.
+    pub allow_license: bool
+    /// Plan and report the import without creating or writing any files.
+    pub dry_run: bool
+    /// Emit machine-readable JSON output.
+    pub as_json: bool
+    /// True when `-h` or `--help` was requested.
+    pub show_help: bool
+}
+
+/// One skipped or omitted file recorded by `marrow import`.
+pub struct ImportModSkippedItem {
+    /// Relative input path (or output path for dropped redundant item models).
+    pub path: str
+    /// Skip category (`code_or_binary`, `loader_or_meta`, `loader_data`, `load_condition`, `other_mod_recipe`, `gametest`, `non_minecraft`, `redundant_item_model`).
+    pub category: str
+    /// Concise human-readable reason the file was left out.
+    pub reason: str
+}
+
+/// Exact per-category counts of files skipped or omitted by `marrow import`.
+@derive(Copy, Eq)
+pub struct ImportModSkippedCounts {
+    /// Source, bytecode, script, native library, or nested archive entries never extracted.
+    pub code_or_binary: u64
+    /// Loader manifests, mixin configs, access wideners/transformers, `pack.mcmeta`, and `META-INF` metadata.
+    pub loader_or_meta: u64
+    /// Loader-only `assets/` or `data/` namespaces and subdirectories (`neoforge`, `forge`, `fabric`, `quilt`, `loot_modifiers`, `data_maps`).
+    pub loader_data: u64
+    /// Data JSON files carrying loader load conditions (`fabric:load_conditions`, `neoforge:conditions`, `forge:conditions`, `quilt:load_conditions`, or recipe `conditions`).
+    pub load_condition: u64
+    /// Recipe JSON files whose `type` belongs to another mod.
+    pub other_mod_recipe: u64
+    /// GameTest folders and files.
+    pub gametest: u64
+    /// Other files Minecraft does not read (build files, editor files, caches, stray root files).
+    pub non_minecraft: u64
+    /// Redundant `models/item/<id>.json` files replaced by a direct block-model `items/<id>.json`.
+    pub redundant_item_model: u64
+}
+
+/// Summary report returned by `run_import_mod`.
+pub struct ImportModReport {
+    /// Resolved Marrow mod ID written to `marrow.blood`.
+    pub mod_id: str
+    /// Original mod ID read from the upstream manifest.
+    pub upstream_id: str
+    /// Display name written to `marrow.blood`.
+    pub name: str
+    /// Version string written to `marrow.blood`.
+    pub version: str
+    /// License identifier or expression from the upstream manifest (empty if absent).
+    pub license: str
+    /// Execution side name (`Client`, `Server`, or `Both`).
+    pub side: str
+    /// Upstream manifest format (`fabric.mod.json`, `neoforge.mods.toml`, or `mods.toml`).
+    pub source_format: str
+    /// Resolved destination directory path.
+    pub out_dir: str
+    /// True when `--dry-run` was active and no files were written.
+    pub dry_run: bool
+    /// Discovered own resource namespaces emitted in `marrow.blood` (empty when matching `mod_id` only).
+    pub namespaces: Vec<str>
+    /// Root license/notice files copied verbatim.
+    pub license_files: Vec<str>
+    /// Number of files copied verbatim (unchanged path and bytes).
+    pub copied: u64
+    /// Number of files converted (singularized folder path and/or upgraded JSON).
+    pub converted: u64
+    /// Number of generated files (scaffold files plus synthesized `items/<id>.json`).
+    pub generated: u64
+    /// Number of synthesized `assets/<ns>/items/<id>.json` files (included in `generated`).
+    pub generated_item_defs: u64
+    /// Number of redundant `models/item/<id>.json` files omitted.
+    pub dropped_item_models: u64
+    /// Total number of skipped/omitted files across all categories.
+    pub skipped: u64
+    /// Exact skipped counts grouped by category.
+    pub skipped_counts: ImportModSkippedCounts
+    /// Detailed skipped file entries (`code_or_binary` capped at 200 items; exact total is in `skipped_counts`).
+    pub skipped_items: Vec<ImportModSkippedItem>
+    /// Non-fatal warnings (byte conflicts, nested licenses, normalized IDs, placeholders, `--allow-license`).
+    pub warnings: Vec<str>
+    /// Actionable manual follow-up items left for the porter.
+    pub todos: Vec<str>
+}
+
+priv fn im_empty_skipped_counts() -> ImportModSkippedCounts {
+    ImportModSkippedCounts {
+        code_or_binary: 0u64,
+        loader_or_meta: 0u64,
+        loader_data: 0u64,
+        load_condition: 0u64,
+        other_mod_recipe: 0u64,
+        gametest: 0u64,
+        non_minecraft: 0u64,
+        redundant_item_model: 0u64,
+    }
+}
+
+priv fn im_print_usage() needs { std.sys.Stdio } {
+    out_line(IM_USAGE)
+    out_line("  <mod folder or jar>  upstream Fabric or NeoForge source folder, .jar, or .zip")
+    out_line("  --id <id>            override the generated Marrow mod id ([a-z][a-z0-9_-]{0,63})")
+    out_line("  -o <dir>             output directory (defaults to <id>; must not exist or must be empty)")
+    out_line("  --allow-license      proceed when license metadata or LICENSE text is missing or non-permissive")
+    out_line("  --dry-run            inspect and print the report without writing any files")
+    out_line("  --json               emit machine-readable JSON output")
+    out_line("  -h, --help           show this help message")
+}
+
+/// Parses and validates `marrow import` CLI arguments (`args[0]` is `"import"`).
+pub fn parse_import_mod_args(args: Vec<str>) -> Result<ImportModOptions, str> {
+    let input_path: str = ""
+    let id_override: str = ""
+    let has_id: bool = false
+    let out_dir: str = ""
+    let has_out: bool = false
+    let allow_license: bool = false
+    let dry_run: bool = false
+    let as_json: bool = false
+
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "-h" || a == "--help" {
+            return .Ok(ImportModOptions {
+                input_path: "",
+                id_override: "",
+                out_dir: "",
+                allow_license: false,
+                dry_run: false,
+                as_json: false,
+                show_help: true,
+            })
+        } else if a == "--id" {
+            if i + 1u64 >= args.len() {
+                return .Err("missing value for --id")
+            }
+            i += 1u64
+            id_override = args[i].clone()
+            has_id = true
+        } else if a.starts_with("--id=") {
+            id_override = a[5u64..a.len()].clone()
+            has_id = true
+        } else if a == "-o" {
+            if i + 1u64 >= args.len() {
+                return .Err("missing value for -o")
+            }
+            i += 1u64
+            out_dir = args[i].clone()
+            has_out = true
+        } else if a == "--allow-license" {
+            allow_license = true
+        } else if a == "--dry-run" {
+            dry_run = true
+        } else if a == "--json" {
+            as_json = true
+        } else if a.len() > 0u64 && a.byte(0u64) != '-' {
+            if input_path.len() == 0u64 {
+                input_path = move a
+            } else {
+                return .Err("unexpected argument: ${a}")
+            }
+        } else {
+            return .Err("unknown argument: ${a}")
+        }
+        i += 1u64
+    }
+
+    if input_path.len() == 0u64 {
+        return .Err(IM_USAGE)
+    }
+    if !is_safe_cli_dir_path(input_path) {
+        return .Err("unsafe input path '${im_sanitize_diag(input_path)}'")
+    }
+    if has_out && !is_safe_cli_dir_path(out_dir) {
+        return .Err("unsafe output path '${im_sanitize_diag(out_dir)}'")
+    }
+    if has_id && !is_valid_mod_id(id_override) {
+        return .Err("invalid mod id '${im_sanitize_diag(id_override)}': expected 1..64 lowercase ASCII letters, digits, '-' or '_' starting with a letter")
+    }
+
+    .Ok(ImportModOptions {
+        input_path: move input_path,
+        id_override: move id_override,
+        out_dir: move out_dir,
+        allow_license: allow_license,
+        dry_run: dry_run,
+        as_json: as_json,
+        show_help: false,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// License check, string helpers, and path/ID normalization
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn im_is_ascii_ws(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+@budget(max_heap_allocs: 0)
+priv fn im_is_permissive_atom(tok: [u8]) -> bool {
+    std.bytes.eq(tok, "MIT")
+        || std.bytes.eq(tok, "BSD-2-Clause")
+        || std.bytes.eq(tok, "BSD-3-Clause")
+        || std.bytes.eq(tok, "BSD-0-Clause")
+        || std.bytes.eq(tok, "Apache-2.0")
+        || std.bytes.eq(tok, "CC0-1.0")
+        || std.bytes.eq(tok, "Unlicense")
+        || std.bytes.eq(tok, "ISC")
+        || std.bytes.eq(tok, "Zlib")
+}
+
+/// Returns `true` when `license` is composed strictly of permissive SPDX identifiers
+/// (`MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `BSD-0-Clause`, `Apache-2.0`, `CC0-1.0`,
+/// `Unlicense`, `ISC`, `Zlib`), optionally joined by `AND` or `OR`.
+@budget(max_heap_allocs: 0)
+pub fn is_import_permissive_license(license: str) -> bool {
+    let raw: [u8] = license
+    let n: u64 = raw.len()
+    let i: u64 = 0u64
+    let expect_atom: bool = true
+    while i < n {
+        while i < n && im_is_ascii_ws(raw[i]) {
+            i += 1u64
+        }
+        if i >= n {
+            break
+        }
+        let start: u64 = i
+        while i < n && !im_is_ascii_ws(raw[i]) {
+            i += 1u64
+        }
+        let tok: [u8] = raw[start..i]
+        if expect_atom {
+            if !im_is_permissive_atom(tok) {
+                return false
+            }
+            expect_atom = false
+        } else {
+            if !std.bytes.eq(tok, "AND") && !std.bytes.eq(tok, "OR") {
+                return false
+            }
+            expect_atom = true
+        }
+    }
+    !expect_atom
+}
+
+priv fn im_sanitize_diag_bytes(raw: [u8]) -> str {
+    let limit: u64 = if raw.len() > 240u64 { 240u64 } else { raw.len() }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(limit + 3u64)
+    let i: u64 = 0u64
+    while i < limit {
+        let c: u8 = raw[i]
+        if c < 0x20u8 || c == 0x7Fu8 {
+            b.push_byte('?')
+        } else {
+            b.push_byte(c)
+        }
+        i += 1u64
+    }
+    if raw.len() > limit {
+        b.push_str("...")
+    }
+    bytes_to_str_lossy(b)
+}
+
+priv fn im_sanitize_diag(s: str) -> str {
+    let raw: [u8] = s
+    im_sanitize_diag_bytes(raw)
+}
+
+priv fn im_trim_ws_bytes(raw: [u8]) -> [u8] from { raw } {
+    let lo: u64 = 0u64
+    let hi: u64 = raw.len()
+    while lo < hi && im_is_ascii_ws(raw[lo]) {
+        lo += 1u64
+    }
+    while hi > lo && im_is_ascii_ws(raw[hi - 1u64]) {
+        hi -= 1u64
+    }
+    raw[lo..hi]
+}
+
+priv fn im_has_non_ws(raw: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if !im_is_ascii_ws(raw[i]) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn im_has_ctrl_or_ws(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c <= 0x20u8 || c == 0x7Fu8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn im_has_placeholder(s: str) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i + 2u64 < n {
+        if s.byte(i) == '$' && s.byte(i + 1u64) == '{' {
+            let j: u64 = i + 2u64
+            while j < n {
+                if s.byte(j) == '}' {
+                    return true
+                }
+                j += 1u64
+            }
+            return false
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn im_str_to_bytes(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+priv fn im_clone_bytes(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn im_clone_str_vec(xs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(xs.len())
+    let i: u64 = 0u64
+    while i < xs.len() {
+        out.push(xs[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn im_clone_u32_vec(xs: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(xs.len())
+    let i: u64 = 0u64
+    while i < xs.len() {
+        out.push(xs[i])
+        i += 1u64
+    }
+    out
+}
+
+priv fn im_vec_contains_str(xs: Vec<str>, target: str) -> bool {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == target {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn im_push_unique_str(mut xs: Vec<str>, val: str) {
+    if val.len() == 0u64 || im_vec_contains_str(xs, val) {
+        return
+    }
+    xs.push(val.clone())
+}
+
+priv fn im_collapse_ws(s: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len())
+    let prev_space: bool = true
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c < 0x20u8 || c == 0x7Fu8 {
+            if !prev_space {
+                b.push_byte(' ')
+                prev_space = true
+            }
+        } else {
+            b.push_byte(c)
+            prev_space = false
+        }
+        i += 1u64
+    }
+    let out: str = bytes_to_str_lossy(b)
+    out.trim()
+}
+
+/// Escapes `s` using only the escape sequences accepted by `manifest.parse_manifest`
+/// (`\"`, `\\`, `\n`, `\r`, `\t`), replacing any other control byte with a space.
+priv fn im_push_manifest_str(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte('"')
+    let i: u64 = 0u64
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == '"' {
+            b.push_str("\\\"")
+        } else if c == '\\' {
+            b.push_str("\\\\")
+        } else if c == '\n' {
+            b.push_str("\\n")
+        } else if c == '\r' {
+            b.push_str("\\r")
+        } else if c == '\t' {
+            b.push_str("\\t")
+        } else if c < 0x20u8 || c == 0x7Fu8 {
+            b.push_byte(' ')
+        } else {
+            b.push_byte(c)
+        }
+        i += 1u64
+    }
+    b.push_byte('"')
+}
+
+priv fn im_normalize_mod_id(raw: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len() + 2u64)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            b.push_byte(c + 32u8)
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+            b.push_byte(c)
+        } else if c == '.' || c == ' ' {
+            b.push_byte('_')
+        }
+        i += 1u64
+    }
+    let s: str = bytes_to_str_lossy(b)
+    if s.len() == 0u64 {
+        return ""
+    }
+    let first: u8 = s.byte(0u64)
+    let prefixed: str = if first < 'a' || first > 'z' {
+        "m_${s}"
+    } else {
+        move s
+    }
+    if prefixed.len() > 64u64 {
+        prefixed[0u64..64u64].clone()
+    } else {
+        prefixed
+    }
+}
+
+priv fn im_is_loader_ns(ns: str) -> bool {
+    ns == "neoforge" || ns == "forge" || ns == "fabric" || ns == "quilt"
+}
+
+priv fn im_is_shared_or_loader_ns(ns: str) -> bool {
+    ns == "minecraft"
+        || ns == "realms"
+        || ns == "c"
+        || ns == "marrow"
+        || im_is_loader_ns(ns)
+}
+
+/// Maps a legacy vanilla item or block ID to its Minecraft `26.4.1` name.
+/// Performs exact matching only, leaving IDs like `minecraft:grass_block` and
+/// `minecraft:chain_command_block` untouched.
+pub fn remap_vanilla_26_item_or_block_id(raw: str) -> str {
+    if raw == "minecraft:chain" || raw == "chain" {
+        return "minecraft:iron_chain"
+    }
+    if raw == "minecraft:grass" || raw == "grass" {
+        return "minecraft:short_grass"
+    }
+    if raw == "minecraft:scute" || raw == "scute" {
+        return "minecraft:turtle_scute"
+    }
+    raw.clone()
+}
+
+priv fn im_remap_tag_id(raw: str) -> str {
+    let body: str = if raw.len() > 0u64 && raw.byte(0u64) == '#' {
+        raw[1u64..raw.len()].clone()
+    } else {
+        raw.clone()
+    }
+    if body.starts_with("forge:") && body.len() > 6u64 {
+        let rest: str = body[6u64..body.len()].clone()
+        return "c:${rest}"
+    }
+    body
+}
+
+priv fn im_remap_id_or_hash_tag(raw: str, remap_items: bool) -> str {
+    if raw.len() > 0u64 && raw.byte(0u64) == '#' {
+        let t: str = im_remap_tag_id(raw)
+        return "#${t}"
+    }
+    if remap_items {
+        remap_vanilla_26_item_or_block_id(raw)
+    } else {
+        raw.clone()
+    }
+}
+
+priv fn im_replace_prefix(rest: str, old_pfx: str, new_pfx: str) -> Option<str> {
+    if rest.starts_with(old_pfx) && rest.len() > old_pfx.len() {
+        let tail: str = rest[old_pfx.len()..rest.len()].clone()
+        return .Some("${new_pfx}${tail}")
+    }
+    .None
+}
+
+/// Singularizes legacy plural `data/<ns>/` directory names for Minecraft `26.4.1`.
+/// Returns `pack_path` unchanged when it is already singular or outside `data/<ns>/`.
+pub fn singularize_data_pack_path(pack_path: str) -> str {
+    let .Some((ns, rest)) = car_split_pack_ns(pack_path, "data/") else {
+        return pack_path.clone()
+    }
+    if im_replace_prefix(rest, "recipes/", "recipe/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "loot_tables/", "loot_table/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "advancements/", "advancement/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "predicates/", "predicate/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "item_modifiers/", "item_modifier/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "functions/", "function/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "structures/", "structure/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "tags/items/", "tags/item/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "tags/blocks/", "tags/block/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "tags/fluids/", "tags/fluid/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "tags/entity_types/", "tags/entity_type/") is .Some(r) { return "data/${ns}/${r}" }
+    if im_replace_prefix(rest, "tags/game_events/", "tags/game_event/") is .Some(r) { return "data/${ns}/${r}" }
+    pack_path.clone()
+}
+
+priv fn im_is_forbidden_code_or_binary(rel: str) -> bool {
+    let low: str = ascii_lower_str(rel)
+    if low.starts_with("meta-inf/jars/") || low.contains("/meta-inf/jars/") {
+        return true
+    }
+    low.ends_with(".class")
+        || low.ends_with(".jar")
+        || low.ends_with(".zip")
+        || low.ends_with(".dll")
+        || low.ends_with(".so")
+        || low.ends_with(".dylib")
+        || low.ends_with(".jnilib")
+        || low.ends_with(".exe")
+        || low.ends_with(".msi")
+        || low.ends_with(".com")
+        || low.ends_with(".wasm")
+        || low.ends_with(".java")
+        || low.ends_with(".kt")
+        || low.ends_with(".kts")
+        || low.ends_with(".groovy")
+        || low.ends_with(".scala")
+        || low.ends_with(".js")
+        || low.ends_with(".mjs")
+        || low.ends_with(".cjs")
+        || low.ends_with(".ts")
+        || low.ends_with(".py")
+        || low.ends_with(".sh")
+        || low.ends_with(".bash")
+        || low.ends_with(".bat")
+        || low.ends_with(".cmd")
+        || low.ends_with(".ps1")
+        || low.ends_with(".rb")
+        || low.ends_with(".lua")
+        || low.ends_with(".node")
+        || low.ends_with(".o")
+        || low.ends_with(".obj")
+        || low.ends_with(".a")
+        || low.ends_with(".lib")
+        || low.ends_with(".blood")
+}
+
+priv fn im_is_license_text_basename(base: str) -> bool {
+    let low: str = ascii_lower_str(base)
+    low.starts_with("license")
+        || low.starts_with("licence")
+        || low.starts_with("copying")
+        || low.starts_with("unlicense")
+}
+
+priv fn im_is_license_or_notice_basename(base: str) -> bool {
+    let low: str = ascii_lower_str(base)
+    im_is_license_text_basename(low) || low.starts_with("notice")
+}
+
+priv fn im_has_gametest_segment(rel: str) -> bool {
+    let low: str = ascii_lower_str(rel)
+    let n: u64 = low.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || low.byte(i) == '/' {
+            if i > start {
+                let seg: str = low[start..i].clone()
+                if seg.starts_with("gametest") {
+                    return true
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn im_has_test_source_segment(prefix_low: str) -> bool {
+    let n: u64 = prefix_low.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || prefix_low.byte(i) == '/' {
+            if i > start {
+                let seg: str = prefix_low[start..i].clone()
+                if seg == "test" || seg == "tests" || seg == "testmod" || seg == "build" || seg == "target" || seg == "gradle" || seg == ".git" || seg == ".gradle" {
+                    return true
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn im_is_loader_meta_file(inner_rel: str) -> bool {
+    let low: str = ascii_lower_str(inner_rel)
+    let base: str = ascii_lower_str(pbase(inner_rel))
+    if low == "fabric.mod.json"
+        || low == "quilt.mod.json"
+        || low == "pack.mcmeta"
+        || low == "architectury.common.json"
+        || low == "accesstransformer.cfg"
+        || low == "meta-inf/neoforge.mods.toml"
+        || low == "meta-inf/mods.toml"
+        || low == "meta-inf/manifest.mf"
+        || low == "meta-inf/accesstransformer.cfg"
+        || low == "meta-inf/enumextensions.json"
+        || low.starts_with("meta-inf/jarjar/")
+        || low.starts_with("meta-inf/services/")
+        || low.starts_with("meta-inf/maven/")
+        || low.starts_with(".cache/")
+    {
+        return true
+    }
+    if low.starts_with("meta-inf/")
+        && (base.ends_with(".sf") || base.ends_with(".rsa") || base.ends_with(".dsa") || base.ends_with(".cfg") || base.ends_with(".toml"))
+    {
+        return true
+    }
+    base.ends_with(".mixins.json")
+        || base.ends_with("-refmap.json")
+        || base.ends_with(".refmap.json")
+        || base.ends_with(".accesswidener")
+        || base == "accesstransformer.cfg"
+}
+
+priv fn im_is_junk_asset_file(base: str) -> bool {
+    let low: str = ascii_lower_str(base)
+    low == ".ds_store"
+        || low == "thumbs.db"
+        || low == "desktop.ini"
+        || low == ".gitkeep"
+        || low == ".gitignore"
+        || low.ends_with(".bbmodel")
+        || low.ends_with(".psd")
+        || low.ends_with(".xcf")
+        || low.ends_with(".aseprite")
+        || low.ends_with(".pdn")
+        || low.ends_with(".blend")
+}
+
+priv fn im_is_loader_pack_path(pack_path: str) -> bool {
+    if car_split_pack_ns(pack_path, "data/") is .Some((ns, rest)) {
+        let ns_low: str = ascii_lower_str(ns)
+        if im_is_loader_ns(ns_low) {
+            return true
+        }
+        let r_low: str = ascii_lower_str(rest)
+        if r_low.starts_with("neoforge/")
+            || r_low.starts_with("forge/")
+            || r_low.starts_with("fabric/")
+            || r_low.starts_with("quilt/")
+            || r_low.starts_with("loot_modifiers/")
+            || r_low.starts_with("data_maps/")
+        {
+            return true
+        }
+        return false
+    }
+    if car_split_pack_ns(pack_path, "assets/") is .Some((ns, _rest)) {
+        return im_is_loader_ns(ascii_lower_str(ns))
+    }
+    false
+}
+
+priv fn im_is_root_or_meta_license(rel: str) -> Option<(u32, str)> {
+    let base: str = pbase(rel)
+    if !im_is_license_or_notice_basename(base) {
+        return .None
+    }
+    if !rel.contains("/") {
+        return .Some((0u32, move base))
+    }
+    let parent_low: str = ascii_lower_str(pparent(rel))
+    if parent_low == "meta-inf" {
+        return .Some((1u32, move base))
+    }
+    .None
+}
+
+priv fn im_is_known_wrapper_exempt(seg_low: str) -> bool {
+    seg_low == "assets"
+        || seg_low == "data"
+        || seg_low == "meta-inf"
+        || seg_low == "src"
+        || seg_low == "common"
+        || seg_low == "fabric"
+        || seg_low == "neoforge"
+        || seg_low == "forge"
+        || seg_low == "quilt"
+}
+
+priv fn im_match_resource_root(rel: str) -> Option<(u32, str)> {
+    let low: str = ascii_lower_str(rel)
+    let known: [str; 20] = [
+        "src/main/resources/",
+        "src/client/resources/",
+        "src/generated/resources/",
+        "src/main/generated/",
+        "common/src/main/resources/",
+        "common/src/client/resources/",
+        "common/src/generated/resources/",
+        "common/src/main/generated/",
+        "fabric/src/main/resources/",
+        "fabric/src/client/resources/",
+        "fabric/src/generated/resources/",
+        "fabric/src/main/generated/",
+        "neoforge/src/main/resources/",
+        "neoforge/src/client/resources/",
+        "neoforge/src/generated/resources/",
+        "neoforge/src/main/generated/",
+        "forge/src/main/resources/",
+        "forge/src/client/resources/",
+        "forge/src/generated/resources/",
+        "forge/src/main/generated/",
+    ]
+    let ki: u64 = 0u64
+    while ki < known.len() {
+        let pfx: str = known[ki]
+        if low.starts_with(pfx) && rel.len() > pfx.len() {
+            return .Some((10u32 + ki.to_u32(), rel[pfx.len()..rel.len()].clone()))
+        }
+        ki += 1u64
+    }
+    // Direct root layout (JAR root or unpacked pack/resources folder).
+    if low.starts_with("assets/")
+        || low.starts_with("data/")
+        || low.starts_with("meta-inf/")
+        || !rel.contains("/")
+    {
+        return .Some((0u32, rel.clone()))
+    }
+    // Generic fallback: any `<prefix>/(resources|generated)/(assets|data|META-INF|fabric.mod.json|...)`
+    // outside test/build/gradle directories.
+    let n: u64 = low.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    let best_inner_off: u64 = 0u64
+    let found: bool = false
+    while i < n {
+        if low.byte(i) == '/' {
+            let seg: str = low[start..i].clone()
+            if (seg == "resources" || seg == "generated") && i + 1u64 < n {
+                let pfx_low: str = if start > 0u64 { low[0u64..(start - 1u64)].clone() } else { "" }
+                if !im_has_test_source_segment(pfx_low) {
+                    let after: str = low[(i + 1u64)..n].clone()
+                    if after.starts_with("assets/")
+                        || after.starts_with("data/")
+                        || after.starts_with("meta-inf/")
+                        || after == "fabric.mod.json"
+                        || after == "pack.mcmeta"
+                        || after.ends_with(".mixins.json")
+                        || after.ends_with(".accesswidener")
+                        || after == "accesstransformer.cfg"
+                        || after.starts_with(".cache/")
+                    {
+                        best_inner_off = i + 1u64
+                        found = true
+                        break
+                    }
+                }
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if found {
+        return .Some((100u32, rel[best_inner_off..rel.len()].clone()))
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Flat-arena JSON parser, mutator, and deterministic pretty-printer (std.json)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum ImJKind {
+    Null,
+    Bool,
+    Num,
+    Str,
+    Arr,
+    Obj,
+}
+
+priv struct ImJNode {
+    pub kind: ImJKind
+    pub bval: bool
+    pub sval: str
+    pub keys: Vec<str>
+    pub children: Vec<u32>
+}
+
+priv struct ImJson {
+    pub nodes: Vec<ImJNode>
+}
+
+priv fn im_j_new() -> ImJson {
+    ImJson { nodes: Vec.new<ImJNode>() }
+}
+
+priv fn im_j_push(mut j: ImJson, move node: ImJNode) -> u32 {
+    let id: u32 = j.nodes.len().to_u32()
+    j.nodes.push(move node)
+    id
+}
+
+priv fn im_j_make_str(mut j: ImJson, s: str) -> u32 {
+    im_j_push(mut j, ImJNode {
+        kind: ImJKind.Str,
+        bval: false,
+        sval: s.clone(),
+        keys: Vec.new<str>(),
+        children: Vec.new<u32>(),
+    })
+}
+
+priv fn im_j_make_obj(mut j: ImJson) -> u32 {
+    im_j_push(mut j, ImJNode {
+        kind: ImJKind.Obj,
+        bval: false,
+        sval: "",
+        keys: Vec.new<str>(),
+        children: Vec.new<u32>(),
+    })
+}
+
+priv fn im_j_set_node(mut j: ImJson, id: u32, move node: ImJNode) {
+    let _ = try {
+        let _old: ImJNode = j.nodes.replace(id.to_u64(), move node)?
+        true
+    } catch {
+        std.NotFound { .. } => false,
+    }
+}
+
+priv fn im_j_set_str(mut j: ImJson, id: u32, s: str) {
+    im_j_set_node(mut j, id, ImJNode {
+        kind: ImJKind.Str,
+        bval: false,
+        sval: s.clone(),
+        keys: Vec.new<str>(),
+        children: Vec.new<u32>(),
+    })
+}
+
+priv fn im_j_kind(j: ImJson, id: u32) -> ImJKind {
+    j.nodes[id.to_u64()].kind
+}
+
+priv fn im_j_str(j: ImJson, id: u32) -> str {
+    j.nodes[id.to_u64()].sval.clone()
+}
+
+priv fn im_j_keys(j: ImJson, id: u32) -> Vec<str> {
+    im_clone_str_vec(j.nodes[id.to_u64()].keys)
+}
+
+priv fn im_j_children(j: ImJson, id: u32) -> Vec<u32> {
+    im_clone_u32_vec(j.nodes[id.to_u64()].children)
+}
+
+priv fn im_j_obj_find(j: ImJson, id: u32, key: str) -> Option<u64> {
+    let idx: u64 = id.to_u64()
+    if j.nodes[idx].kind != ImJKind.Obj {
+        return .None
+    }
+    let n: u64 = j.nodes[idx].keys.len()
+    let i: u64 = 0u64
+    while i < n {
+        if j.nodes[idx].keys[i] == key {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn im_j_obj_get(j: ImJson, id: u32, key: str) -> Option<u32> {
+    match im_j_obj_find(j, id, key) {
+        .Some(pos) => .Some(j.nodes[id.to_u64()].children[pos]),
+        .None => .None,
+    }
+}
+
+priv fn im_j_obj_get_str(j: ImJson, id: u32, key: str) -> Option<str> {
+    let .Some(cid) = im_j_obj_get(j, id, key) else {
+        return .None
+    }
+    if im_j_kind(j, cid) != ImJKind.Str {
+        return .None
+    }
+    .Some(im_j_str(j, cid))
+}
+
+priv fn im_j_obj_put(mut j: ImJson, id: u32, key: str, val_id: u32) {
+    let keys: Vec<str> = im_j_keys(j, id)
+    let ch: Vec<u32> = im_j_children(j, id)
+    let i: u64 = 0u64
+    let found: bool = false
+    while i < keys.len() {
+        if keys[i] == key {
+            let _ = try { let _old: u32 = ch.replace(i, val_id)?; true } catch { std.NotFound { .. } => false }
+            found = true
+            break
+        }
+        i += 1u64
+    }
+    if !found {
+        keys.push(key.clone())
+        ch.push(val_id)
+    }
+    im_j_set_node(mut j, id, ImJNode {
+        kind: ImJKind.Obj,
+        bval: false,
+        sval: "",
+        keys: move keys,
+        children: move ch,
+    })
+}
+
+priv fn im_j_obj_rename_key(mut j: ImJson, id: u32, old_key: str, new_key: str) -> bool {
+    let keys: Vec<str> = im_j_keys(j, id)
+    let ch: Vec<u32> = im_j_children(j, id)
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if keys[i] == old_key {
+            let _ = try { let _old: str = keys.replace(i, new_key.clone())?; true } catch { std.NotFound { .. } => false }
+            im_j_set_node(mut j, id, ImJNode {
+                kind: ImJKind.Obj,
+                bval: false,
+                sval: "",
+                keys: move keys,
+                children: move ch,
+            })
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn im_j_obj_remove(mut j: ImJson, id: u32, key: str) -> Option<u32> {
+    let keys: Vec<str> = im_j_keys(j, id)
+    let ch: Vec<u32> = im_j_children(j, id)
+    let nk: Vec<str> = Vec.with_capacity<str>(keys.len())
+    let nc: Vec<u32> = Vec.with_capacity<u32>(ch.len())
+    let removed: Option<u32> = .None
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if keys[i] == key && removed.is_none() {
+            removed = .Some(ch[i])
+        } else {
+            nk.push(keys[i].clone())
+            nc.push(ch[i])
+        }
+        i += 1u64
+    }
+    if removed.is_some() {
+        im_j_set_node(mut j, id, ImJNode {
+            kind: ImJKind.Obj,
+            bval: false,
+            sval: "",
+            keys: move nk,
+            children: move nc,
+        })
+    }
+    removed
+}
+
+priv fn im_j_parse_cur(mut j: ImJson, cur: std.json.Cursor, depth: u64) -> Result<u32, str> {
+    if depth > IM_MAX_JSON_DEPTH {
+        return .Err("JSON exceeds maximum nesting depth")
+    }
+    let kind: std.json.Kind = try {
+        cur.kind()?
+    } catch {
+        e => return .Err(e.format()),
+    }
+    match kind {
+        .Null => {
+            .Ok(im_j_push(mut j, ImJNode {
+                kind: ImJKind.Null,
+                bval: false,
+                sval: "",
+                keys: Vec.new<str>(),
+                children: Vec.new<u32>(),
+            }))
+        },
+        .Bool => {
+            let bv: bool = try {
+                cur.as_bool()?
+            } catch {
+                e => return .Err(e.format()),
+            }
+            .Ok(im_j_push(mut j, ImJNode {
+                kind: ImJKind.Bool,
+                bval: bv,
+                sval: "",
+                keys: Vec.new<str>(),
+                children: Vec.new<u32>(),
+            }))
+        },
+        .Number => {
+            let r: [u8] = try {
+                cur.raw()?
+            } catch {
+                e => return .Err(e.format()),
+            }
+            let ns: str = slice_to_str_lossy(im_trim_ws_bytes(r))
+            .Ok(im_j_push(mut j, ImJNode {
+                kind: ImJKind.Num,
+                bval: false,
+                sval: move ns,
+                keys: Vec.new<str>(),
+                children: Vec.new<u32>(),
+            }))
+        },
+        .Str => {
+            let sv: str = try {
+                cur.as_str()?
+            } catch {
+                e => return .Err(e.format()),
+            }
+            .Ok(im_j_make_str(mut j, sv))
+        },
+        .Array => {
+            let ch: Vec<u32> = Vec.new<u32>()
+            let it: std.json.Cursor = cur
+            loop {
+                let eo: Option<std.json.Cursor> = try {
+                    it.next_elem()?
+                } catch {
+                    e => return .Err(e.format()),
+                }
+                match eo {
+                    .None => break,
+                    .Some(el) => {
+                        match im_j_parse_cur(mut j, el, depth + 1u64) {
+                            .Ok(cid) => ch.push(cid),
+                            .Err(msg) => return .Err(move msg),
+                        }
+                    },
+                }
+            }
+            .Ok(im_j_push(mut j, ImJNode {
+                kind: ImJKind.Arr,
+                bval: false,
+                sval: "",
+                keys: Vec.new<str>(),
+                children: move ch,
+            }))
+        },
+        .Object => {
+            let keys: Vec<str> = Vec.new<str>()
+            let ch: Vec<u32> = Vec.new<u32>()
+            let it: std.json.Cursor = cur
+            loop {
+                let fo: Option<std.json.Field> = try {
+                    it.next_field()?
+                } catch {
+                    e => return .Err(e.format()),
+                }
+                match fo {
+                    .None => break,
+                    .Some(f) => {
+                        let k: str = try {
+                            f.key_str()?
+                        } catch {
+                            e => return .Err(e.format()),
+                        }
+                        let cid: u32 = match im_j_parse_cur(mut j, f.value, depth + 1u64) {
+                            .Ok(v) => v,
+                            .Err(msg) => return .Err(move msg),
+                        }
+                        let dup: bool = false
+                        let ki: u64 = 0u64
+                        while ki < keys.len() {
+                            if keys[ki] == k {
+                                let _ = try { let _old: u32 = ch.replace(ki, cid)?; true } catch { std.NotFound { .. } => false }
+                                dup = true
+                                break
+                            }
+                            ki += 1u64
+                        }
+                        if !dup {
+                            keys.push(move k)
+                            ch.push(cid)
+                        }
+                    },
+                }
+            }
+            .Ok(im_j_push(mut j, ImJNode {
+                kind: ImJKind.Obj,
+                bval: false,
+                sval: "",
+                keys: move keys,
+                children: move ch,
+            }))
+        },
+    }
+}
+
+priv fn im_json_parse(raw: [u8]) -> Result<(ImJson, u32), str> {
+    if raw.len() > IM_MAX_JSON_BYTES {
+        return .Err("JSON exceeds maximum allowed size")
+    }
+    let body: [u8] = fuse_strip_bom_bytes(raw)
+    let skip_c: std.json.Cursor = std.json.Cursor.new(body)
+    let ok_skip: Result<(), str> = try {
+        skip_c.skip_value()?
+        .Ok(())
+    } catch {
+        e => .Err(e.format()),
+    }
+    if ok_skip is .Err(msg) {
+        return .Err(move msg)
+    }
+    if !am_json_has_only_trailing_ws(body, skip_c.offset()) {
+        return .Err("trailing content after JSON value")
+    }
+    let j: ImJson = im_j_new()
+    let cur: std.json.Cursor = std.json.Cursor.new(body)
+    match im_j_parse_cur(mut j, cur, 0u64) {
+        .Ok(root) => .Ok((move j, root)),
+        .Err(msg) => .Err(move msg),
+    }
+}
+
+priv fn im_push_indent(mut out: std.bytes.Bytes, depth: u64) {
+    let i: u64 = 0u64
+    while i < depth {
+        out.push_str("  ")
+        i += 1u64
+    }
+}
+
+priv fn im_j_write_pretty(j: ImJson, id: u32, depth: u64, mut out: std.bytes.Bytes) {
+    let idx: u64 = id.to_u64()
+    match j.nodes[idx].kind {
+        .Null => out.push_str("null"),
+        .Bool => out.push_str(if j.nodes[idx].bval { "true" } else { "false" }),
+        .Num => out.push_str(j.nodes[idx].sval),
+        .Str => json_push_str(mut out, j.nodes[idx].sval),
+        .Arr => {
+            let n: u64 = j.nodes[idx].children.len()
+            if n == 0u64 {
+                out.push_str("[]")
+                return
+            }
+            out.push_str("[\n")
+            let i: u64 = 0u64
+            while i < n {
+                im_push_indent(mut out, depth + 1u64)
+                im_j_write_pretty(j, j.nodes[idx].children[i], depth + 1u64, mut out)
+                if i + 1u64 < n {
+                    out.push_byte(',')
+                }
+                out.push_byte('\n')
+                i += 1u64
+            }
+            im_push_indent(mut out, depth)
+            out.push_byte(']')
+        },
+        .Obj => {
+            let n: u64 = j.nodes[idx].keys.len()
+            if n == 0u64 {
+                out.push_str("{}")
+                return
+            }
+            out.push_str("{\n")
+            let i: u64 = 0u64
+            while i < n {
+                im_push_indent(mut out, depth + 1u64)
+                json_push_str(mut out, j.nodes[idx].keys[i])
+                out.push_str(": ")
+                im_j_write_pretty(j, j.nodes[idx].children[i], depth + 1u64, mut out)
+                if i + 1u64 < n {
+                    out.push_byte(',')
+                }
+                out.push_byte('\n')
+                i += 1u64
+            }
+            im_push_indent(mut out, depth)
+            out.push_byte('}')
+        },
+    }
+}
+
+priv fn im_json_format_pretty(j: ImJson, root: u32) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    im_j_write_pretty(j, root, 0u64, mut out)
+    out.push_byte('\n')
+    std.bytes.Bytes.into_vec(move out)
+}
+
+// ---------------------------------------------------------------------------
+// Upstream metadata parsing (fabric.mod.json, neoforge.mods.toml, mods.toml,
+// plus static gradle.properties & MANIFEST.MF placeholder lookup)
+// ---------------------------------------------------------------------------
+
+priv struct ImUpstreamMeta {
+    pub format: str
+    pub id: str
+    pub name: str
+    pub version: str
+    pub description: str
+    pub authors: Vec<str>
+    pub license: str
+    pub icon: str
+    pub side: manifest.Side
+    pub homepage: str
+    pub repo: str
+    pub issues: str
+    pub upstream_deps: Vec<str>
+    pub extra_mods: bool
+}
+
+priv fn im_empty_meta(format: str) -> ImUpstreamMeta {
+    ImUpstreamMeta {
+        format: format.clone(),
+        id: "",
+        name: "",
+        version: "",
+        description: "",
+        authors: Vec.new<str>(),
+        license: "",
+        icon: "",
+        side: manifest.Side.Both,
+        homepage: "",
+        repo: "",
+        issues: "",
+        upstream_deps: Vec.new<str>(),
+        extra_mods: false,
+    }
+}
+
+priv fn im_is_platform_dep(id: str) -> bool {
+    let low: str = ascii_lower_str(id)
+    low == "minecraft"
+        || low == "java"
+        || low == "fabricloader"
+        || low == "fabric-loader"
+        || low == "fabric"
+        || low == "fabric-api"
+        || low.starts_with("fabric-")
+        || low == "quilt_loader"
+        || low == "quilted_fabric_api"
+        || low == "neoforge"
+        || low == "forge"
+        || low == "fml"
+}
+
+priv fn im_parse_gradle_props(raw: [u8], mut props: Map<str, str>) {
+    let text: str = slice_to_str_lossy(fuse_strip_bom_bytes(raw))
+    let lines: Vec<str> = text.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let ln: str = lines[i].trim()
+        if ln.len() > 0u64 && ln.byte(0u64) != '#' && ln.byte(0u64) != '!' {
+            let sep: u64 = 0u64
+            let found: bool = false
+            while sep < ln.len() {
+                let c: u8 = ln.byte(sep)
+                if c == '=' || c == ':' {
+                    found = true
+                    break
+                }
+                sep += 1u64
+            }
+            if found && sep > 0u64 {
+                let k: str = ln[0u64..sep].trim()
+                let v: str = ln[(sep + 1u64)..ln.len()].trim()
+                if k.len() > 0u64 && v.len() > 0u64 {
+                    props.insert(move k, move v)
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn im_parse_manifest_mf_version(raw: [u8]) -> str {
+    let text: str = slice_to_str_lossy(fuse_strip_bom_bytes(raw))
+    let lines: Vec<str> = text.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let ln: str = lines[i].trim()
+        if ln.starts_with("Implementation-Version:") {
+            let v: str = ln[23u64..ln.len()].trim()
+            if v.len() > 0u64 {
+                return v
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn im_expand_placeholders(s: str, props: Map<str, str>) -> str {
+    if !im_has_placeholder(s) {
+        return s.clone()
+    }
+    let n: u64 = s.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        if i + 2u64 < n && s.byte(i) == '$' && s.byte(i + 1u64) == '{' {
+            let j: u64 = i + 2u64
+            while j < n && s.byte(j) != '}' {
+                j += 1u64
+            }
+            if j < n && j > i + 2u64 {
+                let key: str = s[(i + 2u64)..j].trim()
+                let val_opt: Option<str> = match props.lookup(key) {
+                    .Some(v) => .Some(move v),
+                    .None => {
+                        if key == "version" {
+                            props.lookup("mod_version")
+                        } else {
+                            .None
+                        }
+                    },
+                }
+                if val_opt is .Some(val) {
+                    out.push_str(val)
+                } else {
+                    out.push_str(s[i..(j + 1u64)])
+                }
+                i = j + 1u64
+                continue
+            }
+        }
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    bytes_to_str_lossy(out)
+}
+
+priv fn im_parse_fabric_mod_json(raw: [u8]) -> Result<ImUpstreamMeta, str> {
+    let (j, root): (ImJson, u32) = match im_json_parse(raw) {
+        .Ok(v) => move v,
+        .Err(msg) => return .Err("invalid fabric.mod.json: ${msg}"),
+    }
+    if im_j_kind(j, root) != ImJKind.Obj {
+        return .Err("invalid fabric.mod.json: expected a JSON object")
+    }
+    let m: ImUpstreamMeta = im_empty_meta("fabric.mod.json")
+    m.id = (im_j_obj_get_str(j, root, "id") ?? "").trim()
+    m.name = (im_j_obj_get_str(j, root, "name") ?? "").trim()
+    m.version = (im_j_obj_get_str(j, root, "version") ?? "").trim()
+    m.description = (im_j_obj_get_str(j, root, "description") ?? "").trim()
+
+    if im_j_obj_get(j, root, "license") is .Some(lid) {
+        let lk: ImJKind = im_j_kind(j, lid)
+        if lk == ImJKind.Str {
+            m.license = im_j_str(j, lid).trim()
+        } else if lk == ImJKind.Arr {
+            let ch: Vec<u32> = im_j_children(j, lid)
+            let parts: Vec<str> = Vec.new<str>()
+            let i: u64 = 0u64
+            while i < ch.len() {
+                if im_j_kind(j, ch[i]) == ImJKind.Str {
+                    let p: str = im_j_str(j, ch[i]).trim()
+                    if p.len() > 0u64 {
+                        parts.push(move p)
+                    }
+                }
+                i += 1u64
+            }
+            m.license = std.text.join(parts, " AND ")
+        }
+    }
+
+    if im_j_obj_get(j, root, "authors") is .Some(aid) {
+        if im_j_kind(j, aid) == ImJKind.Arr {
+            let ch: Vec<u32> = im_j_children(j, aid)
+            let i: u64 = 0u64
+            while i < ch.len() {
+                let ek: ImJKind = im_j_kind(j, ch[i])
+                if ek == ImJKind.Str {
+                    let nm: str = im_j_str(j, ch[i]).trim()
+                    im_push_unique_str(mut m.authors, nm)
+                } else if ek == ImJKind.Obj {
+                    if im_j_obj_get_str(j, ch[i], "name") is .Some(nm) {
+                        im_push_unique_str(mut m.authors, nm.trim())
+                    }
+                }
+                i += 1u64
+            }
+        }
+    }
+
+    if im_j_obj_get(j, root, "icon") is .Some(iid) {
+        let ik: ImJKind = im_j_kind(j, iid)
+        if ik == ImJKind.Str {
+            m.icon = im_j_str(j, iid).trim()
+        } else if ik == ImJKind.Obj {
+            let keys: Vec<str> = im_j_keys(j, iid)
+            let ch: Vec<u32> = im_j_children(j, iid)
+            let best_sz: u64 = 0u64
+            let best_path: str = ""
+            let i: u64 = 0u64
+            while i < keys.len() {
+                if im_j_kind(j, ch[i]) == ImJKind.Str {
+                    let p: str = im_j_str(j, ch[i]).trim()
+                    let sz: u64 = try {
+                        std.num.parse_u64(keys[i])?
+                    } catch {
+                        std.Malformed { .. } => 0u64,
+                        std.Overflow { .. } => 0u64,
+                    }
+                    if p.len() > 0u64 && (best_path.len() == 0u64 || sz >= best_sz) {
+                        best_sz = sz
+                        best_path = move p
+                    }
+                }
+                i += 1u64
+            }
+            m.icon = move best_path
+        }
+    }
+
+    let env_s: str = ascii_lower_str((im_j_obj_get_str(j, root, "environment") ?? "*").trim())
+    if env_s == "client" {
+        m.side = manifest.Side.Client
+    } else if env_s == "server" {
+        m.side = manifest.Side.Server
+    } else {
+        m.side = manifest.Side.Both
+    }
+
+    if im_j_obj_get(j, root, "contact") is .Some(cid) {
+        if im_j_kind(j, cid) == ImJKind.Obj {
+            m.homepage = (im_j_obj_get_str(j, cid, "homepage") ?? "").trim()
+            m.repo = (im_j_obj_get_str(j, cid, "sources") ?? "").trim()
+            m.issues = (im_j_obj_get_str(j, cid, "issues") ?? "").trim()
+        }
+    }
+
+    if im_j_obj_get(j, root, "depends") is .Some(did) {
+        if im_j_kind(j, did) == ImJKind.Obj {
+            let keys: Vec<str> = im_j_keys(j, did)
+            let i: u64 = 0u64
+            while i < keys.len() {
+                if !im_is_platform_dep(keys[i]) {
+                    im_push_unique_str(mut m.upstream_deps, keys[i])
+                }
+                i += 1u64
+            }
+        }
+    }
+
+    .Ok(move m)
+}
+
+priv struct ImTomlDep {
+    pub owner: str
+    pub mod_id: str
+    pub dep_type: str
+    pub mandatory: bool
+    pub side: str
+}
+
+priv fn im_toml_skip_hws(s: str, mut pos: u64) {
+    let n: u64 = s.len()
+    while pos < n && (s.byte(pos) == ' ' || s.byte(pos) == '\t') {
+        pos += 1u64
+    }
+}
+
+priv fn im_toml_skip_line(s: str, mut pos: u64) {
+    let n: u64 = s.len()
+    while pos < n && s.byte(pos) != '\n' {
+        pos += 1u64
+    }
+    if pos < n && s.byte(pos) == '\n' {
+        pos += 1u64
+    }
+}
+
+priv fn im_toml_unquote_ident(raw: str) -> str {
+    let t: str = raw.trim()
+    if t.len() >= 2u64 {
+        let f: u8 = t.byte(0u64)
+        let l: u8 = t.byte(t.len() - 1u64)
+        if (f == '"' && l == '"') || (f == '\'' && l == '\'') {
+            return t[1u64..(t.len() - 1u64)].clone()
+        }
+    }
+    t
+}
+
+priv fn im_toml_read_value(s: str, mut pos: u64) -> Result<str, str> {
+    let n: u64 = s.len()
+    im_toml_skip_hws(s, mut pos)
+    if pos >= n || s.byte(pos) == '\n' || s.byte(pos) == '\r' || s.byte(pos) == '#' {
+        return .Ok("")
+    }
+    // Multi-line basic string """...""" or multi-line literal string '''...'''
+    if pos + 3u64 <= n {
+        let q: u8 = s.byte(pos)
+        if (q == '"' || q == '\'') && s.byte(pos + 1u64) == q && s.byte(pos + 2u64) == q {
+            let is_basic: bool = q == '"'
+            pos += 3u64
+            if pos < n && s.byte(pos) == '\r' {
+                pos += 1u64
+            }
+            if pos < n && s.byte(pos) == '\n' {
+                pos += 1u64
+            }
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            while pos < n {
+                if pos + 3u64 <= n && s.byte(pos) == q && s.byte(pos + 1u64) == q && s.byte(pos + 2u64) == q {
+                    pos += 3u64
+                    im_toml_skip_line(s, mut pos)
+                    return .Ok(bytes_to_str_lossy(b))
+                }
+                let c: u8 = s.byte(pos)
+                if is_basic && c == '\\' && pos + 1u64 < n {
+                    let e: u8 = s.byte(pos + 1u64)
+                    if e == 'n' {
+                        b.push_byte('\n')
+                        pos += 2u64
+                    } else if e == 'r' {
+                        b.push_byte('\r')
+                        pos += 2u64
+                    } else if e == 't' {
+                        b.push_byte('\t')
+                        pos += 2u64
+                    } else if e == '"' {
+                        b.push_byte('"')
+                        pos += 2u64
+                    } else if e == '\\' {
+                        b.push_byte('\\')
+                        pos += 2u64
+                    } else if e == '\n' || e == '\r' || e == ' ' || e == '\t' {
+                        pos += 1u64
+                        while pos < n && im_is_ascii_ws(s.byte(pos)) {
+                            pos += 1u64
+                        }
+                    } else {
+                        b.push_byte(c)
+                        pos += 1u64
+                    }
+                } else {
+                    b.push_byte(c)
+                    pos += 1u64
+                }
+            }
+            return .Err("unterminated multi-line TOML string")
+        }
+    }
+    // Single-line basic or literal string
+    let q: u8 = s.byte(pos)
+    if q == '"' || q == '\'' {
+        let is_basic: bool = q == '"'
+        pos += 1u64
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        while pos < n {
+            let c: u8 = s.byte(pos)
+            if c == '\n' || c == '\r' {
+                return .Err("unterminated TOML string")
+            }
+            if is_basic && c == '\\' && pos + 1u64 < n {
+                let e: u8 = s.byte(pos + 1u64)
+                if e == 'n' {
+                    b.push_byte('\n')
+                } else if e == 'r' {
+                    b.push_byte('\r')
+                } else if e == 't' {
+                    b.push_byte('\t')
+                } else if e == '"' {
+                    b.push_byte('"')
+                } else if e == '\\' {
+                    b.push_byte('\\')
+                } else {
+                    b.push_byte(e)
+                }
+                pos += 2u64
+                continue
+            }
+            if c == q {
+                pos += 1u64
+                im_toml_skip_line(s, mut pos)
+                return .Ok(bytes_to_str_lossy(b))
+            }
+            b.push_byte(c)
+            pos += 1u64
+        }
+        return .Err("unterminated TOML string")
+    }
+    // Bare scalar (boolean, number, or inline value ignored if complex).
+    let start: u64 = pos
+    while pos < n && s.byte(pos) != '\n' && s.byte(pos) != '\r' && s.byte(pos) != '#' {
+        pos += 1u64
+    }
+    let val: str = s[start..pos].trim()
+    im_toml_skip_line(s, mut pos)
+    .Ok(move val)
+}
+
+priv fn im_parse_mods_toml(raw: [u8], format_name: str) -> Result<ImUpstreamMeta, str> {
+    let body: [u8] = fuse_strip_bom_bytes(raw)
+    let text: str = try {
+        std.text.from_utf8_slice(body)?
+    } catch {
+        std.Malformed { .. } => return .Err("invalid UTF-8 in ${format_name}"),
+    }
+    let m: ImUpstreamMeta = im_empty_meta(format_name)
+    let root_logo: str = ""
+    let root_display_url: str = ""
+    let root_issues: str = ""
+    let root_license: str = ""
+    let client_side_only: bool = false
+
+    // 0 = root, 1 = first [[mods]], 2 = [[dependencies...]], 3 = other
+    let section: u8 = 0u8
+    let mods_seen: u64 = 0u64
+    let deps: Vec<ImTomlDep> = Vec.new<ImTomlDep>()
+    let has_dep: bool = false
+    let dep_owner: str = ""
+    let dep_mod_id: str = ""
+    let dep_type: str = ""
+    let dep_mandatory: bool = false
+    let dep_side: str = ""
+
+    let n: u64 = text.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        im_toml_skip_hws(text, mut pos)
+        if pos >= n {
+            break
+        }
+        let c: u8 = text.byte(pos)
+        if c == '\n' || c == '\r' || c == '#' {
+            im_toml_skip_line(text, mut pos)
+            continue
+        }
+        if c == '[' {
+            if has_dep {
+                deps.push(ImTomlDep {
+                    owner: dep_owner.clone(),
+                    mod_id: dep_mod_id.clone(),
+                    dep_type: dep_type.clone(),
+                    mandatory: dep_mandatory,
+                    side: dep_side.clone(),
+                })
+                has_dep = false
+            }
+            if pos + 1u64 < n && text.byte(pos + 1u64) == '[' {
+                let hstart: u64 = pos + 2u64
+                let hend: u64 = hstart
+                while hend + 1u64 < n && text.byte(hend) != '\n' {
+                    if text.byte(hend) == ']' && text.byte(hend + 1u64) == ']' {
+                        break
+                    }
+                    hend += 1u64
+                }
+                if hend + 1u64 >= n || text.byte(hend) != ']' || text.byte(hend + 1u64) != ']' {
+                    return .Err("malformed table header in ${format_name}")
+                }
+                let hdr: str = text[hstart..hend].trim()
+                if hdr == "mods" {
+                    mods_seen += 1u64
+                    if mods_seen == 1u64 {
+                        section = 1u8
+                    } else {
+                        m.extra_mods = true
+                        section = 3u8
+                    }
+                } else if hdr == "dependencies" {
+                    section = 2u8
+                    has_dep = true
+                    dep_owner = ""
+                    dep_mod_id = ""
+                    dep_type = ""
+                    dep_mandatory = false
+                    dep_side = ""
+                } else if hdr.starts_with("dependencies.") {
+                    section = 2u8
+                    has_dep = true
+                    dep_owner = im_toml_unquote_ident(hdr[13u64..hdr.len()].clone())
+                    dep_mod_id = ""
+                    dep_type = ""
+                    dep_mandatory = false
+                    dep_side = ""
+                } else {
+                    section = 3u8
+                }
+            } else {
+                section = 3u8
+            }
+            im_toml_skip_line(text, mut pos)
+            continue
+        }
+
+        // Parse `key = value`
+        let kstart: u64 = pos
+        let eq: u64 = pos
+        while eq < n && text.byte(eq) != '=' && text.byte(eq) != '\n' && text.byte(eq) != '\r' && text.byte(eq) != '#' {
+            eq += 1u64
+        }
+        if eq >= n || text.byte(eq) != '=' {
+            im_toml_skip_line(text, mut pos)
+            continue
+        }
+        let key: str = im_toml_unquote_ident(text[kstart..eq].clone())
+        pos = eq + 1u64
+        let val: str = match im_toml_read_value(text, mut pos) {
+            .Ok(v) => move v,
+            .Err(msg) => return .Err("${format_name}: ${msg}"),
+        }
+        let vt: str = val.trim()
+        if section == 0u8 {
+            if key == "license" {
+                root_license = move vt
+            } else if key == "issueTrackerURL" {
+                root_issues = move vt
+            } else if key == "logoFile" {
+                root_logo = move vt
+            } else if key == "displayURL" {
+                root_display_url = move vt
+            } else if key == "clientSideOnly" && vt == "true" {
+                client_side_only = true
+            }
+        } else if section == 1u8 {
+            if key == "modId" {
+                m.id = move vt
+            } else if key == "displayName" {
+                m.name = move vt
+            } else if key == "version" {
+                m.version = move vt
+            } else if key == "description" {
+                m.description = move vt
+            } else if key == "authors" {
+                let parts: Vec<str> = vt.split(",")
+                let pi: u64 = 0u64
+                while pi < parts.len() {
+                    im_push_unique_str(mut m.authors, parts[pi].trim())
+                    pi += 1u64
+                }
+            } else if key == "logoFile" {
+                m.icon = move vt
+            } else if key == "displayURL" {
+                m.homepage = move vt
+            } else if key == "issueTrackerURL" {
+                m.issues = move vt
+            } else if key == "license" {
+                m.license = move vt
+            } else if key == "clientSideOnly" && vt == "true" {
+                client_side_only = true
+            }
+        } else if section == 2u8 && has_dep {
+            if key == "modId" {
+                dep_mod_id = move vt
+            } else if key == "type" {
+                dep_type = ascii_lower_str(vt)
+            } else if key == "mandatory" {
+                dep_mandatory = ascii_lower_str(vt) == "true"
+            } else if key == "side" {
+                dep_side = ascii_lower_str(vt)
+            }
+        }
+    }
+    if has_dep {
+        deps.push(ImTomlDep {
+            owner: dep_owner,
+            mod_id: dep_mod_id,
+            dep_type: dep_type,
+            mandatory: dep_mandatory,
+            side: dep_side,
+        })
+    }
+
+    if root_license.len() > 0u64 {
+        m.license = move root_license
+    }
+    if m.icon.len() == 0u64 && root_logo.len() > 0u64 {
+        m.icon = move root_logo
+    }
+    if m.homepage.len() == 0u64 && root_display_url.len() > 0u64 {
+        m.homepage = move root_display_url
+    }
+    if m.issues.len() == 0u64 && root_issues.len() > 0u64 {
+        m.issues = move root_issues
+    }
+
+    let saw_client: bool = false
+    let saw_server: bool = false
+    let saw_both: bool = false
+    let di: u64 = 0u64
+    while di < deps.len() {
+        let owner_ok: bool = deps[di].owner.len() == 0u64 || deps[di].owner == m.id || mods_seen <= 1u64
+        if owner_ok && deps[di].mod_id.len() > 0u64 {
+            if im_is_platform_dep(deps[di].mod_id) {
+                if deps[di].side == "client" {
+                    saw_client = true
+                } else if deps[di].side == "server" {
+                    saw_server = true
+                } else if deps[di].side == "both" {
+                    saw_both = true
+                }
+            } else if deps[di].dep_type == "required" || deps[di].mandatory {
+                im_push_unique_str(mut m.upstream_deps, deps[di].mod_id)
+            }
+        }
+        di += 1u64
+    }
+    if client_side_only || (saw_client && !saw_server && !saw_both) {
+        m.side = manifest.Side.Client
+    } else if saw_server && !saw_client && !saw_both {
+        m.side = manifest.Side.Server
+    } else {
+        m.side = manifest.Side.Both
+    }
+    .Ok(move m)
+}
+
+// ---------------------------------------------------------------------------
+// JSON upgrade passes (recipes, advancements, loot tables, predicates,
+// item modifiers, tags, and models/item definitions)
+// ---------------------------------------------------------------------------
+
+priv enum ImJsonOutcome {
+    Unchanged,
+    Rewritten(Vec<u8>),
+    Skip(str, str),
+}
+
+priv fn im_find_loader_condition_key(j: ImJson, root: u32, include_bare_conditions: bool) -> Option<str> {
+    if im_j_obj_get(j, root, "fabric:load_conditions").is_some() {
+        return .Some("fabric:load_conditions")
+    }
+    if im_j_obj_get(j, root, "quilt:load_conditions").is_some() {
+        return .Some("quilt:load_conditions")
+    }
+    if im_j_obj_get(j, root, "neoforge:conditions").is_some() {
+        return .Some("neoforge:conditions")
+    }
+    if im_j_obj_get(j, root, "forge:conditions").is_some() {
+        return .Some("forge:conditions")
+    }
+    if include_bare_conditions && im_j_obj_get(j, root, "conditions").is_some() {
+        return .Some("conditions")
+    }
+    .None
+}
+
+priv fn im_scan_nbt_fields(j: ImJson, id: u32, file_rel: str, jpath: str, depth: u64, mut todos: Vec<str>) {
+    if depth > IM_MAX_JSON_DEPTH {
+        return
+    }
+    let k: ImJKind = im_j_kind(j, id)
+    if k == ImJKind.Obj {
+        let keys: Vec<str> = im_j_keys(j, id)
+        let ch: Vec<u32> = im_j_children(j, id)
+        let i: u64 = 0u64
+        while i < keys.len() {
+            let sub: str = if jpath.len() == 0u64 { keys[i].clone() } else { "${jpath}.${keys[i]}" }
+            if keys[i] == "nbt" {
+                im_push_unique_str(mut todos, "${file_rel}: legacy 'nbt' field at '${sub}'; convert to 26.4.1 data components")
+            }
+            im_scan_nbt_fields(j, ch[i], file_rel, sub, depth + 1u64, mut todos)
+            i += 1u64
+        }
+    } else if k == ImJKind.Arr {
+        let ch: Vec<u32> = im_j_children(j, id)
+        let i: u64 = 0u64
+        while i < ch.len() {
+            let sub: str = "${jpath}[${i}]"
+            im_scan_nbt_fields(j, ch[i], file_rel, sub, depth + 1u64, mut todos)
+            i += 1u64
+        }
+    }
+}
+
+priv fn im_upgrade_single_ingredient_node(
+    mut j: ImJson,
+    id: u32,
+    file_rel: str,
+    slot: str,
+    mut changed: bool,
+    mut is_tag_out: bool,
+    mut todos: Vec<str>,
+) {
+    let k: ImJKind = im_j_kind(j, id)
+    if k == ImJKind.Str {
+        let s: str = im_j_str(j, id)
+        if s.len() > 0u64 && s.byte(0u64) == '#' {
+            is_tag_out = true
+            let mapped: str = im_remap_id_or_hash_tag(s, false)
+            if mapped != s {
+                im_j_set_str(mut j, id, mapped)
+                changed = true
+            }
+        } else {
+            let mapped: str = remap_vanilla_26_item_or_block_id(s)
+            if mapped != s {
+                im_j_set_str(mut j, id, mapped)
+                changed = true
+            }
+        }
+        return
+    }
+    if k == ImJKind.Obj {
+        let keys: Vec<str> = im_j_keys(j, id)
+        if keys.len() == 1u64 && keys[0u64] == "item" {
+            if im_j_obj_get_str(j, id, "item") is .Some(s) {
+                let mapped: str = remap_vanilla_26_item_or_block_id(s)
+                im_j_set_str(mut j, id, mapped)
+                changed = true
+                return
+            }
+        }
+        if keys.len() == 1u64 && keys[0u64] == "tag" {
+            if im_j_obj_get_str(j, id, "tag") is .Some(s) {
+                is_tag_out = true
+                let mapped: str = im_remap_tag_id(s)
+                im_j_set_str(mut j, id, "#${mapped}")
+                changed = true
+                return
+            }
+        }
+        if im_j_obj_get(j, id, "tag").is_some() {
+            is_tag_out = true
+        }
+        im_push_unique_str(mut todos, "${file_rel}: ingredient object at '${slot}' has custom or extra fields; convert manually for 26.4.1")
+    }
+}
+
+priv fn im_upgrade_ingredient(
+    mut j: ImJson,
+    id: u32,
+    file_rel: str,
+    slot: str,
+    mut changed: bool,
+    mut todos: Vec<str>,
+) {
+    let k: ImJKind = im_j_kind(j, id)
+    if k == ImJKind.Arr {
+        let ch: Vec<u32> = im_j_children(j, id)
+        let has_tag: bool = false
+        let i: u64 = 0u64
+        while i < ch.len() {
+            let elem_tag: bool = false
+            im_upgrade_single_ingredient_node(mut j, ch[i], file_rel, "${slot}[${i}]", mut changed, mut elem_tag, mut todos)
+            if elem_tag {
+                has_tag = true
+            }
+            i += 1u64
+        }
+        if has_tag {
+            im_push_unique_str(mut todos, "${file_rel}: ingredient list at '${slot}' contains a tag; create a dedicated tag for 26.4.1")
+        }
+        return
+    }
+    let _is_tag: bool = false
+    im_upgrade_single_ingredient_node(mut j, id, file_rel, slot, mut changed, mut _is_tag, mut todos)
+}
+
+priv fn im_is_num_one(j: ImJson, id: u32) -> bool {
+    im_j_kind(j, id) == ImJKind.Num && im_j_str(j, id) == "1"
+}
+
+priv fn im_id_namespace(raw: str) -> str {
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw.byte(i) == ':' {
+            return raw[0u64..i].clone()
+        }
+        i += 1u64
+    }
+    "minecraft"
+}
+
+priv fn im_upgrade_recipe_json(
+    raw: [u8],
+    file_rel: str,
+    self_ns: Vec<str>,
+    mut warnings: Vec<str>,
+    mut todos: Vec<str>,
+) -> ImJsonOutcome {
+    let (j, root): (ImJson, u32) = match im_json_parse(raw) {
+        .Ok(v) => move v,
+        .Err(msg) => {
+            warnings.push("${file_rel}: invalid JSON (${msg}); copied unchanged")
+            im_push_unique_str(mut todos, "${file_rel}: fix invalid JSON (${msg})")
+            return ImJsonOutcome.Unchanged
+        },
+    }
+    if im_j_kind(j, root) != ImJKind.Obj {
+        warnings.push("${file_rel}: expected a JSON object; copied unchanged")
+        im_push_unique_str(mut todos, "${file_rel}: fix recipe JSON (expected an object)")
+        return ImJsonOutcome.Unchanged
+    }
+    if im_find_loader_condition_key(j, root, true) is .Some(ck) {
+        return ImJsonOutcome.Skip("load_condition", "has loader load condition '${ck}'")
+    }
+    let rtype: str = im_j_obj_get_str(j, root, "type") ?? ""
+    if rtype.len() > 0u64 {
+        let rns: str = im_id_namespace(rtype)
+        if rns != "minecraft" {
+            if !im_vec_contains_str(self_ns, rns) {
+                return ImJsonOutcome.Skip("other_mod_recipe", "recipe type '${rtype}' belongs to another mod")
+            }
+            im_scan_nbt_fields(j, root, file_rel, "", 0u64, mut todos)
+            im_push_unique_str(mut todos, "${file_rel}: custom recipe type '${rtype}' kept unchanged; wire a Marrow handler")
+            return ImJsonOutcome.Unchanged
+        }
+    }
+
+    im_scan_nbt_fields(j, root, file_rel, "", 0u64, mut todos)
+
+    let changed: bool = false
+    let is_brewing: bool = rtype == "minecraft:brewing" || rtype == "brewing"
+    let single_fields: [str; 6] = ["ingredient", "template", "base", "addition", "input", "material"]
+    let fi: u64 = 0u64
+    while fi < single_fields.len() {
+        let fname: str = single_fields[fi]
+        if !(is_brewing && fname == "input") {
+            if im_j_obj_get(j, root, fname) is .Some(nid) {
+                im_upgrade_ingredient(mut j, nid, file_rel, fname, mut changed, mut todos)
+            }
+        }
+        fi += 1u64
+    }
+
+    if im_j_obj_get(j, root, "ingredients") is .Some(ings_id) {
+        if im_j_kind(j, ings_id) == ImJKind.Arr {
+            let ch: Vec<u32> = im_j_children(j, ings_id)
+            let i: u64 = 0u64
+            while i < ch.len() {
+                im_upgrade_ingredient(mut j, ch[i], file_rel, "ingredients[${i}]", mut changed, mut todos)
+                i += 1u64
+            }
+        }
+    }
+
+    if im_j_obj_get(j, root, "key") is .Some(key_id) {
+        if im_j_kind(j, key_id) == ImJKind.Obj {
+            let keys: Vec<str> = im_j_keys(j, key_id)
+            let ch: Vec<u32> = im_j_children(j, key_id)
+            let i: u64 = 0u64
+            while i < keys.len() {
+                im_upgrade_ingredient(mut j, ch[i], file_rel, "key.${keys[i]}", mut changed, mut todos)
+                i += 1u64
+            }
+        }
+    }
+
+    // Upgrade `result` and fold optional top-level `count` (stonecutting / cooking).
+    if im_j_obj_get(j, root, "result") is .Some(res_id) {
+        let rk: ImJKind = im_j_kind(j, res_id)
+        let top_count_opt: Option<u32> = im_j_obj_get(j, root, "count")
+        let has_num_top_count: bool = match top_count_opt {
+            .Some(cid) => im_j_kind(j, cid) == ImJKind.Num,
+            .None => false,
+        }
+        if rk == ImJKind.Str {
+            let old_s: str = im_j_str(j, res_id)
+            let mapped: str = remap_vanilla_26_item_or_block_id(old_s)
+            let obj_id: u32 = im_j_make_obj(mut j)
+            let sid: u32 = im_j_make_str(mut j, mapped)
+            im_j_obj_put(mut j, obj_id, "id", sid)
+            if has_num_top_count {
+                if im_j_obj_remove(mut j, root, "count") is .Some(cnt_id) {
+                    if !im_is_num_one(j, cnt_id) {
+                        im_j_obj_put(mut j, obj_id, "count", cnt_id)
+                    }
+                }
+            }
+            im_j_obj_put(mut j, root, "result", obj_id)
+            changed = true
+        } else if rk == ImJKind.Obj {
+            let converted_item_key: bool = false
+            if im_j_obj_get(j, res_id, "id").is_none() {
+                if im_j_obj_get(j, res_id, "item") is .Some(item_nid) {
+                    if im_j_kind(j, item_nid) == ImJKind.Str {
+                        let mapped: str = remap_vanilla_26_item_or_block_id(im_j_str(j, item_nid))
+                        im_j_set_str(mut j, item_nid, mapped)
+                        let _rn: bool = im_j_obj_rename_key(mut j, res_id, "item", "id")
+                        changed = true
+                        converted_item_key = true
+                    }
+                }
+            } else if im_j_obj_get(j, res_id, "id") is .Some(id_nid) {
+                if im_j_kind(j, id_nid) == ImJKind.Str {
+                    let old_s: str = im_j_str(j, id_nid)
+                    let mapped: str = remap_vanilla_26_item_or_block_id(old_s)
+                    if mapped != old_s {
+                        im_j_set_str(mut j, id_nid, mapped)
+                        changed = true
+                    }
+                }
+            }
+            if converted_item_key {
+                if im_j_obj_get(j, res_id, "count") is .Some(rc_id) {
+                    if im_is_num_one(j, rc_id) {
+                        let _rm: Option<u32> = im_j_obj_remove(mut j, res_id, "count")
+                    }
+                }
+            }
+            if has_num_top_count {
+                if im_j_obj_remove(mut j, root, "count") is .Some(cnt_id) {
+                    if im_j_obj_get(j, res_id, "count").is_none() && !im_is_num_one(j, cnt_id) {
+                        im_j_obj_put(mut j, res_id, "count", cnt_id)
+                    }
+                    changed = true
+                }
+            }
+        }
+    }
+
+    if changed {
+        ImJsonOutcome.Rewritten(im_json_format_pretty(j, root))
+    } else {
+        ImJsonOutcome.Unchanged
+    }
+}
+
+priv fn im_upgrade_enchant_list(mut j: ImJson, arr_id: u32, mut changed: bool) {
+    if im_j_kind(j, arr_id) != ImJKind.Arr {
+        return
+    }
+    let ch: Vec<u32> = im_j_children(j, arr_id)
+    let i: u64 = 0u64
+    while i < ch.len() {
+        let el: u32 = ch[i]
+        if im_j_kind(j, el) == ImJKind.Obj {
+            if im_j_obj_get(j, el, "enchantments").is_none() {
+                if im_j_obj_get(j, el, "enchantment") is .Some(en_id) {
+                    if im_j_kind(j, en_id) == ImJKind.Str {
+                        let _rn: bool = im_j_obj_rename_key(mut j, el, "enchantment", "enchantments")
+                        changed = true
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn im_upgrade_item_predicate(
+    mut j: ImJson,
+    id: u32,
+    file_rel: str,
+    mut changed: bool,
+    mut todos: Vec<str>,
+) {
+    if im_j_kind(j, id) != ImJKind.Obj {
+        return
+    }
+    let has_items: bool = im_j_obj_get(j, id, "items").is_some()
+    let has_item: bool = im_j_obj_get(j, id, "item").is_some()
+    let has_tag: bool = im_j_obj_get(j, id, "tag").is_some()
+
+    if !has_items && has_item && !has_tag {
+        if im_j_obj_get(j, id, "item") is .Some(inid) {
+            if im_j_kind(j, inid) == ImJKind.Str {
+                let mapped: str = remap_vanilla_26_item_or_block_id(im_j_str(j, inid))
+                im_j_set_str(mut j, inid, mapped)
+                let _rn: bool = im_j_obj_rename_key(mut j, id, "item", "items")
+                changed = true
+            }
+        }
+    } else if !has_items && has_tag && !has_item {
+        if im_j_obj_get(j, id, "tag") is .Some(tnid) {
+            if im_j_kind(j, tnid) == ImJKind.Str {
+                let mapped: str = im_remap_tag_id(im_j_str(j, tnid))
+                im_j_set_str(mut j, tnid, "#${mapped}")
+                let _rn: bool = im_j_obj_rename_key(mut j, id, "tag", "items")
+                changed = true
+            }
+        }
+    } else if (has_item && has_tag) || (has_items && (has_item || has_tag)) {
+        im_push_unique_str(mut todos, "${file_rel}: item predicate combines 'items'/'item'/'tag'; merge manually for 26.4.1")
+    }
+
+    if im_j_obj_get(j, id, "items") is .Some(items_id) {
+        let ik: ImJKind = im_j_kind(j, items_id)
+        if ik == ImJKind.Str {
+            let old_s: str = im_j_str(j, items_id)
+            let mapped: str = im_remap_id_or_hash_tag(old_s, true)
+            if mapped != old_s {
+                im_j_set_str(mut j, items_id, mapped)
+                changed = true
+            }
+        } else if ik == ImJKind.Arr {
+            let ch: Vec<u32> = im_j_children(j, items_id)
+            let i: u64 = 0u64
+            while i < ch.len() {
+                if im_j_kind(j, ch[i]) == ImJKind.Str {
+                    let old_s: str = im_j_str(j, ch[i])
+                    let mapped: str = im_remap_id_or_hash_tag(old_s, true)
+                    if mapped != old_s {
+                        im_j_set_str(mut j, ch[i], mapped)
+                        changed = true
+                    }
+                }
+                i += 1u64
+            }
+        }
+    }
+
+    // Move legacy `enchantments` array into `predicates["minecraft:enchantments"]`.
+    if im_j_obj_get(j, id, "enchantments") is .Some(enc_id) {
+        if im_j_kind(j, enc_id) == ImJKind.Arr {
+            im_upgrade_enchant_list(mut j, enc_id, mut changed)
+            match im_j_obj_get(j, id, "predicates") {
+                .None => {
+                    let _rm: Option<u32> = im_j_obj_remove(mut j, id, "enchantments")
+                    let pred_id: u32 = im_j_make_obj(mut j)
+                    im_j_obj_put(mut j, pred_id, "minecraft:enchantments", enc_id)
+                    im_j_obj_put(mut j, id, "predicates", pred_id)
+                    changed = true
+                },
+                .Some(pred_id) => {
+                    if im_j_kind(j, pred_id) == ImJKind.Obj && im_j_obj_get(j, pred_id, "minecraft:enchantments").is_none() {
+                        let _rm: Option<u32> = im_j_obj_remove(mut j, id, "enchantments")
+                        im_j_obj_put(mut j, pred_id, "minecraft:enchantments", enc_id)
+                        changed = true
+                    } else {
+                        im_push_unique_str(mut todos, "${file_rel}: item predicate has both 'enchantments' and 'predicates.minecraft:enchantments'; merge manually")
+                    }
+                },
+            }
+        }
+    } else if im_j_obj_get(j, id, "predicates") is .Some(pred_id) {
+        if im_j_kind(j, pred_id) == ImJKind.Obj {
+            if im_j_obj_get(j, pred_id, "minecraft:enchantments") is .Some(enc_id) {
+                im_upgrade_enchant_list(mut j, enc_id, mut changed)
+            }
+        }
+    }
+}
+
+priv fn im_upgrade_block_id_field(mut j: ImJson, id: u32, mut changed: bool) {
+    let k: ImJKind = im_j_kind(j, id)
+    if k == ImJKind.Str {
+        let old_s: str = im_j_str(j, id)
+        let mapped: str = im_remap_id_or_hash_tag(old_s, true)
+        if mapped != old_s {
+            im_j_set_str(mut j, id, mapped)
+            changed = true
+        }
+    } else if k == ImJKind.Arr {
+        let ch: Vec<u32> = im_j_children(j, id)
+        let i: u64 = 0u64
+        while i < ch.len() {
+            if im_j_kind(j, ch[i]) == ImJKind.Str {
+                let old_s: str = im_j_str(j, ch[i])
+                let mapped: str = im_remap_id_or_hash_tag(old_s, true)
+                if mapped != old_s {
+                    im_j_set_str(mut j, ch[i], mapped)
+                    changed = true
+                }
+            }
+            i += 1u64
+        }
+    }
+}
+
+priv fn im_upgrade_equipment_obj(
+    mut j: ImJson,
+    eq_id: u32,
+    file_rel: str,
+    mut changed: bool,
+    mut todos: Vec<str>,
+) {
+    if im_j_kind(j, eq_id) != ImJKind.Obj {
+        return
+    }
+    let slots: [str; 7] = ["head", "chest", "legs", "feet", "mainhand", "offhand", "body"]
+    let i: u64 = 0u64
+    while i < slots.len() {
+        if im_j_obj_get(j, eq_id, slots[i]) is .Some(sid) {
+            im_upgrade_item_predicate(mut j, sid, file_rel, mut changed, mut todos)
+        }
+        i += 1u64
+    }
+}
+
+priv fn im_is_mc_name(raw: str, short_name: str) -> bool {
+    raw == short_name || raw == "minecraft:${short_name}"
+}
+
+priv fn im_walk_loot_and_predicates(
+    mut j: ImJson,
+    id: u32,
+    file_rel: str,
+    depth: u64,
+    mut changed: bool,
+    mut todos: Vec<str>,
+) {
+    if depth > IM_MAX_JSON_DEPTH {
+        return
+    }
+    let k: ImJKind = im_j_kind(j, id)
+    if k == ImJKind.Arr {
+        let ch: Vec<u32> = im_j_children(j, id)
+        let i: u64 = 0u64
+        while i < ch.len() {
+            im_walk_loot_and_predicates(mut j, ch[i], file_rel, depth + 1u64, mut changed, mut todos)
+            i += 1u64
+        }
+        return
+    }
+    if k != ImJKind.Obj {
+        return
+    }
+
+    // Condition / function / entry discriminator keys (`condition`, `function`, or 26.4 `type`).
+    let disc_keys: [str; 3] = ["condition", "function", "type"]
+    let di: u64 = 0u64
+    while di < disc_keys.len() {
+        let dk: str = disc_keys[di]
+        if im_j_obj_get(j, id, dk) is .Some(dnid) {
+            if im_j_kind(j, dnid) == ImJKind.Str {
+                let dv: str = im_j_str(j, dnid)
+                if (dk == "condition" || dk == "type") && im_is_mc_name(dv, "alternative") {
+                    im_j_set_str(mut j, dnid, "minecraft:any_of")
+                    changed = true
+                } else if (dk == "condition" || dk == "type") && im_is_mc_name(dv, "random_chance_with_looting") {
+                    im_push_unique_str(mut todos, "${file_rel}: uses removed condition 'minecraft:random_chance_with_looting'; convert to 'minecraft:random_chance_with_enchanted_bonus'")
+                } else if (dk == "condition" || dk == "type") && im_is_mc_name(dv, "match_tool") {
+                    if im_j_obj_get(j, id, "predicate") is .Some(pid) {
+                        im_upgrade_item_predicate(mut j, pid, file_rel, mut changed, mut todos)
+                    }
+                } else if (dk == "condition" || dk == "type") && im_is_mc_name(dv, "block_state_property") {
+                    if im_j_obj_get(j, id, "block") is .Some(bid) {
+                        im_upgrade_block_id_field(mut j, bid, mut changed)
+                    }
+                } else if (dk == "function" || dk == "type") && im_is_mc_name(dv, "looting_enchant") {
+                    im_j_set_str(mut j, dnid, "minecraft:enchanted_count_increase")
+                    if im_j_obj_get(j, id, "enchantment").is_none() {
+                        let enc_str: u32 = im_j_make_str(mut j, "minecraft:looting")
+                        im_j_obj_put(mut j, id, "enchantment", enc_str)
+                    }
+                    changed = true
+                } else if (dk == "function" || dk == "type") && im_is_mc_name(dv, "set_nbt") {
+                    im_push_unique_str(mut todos, "${file_rel}: uses removed function 'minecraft:set_nbt'; convert to 'minecraft:set_components' or 'minecraft:set_custom_data'")
+                } else if (dk == "function" || dk == "type") && im_is_mc_name(dv, "copy_nbt") {
+                    im_push_unique_str(mut todos, "${file_rel}: uses removed function 'minecraft:copy_nbt'; convert to 'minecraft:copy_components' or 'minecraft:copy_custom_data'")
+                } else if dk == "type" && im_is_mc_name(dv, "item") {
+                    if im_j_obj_get(j, id, "name") is .Some(nnid) {
+                        if im_j_kind(j, nnid) == ImJKind.Str {
+                            let old_s: str = im_j_str(j, nnid)
+                            let mapped: str = remap_vanilla_26_item_or_block_id(old_s)
+                            if mapped != old_s {
+                                im_j_set_str(mut j, nnid, mapped)
+                                changed = true
+                            }
+                        }
+                    }
+                } else if dk == "type" && im_is_mc_name(dv, "tag") {
+                    if im_j_obj_get(j, id, "name") is .Some(nnid) {
+                        if im_j_kind(j, nnid) == ImJKind.Str {
+                            let old_s: str = im_j_str(j, nnid)
+                            let mapped: str = im_remap_tag_id(old_s)
+                            if mapped != old_s {
+                                im_j_set_str(mut j, nnid, mapped)
+                                changed = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        di += 1u64
+    }
+
+    if im_j_obj_get(j, id, "equipment") is .Some(eq_id) {
+        im_upgrade_equipment_obj(mut j, eq_id, file_rel, mut changed, mut todos)
+    }
+    if im_j_obj_get(j, id, "minecraft:equipment") is .Some(meq_id) {
+        im_upgrade_equipment_obj(mut j, meq_id, file_rel, mut changed, mut todos)
+    }
+
+    let ch: Vec<u32> = im_j_children(j, id)
+    let i: u64 = 0u64
+    while i < ch.len() {
+        im_walk_loot_and_predicates(mut j, ch[i], file_rel, depth + 1u64, mut changed, mut todos)
+        i += 1u64
+    }
+}
+
+priv fn im_strip_adv_background(raw: str) -> str {
+    let colon: u64 = 0u64
+    let has_colon: bool = false
+    while colon < raw.len() {
+        if raw.byte(colon) == ':' {
+            has_colon = true
+            break
+        }
+        colon += 1u64
+    }
+    let pfx: str = if has_colon { raw[0u64..(colon + 1u64)].clone() } else { "" }
+    let path: str = if has_colon { raw[(colon + 1u64)..raw.len()].clone() } else { raw.clone() }
+    let p1: str = if path.starts_with("textures/") {
+        path[9u64..path.len()].clone()
+    } else {
+        move path
+    }
+    let p2: str = if p1.ends_with(".png") && p1.len() > 4u64 {
+        p1[0u64..(p1.len() - 4u64)].clone()
+    } else {
+        move p1
+    }
+    "${pfx}${p2}"
+}
+
+priv fn im_upgrade_advancement_json(
+    raw: [u8],
+    file_rel: str,
+    mut warnings: Vec<str>,
+    mut todos: Vec<str>,
+) -> ImJsonOutcome {
+    let (j, root): (ImJson, u32) = match im_json_parse(raw) {
+        .Ok(v) => move v,
+        .Err(msg) => {
+            warnings.push("${file_rel}: invalid JSON (${msg}); copied unchanged")
+            im_push_unique_str(mut todos, "${file_rel}: fix invalid JSON (${msg})")
+            return ImJsonOutcome.Unchanged
+        },
+    }
+    if im_j_kind(j, root) != ImJKind.Obj {
+        warnings.push("${file_rel}: expected a JSON object; copied unchanged")
+        im_push_unique_str(mut todos, "${file_rel}: fix advancement JSON (expected an object)")
+        return ImJsonOutcome.Unchanged
+    }
+    if im_find_loader_condition_key(j, root, false) is .Some(ck) {
+        return ImJsonOutcome.Skip("load_condition", "has loader load condition '${ck}'")
+    }
+
+    im_scan_nbt_fields(j, root, file_rel, "", 0u64, mut todos)
+    let changed: bool = false
+
+    if im_j_obj_get(j, root, "display") is .Some(disp_id) {
+        if im_j_kind(j, disp_id) == ImJKind.Obj {
+            if im_j_obj_get(j, disp_id, "icon") is .Some(icon_id) {
+                if im_j_kind(j, icon_id) == ImJKind.Obj {
+                    if im_j_obj_get(j, icon_id, "id").is_none() {
+                        if im_j_obj_get(j, icon_id, "item") is .Some(inid) {
+                            if im_j_kind(j, inid) == ImJKind.Str {
+                                let mapped: str = remap_vanilla_26_item_or_block_id(im_j_str(j, inid))
+                                im_j_set_str(mut j, inid, mapped)
+                                let _rn: bool = im_j_obj_rename_key(mut j, icon_id, "item", "id")
+                                changed = true
+                            }
+                        }
+                    } else if im_j_obj_get(j, icon_id, "id") is .Some(id_nid) {
+                        if im_j_kind(j, id_nid) == ImJKind.Str {
+                            let old_s: str = im_j_str(j, id_nid)
+                            let mapped: str = remap_vanilla_26_item_or_block_id(old_s)
+                            if mapped != old_s {
+                                im_j_set_str(mut j, id_nid, mapped)
+                                changed = true
+                            }
+                        }
+                    }
+                }
+            }
+            if im_j_obj_get(j, disp_id, "background") is .Some(bg_id) {
+                if im_j_kind(j, bg_id) == ImJKind.Str {
+                    let old_bg: str = im_j_str(j, bg_id)
+                    let new_bg: str = im_strip_adv_background(old_bg)
+                    if new_bg != old_bg {
+                        im_j_set_str(mut j, bg_id, new_bg)
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+
+    if im_j_obj_get(j, root, "criteria") is .Some(crit_id) {
+        if im_j_kind(j, crit_id) == ImJKind.Obj {
+            let cch: Vec<u32> = im_j_children(j, crit_id)
+            let ci: u64 = 0u64
+            while ci < cch.len() {
+                let entry_id: u32 = cch[ci]
+                if im_j_kind(j, entry_id) == ImJKind.Obj {
+                    let trig: str = im_j_obj_get_str(j, entry_id, "trigger") ?? ""
+                    if im_j_obj_get(j, entry_id, "conditions") is .Some(cond_id) {
+                        if im_j_kind(j, cond_id) == ImJKind.Obj {
+                            if im_is_mc_name(trig, "recipe_unlocked")
+                                && im_j_obj_get(j, cond_id, "recipes").is_none()
+                                && im_j_obj_get(j, cond_id, "recipe").is_some()
+                            {
+                                let _rn: bool = im_j_obj_rename_key(mut j, cond_id, "recipe", "recipes")
+                                changed = true
+                            }
+                            let single_item_keys: [str; 4] = ["item", "rod", "projectile", "fired_from_weapon"]
+                            let si: u64 = 0u64
+                            while si < single_item_keys.len() {
+                                if im_j_obj_get(j, cond_id, single_item_keys[si]) is .Some(ipid) {
+                                    im_upgrade_item_predicate(mut j, ipid, file_rel, mut changed, mut todos)
+                                }
+                                si += 1u64
+                            }
+                            let list_item_keys: [str; 2] = ["items", "ingredients"]
+                            let li: u64 = 0u64
+                            while li < list_item_keys.len() {
+                                if im_j_obj_get(j, cond_id, list_item_keys[li]) is .Some(arr_id) {
+                                    if im_j_kind(j, arr_id) == ImJKind.Arr {
+                                        let ach: Vec<u32> = im_j_children(j, arr_id)
+                                        let ai: u64 = 0u64
+                                        while ai < ach.len() {
+                                            im_upgrade_item_predicate(mut j, ach[ai], file_rel, mut changed, mut todos)
+                                            ai += 1u64
+                                        }
+                                    }
+                                }
+                                li += 1u64
+                            }
+                            if im_j_obj_get(j, cond_id, "block") is .Some(bid) {
+                                im_upgrade_block_id_field(mut j, bid, mut changed)
+                            }
+                            if im_j_obj_get(j, cond_id, "blocks") is .Some(bsid) {
+                                im_upgrade_block_id_field(mut j, bsid, mut changed)
+                            }
+                        }
+                    }
+                }
+                ci += 1u64
+            }
+        }
+    }
+
+    im_walk_loot_and_predicates(mut j, root, file_rel, 0u64, mut changed, mut todos)
+
+    if changed {
+        ImJsonOutcome.Rewritten(im_json_format_pretty(j, root))
+    } else {
+        ImJsonOutcome.Unchanged
+    }
+}
+
+priv fn im_upgrade_loot_like_json(
+    raw: [u8],
+    file_rel: str,
+    mut warnings: Vec<str>,
+    mut todos: Vec<str>,
+) -> ImJsonOutcome {
+    let (j, root): (ImJson, u32) = match im_json_parse(raw) {
+        .Ok(v) => move v,
+        .Err(msg) => {
+            warnings.push("${file_rel}: invalid JSON (${msg}); copied unchanged")
+            im_push_unique_str(mut todos, "${file_rel}: fix invalid JSON (${msg})")
+            return ImJsonOutcome.Unchanged
+        },
+    }
+    let rk: ImJKind = im_j_kind(j, root)
+    if rk != ImJKind.Obj && rk != ImJKind.Arr {
+        warnings.push("${file_rel}: expected a JSON object or array; copied unchanged")
+        im_push_unique_str(mut todos, "${file_rel}: fix JSON (expected an object or array)")
+        return ImJsonOutcome.Unchanged
+    }
+    if rk == ImJKind.Obj {
+        if im_find_loader_condition_key(j, root, false) is .Some(ck) {
+            return ImJsonOutcome.Skip("load_condition", "has loader load condition '${ck}'")
+        }
+    }
+    im_scan_nbt_fields(j, root, file_rel, "", 0u64, mut todos)
+    let changed: bool = false
+    im_walk_loot_and_predicates(mut j, root, file_rel, 0u64, mut changed, mut todos)
+    if changed {
+        ImJsonOutcome.Rewritten(im_json_format_pretty(j, root))
+    } else {
+        ImJsonOutcome.Unchanged
+    }
+}
+
+priv fn im_upgrade_tag_json(
+    raw: [u8],
+    file_rel: str,
+    is_item_or_block_tag: bool,
+    mut warnings: Vec<str>,
+    mut todos: Vec<str>,
+) -> ImJsonOutcome {
+    let (j, root): (ImJson, u32) = match im_json_parse(raw) {
+        .Ok(v) => move v,
+        .Err(msg) => {
+            warnings.push("${file_rel}: invalid JSON (${msg}); copied unchanged")
+            im_push_unique_str(mut todos, "${file_rel}: fix invalid JSON (${msg})")
+            return ImJsonOutcome.Unchanged
+        },
+    }
+    if im_j_kind(j, root) != ImJKind.Obj {
+        warnings.push("${file_rel}: expected a JSON object; copied unchanged")
+        im_push_unique_str(mut todos, "${file_rel}: fix tag JSON (expected an object)")
+        return ImJsonOutcome.Unchanged
+    }
+    if im_find_loader_condition_key(j, root, false) is .Some(ck) {
+        return ImJsonOutcome.Skip("load_condition", "has loader load condition '${ck}'")
+    }
+    let changed: bool = false
+    if im_j_obj_get(j, root, "values") is .Some(vals_id) {
+        if im_j_kind(j, vals_id) == ImJKind.Arr {
+            let ch: Vec<u32> = im_j_children(j, vals_id)
+            let i: u64 = 0u64
+            while i < ch.len() {
+                let el: u32 = ch[i]
+                let ek: ImJKind = im_j_kind(j, el)
+                if ek == ImJKind.Str {
+                    let old_s: str = im_j_str(j, el)
+                    let mapped: str = im_remap_id_or_hash_tag(old_s, is_item_or_block_tag)
+                    if mapped != old_s {
+                        im_j_set_str(mut j, el, mapped)
+                        changed = true
+                    }
+                } else if ek == ImJKind.Obj {
+                    if im_j_obj_get(j, el, "id") is .Some(id_nid) {
+                        if im_j_kind(j, id_nid) == ImJKind.Str {
+                            let old_s: str = im_j_str(j, id_nid)
+                            let mapped: str = im_remap_id_or_hash_tag(old_s, is_item_or_block_tag)
+                            if mapped != old_s {
+                                im_j_set_str(mut j, id_nid, mapped)
+                                changed = true
+                            }
+                        }
+                    }
+                }
+                i += 1u64
+            }
+        }
+    }
+    if changed {
+        ImJsonOutcome.Rewritten(im_json_format_pretty(j, root))
+    } else {
+        ImJsonOutcome.Unchanged
+    }
+}
+
+priv fn im_norm_model_ref(raw: str) -> str {
+    if raw.contains(":") {
+        raw.clone()
+    } else {
+        "minecraft:${raw}"
+    }
+}
+
+priv fn im_block_model_parent_target(raw: str) -> Option<str> {
+    let .Some((ns, path)) = car_parse_res_loc(raw, "minecraft") else {
+        return .None
+    }
+    if path.starts_with("block/") && path.len() > 6u64 {
+        return .Some("${ns}:${path}")
+    }
+    .None
+}
+
+priv fn im_format_item_def_json(model_ref: str) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64 + model_ref.len())
+    b.push_str("{\n  \"model\": {\n    \"type\": \"minecraft:model\",\n    \"model\": ")
+    json_push_str(mut b, model_ref)
+    b.push_str("\n  }\n}\n")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+// ---------------------------------------------------------------------------
+// Input indexing (folder or .jar/.zip) with strict safety guards
+// ---------------------------------------------------------------------------
+
+priv struct ImInputEntry {
+    pub rel: str
+    pub zip_idx: u64
+    pub disk_path: str
+    pub size: u64
+}
+
+priv struct ImInputSource {
+    pub is_zip: bool
+    pub zip_raw: Vec<u8>
+    pub zip_entries: Vec<zip.ZipEntry>
+    pub entries: Vec<ImInputEntry>
+    pub bytes_read: u64
+}
+
+priv fn im_should_skip_repo_dir(name: str, in_pack_tree: bool) -> bool {
+    let low: str = ascii_lower_str(name)
+    if low == ".git" || low == ".gradle" || low == ".idea" || low == ".vscode" || low == "node_modules" {
+        return true
+    }
+    if !in_pack_tree && (low == "build" || low == "target" || low == "run" || low == ".github") {
+        return true
+    }
+    false
+}
+
+priv fn im_walk_folder_rec(
+    root_dir: str,
+    rel_prefix: str,
+    depth: u64,
+    in_pack_tree: bool,
+    mut out: Vec<ImInputEntry>,
+) -> Result<(), str> needs { std.sys.Fs } {
+    if depth > IM_MAX_DIR_DEPTH {
+        return .Err("input folder exceeds maximum directory depth (${IM_MAX_DIR_DEPTH})")
+    }
+    let cur: str = if rel_prefix.len() == 0u64 { root_dir.clone() } else { pjoin(root_dir, rel_prefix) }
+    let list: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(cur)?
+    } catch {
+        std.sys.IoError { .. } => return .Err("cannot list directory '${im_sanitize_diag(cur)}'"),
+    }
+    let names: Vec<str> = Vec.with_capacity<str>(list.len())
+    let ni: u64 = 0u64
+    while ni < list.len() {
+        names.push(list[ni].name.clone())
+        ni += 1u64
+    }
+    names.sort()
+
+    let i: u64 = 0u64
+    while i < names.len() {
+        let nm: str = names[i].clone()
+        if nm == "." || nm == ".." || nm.len() == 0u64 {
+            i += 1u64
+            continue
+        }
+        let rel: str = if rel_prefix.len() == 0u64 { nm.clone() } else { "${rel_prefix}/${nm}" }
+        let full: str = pjoin(cur, nm)
+        let st: std.sys.Stat = match parity_lstat_res(full) {
+            .Ok(s) => s,
+            .Err(_) => return .Err("cannot inspect input entry '${im_sanitize_diag(rel)}'"),
+        }
+        if st.kind == std.sys.FileKind.Symlink {
+            return .Err("symlink rejected in input folder: '${im_sanitize_diag(rel)}'")
+        }
+        if st.kind == std.sys.FileKind.Dir {
+            if !im_should_skip_repo_dir(nm, in_pack_tree) {
+                let nm_low: str = ascii_lower_str(nm)
+                let next_pack: bool = in_pack_tree || nm_low == "assets" || nm_low == "data"
+                match im_walk_folder_rec(root_dir, rel, depth + 1u64, next_pack, mut out) {
+                    .Ok(()) => (),
+                    .Err(msg) => return .Err(move msg),
+                }
+            }
+        } else if st.kind == std.sys.FileKind.File {
+            let rb: [u8] = rel
+            if !zip.is_safe_rel_path(rb) {
+                return .Err("unsafe path rejected in input folder: '${im_sanitize_diag(rel)}'")
+            }
+            if out.len() >= IM_MAX_ENTRIES.to_u64() {
+                return .Err("input folder exceeds maximum entry count (${IM_MAX_ENTRIES})")
+            }
+            out.push(ImInputEntry {
+                rel: move rel,
+                zip_idx: 0u64,
+                disk_path: move full,
+                size: st.len,
+            })
+        } else {
+            return .Err("unsupported special file rejected in input folder: '${im_sanitize_diag(rel)}'")
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn im_open_input(input_path: str) -> Result<ImInputSource, str> needs { std.sys.Fs } {
+    let st: std.sys.Stat = match parity_lstat_res(input_path) {
+        .Ok(s) => s,
+        .Err(_) => return .Err("input path not found or unreadable: '${im_sanitize_diag(input_path)}'"),
+    }
+    if st.kind == std.sys.FileKind.Symlink {
+        return .Err("input path cannot be a symlink: '${im_sanitize_diag(input_path)}'")
+    }
+    if st.kind == std.sys.FileKind.Dir {
+        let entries: Vec<ImInputEntry> = Vec.new<ImInputEntry>()
+        match im_walk_folder_rec(input_path, "", 0u64, false, mut entries) {
+            .Ok(()) => (),
+            .Err(msg) => return .Err(move msg),
+        }
+        return .Ok(ImInputSource {
+            is_zip: false,
+            zip_raw: Vec.new<u8>(),
+            zip_entries: Vec.new<zip.ZipEntry>(),
+            entries: move entries,
+            bytes_read: 0u64,
+        })
+    }
+    if st.kind != std.sys.FileKind.File {
+        return .Err("input path must be a directory or a .jar/.zip archive")
+    }
+    let ip_raw: [u8] = input_path
+    let is_jar: bool = prim.has_ext_ci(ip_raw, ".jar")
+    let is_zip_ext: bool = prim.has_ext_ci(ip_raw, ".zip")
+    if !is_jar && !is_zip_ext {
+        return .Err("input file must have a .jar or .zip extension")
+    }
+    if st.len > IM_MAX_ARCHIVE_BYTES {
+        return .Err("input archive exceeds maximum size (${IM_MAX_ARCHIVE_BYTES} bytes)")
+    }
+    let .Some(raw) = fs_read_bytes(input_path) else {
+        return .Err("cannot read archive: '${im_sanitize_diag(input_path)}'")
+    }
+    let arch: zip.ZipArchive = try {
+        zip.open_zip(raw.view_of(), IM_MAX_ENTRIES, IM_MAX_TOTAL_UNCOMP)?
+    } catch {
+        e => return .Err(format_zip_err(e)),
+    }
+
+    let entries: Vec<ImInputEntry> = Vec.with_capacity<ImInputEntry>(arch.entries.len())
+    let ratio: u64 = IM_MAX_RATIO.to_u64()
+    let i: u64 = 0u64
+    while i < arch.entries.len() {
+        let e: zip.ZipEntry = arch.entries[i]
+        let nb: [u8] = zip.entry_name(raw.view_of(), e)
+        let unix_type: u32 = (e.ext_attrs >> 16u32) & 0xF000u32
+        if e.is_symlink || unix_type == 0xA000u32 {
+            return .Err("ZIP symlink entry rejected: '${im_sanitize_diag_bytes(nb)}'")
+        }
+        if !zip.is_safe_rel_path(nb) {
+            return .Err("unsafe ZIP entry path rejected: '${im_sanitize_diag_bytes(nb)}'")
+        }
+        if e.uncomp_size > IM_MAX_ENTRY_BYTES {
+            return .Err("ZIP entry exceeds maximum uncompressed size: '${im_sanitize_diag_bytes(nb)}'")
+        }
+        if e.comp_size == 0u64 {
+            if e.uncomp_size > 0u64 {
+                return .Err("ZIP entry exceeds maximum compression ratio: '${im_sanitize_diag_bytes(nb)}'")
+            }
+        } else if e.comp_size <= std.u64.MAX / ratio && e.uncomp_size > e.comp_size * ratio {
+            return .Err("ZIP entry exceeds maximum compression ratio: '${im_sanitize_diag_bytes(nb)}'")
+        }
+        if !e.is_dir {
+            let name: str = try {
+                std.text.from_utf8_slice(nb)?
+            } catch {
+                std.Malformed { .. } => return .Err("invalid UTF-8 ZIP entry path rejected"),
+            }
+            entries.push(ImInputEntry {
+                rel: move name,
+                zip_idx: i,
+                disk_path: "",
+                size: e.uncomp_size,
+            })
+        }
+        i += 1u64
+    }
+
+    // For source `.zip` archives with one single wrapper folder (e.g. `mod-main/...`),
+    // strip that wrapper prefix cleanly.
+    if is_zip_ext && entries.len() > 0u64 {
+        let first_rel: str = entries[0u64].rel.clone()
+        let slash: u64 = 0u64
+        while slash < first_rel.len() && first_rel.byte(slash) != '/' {
+            slash += 1u64
+        }
+        if slash > 0u64 && slash + 1u64 < first_rel.len() {
+            let top: str = first_rel[0u64..slash].clone()
+            let top_low: str = ascii_lower_str(top)
+            if !im_is_known_wrapper_exempt(top_low) {
+                let pfx: str = "${top}/"
+                let all_match: bool = true
+                let wi: u64 = 0u64
+                while wi < entries.len() {
+                    if !entries[wi].rel.starts_with(pfx) || entries[wi].rel.len() <= pfx.len() {
+                        all_match = false
+                        break
+                    }
+                    wi += 1u64
+                }
+                if all_match {
+                    let si: u64 = 0u64
+                    while si < entries.len() {
+                        let old_rel: str = entries[si].rel.clone()
+                        let zi: u64 = entries[si].zip_idx
+                        let sz: u64 = entries[si].size
+                        let _ = try {
+                            let _old: ImInputEntry = entries.replace(si, ImInputEntry {
+                                rel: old_rel[pfx.len()..old_rel.len()].clone(),
+                                zip_idx: zi,
+                                disk_path: "",
+                                size: sz,
+                            })?
+                            true
+                        } catch {
+                            std.NotFound { .. } => false,
+                        }
+                        si += 1u64
+                    }
+                }
+            }
+        }
+    }
+
+    entries.sort_by(|a: ImInputEntry, b: ImInputEntry| -> Ordering {
+        a.rel.cmp(b.rel)
+    })
+
+    .Ok(ImInputSource {
+        is_zip: true,
+        zip_raw: move raw,
+        zip_entries: move arch.entries,
+        entries: move entries,
+        bytes_read: 0u64,
+    })
+}
+
+priv fn im_read_entry(mut src: ImInputSource, entry_idx: u64, max_bytes: u64) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    let rel: str = src.entries[entry_idx].rel.clone()
+    let sz: u64 = src.entries[entry_idx].size
+    if im_is_forbidden_code_or_binary(rel) {
+        return .Err("refused to read forbidden code/binary entry '${im_sanitize_diag(rel)}'")
+    }
+    if sz > max_bytes || sz > IM_MAX_ENTRY_BYTES {
+        return .Err("entry exceeds maximum size: '${im_sanitize_diag(rel)}'")
+    }
+    if sz > IM_MAX_TOTAL_UNCOMP - src.bytes_read {
+        return .Err("input exceeds maximum total uncompressed byte limit (${IM_MAX_TOTAL_UNCOMP})")
+    }
+    if src.is_zip {
+        let ze: zip.ZipEntry = src.zip_entries[src.entries[entry_idx].zip_idx]
+        let data: Vec<u8> = try {
+            zip.read_entry(src.zip_raw.view_of(), ze, max_bytes, IM_MAX_RATIO)?
+        } catch {
+            e => return .Err("${im_sanitize_diag(rel)}: ${format_zip_err(e)}"),
+        }
+        src.bytes_read += data.len()
+        return .Ok(move data)
+    }
+    let dp: str = src.entries[entry_idx].disk_path.clone()
+    match parity_lstat_res(dp) {
+        .Ok(st) => {
+            if st.kind != std.sys.FileKind.File {
+                return .Err("refused non-regular file or symlink: '${im_sanitize_diag(rel)}'")
+            }
+            if st.len > max_bytes {
+                return .Err("entry exceeds maximum size: '${im_sanitize_diag(rel)}'")
+            }
+        },
+        .Err(_) => return .Err("cannot stat '${im_sanitize_diag(rel)}'"),
+    }
+    let .Some(data) = fs_read_bytes(dp) else {
+        return .Err("cannot read '${im_sanitize_diag(rel)}'")
+    }
+    if data.len() > max_bytes || data.len() > IM_MAX_TOTAL_UNCOMP - src.bytes_read {
+        return .Err("input exceeds maximum allowed byte limit while reading '${im_sanitize_diag(rel)}'")
+    }
+    src.bytes_read += data.len()
+    .Ok(move data)
+}
+
+// ---------------------------------------------------------------------------
+// Scaffold generation (marrow.blood, README.md)
+// ---------------------------------------------------------------------------
+
+priv fn im_gen_manifest(
+    mod_id: str,
+    name: str,
+    version: str,
+    side: manifest.Side,
+    description: str,
+    license: str,
+    authors: Vec<str>,
+    icon: str,
+    homepage: str,
+    repo: str,
+    issues: str,
+    namespaces: Vec<str>,
+) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64)
+    b.push_str("Mod {\n")
+    b.push_str("    id: ")
+    im_push_manifest_str(mut b, mod_id)
+    b.push_str("\n    name: ")
+    im_push_manifest_str(mut b, name)
+    b.push_str("\n    version: ")
+    im_push_manifest_str(mut b, version)
+    b.push_str("\n    sdk: ")
+    im_push_manifest_str(mut b, "^${wire.MARROW_VERSION}")
+    b.push_str("\n    side: .")
+    b.push_str(manifest.side_name(side))
+    b.push_str("\n    mc: [")
+    im_push_manifest_str(mut b, IM_TARGET_MC)
+    b.push_byte(']')
+    if description.len() > 0u64 {
+        b.push_str("\n    description: ")
+        im_push_manifest_str(mut b, description)
+    }
+    if license.len() > 0u64 {
+        b.push_str("\n    license: ")
+        im_push_manifest_str(mut b, license)
+    }
+    if authors.len() > 0u64 {
+        b.push_str("\n    authors: [")
+        let i: u64 = 0u64
+        while i < authors.len() {
+            if i > 0u64 {
+                b.push_str(", ")
+            }
+            im_push_manifest_str(mut b, authors[i])
+            i += 1u64
+        }
+        b.push_byte(']')
+    }
+    if icon.len() > 0u64 {
+        b.push_str("\n    icon: ")
+        im_push_manifest_str(mut b, icon)
+    }
+    if homepage.len() > 0u64 {
+        b.push_str("\n    homepage: ")
+        im_push_manifest_str(mut b, homepage)
+    }
+    if repo.len() > 0u64 {
+        b.push_str("\n    repo: ")
+        im_push_manifest_str(mut b, repo)
+    }
+    if issues.len() > 0u64 {
+        b.push_str("\n    issues: ")
+        im_push_manifest_str(mut b, issues)
+    }
+    if namespaces.len() > 0u64 {
+        b.push_str("\n    namespaces: [")
+        let i: u64 = 0u64
+        while i < namespaces.len() {
+            if i > 0u64 {
+                b.push_str(", ")
+            }
+            im_push_manifest_str(mut b, namespaces[i])
+            i += 1u64
+        }
+        b.push_byte(']')
+    }
+    b.push_str("\n    caps: []\n")
+    b.push_str("    hooks: [.Init]\n")
+    b.push_str("    deps: []\n")
+    b.push_str("}\n")
+    bytes_to_str_lossy(b)
+}
+
+priv fn im_gen_readme(
+    name: str,
+    mod_id: str,
+    upstream_id: str,
+    version: str,
+    license: str,
+    authors: Vec<str>,
+    homepage: str,
+    repo: str,
+    issues: str,
+    license_files: Vec<str>,
+    todos: Vec<str>,
+) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(768u64)
+    b.push_str("# ")
+    b.push_str(im_collapse_ws(name))
+    b.push_str(" (Unofficial Marrow Port)\n\n")
+    b.push_str("This is an **unofficial Marrow port** of **")
+    b.push_str(im_collapse_ws(name))
+    b.push_str("** (`")
+    b.push_str(im_collapse_ws(if upstream_id.len() > 0u64 { upstream_id } else { mod_id }))
+    b.push_str("` ")
+    b.push_str(im_collapse_ws(version))
+    b.push_str(") for standalone Minecraft ")
+    b.push_str(IM_TARGET_MC)
+    b.push_str(", scaffolded statically with `marrow import`. No upstream bytecode, source code, or scripts were copied or executed.\n\n")
+    b.push_str("## Attribution and license\n\n")
+    if authors.len() > 0u64 {
+        b.push_str("- **Original authors:** ")
+        let i: u64 = 0u64
+        while i < authors.len() {
+            if i > 0u64 {
+                b.push_str(", ")
+            }
+            b.push_str(im_collapse_ws(authors[i]))
+            i += 1u64
+        }
+        b.push_byte('\n')
+    } else {
+        b.push_str("- **Original authors:** Not listed in upstream manifest (add before publishing).\n")
+    }
+    if license.len() > 0u64 {
+        b.push_str("- **Upstream license:** `")
+        b.push_str(im_collapse_ws(license))
+        b.push_str("`\n")
+    } else {
+        b.push_str("- **Upstream license:** Not declared in upstream manifest (verify before publishing).\n")
+    }
+    if license_files.len() > 0u64 {
+        b.push_str("- **Preserved license/notice files:** ")
+        let i: u64 = 0u64
+        while i < license_files.len() {
+            if i > 0u64 {
+                b.push_str(", ")
+            }
+            b.push_byte('`')
+            b.push_str(license_files[i])
+            b.push_byte('`')
+            i += 1u64
+        }
+        b.push_byte('\n')
+    }
+    if homepage.len() > 0u64 {
+        b.push_str("- **Upstream homepage:** ")
+        b.push_str(im_collapse_ws(homepage))
+        b.push_byte('\n')
+    }
+    if repo.len() > 0u64 {
+        b.push_str("- **Upstream source:** ")
+        b.push_str(im_collapse_ws(repo))
+        b.push_byte('\n')
+    }
+    if issues.len() > 0u64 {
+        b.push_str("- **Upstream issues:** ")
+        b.push_str(im_collapse_ws(issues))
+        b.push_byte('\n')
+    }
+    b.push_str("\n## Next steps\n\n")
+    b.push_str("1. Implement mod behavior and content registration in `lib.blood` and declare needed `caps` and `hooks` in `marrow.blood`.\n")
+    b.push_str("2. Run `marrow check .` to verify the manifest, asset references, and data files.\n")
+    if todos.len() > 0u64 {
+        b.push_str("3. Resolve the manual items below:\n\n")
+        let ti: u64 = 0u64
+        while ti < todos.len() {
+            b.push_str("- ")
+            b.push_str(im_collapse_ws(todos[ti]))
+            b.push_byte('\n')
+            ti += 1u64
+        }
+    }
+    bytes_to_str_lossy(b)
+}
+
+// ---------------------------------------------------------------------------
+// Core import pipeline
+// ---------------------------------------------------------------------------
+
+priv struct ImPackCandidate {
+    pub priority: u32
+    pub src_rel: str
+    pub inner_rel: str
+    pub entry_idx: u64
+}
+
+priv struct ImMergedPack {
+    pub out_rel: str
+    pub src_rel: str
+    pub renamed: bool
+    pub data: Vec<u8>
+}
+
+@derive(Copy, Eq)
+priv enum ImOutKind {
+    Copied,
+    Converted,
+    Generated,
+}
+
+priv struct ImPlannedFile {
+    pub rel: str
+    pub kind: ImOutKind
+    pub data: Vec<u8>
+}
+
+priv fn im_record_skip(
+    mut counts: ImportModSkippedCounts,
+    mut total: u64,
+    mut items: Vec<ImportModSkippedItem>,
+    path: str,
+    category: str,
+    reason: str,
+) {
+    total += 1u64
+    let keep_item: bool = true
+    if category == "code_or_binary" {
+        counts.code_or_binary += 1u64
+        if counts.code_or_binary > IM_MAX_CODE_SKIP_ITEMS {
+            keep_item = false
+        }
+    } else if category == "loader_or_meta" {
+        counts.loader_or_meta += 1u64
+    } else if category == "loader_data" {
+        counts.loader_data += 1u64
+    } else if category == "load_condition" {
+        counts.load_condition += 1u64
+    } else if category == "other_mod_recipe" {
+        counts.other_mod_recipe += 1u64
+    } else if category == "gametest" {
+        counts.gametest += 1u64
+    } else if category == "redundant_item_model" {
+        counts.redundant_item_model += 1u64
+    } else {
+        counts.non_minecraft += 1u64
+    }
+    if keep_item {
+        items.push(ImportModSkippedItem {
+            path: path.clone(),
+            category: category.clone(),
+            reason: reason.clone(),
+        })
+    }
+}
+
+priv fn im_check_output_dir(input_path: str, out_dir: str, dry_run: bool, mut warnings: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
+    let ci: bool = cli_is_case_insensitive_fs()
+    let in_key: str = cli_resolve_canonical_path_key(input_path, ci)
+    let out_key: str = cli_resolve_canonical_path_key(out_dir, ci)
+    if in_key.len() > 0u64 && out_key.len() > 0u64 {
+        let in_pfx: str = "${in_key}/"
+        let out_pfx: str = "${out_key}/"
+        if out_key == in_key || out_key.starts_with(in_pfx) || in_key.starts_with(out_pfx) {
+            if dry_run {
+                warnings.push("output directory '${im_sanitize_diag(out_dir)}' overlaps input path; pass -o <dir> when running without --dry-run")
+                return .Ok(())
+            }
+            return .Err("output directory '${im_sanitize_diag(out_dir)}' overlaps input path '${im_sanitize_diag(input_path)}'")
+        }
+    }
+    match parity_lstat_res(out_dir) {
+        .Err(std.sys.IoKind.NotFound) => .Ok(()),
+        .Err(_) => .Err("cannot inspect output directory '${im_sanitize_diag(out_dir)}'"),
+        .Ok(st) => {
+            if st.kind == std.sys.FileKind.Symlink {
+                if dry_run {
+                    warnings.push("output path '${im_sanitize_diag(out_dir)}' is a symlink; a real run will refuse it")
+                    return .Ok(())
+                }
+                return .Err("output path cannot be a symlink: '${im_sanitize_diag(out_dir)}'")
+            }
+            if st.kind != std.sys.FileKind.Dir {
+                if dry_run {
+                    warnings.push("output path '${im_sanitize_diag(out_dir)}' already exists and is not a directory")
+                    return .Ok(())
+                }
+                return .Err("output path already exists and is not a directory: '${im_sanitize_diag(out_dir)}'")
+            }
+            let existing: Vec<std.sys.DirEntry> = try {
+                std.sys.Fs.list(out_dir)?
+            } catch {
+                std.sys.IoError { .. } => return .Err("cannot list output directory '${im_sanitize_diag(out_dir)}'"),
+            }
+            if existing.len() > 0u64 {
+                if dry_run {
+                    warnings.push("output directory '${im_sanitize_diag(out_dir)}' is not empty; a real run will refuse to overwrite it")
+                    return .Ok(())
+                }
+                return .Err("output directory '${im_sanitize_diag(out_dir)}' already exists and is not empty (refusing to overwrite)")
+            }
+            .Ok(())
+        },
+    }
+}
+
+priv fn im_clean_icon_rel(raw: str) -> str {
+    let t: str = raw.trim()
+    let start: u64 = 0u64
+    while start < t.len() && (t.byte(start) == '/' || (start + 1u64 < t.len() && t.byte(start) == '.' && t.byte(start + 1u64) == '/')) {
+        if t.byte(start) == '/' {
+            start += 1u64
+        } else {
+            start += 2u64
+        }
+    }
+    if start >= t.len() { "" } else { t[start..t.len()].clone() }
+}
+
+/// Runs the offline, static `marrow import` pipeline and returns its summary report.
+/// Writes no files when `opts.dry_run` is `true` or when any validation/safety check fails.
+pub fn run_import_mod(opts: ImportModOptions) -> Result<ImportModReport, str> needs { std.sys.Fs } {
+    let src: ImInputSource = match im_open_input(opts.input_path) {
+        .Ok(s) => move s,
+        .Err(msg) => return .Err(move msg),
+    }
+
+    let warnings: Vec<str> = Vec.new<str>()
+    let todos: Vec<str> = Vec.new<str>()
+    let skip_counts: ImportModSkippedCounts = im_empty_skipped_counts()
+    let skip_total: u64 = 0u64
+    let skip_items: Vec<ImportModSkippedItem> = Vec.new<ImportModSkippedItem>()
+
+    // 1. Classify input entries without reading forbidden code/binary bytes.
+    let best_man_rank: u32 = 0xFFFF_FFFFu32
+    let best_man_idx: Option<u64> = .None
+    let best_man_fmt: str = ""
+    let gradle_props_idx: Option<u64> = .None
+    let manifest_mf_idx: Option<u64> = .None
+
+    let lic_cands: Vec<(u32, str, u64)> = Vec.new<(u32, str, u64)>()
+    let pack_cands: Vec<ImPackCandidate> = Vec.new<ImPackCandidate>()
+    let root_png_cands: Vec<(u32, str, str, u64)> = Vec.new<(u32, str, str, u64)>()
+
+    let ei: u64 = 0u64
+    while ei < src.entries.len() {
+        let rel: str = src.entries[ei].rel.clone()
+        if im_is_forbidden_code_or_binary(rel) {
+            im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "code_or_binary", "code, script, binary, or nested archive is never extracted")
+            ei += 1u64
+            continue
+        }
+        if im_has_gametest_segment(rel) {
+            im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "gametest", "GameTest file left out")
+            ei += 1u64
+            continue
+        }
+        if im_is_root_or_meta_license(rel) is .Some((lprio, lbase)) {
+            lic_cands.push((lprio, move lbase, ei))
+            ei += 1u64
+            continue
+        }
+        let rel_low: str = ascii_lower_str(rel)
+        if rel_low == "gradle.properties" {
+            gradle_props_idx = .Some(ei)
+            im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "non_minecraft", "build configuration (read-only placeholder lookup)")
+            ei += 1u64
+            continue
+        }
+        match im_match_resource_root(rel) {
+            .None => {
+                im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "non_minecraft", "outside assets/ and data/ resource roots")
+            },
+            .Some((prio, inner)) => {
+                let inner_low: str = ascii_lower_str(inner)
+                if inner_low == "fabric.mod.json" {
+                    let rank: u32 = prio
+                    if rank < best_man_rank {
+                        best_man_rank = rank
+                        best_man_idx = .Some(ei)
+                        best_man_fmt = "fabric.mod.json"
+                    }
+                    im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "loader_or_meta", "upstream Fabric manifest (converted to marrow.blood)")
+                } else if inner_low == "meta-inf/neoforge.mods.toml" {
+                    let rank: u32 = 1000u32 + prio
+                    if rank < best_man_rank {
+                        best_man_rank = rank
+                        best_man_idx = .Some(ei)
+                        best_man_fmt = "neoforge.mods.toml"
+                    }
+                    im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "loader_or_meta", "upstream NeoForge manifest (converted to marrow.blood)")
+                } else if inner_low == "meta-inf/mods.toml" {
+                    let rank: u32 = 2000u32 + prio
+                    if rank < best_man_rank {
+                        best_man_rank = rank
+                        best_man_idx = .Some(ei)
+                        best_man_fmt = "mods.toml"
+                    }
+                    im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "loader_or_meta", "upstream mods.toml manifest (converted to marrow.blood)")
+                } else if inner_low == "meta-inf/manifest.mf" {
+                    if manifest_mf_idx.is_none() {
+                        manifest_mf_idx = .Some(ei)
+                    }
+                    im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "loader_or_meta", "JAR manifest metadata")
+                } else if im_is_loader_meta_file(inner) {
+                    im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "loader_or_meta", "loader-only metadata or config")
+                } else if inner.starts_with("assets/") || inner.starts_with("data/") {
+                    if im_is_loader_pack_path(inner) {
+                        im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "loader_data", "loader-only namespace or data folder")
+                    } else if im_is_junk_asset_file(pbase(inner)) {
+                        im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "non_minecraft", "file not read by Minecraft")
+                    } else if !is_confined_rel_file_path(inner) {
+                        return .Err("unsafe asset/data path rejected: '${im_sanitize_diag(rel)}'")
+                    } else {
+                        pack_cands.push(ImPackCandidate {
+                            priority: prio,
+                            src_rel: rel,
+                            inner_rel: move inner,
+                            entry_idx: ei,
+                        })
+                    }
+                } else if inner_low.ends_with(".png") && !inner_low.starts_with("meta-inf/") && is_confined_rel_file_path(inner) {
+                    // Defer: may be referenced by `icon` / `logoFile` in the manifest.
+                    root_png_cands.push((prio, rel, move inner, ei))
+                } else if inner_low.starts_with("meta-inf/") {
+                    im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "loader_or_meta", "META-INF metadata")
+                } else {
+                    im_record_skip(mut skip_counts, mut skip_total, mut skip_items, rel, "non_minecraft", "file not read by Minecraft")
+                }
+            },
+        }
+        ei += 1u64
+    }
+
+    // 2. Parse upstream manifest + static placeholder table.
+    let .Some(man_idx) = best_man_idx else {
+        return .Err("no fabric.mod.json, META-INF/neoforge.mods.toml, or META-INF/mods.toml found in input")
+    }
+    let props: Map<str, str> = Map.new<str, str>()
+    if gradle_props_idx is .Some(gidx) {
+        if src.entries[gidx].size <= IM_MAX_META_BYTES {
+            match im_read_entry(mut src, gidx, IM_MAX_META_BYTES) {
+                .Ok(gb) => im_parse_gradle_props(gb.view_of(), mut props),
+                .Err(msg) => return .Err(move msg),
+            }
+        }
+    }
+    if manifest_mf_idx is .Some(midx) {
+        if src.entries[midx].size <= IM_MAX_META_BYTES {
+            match im_read_entry(mut src, midx, IM_MAX_META_BYTES) {
+                .Ok(mb) => {
+                    let iv: str = im_parse_manifest_mf_version(mb.view_of())
+                    if iv.len() > 0u64 {
+                        props.insert("file.jarVersion", move iv)
+                    }
+                },
+                .Err(msg) => return .Err(move msg),
+            }
+        }
+    }
+
+    let man_raw: Vec<u8> = match im_read_entry(mut src, man_idx, IM_MAX_META_BYTES) {
+        .Ok(b) => move b,
+        .Err(msg) => return .Err(move msg),
+    }
+    let meta: ImUpstreamMeta = if best_man_fmt == "fabric.mod.json" {
+        match im_parse_fabric_mod_json(man_raw.view_of()) {
+            .Ok(m) => move m,
+            .Err(msg) => return .Err(move msg),
+        }
+    } else {
+        match im_parse_mods_toml(man_raw.view_of(), best_man_fmt) {
+            .Ok(m) => move m,
+            .Err(msg) => return .Err(move msg),
+        }
+    }
+    if meta.extra_mods {
+        warnings.push("${meta.format} declares multiple [[mods]] entries; imported only the first")
+    }
+
+    // Expand single-pass static placeholders from gradle.properties / MANIFEST.MF.
+    meta.id = im_expand_placeholders(meta.id, props).trim()
+    meta.name = im_expand_placeholders(meta.name, props).trim()
+    meta.version = im_expand_placeholders(meta.version, props).trim()
+    meta.description = im_expand_placeholders(meta.description, props).trim()
+    meta.license = im_expand_placeholders(meta.license, props).trim()
+    meta.icon = im_expand_placeholders(meta.icon, props).trim()
+    meta.homepage = im_expand_placeholders(meta.homepage, props).trim()
+    meta.repo = im_expand_placeholders(meta.repo, props).trim()
+    meta.issues = im_expand_placeholders(meta.issues, props).trim()
+    let expanded_authors: Vec<str> = Vec.new<str>()
+    let ai: u64 = 0u64
+    while ai < meta.authors.len() {
+        let ea: str = im_expand_placeholders(meta.authors[ai], props).trim()
+        if im_has_placeholder(ea) {
+            warnings.push("author entry '${im_sanitize_diag(ea)}' contains an unresolved placeholder; omitted")
+            im_push_unique_str(mut todos, "marrow.blood: fill in original 'authors' (unresolved placeholder '${im_sanitize_diag(ea)}')")
+        } else if ea.len() > 0u64 {
+            let parts: Vec<str> = if meta.format != "fabric.mod.json" && ea.contains(",") { ea.split(",") } else { [ea] }
+            let pi: u64 = 0u64
+            while pi < parts.len() {
+                im_push_unique_str(mut expanded_authors, parts[pi].trim())
+                pi += 1u64
+            }
+        }
+        ai += 1u64
+    }
+    meta.authors = move expanded_authors
+
+    // 3. Resolve mod ID and output directory.
+    let upstream_id: str = meta.id.clone()
+    let mod_id: str = if opts.id_override.len() > 0u64 {
+        opts.id_override.clone()
+    } else {
+        if meta.id.len() == 0u64 || im_has_placeholder(meta.id) {
+            return .Err("upstream mod id is missing or an unresolved placeholder ('${im_sanitize_diag(meta.id)}'); pass --id <id>")
+        }
+        let norm: str = im_normalize_mod_id(meta.id)
+        if !is_valid_mod_id(norm) {
+            return .Err("cannot normalize upstream mod id '${im_sanitize_diag(meta.id)}'; pass --id <id>")
+        }
+        if norm != meta.id {
+            warnings.push("normalized mod id '${im_sanitize_diag(meta.id)}' to '${norm}'")
+        }
+        move norm
+    }
+    let mod_ns: str = sanitize_ident(mod_id)
+    if mod_ns == "marrow" || mod_ns == "std" {
+        return .Err("mod id '${mod_id}' collides with reserved package '${mod_ns}'; pass --id <id>")
+    }
+    let out_dir: str = if opts.out_dir.len() > 0u64 { opts.out_dir.clone() } else { mod_id.clone() }
+
+    // 4. Collect root/META-INF license and notice files, then enforce license gate.
+    lic_cands.sort_by(|a: (u32, str, u64), b: (u32, str, u64)| -> Ordering {
+        if a.0 < b.0 { return Ordering.Less }
+        if a.0 > b.0 { return Ordering.Greater }
+        a.1.cmp(b.1)
+    })
+    let planned: Vec<ImPlannedFile> = Vec.new<ImPlannedFile>()
+    let license_files: Vec<str> = Vec.new<str>()
+    let seen_lic_low: Map<str, u64> = Map.new<str, u64>()
+    let has_license_text: bool = false
+    let lci: u64 = 0u64
+    while lci < lic_cands.len() {
+        let lbase: str = lic_cands[lci].1.clone()
+        let lidx: u64 = lic_cands[lci].2
+        let lsrc: str = src.entries[lidx].rel.clone()
+        if !is_confined_rel_file_path(lbase) {
+            return .Err("unsafe license file path rejected: '${im_sanitize_diag(lsrc)}'")
+        }
+        let ldata: Vec<u8> = match im_read_entry(mut src, lidx, IM_MAX_ENTRY_BYTES) {
+            .Ok(b) => move b,
+            .Err(msg) => return .Err(move msg),
+        }
+        let lkey: str = ascii_lower_str(lbase)
+        if seen_lic_low.lookup(lkey) is .Some(prev_pi) {
+            if !std.bytes.eq(planned[prev_pi].data.view_of(), ldata.view_of()) {
+                warnings.push("conflict at ${lbase}: '${lsrc}' differs from earlier '${planned[prev_pi].rel}' (kept earlier copy)")
+            }
+        } else {
+            if im_is_license_text_basename(lbase) && im_has_non_ws(ldata.view_of()) {
+                has_license_text = true
+            }
+            let pi: u64 = planned.len()
+            seen_lic_low.insert(lkey, pi)
+            license_files.push(lbase.clone())
+            planned.push(ImPlannedFile {
+                rel: move lbase,
+                kind: ImOutKind.Copied,
+                data: move ldata,
+            })
+        }
+        lci += 1u64
+    }
+
+    let lic_missing: bool = meta.license.len() == 0u64 || im_has_placeholder(meta.license)
+    let lic_permissive: bool = !lic_missing && is_import_permissive_license(meta.license)
+    if lic_missing {
+        if !opts.allow_license {
+            return .Err("license is missing or unresolved in ${meta.format}; pass --allow-license to override after verifying terms")
+        }
+        warnings.push("license is missing or unresolved in ${meta.format} (proceeding due to --allow-license)")
+        im_push_unique_str(mut todos, "marrow.blood: verify and set the 'license' field before publishing")
+        meta.license = ""
+    } else if !lic_permissive {
+        if !opts.allow_license {
+            return .Err("license '${im_sanitize_diag(meta.license)}' is not in the permissive set (${IM_PERMISSIVE_LIST}); pass --allow-license to override")
+        }
+        warnings.push("non-permissive or unrecognized license '${im_sanitize_diag(meta.license)}' allowed via --allow-license")
+    }
+    if !has_license_text {
+        if !opts.allow_license {
+            return .Err("no non-empty LICENSE* or COPYING* text file found in input; pass --allow-license to override")
+        }
+        warnings.push("no non-empty LICENSE* or COPYING* text file found (proceeding due to --allow-license)")
+        im_push_unique_str(mut todos, "add the upstream LICENSE text file before publishing")
+    }
+
+    // 5. Check output directory before reading/converting large asset trees.
+    match im_check_output_dir(opts.input_path, out_dir, opts.dry_run, mut warnings) {
+        .Ok(()) => (),
+        .Err(msg) => return .Err(move msg),
+    }
+
+    // 6. Normalize remaining metadata fields.
+    let name: str = if meta.name.len() == 0u64 || im_has_placeholder(meta.name) {
+        if im_has_placeholder(meta.name) {
+            warnings.push("name '${im_sanitize_diag(meta.name)}' contains an unresolved placeholder; defaulted to '${mod_id}'")
+        }
+        mod_id.clone()
+    } else {
+        im_collapse_ws(meta.name)
+    }
+    let version: str = if meta.version.len() == 0u64 || im_has_placeholder(meta.version) || im_has_ctrl_or_ws(meta.version) {
+        if meta.version.len() > 0u64 {
+            warnings.push("version '${im_sanitize_diag(meta.version)}' is unresolved or invalid; defaulted to '0.1.0'")
+            im_push_unique_str(mut todos, "marrow.blood: set 'version' (upstream had '${im_sanitize_diag(meta.version)}')")
+        }
+        "0.1.0"
+    } else {
+        meta.version.clone()
+    }
+    let desc_raw: str = if im_has_placeholder(meta.description) {
+        warnings.push("description contains an unresolved placeholder; replaced with default port note")
+        im_push_unique_str(mut todos, "marrow.blood: fill in 'description' from upstream")
+        ""
+    } else {
+        im_collapse_ws(meta.description)
+    }
+    let description: str = if desc_raw.len() == 0u64 {
+        "Unofficial Marrow port of ${name}."
+    } else if ascii_lower_str(desc_raw).contains("unofficial") {
+        desc_raw
+    } else {
+        "${desc_raw} (Unofficial Marrow port.)"
+    }
+    let homepage: str = if im_has_placeholder(meta.homepage) { "" } else { im_collapse_ws(meta.homepage) }
+    let repo: str = if im_has_placeholder(meta.repo) { "" } else { im_collapse_ws(meta.repo) }
+    let issues: str = if im_has_placeholder(meta.issues) { "" } else { im_collapse_ws(meta.issues) }
+
+    if meta.upstream_deps.len() > 0u64 {
+        let joined: str = std.text.join(meta.upstream_deps, ", ")
+        im_push_unique_str(mut todos, "upstream required mod dependencies (not added to marrow.blood): ${joined}")
+    }
+
+    // 7. Merge resource/data roots in deterministic priority order, singularizing data paths.
+    pack_cands.sort_by(|a: ImPackCandidate, b: ImPackCandidate| -> Ordering {
+        if a.priority < b.priority { return Ordering.Less }
+        if a.priority > b.priority { return Ordering.Greater }
+        a.src_rel.cmp(b.src_rel)
+    })
+
+    let merged: Vec<ImMergedPack> = Vec.with_capacity<ImMergedPack>(pack_cands.len())
+    let merged_idx: Map<str, u64> = Map.new<str, u64>()
+    let self_ns: Vec<str> = Vec.new<str>()
+    im_push_unique_str(mut self_ns, mod_id)
+    if upstream_id.len() > 0u64 && !im_has_placeholder(upstream_id) && car_is_valid_ns(upstream_id) {
+        im_push_unique_str(mut self_ns, upstream_id)
+    }
+
+    let pci: u64 = 0u64
+    while pci < pack_cands.len() {
+        let inner: str = pack_cands[pci].inner_rel.clone()
+        let src_rel: str = pack_cands[pci].src_rel.clone()
+        let eidx: u64 = pack_cands[pci].entry_idx
+        let out_rel: str = singularize_data_pack_path(inner)
+        let renamed: bool = out_rel != inner
+        let data: Vec<u8> = match im_read_entry(mut src, eidx, IM_MAX_ENTRY_BYTES) {
+            .Ok(b) => move b,
+            .Err(msg) => return .Err(move msg),
+        }
+        if merged_idx.lookup(out_rel) is .Some(prev_i) {
+            if !std.bytes.eq(merged[prev_i].data.view_of(), data.view_of()) {
+                warnings.push("conflict at ${out_rel}: '${src_rel}' differs in bytes from '${merged[prev_i].src_rel}' (kept '${merged[prev_i].src_rel}')")
+            }
+        } else {
+            if car_split_pack_ns(out_rel, "assets/") is .Some((ans, _arest)) {
+                if car_is_valid_ns(ans) && !im_is_shared_or_loader_ns(ans) {
+                    im_push_unique_str(mut self_ns, ans)
+                }
+            }
+            if im_is_license_or_notice_basename(pbase(out_rel)) {
+                warnings.push("nested license file '${out_rel}': inspect manually to confirm permissive asset terms")
+                im_push_unique_str(mut todos, "${out_rel}: inspect nested license/notice file for non-permissive asset terms")
+            }
+            let mi: u64 = merged.len()
+            merged_idx.insert(out_rel.clone(), mi)
+            merged.push(ImMergedPack {
+                out_rel: move out_rel,
+                src_rel: move src_rel,
+                renamed: renamed,
+                data: move data,
+            })
+        }
+        pci += 1u64
+    }
+
+    // Sort merged entries by output path for deterministic reports and processing.
+    merged.sort_by(|a: ImMergedPack, b: ImMergedPack| -> Ordering {
+        a.out_rel.cmp(b.out_rel)
+    })
+
+    // 8. Pre-scan existing `assets/<ns>/items/*.json` and model parent/override references.
+    let existing_item_defs: Set<str> = Set.new<str>()
+    let referenced_models: Set<str> = Set.new<str>()
+    let mi: u64 = 0u64
+    while mi < merged.len() {
+        let orp: str = merged[mi].out_rel.clone()
+        if car_split_pack_ns(orp, "assets/") is .Some((_ns, rest)) {
+            if rest.starts_with("items/") && rest.ends_with(".json") {
+                let _ins: bool = existing_item_defs.insert(orp)
+            } else if rest.starts_with("models/") && rest.ends_with(".json") {
+                if im_json_parse(merged[mi].data.view_of()) is .Ok((mj, mroot)) {
+                    if im_j_kind(mj, mroot) == ImJKind.Obj {
+                        if im_j_obj_get_str(mj, mroot, "parent") is .Some(p) {
+                            let _ins: bool = referenced_models.insert(im_norm_model_ref(p))
+                        }
+                        if im_j_obj_get(mj, mroot, "overrides") is .Some(oid) {
+                            if im_j_kind(mj, oid) == ImJKind.Arr {
+                                let och: Vec<u32> = im_j_children(mj, oid)
+                                let oi: u64 = 0u64
+                                while oi < och.len() {
+                                    if im_j_obj_get_str(mj, och[oi], "model") is .Some(om) {
+                                        let _ins: bool = referenced_models.insert(im_norm_model_ref(om))
+                                    }
+                                    oi += 1u64
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        mi += 1u64
+    }
+
+    // 9. Upgrade JSON files, synthesize missing `items/<id>.json`, and drop redundant block-parent item models.
+    let generated_item_defs: u64 = 0u64
+    let dropped_item_models: u64 = 0u64
+    let kept_own_ns: Vec<str> = Vec.new<str>()
+    let kept_assets_set: Set<str> = Set.new<str>()
+
+    let pi: u64 = 0u64
+    while pi < merged.len() {
+        let out_rel: str = merged[pi].out_rel.clone()
+        let src_rel: str = merged[pi].src_rel.clone()
+        let renamed: bool = merged[pi].renamed
+        let raw_view: [u8] = merged[pi].data.view_of()
+
+        if car_split_pack_ns(out_rel, "data/") is .Some((dns, drest)) {
+            let outcome: ImJsonOutcome = if drest.starts_with("recipe/") && drest.ends_with(".json") {
+                im_upgrade_recipe_json(raw_view, out_rel, self_ns, mut warnings, mut todos)
+            } else if drest.starts_with("advancement/") && drest.ends_with(".json") {
+                im_upgrade_advancement_json(raw_view, out_rel, mut warnings, mut todos)
+            } else if (drest.starts_with("loot_table/") || drest.starts_with("predicate/") || drest.starts_with("item_modifier/")) && drest.ends_with(".json") {
+                im_upgrade_loot_like_json(raw_view, out_rel, mut warnings, mut todos)
+            } else if drest.starts_with("tags/") && drest.ends_with(".json") {
+                let is_ib: bool = drest.starts_with("tags/item/") || drest.starts_with("tags/block/")
+                im_upgrade_tag_json(raw_view, out_rel, is_ib, mut warnings, mut todos)
+            } else {
+                ImJsonOutcome.Unchanged
+            }
+            match outcome {
+                .Skip(cat, reason) => {
+                    im_record_skip(mut skip_counts, mut skip_total, mut skip_items, src_rel, cat, reason)
+                },
+                .Unchanged => {
+                    if car_is_valid_ns(dns) && !im_is_shared_or_loader_ns(dns) {
+                        im_push_unique_str(mut kept_own_ns, dns)
+                    }
+                    planned.push(ImPlannedFile {
+                        rel: out_rel,
+                        kind: if renamed { ImOutKind.Converted } else { ImOutKind.Copied },
+                        data: im_clone_bytes(raw_view),
+                    })
+                },
+                .Rewritten(new_bytes) => {
+                    if car_is_valid_ns(dns) && !im_is_shared_or_loader_ns(dns) {
+                        im_push_unique_str(mut kept_own_ns, dns)
+                    }
+                    planned.push(ImPlannedFile {
+                        rel: out_rel,
+                        kind: ImOutKind.Converted,
+                        data: move new_bytes,
+                    })
+                },
+            }
+            pi += 1u64
+            continue
+        }
+
+        if car_split_pack_ns(out_rel, "assets/") is .Some((ans, arest)) {
+            if car_is_valid_ns(ans) && !im_is_shared_or_loader_ns(ans) {
+                im_push_unique_str(mut kept_own_ns, ans)
+            }
+            let drop_this_model: bool = false
+            if arest.starts_with("models/") && arest.ends_with(".json") {
+                let is_item_model: bool = arest.starts_with("models/item/") && arest.len() > 17u64
+                match im_json_parse(raw_view) {
+                    .Err(msg) => {
+                        warnings.push("${out_rel}: invalid JSON (${msg}); copied unchanged")
+                        im_push_unique_str(mut todos, "${out_rel}: fix invalid model JSON (${msg})")
+                    },
+                    .Ok((mj, mroot)) => {
+                        if im_j_kind(mj, mroot) != ImJKind.Obj {
+                            warnings.push("${out_rel}: expected a JSON object; copied unchanged")
+                            im_push_unique_str(mut todos, "${out_rel}: fix model JSON (expected an object)")
+                        } else {
+                            if im_j_obj_get(mj, mroot, "overrides").is_some() {
+                                im_push_unique_str(mut todos, "${out_rel}: uses legacy 'overrides'; port to 26.4.1 items/<id>.json select/condition/range_dispatch")
+                            }
+                            if im_j_obj_get_str(mj, mroot, "parent") is .Some(mp) {
+                                if mp == "builtin/entity" || mp == "minecraft:builtin/entity" {
+                                    im_push_unique_str(mut todos, "${out_rel}: uses 'builtin/entity' parent; wire a custom renderer or special item model")
+                                }
+                            }
+                            if im_j_obj_get_str(mj, mroot, "loader") is .Some(ldr) {
+                                im_push_unique_str(mut todos, "${out_rel}: uses custom model loader '${ldr}'; replace with a vanilla model or Marrow renderer")
+                            } else if im_j_obj_get(mj, mroot, "loader").is_some() {
+                                im_push_unique_str(mut todos, "${out_rel}: uses custom model 'loader'; replace with a vanilla model or Marrow renderer")
+                            }
+
+                            if is_item_model && ans != "minecraft" && ans != "realms" {
+                                let item_id: str = arest[12u64..(arest.len() - 5u64)].clone()
+                                let def_rel: str = "assets/${ans}/items/${item_id}.json"
+                                if !existing_item_defs.contains(def_rel) {
+                                    let mkeys: Vec<str> = im_j_keys(mj, mroot)
+                                    let block_target: Option<str> = if mkeys.len() == 1u64 && mkeys[0u64] == "parent" {
+                                        match im_j_obj_get_str(mj, mroot, "parent") {
+                                            .Some(p) => im_block_model_parent_target(p),
+                                            .None => .None,
+                                        }
+                                    } else {
+                                        .None
+                                    }
+                                    let self_model_id: str = "${ans}:item/${item_id}"
+                                    let target_ref: str = match block_target {
+                                        .Some(bt) => {
+                                            if !referenced_models.contains(self_model_id) {
+                                                drop_this_model = true
+                                            }
+                                            move bt
+                                        },
+                                        .None => self_model_id,
+                                    }
+                                    let _ins_def: bool = existing_item_defs.insert(def_rel.clone())
+                                    let _ins_ka: bool = kept_assets_set.insert(def_rel.clone())
+                                    planned.push(ImPlannedFile {
+                                        rel: move def_rel,
+                                        kind: ImOutKind.Generated,
+                                        data: im_format_item_def_json(target_ref),
+                                    })
+                                    generated_item_defs += 1u64
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            if drop_this_model {
+                dropped_item_models += 1u64
+                im_record_skip(mut skip_counts, mut skip_total, mut skip_items, out_rel, "redundant_item_model", "replaced by items/<id>.json pointing directly at block model")
+            } else {
+                let _ins: bool = kept_assets_set.insert(out_rel.clone())
+                planned.push(ImPlannedFile {
+                    rel: out_rel,
+                    kind: ImOutKind.Copied,
+                    data: im_clone_bytes(raw_view),
+                })
+            }
+        }
+        pi += 1u64
+    }
+
+    // 10. Resolve icon / logoFile (and record unused root PNGs as skipped).
+    kept_own_ns.sort()
+    let primary_ns: str = if kept_own_ns.len() > 0u64 {
+        if im_vec_contains_str(kept_own_ns, mod_id) { mod_id.clone() } else { kept_own_ns[0u64].clone() }
+    } else {
+        mod_id.clone()
+    }
+    let resolved_icon: str = ""
+    let used_root_png_idx: Option<u64> = .None
+    if meta.icon.len() > 0u64 && !im_has_placeholder(meta.icon) {
+        let icon_clean: str = im_clean_icon_rel(meta.icon)
+        let icon_low: str = ascii_lower_str(icon_clean)
+        if !icon_low.ends_with(".png") || !is_confined_rel_file_path(icon_clean) {
+            warnings.push("manifest icon '${im_sanitize_diag(meta.icon)}' is not a safe .png path; omitted")
+        } else if kept_assets_set.contains(icon_clean) {
+            resolved_icon = icon_clean
+        } else {
+            // Search root/resource-root PNG candidates (common for NeoForge `logoFile = "logo.png"`).
+            root_png_cands.sort_by(|a: (u32, str, str, u64), b: (u32, str, str, u64)| -> Ordering {
+                if a.0 < b.0 { return Ordering.Less }
+                if a.0 > b.0 { return Ordering.Greater }
+                a.1.cmp(b.1)
+            })
+            let rpi: u64 = 0u64
+            while rpi < root_png_cands.len() {
+                if root_png_cands[rpi].2 == icon_clean || root_png_cands[rpi].1 == icon_clean {
+                    let eidx: u64 = root_png_cands[rpi].3
+                    let idata: Vec<u8> = match im_read_entry(mut src, eidx, IM_MAX_ENTRY_BYTES) {
+                        .Ok(b) => move b,
+                        .Err(msg) => return .Err(move msg),
+                    }
+                    let dst_icon: str = "assets/${primary_ns}/icon.png"
+                    let final_dst: str = if !kept_assets_set.contains(dst_icon) {
+                        dst_icon
+                    } else {
+                        "assets/${primary_ns}/${pbase(icon_clean)}"
+                    }
+                    if !kept_assets_set.contains(final_dst) && is_confined_rel_file_path(final_dst) {
+                        let _ins: bool = kept_assets_set.insert(final_dst.clone())
+                        planned.push(ImPlannedFile {
+                            rel: final_dst.clone(),
+                            kind: ImOutKind.Copied,
+                            data: move idata,
+                        })
+                        if car_is_valid_ns(primary_ns) && !im_is_shared_or_loader_ns(primary_ns) {
+                            im_push_unique_str(mut kept_own_ns, primary_ns)
+                            kept_own_ns.sort()
+                        }
+                        resolved_icon = move final_dst
+                        used_root_png_idx = .Some(eidx)
+                    } else {
+                        resolved_icon = move final_dst
+                        used_root_png_idx = .Some(eidx)
+                    }
+                    break
+                }
+                rpi += 1u64
+            }
+            if resolved_icon.len() == 0u64 {
+                warnings.push("manifest icon '${im_sanitize_diag(meta.icon)}' was not found in input; omitted")
+            }
+        }
+    }
+    let rpi2: u64 = 0u64
+    while rpi2 < root_png_cands.len() {
+        let is_used: bool = match used_root_png_idx {
+            .Some(u) => u == root_png_cands[rpi2].3,
+            .None => false,
+        }
+        if !is_used {
+            im_record_skip(mut skip_counts, mut skip_total, mut skip_items, root_png_cands[rpi2].1, "non_minecraft", "image outside assets/ not referenced as manifest icon")
+        }
+        rpi2 += 1u64
+    }
+
+    // 11. Emit `namespaces` only when at least one discovered own namespace differs from `mod_id`.
+    let has_distinct_ns: bool = false
+    let nsi: u64 = 0u64
+    while nsi < kept_own_ns.len() {
+        if kept_own_ns[nsi] != mod_id {
+            has_distinct_ns = true
+            break
+        }
+        nsi += 1u64
+    }
+    let emit_ns: Vec<str> = if has_distinct_ns { im_clone_str_vec(kept_own_ns) } else { Vec.new<str>() }
+
+    // 12. Build scaffold files and verify `marrow.blood` parses cleanly before writing anything.
+    let man_src: str = im_gen_manifest(
+        mod_id,
+        name,
+        version,
+        meta.side,
+        description,
+        meta.license,
+        meta.authors,
+        resolved_icon,
+        homepage,
+        repo,
+        issues,
+        emit_ns,
+    )
+    let man_ok: Result<(), str> = try {
+        let _pm: manifest.ModManifest = manifest.parse_manifest(man_src)?
+        .Ok(())
+    } catch {
+        e => .Err("internal error: generated marrow.blood failed to parse: ${manifest.explain_manifest_error(man_src, e)}"),
+    }
+    if man_ok is .Err(msg) {
+        return .Err(move msg)
+    }
+
+    let unloaded_rel: str = resolve_unloaded_manifest_path(out_dir)
+    let pkg_src: str = gen_new_package_with_unloaded(mod_ns, unloaded_rel)
+    let lib_src: str = gen_new_empty_lib(mod_ns)
+    let readme_src: str = im_gen_readme(
+        name,
+        mod_id,
+        upstream_id,
+        version,
+        meta.license,
+        meta.authors,
+        homepage,
+        repo,
+        issues,
+        license_files,
+        todos,
+    )
+
+    planned.push(ImPlannedFile { rel: "marrow.blood", kind: ImOutKind.Generated, data: im_str_to_bytes(man_src) })
+    planned.push(ImPlannedFile { rel: "package.blood", kind: ImOutKind.Generated, data: im_str_to_bytes(pkg_src) })
+    planned.push(ImPlannedFile { rel: "lib.blood", kind: ImOutKind.Generated, data: im_str_to_bytes(lib_src) })
+    planned.push(ImPlannedFile { rel: "README.md", kind: ImOutKind.Generated, data: im_str_to_bytes(readme_src) })
+
+    planned.sort_by(|a: ImPlannedFile, b: ImPlannedFile| -> Ordering {
+        a.rel.cmp(b.rel)
+    })
+
+    // 13. Validate every planned target path (confinement, case-insensitive uniqueness, no overwrite).
+    let seen_out_low: Map<str, str> = Map.new<str, str>()
+    let copied: u64 = 0u64
+    let converted: u64 = 0u64
+    let generated: u64 = 0u64
+    let vi: u64 = 0u64
+    while vi < planned.len() {
+        let rel: str = planned[vi].rel.clone()
+        if !is_confined_rel_file_path(rel) {
+            return .Err("unsafe planned output path rejected: '${im_sanitize_diag(rel)}'")
+        }
+        let low: str = ascii_lower_str(rel)
+        if seen_out_low.lookup(low) is .Some(prev) {
+            return .Err("output path collision between '${prev}' and '${rel}'")
+        }
+        seen_out_low.insert(low, rel.clone())
+        if !opts.dry_run {
+            let dst: str = pjoin(out_dir, rel)
+            match parity_lstat_res(dst) {
+                .Err(std.sys.IoKind.NotFound) => (),
+                .Ok(_) => return .Err("refusing to overwrite existing path '${im_sanitize_diag(dst)}'"),
+                .Err(_) => return .Err("cannot inspect target path '${im_sanitize_diag(dst)}'"),
+            }
+        }
+        match planned[vi].kind {
+            .Copied => copied += 1u64,
+            .Converted => converted += 1u64,
+            .Generated => generated += 1u64,
+        }
+        vi += 1u64
+    }
+
+    // 14. Write all planned files (unless --dry-run).
+    if !opts.dry_run {
+        if !fs_mkdir_all(out_dir) {
+            return .Err("cannot create output directory '${im_sanitize_diag(out_dir)}'")
+        }
+        let wi: u64 = 0u64
+        while wi < planned.len() {
+            let dst: str = pjoin(out_dir, planned[wi].rel)
+            match parity_lstat_res(dst) {
+                .Err(std.sys.IoKind.NotFound) => (),
+                _ => return .Err("refusing to overwrite existing path '${im_sanitize_diag(dst)}'"),
+            }
+            if !fs_write_bytes(dst, planned[wi].data.view_of()) {
+                return .Err("failed to write '${im_sanitize_diag(dst)}'")
+            }
+            wi += 1u64
+        }
+    }
+
+    .Ok(ImportModReport {
+        mod_id: move mod_id,
+        upstream_id: move upstream_id,
+        name: move name,
+        version: move version,
+        license: move meta.license,
+        side: manifest.side_name(meta.side),
+        source_format: move meta.format,
+        out_dir: move out_dir,
+        dry_run: opts.dry_run,
+        namespaces: move emit_ns,
+        license_files: move license_files,
+        copied: copied,
+        converted: converted,
+        generated: generated,
+        generated_item_defs: generated_item_defs,
+        dropped_item_models: dropped_item_models,
+        skipped: skip_total,
+        skipped_counts: skip_counts,
+        skipped_items: move skip_items,
+        warnings: move warnings,
+        todos: move todos,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Report formatting (JSON & concise human text) and CLI entrypoint
+// ---------------------------------------------------------------------------
+
+priv fn im_json_push_str_vec(mut b: std.bytes.Bytes, xs: Vec<str>) {
+    b.push_byte('[')
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if i > 0u64 {
+            b.push_byte(',')
+        }
+        json_push_str(mut b, xs[i])
+        i += 1u64
+    }
+    b.push_byte(']')
+}
+
+/// Serializes an `ImportModReport` into deterministic RFC 8259 JSON.
+pub fn format_import_mod_report_json(rep: ImportModReport) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    b.push_str("{\"ok\":true,\"dry_run\":")
+    b.push_str(if rep.dry_run { "true" } else { "false" })
+    b.push_str(",\"id\":")
+    json_push_str(mut b, rep.mod_id)
+    b.push_str(",\"upstream_id\":")
+    json_push_str(mut b, rep.upstream_id)
+    b.push_str(",\"name\":")
+    json_push_str(mut b, rep.name)
+    b.push_str(",\"version\":")
+    json_push_str(mut b, rep.version)
+    b.push_str(",\"license\":")
+    json_push_str(mut b, rep.license)
+    b.push_str(",\"side\":")
+    json_push_str(mut b, rep.side)
+    b.push_str(",\"source_format\":")
+    json_push_str(mut b, rep.source_format)
+    b.push_str(",\"out_dir\":")
+    json_push_str(mut b, rep.out_dir)
+    b.push_str(",\"namespaces\":")
+    im_json_push_str_vec(mut b, rep.namespaces)
+    b.push_str(",\"license_files\":")
+    im_json_push_str_vec(mut b, rep.license_files)
+    b.push_str(",\"counts\":{\"copied\":")
+    b.push_u64(rep.copied)
+    b.push_str(",\"converted\":")
+    b.push_u64(rep.converted)
+    b.push_str(",\"generated\":")
+    b.push_u64(rep.generated)
+    b.push_str(",\"generated_item_defs\":")
+    b.push_u64(rep.generated_item_defs)
+    b.push_str(",\"dropped_item_models\":")
+    b.push_u64(rep.dropped_item_models)
+    b.push_str(",\"skipped\":")
+    b.push_u64(rep.skipped)
+    b.push_str("},\"skipped_counts\":{\"code_or_binary\":")
+    b.push_u64(rep.skipped_counts.code_or_binary)
+    b.push_str(",\"loader_or_meta\":")
+    b.push_u64(rep.skipped_counts.loader_or_meta)
+    b.push_str(",\"loader_data\":")
+    b.push_u64(rep.skipped_counts.loader_data)
+    b.push_str(",\"load_condition\":")
+    b.push_u64(rep.skipped_counts.load_condition)
+    b.push_str(",\"other_mod_recipe\":")
+    b.push_u64(rep.skipped_counts.other_mod_recipe)
+    b.push_str(",\"gametest\":")
+    b.push_u64(rep.skipped_counts.gametest)
+    b.push_str(",\"non_minecraft\":")
+    b.push_u64(rep.skipped_counts.non_minecraft)
+    b.push_str(",\"redundant_item_model\":")
+    b.push_u64(rep.skipped_counts.redundant_item_model)
+    b.push_str("},\"skipped_items\":[")
+    let si: u64 = 0u64
+    while si < rep.skipped_items.len() {
+        if si > 0u64 {
+            b.push_byte(',')
+        }
+        b.push_str("{\"path\":")
+        json_push_str(mut b, rep.skipped_items[si].path)
+        b.push_str(",\"category\":")
+        json_push_str(mut b, rep.skipped_items[si].category)
+        b.push_str(",\"reason\":")
+        json_push_str(mut b, rep.skipped_items[si].reason)
+        b.push_byte('}')
+        si += 1u64
+    }
+    b.push_str("],\"warnings\":")
+    im_json_push_str_vec(mut b, rep.warnings)
+    b.push_str(",\"todos\":")
+    im_json_push_str_vec(mut b, rep.todos)
+    b.push_byte('}')
+    bytes_to_str_lossy(b)
+}
+
+/// Formats an `ImportModReport` as a concise, actionable plain-text summary.
+pub fn format_import_mod_report_text(rep: ImportModReport) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    let verb: str = if rep.dry_run { "dry-run" } else { "imported" }
+    b.push_str("ok: ${verb} ${rep.mod_id} (${rep.version}, ${rep.side}, from ${rep.source_format}) -> ${rep.out_dir}\n")
+    let lic_disp: str = if rep.license.len() > 0u64 { rep.license.clone() } else { "(none)" }
+    b.push_str("  license:   ${lic_disp}")
+    if rep.license_files.len() > 0u64 {
+        b.push_str(" [")
+        b.push_str(std.text.join(rep.license_files, ", "))
+        b.push_byte(']')
+    }
+    b.push_byte('\n')
+    if rep.namespaces.len() > 0u64 {
+        b.push_str("  namespaces: ")
+        b.push_str(std.text.join(rep.namespaces, ", "))
+        b.push_byte('\n')
+    }
+    b.push_str("  files:     ${rep.copied} copied, ${rep.converted} converted, ${rep.generated} generated (${rep.generated_item_defs} item defs), ${rep.skipped} skipped")
+    if rep.dropped_item_models > 0u64 {
+        b.push_str(" (${rep.dropped_item_models} redundant item models dropped)")
+    }
+    b.push_byte('\n')
+
+    if rep.skipped > 0u64 {
+        b.push_str("  skipped by category:\n")
+        if rep.skipped_counts.code_or_binary > 0u64 {
+            b.push_str("    code_or_binary:       ${rep.skipped_counts.code_or_binary} (never extracted)\n")
+        }
+        if rep.skipped_counts.loader_or_meta > 0u64 {
+            b.push_str("    loader_or_meta:       ${rep.skipped_counts.loader_or_meta}\n")
+        }
+        if rep.skipped_counts.loader_data > 0u64 {
+            b.push_str("    loader_data:          ${rep.skipped_counts.loader_data}\n")
+        }
+        if rep.skipped_counts.load_condition > 0u64 {
+            b.push_str("    load_condition:       ${rep.skipped_counts.load_condition}\n")
+        }
+        if rep.skipped_counts.other_mod_recipe > 0u64 {
+            b.push_str("    other_mod_recipe:     ${rep.skipped_counts.other_mod_recipe}\n")
+        }
+        if rep.skipped_counts.gametest > 0u64 {
+            b.push_str("    gametest:             ${rep.skipped_counts.gametest}\n")
+        }
+        if rep.skipped_counts.non_minecraft > 0u64 {
+            b.push_str("    non_minecraft:        ${rep.skipped_counts.non_minecraft}\n")
+        }
+        if rep.skipped_counts.redundant_item_model > 0u64 {
+            b.push_str("    redundant_item_model: ${rep.skipped_counts.redundant_item_model}\n")
+        }
+        let shown: u64 = 0u64
+        let omitted: u64 = 0u64
+        let si: u64 = 0u64
+        while si < rep.skipped_items.len() {
+            let cat: str = rep.skipped_items[si].category.clone()
+            if cat != "code_or_binary" {
+                if shown < IM_MAX_TEXT_SKIP_LINES {
+                    if shown == 0u64 {
+                        b.push_str("  left out:\n")
+                    }
+                    b.push_str("    - [${cat}] ${rep.skipped_items[si].path}: ${rep.skipped_items[si].reason}\n")
+                    shown += 1u64
+                } else {
+                    omitted += 1u64
+                }
+            }
+            si += 1u64
+        }
+        if omitted > 0u64 {
+            b.push_str("    ... and ${omitted} more (pass --json for the full list)\n")
+        }
+    }
+
+    if rep.warnings.len() > 0u64 {
+        b.push_str("  warnings (${rep.warnings.len()}):\n")
+        let wi: u64 = 0u64
+        while wi < rep.warnings.len() {
+            b.push_str("    - ${rep.warnings[wi]}\n")
+            wi += 1u64
+        }
+    }
+
+    if rep.todos.len() > 0u64 {
+        b.push_str("  manual TODO (${rep.todos.len()}):\n")
+        let ti: u64 = 0u64
+        while ti < rep.todos.len() {
+            b.push_str("    - ${rep.todos[ti]}\n")
+            ti += 1u64
+        }
+    } else {
+        b.push_str("  manual TODO: none for imported assets/data; implement mod logic in lib.blood\n")
+    }
+    if !rep.dry_run {
+        b.push_str("  next: marrow check ${rep.out_dir}\n")
+    }
+    bytes_to_str_lossy(b)
+}
+
+/// CLI handler for `marrow import`.
+pub fn cmd_import(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let as_json_hint: bool = has_flag(args, "--json")
+    let opts: ImportModOptions = match parse_import_mod_args(args) {
+        .Ok(o) => move o,
+        .Err(msg) => {
+            cli_err_out(as_json_hint, msg)
+            return 2u8
+        },
+    }
+    if opts.show_help {
+        im_print_usage()
+        return 0u8
+    }
+    let as_json: bool = opts.as_json
+    match run_import_mod(opts) {
+        .Ok(rep) => {
+            if as_json {
+                out_line(format_import_mod_report_json(rep))
+            } else {
+                out_str(format_import_mod_report_text(rep))
+            }
+            0u8
+        },
+        .Err(msg) => {
+            cli_err_out(as_json, msg)
+            1u8
+        },
+    }
+}
