@@ -104,6 +104,7 @@ public final class Mc264PillarMPr3Test {
         check(near(Mc264Projectiles.splitArmorPierce(null, 10.0f, null, 20.0f, 8.0f, 1.0f), 10.0f), "100% armor pierce");
 
         testThrownItemBytecodeContracts();
+        testOwnerMovementContracts();
 
         System.out.println("[Mc264PillarMPr3Test] PASS (" + checks + " checks, bootstrapCp=" + hasBootstrapCp + ")");
     }
@@ -225,7 +226,51 @@ public final class Mc264PillarMPr3Test {
         check(!noAd.cancelled() && noAd.outDamage() == 3.5f, "dispatchThrownItemEvent without adapter is no-op");
     }
 
-    /** Isolated runtime checks for {@link MarrowThrownItemEntity} {@code .ProjectileEvent} dispatch (#1295). */
+    private static void testOwnerMovementContracts() {
+        check(CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT == (1 << 6), "PROJ_SPAWN_ADD_OWNER_MOVEMENT bit 6");
+        check(CombatEntityCodec.PROJ_SPAWN_FLAGS_MASK == 0x7F, "PROJ_SPAWN_FLAGS_MASK == 0x7F");
+        check((0x3F & ~CombatEntityCodec.PROJ_SPAWN_FLAGS_MASK) == 0, "v0.3.15 flags remain valid");
+        check((0x80 & ~CombatEntityCodec.PROJ_SPAWN_FLAGS_MASK) != 0, "unknown bit 7 rejected by mask");
+
+        java.lang.classfile.ClassModel proj = readClass("com/marrow/mc264/Mc264Projectiles.class");
+        int i = 0;
+        int shootAt = -1;
+        int addAt = -1;
+        for (java.lang.classfile.CodeElement el : findMethod(proj, "applyVelocity").code().orElseThrow()) {
+            if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                if (inv.name().equalsString("shoot")) shootAt = i;
+                else if (inv.name().equalsString("addOwnerKnownMovement")) addAt = i;
+            }
+            i++;
+        }
+        check(shootAt >= 0 && addAt > shootAt, "applyVelocity calls addOwnerKnownMovement after shoot");
+
+        boolean callsKnown = false;
+        boolean callsOnGround = false;
+        boolean callsAddDelta = false;
+        for (java.lang.classfile.CodeElement el : findMethod(proj, "addOwnerKnownMovement").code().orElseThrow()) {
+            if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                if (inv.name().equalsString("getKnownMovement")) callsKnown = true;
+                else if (inv.name().equalsString("onGround")) callsOnGround = true;
+                else if (inv.name().equalsString("addDeltaMovement")) callsAddDelta = true;
+            }
+        }
+        check(callsKnown && callsOnGround && callsAddDelta,
+            "addOwnerKnownMovement uses getKnownMovement, onGround, and addDeltaMovement");
+
+        // Pure delta math checks (Vec3).
+        check(Mc264Projectiles.ownerMovementDelta(null, false) == Vec3.ZERO, "ownerMovementDelta null -> ZERO");
+        Vec3 gnd = Mc264Projectiles.ownerMovementDelta(new Vec3(0.5, -0.4, 1.25), true);
+        check(near(gnd.x, 0.5) && gnd.y == 0.0 && near(gnd.z, 1.25), "ownerMovementDelta grounded zeroes y");
+        Vec3 air = Mc264Projectiles.ownerMovementDelta(new Vec3(0.5, -0.4, 1.25), false);
+        check(near(air.x, 0.5) && near(air.y, -0.4) && near(air.z, 1.25), "ownerMovementDelta airborne keeps y");
+        Vec3 bad = Mc264Projectiles.ownerMovementDelta(
+            new Vec3(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY), false);
+        check(bad == Vec3.ZERO, "ownerMovementDelta all non-finite -> ZERO");
+        Vec3 mix = Mc264Projectiles.ownerMovementDelta(new Vec3(0.75, Double.NaN, Double.POSITIVE_INFINITY), false);
+        check(near(mix.x, 0.75) && mix.y == 0.0 && mix.z == 0.0, "ownerMovementDelta ignores non-finite components");
+    }
+    /** Isolated runtime checks for {@link MarrowThrownItemEntity} (#1295) and {@code spawn_projectile_ex} (#1296). */
     private static final class ProjectileRuntimeChecks {
         private ProjectileRuntimeChecks() {}
 
@@ -285,6 +330,8 @@ public final class Mc264PillarMPr3Test {
             net.minecraft.util.RandomSource rng;
             net.minecraft.world.level.block.state.BlockState blockState;
             java.util.List<String> order;
+            java.util.Map<Integer, net.minecraft.world.entity.Entity> entitiesById;
+            java.util.List<net.minecraft.world.entity.Entity> spawned;
             int nextId;
             int particleCalls;
             int lastParticleCount;
@@ -305,6 +352,13 @@ public final class Mc264PillarMPr3Test {
             }
 
             @Override public int getNextEntityId() { return nextId++; }
+            @Override public net.minecraft.world.entity.Entity getEntity(int id) {
+                return entitiesById != null ? entitiesById.get(Integer.valueOf(id)) : null;
+            }
+            @Override public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
+                if (spawned != null) spawned.add(entity);
+                return true;
+            }
             @Override public net.minecraft.server.MinecraftServer getServer() { return serverRef; }
             @Override public net.minecraft.core.RegistryAccess registryAccess() { return regAccess; }
             @Override public net.minecraft.util.RandomSource getRandom() { return rng; }
@@ -394,6 +448,12 @@ public final class Mc264PillarMPr3Test {
             java.util.List<String> order;
             int hurtCalls;
             float lastDamage = -1.0f;
+            boolean overrideKnown;
+            Vec3 knownMovement;
+
+            @Override public Vec3 getKnownMovement() {
+                return overrideKnown ? knownMovement : super.getKnownMovement();
+            }
 
             StubTargetEntity(net.minecraft.world.level.Level level) {
                 super(net.minecraft.world.entity.EntityTypes.MARKER, level);
@@ -426,6 +486,226 @@ public final class Mc264PillarMPr3Test {
                 (net.minecraft.world.entity.EntityType<?>) net.minecraft.world.entity.EntityTypes.SNOWBALL;
         }
 
+        @SuppressWarnings("unchecked")
+        private static net.minecraft.world.entity.EntityType<MarrowFusedThrownEntity> fusedType() {
+            return (net.minecraft.world.entity.EntityType<MarrowFusedThrownEntity>)
+                (net.minecraft.world.entity.EntityType<?>) net.minecraft.world.entity.EntityTypes.SNOWBALL;
+        }
+
+        @SuppressWarnings("unchecked")
+        private static net.minecraft.world.entity.EntityType<MarrowArrowEntity> arrowType() {
+            return (net.minecraft.world.entity.EntityType<MarrowArrowEntity>)
+                (net.minecraft.world.entity.EntityType<?>) net.minecraft.world.entity.EntityTypes.ARROW;
+        }
+
+        private static byte[] encodeSpawnSpec(
+            long typeHash, long ownerBits, double vx, double vy, double vz, int flags
+        ) {
+            byte[] in = new byte[CombatEntityCodec.PROJ_SPAWN_SPEC_BYTES];
+            PlayerOpsCodec.putLe32(in, 0, 0);
+            PlayerOpsCodec.putLe32(in, 4, 0);
+            PlayerOpsCodec.putLe64(in, 8, typeHash);
+            PlayerOpsCodec.putLe64(in, 16, ownerBits);
+            PlayerOpsCodec.putLe64(in, 24, Double.doubleToRawLongBits(0.0));
+            PlayerOpsCodec.putLe64(in, 32, Double.doubleToRawLongBits(65.0));
+            PlayerOpsCodec.putLe64(in, 40, Double.doubleToRawLongBits(0.0));
+            PlayerOpsCodec.putLe64(in, 48, Double.doubleToRawLongBits(vx));
+            PlayerOpsCodec.putLe64(in, 56, Double.doubleToRawLongBits(vy));
+            PlayerOpsCodec.putLe64(in, 64, Double.doubleToRawLongBits(vz));
+            in[117] = 1; // PROJ_PICKUP_ALLOWED
+            in[119] = (byte) flags;
+            return in;
+        }
+
+        @SuppressWarnings("unchecked")
+        private static void testSpawnProjectileExOwnerMovement(
+            Object unsafe, java.lang.reflect.Method alloc,
+            net.minecraft.server.dedicated.DedicatedServer stubSrv,
+            Mc264Adapter stubAd, StubProjLevel level
+        ) throws Exception {
+            setField(stubSrv, net.minecraft.server.MinecraftServer.class, "levels",
+                java.util.Map.of(net.minecraft.world.level.Level.OVERWORLD, level));
+            setField(stubAd, Mc264Adapter.class, "server", stubSrv);
+            level.entitiesById = new java.util.HashMap<>();
+            level.spawned = new java.util.ArrayList<>();
+
+            long fusedHash = Xxh64.hash("dynamite:fused_test");
+            long arrowHash = Xxh64.hash("dynamite:arrow_test");
+            EntityBase fusedBase = new EntityBase(
+                EntityBase.KIND_FUSED_THROWN, 0, 0, 2.0f, 0.03f, 1.0f, Xxh64.hash("minecraft:tnt"), 0L);
+            EntityBase arrowBase = new EntityBase(
+                EntityBase.KIND_ARROW, 0, 0, 2.0f, 0.05f, 1.0f, Xxh64.hash("minecraft:arrow"), 0L);
+
+            java.lang.reflect.Field fusedMapF = Mc264Projectiles.class.getDeclaredField("FUSED_BY_HASH");
+            fusedMapF.setAccessible(true);
+            var fusedMap = (java.util.Map<Long, Mc264Projectiles.FusedEntry>) fusedMapF.get(null);
+            java.lang.reflect.Field arrowMapF = Mc264Projectiles.class.getDeclaredField("ARROWS_BY_HASH");
+            arrowMapF.setAccessible(true);
+            var arrowMap = (java.util.Map<Long, Mc264Projectiles.ArrowEntry>) arrowMapF.get(null);
+
+            Mc264Projectiles.reset();
+            try {
+                fusedMap.put(Long.valueOf(fusedHash), new Mc264Projectiles.FusedEntry(
+                    11, fusedHash, fusedType(), fusedBase, McntExtDir.ProjectileExtraDef.DEFAULT));
+                arrowMap.put(Long.valueOf(arrowHash), new Mc264Projectiles.ArrowEntry(
+                    12, arrowHash, arrowType(), arrowBase, McntExtDir.ProjectileExtraDef.DEFAULT));
+
+                // Owner has deltaMovement == ZERO so any added velocity must come from getKnownMovement().
+                StubTargetEntity owner = new StubTargetEntity(level);
+                owner.setDeltaMovement(Vec3.ZERO);
+                owner.knownMovement = new Vec3(0.6, -0.4, 1.2);
+                owner.overrideKnown = true;
+                setField(owner, net.minecraft.world.entity.Entity.class, "onGround", Boolean.FALSE);
+                level.entitiesById.put(Integer.valueOf(owner.getId()), owner);
+                long ownerBits = Mc264Adapter.liveEntityId(owner.getId());
+
+                byte[] out = new byte[8];
+
+                // 1. Flag unset: owner movement is NOT added.
+                int rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(fusedHash, ownerBits, 0.0, 0.0, 1.5, CombatEntityCodec.PROJ_SPAWN_USE_DEF_DAMAGE),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 1,
+                    "i1296: flag unset spawns");
+                Vec3 v = level.spawned.get(0).getDeltaMovement();
+                check(near(v.x, 0.0) && near(v.y, 0.0) && near(v.z, 1.5), "i1296: flag unset ignores owner vel " + v);
+
+                // 2. Grounded owner: x and z added, y = 0.
+                setField(owner, net.minecraft.world.entity.Entity.class, "onGround", Boolean.TRUE);
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(fusedHash, ownerBits, 0.0, 0.0, 1.5,
+                        CombatEntityCodec.PROJ_SPAWN_USE_DEF_DAMAGE | CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 2,
+                    "i1296: grounded spawns");
+                v = level.spawned.get(1).getDeltaMovement();
+                check(near(v.x, 0.6) && near(v.y, 0.0) && near(v.z, 2.7), "i1296: grounded adds x/z only " + v);
+
+                // 3. Airborne/gliding owner: x, y, and z added, matching vanilla shootFromRotation.
+                setField(owner, net.minecraft.world.entity.Entity.class, "onGround", Boolean.FALSE);
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(fusedHash, ownerBits, 0.0, 0.0, 1.5,
+                        CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 3,
+                    "i1296: airborne fused spawns");
+                v = level.spawned.get(2).getDeltaMovement();
+                check(near(v.x, 0.6) && near(v.y, -0.4) && near(v.z, 2.7), "i1296: airborne adds x/y/z " + v);
+
+                MarrowThrownItemEntity vanillaRef = new MarrowThrownItemEntity(
+                    snowballType(), 0.0, 65.0, 0.0, level,
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL),
+                    0, 0L, EntityBase.NONE);
+                vanillaRef.shootFromRotation(owner, 0.0f, 0.0f, 0.0f, 1.5f, 0.0f);
+                Vec3 rv = vanillaRef.getDeltaMovement();
+                check(near(v.x, rv.x) && near(v.y, rv.y) && near(v.z, rv.z),
+                    "i1296: matches 26.4.1 shootFromRotation " + v + " vs " + rv);
+
+                // 4. ArrowEntry airborne and grounded.
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(arrowHash, ownerBits, 0.0, 0.0, 1.5,
+                        CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 4,
+                    "i1296: airborne arrow spawns");
+                v = level.spawned.get(3).getDeltaMovement();
+                check(near(v.x, 0.6) && near(v.y, -0.4) && near(v.z, 2.7), "i1296: airborne arrow vel " + v);
+
+                setField(owner, net.minecraft.world.entity.Entity.class, "onGround", Boolean.TRUE);
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(arrowHash, ownerBits, 0.0, 0.0, 1.5,
+                        CombatEntityCodec.PROJ_SPAWN_FLAGS_MASK),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 5,
+                    "i1296: all valid flags (0x7F) arrow spawns");
+                v = level.spawned.get(4).getDeltaMovement();
+                check(near(v.x, 0.6) && near(v.y, 0.0) && near(v.z, 2.7), "i1296: grounded arrow vel " + v);
+
+                // 5. Real ServerPlayer owner reads lastKnownClientMovement (not deltaMovement).
+                var sp = (net.minecraft.server.level.ServerPlayer)
+                    alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+                setField(sp, net.minecraft.world.entity.Entity.class, "id", Integer.valueOf(901));
+                setField(sp, net.minecraft.world.entity.Entity.class, "uuid",
+                    new java.util.UUID(0x1296L, 0x901L));
+                setField(sp, net.minecraft.world.entity.Entity.class, "deltaMovement", Vec3.ZERO);
+                setField(sp, net.minecraft.world.entity.Entity.class, "onGround", Boolean.FALSE);
+                setField(sp, net.minecraft.server.level.ServerPlayer.class, "lastKnownClientMovement",
+                    new Vec3(1.1, -0.35, 0.8));
+                level.entitiesById.put(Integer.valueOf(901), sp);
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(fusedHash, Mc264Adapter.liveEntityId(901), 0.0, 0.0, 1.5,
+                        CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 6,
+                    "i1296: ServerPlayer owner spawns");
+                v = level.spawned.get(5).getDeltaMovement();
+                check(near(v.x, 1.1) && near(v.y, -0.35) && near(v.z, 2.3),
+                    "i1296: ServerPlayer gliding movement added " + v);
+
+                // 6. Zero shot velocity still inherits owner movement.
+                setField(owner, net.minecraft.world.entity.Entity.class, "onGround", Boolean.FALSE);
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(fusedHash, ownerBits, 0.0, 0.0, 0.0,
+                        CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 7,
+                    "i1296: zero-speed drop spawns");
+                v = level.spawned.get(6).getDeltaMovement();
+                check(near(v.x, 0.6) && near(v.y, -0.4) && near(v.z, 1.2), "i1296: zero-speed inherits owner " + v);
+
+                // 7. owner == null (owner_eid == 0): clean no-op, still spawns normally.
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(fusedHash, 0L, 0.0, 0.0, 1.5,
+                        CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 8,
+                    "i1296: null owner still spawns");
+                v = level.spawned.get(7).getDeltaMovement();
+                check(near(v.x, 0.0) && near(v.y, 0.0) && near(v.z, 1.5), "i1296: null owner keeps shot vel " + v);
+
+                // 8. owner.getKnownMovement() == null and non-finite components (NaN / +-Inf) are guarded.
+                owner.knownMovement = null;
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(fusedHash, ownerBits, 0.0, 0.0, 1.5,
+                        CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 9,
+                    "i1296: null knownMovement still spawns");
+                v = level.spawned.get(8).getDeltaMovement();
+                check(near(v.x, 0.0) && near(v.y, 0.0) && near(v.z, 1.5), "i1296: null knownMovement no-op");
+
+                owner.knownMovement = new Vec3(0.5, Double.NaN, Double.NEGATIVE_INFINITY);
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                    encodeSpawnSpec(fusedHash, ownerBits, 0.0, 0.0, 1.5,
+                        CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT),
+                    128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == 10,
+                    "i1296: non-finite knownMovement spawns");
+                v = level.spawned.get(9).getDeltaMovement();
+                check(v.isFinite() && near(v.x, 0.5) && near(v.y, 0.0) && near(v.z, 1.5),
+                    "i1296: non-finite components ignored " + v);
+
+                // Overflow guard: cur + delta -> Infinity must keep finite velocity.
+                vanillaRef.setDeltaMovement(Double.MAX_VALUE, 0.0, 1.0);
+                owner.knownMovement = new Vec3(Double.MAX_VALUE, 0.25, Double.POSITIVE_INFINITY);
+                Mc264Projectiles.addOwnerKnownMovement(vanillaRef, owner);
+                Vec3 ov = vanillaRef.getDeltaMovement();
+                check(ov.isFinite() && ov.x == Double.MAX_VALUE && near(ov.y, 0.25) && near(ov.z, 1.0),
+                    "i1296: overflow to Infinity ignored " + ov);
+
+                // 9. Unknown flag bit 0x80 rejected fail-closed (returns 8, out == 0, nothing spawned).
+                int before = level.spawned.size();
+                for (int badFlags : new int[] { 0x80, CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT | 0x80, 0xFF }) {
+                    rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd,
+                        encodeSpawnSpec(fusedHash, ownerBits, 0.0, 0.0, 1.5, badFlags),
+                        128, out, 8);
+                    check(rc == 8 && PlayerOpsCodec.le64(out, 0) == 0L && level.spawned.size() == before,
+                        "i1296: unknown flags 0x" + Integer.toHexString(badFlags) + " rejected");
+                }
+            } finally {
+                Mc264Projectiles.reset();
+            }
+        }
         static void run(net.minecraft.core.HolderLookup.Provider worldLookup) {
             java.nio.file.Path tmp = null;
             HostCoreRuntime rt = null;
@@ -719,8 +999,10 @@ public final class Mc264PillarMPr3Test {
                         && clientLevel.getBlockStateCalls > 0,
                         "i1295: client-side onHit does not dispatch, crash, or discard");
                 }
+
+                testSpawnProjectileExOwnerMovement(unsafe, alloc, stubSrv, stubAd, level);
             } catch (Exception ex) {
-                throw new AssertionError("i1295: runtime check failed", ex);
+                throw new AssertionError("projectile runtime check failed", ex);
             } finally {
                 if (activeF != null) {
                     try { activeF.set(null, prevActive); } catch (IllegalAccessException ignored) {}

@@ -331,6 +331,7 @@ public final class Mc264Projectiles {
         ServerLevel lvl = ad.levelForDim(dim);
         if (lvl == null) return 8;
         Entity owner = ownerBits != 0L ? ad.resolveTargetEntity(srv, ownerBits, (int) ownerBits) : null;
+        boolean addOwnerMovement = (flags & CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT) != 0;
         ItemStack itemStack = buildOptionalStack(ad, itemHash, metaId, "PROJ_SPAWN_ITEM");
         ItemStack weaponStack = buildOptionalStack(ad, weaponHash, weaponMetaId, "PROJ_SPAWN_WEAPON");
 
@@ -352,7 +353,7 @@ public final class Mc264Projectiles {
             if ((flags & CombatEntityCodec.PROJ_SPAWN_TICK_HOOK) != 0) ent.setTickHook(true);
             if (fireSecs > 0) ent.igniteForSeconds(fireSecs);
             if (armorPierce > 0.0f) ent.setArmorPiercePct(armorPierce);
-            applyVelocity(ent, vx, vy, vz, inaccuracy);
+            applyVelocity(ent, vx, vy, vz, inaccuracy, owner, addOwnerMovement);
             if (lvl.addFreshEntity(ent)) {
                 PlayerOpsCodec.putLe64(out, 0, Mc264Adapter.liveEntityId(ent.getId()));
             }
@@ -373,7 +374,7 @@ public final class Mc264Projectiles {
             if ((flags & CombatEntityCodec.PROJ_SPAWN_NO_GRAVITY) != 0) ent.setNoGravity(true);
             if ((flags & CombatEntityCodec.PROJ_SPAWN_TICK_HOOK) != 0) ent.setTickHook(true);
             if (fireSecs > 0) ent.igniteForSeconds(fireSecs);
-            applyVelocity(ent, vx, vy, vz, inaccuracy);
+            applyVelocity(ent, vx, vy, vz, inaccuracy, owner, addOwnerMovement);
             if (lvl.addFreshEntity(ent)) {
                 PlayerOpsCodec.putLe64(out, 0, Mc264Adapter.liveEntityId(ent.getId()));
             }
@@ -389,12 +390,45 @@ public final class Mc264Projectiles {
         return ad.buildItemStack(it, hash, 1, metaId, diag);
     }
 
-    private static void applyVelocity(Projectile proj, double vx, double vy, double vz, float inaccuracy) {
+    static void applyVelocity(
+        Projectile proj, double vx, double vy, double vz, float inaccuracy,
+        Entity owner, boolean addOwnerMovement
+    ) {
         double speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
         if (speed > 1e-6d) {
             proj.shoot(vx, vy, vz, (float) Math.min(speed, 16.0d), inaccuracy);
         } else {
             proj.setDeltaMovement(Vec3.ZERO);
+        }
+        if (addOwnerMovement && owner != null) {
+            addOwnerKnownMovement(proj, owner);
+        }
+    }
+
+    /**
+     * Computes the finite owner-movement offset matching {@code 26.4.1}
+     * {@link Projectile#shootFromRotation}: {@code x} and {@code z} always, {@code y} only when
+     * {@code !onGround}. Non-finite components become {@code 0.0}.
+     */
+    static Vec3 ownerMovementDelta(Vec3 known, boolean onGround) {
+        if (known == null) return Vec3.ZERO;
+        double mx = Double.isFinite(known.x) ? known.x : 0.0d;
+        double my = (!onGround && Double.isFinite(known.y)) ? known.y : 0.0d;
+        double mz = Double.isFinite(known.z) ? known.z : 0.0d;
+        return (mx == 0.0d && my == 0.0d && mz == 0.0d) ? Vec3.ZERO : new Vec3(mx, my, mz);
+    }
+
+    static void addOwnerKnownMovement(Projectile proj, Entity owner) {
+        if (proj == null || owner == null) return;
+        Vec3 delta = ownerMovementDelta(owner.getKnownMovement(), owner.onGround());
+        if (delta == Vec3.ZERO) return;
+        Vec3 cur = proj.getDeltaMovement();
+        if (cur == null) return;
+        double dx = Double.isFinite(cur.x + delta.x) ? delta.x : 0.0d;
+        double dy = Double.isFinite(cur.y + delta.y) ? delta.y : 0.0d;
+        double dz = Double.isFinite(cur.z + delta.z) ? delta.z : 0.0d;
+        if (dx != 0.0d || dy != 0.0d || dz != 0.0d) {
+            proj.addDeltaMovement(dx, dy, dz);
         }
     }
 

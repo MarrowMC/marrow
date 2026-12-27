@@ -71,8 +71,13 @@ pub const PROJ_SPAWN_RETURNING: u8 = 1u8 << 3u8
 pub const PROJ_SPAWN_USE_DEF_DAMAGE: u8 = 1u8 << 4u8
 /// `ProjectileSpawnSpec.flags` bit 5: enable `PROJ_EV_TICK` callbacks for this spawned instance.
 pub const PROJ_SPAWN_TICK_HOOK: u8 = 1u8 << 5u8
+/// `ProjectileSpawnSpec.flags` bit 6: add the resolved owner's known movement after `shoot`,
+/// matching Minecraft `Projectile.shootFromRotation` (`x` and `z` always, `y` only while the
+/// owner is not on the ground). No-op when `owner_eid` is `0` or unresolved; non-finite
+/// movement components are ignored.
+pub const PROJ_SPAWN_ADD_OWNER_MOVEMENT: u8 = 1u8 << 6u8
 /// Bitmask of all valid `PROJ_SPAWN_*` bits.
-pub const PROJ_SPAWN_FLAGS_MASK: u8 = 0x3Fu8
+pub const PROJ_SPAWN_FLAGS_MASK: u8 = 0x7Fu8
 
 /// `WorldWrite.projectile_set_state` mask/flag bit 0: set `noPhysics` from `flags`.
 pub const PROJ_STATE_NO_PHYSICS: u32 = 1u32 << 0u32
@@ -460,10 +465,28 @@ pub fn sim_set_player_attack_strength(s: std.sync.Shared<std.sync.Mutex<SimState
 }
 
 /// Locked `SimHost` handler for `WorldWrite.spawn_projectile_ex`.
+///
+/// When `PROJ_SPAWN_ADD_OWNER_MOVEMENT` is set and `spec.owner_eid` resolves to a live entity in
+/// `st.entities`, adds its finite velocity (`x` and `z` always, `y` only when
+/// `ENTITY_FLAG_ON_GROUND` is clear) to the recorded `SimProjectile.spec.vel`.
 pub fn sim_spawn_projectile_ex_locked(mut st: SimState, spec: ProjectileSpawnSpec) -> u64 {
     if !projectile_spawn_spec_ok(spec) { return 0u64 }
+    let rec: ProjectileSpawnSpec = spec
+    if (rec.flags & PROJ_SPAWN_ADD_OWNER_MOVEMENT) != 0u8 && rec.owner_eid != 0u64 {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, ai.EntityId { bits: rec.owner_eid })
+        if ai.EntityWorld.index_of(st.entities, resolved) is .Some(idx) {
+            let i: u64 = idx.to_u64()
+            let on_ground: bool = (st.entities.flags[i] & ENTITY_FLAG_ON_GROUND) != 0u32
+            let mx: f64 = st.entities.vx[i].to_f64()
+            let my: f64 = if on_ground { 0.0f64 } else { st.entities.vy[i].to_f64() }
+            let mz: f64 = st.entities.vz[i].to_f64()
+            if std.f64.is_finite(mx) && std.f64.is_finite(rec.vel.x + mx) { rec.vel.x = rec.vel.x + mx }
+            if std.f64.is_finite(my) && std.f64.is_finite(rec.vel.y + my) { rec.vel.y = rec.vel.y + my }
+            if std.f64.is_finite(mz) && std.f64.is_finite(rec.vel.z + mz) { rec.vel.z = rec.vel.z + mz }
+        }
+    }
     let id: u64 = (1u64 << 32u64) | (50000u64 + st.entity_combat.projectiles.len())
-    st.entity_combat.projectiles.push(SimProjectile { entity_id: id, spec: spec, state_flags: 0u32, discarded: false })
+    st.entity_combat.projectiles.push(SimProjectile { entity_id: id, spec: rec, state_flags: 0u32, discarded: false })
     id
 }
 

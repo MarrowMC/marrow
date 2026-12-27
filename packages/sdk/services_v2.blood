@@ -6769,6 +6769,8 @@ pub shareable service WorldWrite {
     fn explode(dim: i32, x: f64, y: f64, z: f64, power: f32, flags: u32, by: ai.EntityId) -> bool
     /// Synchronously spawns a custom `MENB` projectile (`ARROW`, `THROWN_WEAPON`, `FUSED_THROWN`, or `THROWN_ITEM`)
     /// with full stack/meta, weapon, damage, pierce, water inertia, pickup, fuse, Loyalty, and armor-pierce fields.
+    /// Set `PROJ_SPAWN_ADD_OWNER_MOVEMENT` in `spec.flags` to add the owner's known movement after `shoot`
+    /// (matching `Projectile.shootFromRotation`: `x` and `z` always, `y` only when airborne).
     /// Returns the live `EntityId` bits, or `0` on failure. Server-only.
     fn spawn_projectile_ex(spec: ProjectileSpawnSpec) -> u64
     /// Synchronously updates a live Marrow projectile's state (`PROJ_STATE_*`: `no_physics`, `returning`,

@@ -342,6 +342,120 @@ test "pillar_m_pr3_projectiles_explode_combat_and_effects" {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn proj_spawn_owner_movement_codec_probe() -> bool {
+    if PROJ_SPAWN_ADD_OWNER_MOVEMENT != (1u8 << 6u8) { return false }
+    if PROJ_SPAWN_FLAGS_MASK != 0x7Fu8 { return false }
+    let sp: ProjectileSpawnSpec = projectile_spawn_spec_default()
+    sp.entity_type_hash = 0xABCDu64
+    sp.vel = Vec3d { x: 0.5f64, y: 0.25f64, z: 1.5f64 }
+    sp.flags = PROJ_SPAWN_FLAGS_MASK
+    let buf: [u8; 128] = [0u8; 128]
+    if !encode_projectile_spawn_spec(sp, mut buf) { return false }
+    if buf[119u64] != 0x7Fu8 { return false }
+    let .Some(dec) = decode_projectile_spawn_spec(buf) else { return false }
+    if dec.flags != 0x7Fu8 { return false }
+
+    // Unknown bit 7 (0x80) must fail closed in validator, encoder, and decoder.
+    let bad: ProjectileSpawnSpec = sp
+    bad.flags = 0x80u8
+    if projectile_spawn_spec_ok(bad) || encode_projectile_spawn_spec(bad, mut buf) { return false }
+    bad.flags = PROJ_SPAWN_ADD_OWNER_MOVEMENT | 0x80u8
+    if projectile_spawn_spec_ok(bad) || encode_projectile_spawn_spec(bad, mut buf) { return false }
+    buf[119u64] = 0x80u8
+    if decode_projectile_spawn_spec(buf).is_some() { return false }
+    buf[119u64] = 0xFFu8
+    if decode_projectile_spawn_spec(buf).is_some() { return false }
+    true
+}
+
+test "issue_1296_proj_spawn_add_owner_movement" {
+    assert proj_spawn_owner_movement_codec_probe()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let owner: ai.EntityId = sim_add_entity(s, "minecraft:zombie", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    let _set_v: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        ai.EntityWorld.set_vel(mut st.entities, owner, 0.5f32, -0.25f32, 1.25f32)
+    })
+    assert _set_v
+
+    let base: ProjectileSpawnSpec = projectile_spawn_spec_default()
+    base.entity_type_hash = std.hash.xxh64("dynamite:stick", 0u64)
+    base.owner_eid = owner.bits
+    base.vel = Vec3d { x: 1.0f64, y: 0.5f64, z: 2.0f64 }
+
+    // 1. Flag unset: owner velocity is not added.
+    // 2. Airborne owner (ENTITY_FLAG_ON_GROUND clear): x, y, and z added.
+    // 3. Grounded owner (ENTITY_FLAG_ON_GROUND set): x and z added, y unchanged.
+    // 4. owner_eid == 0 and unknown owner_eid: clean no-op, still spawns.
+    // 5. Unknown bit 0x80: rejected (returns 0).
+    sim_set_entity_flags(s, owner, 0u32)
+    provide { SimHost(s) } {
+        let s_off: ProjectileSpawnSpec = base
+        assert WorldWrite.spawn_projectile_ex(s_off) != 0u64
+
+        let s_air: ProjectileSpawnSpec = base
+        s_air.flags = PROJ_SPAWN_USE_DEF_DAMAGE | PROJ_SPAWN_ADD_OWNER_MOVEMENT
+        assert WorldWrite.spawn_projectile_ex(s_air) != 0u64
+    }
+    sim_set_entity_flags(s, owner, ENTITY_FLAG_ON_GROUND)
+    provide { SimHost(s) } {
+        let s_gnd: ProjectileSpawnSpec = base
+        s_gnd.flags = PROJ_SPAWN_ADD_OWNER_MOVEMENT
+        assert WorldWrite.spawn_projectile_ex(s_gnd) != 0u64
+
+        let s_none: ProjectileSpawnSpec = base
+        s_none.owner_eid = 0u64
+        s_none.flags = PROJ_SPAWN_ADD_OWNER_MOVEMENT
+        assert WorldWrite.spawn_projectile_ex(s_none) != 0u64
+
+        let s_missing: ProjectileSpawnSpec = base
+        s_missing.owner_eid = (99u64 << 32u64) | 7777u64
+        s_missing.flags = PROJ_SPAWN_ADD_OWNER_MOVEMENT
+        assert WorldWrite.spawn_projectile_ex(s_missing) != 0u64
+
+        let s_bad: ProjectileSpawnSpec = base
+        s_bad.flags = 0x80u8
+        assert WorldWrite.spawn_projectile_ex(s_bad) == 0u64
+    }
+
+    // 6. Non-finite owner velocity components are ignored (no NaN/Inf velocity).
+    sim_set_entity_flags(s, owner, 0u32)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if ai.EntityWorld.index_of(st.entities, owner) is .Some(idx) {
+            let i: u64 = idx.to_u64()
+            st.entities.vx[i] = f32.from_bits(0x7FC0_0000u32)
+            st.entities.vy[i] = f32.from_bits(0x7F80_0000u32)
+            st.entities.vz[i] = 0.5f32
+        }
+    })
+    provide { SimHost(s) } {
+        let s_nan: ProjectileSpawnSpec = base
+        s_nan.flags = PROJ_SPAWN_ADD_OWNER_MOVEMENT
+        assert WorldWrite.spawn_projectile_ex(s_nan) != 0u64
+    }
+
+    let ok: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        if st.entity_combat.projectiles.len() != 6u64 { return false }
+        let v0: Vec3d = st.entity_combat.projectiles[0u64].spec.vel
+        let v1: Vec3d = st.entity_combat.projectiles[1u64].spec.vel
+        let v2: Vec3d = st.entity_combat.projectiles[2u64].spec.vel
+        let v3: Vec3d = st.entity_combat.projectiles[3u64].spec.vel
+        let v4: Vec3d = st.entity_combat.projectiles[4u64].spec.vel
+        let v5: Vec3d = st.entity_combat.projectiles[5u64].spec.vel
+        let f1: u8 = st.entity_combat.projectiles[1u64].spec.flags
+        v0.x == 1.0f64 && v0.y == 0.5f64 && v0.z == 2.0f64
+            && v1.x == 1.5f64 && v1.y == 0.25f64 && v1.z == 3.25f64
+            && (f1 & PROJ_SPAWN_ADD_OWNER_MOVEMENT) != 0u8
+            && v2.x == 1.5f64 && v2.y == 0.5f64 && v2.z == 3.25f64
+            && v3.x == 1.0f64 && v3.y == 0.5f64 && v3.z == 2.0f64
+            && v4.x == 1.0f64 && v4.y == 0.5f64 && v4.z == 2.0f64
+            && v5.x == 1.0f64 && v5.y == 0.5f64 && v5.z == 2.5f64
+    })
+    assert ok
+    std.sync.Shared.release_mutex<SimState>(move s)
+}
+@budget(max_heap_allocs: 0)
 priv fn mip1_mav1_zero_alloc_probe() -> bool {
     let pe: ItemPickupEvent = ItemPickupEvent {
         kind: PICKUP_KIND_ARROW, player_id: 7u32, dim: 0i32,

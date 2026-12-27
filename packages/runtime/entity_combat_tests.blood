@@ -438,3 +438,67 @@ test "issue_901_anvil_set_result_vtable_veto_and_precedence" {
         assert resp[0u64] == 0u8
     }
 }
+test "issue_1296_spawn_projectile_ex_owner_movement_flag_vtable" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(128u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        assert in_addr != 0u64 && out_addr != 0u64
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        defer {
+            let _db: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+        }
+
+        let nb: HostBridge = HostBridge.new()
+        nb.is_headless_sim = true
+        nb.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move nb)
+
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_cap: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let op: u32 = marrow.OP_WW_SPAWN_PROJECTILE_EX
+        let req: [u8; 128] = [0u8; 128]
+        let resp: [u8; 8] = [0u8; 8]
+
+        // 1. v0.3.15 flags (0x3F) stay accepted.
+        let sp_old: marrow.ProjectileSpawnSpec = marrow.projectile_spawn_spec_default()
+        sp_old.entity_type_hash = 0x1111u64
+        sp_old.flags = 0x3Fu8
+        assert marrow.encode_projectile_spawn_spec(sp_old, mut req)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 128u32, out_addr, 8u32, 0u64, bh) == 8i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert wire.get_u64_le(resp, 0u64) != 0u64
+
+        // 2. PROJ_SPAWN_ADD_OWNER_MOVEMENT (bit 6) is accepted and recorded.
+        let sp_new: marrow.ProjectileSpawnSpec = marrow.projectile_spawn_spec_default()
+        sp_new.entity_type_hash = 0x2222u64
+        sp_new.flags = marrow.PROJ_SPAWN_USE_DEF_DAMAGE | marrow.PROJ_SPAWN_ADD_OWNER_MOVEMENT
+        assert marrow.encode_projectile_spawn_spec(sp_new, mut req)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 128u32, out_addr, 8u32, 0u64, bh) == 8i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert wire.get_u64_le(resp, 0u64) != 0u64
+
+        // 3. Unknown bit 7 (0x80) is rejected fail-closed with SVC_ERR_BAD_ARG.
+        req[119u64] = 0x80u8
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 128u32, out_addr, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        req[119u64] = marrow.PROJ_SPAWN_ADD_OWNER_MOVEMENT | 0x80u8
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 128u32, out_addr, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        let sb: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert sb.sim.entity_combat.projectiles.len() == 2u64
+        assert sb.sim.entity_combat.projectiles[0u64].spec.flags == 0x3Fu8
+        assert sb.sim.entity_combat.projectiles[1u64].spec.flags == (marrow.PROJ_SPAWN_USE_DEF_DAMAGE | marrow.PROJ_SPAWN_ADD_OWNER_MOVEMENT)
+        rt_slot_put<HostBridge>(bh, move sb)
+    }
+}

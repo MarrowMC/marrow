@@ -158,7 +158,8 @@ public final class CombatEntityCodec {
     public static final int PROJ_SPAWN_RETURNING = 1 << 3;
     public static final int PROJ_SPAWN_USE_DEF_DAMAGE = 1 << 4;
     public static final int PROJ_SPAWN_TICK_HOOK = 1 << 5;
-    public static final int PROJ_SPAWN_FLAGS_MASK = 0x3F;
+    public static final int PROJ_SPAWN_ADD_OWNER_MOVEMENT = 1 << 6;
+    public static final int PROJ_SPAWN_FLAGS_MASK = 0x7F;
 
     public static final int PROJ_STATE_NO_PHYSICS = 1 << 0;
     public static final int PROJ_STATE_RETURNING = 1 << 1;
