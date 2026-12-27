@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 391] = [
+    let ops: [u32; 392] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -575,6 +575,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_DIM_WORLDGEN_INFO,
         SYNC_OP_DIM_WORLDGEN_JSON,
         SYNC_OP_FEATURE_GET_BLOCKS,
+        SYNC_OP_BLOCK_OUTLINE_BOXES,
         // 800..899: CommandResults
         SYNC_OP_EXEC_CMD_RESERVE,
         SYNC_OP_EXEC_CMD_RELEASE,
@@ -765,6 +766,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_DIM_WORLDGEN_INFO == 715u32
     assert SYNC_OP_DIM_WORLDGEN_JSON == 716u32
     assert SYNC_OP_FEATURE_GET_BLOCKS == 717u32
+    assert SYNC_OP_BLOCK_OUTLINE_BOXES == 719u32
     assert SYNC_OP_EXEC_CMD_RESERVE == 800u32
     assert SYNC_OP_EXEC_CMD_CLEAR_ALL == 804u32
     assert SYNC_OP_CMD_SUGGEST_SET == 805u32

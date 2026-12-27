@@ -1994,6 +1994,22 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, kind == EXPLOSION_TARGET_BLOCKS && idx == 2u32)
             mock_finish(lm, 1u64)
         },
+        0x07EBu32 => {
+            let .Some((_d, _x, _y, _z, max_b)) = decode_block_outline_boxes_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            wire.put_u32_le(mut out, 0u64, 3u32)
+            if max_b >= 1u32 && out.len() >= 28u64 {
+                wire.put_u32_le(mut out, 4u64, 0.25f32.to_bits())
+                wire.put_u32_le(mut out, 8u64, 0.0f32.to_bits())
+                wire.put_u32_le(mut out, 12u64, 0.25f32.to_bits())
+                wire.put_u32_le(mut out, 16u64, 0.75f32.to_bits())
+                wire.put_u32_le(mut out, 20u64, 0.75f32.to_bits())
+                wire.put_u32_le(mut out, 24u64, 0.75f32.to_bits())
+                mock_finish(lm, 28u64)
+            } else {
+                mock_finish(lm, 4u64)
+            }
+        },
         0x07E8u32 => {
             if !in_bytes.is_empty() { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -14472,6 +14488,37 @@ test "issue_1871_bmod_mob_target_rule_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.mob_target_rule(10u64, 20u64, 1i32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1874_bmod_block_outline_boxes_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            let probe: [f32; 0] = []
+            assert WorldRead.block_outline_boxes(0i32, 1i32, 64i32, -2i32, mut probe) == 3u32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_OUTLINE_BOXES)
+            let .Some((d0, x0, y0, z0, m0)) = decode_block_outline_boxes_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert d0 == 0i32 && x0 == 1i32 && y0 == 64i32 && z0 == -2i32 && m0 == 0u32
+            let one: [f32; 6] = [0.0f32; 6]
+            assert WorldRead.block_outline_boxes(0i32, 1i32, 64i32, -2i32, mut one) == 3u32
+            assert one[0u64] == 0.25f32 && one[4u64] == 0.75f32
+            // > 16 boxes uses Vec path and clamps max_boxes to BLOCK_OUTLINE_MAX_BOXES (256).
+            let big: Vec<f32> = Vec.filled<f32>(300u64 * 6u64, 0.0f32)
+            assert WorldRead.block_outline_boxes(0i32, 1i32, 64i32, -2i32, mut big.view_of_mut()) == 3u32
+            let .Some((d1, x1, y1, z1, m1)) = decode_block_outline_boxes_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert d1 == 0i32 && x1 == 1i32 && y1 == 64i32 && z1 == -2i32 && m1 == BLOCK_OUTLINE_MAX_BOXES
+            assert big[0u64] == 0.25f32
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            let one: [f32; 6] = [0.0f32; 6]
+            assert WorldRead.block_outline_boxes(0i32, 1i32, 64i32, -2i32, mut one) == 0u32
         }
         assert mock_call_count(s) == before_no
     }

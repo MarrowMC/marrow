@@ -18973,6 +18973,14 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0EAEB71DCE29046CL, 0L, 5141, "0.3.18"),
             HostAbi.MC_26_4_1, true).ok(), "i1871: prior 975-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 318, "i1871: at least 318 compatible ABI v4 hashes");
+        checkEq(719, WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES, "i1874: SYNC_OP_BLOCK_OUTLINE_BOXES == 719");
+        check(WorldGenCodec.isWorldGenSyncOp(719), "i1874: 719 in range");
+        checkEq(24, WorldGenCodec.BLOCK_OUTLINE_BOXES_HC_REQ_BYTES, "i1874: req bytes == 24");
+        checkEq(256, WorldGenCodec.BLOCK_OUTLINE_MAX_BOXES, "i1874: max boxes == 256");
+        check(VersionPolicy.checkClotCompat("prev-976.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x8FBDC643C7E61B63L, 0L, 5141, "0.3.18"),
+            HostAbi.MC_26_4_1, true).ok(), "i1874: prior 976-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 321, "i1874: at least 321 compatible ABI v4 hashes");
         checkEq(565, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, "i1871: sync op");
         checkEq(943, ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE, "i1863: sync op");
         checkEq(562, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, "i1856: sync op");

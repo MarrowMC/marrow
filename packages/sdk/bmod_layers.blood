@@ -7231,6 +7231,27 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         }
         done.to_u32()
     }
+    fn block_outline_boxes(dim: i32, x: i32, y: i32, z: i32, mut out: [f32]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
+        let raw_cap: u64 = out.len() / BLOCK_BOX_FLOATS
+        let max_b: u64 = BLOCK_OUTLINE_MAX_BOXES.to_u64()
+        let want: u64 = if raw_cap < max_b { raw_cap } else { max_b }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_block_outline_boxes_req(mut req, dim, x, y, z, want.to_u32()) { return 0u32 }
+        let need: u64 = 4u64 + want * BLOCK_BOX_WIRE_BYTES
+        if want <= 16u64 {
+            let resp: [u8; 388] = [0u8; 388]
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_OUTLINE_BOXES, req, mut resp[0u64..need]) else {
+                return 0u32
+            }
+            return decode_block_outline_boxes_resp(resp[0u64..n], mut out)
+        }
+        let resp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_OUTLINE_BOXES, req, mut resp.view_of_mut()) else {
+            return 0u32
+        }
+        decode_block_outline_boxes_resp(resp.view_of()[0u64..n], mut out)
+    }
     fn block_state_name(state: u32, mut out: [u8]) -> i64 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) {
             return -1i64

@@ -1926,3 +1926,57 @@ test "issue_1871_mob_target_rule_codec_and_simhost" {
     provide { SimHost(s) } { assert WorldWrite.mob_target_rule(golem, creeper, MOB_TARGET_DEFAULT) }
     assert sim_mob_target_rule(s, golem, creeper) == MOB_TARGET_DEFAULT
 }
+
+test "issue_1874_block_outline_boxes_codec_and_sim_host" {
+    let req: [u8; 20] = [0u8; 20]
+    let short: [u8; 19] = [0u8; 19]
+    assert !encode_block_outline_boxes_req(mut short, 0i32, 0i32, 0i32, 0i32, 4u32)
+    assert encode_block_outline_boxes_req(mut req, -1i32, 10i32, 64i32, -5i32, 32u32)
+    let .Some((dd, dx, dy, dz, dmb)) = decode_block_outline_boxes_req(req) else { assert false; return }
+    assert dd == -1i32 && dx == 10i32 && dy == 64i32 && dz == -5i32 && dmb == 32u32
+    assert decode_block_outline_boxes_req(short).is_none()
+
+    let s = sim_new()
+    defer sim_close(move s)
+    let fence_col: [f32; 6] = [0.375f32, 0.0f32, 0.375f32, 0.625f32, 1.5f32, 0.625f32]
+    let fence_out: [f32; 6] = [0.375f32, 0.0f32, 0.375f32, 0.625f32, 1.0f32, 0.625f32]
+    let stairs: [f32; 12] = [
+        0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.5f32, 1.0f32,
+        0.0f32, 0.5f32, 0.5f32, 1.0f32, 1.0f32, 1.0f32,
+    ]
+    let empty: [f32; 0] = []
+    sim_register_block_state(s, 10u32, "minecraft:oak_fence", true, 0u32, 2.0f32, fence_col)
+    sim_set_block_outline_boxes(s, 10u32, fence_out)
+    sim_register_block_state(s, 11u32, "minecraft:oak_stairs", true, 0u32, 2.0f32, stairs)
+    sim_register_block_state(s, 12u32, "minecraft:short_grass", true, BLOCK_REPLACEABLE, 0.0f32, empty)
+    sim_set_block_outline_boxes(s, 12u32, [0.125f32, 0.0f32, 0.125f32, 0.875f32, 0.8125f32, 0.875f32])
+
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 10u32)
+        WorldWrite.set_block(0i32, 2i32, 64i32, 1i32, 11u32)
+        WorldWrite.set_block(0i32, 3i32, 64i32, 1i32, 12u32)
+        let buf1: [f32; 6] = [0.0f32; 6]
+        // Unloaded chunk returns 0.
+        assert WorldRead.block_outline_boxes(0i32, 1i32, 64i32, 1i32, mut buf1) == 0u32
+        sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+        // Explicit outline overrides collision (fence max_y = 1.0, not 1.5).
+        assert WorldRead.block_outline_boxes(0i32, 1i32, 64i32, 1i32, mut buf1) == 1u32
+        assert buf1[4u64] == 1.0f32
+        // Fallback to collision boxes + returns total (2) even when out fits 0 or 1 box.
+        let probe: [f32; 0] = []
+        assert WorldRead.block_outline_boxes(0i32, 2i32, 64i32, 1i32, mut probe) == 2u32
+        assert WorldRead.block_outline_boxes(0i32, 2i32, 64i32, 1i32, mut buf1) == 2u32
+        assert buf1[4u64] == 0.5f32
+        let buf2: [f32; 12] = [0.0f32; 12]
+        assert WorldRead.block_outline_boxes(0i32, 2i32, 64i32, 1i32, mut buf2) == 2u32
+        assert buf2[10u64] == 1.0f32
+        // Heap path (> 16 boxes capacity).
+        let big: Vec<f32> = Vec.filled<f32>(20u64 * 6u64, 0.0f32)
+        assert WorldRead.block_outline_boxes(0i32, 3i32, 64i32, 1i32, mut big.view_of_mut()) == 1u32
+        assert big[0u64] == 0.125f32 && big[4u64] == 0.8125f32
+        // Air, wrong dim, and outside build height return 0.
+        assert WorldRead.block_outline_boxes(0i32, 9i32, 64i32, 9i32, mut buf1) == 0u32
+        assert WorldRead.block_outline_boxes(99i32, 1i32, 64i32, 1i32, mut buf1) == 0u32
+        assert WorldRead.block_outline_boxes(0i32, 1i32, 320i32, 1i32, mut buf1) == 0u32
+    }
+}

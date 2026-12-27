@@ -340,6 +340,7 @@ public final class SyncOpRegistryTest {
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_DIM_WORLDGEN_INFO), "dim_worldgen_info routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_DIM_WORLDGEN_JSON), "dim_worldgen_json routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_FEATURE_GET_BLOCKS), "feature_get_blocks routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES), "block_outline_boxes routed to worldGen");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK), "player_use_block routed to playerOps");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_RESPAWN), "player_respawn routed to playerOps");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_VILLAGER_INFO), "villager_info routed to playerOps");
@@ -791,6 +792,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_DIM_WORLDGEN_INFO"), "dim_worldgen_info must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_DIM_WORLDGEN_JSON"), "dim_worldgen_json must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_FEATURE_GET_BLOCKS"), "feature_get_blocks must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_BLOCK_OUTLINE_BOXES"), "block_outline_boxes must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_RESPAWN"), "player_respawn must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_VILLAGER_INFO"), "villager_info must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_VILLAGER_RESTOCK"), "villager_restock must stay read-only");

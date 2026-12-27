@@ -4641,3 +4641,33 @@ test "issue_1871_mob_target_rule_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem).0 == 1u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_MOB_TARGET_RULE
     }
 }
+
+test "issue_1874_block_outline_boxes_dispatch_and_readonly" {
+    provide { sys.SysC, RtC } {
+        let op: u32 = marrow.OP_WR_BLOCK_OUTLINE_BOXES
+        assert SYNC_OP_BLOCK_OUTLINE_BOXES == 719u32
+        assert !rt_host_sync_op_is_mutating(SYNC_OP_BLOCK_OUTLINE_BOXES)
+
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let b: HostBridge = HostBridge.new()
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let req: [u8; 20] = [0u8; 20]
+        assert marrow.encode_block_outline_boxes_req(mut req, 0i32, 4i32, 64i32, 4i32, 4u32)
+        sys.SysC.msys_mem_write(p_in, req)
+
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, fl, 0u64, 1u32, op, p_in, 20u32, p_out, 100u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 16u32, p_out, 100u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 20u32, p_out, 3u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 20u32, p_out, 100u32, 0u64, bh) == 4i32
+        let r4: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(p_out, mut r4)
+        assert wire.get_u32_le(r4, 0u64) == 0u32
+    }
+}

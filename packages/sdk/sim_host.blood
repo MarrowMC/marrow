@@ -5481,6 +5481,116 @@ pub fn sim_block_boxes_locked(st: SimState, first: u32, mut out: [f32]) -> u32 {
     n.to_u32()
 }
 
+
+/// Maximum number of outline boxes written by one `WorldRead.block_outline_boxes` call (`256` boxes = `6 KiB`).
+pub const BLOCK_OUTLINE_MAX_BOXES: u32 = 256u32
+/// Exact SDK vtable request size for `OP_WR_BLOCK_OUTLINE_BOXES` (`dim, x, y, z: i32, max_boxes: u32`).
+pub const BLOCK_OUTLINE_BOXES_REQ_WIRE_BYTES: u64 = 20u64
+
+/// Encodes a 20-byte little-endian `OP_WR_BLOCK_OUTLINE_BOXES` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_outline_boxes_req(mut dst: [u8], dim: i32, x: i32, y: i32, z: i32, max_boxes: u32) -> bool {
+    if dst.len() < BLOCK_OUTLINE_BOXES_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    wire.put_i32_le(mut dst, 4u64, x)
+    wire.put_i32_le(mut dst, 8u64, y)
+    wire.put_i32_le(mut dst, 12u64, z)
+    wire.put_u32_le(mut dst, 16u64, max_boxes)
+    true
+}
+
+/// Decodes an exact 20-byte little-endian `OP_WR_BLOCK_OUTLINE_BOXES` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_outline_boxes_req(src: [u8]) -> Option<(i32, i32, i32, i32, u32)> {
+    if src.len() != BLOCK_OUTLINE_BOXES_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some((
+        wire.get_i32_le(src, 0u64),
+        wire.get_i32_le(src, 4u64),
+        wire.get_i32_le(src, 8u64),
+        wire.get_i32_le(src, 12u64),
+        wire.get_u32_le(src, 16u64),
+    ))
+}
+
+/// Decodes an `OP_WR_BLOCK_OUTLINE_BOXES` response (`total: u32` + `written * 6` LE `f32`s) into `out`,
+/// returning the total box count of the shape (which may exceed `out.len() / 6`).
+@budget(max_heap_allocs: 0)
+pub fn decode_block_outline_boxes_resp(src: [u8], mut out: [f32]) -> u32 {
+    if src.len() < 4u64 {
+        return 0u32
+    }
+    let total: u32 = wire.get_u32_le(src, 0u64)
+    let avail: u64 = (src.len() - 4u64) / BLOCK_BOX_WIRE_BYTES
+    let cap: u64 = out.len() / BLOCK_BOX_FLOATS
+    let lim0: u64 = if total.to_u64() < avail { total.to_u64() } else { avail }
+    let lim1: u64 = if lim0 < cap { lim0 } else { cap }
+    let max_b: u64 = BLOCK_OUTLINE_MAX_BOXES.to_u64()
+    let n: u64 = if lim1 < max_b { lim1 } else { max_b }
+    let floats: u64 = n * BLOCK_BOX_FLOATS
+    let i: u64 = 0u64
+    while i < floats {
+        out[i] = std.f32.from_bits(wire.get_u32_le(src, 4u64 + i * 4u64))
+        i += 1u64
+    }
+    total
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_copy_box_span(pool: [f32], first: u32, count: u32, mut out: [f32]) -> u32 {
+    let pool_boxes: u64 = pool.len() / BLOCK_BOX_FLOATS
+    let f_u: u64 = first.to_u64()
+    if count == 0u32 || f_u >= pool_boxes {
+        return 0u32
+    }
+    let avail: u64 = pool_boxes - f_u
+    let total: u64 = if count.to_u64() < avail { count.to_u64() } else { avail }
+    let cap: u64 = out.len() / BLOCK_BOX_FLOATS
+    let max_b: u64 = BLOCK_OUTLINE_MAX_BOXES.to_u64()
+    let n0: u64 = if total < cap { total } else { cap }
+    let n: u64 = if n0 < max_b { n0 } else { max_b }
+    let base: u64 = f_u * BLOCK_BOX_FLOATS
+    let floats: u64 = n * BLOCK_BOX_FLOATS
+    let i: u64 = 0u64
+    while i < floats {
+        out[i] = pool[base + i]
+        i += 1u64
+    }
+    total.to_u32()
+}
+
+/// Reads simulated outline-shape boxes at `(dim, x, y, z)` from a locked `SimState`.
+/// Uses `sim_set_block_outline_boxes` when present for the resolved block state, falls back to the
+/// state's registered collision boxes (`block_boxes`) for known states without an explicit outline
+/// override (matching `raycast_shapes` with `RAYCAST_OUTLINE`), and returns `0` for unloaded,
+/// out-of-build-height, air, or unknown states. Writes up to
+/// `min(total, out.len() / 6, BLOCK_OUTLINE_MAX_BOXES)` boxes and returns the total box count.
+pub fn sim_block_outline_boxes_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, mut out: [f32]) -> u32 {
+    let one: [u32; 1] = [0u32]
+    if sim_get_blocks_locked(st, dim, x, y, z, 1u32, 1u32, 1u32, mut one) != 1u32 {
+        return 0u32
+    }
+    let raw: u32 = one[0u64]
+    if raw == 0u32 || raw == BLOCK_UNLOADED {
+        return 0u32
+    }
+    let .Some(sid) = sim_resolve_block_state_locked(st, raw) else {
+        return 0u32
+    }
+    if st.block_outline_spans.lookup(sid) is .Some((ofb, obc)) {
+        return sim_copy_box_span(st.block_outline_boxes.view_of(), ofb, obc, mut out)
+    }
+    if st.block_facts.lookup(sid) is .Some(facts) {
+        if (facts.flags & BLOCK_KNOWN) != 0u32 {
+            return sim_copy_box_span(st.block_boxes.view_of(), facts.first_box, facts.box_count, mut out)
+        }
+    }
+    0u32
+}
+
 /// Reads the simulated canonical UTF-8 name for `state` directly from a locked `SimState`.
 pub fn sim_block_state_name_locked(st: SimState, state: u32, mut out: [u8]) -> i64 {
     let .Some(sid) = sim_resolve_block_state_locked(st, state) else {

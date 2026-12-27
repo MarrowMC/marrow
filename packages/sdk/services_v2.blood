@@ -5138,6 +5138,22 @@ pub shareable service WorldRead {
     /// (`min_x, min_y, min_z, max_x, max_y, max_z`, in block units) and returns the number of
     /// boxes written (`0` when `first` is out of range or `out.len() < 6`).
     fn block_boxes(first: u32, mut out: [f32]) -> u32
+    /// Writes the merged outline-shape boxes of the block at `(dim, x, y, z)` as six `f32` values
+    /// per box (`min_x, min_y, min_z, max_x, max_y, max_z`, in block-local units, including
+    /// `BlockState.getOffset` for offset blocks such as flowers), matching `block_boxes`.
+    ///
+    /// Writes up to `min(total, out.len() / 6, BLOCK_OUTLINE_MAX_BOXES)` (`256`) boxes and returns
+    /// the **total** number of merged boxes in the shape (which may be larger than `out.len() / 6`;
+    /// pass an empty `out` to query the count).
+    ///
+    /// Both-side, side-local, read-only, and never loads chunks: on client hooks, reads the active
+    /// `ClientLevel` on the client thread using `CollisionContext.of(mc.player)` (or `empty()` if
+    /// no local player); on server hooks, reads the loaded `ServerLevel` on the server thread using
+    /// `CollisionContext.empty()`. Returns `0` when unloaded, outside build height, wrong
+    /// dimension, off-thread, no world, or empty shape. In `SimHost`, reads boxes registered with
+    /// `sim_set_block_outline_boxes`, falling back to registered collision boxes for known states
+    /// without an explicit outline override (or `0` for unknown/air/unloaded states).
+    fn block_outline_boxes(dim: i32, x: i32, y: i32, z: i32, mut out: [f32]) -> u32
     /// Writes the canonical UTF-8 name of `state` (`ns:path`, or `ns:path[k=v,...]` with properties
     /// sorted by name) into `out` and returns the full byte length, or `-1` for an unknown state.
     /// Pass an empty `out` to query the required length. Resolves `MOD_BLOCK_STATE_BIT`.

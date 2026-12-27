@@ -2969,4 +2969,111 @@ public final class Mc264BlockOps {
         @Override public int getHeight() { return EmptyBlockGetter.INSTANCE.getHeight(); }
         @Override public int getMinY() { return EmptyBlockGetter.INSTANCE.getMinY(); }
     }
+
+    /**
+     * Handles {@link com.marrow.hostcore.WorldGenCodec#SYNC_OP_BLOCK_OUTLINE_BOXES} (both-side,
+     * side-local, read-only, never loads chunks, dedicated-server safe).
+     * Request (24 B LE): {@code dim: i32, x: i32, y: i32, z: i32, max_boxes: u32, side: u8 (0=client, 1=server), pad: u8[3]}.
+     * Reply ({@code 4 + written * 24} B LE): {@code total_boxes: u32} followed by {@code written * 6} LE {@code f32}s.
+     */
+    static int syncBlockOutlineBoxes(
+        MinecraftServer srv,
+        Mc264Adapter ad,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        int reqLen = com.marrow.hostcore.WorldGenCodec.BLOCK_OUTLINE_BOXES_HC_REQ_BYTES;
+        if (in == null || inLen != reqLen || in.length < reqLen
+            || out == null || outCap < 4 || out.length < 4) {
+            return -1;
+        }
+        int side = in[20] & 0xFF;
+        if (side > 1 || in[21] != 0 || in[22] != 0 || in[23] != 0) {
+            return -1;
+        }
+        int dim = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        int x = com.marrow.hostcore.PlayerOpsCodec.le32(in, 4);
+        int y = com.marrow.hostcore.PlayerOpsCodec.le32(in, 8);
+        int z = com.marrow.hostcore.PlayerOpsCodec.le32(in, 12);
+        int reqMax = com.marrow.hostcore.PlayerOpsCodec.le32(in, 16);
+        int maxBoxes = com.marrow.hostcore.WorldGenCodec.BLOCK_OUTLINE_MAX_BOXES;
+        int limit = reqMax < 0 ? maxBoxes : Math.min(reqMax, maxBoxes);
+        int capBoxes = (Math.min(outCap, out.length) - 4) / 24;
+        if (limit > capBoxes) {
+            limit = capBoxes;
+        }
+
+        Level level;
+        CollisionContext ctx;
+        if (side == 1) {
+            if (srv == null || !srv.isSameThread() || ad == null) {
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, 0);
+                return 4;
+            }
+            level = ad.levelForDim(dim);
+            ctx = CollisionContext.empty();
+        } else {
+            ClientLookup cl = clientLookup;
+            if (cl == null || !cl.isClientThread()) {
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, 0);
+                return 4;
+            }
+            level = cl.levelForDim(dim);
+            Player lp = cl.localPlayer();
+            ctx = lp != null ? CollisionContext.of(lp) : CollisionContext.empty();
+        }
+        if (level == null || level.isOutsideBuildHeight(y)) {
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        ChunkSource cs = level.getChunkSource();
+        if (cs == null) {
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        LevelChunk chunk = cs.getChunkNow(x >> 4, z >> 4);
+        if (chunk == null || chunk.isEmpty()) {
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState state = chunk.getBlockState(pos);
+        if (state == null || state.isAir()) {
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        VoxelShape shape = state.getShape(level, pos, ctx);
+        return encodeVoxelShapeBoxes(shape, limit, out);
+    }
+
+    /**
+     * Encodes merged boxes from {@code shape} via {@link VoxelShape#forAllBoxes} (identical merged
+     * boxes to {@link VoxelShape#toAabbs()} without allocating an {@code ArrayList} or {@code AABB}s).
+     * Writes {@code total} at {@code out[0..4]} and up to {@code maxBoxes} 24-byte LE {@code f32[6]}
+     * entries; returns {@code 4 + min(total, maxBoxes) * 24}.
+     */
+    static int encodeVoxelShapeBoxes(VoxelShape shape, int maxBoxes, byte[] out) {
+        if (shape == null || shape.isEmpty()) {
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        final int lim = Math.max(0, Math.min(maxBoxes, (out.length - 4) / 24));
+        final int[] total = new int[1];
+        shape.forAllBoxes((x0, y0, z0, x1, y1, z1) -> {
+            int idx = total[0]++;
+            if (idx < lim) {
+                int off = 4 + idx * 24;
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(out, off, Float.floatToRawIntBits((float) x0));
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(out, off + 4, Float.floatToRawIntBits((float) y0));
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(out, off + 8, Float.floatToRawIntBits((float) z0));
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(out, off + 12, Float.floatToRawIntBits((float) x1));
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(out, off + 16, Float.floatToRawIntBits((float) y1));
+                com.marrow.hostcore.PlayerOpsCodec.putLe32(out, off + 20, Float.floatToRawIntBits((float) z1));
+            }
+        });
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, total[0]);
+        return 4 + Math.min(total[0], lim) * 24;
+    }
 }

@@ -46,6 +46,8 @@ pub const SYNC_OP_SET_STRUCTURE_ENABLED: u32 = 712u32
 pub const SYNC_OP_SET_STRUCTURE_SALT: u32 = 713u32
 /// Host sync opcode: set or clear one mod slot's `WorldWrite.set_structure_entry_enabled` rule.
 pub const SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED: u32 = 718u32
+/// Host sync opcode: both-side, side-local, read-only `WorldRead.block_outline_boxes`.
+pub const SYNC_OP_BLOCK_OUTLINE_BOXES: u32 = 719u32
 /// Host sync opcode: set or clear batched client-side per-position `0xRRGGBBAA` block tints.
 pub const SYNC_OP_SET_BLOCK_TINT_BATCH: u32 = 421u32
 /// Host sync opcode: enable or disable vanilla movement setback checks for one player (per-slot owned).
@@ -854,6 +856,117 @@ pub fn rt_dispatch_wr_dragon_killed_before_raw(
     svc_reply_u8(out_ptr, out_cap, marrow.encode_dragon_killed_before_resp(res))
 }
 
+
+/// Runtime implementation of both-side, side-local, read-only `WorldRead.block_outline_boxes`.
+pub fn rtw_block_outline_boxes(b: HostBridge, dim: i32, x: i32, y: i32, z: i32, mut out: [f32]) -> u32 needs { sys.SysC } {
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if b.host_sync_call_fn == 0u64 { return 0u32 }
+        let raw_cap: u64 = out.len() / marrow.BLOCK_BOX_FLOATS
+        let max_b: u64 = marrow.BLOCK_OUTLINE_MAX_BOXES.to_u64()
+        let want: u64 = if raw_cap < max_b { raw_cap } else { max_b }
+        let req: [u8; 24] = [0u8; 24]
+        let _ok: bool = marrow.encode_block_outline_boxes_req(mut req, dim, x, y, z, want.to_u32())
+        req[20u64] = if b.is_server_hook { 1u8 } else { 0u8 }
+        let need: u64 = 4u64 + want * marrow.BLOCK_BOX_WIRE_BYTES
+        if want <= 16u64 {
+            let resp: [u8; 388] = [0u8; 388]
+            let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_BLOCK_OUTLINE_BOXES, req, mut resp[0u64..need])
+            if rc < 4i32 || rc.to_u64() > need { return 0u32 }
+            return marrow.decode_block_outline_boxes_resp(resp[0u64..rc.to_u64()], mut out)
+        }
+        let resp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_BLOCK_OUTLINE_BOXES, req, mut resp.view_of_mut())
+        if rc < 4i32 || rc.to_u64() > need { return 0u32 }
+        return marrow.decode_block_outline_boxes_resp(resp.view_of()[0u64..rc.to_u64()], mut out)
+    }
+    marrow.sim_block_outline_boxes_locked(b.sim, dim, x, y, z, mut out)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_BLOCK_OUTLINE_BOXES` (both-side, side-local, read-only `WorldRead`).
+pub fn rt_dispatch_wr_block_outline_boxes_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len.to_u64() != marrow.BLOCK_OUTLINE_BOXES_REQ_WIRE_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let in_buf: [u8; 20] = [0u8; 20]
+    sys.SysC.msys_mem_copy(in_ptr, mut in_buf)
+    let .Some((dim, x, y, z, req_max)) = marrow.decode_block_outline_boxes_req(in_buf) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let out_max: u64 = (out_cap.to_u64() - 4u64) / marrow.BLOCK_BOX_WIRE_BYTES
+    let max_b: u64 = marrow.BLOCK_OUTLINE_MAX_BOXES.to_u64()
+    let w0: u64 = if req_max.to_u64() < max_b { req_max.to_u64() } else { max_b }
+    let want: u64 = if w0 < out_max { w0 } else { out_max }
+    let need: u64 = 4u64 + want * marrow.BLOCK_BOX_WIRE_BYTES
+
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64 {
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return svc_reply_u32(out_ptr, out_cap, 0u32)
+        }
+        let hc_req: [u8; 24] = [0u8; 24]
+        let _ok: bool = marrow.encode_block_outline_boxes_req(mut hc_req, dim, x, y, z, want.to_u32())
+        hc_req[20u64] = if b_sl[0u64].is_server_hook { 1u8 } else { 0u8 }
+        if want <= 16u64 {
+            let resp: [u8; 388] = [0u8; 388]
+            let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_BLOCK_OUTLINE_BOXES, hc_req, mut resp[0u64..need])
+            rt_box_put<HostBridge>(bh, move b_bx)
+            if rc < 4i32 || rc.to_u64() > need || ((rc.to_u64() - 4u64) % marrow.BLOCK_BOX_WIRE_BYTES) != 0u64 {
+                return svc_reply_u32(out_ptr, out_cap, 0u32)
+            }
+            sys.SysC.msys_mem_write(out_ptr, resp[0u64..rc.to_u64()])
+            return rc
+        }
+        let resp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_BLOCK_OUTLINE_BOXES, hc_req, mut resp.view_of_mut())
+        rt_box_put<HostBridge>(bh, move b_bx)
+        if rc < 4i32 || rc.to_u64() > need || ((rc.to_u64() - 4u64) % marrow.BLOCK_BOX_WIRE_BYTES) != 0u64 {
+            return svc_reply_u32(out_ptr, out_cap, 0u32)
+        }
+        sys.SysC.msys_mem_write(out_ptr, resp.view_of()[0u64..rc.to_u64()])
+        return rc
+    }
+    if want <= 16u64 {
+        let fbuf: [f32; 96] = [0.0f32; 96]
+        let total: u32 = marrow.sim_block_outline_boxes_locked(b_sl[0u64].sim, dim, x, y, z, mut fbuf[0u64..want * marrow.BLOCK_BOX_FLOATS])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let written: u64 = if total.to_u64() < want { total.to_u64() } else { want }
+        let resp: [u8; 388] = [0u8; 388]
+        wire.put_u32_le(mut resp, 0u64, total)
+        let i: u64 = 0u64
+        while i < written * marrow.BLOCK_BOX_FLOATS {
+            wire.put_u32_le(mut resp, 4u64 + i * 4u64, fbuf[i].to_bits())
+            i += 1u64
+        }
+        let rlen: u64 = 4u64 + written * marrow.BLOCK_BOX_WIRE_BYTES
+        sys.SysC.msys_mem_write(out_ptr, resp[0u64..rlen])
+        return rlen.to_i32()
+    }
+    let fbuf: Vec<f32> = Vec.filled<f32>(want * marrow.BLOCK_BOX_FLOATS, 0.0f32)
+    let total: u32 = marrow.sim_block_outline_boxes_locked(b_sl[0u64].sim, dim, x, y, z, mut fbuf.view_of_mut())
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let written: u64 = if total.to_u64() < want { total.to_u64() } else { want }
+    let rlen: u64 = 4u64 + written * marrow.BLOCK_BOX_WIRE_BYTES
+    let resp: Vec<u8> = Vec.filled<u8>(rlen, 0u8)
+    wire.put_u32_le(mut resp, 0u64, total)
+    let i: u64 = 0u64
+    while i < written * marrow.BLOCK_BOX_FLOATS {
+        wire.put_u32_le(mut resp, 4u64 + i * 4u64, fbuf[i].to_bits())
+        i += 1u64
+    }
+    sys.SysC.msys_mem_write(out_ptr, resp.view_of())
+    rlen.to_i32()
+}
 /// Raw-pointer dispatcher for `OP_WR_PLAYER_HAS_ADVANCEMENT` (server-only, read-only `WorldRead`).
 /// Denies client hooks and `remote_session` on live worlds with `SVC_ERR_DENIED`.
 pub fn rt_dispatch_wr_player_has_advancement_raw(

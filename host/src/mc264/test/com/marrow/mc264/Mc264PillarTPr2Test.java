@@ -4172,6 +4172,67 @@ public final class Mc264PillarTPr2Test {
         }
     }
 
+    private static void testIssue1874BlockOutlineBoxesCodec() {
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES), "i1874: in range");
+        check(WorldGenCodec.BLOCK_OUTLINE_BOXES_HC_REQ_BYTES == 24, "i1874: req bytes 24");
+        check(WorldGenCodec.BLOCK_OUTLINE_MAX_BOXES == 256, "i1874: max boxes 256");
+        byte[] out = new byte[128];
+        byte[] req = new byte[24];
+        PlayerOpsCodec.putLe32(req, 16, 4);
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES, new byte[23], 23, out, out.length) == -1, "i1874: short");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES, new byte[25], 25, out, out.length) == -1, "i1874: long");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES, req, 24, out, 3) == -1, "i1874: outCap 3");
+        req[20] = 2;
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES, req, 24, out, out.length) == -1, "i1874: bad side");
+        req[20] = 0;
+        req[22] = 1;
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES, req, 24, out, out.length) == -1, "i1874: bad pad");
+        req[22] = 0;
+        // No client lookup / no server -> returns 4 bytes with total=0.
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES, req, 24, out, out.length) == 4
+            && PlayerOpsCodec.le32(out, 0) == 0, "i1874: client no lookup -> 0");
+        req[20] = 1;
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_BLOCK_OUTLINE_BOXES, req, 24, out, out.length) == 4
+            && PlayerOpsCodec.le32(out, 0) == 0, "i1874: server null -> 0");
+        check(Mc264BlockOps.encodeVoxelShapeBoxes(null, 4, out) == 4 && PlayerOpsCodec.le32(out, 0) == 0, "i1874: null shape -> 0");
+    }
+
+    private static final class Issue1874Runtime {
+        static void run() {
+            byte[] out = new byte[4 + 16 * 24];
+            var empty = net.minecraft.world.level.EmptyBlockGetter.INSTANCE;
+            var ctx = net.minecraft.world.phys.shapes.CollisionContext.empty();
+            var pos = new net.minecraft.core.BlockPos(3, 64, 7);
+
+            // Air -> 0 boxes.
+            var airShape = net.minecraft.world.level.block.Blocks.AIR.defaultBlockState().getShape(empty, pos, ctx);
+            check(Mc264BlockOps.encodeVoxelShapeBoxes(airShape, 16, out) == 4 && PlayerOpsCodec.le32(out, 0) == 0, "i1874-rt: air empty");
+
+            // Oak fence outline is height 1.0 (not 1.5 collision).
+            var fenceShape = net.minecraft.world.level.block.Blocks.OAK_FENCE.defaultBlockState().getShape(empty, pos, ctx);
+            int fn = Mc264BlockOps.encodeVoxelShapeBoxes(fenceShape, 16, out);
+            check(fn == 28 && PlayerOpsCodec.le32(out, 0) == 1, "i1874-rt: fence 1 box");
+            check(Float.intBitsToFloat(PlayerOpsCodec.le32(out, 4 + 16)) == 1.0f, "i1874-rt: fence outline maxY == 1.0");
+
+            // Oak stairs -> 2 merged boxes; truncation to 1 or 0 still returns total == 2.
+            var stairShape = net.minecraft.world.level.block.Blocks.OAK_STAIRS.defaultBlockState().getShape(empty, pos, ctx);
+            int stTotal = stairShape.toAabbs().size();
+            check(stTotal == 2, "i1874-rt: stairs toAabbs == 2");
+            check(Mc264BlockOps.encodeVoxelShapeBoxes(stairShape, 0, out) == 4 && PlayerOpsCodec.le32(out, 0) == 2, "i1874-rt: stairs probe total 2");
+            check(Mc264BlockOps.encodeVoxelShapeBoxes(stairShape, 1, out) == 28 && PlayerOpsCodec.le32(out, 0) == 2, "i1874-rt: stairs trunc 1 total 2");
+            check(Mc264BlockOps.encodeVoxelShapeBoxes(stairShape, 16, out) == 52 && PlayerOpsCodec.le32(out, 0) == 2, "i1874-rt: stairs full 2");
+
+            // Poppy includes BlockState.getOffset(pos).
+            var poppy = net.minecraft.world.level.block.Blocks.POPPY.defaultBlockState();
+            var off = poppy.getOffset(pos);
+            var poppyShape = poppy.getShape(empty, pos, ctx);
+            check(Mc264BlockOps.encodeVoxelShapeBoxes(poppyShape, 16, out) == 28 && PlayerOpsCodec.le32(out, 0) == 1, "i1874-rt: poppy 1 box");
+            float minX = Float.intBitsToFloat(PlayerOpsCodec.le32(out, 4));
+            float minZ = Float.intBitsToFloat(PlayerOpsCodec.le32(out, 12));
+            check(Math.abs(minX - (float) (5.0 / 16.0 + off.x)) < 1.0e-5f
+                && Math.abs(minZ - (float) (5.0 / 16.0 + off.z)) < 1.0e-5f, "i1874-rt: poppy includes getOffset");
+        }
+    }
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
@@ -4182,6 +4243,7 @@ public final class Mc264PillarTPr2Test {
         testWorldSpawnBytecodeInvariants();
         testFullChunkStatusBytecodeInvariants();
         testIssue1695ConstantsAndSlices();
+        testIssue1874BlockOutlineBoxesCodec();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();
@@ -4193,6 +4255,7 @@ public final class Mc264PillarTPr2Test {
             WorldSpawnRuntime.run();
             FullChunkStatusMirrorRuntime.run();
             Issue1695Runtime.run();
+            Issue1874Runtime.run();
         }
         System.out.println("[Mc264PillarTPr2Test] PASS (" + checks + " checks, runtimeCp=" + rt + ")");
     }
