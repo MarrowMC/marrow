@@ -106,6 +106,10 @@ public final class DebugScreenCodec {
     public static final int CHAT_KEEP_SENT = 1 << 1;
     /** Bitmask of all valid {@code Ui.set_chat_keep} flags ({@code 0x03}). */
     public static final int CHAT_KEEP_MASK = CHAT_KEEP_MESSAGES | CHAT_KEEP_SENT;
+    /** Client-only: set or clear one mod slot's vanilla HUD heart-blink suppression (5 B -> 1 B bool). */
+    public static final int SYNC_OP_SET_HEART_BLINK = 224;
+    /** Fixed request byte length for {@link #SYNC_OP_SET_HEART_BLINK} ({@code owner_slot:u32, enabled:u8}). */
+    public static final int HEART_BLINK_SYNC_BYTES = 5;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
@@ -128,7 +132,7 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_CHAT_KEEP;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_HEART_BLINK;
     }
 
     /** Returns {@code true} when {@code flags} has only bits inside {@link #CHAT_KEEP_MASK}. */

@@ -367,6 +367,7 @@ public final class Mc264ClientParticles {
         Mc264TooltipBridge.OffsetState.clearSlot(slot);
         Mc264TooltipBridge.MaxWidthState.clearSlot(slot);
         Mc264ScreenOffset.clearSlot(slot);
+        Mc264HudPhases.clearHeartBlinkSlot(slot);
     }
 
     static boolean hasAnyFilter() {

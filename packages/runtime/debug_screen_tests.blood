@@ -1204,3 +1204,111 @@ test "issue_1638_ui_set_chat_keep_dispatch_and_gates" {
         assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, sb, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1657_ui_set_heart_blink_dispatch_and_gates" {
+    assert SYNC_OP_SET_HEART_BLINK == 224u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_HEART_BLINK)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_HEART_BLINK)
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_UI, marrow.OP_UI_SET_HEART_BLINK)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_UI, marrow.OP_UI_SET_HEART_BLINK)
+
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let b: HostBridge = HostBridge.new()
+        b.sim.host_caps_mask = abi_vtable.SVC_BIT_UI
+        b.mods.push(cst_make_mod_meta(1u32, "hb_a"))
+        b.mods.push(cst_make_mod_meta(2u32, "hb_b"))
+        b.mods.push(cst_make_mod_meta(4u32, "hb_remote"))
+        let dm: ModMeta = cst_make_mod_meta(3u32, "hb_off")
+        dm.enabled = false
+        b.mods.push(move dm)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let ui_svc: u32 = abi_vtable.SVC_UI
+        let ui_bit: u64 = abi_vtable.SVC_BIT_UI
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let op: u32 = marrow.OP_UI_SET_HEART_BLINK
+        let out: [u8; 1] = [0u8]
+        sys.SysC.msys_mem_write(in_addr, [0u8])
+
+        // Null handle, missing cap, unregistered, disabled, over-max slot.
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, 0u64) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert svc_dispatch_with_handles(ui_svc, 0u64, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 9u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 3u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert rt_dispatch_ui_set_heart_blink(bh, MAX_MOD_SLOTS, in_addr, 1u32, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // Bad lengths / invalid bool byte / short out / null ptrs.
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 0u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 2u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, 0u64, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, 0u64, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        sys.SysC.msys_mem_write(in_addr, [2u8])
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Per-slot suppression + rt_client_media_clear_slot.
+        sys.SysC.msys_mem_write(in_addr, [0u8])
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 2u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == 1i32
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert !marrow.sim_heart_blink_enabled_locked(bx.sim)
+            rt_client_media_clear_slot(mut bx, 1u32)
+            assert !marrow.sim_heart_blink_enabled_locked(bx.sim)
+            rt_client_media_clear_slot(mut bx, 2u32)
+            assert marrow.sim_heart_blink_enabled_locked(bx.sim)
+            bx.sim_cmd_mode = SIM_CMD_FORECAST
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+
+        // Suppressed outside SIM_CMD_LIVE.
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        // Remote server-pushed mod denied; local mod allowed.
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert marrow.sim_heart_blink_enabled_locked(bx.sim)
+            bx.sim_cmd_mode = SIM_CMD_LIVE
+            bx.mod_cfg.remote_session = true
+            let _i: bool = bx.mod_cfg.server_mod_ids.insert("hb_remote")
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 4u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+
+        // Live frame without sync fn -> false; server hook / dedicated server -> denied.
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.frame_addr = in_addr
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.is_server_hook = false
+            bx.host_flags = wire.HOST_FLAG_SERVER
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(ui_svc, ui_bit, fl, 0u64, 1u32, op, in_addr, 1u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

@@ -2399,6 +2399,16 @@ pub shareable service Ui {
     /// with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, unregistered/disabled/
     /// quarantined slots, and remote server-pushed mods not also installed locally.
     fn set_screen_offset(dx: f32, dy: f32) -> bool
+    /// Enables or suppresses the vanilla HUD health-bar blinking flash after damage and healing
+    /// for the calling mod slot (`Hud.extractHearts`'s `blinking` argument). Blinking stays
+    /// suppressed while **any** active local mod slot sets `false`; calling with `true` removes
+    /// only the calling slot's suppression. Safe in `.Init` and retained across world joins;
+    /// cleared on slot clear, pack swap, client close, and uninstall.
+    ///
+    /// Client-only (`.Hud`), suppressed outside live command mode, and denied with
+    /// `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, unregistered/disabled/quarantined
+    /// slots, and remote server-pushed mods not also installed locally.
+    fn set_heart_blink(enabled: bool) -> bool
     /// Copies the line `index` steps back in the local chat box's sent history
     /// (`ChatComponent.getRecentChat()`, up to `CHAT_HISTORY_MAX_ENTRIES = 100` entries) into
     /// `out`, where `0` is the newest line, `1` is the second newest, and so on.

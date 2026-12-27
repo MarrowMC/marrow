@@ -6177,6 +6177,8 @@ public final class Mc264HooksTest {
             "Hud.extractArmor TAIL onArmorTail");
         check(hasHudHook(hudHooks, "extractArmor", ClassFileHooker.Point.FINALLY, "onArmorExit"),
             "Hud.extractArmor FINALLY onArmorExit");
+        check(hasHudHook(hudHooks, "extractPlayerHealth", ClassFileHooker.Point.BEFORE_INVOKE, "filterHeartBlink"),
+            "Hud.extractPlayerHealth BEFORE_INVOKE filterHeartBlink");
         check(hasHudHook(hudHooks, "extractHearts", ClassFileHooker.Point.HEAD_VETO, "onHeartsHead"),
             "Hud.extractHearts HEAD_VETO onHeartsHead");
         check(hasHudHook(hudHooks, "extractHearts", ClassFileHooker.Point.TAIL, "onHeartsTail"),
@@ -6598,6 +6600,9 @@ public final class Mc264HooksTest {
                 && methodInvokes(patched, "extractArmor", dArmor).contains(hp + ".onArmorTail")
                 && methodInvokes(patched, "extractArmor", dArmor).contains(hp + ".onArmorExit"),
             "patched 26.4.1 Hud.extractArmor runs onArmorHead before body and keeps onArmorTail/onArmorExit");
+        check(invokesBefore(patched, "extractPlayerHealth", dExt, hp + ".filterHeartBlink",
+                Mc264Hooks.CLS_HUD + ".extractHearts"),
+            "patched 26.4.1 Hud.extractPlayerHealth filters blinking arg right before extractHearts");
         check(invokesBefore(patched, "extractHearts", dHearts, hp + ".onHeartsHead",
                 "net/minecraft/client/gui/Hud$HeartType.forPlayer")
                 && methodInvokes(patched, "extractHearts", dHearts).contains(hp + ".onHeartsTail"),

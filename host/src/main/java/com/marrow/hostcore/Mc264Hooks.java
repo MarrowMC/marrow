@@ -4863,6 +4863,12 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;IIII)V",
                 HUD_PHASES, "onArmorExit", DESC_TOAST_EXTRACT,
                 Arg.aload(0)),
+            // Ui.set_heart_blink (#1657): filter the top-of-stack trailing boolean blinking arg
+            // right before Hud.extractHearts inside Hud.extractPlayerHealth (+0 target classes).
+            Hook.beforeInvoke("extractPlayerHealth", DESC_TOAST_EXTRACT,
+                InvokeMatch.first(CLS_HUD, "extractHearts",
+                    "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;IIIIFIIIZ)V"),
+                HUD_PHASES, "filterHeartBlink", "(Z)Z"),
             Hook.headVeto("extractHearts",
                 "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;IIIIFIIIZ)V",
                 HUD_PHASES, "onHeartsHead",

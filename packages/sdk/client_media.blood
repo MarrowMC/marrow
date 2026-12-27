@@ -619,6 +619,8 @@ pub struct SimClientMediaState {
     pub music_state: Option<MusicState>
     /// 1024-bit mask of mod slots that enabled `InputWrite.keep_break_progress`.
     pub keep_break_progress_slots: [u64; 16]
+    /// 1024-bit mask of mod slots currently suppressing vanilla HUD heart blinking via `Ui.set_heart_blink(false)`.
+    pub heart_blink_suppressed_slots: [u64; 16]
     /// When `true`, `SimHost` rejects `Ui.open_chat` (simulating outside-world, unclosable screen, or disallowed chat).
     pub open_chat_blocked: bool
     /// Active per-mod-slot `Ui.set_screen_offset` contributions in `SimHost`.
@@ -660,6 +662,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         music_delay_seq: 0u64,
         music_state: .None,
         keep_break_progress_slots: [0u64; 16],
+        heart_blink_suppressed_slots: [0u64; 16],
         open_chat_blocked: false,
         screen_offsets: Vec.new<SimScreenOffset>(),
         screen_offset_sum: (0.0f32, 0.0f32),
@@ -1781,6 +1784,7 @@ pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32
         let kw: u64 = (slot / 64u32).to_u64()
         let kbit: u64 = 1u64 << (slot % 64u32).to_u64()
         cm.keep_break_progress_slots[kw] = cm.keep_break_progress_slots[kw] & (~kbit)
+        cm.heart_blink_suppressed_slots[kw] = cm.heart_blink_suppressed_slots[kw] & (~kbit)
     }
     if cm.sound_watches.len() > 0u64 {
         let old_w: Vec<SimSoundWatchEntry> = std.mem.replace<Vec<SimSoundWatchEntry>>(mut cm.sound_watches, Vec.new<SimSoundWatchEntry>())
@@ -2277,5 +2281,97 @@ pub fn sim_keep_break_progress_active(s: std.sync.Shared<std.sync.Mutex<SimState
             i += 1u64
         }
         false
+    })
+}
+
+/// Fixed wire byte length of an `OP_UI_SET_HEART_BLINK` request (`enabled: u8`, `0` or `1`).
+pub const UI_HEART_BLINK_REQ_WIRE_BYTES: u64 = 1u64
+/// Fixed wire byte length of a `SYNC_OP_SET_HEART_BLINK` host sync request (`owner_slot: u32`, `enabled: u8`).
+pub const HEART_BLINK_SYNC_BYTES: u64 = 5u64
+
+/// Encodes an `OP_UI_SET_HEART_BLINK` request (`1 B`) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_heart_blink_req(mut out: [u8], enabled: bool) -> bool {
+    if out.len() < UI_HEART_BLINK_REQ_WIRE_BYTES {
+        return false
+    }
+    out[0u64] = if enabled { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes an exact 1-byte `OP_UI_SET_HEART_BLINK` request (`0` or `1`), returning `.None` otherwise.
+@budget(max_heap_allocs: 0)
+pub fn decode_ui_heart_blink_req(src: [u8]) -> Option<bool> {
+    if src.len() != UI_HEART_BLINK_REQ_WIRE_BYTES {
+        return .None
+    }
+    if src[0u64] == 0u8 {
+        .Some(false)
+    } else if src[0u64] == 1u8 {
+        .Some(true)
+    } else {
+        .None
+    }
+}
+
+/// Applies `Ui.set_heart_blink(enabled)` for `slot` on a locked `SimState`.
+/// `false` records `slot` as suppressing heart blinking; `true` removes `slot`'s suppression.
+@budget(max_heap_allocs: 0)
+pub fn sim_set_heart_blink_locked(mut st: SimState, slot: u32, enabled: bool) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || slot >= 1024u32 {
+        return false
+    }
+    let w: u64 = (slot / 64u32).to_u64()
+    let bit: u64 = 1u64 << (slot % 64u32).to_u64()
+    if enabled {
+        st.client_media.heart_blink_suppressed_slots[w] = st.client_media.heart_blink_suppressed_slots[w] & (~bit)
+    } else {
+        st.client_media.heart_blink_suppressed_slots[w] = st.client_media.heart_blink_suppressed_slots[w] | bit
+    }
+    true
+}
+
+/// Returns `true` when no slot in `st` currently suppresses vanilla heart blinking.
+@budget(max_heap_allocs: 0)
+pub fn sim_heart_blink_enabled_locked(st: SimState) -> bool {
+    let i: u64 = 0u64
+    while i < 16u64 {
+        if st.client_media.heart_blink_suppressed_slots[i] != 0u64 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Clears all simulated `Ui.set_heart_blink` suppressions on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_heart_blink_locked(mut st: SimState) {
+    st.client_media.heart_blink_suppressed_slots = [0u64; 16]
+}
+
+/// Returns `true` when vanilla HUD heart blinking is enabled on `SimHost` (no active slot set `false`).
+pub fn sim_heart_blink_enabled(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_heart_blink_enabled_locked(st)
+    })
+}
+
+/// Returns `true` when `slot` currently suppresses vanilla HUD heart blinking on `SimHost`.
+pub fn sim_heart_blink_suppressed_for_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) -> bool {
+    if slot >= 1024u32 {
+        return false
+    }
+    let w: u64 = (slot / 64u32).to_u64()
+    let bit: u64 = 1u64 << (slot % 64u32).to_u64()
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        (st.client_media.heart_blink_suppressed_slots[w] & bit) != 0u64
+    })
+}
+
+/// Clears all simulated `Ui.set_heart_blink` suppressions on `SimHost`.
+pub fn sim_clear_heart_blink(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_heart_blink_locked(mut st)
     })
 }

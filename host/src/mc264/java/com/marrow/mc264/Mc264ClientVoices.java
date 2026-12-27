@@ -221,6 +221,7 @@ public final class Mc264ClientVoices {
             Mc264ItemMarks.clearSlot(slot);
             Mc264DebugScreen.clearHiddenLinesForSlot(slot);
             Mc264ChatPolicy.clearSlot(slot);
+            Mc264HudPhases.clearHeartBlinkSlot(slot);
             clearToastsForSlot(slot);
             clearSoundWatchForSlot(slot);
             Mc264WorldOps.clearKeepBreakProgressForSlot(slot);

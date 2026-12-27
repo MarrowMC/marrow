@@ -432,7 +432,51 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_EDITOR_INSERT), "221 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT), "222 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP), "223 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(224), "224 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_HEART_BLINK), "224 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(225), "225 outside debug sync range");
+        // #1657: Ui.set_heart_blink per-slot suppression, bounds, and lifecycle.
+        Mc264HudPhases.resetHeartBlink();
+        try {
+            byte[] hbReq = new byte[5];
+            byte[] hbOut = new byte[1];
+            check(!Mc264HudPhases.isHeartBlinkSuppressed(), "i1657: initially not suppressed");
+            check(Mc264HudPhases.filterHeartBlink(true), "i1657: true passes through");
+            check(!Mc264HudPhases.filterHeartBlink(false), "i1657: false stays false");
+            checkEq(-1, Mc264HudPhases.handleSetHeartBlink(null, 5, hbOut, 1), "i1657: null in");
+            checkEq(-1, Mc264HudPhases.handleSetHeartBlink(hbReq, 4, hbOut, 1), "i1657: short in");
+            checkEq(-1, Mc264HudPhases.handleSetHeartBlink(hbReq, 5, hbOut, 0), "i1657: short out");
+            hbReq[4] = 2;
+            checkEq(-1, Mc264HudPhases.handleSetHeartBlink(hbReq, 5, hbOut, 1), "i1657: invalid flag 2");
+            HostCallCodec.putLe32(hbReq, 0, -1); hbReq[4] = 0;
+            checkEq(1, Mc264HudPhases.handleSetHeartBlink(hbReq, 5, hbOut, 1), "i1657: neg slot len");
+            checkEq(0, hbOut[0], "i1657: neg slot false");
+            HostCallCodec.putLe32(hbReq, 0, 1024);
+            checkEq(1, Mc264HudPhases.handleSetHeartBlink(hbReq, 5, hbOut, 1), "i1657: over slot len");
+            checkEq(0, hbOut[0], "i1657: over slot false");
+            HostCallCodec.putLe32(hbReq, 0, 1); hbReq[4] = 0;
+            checkEq(1, Mc264HudPhases.handleSetHeartBlink(hbReq, 5, hbOut, 1), "i1657: slot 1 off");
+            checkEq(1, hbOut[0], "i1657: slot 1 ok");
+            check(Mc264HudPhases.isHeartBlinkSuppressed() && !Mc264HudPhases.filterHeartBlink(true), "i1657: suppressed");
+            // Duplicate false on same slot does not double-count.
+            check(Mc264HudPhases.setHeartBlink(1, false) && Mc264HudPhases.heartBlinkSuppressedSlotCount() == 1, "i1657: idempotent");
+            check(Mc264HudPhases.setHeartBlink(1023, false) && Mc264HudPhases.heartBlinkSuppressedSlotCount() == 2, "i1657: slot 1023 off");
+            // Disconnect reset() preserves .Init-safe heart-blink suppression.
+            Mc264HudPhases.reset();
+            check(Mc264HudPhases.isHeartBlinkSuppressed(), "i1657: survives disconnect reset");
+            // Clearing slot 1 keeps slot 1023 suppressed.
+            Mc264HudPhases.clearHeartBlinkSlot(1);
+            check(Mc264HudPhases.isHeartBlinkSuppressed() && Mc264HudPhases.heartBlinkSuppressedSlotCount() == 1, "i1657: slot 1023 still active");
+            // Enabling slot 1023 restores blinking.
+            HostCallCodec.putLe32(hbReq, 0, 1023); hbReq[4] = 1;
+            checkEq(1, Mc264HudPhases.handleSetHeartBlink(hbReq, 5, hbOut, 1), "i1657: slot 1023 on");
+            check(!Mc264HudPhases.isHeartBlinkSuppressed() && Mc264HudPhases.filterHeartBlink(true), "i1657: restored");
+            // resetAll() clears on client close / uninstall.
+            check(Mc264HudPhases.setHeartBlink(7, false), "i1657: slot 7 off");
+            Mc264HudPhases.resetAll();
+            check(!Mc264HudPhases.isHeartBlinkSuppressed() && Mc264HudPhases.heartBlinkSuppressedSlotCount() == 0, "i1657: resetAll clears");
+        } finally {
+            Mc264HudPhases.resetHeartBlink();
+        }
         byte[] eiOut = new byte[1];
         checkEq(1, Mc264ScreenText.handleEditorInsert(null, null, new byte[] { 'a' }, 1, eiOut, 1), "i1563: null mc -> 1 B");
         checkEq(0, eiOut[0], "i1563: null mc -> false");

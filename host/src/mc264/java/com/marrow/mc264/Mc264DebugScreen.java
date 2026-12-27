@@ -155,6 +155,7 @@ public final class Mc264DebugScreen {
     static void resetAll() {
         onDisconnect();
         clearAllHiddenLines();
+        Mc264HudPhases.resetHeartBlink();
         Mc264ScreenOffset.reset();
         Mc264ChatPolicy.reset();
         for (MarrowDebugScreenEntry e : MOD_ENTRIES.values()) {
@@ -334,6 +335,8 @@ public final class Mc264DebugScreen {
                 Mc264ChatPolicy.handleSetHistoryLimit(mc, in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP ->
                 Mc264ChatPolicy.handleSetChatKeep(mc, in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_SET_HEART_BLINK ->
+                Mc264HudPhases.handleSetHeartBlink(in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -769,6 +772,7 @@ public final class Mc264DebugScreen {
         }
         int slot = le32(in, 0);
         clearHiddenLinesForSlot(slot);
+        Mc264HudPhases.clearHeartBlinkSlot(slot);
         Mc264ScreenOffset.clearSlot(slot);
         Mc264ChatPolicy.clearSlot(slot);
         for (MarrowDebugScreenEntry entry : MOD_ENTRIES.values()) {

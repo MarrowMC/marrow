@@ -43,8 +43,8 @@ public final class DebugScreenCodecTest {
     }
 
     private static void testFlagsAndSoundParser() {
-        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(223), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(224) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(224), "sync op range");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(225) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -341,6 +341,8 @@ public final class DebugScreenCodecTest {
         check(!DebugScreenCodec.isValidChatHistoryLimit(16_385), "limit 16385 invalid");
         check(!DebugScreenCodec.isValidChatHistoryLimit(-1), "limit -1 invalid");
         checkEq(221, DebugScreenCodec.SYNC_OP_EDITOR_INSERT, "SYNC_OP_EDITOR_INSERT");
+        checkEq(224, DebugScreenCodec.SYNC_OP_SET_HEART_BLINK, "SYNC_OP_SET_HEART_BLINK");
+        checkEq(5, DebugScreenCodec.HEART_BLINK_SYNC_BYTES, "HEART_BLINK_SYNC_BYTES");
         checkEq(256, DebugScreenCodec.EDITOR_INSERT_MAX_BYTES, "EDITOR_INSERT_MAX_BYTES");
         byte[] star = "\u2605".getBytes(StandardCharsets.UTF_8);
         check("\u2605".equals(DebugScreenCodec.decodeEditorInsertText(star, 0, star.length, false)), "editor insert symbol");

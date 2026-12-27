@@ -3782,6 +3782,8 @@ public final class HostCoreRuntimeTest {
                 "i1633: dedicated server denies SET_CHAT_HISTORY_LIMIT");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP, new byte[8], 8, new byte[1], 1),
                 "i1638: dedicated server denies SET_CHAT_KEEP");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_HEART_BLINK, new byte[5], 5, new byte[1], 1),
+                "i1657: dedicated server denies SET_HEART_BLINK");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }
@@ -20433,6 +20435,19 @@ public final class HostCoreRuntimeTest {
         checkEq(1, ServerPolicyCodec.MAP_OFF_MAP_MARKER_SDK_REQ_BYTES, "i1636: sdk req == 1");
         checkEq(5, ServerPolicyCodec.MAP_OFF_MAP_MARKER_HC_REQ_BYTES, "i1636: hc req == 5");
         checkEq(1, ServerPolicyCodec.MAP_OFF_MAP_MARKER_RESP_BYTES, "i1636: resp == 1");
+        check(VersionPolicy.checkClotCompat("prev-910.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6661D7CBA44F79EEL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1657: prior 910-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-912.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1B66C04BB6684E84L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1657: prior 912-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-913.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x01CB53B5B0244797L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1657: prior 913-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-914.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x4A5016CB97CBC52CL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1657: prior 914-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 268, "i1657: at least 268 compatible ABI v4 hashes");
         checkEq(924, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, "i1630: sync op");
         checkEq(319, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, "i1635: SYNC_OP_FIRST_PERSON_ITEM_OFFSET == 319");
         check(WearablesCodec.isClientSyncOp(319) && !WearablesCodec.isAttrSyncOp(319), "i1635: 319 client-only wearables");

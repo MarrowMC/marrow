@@ -579,9 +579,102 @@ public final class Mc264HudPhases {
         deltaPartialIgnoreFreezeBits = 0;
     }
 
+    // ---- Per-slot vanilla heart-blink suppression (Ui.set_heart_blink, #1657) ----
+
+    private static final int HEART_BLINK_MAX_SLOTS = 1024;
+    private static final Object HEART_BLINK_LOCK = new Object();
+    private static final long[] HEART_BLINK_SUPPRESSED = new long[HEART_BLINK_MAX_SLOTS / 64];
+    private static int heartBlinkSuppressedCount;
+    private static volatile boolean heartBlinkSuppressed;
+
+    /**
+     * {@code BEFORE_INVOKE} right before {@code Hud.extractHearts(..., boolean blinking)} inside
+     * {@code Hud.extractPlayerHealth}. Consumes the top-of-stack {@code blinking} argument and
+     * returns {@code false} while any active local mod slot suppresses heart blinking.
+     */
+    public static boolean filterHeartBlink(boolean blinking) {
+        return blinking && !heartBlinkSuppressed;
+    }
+
+    /** Returns {@code true} while at least one local mod slot suppresses heart blinking. */
+    static boolean isHeartBlinkSuppressed() {
+        return heartBlinkSuppressed;
+    }
+
+    /** Returns the number of local mod slots currently suppressing heart blinking. */
+    static int heartBlinkSuppressedSlotCount() {
+        synchronized (HEART_BLINK_LOCK) {
+            return heartBlinkSuppressedCount;
+        }
+    }
+
+    /**
+     * Handles {@link com.marrow.hostcore.DebugScreenCodec#SYNC_OP_SET_HEART_BLINK}
+     * ({@code owner_slot:u32, enabled:u8 -> ok:u8}). {@code .Init}-safe (does not require a live
+     * {@code Minecraft} instance or world).
+     */
+    static int handleSetHeartBlink(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.DebugScreenCodec.HEART_BLINK_SYNC_BYTES
+            || in.length < inLen || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        int flag = in[4] & 0xFF;
+        if (flag != 0 && flag != 1) {
+            return -1;
+        }
+        boolean ok = setHeartBlink(slot, flag == 1);
+        out[0] = ok ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Sets or clears {@code slot}'s heart-blink suppression ({@code enabled == false} suppresses). */
+    static boolean setHeartBlink(int slot, boolean enabled) {
+        if (slot < 0 || slot >= HEART_BLINK_MAX_SLOTS) {
+            return false;
+        }
+        int w = slot >>> 6;
+        long bit = 1L << (slot & 63);
+        synchronized (HEART_BLINK_LOCK) {
+            boolean was = (HEART_BLINK_SUPPRESSED[w] & bit) != 0L;
+            if (enabled) {
+                if (was) {
+                    HEART_BLINK_SUPPRESSED[w] &= ~bit;
+                    heartBlinkSuppressedCount--;
+                }
+            } else if (!was) {
+                HEART_BLINK_SUPPRESSED[w] |= bit;
+                heartBlinkSuppressedCount++;
+            }
+            heartBlinkSuppressed = heartBlinkSuppressedCount > 0;
+        }
+        return true;
+    }
+
+    /** Thread-safely clears one mod slot's heart-blink suppression. */
+    static void clearHeartBlinkSlot(int slot) {
+        if (!heartBlinkSuppressed || slot < 0 || slot >= HEART_BLINK_MAX_SLOTS) {
+            return;
+        }
+        setHeartBlink(slot, true);
+    }
+
+    /** Clears all mod slots' heart-blink suppressions (pack swap, client close, uninstall). */
+    static void resetHeartBlink() {
+        if (!heartBlinkSuppressed) {
+            return;
+        }
+        synchronized (HEART_BLINK_LOCK) {
+            java.util.Arrays.fill(HEART_BLINK_SUPPRESSED, 0L);
+            heartBlinkSuppressedCount = 0;
+            heartBlinkSuppressed = false;
+        }
+    }
+
     /** Clears cached sprite references across adapter shutdown/uninstall. */
     static void resetAll() {
         reset();
+        resetHeartBlink();
         spriteIndex = Map.of();
         spriteIndexDirty = true;
         SPRITE_INDEX_GEN.incrementAndGet();

@@ -989,3 +989,66 @@ test "issue_1638_ui_set_chat_keep_sim_host" {
     })
     provide { SimHost(s) } { assert !Ui.set_chat_keep(CHAT_KEEP_MESSAGES) }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1657_heart_blink_codec_zero_alloc() -> bool {
+    let buf: [u8; 1] = [0u8; 1]
+    if !encode_ui_heart_blink_req(mut buf, false) { return false }
+    if decode_ui_heart_blink_req(buf) != .Some(false) { return false }
+    if !encode_ui_heart_blink_req(mut buf, true) { return false }
+    if decode_ui_heart_blink_req(buf) != .Some(true) { return false }
+    let empty: [u8; 0] = []
+    let bad: [u8; 1] = [2u8]
+    let two: [u8; 2] = [1u8, 0u8]
+    !encode_ui_heart_blink_req(mut empty, true)
+        && decode_ui_heart_blink_req(empty).is_none()
+        && decode_ui_heart_blink_req(bad).is_none()
+        && decode_ui_heart_blink_req(two).is_none()
+}
+
+test "issue_1657_heart_blink_codec_and_sim_host" {
+    assert UI_HEART_BLINK_REQ_WIRE_BYTES == 1u64
+    assert HEART_BLINK_SYNC_BYTES == 5u64
+    assert i1657_heart_blink_codec_zero_alloc()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    assert sim_heart_blink_enabled(s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.active_mod_slot = 1u16
+    })
+    provide { SimHost(s) } {
+        assert Ui.set_heart_blink(false)
+        assert !sim_heart_blink_enabled(s)
+        assert sim_heart_blink_suppressed_for_slot(s, 1u32)
+        assert !sim_heart_blink_suppressed_for_slot(s, 2u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.active_mod_slot = 2u16
+    })
+    provide { SimHost(s) } {
+        assert Ui.set_heart_blink(false)
+        assert !sim_heart_blink_enabled(s)
+        // Slot 2 enabling does not re-enable while slot 1 still suppresses.
+        assert Ui.set_heart_blink(true)
+        assert !sim_heart_blink_enabled(s)
+        assert !sim_heart_blink_suppressed_for_slot(s, 2u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.active_mod_slot = 1u16
+    })
+    provide { SimHost(s) } {
+        assert Ui.set_heart_blink(true)
+        assert sim_heart_blink_enabled(s)
+        assert Ui.set_heart_blink(false)
+    }
+    sim_clear_heart_blink(s)
+    assert sim_heart_blink_enabled(s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert !Ui.set_heart_blink(false)
+    }
+    assert sim_heart_blink_enabled(s)
+}

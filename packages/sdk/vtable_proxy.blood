@@ -10230,6 +10230,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_screen_offset_locked(mut st, slot, dx, dy)
         })
     }
+    fn set_heart_blink(enabled: bool) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_heart_blink_locked(mut st, slot, enabled)
+        })
+    }
     fn chat_history(index: u32, mut out: [u8]) -> i64 {
         let want: u64 = if out.len() < CHAT_HISTORY_MAX_BYTES { out.len() } else { CHAT_HISTORY_MAX_BYTES }
         let (total, copied, data): (i64, u64, [u8; 768]) = std.sync.Shared.with_mutex<SimState, (i64, u64, [u8; 768])>(s, |mut st: SimState| -> (i64, u64, [u8; 768]) {
