@@ -1732,7 +1732,59 @@ public final class Mc264HudPhases {
         }
     }
 
+    static final int FILL_SKIP = 0;
+    static final int FILL_SOLID = 1;
+    static final int FILL_GRAD_V = 2;
+    static final int FILL_GRAD_H = 3;
+
+    /** Minimal zero-allocation fill target so {@link #replayFill} can be exercised directly in unit tests. */
+    interface FillSink {
+        Matrix3x2fStack pose();
+        void fill(int x0, int y0, int x1, int y1, int argb);
+        void fillGradient(int x0, int y0, int x1, int y1, int argb0, int argb1);
+    }
+
+    private static final class GuiFillSink implements FillSink {
+        GuiGraphicsExtractor g;
+
+        @Override public Matrix3x2fStack pose() { return g.pose(); }
+        @Override public void fill(int x0, int y0, int x1, int y1, int argb) { g.fill(x0, y0, x1, y1, argb); }
+        @Override public void fillGradient(int x0, int y0, int x1, int y1, int argb0, int argb1) {
+            g.fillGradient(x0, y0, x1, y1, argb0, argb1);
+        }
+    }
+
+    private static final GuiFillSink GUI_FILL_SINK = new GuiFillSink();
+
+    /**
+     * Classifies a non-border {@code MHP_CMD_FILL} draw to match {@code packages/engine/ui/lib.blood}:
+     * {@code rgba1 == 0} (or {@code rgba1 == rgba0}) means no gradient (solid {@code rgba0}), while
+     * any other {@code rgba1} with alpha {@code 0} (such as {@code 0xFF000000}) fades to transparent.
+     */
+    static int classifyFill(int rgba0, int rgba1, int flags) {
+        boolean a0 = (rgba0 & 0xFF) != 0;
+        boolean a1 = (rgba1 & 0xFF) != 0;
+        boolean grad = rgba1 != 0 && rgba1 != rgba0;
+        if (!grad) {
+            return a0 ? FILL_SOLID : FILL_SKIP;
+        }
+        if (!a0 && !a1) {
+            return FILL_SKIP;
+        }
+        return (flags & HudPhaseCodec.SURF_FLAG_GRAD_H) != 0 ? FILL_GRAD_H : FILL_GRAD_V;
+    }
+
     private static void replayFill(GuiGraphicsExtractor g, byte[] buf, int pos, int flags) {
+        GuiGraphicsExtractor prev = GUI_FILL_SINK.g;
+        GUI_FILL_SINK.g = g;
+        try {
+            replayFill(GUI_FILL_SINK, buf, pos, flags);
+        } finally {
+            GUI_FILL_SINK.g = prev;
+        }
+    }
+
+    static void replayFill(FillSink out, byte[] buf, int pos, int flags) {
         float x = Float.intBitsToFloat(le32(buf, pos + 8));
         float y = Float.intBitsToFloat(le32(buf, pos + 12));
         float w = Float.intBitsToFloat(le32(buf, pos + 16));
@@ -1750,33 +1802,33 @@ public final class Mc264HudPhases {
                 return;
             }
             float bw = Math.max(1.0f, Math.min(Math.min(w, h) * 0.5f, Math.max(1, (borderHalfPx + 1) / 2)));
-            fillRectFloat(g, x, y, w, bw, argb0);
-            fillRectFloat(g, x, y + h - bw, w, bw, argb0);
+            fillRectFloat(out, x, y, w, bw, argb0);
+            fillRectFloat(out, x, y + h - bw, w, bw, argb0);
             float midH = h - bw * 2.0f;
             if (midH > 0.0f) {
-                fillRectFloat(g, x, y + bw, bw, midH, argb0);
-                fillRectFloat(g, x + w - bw, y + bw, bw, midH, argb0);
+                fillRectFloat(out, x, y + bw, bw, midH, argb0);
+                fillRectFloat(out, x + w - bw, y + bw, bw, midH, argb0);
             }
             return;
         }
-        boolean grad = (rgba1 & 0xFF) != 0 && rgba1 != rgba0;
-        if (!grad) {
-            if ((rgba0 & 0xFF) == 0) {
-                return;
-            }
-            fillRectFloat(g, x, y, w, h, argb0);
+        int kind = classifyFill(rgba0, rgba1, flags);
+        if (kind == FILL_SKIP) {
+            return;
+        }
+        if (kind == FILL_SOLID) {
+            fillRectFloat(out, x, y, w, h, argb0);
             return;
         }
         int argb1 = HudPhaseCodec.rgbaToArgb(rgba1);
-        if ((flags & HudPhaseCodec.SURF_FLAG_GRAD_H) != 0) {
+        if (kind == FILL_GRAD_H) {
             // Rotate a vertical 1x1 gradient -90 deg so argb0 sits on the left and argb1 on the right.
-            Matrix3x2fStack pose = g.pose();
+            Matrix3x2fStack pose = out.pose();
             pose.pushMatrix();
             try {
                 pose.translate(x, y + h);
                 pose.rotate(-Mth.HALF_PI);
                 pose.scale(h, w);
-                g.fillGradient(0, 0, 1, 1, argb0, argb1);
+                out.fillGradient(0, 0, 1, 1, argb0, argb1);
             } finally {
                 pose.popMatrix();
             }
@@ -1785,36 +1837,36 @@ public final class Mc264HudPhases {
         if (isExactInt(x) && isExactInt(y) && isExactInt(w) && isExactInt(h)) {
             int ix = (int) x;
             int iy = (int) y;
-            g.fillGradient(ix, iy, ix + (int) w, iy + (int) h, argb0, argb1);
+            out.fillGradient(ix, iy, ix + (int) w, iy + (int) h, argb0, argb1);
         } else {
-            Matrix3x2fStack pose = g.pose();
+            Matrix3x2fStack pose = out.pose();
             pose.pushMatrix();
             try {
                 pose.translate(x, y);
                 pose.scale(w, h);
-                g.fillGradient(0, 0, 1, 1, argb0, argb1);
+                out.fillGradient(0, 0, 1, 1, argb0, argb1);
             } finally {
                 pose.popMatrix();
             }
         }
     }
 
-    private static void fillRectFloat(GuiGraphicsExtractor g, float x, float y, float w, float h, int argb) {
+    private static void fillRectFloat(FillSink out, float x, float y, float w, float h, int argb) {
         if (w <= 0.0f || h <= 0.0f) {
             return;
         }
         if (isExactInt(x) && isExactInt(y) && isExactInt(w) && isExactInt(h)) {
             int ix = (int) x;
             int iy = (int) y;
-            g.fill(ix, iy, ix + (int) w, iy + (int) h, argb);
+            out.fill(ix, iy, ix + (int) w, iy + (int) h, argb);
             return;
         }
-        Matrix3x2fStack pose = g.pose();
+        Matrix3x2fStack pose = out.pose();
         pose.pushMatrix();
         try {
             pose.translate(x, y);
             pose.scale(w, h);
-            g.fill(0, 0, 1, 1, argb);
+            out.fill(0, 0, 1, 1, argb);
         } finally {
             pose.popMatrix();
         }

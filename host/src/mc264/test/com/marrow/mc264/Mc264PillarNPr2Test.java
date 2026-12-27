@@ -98,6 +98,7 @@ public final class Mc264PillarNPr2Test {
         testMhp1GpuTexValidation();
         testTooltipGpuTexValidation();
         testClientSessionGuards();
+        testReplayFillGradients();
         System.out.println("[Mc264PillarNPr2Test] PASS (" + checks + " checks)");
     }
 
@@ -585,6 +586,123 @@ public final class Mc264PillarNPr2Test {
             check(sd.type() == net.minecraft.client.multiplayer.ServerData.Type.OTHER, "fresh ServerData is OTHER");
             check(sd.getResourcePackStatus() == net.minecraft.client.multiplayer.ServerData.ServerPackStatus.PROMPT,
                 "fresh ServerData uses PROMPT");
+        }
+    }
+
+    private static byte[] encodeMhpFill(float x, float y, float w, float h, int rgba0, int rgba1, int flags) {
+        byte[] buf = new byte[HudPhaseCodec.CMD_FILL_BYTES];
+        ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
+        bb.put(0, (byte) HudPhaseCodec.CMD_FILL);
+        bb.put(1, (byte) flags);
+        bb.putInt(4, HudPhaseCodec.CMD_FILL_BYTES);
+        bb.putFloat(8, x);
+        bb.putFloat(12, y);
+        bb.putFloat(16, w);
+        bb.putFloat(20, h);
+        bb.putInt(24, rgba0);
+        bb.putInt(28, rgba1);
+        return buf;
+    }
+
+    private static void testReplayFillGradients() {
+        record Call(boolean gradient, int x0, int y0, int x1, int y1, int argb0, int argb1, org.joml.Matrix3x2f pose) {}
+        org.joml.Matrix3x2fStack stack = new org.joml.Matrix3x2fStack(8);
+        java.util.List<Call> calls = new java.util.ArrayList<>();
+        Mc264HudPhases.FillSink sink = new Mc264HudPhases.FillSink() {
+            @Override public org.joml.Matrix3x2fStack pose() { return stack; }
+            @Override public void fill(int x0, int y0, int x1, int y1, int argb) {
+                calls.add(new Call(false, x0, y0, x1, y1, argb, argb, new org.joml.Matrix3x2f(stack)));
+            }
+            @Override public void fillGradient(int x0, int y0, int x1, int y1, int argb0, int argb1) {
+                calls.add(new Call(true, x0, y0, x1, y1, argb0, argb1, new org.joml.Matrix3x2f(stack)));
+            }
+        };
+        org.joml.Matrix3x2f identity = new org.joml.Matrix3x2f();
+        int gradH = HudPhaseCodec.SURF_FLAG_GRAD_H;
+
+        // 1. Opaque red fading out to transparent red (issue #1231): vertical and horizontal.
+        byte[] fadeOutV = encodeMhpFill(10f, 20f, 100f, 40f, 0xFF0000CC, 0xFF000000, 0);
+        checkEq(1, HudPhaseCodec.validateStream(fadeOutV, fadeOutV.length, 1), "fade-out V valid MHP1");
+        Mc264HudPhases.replayFill(sink, fadeOutV, 0, 0);
+        checkEq(1, calls.size(), "fade-out V emits 1 call");
+        Call c = calls.get(0);
+        check(c.gradient() && c.x0() == 10 && c.y0() == 20 && c.x1() == 110 && c.y1() == 60, "fade-out V rect");
+        checkEq(0xCCFF0000, c.argb0(), "fade-out V argb0");
+        checkEq(0x00FF0000, c.argb1(), "fade-out V argb1 keeps RGB with alpha 0");
+
+        calls.clear();
+        byte[] fadeOutH = encodeMhpFill(10f, 20f, 100f, 40f, 0xFF0000CC, 0xFF000000, gradH);
+        Mc264HudPhases.replayFill(sink, fadeOutH, 0, gradH);
+        checkEq(1, calls.size(), "fade-out H emits 1 call");
+        c = calls.get(0);
+        check(c.gradient() && c.x0() == 0 && c.y0() == 0 && c.x1() == 1 && c.y1() == 1, "fade-out H unit quad");
+        checkEq(0xCCFF0000, c.argb0(), "fade-out H argb0");
+        checkEq(0x00FF0000, c.argb1(), "fade-out H argb1");
+        check(stack.equals(identity, 1e-6f), "fade-out H restores pose stack");
+        // Verify ColoredRectangleRenderState's col1 edge (y=0) maps to left (x=10) and col2 edge (y=1) to right (x=110).
+        org.joml.Vector2f p = new org.joml.Vector2f();
+        c.pose().transformPosition(0f, 0f, p);
+        check(Math.abs(p.x - 10f) < 1e-3f && Math.abs(p.y - 60f) < 1e-3f, "grad H (0,0) -> bottom-left");
+        c.pose().transformPosition(1f, 0f, p);
+        check(Math.abs(p.x - 10f) < 1e-3f && Math.abs(p.y - 20f) < 1e-3f, "grad H (1,0) -> top-left");
+        c.pose().transformPosition(0f, 1f, p);
+        check(Math.abs(p.x - 110f) < 1e-3f && Math.abs(p.y - 60f) < 1e-3f, "grad H (0,1) -> bottom-right");
+        c.pose().transformPosition(1f, 1f, p);
+        check(Math.abs(p.x - 110f) < 1e-3f && Math.abs(p.y - 20f) < 1e-3f, "grad H (1,1) -> top-right");
+        check(c.pose().determinant() > 0f, "grad H preserves positive winding");
+
+        // 2. Transparent red fading in to opaque red: vertical (fractional coords) and horizontal.
+        calls.clear();
+        Mc264HudPhases.replayFill(sink, encodeMhpFill(1.5f, 2.5f, 50f, 20f, 0xFF000000, 0xFF0000CC, 0), 0, 0);
+        checkEq(1, calls.size(), "fade-in V emits 1 call");
+        c = calls.get(0);
+        check(c.gradient() && c.argb0() == 0x00FF0000 && c.argb1() == 0xCCFF0000, "fade-in V colors");
+        check(stack.equals(identity, 1e-6f), "fade-in V fractional restores pose stack");
+
+        calls.clear();
+        Mc264HudPhases.replayFill(sink, encodeMhpFill(0f, 0f, 50f, 20f, 0xFF000000, 0xFF0000CC, gradH), 0, gradH);
+        checkEq(1, calls.size(), "fade-in H emits 1 call");
+        check(calls.get(0).gradient() && calls.get(0).argb0() == 0x00FF0000 && calls.get(0).argb1() == 0xCCFF0000,
+            "fade-in H colors");
+
+        // 3. Near-black transparent end color (0x00000100) and transparent-black start (0x00000000 -> 0x000000FF).
+        calls.clear();
+        Mc264HudPhases.replayFill(sink, encodeMhpFill(0f, 0f, 10f, 10f, 0x000000CC, 0x00000100, 0), 0, 0);
+        check(calls.size() == 1 && calls.get(0).gradient() && calls.get(0).argb1() == 0x00000001,
+            "fade to 0x00000100 is a gradient");
+        calls.clear();
+        Mc264HudPhases.replayFill(sink, encodeMhpFill(0f, 0f, 10f, 10f, 0x00000000, 0x000000FF, 0), 0, 0);
+        check(calls.size() == 1 && calls.get(0).gradient()
+            && calls.get(0).argb0() == 0x00000000 && calls.get(0).argb1() == 0xFF000000,
+            "0x00000000 -> 0x000000FF is a gradient");
+
+        // 4. rgba1 == 0x00000000 means "no gradient" (solid rgba0), matching packages/engine/ui/lib.blood.
+        for (int fl : new int[] { 0, gradH }) {
+            calls.clear();
+            Mc264HudPhases.replayFill(sink, encodeMhpFill(0f, 0f, 10f, 10f, 0xFF0000CC, 0x00000000, fl), 0, fl);
+            check(calls.size() == 1 && !calls.get(0).gradient() && calls.get(0).argb0() == 0xCCFF0000,
+                "rgba1 == 0 is solid (flags=" + fl + ")");
+        }
+
+        // 5. rgba1 == rgba0 is solid.
+        for (int fl : new int[] { 0, gradH }) {
+            calls.clear();
+            Mc264HudPhases.replayFill(sink, encodeMhpFill(0f, 0f, 10f, 10f, 0xFF0000CC, 0xFF0000CC, fl), 0, fl);
+            check(calls.size() == 1 && !calls.get(0).gradient() && calls.get(0).argb0() == 0xCCFF0000,
+                "rgba1 == rgba0 is solid (flags=" + fl + ")");
+        }
+
+        // 6. Both stops transparent (including distinct RGB with alpha 0) are skipped.
+        for (int[] pair : new int[][] {
+            { 0x00000000, 0x00000000 },
+            { 0xFF000000, 0x00000000 },
+            { 0xFF000000, 0xFF000000 },
+            { 0xFF000000, 0x00FF0000 },
+        }) {
+            calls.clear();
+            Mc264HudPhases.replayFill(sink, encodeMhpFill(0f, 0f, 10f, 10f, pair[0], pair[1], 0), 0, 0);
+            Mc264HudPhases.replayFill(sink, encodeMhpFill(0f, 0f, 10f, 10f, pair[0], pair[1], gradH), 0, gradH);
+            checkEq(0, calls.size(), "both-transparent skipped: " + Integer.toHexString(pair[0]) + " -> " + Integer.toHexString(pair[1]));
         }
     }
 }

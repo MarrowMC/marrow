@@ -565,6 +565,57 @@ test "surface SURF_SOLID_RECT border-only strokes and horizontal gradient" {
     let gr: [u8] = ctx.inst_bytes.view_of()
     assert gr[31u64] == FLAG_GRADIENT_V && (gr[39u64] & GRAD_AUX3_HORIZONTAL) != 0u8
     assert gr[UI_INSTANCE_BYTES + 31u64] == FLAG_GRADIENT_V && gr[UI_INSTANCE_BYTES + 39u64] == 0u8
+
+    // Issue #1231 parity: non-zero rgba1 with alpha 0 fades to transparent; rgba1 == 0 means solid.
+    begin_frame(mut ctx, 400i32, 300i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    surface(
+        mut ctx,
+        marrow.rect(0.0f32, 0.0f32, 80.0f32, 10.0f32),
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT
+            rgba0: 0xFF0000CCu32
+            rgba1: 0xFF000000u32
+            radius_px: 0u8
+            border_half_px: 0u8
+            uv: (0u16, 0u16, 0u16, 0u16)
+            aux: (0u8, 0u8, 0u8, 0u8)
+            flags: marrow.SURF_FLAG_GRAD_H
+        },
+    )
+    surface(
+        mut ctx,
+        marrow.rect(0.0f32, 20.0f32, 80.0f32, 10.0f32),
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT
+            rgba0: 0xFF0000CCu32
+            rgba1: 0u32
+            radius_px: 0u8
+            border_half_px: 0u8
+            uv: (0u16, 0u16, 0u16, 0u16)
+            aux: (0u8, 0u8, 0u8, 0u8)
+            flags: marrow.SURF_FLAG_GRAD_H
+        },
+    )
+    surface(
+        mut ctx,
+        marrow.rect(0.0f32, 40.0f32, 80.0f32, 10.0f32),
+        marrow.SurfaceStyle {
+            mode: marrow.SURF_SOLID_RECT
+            rgba0: 0xFF000000u32
+            rgba1: 0x00FF0000u32
+            radius_px: 0u8
+            border_half_px: 0u8
+            uv: (0u16, 0u16, 0u16, 0u16)
+            aux: (0u8, 0u8, 0u8, 0u8)
+            flags: 0u8
+        },
+    )
+    assert ctx.inst_count == 2u32
+    assemble_layers(mut ctx)
+    let gr2: [u8] = ctx.inst_bytes.view_of()
+    assert gr2[31u64] == FLAG_GRADIENT_V && (gr2[39u64] & GRAD_AUX3_HORIZONTAL) != 0u8
+    assert u48_rgba1_at_48(gr2, 0u64) == 0xFF000000u32
+    assert gr2[UI_INSTANCE_BYTES + 31u64] == 0u8
 }
 
 test "draw_text_raw unicode atlas emits real paged glyph UVs for Hello eZheZhong and emoji" {

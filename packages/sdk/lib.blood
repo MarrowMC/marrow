@@ -204,7 +204,10 @@ pub struct SurfaceStyle {
     pub mode: u8
     /// Primary or top-left packed `0xRRGGBBAA` color.
     pub rgba0: u32
-    /// Secondary, bottom-right gradient, or glint packed `0xRRGGBBAA` color.
+    /// Secondary, gradient end, or glint packed `0xRRGGBBAA` color. For `SURF_SOLID_RECT`,
+    /// `0x00000000` (or `rgba1 == rgba0`) means no gradient (solid `rgba0`); use a non-zero RGB
+    /// with alpha `0` (such as `0xFF000000`, or `0x00000100` for near-black) to fade to transparent
+    /// in both `HOOK_HUD_2D` and `HOOK_HUD_PHASE`.
     pub rgba1: u32
     /// Corner radius in logical pixels (`0` for crisp integer-pixel Minecraft edges).
     pub radius_px: u8
