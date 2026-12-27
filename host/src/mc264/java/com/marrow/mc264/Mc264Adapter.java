@@ -10581,6 +10581,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264EntityPose.reset();
         Mc264BannerCloth.detachSink(ad.worldBridge);
         Mc264BannerCloth.reset();
+        Mc264PatternedRenderer.reset();
         Mc264BlockEntityPose.detachSink(ad.worldBridge);
         Mc264BlockEntityPose.reset();
         TerrainStrandSubdivider.detachSink(ad.worldBridge);

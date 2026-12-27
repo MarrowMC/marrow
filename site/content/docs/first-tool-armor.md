@@ -345,3 +345,33 @@ marrow diff-png gear-shield-50.png gear-shield-75.png --out-diff gear-shield-dif
 :::
 
 Custom 16x16 items from ember.clot: the pickaxe alone (left) and paired with the Ember Chestplate in the offhand and hotbar (right). The 0.50 to 0.75 shield ratio itself is verified in SimHost tests; 3D worn armor rendering is not wired yet.
+
+## 6. Banner patterns on custom shields {#patterned-shields}
+
+Vanilla's `minecraft:shield` special renderer only draws the vanilla shield plate. For a custom round, heater, or tower shield, use the `marrow:patterned` special renderer inside `assets/<ns>/items/<id>.json`. No Blood code is required.
+
+```json title=assets/mymod/items/tower_shield.json
+{
+  "model": {
+    "type": "minecraft:special",
+    "base": "mymod:item/tower_shield",
+    "model": {
+      "type": "marrow:patterned",
+      "model": "mymod:item/tower_shield",
+      "face": "north",
+      "mask": "mymod:entity/shield/tower"
+    }
+  }
+}
+```
+
+| Field | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `model` | Yes | None | Baked JSON model (`assets/<ns>/models/<path>.json`) drawn as the shield and scanned for pattern faces. May differ from `base` (for example, a separate blocking display model). |
+| `face` | No | `"north"` | Single direction (`"north"`, `"south"`, `"east"`, `"west"`, `"up"`, `"down"`) or non-empty list of directions (for example `["north", "south"]`). |
+| `mask` | No | Full face | PNG texture ID (`assets/<ns>/textures/<path>.png`, up to `512x512`). Only the alpha channel is used (`0` leaves the base model untouched, `255` paints the full banner, `1..254` blends proportionally). |
+| `atlas` | No | `"shield"` | Pattern texture set: `"shield"` samples `textures/entity/shield/*.png` (`10x20` canvas at `(2, 2)` in `64x64`), and `"banner"` samples `textures/entity/banner/*.png` (`20x40` front canvas at `(1, 1)` in `64x64`). Higher-resolution resource packs scale proportionally. |
+
+**UV and mask contract:** For each named direction, Marrow projects all matching quads onto their shared viewer-facing `[0, 1] x [0, 1]` bounding box (top-left is `(0, 0)` when looking at the face from outside) and offsets the overlay by `0.001` blocks along each quad's outward geometric normal. Multi-part and angled shield fronts share one continuous banner instead of repeating per cuboid. When `mask` is set, the mask spans that full `[0, 1] x [0, 1]` box and the banner canvas fits the mask's non-zero-alpha bounding box, so a `12x22` mask with a 1-pixel transparent rim matches vanilla's `10x20` shield canvas 1:1 while keeping rims, notches, and center bosses unpainted.
+
+When a stack carries `minecraft:base_color` or non-empty `minecraft:banner_patterns`, Marrow composites the base color (defaulting to `white` when only `banner_patterns` is set) plus up to `16` layers (matching vanilla) into a bounded, cached Renderpearl texture and draws enchantment glint over both the shield and the banner. Missing or invalid `model` entries fall back to the missing item model with a warning; missing, unreadable, or oversized `mask` textures log a warning and skip the overlay without drawing an unmasked banner. `marrow check` also checks `model` and `mask` references inside `marrow:patterned`.

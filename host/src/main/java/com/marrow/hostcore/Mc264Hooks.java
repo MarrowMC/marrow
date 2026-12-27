@@ -64,6 +64,7 @@ public final class Mc264Hooks {
     public static final String BLOCK_APPEARANCE = "com/marrow/mc264/Mc264BlockAppearance";
     public static final String MIMIC_MODELS = "com/marrow/mc264/Mc264MimicModels";
     public static final String ENTITY_ITEM_RENDERER = "com/marrow/mc264/Mc264EntityItemRenderer";
+    public static final String PATTERNED_RENDERER = "com/marrow/mc264/Mc264PatternedRenderer";
     public static final String ARMOR_LAYERS = "com/marrow/mc264/Mc264ArmorLayers";
     public static final String TERRAIN_MATERIAL = "com/marrow/mc264/TerrainMaterialClassifier";
     public static final String TERRAIN_SUBDIV = "com/marrow/mc264/TerrainStrandSubdivider";
@@ -195,6 +196,8 @@ public final class Mc264Hooks {
     public static final String CLS_ITEM_MODELS = "net/minecraft/client/renderer/item/ItemModels";
     public static final String CLS_SPECIAL_MODEL_RENDERERS =
         "net/minecraft/client/renderer/special/SpecialModelRenderers";
+    public static final String CLS_SPECIAL_MODEL_WRAPPER_UNBAKED =
+        "net/minecraft/client/renderer/item/SpecialModelWrapper$Unbaked";
     public static final String CLS_SPRITE_SOURCES = "net/minecraft/client/renderer/texture/atlas/SpriteSources";
     public static final String CLS_EQUIPMENT_LAYER_RENDERER =
         "net/minecraft/client/renderer/entity/layers/EquipmentLayerRenderer";
@@ -3713,6 +3716,14 @@ public final class Mc264Hooks {
                 ENTITY_ITEM_RENDERER, "onSpecialModelRenderersBootstrap",
                 "(Lnet/minecraft/core/WritableRegistry;)V",
                 Arg.aload(0))
+        )),
+        Map.entry(CLS_SPECIAL_MODEL_WRAPPER_UNBAKED, List.of(
+            Hook.tail(
+                "resolveDependencies",
+                "(Lnet/minecraft/client/resources/model/ResolvableModel$Resolver;)V",
+                PATTERNED_RENDERER, "onSpecialModelResolveDependencies",
+                "(Lnet/minecraft/client/renderer/item/SpecialModelWrapper$Unbaked;Lnet/minecraft/client/resources/model/ResolvableModel$Resolver;)V",
+                Arg.aload(0), Arg.aload(1))
         )),
         Map.entry(CLS_SPRITE_SOURCES, List.of(
             Hook.tail(

@@ -12,39 +12,79 @@ import com.marrow.hostcore.MimicCodec.SetMaterialsCmd;
 import com.marrow.hostcore.MimicCodec.SetMimicCmd;
 import com.marrow.hostcore.Xxh64;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.Lifecycle;
 import com.mojang.serialization.MapCodec;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.imageio.ImageIO;
 import net.minecraft.SharedConstants;
+import net.minecraft.client.model.geom.EntityModelSet;
+import net.minecraft.client.model.geom.builders.UVPair;
+import net.minecraft.client.renderer.PlayerSkinRenderCache;
+import net.minecraft.client.renderer.Sheets;
+import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
+import net.minecraft.client.renderer.block.dispatch.ModelState;
+import net.minecraft.client.renderer.blockentity.BannerRenderer;
+import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.entity.state.BoatRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.item.ItemModel;
+import net.minecraft.client.renderer.item.SpecialModelWrapper;
+import net.minecraft.client.renderer.special.ShieldSpecialRenderer;
 import net.minecraft.client.renderer.special.SpecialModelRenderer;
+import net.minecraft.client.resources.model.ModelBaker;
+import net.minecraft.client.resources.model.ResolvedModel;
+import net.minecraft.client.resources.model.UnbakedModel;
+import net.minecraft.client.resources.model.cuboid.MissingCuboidModel;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.geometry.QuadCollection;
+import net.minecraft.client.resources.model.sprite.MaterialBaker;
+import net.minecraft.client.resources.model.sprite.SpriteGetter;
+import net.minecraft.client.resources.model.sprite.TextureSlots;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.HolderOwner;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.server.packs.resources.ResourceProvider;
+import net.minecraft.util.CommonColors;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.component.TypedEntityData;
+import net.minecraft.world.level.block.entity.BannerPattern;
+import net.minecraft.world.level.block.entity.BannerPatternLayers;
+import org.joml.Vector3f;
 import org.joml.Vector3fc;
 
 /** Unit tests for {@link MimicCodec}, {@link BlockFactsCodec} occlusion flags, and {@link Mc264MimicModels} table lifecycle. */
@@ -223,12 +263,14 @@ public final class Mc264MimicModelsTest {
             Mc264MimicModels.reset();
         }
         testEntityItemRendererPure();
+        testPatternedRendererPure();
         boolean ranEntityItemBoot = false;
         if (hasBootstrapRuntimeDeps()) {
             EntityItemBootstrapChecks.run();
+            PatternedBootstrapChecks.run();
             ranEntityItemBoot = true;
         } else {
-            System.out.println("[Mc264MimicModelsTest] NOTE: skipped EntityItemBootstrapChecks (compile-only MARROW_MC264_CP)");
+            System.out.println("[Mc264MimicModelsTest] NOTE: skipped EntityItemBootstrapChecks/PatternedBootstrapChecks (compile-only MARROW_MC264_CP)");
         }
         System.out.println("[Mc264MimicModelsTest] PASS (" + checks + " checks, entityItemBootstrap=" + ranEntityItemBoot + ")");
     }
@@ -756,6 +798,846 @@ public final class Mc264MimicModelsTest {
                     .equals(Mc264EntityItemRenderer.readTypedEntityData(ted)), "#906 empty TypedEntityData");
             } finally {
                 Mc264EntityItemRenderer.reset();
+            }
+        }
+    }
+
+    private static byte[] makePngHeader(int w, int h) {
+        byte[] hdr = new byte[24];
+        hdr[0] = (byte) 0x89;
+        hdr[1] = 'P';
+        hdr[2] = 'N';
+        hdr[3] = 'G';
+        hdr[4] = 0x0D;
+        hdr[5] = 0x0A;
+        hdr[6] = 0x1A;
+        hdr[7] = 0x0A;
+        hdr[11] = 13;
+        hdr[12] = 'I';
+        hdr[13] = 'H';
+        hdr[14] = 'D';
+        hdr[15] = 'R';
+        hdr[16] = (byte) (w >>> 24);
+        hdr[17] = (byte) (w >>> 16);
+        hdr[18] = (byte) (w >>> 8);
+        hdr[19] = (byte) w;
+        hdr[20] = (byte) (h >>> 24);
+        hdr[21] = (byte) (h >>> 16);
+        hdr[22] = (byte) (h >>> 8);
+        hdr[23] = (byte) h;
+        return hdr;
+    }
+
+    private static boolean pngHeaderAccepted(byte[] hdr, int len, int maxDim) {
+        try {
+            Mc264PatternedRenderer.checkPngHeader(hdr, len, maxDim);
+            return true;
+        } catch (IOException expected) {
+            return false;
+        }
+    }
+
+    private static Mc264PatternedRenderer.ArgbImage solidImage(int w, int h, int argb) {
+        int[] px = new int[w * h];
+        Arrays.fill(px, argb);
+        return new Mc264PatternedRenderer.ArgbImage(w, h, px);
+    }
+
+    private static Mc264PatternedRenderer.CloseableHandle trackingHandle(
+        String name, List<String> events, AtomicInteger closeCount
+    ) {
+        return new Mc264PatternedRenderer.CloseableHandle() {
+            private boolean closed;
+
+            @Override
+            public boolean requiresRenderThread() {
+                return false;
+            }
+
+            @Override
+            public void close() {
+                if (this.closed) {
+                    return;
+                }
+                this.closed = true;
+                closeCount.incrementAndGet();
+                if (events != null) {
+                    events.add("close:" + name);
+                }
+            }
+        };
+    }
+
+    /** Pure #1236 tests that run on both the 18-JAR compile-only CP and the full runtime CP. */
+    private static void testPatternedRendererPure() {
+        Mc264PatternedRenderer.reset();
+        try {
+            // 1. PatternAtlas codec parse/encode and validation.
+            check(Mc264PatternedRenderer.PatternAtlas.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString("\"shield\""))
+                .result().orElse(null) == Mc264PatternedRenderer.PatternAtlas.SHIELD, "#1236 atlas shield");
+            check(Mc264PatternedRenderer.PatternAtlas.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString("\"banner\""))
+                .result().orElse(null) == Mc264PatternedRenderer.PatternAtlas.BANNER, "#1236 atlas banner");
+            check(Mc264PatternedRenderer.PatternAtlas.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString("\"blocks\""))
+                .isError(), "#1236 atlas rejects blocks");
+            check(Mc264PatternedRenderer.PatternAtlas.CODEC.parse(JsonOps.INSTANCE, JsonParser.parseString("\"SHIELD\""))
+                .isError(), "#1236 atlas rejects uppercase");
+            check("\"banner\"".equals(Mc264PatternedRenderer.PatternAtlas.CODEC
+                .encodeStart(JsonOps.INSTANCE, Mc264PatternedRenderer.PatternAtlas.BANNER)
+                .getOrThrow().toString()), "#1236 atlas encodes banner");
+
+            // 2. Exact 8-bit UNORM multiply, tint, and Porter-Duff SRC_OVER math.
+            boolean mulExact = true;
+            for (int a = 0; a <= 255; a++) {
+                for (int b = 0; b <= 255; b++) {
+                    int want = (int) Math.round((a * b) / 255.0);
+                    if (Mc264PatternedRenderer.mulDiv255(a, b) != want) {
+                        mulExact = false;
+                        break;
+                    }
+                }
+            }
+            check(mulExact, "#1236 mulDiv255 exact for all 256x256 pairs");
+            check(Mc264PatternedRenderer.tintArgb(0x00FF_00FF, 0xFFFF_FFFF) == 0, "#1236 tint zero texel alpha -> 0");
+            check(Mc264PatternedRenderer.tintArgb(0xFFFF_FFFF, 0x00FF_0000) == 0, "#1236 tint zero tint alpha -> 0");
+            check(Mc264PatternedRenderer.tintArgb(0xFFFF_FFFF, 0xFF80_4020) == 0xFF80_4020, "#1236 tint white identity");
+            check(Mc264PatternedRenderer.tintArgb(0x80FF_8000, 0xFF80_FFFF) == 0x8080_8000, "#1236 tint component multiply");
+
+            check(Mc264PatternedRenderer.blendSrcOver(0x0012_3456, 0xFFAA_BBCC) == 0xFFAA_BBCC, "#1236 blend srcA=0");
+            check(Mc264PatternedRenderer.blendSrcOver(0xFF12_3456, 0xFFAA_BBCC) == 0xFF12_3456, "#1236 blend srcA=255");
+            check(Mc264PatternedRenderer.blendSrcOver(0x8012_3456, 0x0000_0000) == 0x8012_3456, "#1236 blend dstA=0");
+            check(Mc264PatternedRenderer.blendSrcOver(0x80C8_6432, 0xFFC8_6432) == 0xFFC8_6432, "#1236 blend same RGB no drift (opaque)");
+            int semiSame = Mc264PatternedRenderer.blendSrcOver(0x80C8_6432, 0x80C8_6432);
+            check((semiSame & 0x00FF_FFFF) == 0x00C8_6432 && (semiSame >>> 24) == 192,
+                "#1236 blend same RGB no drift (semi): " + Integer.toHexString(semiSame));
+            int halfBlend = Mc264PatternedRenderer.blendSrcOver(0x80FF_0000, 0xFF00_00FF);
+            check((halfBlend >>> 24) == 255
+                && ((halfBlend >>> 16) & 0xFF) == 128
+                && ((halfBlend >>> 8) & 0xFF) == 0
+                && (halfBlend & 0xFF) == 127,
+                "#1236 blend 128/255 red over blue: " + Integer.toHexString(halfBlend));
+
+            // 3. Pixel-center nearest-neighbor sampling symmetry and bounds.
+            for (int x = 0; x < 10; x++) {
+                check(Mc264PatternedRenderer.sampleIndex(x, 10, 10) == x, "#1236 sampleIndex identity " + x);
+            }
+            for (int[] pair : new int[][] { {12, 10}, {24, 10}, {16, 10}, {12, 20} }) {
+                int dst = pair[0];
+                int src = pair[1];
+                boolean sym = true;
+                for (int x = 0; x < dst; x++) {
+                    int l = Mc264PatternedRenderer.sampleIndex(x, dst, src);
+                    int r = Mc264PatternedRenderer.sampleIndex(dst - 1 - x, dst, src);
+                    if (l + r != src - 1) {
+                        sym = false;
+                        break;
+                    }
+                }
+                check(sym, "#1236 sampleIndex symmetric " + src + "->" + dst);
+            }
+            check(Mc264PatternedRenderer.sampleIndex(-5, 10, 10) == 0, "#1236 sampleIndex low clamp");
+            check(Mc264PatternedRenderer.sampleIndex(99, 10, 10) == 9, "#1236 sampleIndex high clamp");
+
+            // 4. Pattern canvas cropping (64x64 vanilla + 128x128 HD + banner).
+            int[] sheet64 = new int[64 * 64];
+            sheet64[2 * 64 + 2] = 0xFF11_2233;
+            sheet64[21 * 64 + 11] = 0xFF44_5566;
+            sheet64[1 * 64 + 1] = 0xFFAA_0001;
+            sheet64[40 * 64 + 20] = 0xFFBB_0002;
+            var full64 = new Mc264PatternedRenderer.ArgbImage(64, 64, sheet64);
+            var cropShield = Mc264PatternedRenderer.cropPatternCanvas(full64, Mc264PatternedRenderer.PatternAtlas.SHIELD);
+            check(cropShield != null && cropShield.width == 10 && cropShield.height == 20
+                && cropShield.pixel(0, 0) == 0xFF11_2233 && cropShield.pixel(9, 19) == 0xFF44_5566,
+                "#1236 crop shield 64x64 -> 10x20 at (2,2)");
+            var cropBanner = Mc264PatternedRenderer.cropPatternCanvas(full64, Mc264PatternedRenderer.PatternAtlas.BANNER);
+            check(cropBanner != null && cropBanner.width == 20 && cropBanner.height == 40
+                && cropBanner.pixel(0, 0) == 0xFFAA_0001 && cropBanner.pixel(19, 39) == 0xFFBB_0002,
+                "#1236 crop banner 64x64 -> 20x40 at (1,1)");
+            int[] sheet128 = new int[128 * 128];
+            sheet128[4 * 128 + 4] = 0xFF77_8899;
+            sheet128[43 * 128 + 23] = 0xFF99_8877;
+            var cropHd = Mc264PatternedRenderer.cropPatternCanvas(
+                new Mc264PatternedRenderer.ArgbImage(128, 128, sheet128),
+                Mc264PatternedRenderer.PatternAtlas.SHIELD);
+            check(cropHd != null && cropHd.width == 20 && cropHd.height == 40
+                && cropHd.pixel(0, 0) == 0xFF77_8899 && cropHd.pixel(19, 39) == 0xFF99_8877,
+                "#1236 crop shield 128x128 HD -> 20x40 at (4,4)");
+            check(Mc264PatternedRenderer.cropPatternCanvas(null, Mc264PatternedRenderer.PatternAtlas.SHIELD) == null,
+                "#1236 crop null returns null");
+
+            // 5. MaskImage bbox, rim, boss hole, partial alpha, and compositing.
+            var emptyMask = Mc264PatternedRenderer.MaskImage.fromArgb(solidImage(8, 8, 0x00FF_FFFF));
+            check(emptyMask.isEmpty(), "#1236 all-zero-alpha mask is empty");
+            check(Mc264PatternedRenderer.composite(emptyMask, solidImage(10, 20, 0xFFFF_FFFF), 0xFFFF_0000, List.of()) == null,
+                "#1236 empty mask returns null composite");
+            check(Mc264PatternedRenderer.composite(null, null, 0xFFFF_0000, List.of()) == null,
+                "#1236 null base returns null composite");
+
+            // 12x22 mask with 1px transparent rim, 2x2 center boss hole, and one half-alpha pixel at (2, 2).
+            int[] maskPx = new int[12 * 22];
+            for (int y = 1; y <= 20; y++) {
+                for (int x = 1; x <= 10; x++) {
+                    maskPx[y * 12 + x] = 0xFF00_0000; // RGB ignored; only alpha counts
+                }
+            }
+            maskPx[10 * 12 + 5] = 0x0000_0000; // boss hole
+            maskPx[10 * 12 + 6] = 0x0000_0000;
+            maskPx[2 * 12 + 2] = 0x8012_3456; // half alpha
+            var rimMask = Mc264PatternedRenderer.MaskImage.fromArgb(new Mc264PatternedRenderer.ArgbImage(12, 22, maskPx));
+            check(!rimMask.isEmpty() && rimMask.minX == 1 && rimMask.minY == 1
+                && rimMask.maxX == 10 && rimMask.maxY == 20, "#1236 12x22 rim mask bbox [1..10,1..20]");
+
+            // 10x20 base (white) + 10x20 border pattern (top-left (0,0) and bottom-right (9,19) opaque white).
+            int[] borderPx = new int[10 * 20];
+            borderPx[0] = 0xFFFF_FFFF;
+            borderPx[19 * 10 + 9] = 0xFFFF_FFFF;
+            var borderLayer = new Mc264PatternedRenderer.TintedLayer(
+                new Mc264PatternedRenderer.ArgbImage(10, 20, borderPx), 0xFF00_FF00);
+            var comp = Mc264PatternedRenderer.composite(
+                rimMask, solidImage(10, 20, 0xFFFF_FFFF), 0xFFFF_0000, List.of(borderLayer));
+            check(comp != null && comp.width == 12 && comp.height == 22, "#1236 12x22 mask + 10x20 stays 12x22 (scale=1)");
+            check(comp.pixel(0, 0) == 0 && comp.pixel(11, 21) == 0 && comp.pixel(5, 0) == 0,
+                "#1236 rim pixels stay transparent");
+            check(comp.pixel(1, 1) == 0xFF00_FF00 && comp.pixel(10, 20) == 0xFF00_FF00,
+                "#1236 pattern border fits mask bbox 1:1 without clipping");
+            check(comp.pixel(3, 3) == 0xFFFF_0000, "#1236 interior uses tinted base (ignores mask RGB)");
+            check(comp.pixel(5, 10) == 0 && comp.pixel(6, 10) == 0, "#1236 center boss hole stays transparent");
+            check(comp.pixel(2, 2) == 0x80FF_0000, "#1236 partial mask alpha scales final alpha in straight ARGB");
+
+            // Same 12x22 mask with 20x40 banner canvas upscales cleanly by 2x to 24x44.
+            var compBanner = Mc264PatternedRenderer.composite(
+                rimMask, solidImage(20, 40, 0xFFFF_FFFF), 0xFF00_00FF, List.of());
+            check(compBanner != null && compBanner.width == 24 && compBanner.height == 44
+                && compBanner.pixel(1, 1) == 0 && compBanner.pixel(2, 2) == 0xFF00_00FF
+                && compBanner.pixel(21, 41) == 0xFF00_00FF && compBanner.pixel(22, 42) == 0,
+                "#1236 12x22 mask + 20x40 banner upscales 2x to 24x44");
+
+            // Unmasked composite + upscale cap + max composite dim cap.
+            var unmasked = Mc264PatternedRenderer.composite(
+                null, solidImage(10, 20, 0xFFFF_FFFF), 0xFF11_2233, List.of());
+            check(unmasked != null && unmasked.width == 10 && unmasked.height == 20
+                && unmasked.pixel(0, 0) == 0xFF11_2233 && unmasked.pixel(9, 19) == 0xFF11_2233,
+                "#1236 unmasked composite fills 10x20");
+            int[] dotPx = new int[16 * 16];
+            dotPx[8 * 16 + 8] = 0xFFFF_FFFF;
+            var dotMask = Mc264PatternedRenderer.MaskImage.fromArgb(new Mc264PatternedRenderer.ArgbImage(16, 16, dotPx));
+            var dotComp = Mc264PatternedRenderer.composite(
+                dotMask, solidImage(20, 40, 0xFFFF_FFFF), 0xFFFF_FFFF, List.of());
+            check(dotComp != null && dotComp.width == 16 * Mc264PatternedRenderer.MAX_MASK_UPSCALE
+                && dotComp.height == 16 * Mc264PatternedRenderer.MAX_MASK_UPSCALE,
+                "#1236 mask upscale capped at MAX_MASK_UPSCALE");
+            var hugeUnmasked = Mc264PatternedRenderer.composite(
+                null, solidImage(600, 600, 0xFFFF_FFFF), 0xFF22_3344, List.of());
+            check(hugeUnmasked != null && hugeUnmasked.width == Mc264PatternedRenderer.MAX_COMPOSITE_DIM
+                && hugeUnmasked.height == Mc264PatternedRenderer.MAX_COMPOSITE_DIM,
+                "#1236 unmasked composite capped at MAX_COMPOSITE_DIM");
+            var overMask = Mc264PatternedRenderer.MaskImage.fromArgb(solidImage(513, 4, 0xFFFF_FFFF));
+            check(Mc264PatternedRenderer.composite(overMask, solidImage(10, 20, 0xFFFF_FFFF), 0xFFFF_FFFF, List.of()) == null,
+                "#1236 oversized mask rejected");
+
+            // 6. Layer cap (MAX_PATTERNS = 16): layers 16..19 ignored.
+            List<Mc264PatternedRenderer.TintedLayer> twenty = new ArrayList<>();
+            for (int i = 0; i < 20; i++) {
+                int col = i == 15 ? 0xFF00_FF00 : (i > 15 ? 0xFFFF_0000 : 0xFF00_00FF);
+                twenty.add(new Mc264PatternedRenderer.TintedLayer(solidImage(2, 2, 0xFFFF_FFFF), col));
+            }
+            var capped = Mc264PatternedRenderer.composite(null, solidImage(2, 2, 0xFFFF_FFFF), 0xFF00_0000, twenty);
+            check(capped != null && capped.pixel(0, 0) == 0xFF00_FF00,
+                "#1236 composite caps at 16 layers (16th=green wins over 17..20=red)");
+
+            // 7. PNG IHDR pre-check (rejects truncated, non-PNG, zero, oversized, high-bit).
+            check(pngHeaderAccepted(makePngHeader(16, 16), 24, 512), "#1236 PNG header 16x16 ok");
+            check(pngHeaderAccepted(makePngHeader(512, 512), 24, 512), "#1236 PNG header 512x512 ok");
+            check(!pngHeaderAccepted(makePngHeader(16, 16), 23, 512), "#1236 PNG header truncated rejected");
+            check(!pngHeaderAccepted(makePngHeader(0, 16), 24, 512), "#1236 PNG header 0 width rejected");
+            check(!pngHeaderAccepted(makePngHeader(513, 16), 24, 512), "#1236 PNG header 513 width rejected");
+            check(!pngHeaderAccepted(makePngHeader(16, 513), 24, 512), "#1236 PNG header 513 height rejected");
+            check(!pngHeaderAccepted(makePngHeader(0x8000_0001, 16), 24, 512), "#1236 PNG header negative width rejected");
+            byte[] badSig = makePngHeader(16, 16);
+            badSig[1] = 'X';
+            check(!pngHeaderAccepted(badSig, 24, 512), "#1236 PNG header bad sig rejected");
+            byte[] badChunk = makePngHeader(16, 16);
+            badChunk[12] = 'X';
+            check(!pngHeaderAccepted(badChunk, 24, 512), "#1236 PNG header missing IHDR rejected");
+
+            // 8. Geometric outward normal and light emission helpers.
+            Vector3f north = new Vector3f(0.0f, 0.0f, -1.0f);
+            Vector3f nFlip = Mc264PatternedRenderer.computeOutwardNormal(
+                new Vector3f(0, 0, 0), new Vector3f(1, 0, 0),
+                new Vector3f(1, 1, 0), new Vector3f(0, 1, 0), north);
+            checkNear(nFlip.z(), -1.0f, 1e-6f, "#1236 outward normal aligned with fallback");
+            Vector3f nTilt = Mc264PatternedRenderer.computeOutwardNormal(
+                new Vector3f(0, 0, 0), new Vector3f(1, 0, 1),
+                new Vector3f(1, 1, 1), new Vector3f(0, 1, 0), north);
+            checkNear(nTilt.x(), (float) (Math.sqrt(0.5)), 1e-5f, "#1236 tilted normal x");
+            checkNear(nTilt.z(), (float) (-Math.sqrt(0.5)), 1e-5f, "#1236 tilted normal z");
+            Vector3f nDeg = Mc264PatternedRenderer.computeOutwardNormal(
+                new Vector3f(0, 0, 0), new Vector3f(0, 0, 0),
+                new Vector3f(0, 0, 0), new Vector3f(0, 0, 0), north);
+            checkNear(nDeg.z(), -1.0f, 1e-6f, "#1236 degenerate normal uses fallback");
+            check(Mc264PatternedRenderer.applyLightEmission(0x00A0_0030, 0) == 0x00A0_0030, "#1236 emission 0");
+            check(Mc264PatternedRenderer.applyLightEmission(0x00A0_0030, 12) == 0x00A0_00C0, "#1236 emission raises block light");
+            check(Mc264PatternedRenderer.applyLightEmission(0x00A0_00E0, 5) == 0x00A0_00E0, "#1236 emission keeps higher light");
+            check(Mc264PatternedRenderer.applyLightEmission(0x00A0_0010, 99) == 0x00A0_00F0, "#1236 emission clamps to 15");
+
+            // 9. TextureSlotCache LRU eviction, close-before-reuse ordering, byte budget, failure rollback, drainAll.
+            List<String> events = new ArrayList<>();
+            AtomicInteger closed = new AtomicInteger();
+            var cache = new Mc264PatternedRenderer.TextureSlotCache<String>(2, 100L);
+            var ea = cache.put("a", 40L, s -> { events.add("create:a@" + s); return trackingHandle("a", events, closed); },
+                Mc264PatternedRenderer.CloseableHandle::close);
+            var eb = cache.put("b", 40L, s -> { events.add("create:b@" + s); return trackingHandle("b", events, closed); },
+                Mc264PatternedRenderer.CloseableHandle::close);
+            check(ea.slot == 0 && eb.slot == 1 && cache.size() == 2 && cache.totalBytes() == 80L,
+                "#1236 slot cache initial insert");
+            check(cache.get("a") == ea, "#1236 slot cache touch a");
+            events.clear();
+            var ec = cache.put("c", 40L, s -> { events.add("create:c@" + s); return trackingHandle("c", events, closed); },
+                Mc264PatternedRenderer.CloseableHandle::close);
+            check(ec.slot == 1 && events.equals(List.of("close:b", "create:c@1")),
+                "#1236 slot cache closes evicted b BEFORE reusing slot 1: " + events);
+            check(cache.get("b") == null && cache.size() == 2 && cache.usedSlotCount() == 2,
+                "#1236 slot cache evicted b");
+
+            // Oversized entry rejected without evicting live entries.
+            check(cache.put("huge", 101L, s -> trackingHandle("huge", events, closed),
+                Mc264PatternedRenderer.CloseableHandle::close) == null
+                && cache.size() == 2 && cache.totalBytes() == 80L,
+                "#1236 slot cache rejects > maxBytes without eviction");
+
+            // Byte-budget eviction evicts both a (40) and c (40) to fit d (90).
+            var ed = cache.put("d", 90L, s -> trackingHandle("d", events, closed),
+                Mc264PatternedRenderer.CloseableHandle::close);
+            check(ed != null && ed.slot == 0 && cache.size() == 1 && cache.totalBytes() == 90L
+                && cache.usedSlotCount() == 1 && closed.get() == 3,
+                "#1236 slot cache byte-budget eviction");
+
+            // Factory returning null or throwing releases the allocated slot cleanly.
+            check(cache.put("nil", 5L, s -> null, Mc264PatternedRenderer.CloseableHandle::close) == null
+                && cache.size() == 1 && cache.usedSlotCount() == 1 && cache.totalBytes() == 90L,
+                "#1236 slot cache null factory frees slot");
+            boolean threw = false;
+            try {
+                cache.put("boom", 5L, s -> { throw new IllegalStateException("upload failed"); },
+                    Mc264PatternedRenderer.CloseableHandle::close);
+            } catch (IllegalStateException expected) {
+                threw = true;
+            }
+            check(threw && cache.size() == 1 && cache.usedSlotCount() == 1 && cache.totalBytes() == 90L,
+                "#1236 slot cache throwing factory frees slot");
+
+            // Replacing same key closes old handle before creating new one.
+            events.clear();
+            var ed2 = cache.put("d", 50L, s -> { events.add("create:d2@" + s); return trackingHandle("d2", events, closed); },
+                Mc264PatternedRenderer.CloseableHandle::close);
+            check(ed2.slot == 0 && events.equals(List.of("close:d", "create:d2@0")) && cache.totalBytes() == 50L,
+                "#1236 slot cache replace closes old before create: " + events);
+
+            for (var h : cache.drainAll()) {
+                h.close();
+            }
+            check(cache.size() == 0 && cache.totalBytes() == 0L && cache.usedSlotCount() == 0 && closed.get() == 5,
+                "#1236 slot cache drainAll resets and closes everything");
+
+            // ByteBoundedLru checks.
+            var blru = new Mc264PatternedRenderer.ByteBoundedLru<String, String>(3, 10L);
+            blru.put("x", "1", 6L);
+            blru.put("y", "2", 6L);
+            check(blru.size() == 1 && blru.get("x") == null && "2".equals(blru.get("y")),
+                "#1236 ByteBoundedLru evicts by bytes");
+            blru.put("too_big", "3", 11L);
+            check(blru.size() == 1 && blru.get("too_big") == null, "#1236 ByteBoundedLru rejects oversized");
+            blru.clear();
+            check(blru.size() == 0, "#1236 ByteBoundedLru clear");
+
+            // 10. Global cache bounds, onModelsReloaded, and Mc264MimicModels.reset propagation.
+            for (int i = 0; i < Mc264PatternedRenderer.MAX_FAILED_KEYS + 25; i++) {
+                Mc264PatternedRenderer.markFailedSourceForTest("mask:demo:bad_" + i);
+            }
+            check(Mc264PatternedRenderer.failedSourceCount() == Mc264PatternedRenderer.MAX_FAILED_KEYS,
+                "#1236 FAILED_SOURCES bounded");
+
+            AtomicInteger globalClosed = new AtomicInteger();
+            var testKey = new Mc264PatternedRenderer.CompositeKey(
+                null, Mc264PatternedRenderer.PatternAtlas.SHIELD, null, List.of());
+            Mc264PatternedRenderer.putTestHandle(testKey, 64L, trackingHandle("g1", null, globalClosed));
+            check(Mc264PatternedRenderer.gpuCacheSize() == 1, "#1236 global gpu cache populated");
+            long ep0 = Mc264PatternedRenderer.cacheEpoch();
+            Mc264PatternedRenderer.onModelsReloaded();
+            long ep1 = Mc264PatternedRenderer.cacheEpoch();
+            check(ep1 > ep0 && globalClosed.get() == 1 && Mc264PatternedRenderer.gpuCacheSize() == 0
+                && Mc264PatternedRenderer.failedSourceCount() == 0,
+                "#1236 onModelsReloaded closes GPU handles, clears failures, bumps epoch");
+
+            Mc264PatternedRenderer.putTestHandle(testKey, 64L, trackingHandle("g2", null, globalClosed));
+            Mc264PatternedRenderer.markFailedSourceForTest("mask:demo:x");
+            Mc264MimicModels.reset();
+            long ep2 = Mc264PatternedRenderer.cacheEpoch();
+            check(ep2 > ep1 && globalClosed.get() == 2 && Mc264PatternedRenderer.gpuCacheSize() == 0
+                && Mc264PatternedRenderer.failedSourceCount() == 0,
+                "#1236 Mc264MimicModels.reset closes GPU handles and bumps epoch");
+        } finally {
+            Mc264PatternedRenderer.reset();
+        }
+    }
+
+    /** Isolated #1236 checks requiring full Minecraft runtime classpath (codecs, registries, ItemStack, PNGs). */
+    private static final class PatternedBootstrapChecks {
+        private PatternedBootstrapChecks() {}
+
+        private static BakedQuad makeQuad(
+            Direction dir, Vector3fc p0, Vector3fc p1, Vector3fc p2, Vector3fc p3,
+            BakedQuad.MaterialInfo mat
+        ) {
+            return new BakedQuad(
+                p0, p1, p2, p3,
+                UVPair.pack(0.0f, 0.0f), UVPair.pack(0.0f, 1.0f),
+                UVPair.pack(1.0f, 1.0f), UVPair.pack(1.0f, 0.0f),
+                dir, mat
+            );
+        }
+
+        private static ModelBaker stubBaker(java.util.function.Function<Identifier, ResolvedModel> fn) {
+            return new ModelBaker() {
+                @Override public ResolvedModel getModel(Identifier id) { return fn.apply(id); }
+                @Override public BlockStateModelPart missingBlockModelPart() { return null; }
+                @Override public MaterialBaker materials() { return null; }
+                @Override public ModelBaker.Interner interner() { return null; }
+                @Override public <T> T compute(ModelBaker.SharedOperationKey<T> key) { return null; }
+            };
+        }
+
+        private static ResolvedModel stubResolved(String debugName, QuadCollection quads) {
+            return new ResolvedModel() {
+                @Override public UnbakedModel wrapped() { return null; }
+                @Override public ResolvedModel parent() { return null; }
+                @Override public String debugName() { return debugName; }
+                @Override public TextureSlots getTopTextureSlots() { return TextureSlots.EMPTY; }
+                @Override public QuadCollection bakeTopGeometry(TextureSlots slots, ModelBaker baker, ModelState state) {
+                    return quads;
+                }
+            };
+        }
+
+        private static Mc264PatternedRenderer.ArgbImage decodeWithImageIo(InputStream in, int maxDim) throws IOException {
+            byte[] all = in.readAllBytes();
+            Mc264PatternedRenderer.checkPngHeader(all, all.length, maxDim);
+            BufferedImage bi = ImageIO.read(new ByteArrayInputStream(all));
+            if (bi == null) {
+                throw new IOException("ImageIO returned null");
+            }
+            int w = bi.getWidth();
+            int h = bi.getHeight();
+            int[] px = bi.getRGB(0, 0, w, h, null, 0, w);
+            return new Mc264PatternedRenderer.ArgbImage(w, h, px);
+        }
+
+        private static byte[] encodeRoundMaskPng(int size) {
+            BufferedImage bi = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+            double c = (size - 1) * 0.5;
+            double r = size * 0.38;
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    double dx = x - c;
+                    double dy = y - c;
+                    if (dx * dx + dy * dy <= r * r) {
+                        bi.setRGB(x, y, 0xFFFF_FFFF);
+                    }
+                }
+            }
+            try {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                ImageIO.write(bi, "png", out);
+                return out.toByteArray();
+            } catch (IOException ex) {
+                throw new AssertionError(ex);
+            }
+        }
+
+        static void run() {
+            Mc264PatternedRenderer.reset();
+            try {
+                // 1. Codec decode/encode round-trip and fail-closed validation.
+                var codec = Mc264PatternedRenderer.Unbaked.MAP_CODEC.codec();
+                JsonElement issueJson = JsonParser.parseString(
+                    "{\"model\":\"mymod:item/tower_shield\",\"face\":\"north\",\"mask\":\"mymod:entity/shield/tower\"}");
+                var parsed = codec.parse(JsonOps.INSTANCE, issueJson);
+                check(parsed.isSuccess(), "#1236 issue JSON parses: " + parsed);
+                var u = parsed.getOrThrow();
+                check(u.config().model().equals(Identifier.fromNamespaceAndPath("mymod", "item/tower_shield"))
+                    && u.config().faces().equals(List.of(Direction.NORTH))
+                    && u.config().mask().equals(Optional.of(Identifier.fromNamespaceAndPath("mymod", "entity/shield/tower")))
+                    && u.config().atlas() == Mc264PatternedRenderer.PatternAtlas.SHIELD,
+                    "#1236 issue JSON fields");
+                var enc = codec.encodeStart(JsonOps.INSTANCE, u).getOrThrow();
+                check(u.equals(codec.parse(JsonOps.INSTANCE, enc).getOrThrow()), "#1236 issue JSON round-trip");
+
+                var minimal = codec.parse(JsonOps.INSTANCE,
+                    JsonParser.parseString("{\"model\":\"mymod:item/round_shield\"}")).getOrThrow();
+                check(minimal.config().faces().equals(List.of(Direction.NORTH))
+                    && minimal.config().mask().isEmpty()
+                    && minimal.config().atlas() == Mc264PatternedRenderer.PatternAtlas.SHIELD,
+                    "#1236 minimal JSON defaults");
+
+                var southOnly = codec.parse(JsonOps.INSTANCE,
+                    JsonParser.parseString("{\"model\":\"mymod:item/s\",\"face\":\"south\"}")).getOrThrow();
+                JsonObject southEnc = codec.encodeStart(JsonOps.INSTANCE, southOnly).getOrThrow().getAsJsonObject();
+                check(southEnc.get("face").isJsonPrimitive() && "south".equals(southEnc.get("face").getAsString()),
+                    "#1236 single face encodes as string");
+
+                var multi = codec.parse(JsonOps.INSTANCE, JsonParser.parseString(
+                    "{\"model\":\"mymod:item/s\",\"face\":[\"north\",\"south\",\"north\"],\"atlas\":\"banner\"}"))
+                    .getOrThrow();
+                check(multi.config().faces().equals(List.of(Direction.NORTH, Direction.SOUTH))
+                    && multi.config().atlas() == Mc264PatternedRenderer.PatternAtlas.BANNER,
+                    "#1236 multi-face dedup + banner atlas");
+                JsonObject multiEnc = codec.encodeStart(JsonOps.INSTANCE, multi).getOrThrow().getAsJsonObject();
+                check(multiEnc.get("face").isJsonArray() && multiEnc.getAsJsonArray("face").size() == 2
+                    && multi.equals(codec.parse(JsonOps.INSTANCE, multiEnc).getOrThrow()),
+                    "#1236 multi-face encodes as array and round-trips");
+
+                for (String bad : new String[] {
+                    "{}",
+                    "{\"model\":\"Bad ID!\"}",
+                    "{\"model\":\"mymod:item/s\",\"face\":\"sideways\"}",
+                    "{\"model\":\"mymod:item/s\",\"face\":[]}",
+                    "{\"model\":\"mymod:item/s\",\"face\":[\"north\",\"nope\"]}",
+                    "{\"model\":\"mymod:item/s\",\"mask\":\"BAD:mask\"}",
+                    "{\"model\":\"mymod:item/s\",\"atlas\":\"items\"}"
+                }) {
+                    check(codec.parse(JsonOps.INSTANCE, JsonParser.parseString(bad)).isError(),
+                        "#1236 codec rejects: " + bad);
+                }
+
+                // 2. SpecialModelRenderers registration + SpecialModelWrapper.Unbaked dependency forwarding.
+                MappedRegistry<MapCodec<? extends SpecialModelRenderer.Unbaked<?>>> smrReg =
+                    new MappedRegistry<>(
+                        ResourceKey.createRegistryKey(Identifier.fromNamespaceAndPath("marrow", "test_smr_1236")),
+                        Lifecycle.stable());
+                Mc264EntityItemRenderer.onSpecialModelRenderersBootstrap(smrReg);
+                smrReg.freeze();
+                check(smrReg.getValue(Identifier.fromNamespaceAndPath("marrow", "patterned"))
+                    == Mc264PatternedRenderer.Unbaked.MAP_CODEC,
+                    "#1236 registers marrow:patterned in SpecialModelRenderers");
+
+                Identifier blockingId = Identifier.fromNamespaceAndPath("mymod", "item/tower_shield_blocking");
+                Identifier bodyId = Identifier.fromNamespaceAndPath("mymod", "item/tower_shield");
+                SpecialModelWrapper.Unbaked wrapper = new SpecialModelWrapper.Unbaked(blockingId, Optional.empty(), u);
+                List<Identifier> deps = new ArrayList<>();
+                wrapper.resolveDependencies(deps::add);
+                Mc264PatternedRenderer.onSpecialModelResolveDependencies(wrapper, deps::add);
+                check(deps.equals(List.of(blockingId, bodyId)),
+                    "#1236 forwards model dependency when model != base: " + deps);
+
+                deps.clear();
+                SpecialModelWrapper.Unbaked vanillaWrap =
+                    new SpecialModelWrapper.Unbaked(blockingId, Optional.empty(), ShieldSpecialRenderer.Unbaked.INSTANCE);
+                Mc264PatternedRenderer.onSpecialModelResolveDependencies(vanillaWrap, deps::add);
+                Mc264PatternedRenderer.onSpecialModelResolveDependencies(null, deps::add);
+                Mc264PatternedRenderer.onSpecialModelResolveDependencies(wrapper, null);
+                check(deps.isEmpty(), "#1236 non-resolvable and null wrapper are no-ops");
+
+                // 3. Planar projection right-handedness for all 6 directions + overlay/glint geometry.
+                for (Direction d : Direction.values()) {
+                    Vector3f right = new Vector3f(
+                        Mc264PatternedRenderer.projectRight(d, 1, 0, 0),
+                        Mc264PatternedRenderer.projectRight(d, 0, 1, 0),
+                        Mc264PatternedRenderer.projectRight(d, 0, 0, 1));
+                    Vector3f up = new Vector3f(
+                        -Mc264PatternedRenderer.projectDown(d, 1, 0, 0),
+                        -Mc264PatternedRenderer.projectDown(d, 0, 1, 0),
+                        -Mc264PatternedRenderer.projectDown(d, 0, 0, 1));
+                    Vector3f cross = right.cross(up, new Vector3f());
+                    Vector3fc n = d.getUnitVec3f();
+                    checkNear(cross.x(), n.x(), 1e-6f, "#1236 right-handed x " + d);
+                    checkNear(cross.y(), n.y(), 1e-6f, "#1236 right-handed y " + d);
+                    checkNear(cross.z(), n.z(), 1e-6f, "#1236 right-handed z " + d);
+                }
+
+                BakedQuad.MaterialInfo solidMat = new BakedQuad.MaterialInfo(
+                    null, ChunkSectionLayer.CUTOUT,
+                    Sheets.cutoutItemSheet(), Sheets.cutoutItemGlintSheet(), Sheets.cutoutItemGlintSpecialSheet(),
+                    -1, null, 7);
+                // NORTH quad: viewer at -Z looking +Z -> top-left is (x=0.8, y=0.9), bottom-right is (x=0.2, y=0.1).
+                BakedQuad northQuad = makeQuad(
+                    Direction.NORTH,
+                    new Vector3f(0.8f, 0.9f, 0.4f),
+                    new Vector3f(0.8f, 0.1f, 0.4f),
+                    new Vector3f(0.2f, 0.1f, 0.4f),
+                    new Vector3f(0.2f, 0.9f, 0.4f),
+                    solidMat);
+                BakedQuad southQuad = makeQuad(
+                    Direction.SOUTH,
+                    new Vector3f(0.2f, 0.9f, 0.5f),
+                    new Vector3f(0.2f, 0.1f, 0.5f),
+                    new Vector3f(0.8f, 0.1f, 0.5f),
+                    new Vector3f(0.8f, 0.9f, 0.5f),
+                    solidMat);
+                var oqs = Mc264PatternedRenderer.buildOverlayQuads(List.of(northQuad, southQuad), List.of(Direction.NORTH));
+                check(oqs.length == 1, "#1236 filters to requested NORTH face");
+                checkNear(oqs[0].u0, 0.0f, 1e-6f, "#1236 NORTH top-left u=0");
+                checkNear(oqs[0].v0, 0.0f, 1e-6f, "#1236 NORTH top-left v=0");
+                checkNear(oqs[0].u1, 0.0f, 1e-6f, "#1236 NORTH bottom-left u=0");
+                checkNear(oqs[0].v1, 1.0f, 1e-6f, "#1236 NORTH bottom-left v=1");
+                checkNear(oqs[0].u2, 1.0f, 1e-6f, "#1236 NORTH bottom-right u=1");
+                checkNear(oqs[0].v2, 1.0f, 1e-6f, "#1236 NORTH bottom-right v=1");
+                checkNear(oqs[0].u3, 1.0f, 1e-6f, "#1236 NORTH top-right u=1");
+                checkNear(oqs[0].v3, 0.0f, 1e-6f, "#1236 NORTH top-right v=0");
+                checkNear(oqs[0].p0.z(), 0.4f - Mc264PatternedRenderer.OVERLAY_NORMAL_OFFSET, 1e-6f,
+                    "#1236 NORTH offset along -Z");
+                check(oqs[0].lightEmission == 7, "#1236 preserves quad lightEmission");
+
+                // Multi-part curved NORTH shield (two halves x in [0, 0.5] and [0.5, 1.0], right half angled).
+                BakedQuad leftHalf = makeQuad(
+                    Direction.NORTH,
+                    new Vector3f(1.0f, 1.0f, 0.4f), new Vector3f(1.0f, 0.0f, 0.4f),
+                    new Vector3f(0.5f, 0.0f, 0.4f), new Vector3f(0.5f, 1.0f, 0.4f), solidMat);
+                BakedQuad rightWing = makeQuad(
+                    Direction.NORTH,
+                    new Vector3f(0.5f, 1.0f, 0.4f), new Vector3f(0.5f, 0.0f, 0.4f),
+                    new Vector3f(0.0f, 0.0f, 0.6f), new Vector3f(0.0f, 1.0f, 0.6f), solidMat);
+                var curved = Mc264PatternedRenderer.buildOverlayQuads(List.of(leftHalf, rightWing), List.of(Direction.NORTH));
+                check(curved.length == 2, "#1236 curved shield keeps both NORTH quads");
+                checkNear(curved[0].u0, 0.0f, 1e-6f, "#1236 curved left outer u=0");
+                checkNear(curved[0].u2, 0.5f, 1e-6f, "#1236 curved seam u=0.5 (left)");
+                checkNear(curved[1].u0, 0.5f, 1e-6f, "#1236 curved seam u=0.5 (right)");
+                checkNear(curved[1].u2, 1.0f, 1e-6f, "#1236 curved right outer u=1");
+                check(curved[1].p0.x() < 0.5f && curved[1].p0.z() < 0.4f,
+                    "#1236 angled wing offsets along tilted outward normal");
+
+                // Degenerate zero-width quad skipped without NaN.
+                BakedQuad degen = makeQuad(
+                    Direction.NORTH,
+                    new Vector3f(0.5f, 1.0f, 0.4f), new Vector3f(0.5f, 0.0f, 0.4f),
+                    new Vector3f(0.5f, 0.0f, 0.4f), new Vector3f(0.5f, 1.0f, 0.4f), solidMat);
+                check(Mc264PatternedRenderer.buildOverlayQuads(List.of(degen), List.of(Direction.NORTH)).length == 0,
+                    "#1236 degenerate quad skipped");
+
+                // OverlayQuadCube and GlintQuadCube compile into a recording VertexConsumer.
+                List<float[]> emitted = new ArrayList<>();
+                List<Integer> emittedLights = new ArrayList<>();
+                VertexConsumer rec = new VertexConsumer() {
+                    @Override public VertexConsumer addVertex(float x, float y, float z) { return this; }
+                    @Override public VertexConsumer setColor(int r, int g, int b, int a) { return this; }
+                    @Override public VertexConsumer setColor(int argb) { return this; }
+                    @Override public VertexConsumer setUv(float u, float v) { return this; }
+                    @Override public VertexConsumer setUv1(int u, int v) { return this; }
+                    @Override public VertexConsumer setUv2(int u, int v) { return this; }
+                    @Override public VertexConsumer setUv3(float u, float v) { return this; }
+                    @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
+                    @Override public VertexConsumer setLineWidth(float w) { return this; }
+                    @Override
+                    public void addVertex(float x, float y, float z, int col, float u, float v,
+                        int ov, int lt, float nx, float ny, float nz) {
+                        emitted.add(new float[] { x, y, z, u, v, nx, ny, nz });
+                        emittedLights.add(Integer.valueOf(lt));
+                    }
+                };
+                PoseStack ps = new PoseStack();
+                ps.translate(2.0f, 3.0f, 4.0f);
+                new Mc264PatternedRenderer.OverlayQuadCube(oqs).compile(ps.last(), rec, 0x00A0_0020, 0, -1);
+                check(emitted.size() == 4 && emittedLights.get(0).intValue() == 0x00A0_0070,
+                    "#1236 OverlayQuadCube emits 4 verts with lightEmission");
+                emitted.clear();
+                new Mc264PatternedRenderer.GlintQuadCube(List.of(northQuad)).compile(ps.last(), rec, 0x00F0_00F0, 0, -1);
+                Vector3f wantP0 = ps.last().pose().transformPosition(northQuad.position0(), new Vector3f());
+                check(emitted.size() == 4
+                    && Float.floatToRawIntBits(emitted.get(0)[0]) == Float.floatToRawIntBits(wantP0.x())
+                    && Float.floatToRawIntBits(emitted.get(0)[1]) == Float.floatToRawIntBits(wantP0.y())
+                    && Float.floatToRawIntBits(emitted.get(0)[2]) == Float.floatToRawIntBits(wantP0.z()),
+                    "#1236 GlintQuadCube matches Matrix4f.transformPosition bit-for-bit");
+
+                // 4. Unbaked.bake fail-closed cases + valid bake + getExtents + undecorated submit.
+                check(u.bake(null) == null, "#1236 bake(null) -> null");
+                SpecialModelRenderer.BakingContext nonItemCtx = new SpecialModelRenderer.BakingContext() {
+                    @Override public EntityModelSet entityModelSet() { return null; }
+                    @Override public SpriteGetter sprites() { return null; }
+                    @Override public PlayerSkinRenderCache playerSkinRenderCache() { return null; }
+                };
+                check(u.bake(nonItemCtx) == null, "#1236 bake(non-ItemModel ctx) -> null");
+                check(u.bake(new ItemModel.BakingContext(null, null, null, null, null, null)) == null,
+                    "#1236 bake(null baker) -> null");
+                check(u.bake(new ItemModel.BakingContext(stubBaker(id -> null), null, null, null, null, null)) == null,
+                    "#1236 bake(null resolved) -> null");
+                check(u.bake(new ItemModel.BakingContext(
+                    stubBaker(id -> stubResolved(MissingCuboidModel.LOCATION.toString(), QuadCollection.EMPTY)),
+                    null, null, null, null, null)) == null,
+                    "#1236 bake(missing model) -> null");
+                check(u.bake(new ItemModel.BakingContext(
+                    stubBaker(id -> stubResolved(id.toString(), QuadCollection.EMPTY)),
+                    null, null, null, null, null)) == null,
+                    "#1236 bake(empty model) -> null");
+                check(u.bake(new ItemModel.BakingContext(
+                    stubBaker(id -> { throw new IllegalStateException("bad model"); }),
+                    null, null, null, null, null)) == null,
+                    "#1236 bake(throwing baker) -> null");
+
+                QuadCollection.Builder southOnlyQb = new QuadCollection.Builder();
+                southOnlyQb.addUnculledFace(southQuad);
+                var noMatchBaked = (Mc264PatternedRenderer.Renderer) u.bake(new ItemModel.BakingContext(
+                    stubBaker(id -> stubResolved(id.toString(), southOnlyQb.build())),
+                    null, null, null, null, null));
+                check(noMatchBaked != null && noMatchBaked.overlayQuadCount() == 0,
+                    "#1236 bake with no matching face keeps base renderer with 0 overlay quads");
+
+                QuadCollection.Builder bothQb = new QuadCollection.Builder();
+                bothQb.addUnculledFace(northQuad);
+                bothQb.addUnculledFace(southQuad);
+                var baked = (Mc264PatternedRenderer.Renderer) u.bake(new ItemModel.BakingContext(
+                    stubBaker(id -> stubResolved(id.toString(), bothQb.build())),
+                    null, null, null, null, null));
+                check(baked != null && baked.overlayQuadCount() == 1, "#1236 bake valid model has 1 overlay quad");
+                List<Vector3fc> extents = new ArrayList<>();
+                baked.getExtents(extents::add);
+                baked.getExtents(null);
+                check(!extents.isEmpty(), "#1236 getExtents returns baked quad vertices");
+                baked.submit(null, null, null, 0, 0, false, 0);
+                SubmitNodeStorage storage = new SubmitNodeStorage();
+                baked.submit(null, new PoseStack(), storage, 0x00F0_00F0, 0, true, 0);
+                check(!storage.getSubmitsPerOrder().isEmpty(), "#1236 undecorated submit records base item");
+
+                // 5. extractFromStack on real ItemStack (BASE_COLOR, BANNER_PATTERNS, 16-layer cap, unbound holder).
+                check(Mc264PatternedRenderer.extractFromStack(null) == null, "#1236 extract null");
+                check(Mc264PatternedRenderer.extractFromStack(ItemStack.EMPTY) == null, "#1236 extract EMPTY");
+                ItemStack customShield = new ItemStack(Items.STICK);
+                check(Mc264PatternedRenderer.extractFromStack(customShield) == null, "#1236 extract plain stack");
+
+                customShield.set(DataComponents.BASE_COLOR, DyeColor.RED);
+                var baseOnly = Mc264PatternedRenderer.extractFromStack(customShield);
+                check(baseOnly != null && baseOnly.baseColor() == DyeColor.RED && baseOnly.layers().isEmpty(),
+                    "#1236 extract BASE_COLOR only");
+
+                ItemStack patOnlyStack = new ItemStack(Items.STICK);
+                Holder<BannerPattern> stripeHolder = Holder.direct(new BannerPattern(
+                    Identifier.withDefaultNamespace("stripe_center"), "block.minecraft.banner.stripe_center"));
+                patOnlyStack.set(DataComponents.BANNER_PATTERNS, new BannerPatternLayers(
+                    List.of(new BannerPatternLayers.Layer(stripeHolder, DyeColor.BLUE))));
+                var patOnly = Mc264PatternedRenderer.extractFromStack(patOnlyStack);
+                check(patOnly != null && patOnly.baseColor() == DyeColor.WHITE
+                    && patOnly.layers().size() == 1
+                    && patOnly.layers().get(0).color() == DyeColor.BLUE,
+                    "#1236 extract BANNER_PATTERNS only defaults baseColor to WHITE");
+
+                List<BannerPatternLayers.Layer> manyLayers = new ArrayList<>();
+                for (int i = 0; i < 20; i++) {
+                    Holder<BannerPattern> h = Holder.direct(new BannerPattern(
+                        Identifier.fromNamespaceAndPath("demo", "p" + i), "demo.p" + i));
+                    manyLayers.add(new BannerPatternLayers.Layer(h, DyeColor.byId(i & 15)));
+                }
+                customShield.set(DataComponents.BANNER_PATTERNS, new BannerPatternLayers(manyLayers));
+                var cappedArg = Mc264PatternedRenderer.extractFromStack(customShield);
+                check(cappedArg != null && cappedArg.layers().size() == Mc264PatternedRenderer.MAX_PATTERNS
+                    && cappedArg.layers().get(15).assetId().equals(Identifier.fromNamespaceAndPath("demo", "p15")),
+                    "#1236 extract caps layers at 16 in order");
+
+                HolderOwner<BannerPattern> owner = new HolderOwner<>() {};
+                Holder.Reference<BannerPattern> unbound = Holder.Reference.createStandAlone(
+                    owner, ResourceKey.create(Registries.BANNER_PATTERN, Identifier.fromNamespaceAndPath("demo", "unbound")));
+                ItemStack unboundStack = new ItemStack(Items.STICK);
+                unboundStack.set(DataComponents.BANNER_PATTERNS, new BannerPatternLayers(
+                    List.of(new BannerPatternLayers.Layer(unbound, DyeColor.LIME))));
+                check(Mc264PatternedRenderer.extractFromStack(unboundStack) == null,
+                    "#1236 unbound pattern holder skipped cleanly");
+
+                Mc264PatternedRenderer.onModelsReloaded();
+                var afterReload = Mc264PatternedRenderer.extractFromStack(patOnlyStack);
+                check(afterReload != null && !afterReload.equals(patOnly),
+                    "#1236 RenderArg epoch advances on reload");
+
+                // 6. Dye tint parity with BannerRenderer.DYED_PATTERN_COLOR.
+                for (DyeColor dc : DyeColor.values()) {
+                    check(CommonColors.TEXTURE_TINT_COLORS.pick(dc).equals(BannerRenderer.DYED_PATTERN_COLOR.pick(dc)),
+                        "#1236 tint matches BannerRenderer for " + dc);
+                }
+
+                // 7. buildComposite against real 26.4.1 vanilla PNGs + synthetic round mask + fail-closed paths.
+                byte[] roundMaskPng = encodeRoundMaskPng(16);
+                byte[] corruptPng = "not a png".getBytes(StandardCharsets.UTF_8);
+                byte[] oversizedPng = makePngHeader(1024, 1024);
+                Identifier roundMaskId = Identifier.fromNamespaceAndPath("mymod", "entity/shield/round");
+                Identifier missingMaskId = Identifier.fromNamespaceAndPath("mymod", "entity/shield/missing");
+                Identifier corruptMaskId = Identifier.fromNamespaceAndPath("mymod", "entity/shield/corrupt");
+                Identifier overMaskId = Identifier.fromNamespaceAndPath("mymod", "entity/shield/oversized");
+                AtomicInteger missingLookups = new AtomicInteger();
+                ClassLoader cl = Mc264MimicModelsTest.class.getClassLoader();
+                ResourceProvider rp = loc -> {
+                    if (loc.equals(Mc264PatternedRenderer.maskResourceLocation(roundMaskId))) {
+                        return Optional.of(new Resource(null, () -> new ByteArrayInputStream(roundMaskPng)));
+                    }
+                    if (loc.equals(Mc264PatternedRenderer.maskResourceLocation(missingMaskId))) {
+                        missingLookups.incrementAndGet();
+                        return Optional.empty();
+                    }
+                    if (loc.equals(Mc264PatternedRenderer.maskResourceLocation(corruptMaskId))) {
+                        return Optional.of(new Resource(null, () -> new ByteArrayInputStream(corruptPng)));
+                    }
+                    if (loc.equals(Mc264PatternedRenderer.maskResourceLocation(overMaskId))) {
+                        return Optional.of(new Resource(null, () -> new ByteArrayInputStream(oversizedPng)));
+                    }
+                    String cpPath = "assets/" + loc.getNamespace() + "/" + loc.getPath();
+                    if (cl.getResource(cpPath) == null) {
+                        return Optional.empty();
+                    }
+                    return Optional.of(new Resource(null, () -> cl.getResourceAsStream(cpPath)));
+                };
+
+                // Missing, corrupt, and oversized masks fail closed (null, never unmasked) and cache failure.
+                check(Mc264PatternedRenderer.buildComposite(rp, missingMaskId,
+                    Mc264PatternedRenderer.PatternAtlas.SHIELD, DyeColor.RED, List.of(),
+                    PatternedBootstrapChecks::decodeWithImageIo) == null, "#1236 missing mask fails closed");
+                check(Mc264PatternedRenderer.buildComposite(rp, missingMaskId,
+                    Mc264PatternedRenderer.PatternAtlas.SHIELD, DyeColor.BLUE, List.of(),
+                    PatternedBootstrapChecks::decodeWithImageIo) == null && missingLookups.get() == 1,
+                    "#1236 missing mask failure cached (no repeat lookup)");
+                check(Mc264PatternedRenderer.buildComposite(rp, corruptMaskId,
+                    Mc264PatternedRenderer.PatternAtlas.SHIELD, DyeColor.RED, List.of(),
+                    PatternedBootstrapChecks::decodeWithImageIo) == null, "#1236 corrupt mask fails closed");
+                check(Mc264PatternedRenderer.buildComposite(rp, overMaskId,
+                    Mc264PatternedRenderer.PatternAtlas.SHIELD, DyeColor.RED, List.of(),
+                    PatternedBootstrapChecks::decodeWithImageIo) == null, "#1236 oversized mask fails closed");
+                check(Mc264PatternedRenderer.buildComposite(loc -> Optional.empty(), null,
+                    Mc264PatternedRenderer.PatternAtlas.SHIELD, DyeColor.RED, List.of(),
+                    PatternedBootstrapChecks::decodeWithImageIo) == null, "#1236 missing base.png fails closed");
+
+                Mc264PatternedRenderer.onModelsReloaded();
+                var stripeKey = new Mc264PatternedRenderer.PatternLayerKey(
+                    Identifier.withDefaultNamespace("stripe_center"), DyeColor.WHITE);
+                var missingLayerKey = new Mc264PatternedRenderer.PatternLayerKey(
+                    Identifier.fromNamespaceAndPath("mymod", "no_such_pattern"), DyeColor.LIME);
+                var roundComp = Mc264PatternedRenderer.buildComposite(
+                    rp, roundMaskId, Mc264PatternedRenderer.PatternAtlas.SHIELD,
+                    DyeColor.RED, List.of(stripeKey, missingLayerKey),
+                    PatternedBootstrapChecks::decodeWithImageIo);
+                check(roundComp != null && roundComp.width == 32 && roundComp.height == 32,
+                    "#1236 real 26.4.1 round shield composite is 32x32");
+                check(roundComp.pixel(0, 0) == 0 && roundComp.pixel(31, 31) == 0,
+                    "#1236 round shield corners masked out");
+                int centerPx = roundComp.pixel(16, 16);
+                int cr = (centerPx >>> 16) & 0xFF;
+                int cg = (centerPx >>> 8) & 0xFF;
+                int cb = centerPx & 0xFF;
+                check((centerPx >>> 24) == 255 && cr > 180 && cg > 180 && cb > 180,
+                    "#1236 round shield center has white stripe: " + Integer.toHexString(centerPx));
+                int sidePx = roundComp.pixel(6, 16);
+                int sr = (sidePx >>> 16) & 0xFF;
+                int sg = (sidePx >>> 8) & 0xFF;
+                int sb = sidePx & 0xFF;
+                check((sidePx >>> 24) == 255 && sr > sg + 60 && sr > sb + 60,
+                    "#1236 round shield side inside circle is red base: " + Integer.toHexString(sidePx));
+                check(Mc264PatternedRenderer.maskCacheSize() == 1 && Mc264PatternedRenderer.patternCacheSize() == 2,
+                    "#1236 source image caches hold 1 mask + 2 patterns");
+
+                var bannerComp = Mc264PatternedRenderer.buildComposite(
+                    rp, null, Mc264PatternedRenderer.PatternAtlas.BANNER,
+                    DyeColor.BLUE, List.of(), PatternedBootstrapChecks::decodeWithImageIo);
+                check(bannerComp != null && bannerComp.width == 20 && bannerComp.height == 40
+                    && (bannerComp.pixel(10, 20) >>> 24) == 255,
+                    "#1236 real 26.4.1 banner atlas crops 20x40");
+
+                Mc264PatternedRenderer.onModelsReloaded();
+                check(Mc264PatternedRenderer.maskCacheSize() == 0 && Mc264PatternedRenderer.patternCacheSize() == 0,
+                    "#1236 onModelsReloaded clears mask and pattern caches");
+            } finally {
+                Mc264PatternedRenderer.reset();
             }
         }
     }

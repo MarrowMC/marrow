@@ -968,6 +968,26 @@ priv fn car_walk_item_model_node(
                 car_check_model_ref(mut ctx, mut report, source_path, bref, "missing_model", true, true, false)
             }
         }
+        if node.get("model") is .Some(sm) {
+            if sm.is_object() {
+                if sm.get("type") is .Some(stn) {
+                    if stn.as_str() is .Some(sty) {
+                        if sty == "marrow:patterned" {
+                            if sm.get("model") is .Some(pm) {
+                                if pm.as_str() is .Some(pref) {
+                                    car_check_model_ref(mut ctx, mut report, source_path, pref, "missing_model", true, true, false)
+                                }
+                            }
+                            if sm.get("mask") is .Some(mk) {
+                                if mk.as_str() is .Some(kref) {
+                                    car_check_texture_ref(mut ctx, mut report, source_path, kref)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     } else if ty == "condition" {
         if node.get("on_true") is .Some(ot) {
             car_walk_item_model_node(mut ctx, mut report, source_path, ot, depth + 1u64)

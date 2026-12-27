@@ -268,7 +268,7 @@ public final class Mc264EntityItemRenderer {
         };
     }
 
-    /** Tail hook on {@code SpecialModelRenderers.bootstrap}: registers {@code marrow:entity_item}. */
+    /** Tail hook on {@code SpecialModelRenderers.bootstrap}: registers Marrow special model renderers. */
     public static void onSpecialModelRenderersBootstrap(
         WritableRegistry<MapCodec<? extends SpecialModelRenderer.Unbaked<?>>> registry
     ) {
@@ -280,6 +280,7 @@ public final class Mc264EntityItemRenderer {
             Identifier.fromNamespaceAndPath("marrow", "entity_item"),
             SpecialUnbaked.MAP_CODEC
         );
+        Mc264PatternedRenderer.register(registry);
     }
 
     /** Registers standalone {@code marrow:entity_item} in {@code ItemModels.bootstrap}. */

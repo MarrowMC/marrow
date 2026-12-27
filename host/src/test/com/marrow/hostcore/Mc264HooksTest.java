@@ -9601,13 +9601,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 268,
-            "expected 268 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 269,
+            "expected 269 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 269,
-            "expected 269 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 270,
+            "expected 270 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 270, "expected 270 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 271, "expected 271 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -9632,6 +9632,10 @@ public final class Mc264HooksTest {
             "client targets SpecialModelRenderers");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SPECIAL_MODEL_RENDERERS, true),
             "server skips SpecialModelRenderers");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SPECIAL_MODEL_WRAPPER_UNBAKED, false),
+            "client targets SpecialModelWrapper$Unbaked");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SPECIAL_MODEL_WRAPPER_UNBAKED, true),
+            "server skips SpecialModelWrapper$Unbaked");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_HORSE, true), "server targets AbstractHorse");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATE_BUFFET_BIOME_LIST, true), "server skips CreateBuffetWorldScreen$BiomeList");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATE_BUFFET_BIOME_LIST, false), "client targets CreateBuffetWorldScreen$BiomeList");
@@ -12536,6 +12540,13 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 SpecialModelRenderers.bootstrap calls onSpecialModelRenderersBootstrap: " + smrInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 SpecialModelRenderers");
+                    } else if (Mc264Hooks.CLS_SPECIAL_MODEL_WRAPPER_UNBAKED.equals(internal)) {
+                        var smwInv = methodInvokes(patched, "resolveDependencies",
+                            "(Lnet/minecraft/client/resources/model/ResolvableModel$Resolver;)V");
+                        check(smwInv.contains(Mc264Hooks.PATTERNED_RENDERER + ".onSpecialModelResolveDependencies"),
+                            "patched 26.4.1 SpecialModelWrapper$Unbaked.resolveDependencies calls onSpecialModelResolveDependencies: " + smwInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 SpecialModelWrapper$Unbaked");
                     } else if (Mc264Hooks.CLS_SERVER_COMMON_NET.equals(internal)) {
                         check(methodInvokes(patched, "<init>",
                                 "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/network/Connection;Lnet/minecraft/server/network/CommonListenerCookie;)V")

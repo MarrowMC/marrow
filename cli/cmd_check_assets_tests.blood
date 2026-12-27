@@ -505,5 +505,32 @@ test "cli_check_assets_sounds_data_lang_aliases_json_and_split" {
         assert fs_write_text(pjoin(mr, "assets/demo/lang/en_us.json"), "{\"item.demo.gen\":\"Gen\"}")
         let rr: AssetRefReport = car_test_run(mr)
         assert car_test_has_item(rr, true, "missing_texture", "demo:item/gen")
+
+        // 7. marrow:patterned inside minecraft:special validates and marks both model and mask refs.
+        let mp_ok: str = pjoin(root, "mp_ok")
+        car_test_write_mod_shell(mp_ok, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(mp_ok, "assets/demo/items/tower_shield.json"),
+            "{\"model\":{\"type\":\"minecraft:special\",\"base\":\"demo:item/tower_shield_pose\",\"model\":{\"type\":\"marrow:patterned\",\"model\":\"demo:item/tower_shield_body\",\"face\":\"north\",\"mask\":\"demo:entity/shield/tower\"}}}")
+        assert fs_write_text(pjoin(mp_ok, "assets/demo/models/item/tower_shield_pose.json"), "{}")
+        assert fs_write_text(pjoin(mp_ok, "assets/demo/models/item/tower_shield_body.json"),
+            "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"demo:item/tower_shield\"}}")
+        assert fs_write_text(pjoin(mp_ok, "assets/demo/textures/item/tower_shield.png"), "PNG")
+        assert fs_write_text(pjoin(mp_ok, "assets/demo/textures/entity/shield/tower.png"), "PNG")
+        assert fs_write_text(pjoin(mp_ok, "assets/demo/lang/en_us.json"), "{\"item.demo.tower_shield\":\"Tower Shield\"}")
+        let rpo: AssetRefReport = car_test_run(mp_ok)
+        assert rpo.error_count == 0u64
+        assert rpo.unreferenced.len() == 0u64
+        assert rpo.warning_count == 0u64
+
+        let mp_bad: str = pjoin(root, "mp_bad")
+        car_test_write_mod_shell(mp_bad, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(mp_bad, "assets/demo/items/tower_shield.json"),
+            "{\"model\":{\"type\":\"minecraft:special\",\"base\":\"demo:item/tower_shield_pose\",\"model\":{\"type\":\"marrow:patterned\",\"model\":\"demo:item/miss_body\",\"face\":[\"north\",\"south\"],\"mask\":\"demo:entity/shield/miss_mask\"}}}")
+        assert fs_write_text(pjoin(mp_bad, "assets/demo/models/item/tower_shield_pose.json"), "{}")
+        assert fs_write_text(pjoin(mp_bad, "assets/demo/lang/en_us.json"), "{\"item.demo.tower_shield\":\"Tower Shield\"}")
+        let rpb: AssetRefReport = car_test_run(mp_bad)
+        assert rpb.error_count == 2u64
+        assert car_test_has_item(rpb, true, "missing_model", "demo:item/miss_body")
+        assert car_test_has_item(rpb, true, "missing_texture", "demo:entity/shield/miss_mask")
     }
 }
