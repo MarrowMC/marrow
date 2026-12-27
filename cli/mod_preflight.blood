@@ -1581,6 +1581,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_iad_ok, ".WorldRead, .WorldWrite", ".InventoryAdd", "namespace demo\npub fn on_inventory_add(_ev: marrow.ItemPickupEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
         assert check_mod_dir_manifest_hooks(d_iad_ok) is .Ok
 
+        // 9f7. .FarmlandTrample (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
+        let d_ft_nc: str = pjoin(base, "ft-nocap")
+        mpf_write_case(d_ft_nc, ".WorldRead", ".FarmlandTrample", "namespace demo\npub fn on_farmland_trample(_ev: marrow.FarmlandTrampleEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_ft_nc) is .Err
+        let d_ft_ar: str = pjoin(base, "ft-arity")
+        mpf_write_case(d_ft_ar, ".WorldWrite", ".FarmlandTrample", "namespace demo\npub fn on_farmland_trample() {}\n")
+        assert check_mod_dir_manifest_hooks(d_ft_ar) is .Err
+        let d_ft_ui: str = pjoin(base, "ft-ui")
+        mpf_write_case(d_ft_ui, ".WorldWrite, .Hud", ".FarmlandTrample", "namespace demo\npub fn on_farmland_trample(_ev: marrow.FarmlandTrampleEvent) needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_ft_ui) is .Err
+        let d_ft_ok: str = pjoin(base, "ft-ok")
+        mpf_write_case(d_ft_ok, ".WorldRead, .WorldWrite", ".FarmlandTrample", "namespace demo\npub fn on_farmland_trample(_ev: marrow.FarmlandTrampleEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_ft_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

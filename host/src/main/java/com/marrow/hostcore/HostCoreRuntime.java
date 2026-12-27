@@ -772,6 +772,14 @@ public final class HostCoreRuntime {
     public static final int SLEEP_RESULT_NOT_SAFE = 5;
     /** {@code MSP1} result code: {@code Player.BedSleepingProblem.OTHER_PROBLEM} or unknown custom problem. */
     public static final int SLEEP_RESULT_OTHER = 6;
+    /** 1-based extended hook ID for server-side {@code .FarmlandTrample} ({@code on_farmland_trample}). */
+    public static final int EXT_HOOK_ID_FARMLAND_TRAMPLE = 25;
+    /** Little-endian {@code "MFT1"} magic for {@code .FarmlandTrample} mailbox payloads (40 B). */
+    public static final int FARMLAND_TRAMPLE_MAGIC = 0x3154_464D;
+    /** Wire format version for {@code MFT1} mailbox payloads. */
+    public static final int FARMLAND_TRAMPLE_VERSION = 1;
+    /** Fixed byte size of one {@code MFT1} mailbox payload ({@code 40} bytes). */
+    public static final int FARMLAND_TRAMPLE_BYTES = 40;
     private static final int BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META = 1 << 4;
     private static final int BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT = 8;
     /** Result returned by {@link #dispatchEffectApply}. */
@@ -8115,7 +8123,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED
             || id == EXT_HOOK_ID_ITEM_PICKUP_TAKEN
             || id == EXT_HOOK_ID_PLAYER_SLEEP
-            || id == EXT_HOOK_ID_INVENTORY_ADD;
+            || id == EXT_HOOK_ID_INVENTORY_ADD
+            || id == EXT_HOOK_ID_FARMLAND_TRAMPLE;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10544,6 +10553,59 @@ public final class HostCoreRuntime {
         if (dispatched) {
             drainServerCommandsForActor(playerActorId);
         }
+    }
+
+    /**
+     * Dispatches the cancellable server-side {@code .FarmlandTrample} extended hook
+     * ({@link #EXT_HOOK_ID_FARMLAND_TRAMPLE}, {@code MFT1}, 40 B) before
+     * {@code FarmlandBlock.turnToBaseBlock} inside {@code FarmlandBlock.fallOn}. Saves and restores
+     * the 40-byte mailbox slice in {@code finally} with zero allocation and skips re-entrant native
+     * dispatches. Returns {@code true} when a subscribed mod called {@code Core.cancel_event()}.
+     */
+    public boolean dispatchFarmlandTrample(
+        int dim, int x, int y, int z, long entityBits, double fallDistance
+    ) {
+        if (!Double.isFinite(fallDistance) || fallDistance < 0.0
+            || shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_FARMLAND_TRAMPLE)) {
+            return false;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_FARMLAND_TRAMPLE", EXT_HOOK_ACTIVE_BIT)) {
+            return false;
+        }
+        final double dist = fallDistance == 0.0 ? 0.0 : fallDistance;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        int out;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_FARMLAND_TRAMPLE)) {
+                return false;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            try {
+                frame.putInt(base, FARMLAND_TRAMPLE_MAGIC);
+                frame.putShort(base + 4L, (short) FARMLAND_TRAMPLE_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                frame.putInt(base + 8L, dim);
+                frame.putInt(base + 12L, x);
+                frame.putInt(base + 16L, y);
+                frame.putInt(base + 20L, z);
+                frame.putLong(base + 24L, entityBits);
+                frame.putLong(base + 32L, Double.doubleToRawLongBits(dist));
+                out = dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_FARMLAND_TRAMPLE);
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+            }
+        }
+        drainServerCommandsForActor(entityBits);
+        return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
     }
 
     /**

@@ -389,6 +389,7 @@ public final class Mc264Hooks {
     public static final String CLS_MOB = "net/minecraft/world/entity/Mob";
     public static final String CLS_PIGLIN_AI = "net/minecraft/world/entity/monster/piglin/PiglinAi";
     public static final String CLS_POWDER_SNOW_BLOCK = "net/minecraft/world/level/block/PowderSnowBlock";
+    public static final String CLS_FARMLAND_BLOCK = "net/minecraft/world/level/block/FarmlandBlock";
     public static final String CLS_FLOWER_POT_BLOCK = "net/minecraft/world/level/block/FlowerPotBlock";
     public static final String CLS_PISTON_STRUCTURE_RESOLVER =
         "net/minecraft/world/level/block/piston/PistonStructureResolver";
@@ -1220,6 +1221,18 @@ public final class Mc264Hooks {
                 ATTRIBUTES, "filterWalkOnPowderSnow",
                 "(ZLnet/minecraft/world/entity/Entity;)Z",
                 Arg.aload(0))
+        )),
+        Map.entry(CLS_FARMLAND_BLOCK, List.of(
+            Hook.redirectInvoke(
+                "fallOn",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V",
+                InvokeMatch.first(
+                    CLS_FARMLAND_BLOCK,
+                    "turnToBaseBlock",
+                    "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V"),
+                BLOCK_LIFECYCLE, "onFarmlandTrample",
+                "(Lnet/minecraft/world/level/block/FarmlandBlock;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;D)V",
+                Arg.dload(5))
         )),
         Map.entry(CLS_APPLY_BONUS_COUNT, List.of(
             Hook.redirectInvoke(

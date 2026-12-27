@@ -131,6 +131,7 @@ public final class HostCoreRuntimeTest {
             testIssue1340ClientEntityInteractDispatch(tmp);
             testIssue1348PlayerSleepDispatch(tmp);
             testIssue1322InventoryAddDispatch(tmp);
+            testIssue1379FarmlandTrampleDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -19114,6 +19115,112 @@ public final class HostCoreRuntimeTest {
             checkEq(0, sCalls.get(), "i1059: dedicated server never calls get_bool");
         } finally {
             sRt.shutdown();
+        }
+    }
+
+    private static void testIssue1379FarmlandTrampleDispatch(Path tmp) throws Exception {
+        checkEq(25, HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE, "i1379: ext hook id 25");
+        checkEq(0x3154_464D, HostCoreRuntime.FARMLAND_TRAMPLE_MAGIC, "i1379: MFT1 magic");
+        checkEq(1, HostCoreRuntime.FARMLAND_TRAMPLE_VERSION, "i1379: MFT1 version");
+        checkEq(40, HostCoreRuntime.FARMLAND_TRAMPLE_BYTES, "i1379: MFT1 bytes");
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE;
+        final long ftBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE);
+        final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
+        checkEq(1L << 24, ftBit, "i1379: ftBit == 1<<24");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1379-rt")), HostAbi.MC_26_4_1, true, false, false
+        );
+        try {
+            check(rt.init(0L), "i1379: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            long eid = (1L << 32) | 42L;
+            int before = be.dispatchedHooks.size();
+
+            check(!rt.dispatchFarmlandTrample(0, 10, 63, -4, eid, 2.5), "i1379: unsubscribed returns false");
+            checkEq(before, be.dispatchedHooks.size(), "i1379: unsubscribed skips");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, sleepBit);
+            rt.syncHooksMask();
+            check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE), "i1379: unrelated inactive");
+            check(!rt.dispatchFarmlandTrample(0, 10, 63, -4, eid, 2.5), "i1379: unrelated returns false");
+            checkEq(before, be.dispatchedHooks.size(), "i1379: unrelated skips");
+
+            rt.extHooksMaskRegion().storeLongRelease(0L, ftBit);
+            rt.syncHooksMask();
+            check(rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE), "i1379: active");
+
+            check(!rt.dispatchFarmlandTrample(0, 0, 63, 0, eid, -0.5), "i1379: negative skipped");
+            check(!rt.dispatchFarmlandTrample(0, 0, 63, 0, eid, Double.NaN), "i1379: NaN skipped");
+            check(!rt.dispatchFarmlandTrample(0, 0, 63, 0, eid, Double.POSITIVE_INFINITY), "i1379: +Inf skipped");
+            checkEq(before, be.dispatchedHooks.size(), "i1379: invalid fallDistance skipped");
+
+            for (int i = 0; i < 7; i++) {
+                frame.putLong(base + i * 8L, 0x7700_0000_0000_0000L | i);
+            }
+            AtomicInteger seen = new AtomicInteger();
+            AtomicInteger retFlags = new AtomicInteger(0);
+            java.util.concurrent.atomic.AtomicLong wantDistBits =
+                new java.util.concurrent.atomic.AtomicLong(Double.doubleToRawLongBits(3.75));
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb == word) {
+                    seen.incrementAndGet();
+                    checkEq(HostCoreRuntime.FARMLAND_TRAMPLE_MAGIC, frame.getInt(base), "i1379: magic");
+                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1379: version");
+                    checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1379: reserved");
+                    checkEq(-1, frame.getInt(base + 8L), "i1379: dim");
+                    checkEq(-17, frame.getInt(base + 12L), "i1379: x");
+                    checkEq(63, frame.getInt(base + 16L), "i1379: y");
+                    checkEq(31, frame.getInt(base + 20L), "i1379: z");
+                    checkEq(eid, frame.getLong(base + 24L), "i1379: entity");
+                    checkEq(wantDistBits.get(), frame.getLong(base + 32L), "i1379: fallDistance bits");
+                    checkEq(0x7700_0000_0000_0005L, frame.getLong(base + 40L), "i1379: past 40 B untouched");
+                    // Re-entrant call must be skipped and return false without corrupting mailbox.
+                    check(!rt.dispatchFarmlandTrample(1, 1, 2, 3, 99L, 9.0), "i1379: re-entry returns false");
+                    checkEq(eid, frame.getLong(base + 24L), "i1379: re-entry kept entity");
+                    return retFlags.get();
+                }
+                return 0L;
+            };
+            check(!rt.dispatchFarmlandTrample(-1, -17, 63, 31, eid, 3.75), "i1379: allow -> false");
+            retFlags.set(HostAbi.OUT_CANCEL_EVENT);
+            wantDistBits.set(0L);
+            check(rt.dispatchFarmlandTrample(-1, -17, 63, 31, eid, -0.0), "i1379: cancel -> true & -0.0 normalized");
+            checkEq(2, seen.get(), "i1379: 2 dispatches (re-entry skipped)");
+            for (int i = 0; i < 7; i++) {
+                checkEq(0x7700_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1379: mailbox restored " + i);
+            }
+        } finally {
+            rt.shutdown();
+        }
+
+        // Dedicated server allows dispatchFarmlandTrample and propagates cancel.
+        MockBackend dbe = new MockBackend();
+        HostCoreRuntime drt = new HostCoreRuntime(
+            dbe, Files.createDirectories(tmp.resolve("i1379-ded")), HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            check(drt.init(0L), "i1379/ded: init");
+            dbe.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            drt.extHooksMaskRegion().storeLongRelease(0L, ftBit);
+            drt.syncHooksMask();
+            AtomicInteger ds = new AtomicInteger();
+            dbe.onDispatchHook = (fa, hb) -> {
+                if (hb == word) {
+                    ds.incrementAndGet();
+                    return HostAbi.OUT_CANCEL_EVENT;
+                }
+                return 0L;
+            };
+            check(drt.dispatchFarmlandTrample(0, 4, 63, 5, 11L, 1.8), "i1379/ded: cancelled");
+            checkEq(1, ds.get(), "i1379/ded: dispatched once");
+        } finally {
+            drt.shutdown();
         }
     }
 

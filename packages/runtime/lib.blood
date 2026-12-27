@@ -8549,6 +8549,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => if ev.kind == marrow.PICKUP_KIND_ADDED { .Some(marrow.inventory_add_event_context(ev)) } else { .None },
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_FARMLAND_TRAMPLE {
+        match marrow.decode_farmland_trample_event(mbox) {
+            .Some(ev) => .Some(marrow.farmland_trample_event_context(ev)),
+            .None => .None,
+        }
     } else {
         .None
     }

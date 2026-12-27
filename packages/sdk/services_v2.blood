@@ -471,6 +471,9 @@ pub const HOOK_ID_PLAYER_SLEEP: u16 = 1023u16
 /// Extended hook identifier of `.InventoryAdd` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_INVENTORY_ADD`) stored in `EventContext.hook_id`.
 /// Fires on the server at the head of `Inventory.add(int, ItemStack)` outside item/arrow pickup; absorb items via `WorldWrite.item_pickup_set_consumed` (`Core.cancel_event()` is ignored, matching `.ItemPickup`).
 pub const HOOK_ID_INVENTORY_ADD: u16 = 1024u16
+/// Extended hook identifier of `.FarmlandTrample` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_FARMLAND_TRAMPLE`) stored in `EventContext.hook_id`.
+/// Fires on the server right before `FarmlandBlock.turnToBaseBlock` inside `FarmlandBlock.fallOn` (after vanilla checks; not `tick` or `randomTick`). Call `Core.cancel_event()` to keep the farmland while `super.fallOn` still runs.
+pub const HOOK_ID_FARMLAND_TRAMPLE: u16 = 1025u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).

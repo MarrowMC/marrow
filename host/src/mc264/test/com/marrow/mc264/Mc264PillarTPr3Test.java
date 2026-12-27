@@ -71,6 +71,7 @@ public final class Mc264PillarTPr3Test {
         boolean runtimeCp = hasRuntimeCp();
         testConstantsAndHooks();
         testPlayerSleepContract();
+        testFarmlandTrampleContract();
         testScreenMetaCreateWorldAndModConfig();
         testServerExportsAndConfigJson();
         if (runtimeCp) {
@@ -395,9 +396,78 @@ public final class Mc264PillarTPr3Test {
         checkEq(3, audited, "i1348: audited all 3 .PlayerSleep methods");
     }
 
+    private static void testFarmlandTrampleContract() throws IOException {
+        checkEq(25, HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE, "i1379: EXT_HOOK_ID_FARMLAND_TRAMPLE");
+        checkEq(0x3154_464D, HostCoreRuntime.FARMLAND_TRAMPLE_MAGIC, "i1379: MFT1 magic");
+        checkEq(1, HostCoreRuntime.FARMLAND_TRAMPLE_VERSION, "i1379: MFT1 version");
+        checkEq(40, HostCoreRuntime.FARMLAND_TRAMPLE_BYTES, "i1379: MFT1 bytes");
+
+        for (boolean dedi : new boolean[] { false, true }) {
+            var hooks = Mc264Hooks.hooksFor(Mc264Hooks.CLS_FARMLAND_BLOCK, dedi);
+            checkEq(1, hooks.size(), "i1379: 1 FarmlandBlock hook (dedi=" + dedi + ")");
+            var h = hooks.get(0);
+            check("fallOn".equals(h.methodName())
+                && h.point() == com.marrow.hostcore.ClassFileHooker.Point.REDIRECT_INVOKE
+                && Mc264Hooks.BLOCK_LIFECYCLE.equals(h.targetOwner())
+                && "onFarmlandTrample".equals(h.targetName()),
+                "i1379: FarmlandBlock.fallOn REDIRECT_INVOKE present (dedi=" + dedi + ")");
+        }
+
+        byte[] clsBytes;
+        try (var in = Mc264PillarTPr3Test.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/Mc264BlockLifecycle.class")) {
+            check(in != null, "i1379: Mc264BlockLifecycle.class readable");
+            clsBytes = in.readAllBytes();
+        }
+        var cm = java.lang.classfile.ClassFile.of().parse(clsBytes);
+        int audited = 0;
+        for (var mm : cm.methods()) {
+            String mn = mm.methodName().stringValue();
+            if (!"onFarmlandTrample".equals(mn) && !"handleFarmlandTrample".equals(mn)) {
+                continue;
+            }
+            audited++;
+            for (var ce : mm.code().orElseThrow()) {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    String owner = ii.owner().asInternalName();
+                    check(!owner.startsWith("java/lang/reflect/"), "i1379: no reflection in " + mn);
+                    check(!owner.startsWith("java/lang/invoke/MethodHandle"), "i1379: no MH in " + mn);
+                    check(!("java/lang/Class".equals(owner) && "forName".equals(ii.name().stringValue())),
+                        "i1379: no Class.forName in " + mn);
+                    check(!owner.startsWith("net/minecraft/client/"), "i1379: no client ref in " + mn);
+                } else if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+                    check(!fi.owner().asInternalName().startsWith("net/minecraft/client/"),
+                        "i1379: no client field in " + mn);
+                }
+            }
+        }
+        checkEq(2, audited, "i1379: audited both .FarmlandTrample methods");
+    }
+
     /** Lazy full-runtime checks so the 18-JAR compile-only CP never initializes Minecraft classes. */
     private static final class PlayerSleepBootstrapChecks {
         private record CapturedSleep(int playerId, int dim, int x, int y, int z, int result) {}
+        private record CapturedTrample(int dim, int x, int y, int z, long entityBits, double fallDistance) {}
+
+        private static final class CountingFarmlandBlock extends net.minecraft.world.level.block.FarmlandBlock {
+            int turnCalls;
+            CountingFarmlandBlock() {
+                super(net.minecraft.world.level.block.Blocks.DIRT,
+                    net.minecraft.world.level.block.state.BlockBehaviour.Properties.of()
+                        .setId(net.minecraft.resources.ResourceKey.create(
+                            net.minecraft.core.registries.Registries.BLOCK,
+                            net.minecraft.resources.Identifier.fromNamespaceAndPath("marrow_test", "farmland_i1379"))));
+            }
+            @Override
+            public void turnToBaseBlock(
+                net.minecraft.world.entity.Entity entity,
+                net.minecraft.world.level.block.state.BlockState state,
+                net.minecraft.world.level.Level level,
+                BlockPos pos
+            ) {
+                turnCalls++;
+            }
+        }
 
         private static void setField(Object obj, Class<?> cls, String name, Object val) throws Exception {
             java.lang.reflect.Field f = cls.getDeclaredField(name);
@@ -604,6 +674,57 @@ public final class Mc264PillarTPr3Test {
                             events.get(0), "i1348/bs: event 0 NOT_SAFE");
                         checkEq(new CapturedSleep(53, 0, -12, 64, 27, HostCoreRuntime.SLEEP_RESULT_OK),
                             events.get(1), "i1348/bs: event 1 OK");
+
+                        // Issue #1379: handleFarmlandTrample gating, cancel, allow, and re-entrancy.
+                        CountingFarmlandBlock farm = (CountingFarmlandBlock) alloc.invoke(unsafe, CountingFarmlandBlock.class);
+                        var farmState = net.minecraft.world.level.block.Blocks.FARMLAND.defaultBlockState();
+                        BlockPos farmPos = new BlockPos(-5, 63, 19);
+                        final long ftWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE;
+                        final long ftBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE);
+                        java.util.List<CapturedTrample> tramples = new java.util.ArrayList<>();
+                        boolean[] cancelNext = { false };
+                        be.onDispatch = hb -> {
+                            if (hb == ftWord) {
+                                var f = rt.hostFrame();
+                                long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                                checkEq(HostCoreRuntime.FARMLAND_TRAMPLE_MAGIC, f.getInt(base), "i1379/bs: magic");
+                                checkEq(1, f.getShort(base + 4L) & 0xFFFF, "i1379/bs: ver");
+                                checkEq(0, f.getShort(base + 6L) & 0xFFFF, "i1379/bs: res");
+                                tramples.add(new CapturedTrample(
+                                    f.getInt(base + 8L), f.getInt(base + 12L), f.getInt(base + 16L),
+                                    f.getInt(base + 20L), f.getLong(base + 24L),
+                                    Double.longBitsToDouble(f.getLong(base + 32L))));
+                                return cancelNext[0] ? com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT : 0;
+                            }
+                            return 0;
+                        };
+                        // Unsubscribed / unrelated / null adapter / off-thread -> calls turnToBaseBlock without dispatch.
+                        setExtMask(rt, 0L, 0L);
+                        Mc264BlockLifecycle.handleFarmlandTrample(ad, farm, sp, farmState, sl, farmPos, 2.25);
+                        setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, deathBit);
+                        Mc264BlockLifecycle.handleFarmlandTrample(ad, farm, sp, farmState, sl, farmPos, 2.25);
+                        setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, ftBit);
+                        Mc264BlockLifecycle.handleFarmlandTrample(null, farm, sp, farmState, sl, farmPos, 2.25);
+                        Mc264BlockLifecycle.handleFarmlandTrample(ad, null, sp, farmState, sl, farmPos, 2.25);
+                        setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", new Thread("ft-other"));
+                        Mc264BlockLifecycle.handleFarmlandTrample(ad, farm, sp, farmState, sl, farmPos, 2.25);
+                        setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+                        checkEq(4, farm.turnCalls, "i1379/bs: 4 pass-through turnToBaseBlock calls");
+                        checkEq(0, tramples.size(), "i1379/bs: 0 dispatches on skipped gates");
+
+                        // Allow -> dispatches and calls turnToBaseBlock.
+                        cancelNext[0] = false;
+                        Mc264BlockLifecycle.handleFarmlandTrample(ad, farm, sp, farmState, sl, farmPos, 2.25);
+                        checkEq(5, farm.turnCalls, "i1379/bs: allow calls turnToBaseBlock");
+                        checkEq(1, tramples.size(), "i1379/bs: allow dispatched");
+                        checkEq(new CapturedTrample(0, -5, 63, 19, Mc264Adapter.liveEntityId(53), 2.25),
+                            tramples.get(0), "i1379/bs: captured payload");
+
+                        // Cancel -> dispatches and skips turnToBaseBlock.
+                        cancelNext[0] = true;
+                        Mc264BlockLifecycle.handleFarmlandTrample(ad, farm, sp, farmState, sl, farmPos, 4.5);
+                        checkEq(5, farm.turnCalls, "i1379/bs: cancel skips turnToBaseBlock");
+                        checkEq(2, tramples.size(), "i1379/bs: cancel dispatched");
                     } finally {
                         rt.shutdown();
                     }

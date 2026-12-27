@@ -746,3 +746,96 @@ test "issue_1322_inventory_add_mip1_codec_and_sim_host_parity" {
     }
     assert sim_last_pickup_consumed(sim) == 40u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1379_mft1_zero_alloc_probe() -> bool {
+    let ev: FarmlandTrampleEvent = FarmlandTrampleEvent {
+        dim: 0i32
+        x: -17i32
+        y: 63i32
+        z: 31i32
+        entity: ai.EntityId { bits: (1u64 << 32u64) | 42u64 }
+        fall_distance: 2.75f64
+    }
+    let buf: [u8; 40] = [0xAAu8; 40]
+    if !encode_farmland_trample_event(mut buf, ev) { return false }
+    let .Some(dec) = decode_farmland_trample_event(buf) else { return false }
+    if dec.dim != ev.dim || dec.x != ev.x || dec.y != ev.y || dec.z != ev.z
+        || dec.entity.bits != ev.entity.bits || dec.fall_distance != ev.fall_distance
+    {
+        return false
+    }
+    let ctx: EventContext = farmland_trample_event_context(ev)
+    ctx.hook_id == HOOK_ID_FARMLAND_TRAMPLE
+        && ctx.flags == 0u32
+        && ctx.dim == 0i32
+        && ctx.x == -17i32
+        && ctx.y == 63i32
+        && ctx.z == 31i32
+        && ctx.cx == -2i32
+        && ctx.cz == 1i32
+}
+
+test "issue_1379_farmland_trample_mft1_codec_and_sim_host_parity" {
+    assert HOOK_ID_FARMLAND_TRAMPLE == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_FARMLAND_TRAMPLE.to_u16()
+    assert HOOK_ID_FARMLAND_TRAMPLE == 1025u16
+    assert FARMLAND_TRAMPLE_BYTES == 40u64
+    assert i1379_mft1_zero_alloc_probe()
+
+    let base: FarmlandTrampleEvent = FarmlandTrampleEvent {
+        dim: -1i32
+        x: 12i32
+        y: 70i32
+        z: -5i32
+        entity: ai.EntityId { bits: (1u64 << 32u64) | 99u64 }
+        fall_distance: 1.5f64
+    }
+    let short_buf: [u8; 39] = [0u8; 39]
+    assert !encode_farmland_trample_event(mut short_buf, base)
+    assert decode_farmland_trample_event(short_buf).is_none()
+
+    let buf: [u8; 40] = [0u8; 40]
+    assert !encode_farmland_trample_event(mut buf, FarmlandTrampleEvent { fall_distance: -0.25f64, ..base })
+    assert !encode_farmland_trample_event(mut buf, FarmlandTrampleEvent { fall_distance: 0.0f64 / 0.0f64, ..base })
+    assert !encode_farmland_trample_event(mut buf, FarmlandTrampleEvent { fall_distance: 1.0f64 / 0.0f64, ..base })
+
+    // -0.0 normalizes to +0.0 on encode and decode.
+    assert encode_farmland_trample_event(mut buf, FarmlandTrampleEvent { fall_distance: -0.0f64, ..base })
+    assert wire.get_u64_le(buf, 32u64) == 0u64
+    wire.put_u64_le(mut buf, 32u64, 0x8000_0000_0000_0000u64)
+    let .Some(dz) = decode_farmland_trample_event(buf) else { assert false }
+    assert dz.fall_distance == 0.0f64
+
+    // Reject bad magic, bad version, non-zero reserved, negative/NaN/Inf fall_distance.
+    assert encode_farmland_trample_event(mut buf, base)
+    let bad: [u8; 40] = buf
+    bad[0u64] = 'X'
+    assert decode_farmland_trample_event(bad).is_none()
+    bad = buf
+    wire.put_u16_le(mut bad, 4u64, 2u16)
+    assert decode_farmland_trample_event(bad).is_none()
+    bad = buf
+    wire.put_u16_le(mut bad, 6u64, 1u16)
+    assert decode_farmland_trample_event(bad).is_none()
+    bad = buf
+    wire.put_u64_le(mut bad, 32u64, 0x7FF8_0000_0000_0000u64)
+    assert decode_farmland_trample_event(bad).is_none()
+    bad = buf
+    wire.put_u64_le(mut bad, 32u64, 0x7FF0_0000_0000_0000u64)
+    assert decode_farmland_trample_event(bad).is_none()
+    bad = buf
+    wire.put_f64_le(mut bad, 32u64, -1.0f64)
+    assert decode_farmland_trample_event(bad).is_none()
+
+    // SimHost: sim_raise_farmland_trample clears event_cancelled and Core.cancel_event() cancels it.
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    sim_set_event_cancelled(sim, true)
+    sim_raise_farmland_trample(sim, base)
+    assert !sim_event_cancelled(sim)
+    provide { SimHost(sim) } {
+        assert Core.event_context() == farmland_trample_event_context(base)
+        Core.cancel_event()
+    }
+    assert sim_event_cancelled(sim)
+}

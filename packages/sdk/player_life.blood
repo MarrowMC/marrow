@@ -580,3 +580,111 @@ pub fn sim_raise_player_sleep(
         st.event_cancelled = false
     })
 }
+
+/// Fixed little-endian byte size of one `MFT1` `.FarmlandTrample` mailbox payload (`40` bytes).
+pub const FARMLAND_TRAMPLE_BYTES: u64 = wire.FARMLAND_TRAMPLE_BYTES
+
+/// Typed server-side event passed to `pub fn on_farmland_trample(ev: marrow.FarmlandTrampleEvent)`.
+///
+/// Fired on the server thread when `FarmlandBlock.fallOn` is about to call
+/// `FarmlandBlock.turnToBaseBlock` (named `turnToDirt` in older Minecraft versions), after all
+/// vanilla checks pass (random roll against `fall_distance - 0.5`, `LivingEntity`, spawn protection
+/// for players or `mob_griefing` for mobs, and bounding-box volume `> 0.512`). Does not fire when
+/// farmland turns back to its base block in `tick` or `randomTick` (such as drying out or being
+/// covered). Call `Core.cancel_event()` to skip `turnToBaseBlock` and keep the farmland and any
+/// crop on top; `super.fallOn` still runs so fall damage is unchanged.
+@derive(Copy)
+pub struct FarmlandTrampleEvent {
+    /// Dimension ID where the farmland sits (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Farmland block X coordinate.
+    pub x: i32
+    /// Farmland block Y coordinate.
+    pub y: i32
+    /// Farmland block Z coordinate.
+    pub z: i32
+    /// Landing entity (player or mob) that triggered the trample.
+    pub entity: ai.EntityId
+    /// Fall distance in blocks passed to `FarmlandBlock.fallOn` (finite, `>= 0.0`).
+    pub fall_distance: f64
+}
+
+/// Encodes `ev` as a 40-byte little-endian `MFT1` `.FarmlandTrample` mailbox payload.
+/// Returns `false` without writing when `out.len() < FARMLAND_TRAMPLE_BYTES` or `ev.fall_distance`
+/// is non-finite or negative. Normalizes `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_farmland_trample_event(mut out: [u8], ev: FarmlandTrampleEvent) -> bool {
+    if out.len() < FARMLAND_TRAMPLE_BYTES
+        || !std.f64.is_finite(ev.fall_distance)
+        || ev.fall_distance < 0.0f64
+    {
+        return false
+    }
+    let dist: f64 = if ev.fall_distance == 0.0f64 { 0.0f64 } else { ev.fall_distance }
+    wire.put_u32_le(mut out, 0u64, wire.FARMLAND_TRAMPLE_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.FARMLAND_TRAMPLE_VERSION)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_i32_le(mut out, 8u64, ev.dim)
+    wire.put_i32_le(mut out, 12u64, ev.x)
+    wire.put_i32_le(mut out, 16u64, ev.y)
+    wire.put_i32_le(mut out, 20u64, ev.z)
+    wire.put_u64_le(mut out, 24u64, ev.entity.bits)
+    wire.put_f64_le(mut out, 32u64, dist)
+    true
+}
+
+/// Decodes and validates a 40-byte little-endian `MFT1` `.FarmlandTrample` mailbox payload.
+/// Returns `.None` on truncated input, wrong magic or version, non-zero reserved bytes, or
+/// non-finite/negative `fall_distance`. Normalizes `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_farmland_trample_event(src: [u8]) -> Option<FarmlandTrampleEvent> {
+    if src.len() < FARMLAND_TRAMPLE_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.FARMLAND_TRAMPLE_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.FARMLAND_TRAMPLE_VERSION
+        || wire.get_u16_le(src, 6u64) != 0u16
+    {
+        return .None
+    }
+    let raw_dist: f64 = wire.get_f64_le(src, 32u64)
+    if !std.f64.is_finite(raw_dist) || raw_dist < 0.0f64 {
+        return .None
+    }
+    let dist: f64 = if raw_dist == 0.0f64 { 0.0f64 } else { raw_dist }
+    .Some(FarmlandTrampleEvent {
+        dim: wire.get_i32_le(src, 8u64)
+        x: wire.get_i32_le(src, 12u64)
+        y: wire.get_i32_le(src, 16u64)
+        z: wire.get_i32_le(src, 20u64)
+        entity: ai.EntityId { bits: wire.get_u64_le(src, 24u64) }
+        fall_distance: dist
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_farmland_trample` runs.
+@budget(max_heap_allocs: 0)
+pub fn farmland_trample_event_context(ev: FarmlandTrampleEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_FARMLAND_TRAMPLE
+    ctx.dim = ev.dim
+    ctx.x = ev.x
+    ctx.y = ev.y
+    ctx.z = ev.z
+    ctx.cx = pl_floor_div16(ev.x)
+    ctx.cz = pl_floor_div16(ev.z)
+    ctx
+}
+
+/// Installs a simulated `.FarmlandTrample` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// Calling `Core.cancel_event()` marks the trample cancelled (inspect with `sim_event_cancelled`).
+pub fn sim_raise_farmland_trample(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: FarmlandTrampleEvent,
+) {
+    let next_ev: EventContext = farmland_trample_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

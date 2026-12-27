@@ -41,6 +41,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FarmlandBlock;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.NoteBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -754,6 +755,54 @@ public final class Mc264BlockLifecycle {
         int dim = Mc264Adapter.dimensionId(sl);
         rt.dispatchPlayerSleep(playerId, playerActorId, dim, pos.getX(), pos.getY(), pos.getZ(), result);
         return outcome;
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code FarmlandBlock.turnToBaseBlock} inside
+     * {@code FarmlandBlock.fallOn} only (not {@code tick} or {@code randomTick}), after all vanilla
+     * trample checks pass. Skips {@code turnToBaseBlock} when a subscribed mod cancels
+     * {@code .FarmlandTrample}; {@code super.fallOn} still runs in the caller.
+     */
+    public static void onFarmlandTrample(
+        FarmlandBlock block,
+        Entity entity,
+        BlockState state,
+        Level level,
+        BlockPos pos,
+        double fallDistance
+    ) {
+        handleFarmlandTrample(Mc264Adapter.activeAdapter(), block, entity, state, level, pos, fallDistance);
+    }
+
+    static void handleFarmlandTrample(
+        Mc264Adapter ad,
+        FarmlandBlock block,
+        Entity entity,
+        BlockState state,
+        Level level,
+        BlockPos pos,
+        double fallDistance
+    ) {
+        if (block == null) {
+            return;
+        }
+        if (ad != null && entity != null && pos != null && level instanceof ServerLevel sl) {
+            HostCoreRuntime rt = ad.runtime();
+            if (rt != null
+                && rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE)
+                && !rt.isInHostCall()
+                && !rt.isInNativeDispatch()) {
+                MinecraftServer srv = sl.getServer();
+                if (srv != null && srv.isSameThread()) {
+                    long entityBits = Mc264Adapter.liveEntityId(entity.getId());
+                    int dim = Mc264Adapter.dimensionId(sl);
+                    if (rt.dispatchFarmlandTrample(dim, pos.getX(), pos.getY(), pos.getZ(), entityBits, fallDistance)) {
+                        return;
+                    }
+                }
+            }
+        }
+        block.turnToBaseBlock(entity, state, level, pos);
     }
 
     /**
