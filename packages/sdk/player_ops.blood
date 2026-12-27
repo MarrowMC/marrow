@@ -1520,7 +1520,9 @@ pub fn sim_player_use_block_locked(
     }
     let cx: i32 = spo_floor_div_16(x)
     let cz: i32 = spo_floor_div_16(z)
-    let loaded: bool = if sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz) {
+    let loaded: bool = if sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz)
+        || sim_is_chunk_ticketed_ticking_locked(st.block_policy, st.frame, dim, cx, cz)
+    {
         true
     } else if find_dim_idx(st, dim) is .Some(didx) {
         let ck: u64 = pack_chunk_pos(cx, cz)
@@ -1585,7 +1587,9 @@ pub fn sim_player_save_locked(mut st: SimState, player_id: u32) -> bool {
 priv fn spo_chunk_loaded(st: SimState, dim: i32, x: i32, z: i32) -> bool {
     let cx: i32 = spo_floor_div_16(x)
     let cz: i32 = spo_floor_div_16(z)
-    if sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz) {
+    if sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz)
+        || sim_is_chunk_ticketed_ticking_locked(st.block_policy, st.frame, dim, cx, cz)
+    {
         true
     } else if find_dim_idx(st, dim) is .Some(didx) {
         let ck: u64 = pack_chunk_pos(cx, cz)

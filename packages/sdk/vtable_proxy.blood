@@ -5766,7 +5766,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn is_loaded(dim: i32, cx: i32, cz: i32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz) {
+            if sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz)
+                || sim_is_chunk_ticketed_ticking_locked(st.block_policy, st.frame, dim, cx, cz)
+            {
                 return true
             }
             let .Some(idx) = find_dim_idx(st, dim) else {

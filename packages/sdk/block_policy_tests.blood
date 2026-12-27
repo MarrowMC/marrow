@@ -791,3 +791,92 @@ test "issue_1588_game_events_codec_and_simhost" {
     })
     assert sim_game_event_listener_count(s) == 0u64
 }
+
+test "issue_1615_simhost_is_loaded_ticking_ticket" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+
+    // Exact #1615 repro: ticking ticket makes WorldRead.is_loaded return true.
+    provide { SimHost(s) } {
+        assert !WorldRead.is_loaded(0i32, 40i32, 40i32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 40i32, 40i32, 0u8, 200u32)
+        assert WorldRead.is_loaded(0i32, 40i32, 40i32)
+        assert !WorldRead.is_loaded(0i32, 41i32, 40i32)
+        assert !WorldRead.is_loaded(-1i32, 40i32, 40i32)
+    }
+    assert sim_is_chunk_ticketed_ticking(s, 0i32, 40i32, 40i32)
+    assert !sim_is_chunk_ticketed(s, 0i32, 40i32, 40i32)
+
+    // player_ops: both spo_chunk_loaded and sim_player_use_block_locked honor ticking tickets.
+    let pid: u32 = 7u32
+    let _pe: ai.EntityId = sim_add_player(s, pid, 0i32, Vec3d { x: 640.5f64, y: 64.0f64, z: 640.5f64 })
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.player_ops.use_block_results.push(SimUseBlockResult {
+            dim: 0i32, x: 642i32, y: 65i32, z: 640i32, consumed: true,
+        })
+        assert spo_chunk_loaded(st, 0i32, 642i32, 640i32)
+        assert !spo_chunk_loaded(st, 0i32, 656i32, 640i32)
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_use_block(pid, 0i32, 642i32, 65i32, 640i32, prim.FACE_WEST)
+        // Release (ticks == 0) unloads the chunk for is_loaded and player_ops.
+        assert WorldWrite.chunk_ticket_ticking(0i32, 40i32, 40i32, 0u8, 0u32)
+        assert !WorldRead.is_loaded(0i32, 40i32, 40i32)
+        assert !WorldWrite.player_use_block(pid, 0i32, 642i32, 65i32, 640i32, prim.FACE_WEST)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert !spo_chunk_loaded(st, 0i32, 642i32, 640i32)
+    })
+
+    // Radius > 0 and expiry (plus purge on sim_advance_frame).
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket_ticking(-1i32, 10i32, -20i32, 2u8, 3u32)
+        assert WorldRead.is_loaded(-1i32, 8i32, -22i32)
+        assert WorldRead.is_loaded(-1i32, 12i32, -18i32)
+        assert !WorldRead.is_loaded(-1i32, 13i32, -20i32)
+        assert !WorldRead.is_loaded(-1i32, 10i32, -23i32)
+    }
+    sim_advance_frame(s)
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert WorldRead.is_loaded(-1i32, 10i32, -20i32)
+        assert WorldRead.is_loaded(-1i32, 12i32, -18i32)
+    }
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert !WorldRead.is_loaded(-1i32, 10i32, -20i32)
+        assert !WorldRead.is_loaded(-1i32, 12i32, -18i32)
+    }
+    assert sim_ticking_chunk_ticket_count(s) == 0u64
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.block_policy.ticking_chunk_tickets.is_empty()
+    })
+
+    // Releasing a ticking ticket keeps the chunk loaded when also held by chunk_ticket,
+    // chunk_force, or sim_set_chunk_loaded.
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket(0i32, 50i32, 50i32, 0u8, 10u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 50i32, 50i32, 0u8, 10u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 50i32, 50i32, 0u8, 0u32)
+        assert WorldRead.is_loaded(0i32, 50i32, 50i32)
+        assert WorldWrite.chunk_ticket(0i32, 50i32, 50i32, 0u8, 0u32)
+        assert !WorldRead.is_loaded(0i32, 50i32, 50i32)
+
+        assert WorldWrite.chunk_force(0i32, 51i32, 51i32, true)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 51i32, 51i32, 0u8, 10u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 51i32, 51i32, 0u8, 0u32)
+        assert WorldRead.is_loaded(0i32, 51i32, 51i32)
+        assert WorldWrite.chunk_force(0i32, 51i32, 51i32, false)
+        assert !WorldRead.is_loaded(0i32, 51i32, 51i32)
+    }
+    sim_set_chunk_loaded(s, 0i32, 52i32, 52i32, true)
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket_ticking(0i32, 52i32, 52i32, 0u8, 10u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 52i32, 52i32, 0u8, 0u32)
+        assert WorldRead.is_loaded(0i32, 52i32, 52i32)
+    }
+    sim_set_chunk_loaded(s, 0i32, 52i32, 52i32, false)
+    provide { SimHost(s) } {
+        assert !WorldRead.is_loaded(0i32, 52i32, 52i32)
+    }
+}

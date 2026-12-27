@@ -2673,3 +2673,50 @@ test "issue_1588_game_events_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_GAME_EVENTS)
     }
 }
+
+test "issue_1615_rtw_is_loaded_ticking_ticket_offline" {
+    provide { sys.SysC, RtC } {
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            assert !rtw_is_loaded(b_sl[0u64], 0i32, 40i32, 40i32)
+            assert rtw_chunk_ticket_ticking(mut b_sl[0u64], 1u32, 0i32, 40i32, 40i32, 1u8, 5u32)
+            assert rtw_is_loaded(b_sl[0u64], 0i32, 40i32, 40i32)
+            assert rtw_is_loaded(b_sl[0u64], 0i32, 41i32, 39i32)
+            assert !rtw_is_loaded(b_sl[0u64], 0i32, 42i32, 40i32)
+            assert !rtw_is_loaded(b_sl[0u64], -1i32, 40i32, 40i32)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        provide { RuntimeWorldRead(bh) } {
+            assert marrow.WorldRead.is_loaded(0i32, 40i32, 40i32)
+            assert !marrow.WorldRead.is_loaded(0i32, 42i32, 40i32)
+        }
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            // Expiry at frame == 5.
+            b_sl[0u64].sim.frame = 4u64
+            assert rtw_is_loaded(b_sl[0u64], 0i32, 40i32, 40i32)
+            b_sl[0u64].sim.frame = 5u64
+            assert !rtw_is_loaded(b_sl[0u64], 0i32, 40i32, 40i32)
+
+            // Explicit release (ticks == 0).
+            assert rtw_chunk_ticket_ticking(mut b_sl[0u64], 1u32, 0i32, 40i32, 40i32, 0u8, 10u32)
+            assert rtw_is_loaded(b_sl[0u64], 0i32, 40i32, 40i32)
+            assert rtw_chunk_ticket_ticking(mut b_sl[0u64], 1u32, 0i32, 40i32, 40i32, 0u8, 0u32)
+            assert !rtw_is_loaded(b_sl[0u64], 0i32, 40i32, 40i32)
+
+            // Overlap with plain chunk_ticket keeps chunk loaded after ticking release.
+            assert marrow.sim_chunk_ticket_locked(mut b_sl[0u64].sim.block_policy, 5u64, 1u32, 0i32, 40i32, 40i32, 0u8, 10u32)
+            assert rtw_chunk_ticket_ticking(mut b_sl[0u64], 1u32, 0i32, 40i32, 40i32, 0u8, 10u32)
+            assert rtw_chunk_ticket_ticking(mut b_sl[0u64], 1u32, 0i32, 40i32, 40i32, 0u8, 0u32)
+            assert rtw_is_loaded(b_sl[0u64], 0i32, 40i32, 40i32)
+            assert marrow.sim_chunk_ticket_locked(mut b_sl[0u64].sim.block_policy, 5u64, 1u32, 0i32, 40i32, 40i32, 0u8, 0u32)
+            assert !rtw_is_loaded(b_sl[0u64], 0i32, 40i32, 40i32)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+    }
+}

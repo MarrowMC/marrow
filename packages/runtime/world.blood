@@ -803,7 +803,9 @@ priv fn rtw_is_loaded(b: HostBridge, dim: i32, cx: i32, cz: i32) -> bool {
     if rt_bridge_uses_live_world(b) {
         rt_mirror_is_chunk_loaded(b.world_mirror, b.mc_version, dim, cx, cz)
     } else {
-        if marrow.sim_is_chunk_ticketed_locked(b.sim.block_policy, b.sim.frame, dim, cx, cz) {
+        if marrow.sim_is_chunk_ticketed_locked(b.sim.block_policy, b.sim.frame, dim, cx, cz)
+            || marrow.sim_is_chunk_ticketed_ticking_locked(b.sim.block_policy, b.sim.frame, dim, cx, cz)
+        {
             true
         } else if rt_find_dim_idx(b.sim, dim) is .Some(idx) {
             b.sim.dims[idx].forced_chunks.contains(marrow.pack_chunk_pos(cx, cz))
