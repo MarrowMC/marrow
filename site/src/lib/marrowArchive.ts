@@ -59,7 +59,7 @@ const MCNT_KNOWN_MEXT_TAGS = new Set<number>([
   0x5645474d, 0x4745534d, 0x4a52504d, 0x3254494d, 0x4d41494d, 0x4c4b534d,
   0x544d534d, 0x4e54424d, 0x5041424d, 0x5054424d, 0x544f504d, 0x584e454d,
   0x4e50534d, 0x424d5a4d, 0x3258424d, 0x494f504d, 0x5250564d, 0x4c42564d,
-  0x4f53424d, 0x4943424d, 0x4645424d, 0x444d424d,
+  0x4f53424d, 0x4943424d, 0x4645424d, 0x444d424d, 0x4b43534d,
 ]);
 const CONTENT_MCNT_SUBMOD_RE = /^mods\/([^/\\.][^/\\]*)\/content\.mcnt$/;
 
@@ -885,6 +885,50 @@ function isValidDataPackName(name: string): boolean {
 
 function isValidDataPackModId(modId: string): boolean {
   return isSafeBuiltinPackId(modId) && !DATA_PACK_RESERVED_MOD_IDS.has(modId);
+}
+
+const MAX_STACK_CLICKS_PER_MOD = 256;
+const MAX_STACK_CLICK_ENTRY_BYTES = 257;
+const STACK_CLICK_NS_RE = /^[a-z0-9_.-]+$/;
+const STACK_CLICK_PATH_RE = /^[a-z0-9_./-]+$/;
+
+function isValidStackClickEntry(entry: string): boolean {
+  if (entry.length < 3 || entry.length > MAX_STACK_CLICK_ENTRY_BYTES) return false;
+  const isTag = entry.startsWith("#");
+  const body = isTag ? entry.slice(1) : entry;
+  if (body.length < 3 || body.length > 256) return false;
+  const colon = body.indexOf(":");
+  if (colon <= 0 || colon !== body.lastIndexOf(":") || colon + 1 >= body.length) return false;
+  const ns = body.slice(0, colon);
+  const path = body.slice(colon + 1);
+  if (!STACK_CLICK_NS_RE.test(ns) || ns.startsWith(".") || ns.endsWith(".") || ns.includes("..")) return false;
+  if (!STACK_CLICK_PATH_RE.test(path) || path.startsWith("/") || path.endsWith("/") || path.includes("//") || path.includes("..")) return false;
+  if (!isTag && body === "minecraft:air") return false;
+  return true;
+}
+
+function parseStackClicks(cur: Cursor, fieldLine: number): string[] {
+  const raw = parseStrList(cur);
+  if (raw.length > MAX_STACK_CLICKS_PER_MOD) {
+    throw new ParseError(
+      `stack_clicks exceeds maximum of ${MAX_STACK_CLICKS_PER_MOD} entries at line ${fieldLine}`,
+      fieldLine
+    );
+  }
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!isValidStackClickEntry(entry)) {
+      throw new ParseError(
+        `invalid stack_clicks entry '${entry}' at line ${fieldLine} (expected lowercase 'ns:path' item ID other than 'minecraft:air', or '#ns:path' item tag ID, 3..=256 bytes, no whitespace, '..', or '//')`,
+        fieldLine
+      );
+    }
+    if (seen.has(entry)) {
+      throw new ParseError(`duplicate stack_clicks entry '${entry}' at line ${fieldLine}`, fieldLine);
+    }
+    seen.add(entry);
+  }
+  return raw;
 }
 
 function parseDataPacks(cur: Cursor, fieldLine: number): string[] {
@@ -1793,6 +1837,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
     let rawCommands: ParsedCommandSpec[] = [];
     let keybindCount = 0;
     let dataPacks: string[] = [];
+    let stackClicks: string[] = [];
 
     const seen = new Set<string>();
     let idLine = startLine;
@@ -1803,6 +1848,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
     let clientConfigLine = startLine;
     let keybindsLine = startLine;
     let dataPacksLine = startLine;
+    let stackClicksLine = startLine;
 
     while (true) {
       cur.skipTrivia();
@@ -1976,6 +2022,10 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
           dataPacks = parseDataPacks(cur, fieldLine);
           dataPacksLine = fieldLine;
           break;
+        case "stack_clicks":
+          stackClicks = parseStackClicks(cur, fieldLine);
+          stackClicksLine = fieldLine;
+          break;
         default:
           throw new ParseError(`unknown ${head} field '${key}' at line ${fieldLine}`, fieldLine);
       }
@@ -2060,6 +2110,12 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
       throw new ParseError(
         `keybinds cannot be declared on side: .Server at line ${keybindsLine}`,
         keybindsLine
+      );
+    }
+    if (stackClicks.length > 0 && side === "client") {
+      throw new ParseError(
+        `stack_clicks cannot be declared on side: .Client at line ${stackClicksLine}`,
+        stackClicksLine
       );
     }
     if (dataPacks.length > 0) {

@@ -2334,6 +2334,7 @@ public final class HostCoreRuntime {
     private volatile Map<Long, List<McntExtDir.BlockCloneItemDef>> blockCloneItemsByHash = Collections.emptyMap();
     private volatile int blockCloneItemCount;
     private volatile McntExtDir.BeaconEffectDef[] beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
+    private volatile McntExtDir.StackClickDef[] stackClickDefs = new McntExtDir.StackClickDef[0];
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
@@ -6427,6 +6428,7 @@ public final class HostCoreRuntime {
         this.blockCloneItemsByHash = Collections.emptyMap();
         this.blockCloneItemCount = 0;
         this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
+        this.stackClickDefs = new McntExtDir.StackClickDef[0];
         this.blockModelsByHash = Collections.emptyMap();
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
@@ -6733,6 +6735,7 @@ public final class HostCoreRuntime {
         this.blockCloneItemsByHash = Collections.emptyMap();
         this.blockCloneItemCount = 0;
         this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
+        this.stackClickDefs = new McntExtDir.StackClickDef[0];
         this.blockModelsByHash = Collections.emptyMap();
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
@@ -17737,6 +17740,8 @@ public final class HostCoreRuntime {
     public List<McntExtDir.BlockCloneItemDef> blockCloneItems(long blockHash) { return blockCloneItemsByHash.getOrDefault(Long.valueOf(blockHash), List.of()); }
     /** Returns the merged {@code MEXT}/{@code MBEF} extra beacon-menu effect definitions (sorted by unsigned {@code effectHash}). */
     public McntExtDir.BeaconEffectDef[] beaconEffectDefs() { return beaconEffectDefs.clone(); }
+    /** Returns the merged {@code MEXT}/{@code MSCK} declarative {@code stack_clicks} selectors (sorted by unsigned {@code entryHash}). */
+    public McntExtDir.StackClickDef[] stackClickDefs() { return stackClickDefs.clone(); }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
@@ -18357,6 +18362,33 @@ public final class HostCoreRuntime {
                 byHash.put(key, d);
             }
             this.beaconEffectDefs = byHash.values().toArray(new McntExtDir.BeaconEffectDef[0]);
+        }
+        McntExtDir.StackClickDef[] addMsck = ext.stackClicks();
+        if (addMsck != null && addMsck.length > 0) {
+            java.util.TreeMap<Long, McntExtDir.StackClickDef> byHash =
+                new java.util.TreeMap<>(Long::compareUnsigned);
+            for (McntExtDir.StackClickDef cur : this.stackClickDefs) {
+                if (cur != null) {
+                    byHash.put(Long.valueOf(cur.entryHash()), cur);
+                }
+            }
+            for (McntExtDir.StackClickDef d : addMsck) {
+                if (d == null || d.entryHash() == 0L || !McntExtDir.isValidStackClickEntry(d.entry())) {
+                    continue;
+                }
+                Long key = Long.valueOf(d.entryHash());
+                if (byHash.containsKey(key)) {
+                    continue;
+                }
+                if (byHash.size() >= McntExtDir.STACK_CLICKS_MAX_COUNT) {
+                    diagRing.warn("MSCK_LIMIT",
+                        "Ignoring stack_clicks entry '" + d.entry()
+                            + "': exceeds cap of " + McntExtDir.STACK_CLICKS_MAX_COUNT);
+                    continue;
+                }
+                byHash.put(key, d);
+            }
+            this.stackClickDefs = byHash.values().toArray(new McntExtDir.StackClickDef[0]);
         }
         McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
         if (addMbmd.length > 0) {

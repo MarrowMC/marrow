@@ -71,6 +71,7 @@ public final class McntExtensionsTest {
         testMbsoBlockOpenSounds();
         testMbciBlockCloneItems();
         testMbefBeaconEffects();
+        testMsckStackClicks();
         testMbmdBlockModels();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
@@ -3299,6 +3300,78 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testMsckStackClicks() {
+        check(McntExtDir.MSCK_MAGIC == 0x4B43_534D && McntExtDir.MSCK_VERSION == 1
+            && McntExtDir.STRIDE_STACK_CLICK == 24 && McntExtDir.STACK_CLICKS_MAX_COUNT == 4096
+            && McntExtDir.STACK_CLICKS_MAX_ENTRY_BYTES == 257 && McntExtDir.STACK_CLICK_FLAG_TAG == 1,
+            "MSCK constants");
+        check(McntExtDir.isValidStackClickEntry("minecraft:shulker_box"), "MSCK valid item");
+        check(McntExtDir.isValidStackClickEntry("#minecraft:foot_armor"), "MSCK valid tag");
+        check(McntExtDir.isValidStackClickEntry("#c:tools/melee_weapon"), "MSCK valid nested tag");
+        for (String bad : new String[] {
+            null, "", "bucket", "minecraft:air", "##minecraft:logs", "minecraft:Bad",
+            "minecraft:a b", "minecraft:../x", "minecraft:a//b", "minecraft:/a", "minecraft:a/",
+            ".mc:a", "mc.:a", "a..b:c", "a:b:c", "a:" + "x".repeat(255)
+        }) {
+            check(!McntExtDir.isValidStackClickEntry(bad), "MSCK rejects " + bad);
+        }
+        // Build a minimal 2-record MSCK MCNT image (sorted by unsigned xxh64).
+        String s1 = "#minecraft:foot_armor";
+        String s2 = "minecraft:shulker_box";
+        long h1 = Xxh64.hash(s1), h2 = Xxh64.hash(s2);
+        String[] entries = Long.compareUnsigned(h1, h2) < 0 ? new String[] { s1, s2 } : new String[] { s2, s1 };
+        byte[] p0 = entries[0].getBytes(StandardCharsets.UTF_8);
+        byte[] p1 = entries[1].getBytes(StandardCharsets.UTF_8);
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolLen = p0.length + p1.length;
+        int msckOff = (poolOff + poolLen + 7) & ~7;
+        int msckLen = 16 + 2 * McntExtDir.STRIDE_STACK_CLICK;
+        int mextOff = (msckOff + msckLen + 7) & ~7;
+        int mextLen = 16 + 16;
+        byte[] raw = new byte[mextOff + mextLen];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, raw.length);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolLen);
+        System.arraycopy(p0, 0, raw, poolOff, p0.length);
+        System.arraycopy(p1, 0, raw, poolOff + p0.length, p1.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(msckOff, McntExtDir.MSCK_MAGIC);
+        bb.putInt(msckOff + 4, 2);
+        bb.putInt(msckOff + 8, McntExtDir.STRIDE_STACK_CLICK);
+        bb.putInt(msckOff + 12, McntExtDir.MSCK_VERSION);
+        int off = 0;
+        for (int i = 0; i < 2; i++) {
+            int at = msckOff + 16 + i * 24;
+            int len = i == 0 ? p0.length : p1.length;
+            bb.putLong(at, Xxh64.hash(entries[i]));
+            bb.putInt(at + 8, off);
+            bb.putInt(at + 12, len);
+            raw[at + 16] = (byte) (entries[i].startsWith("#") ? 1 : 0);
+            off += len;
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MSCK_MAGIC);
+        bb.putInt(mextOff + 20, msckOff);
+        bb.putInt(mextOff + 24, msckLen);
+        bb.putShort(mextOff + 28, (short) McntExtDir.MSCK_VERSION);
+        McntExtDir.Parsed parsed = McntExtDir.parse(raw);
+        check(parsed.stackClicks().length == 2, "MSCK parsed 2 entries");
+        check(parsed.stackClicks()[0].entry().equals(entries[0])
+            && parsed.stackClicks()[0].isTag() == entries[0].startsWith("#"), "MSCK entry 0");
+        // Flip tag flag -> must reject.
+        raw[msckOff + 16 + 16] ^= 1;
+        boolean threw = false;
+        try { McntExtDir.parse(raw); } catch (IllegalArgumentException ex) { threw = true; }
+        check(threw, "MSCK rejects mismatched tag flag");
     }
 
     private static void testMbefBeaconEffects() {

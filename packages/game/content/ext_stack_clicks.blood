@@ -1,0 +1,353 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MSCK` v1: declarative `marrow.blood` `stack_clicks` item IDs
+// (`"ns:path"`) and item tag IDs (`"#ns:path"`) whose inventory slot-stacking clicks
+// (`ItemStack.overrideStackedOnOther` / `overrideOtherStackedOnMe`) dispatch to `.ItemAction`.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MSCK" (0x4B43534D)
+//   4..8   count    u32  0..=4096 (STACK_CLICKS_MAX_COUNT)
+//   8..12  stride   u32  24 (STRIDE_STACK_CLICK)
+//   12..16 version  u32  1 (STACK_CLICKS_VERSION)
+//
+// Record layout (24 B, LE, sorted strictly ascending by unsigned `entry_hash`):
+//   0..8   entry_hash  u64  xxh64(entry_utf8, 0), non-zero, matches full `"ns:path"` or `"#ns:path"`
+//   8..12  entry_off   u32  UTF-8 string-pool offset
+//   12..16 entry_len   u32  byte length (3..=257)
+//   16     flags       u8   STACK_CLICK_FLAG_TAG (1) iff entry starts with '#', else 0
+//   17     reserved0   u8   reserved, must be 0
+//   18..20 reserved1   u16  reserved, must be 0
+//   20..24 reserved2   u32  reserved, must be 0
+
+/// Declarative `stack_clicks` selector stored in `MEXT`/`MSCK` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct StackClickDef {
+    /// `xxh64(entry, 0)` lookup key matching the full `"ns:path"` or `"#ns:path"` string.
+    pub entry_hash: u64
+    /// Byte offset of the UTF-8 selector string in the `MCNT` string pool.
+    pub entry_off: u32
+    /// Byte length of the UTF-8 selector string (`3..=257`).
+    pub entry_len: u32
+    /// `STACK_CLICK_FLAG_TAG` (`1`) for `#ns:path` item tags, `0` for `ns:path` item IDs.
+    pub flags: u8
+    /// Reserved `u8` padding (must be `0`).
+    pub reserved0: u8
+    /// Reserved `u16` padding (must be `0`).
+    pub reserved1: u16
+    /// Reserved `u32` padding (must be `0`).
+    pub reserved2: u32
+}
+
+@derive(Copy)
+priv struct StackClickEntry {
+    pub seq: u64
+    pub def: StackClickDef
+}
+
+/// Returns `true` when `raw` is a valid `MSCK` `stack_clicks` selector (`"ns:path"` other than
+/// `"minecraft:air"`, or `"#ns:path"`), with strict lowercase characters and no traversal.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_stack_click_selector(raw: [u8]) -> bool {
+    if raw.len() < 3u64 || raw.len() > STACK_CLICKS_MAX_ENTRY_BYTES {
+        return false
+    }
+    let is_tag: bool = raw[0u64] == '#'
+    let start: u64 = if is_tag { 1u64 } else { 0u64 }
+    let body_len: u64 = raw.len() - start
+    if body_len < 3u64 || body_len > 256u64 {
+        return false
+    }
+    let body: [u8] = raw[start..raw.len()]
+    let colon: u64 = body_len
+    let i: u64 = 0u64
+    while i < body_len {
+        if body[i] == ':' {
+            if colon != body_len { return false }
+            colon = i
+        }
+        i += 1u64
+    }
+    if colon == 0u64 || colon + 1u64 >= body_len {
+        return false
+    }
+    if body[0u64] == '.' || body[colon - 1u64] == '.' {
+        return false
+    }
+    i = 0u64
+    while i < colon {
+        let c: u8 = body[i]
+        let ok: bool = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+        if !ok { return false }
+        if c == '.' && i > 0u64 && body[i - 1u64] == '.' { return false }
+        i += 1u64
+    }
+    let p0: u64 = colon + 1u64
+    if body[p0] == '/' || body[body_len - 1u64] == '/' {
+        return false
+    }
+    i = p0
+    while i < body_len {
+        let c: u8 = body[i]
+        let ok: bool = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/'
+        if !ok { return false }
+        if c == '/' && i > p0 && body[i - 1u64] == '/' { return false }
+        if c == '.' && i > p0 && body[i - 1u64] == '.' { return false }
+        i += 1u64
+    }
+    if !is_tag && std.bytes.eq(body, "minecraft:air") {
+        return false
+    }
+    true
+}
+
+priv fn msck_has_hash(b: ContentPackBuilder, h: u64) -> bool {
+    let i: u64 = 0u64
+    while i < b.stack_clicks.len() {
+        if b.stack_clicks[i].def.entry_hash == h {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn insert_stack_click_entry(
+    mut b: ContentPackBuilder,
+    entry: str,
+    allow_existing: bool,
+) -> bool {
+    let raw: [u8] = entry
+    if !is_valid_stack_click_selector(raw) {
+        return false
+    }
+    let h: u64 = std.hash.xxh64(raw, 0u64)
+    if h == 0u64 {
+        return false
+    }
+    if msck_has_hash(b, h) {
+        return allow_existing
+    }
+    if b.stack_clicks.len() >= STACK_CLICKS_MAX_COUNT {
+        return false
+    }
+    let flags: u8 = if raw[0u64] == '#' { STACK_CLICK_FLAG_TAG } else { 0u8 }
+    let sid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, entry)
+    let seq: u64 = b.stack_clicks.len()
+    b.stack_clicks.push(StackClickEntry {
+        seq: seq
+        def: StackClickDef {
+            entry_hash: h
+            entry_off: sid
+            entry_len: 0u32
+            flags: flags
+            reserved0: 0u8
+            reserved1: 0u16
+            reserved2: 0u32
+        }
+    })
+    true
+}
+
+/// Adds a declarative `stack_clicks` selector (`"ns:path"` item ID or `"#ns:path"` item tag ID) to
+/// the optional `MEXT`/`MSCK` v1 sub-table. Returns `false` if invalid, duplicate, or past
+/// `STACK_CLICKS_MAX_COUNT` (`4096`).
+pub fn ContentPackBuilder.add_stack_click(mut b: ContentPackBuilder, entry: str) -> bool {
+    insert_stack_click_entry(mut b, entry, false)
+}
+
+priv fn append_msck_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.stack_clicks.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > STACK_CLICKS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: StackClickDef = b.stack_clicks[i].def
+        if d.entry_hash == 0u64 || (d.flags & (~STACK_CLICK_FLAG_TAG)) != 0u8
+            || d.reserved0 != 0u8 || d.reserved1 != 0u16 || d.reserved2 != 0u32
+        {
+            return .Err(.MalformedPacket)
+        }
+        let esp: StrSpan = resolve_span(spans, d.entry_off)
+        let eo: u64 = esp.off.to_u64()
+        let el: u64 = esp.len.to_u64()
+        if eo > pool_view.len() || el > pool_view.len() - eo {
+            return .Err(.PoolOutOfBounds)
+        }
+        let eb: [u8] = pool_view[eo..eo + el]
+        let want_flags: u8 = if eb.len() > 0u64 && eb[0u64] == '#' { STACK_CLICK_FLAG_TAG } else { 0u8 }
+        if !is_valid_stack_click_selector(eb) || d.flags != want_flags || std.hash.xxh64(eb, 0u64) != d.entry_hash {
+            return .Err(.MalformedPacket)
+        }
+        b.stack_clicks[i].def.entry_off = esp.off
+        b.stack_clicks[i].def.entry_len = esp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.stack_clicks.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: StackClickEntry, c: StackClickEntry| -> Ordering {
+            if a.def.entry_hash < c.def.entry_hash { .Less }
+            else if a.def.entry_hash > c.def.entry_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.stack_clicks[i].def.entry_hash <= b.stack_clicks[i - 1u64].def.entry_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(STACK_CLICKS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_STACK_CLICK)
+    out.push_u32_le(STACK_CLICKS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: StackClickDef = b.stack_clicks[i].def
+        out.push_u64_le(d.entry_hash)
+        out.push_u32_le(d.entry_off)
+        out.push_u32_le(d.entry_len)
+        out.push_byte(d.flags)
+        out.push_byte(0u8)
+        out.push_u16_le(0u16)
+        out.push_u32_le(0u32)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: STACK_CLICKS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: STACK_CLICKS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_msck_at(raw: [u8], at: u64) -> StackClickDef {
+    StackClickDef {
+        entry_hash: wire.get_u64_le(raw, at)
+        entry_off: wire.get_u32_le(raw, at + 8u64)
+        entry_len: wire.get_u32_le(raw, at + 12u64)
+        flags: raw[at + 16u64]
+        reserved0: raw[at + 17u64]
+        reserved1: wire.get_u16_le(raw, at + 18u64)
+        reserved2: wire.get_u32_le(raw, at + 20u64)
+    }
+}
+
+priv fn validate_mext_stack_clicks_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_msck {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.msck.count {
+        let d: StackClickDef = read_msck_at(raw, spans.msck.off + i * spans.msck.stride)
+        if d.entry_hash == 0u64 || (i > 0u64 && d.entry_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if (d.flags & (~STACK_CLICK_FLAG_TAG)) != 0u8 || d.reserved0 != 0u8 || d.reserved1 != 0u16 || d.reserved2 != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        let o: u64 = d.entry_off.to_u64()
+        let l: u64 = d.entry_len.to_u64()
+        if l < 3u64 || l > STACK_CLICKS_MAX_ENTRY_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, o, l) is .Err(e) {
+            return .Err(e)
+        }
+        let eb: [u8] = raw[po + o..po + o + l]
+        let want_flags: u8 = if eb[0u64] == '#' { STACK_CLICK_FLAG_TAG } else { 0u8 }
+        if !is_valid_stack_click_selector(eb) || d.flags != want_flags || std.hash.xxh64(eb, 0u64) != d.entry_hash {
+            return .Err(.MalformedPacket)
+        }
+        prev_h = d.entry_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+/// Merges `MEXT`/`MSCK` entries across blobs, deduplicating identical selectors so multiple mods
+/// can subscribe to the same vanilla item or tag (even under `strict == true`).
+priv fn merge_mext_stack_clicks_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.stack_clicks_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.stack_click_at(raw, i) is .Some(d) {
+            if d.entry_hash == 0u64 || (d.flags & (~STACK_CLICK_FLAG_TAG)) != 0u8
+                || d.reserved0 != 0u8 || d.reserved1 != 0u16 || d.reserved2 != 0u32
+            {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let eb: [u8] = view.read_str(raw, d.entry_off, d.entry_len)
+            let want_flags: u8 = if eb.len() > 0u64 && eb[0u64] == '#' { STACK_CLICK_FLAG_TAG } else { 0u8 }
+            if !is_valid_stack_click_selector(eb) || d.flags != want_flags || std.hash.xxh64(eb, 0u64) != d.entry_hash {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let s: str = try { std.text.from_utf8_slice(eb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            if !insert_stack_click_entry(mut b, s, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `stack_clicks` selectors in this view's `MEXT`/`MSCK` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.stack_clicks_count(v: ContentPackView) -> u32 {
+    v.stack_clicks.count.to_u32()
+}
+
+/// Returns the `StackClickDef` at sorted index `idx` from this view's `MEXT`/`MSCK` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.stack_click_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<StackClickDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.stack_clicks.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_msck_at(raw, v.stack_clicks.off + i * v.stack_clicks.stride))
+}

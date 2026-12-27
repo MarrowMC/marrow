@@ -1321,6 +1321,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let include_c_tags: bool = false
     let keybinds: Vec<KeybindSpec> = []
     let data_packs: Vec<str> = []
+    let stack_clicks: Vec<str> = []
 
     let has_id: bool = false
     let has_name: bool = false
@@ -1361,11 +1362,13 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let has_include_c_tags: bool = false
     let has_keybinds: bool = false
     let has_data_packs: bool = false
+    let has_stack_clicks: bool = false
     let terrain_preview_line: u32 = start_line
     let config_screen_line: u32 = start_line
     let client_config_line: u32 = start_line
     let keybinds_line: u32 = start_line
     let data_packs_line: u32 = start_line
+    let stack_clicks_line: u32 = start_line
 
     let id_line: u32 = start_line
     let version_line: u32 = start_line
@@ -1716,6 +1719,29 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
             data_packs = move raw_dp
             has_data_packs = true
             data_packs_line = field_line
+        } else if key == "stack_clicks" {
+            if has_stack_clicks { fail_dup_field(collect, mut detail, head, "stack_clicks", field_line)? }
+            let raw_sc: Vec<str> = parse_str_list(src, mut pos, mut line)?
+            if raw_sc.len() > MAX_STACK_CLICKS_PER_MOD {
+                if collect { detail = "stack_clicks exceeds maximum of ${MAX_STACK_CLICKS_PER_MOD} entries at line ${field_line}" }
+                fail ManifestError.Syntax { line: field_line }
+            }
+            let seen_sc: Set<str> = Set.new<str>()
+            let sci: u64 = 0u64
+            while sci < raw_sc.len() {
+                if !is_valid_stack_click_entry(raw_sc[sci]) {
+                    if collect { detail = "invalid stack_clicks entry '${raw_sc[sci]}' at line ${field_line} (expected lowercase 'ns:path' item ID other than 'minecraft:air', or '#ns:path' item tag ID, 3..=256 bytes, no whitespace, '..', or '//')" }
+                    fail ManifestError.Syntax { line: field_line }
+                }
+                if !seen_sc.insert(raw_sc[sci].clone()) {
+                    if collect { detail = "duplicate stack_clicks entry '${raw_sc[sci]}' at line ${field_line}" }
+                    fail ManifestError.Syntax { line: field_line }
+                }
+                sci += 1u64
+            }
+            stack_clicks = move raw_sc
+            has_stack_clicks = true
+            stack_clicks_line = field_line
         } else {
             if collect {
                 detail = "unknown ${head} field '${key}' at line ${field_line} (valid: ${VALID_MOD_FIELDS})"
@@ -1823,6 +1849,10 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
         if collect { detail = "keybinds cannot be declared on side: .Server at line ${keybinds_line}" }
         fail ManifestError.Syntax { line: keybinds_line }
     }
+    if stack_clicks.len() > 0u64 && (side is Side.Client) {
+        if collect { detail = "stack_clicks cannot be declared on side: .Client at line ${stack_clicks_line}" }
+        fail ManifestError.Syntax { line: stack_clicks_line }
+    }
     if data_packs.len() > 0u64 {
         if side is Side.Client {
             if collect { detail = "data_packs cannot be declared on side: .Client at line ${data_packs_line}" }
@@ -1901,6 +1931,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
         include_c_tags: include_c_tags
         keybinds: move keybinds
         data_packs: move data_packs
+        stack_clicks: move stack_clicks
     }
 }
 
@@ -1990,6 +2021,10 @@ pub fn format_manifest(m: ModManifest) -> str {
         b.push_str("\n    data_packs: ")
         push_str_list(mut b, m.data_packs)
     }
+    if m.stack_clicks.len() > 0u64 {
+        b.push_str("\n    stack_clicks: ")
+        push_str_list(mut b, m.stack_clicks)
+    }
     b.push_str("\n}\n")
     finish_utf8(b)
 }
@@ -1999,7 +2034,7 @@ priv const VALID_SIDE_VARIANTS: str = ".Client, .Server, .Both"
 priv const VALID_KIND_VARIANTS: str = ".Mod, .Library, .Kit, .Pack"
 priv const VALID_DEP_FIELDS: str = "id, req"
 priv const VALID_KEYBIND_FIELDS: str = "id, category, default_key, key_type, mods, context"
-priv const VALID_MOD_FIELDS: str = "id, name, version, side, mc, caps, hooks, deps, kind, provides, optional_deps, breaks, license, authors, repo, exports, allow_caps, keeps_state, has_jobs, terrain_preview, has_services, sdk, description, icon, homepage, issues, parent, badges, links, contributors, update_checker, has_config_screen, provides_config_for, namespaces, commands, client_config, include_c_tags, keybinds, data_packs"
+priv const VALID_MOD_FIELDS: str = "id, name, version, side, mc, caps, hooks, deps, kind, provides, optional_deps, breaks, license, authors, repo, exports, allow_caps, keeps_state, has_jobs, terrain_preview, has_services, sdk, description, icon, homepage, issues, parent, badges, links, contributors, update_checker, has_config_screen, provides_config_for, namespaces, commands, client_config, include_c_tags, keybinds, data_packs, stack_clicks"
 priv const MAX_ERROR_SNIPPET_LEN: u64 = 120u64
 
 priv fn strip_outer_brackets(s: str) -> str {

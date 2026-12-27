@@ -4856,3 +4856,64 @@ test "ScreenshotSaved parses, gates Hud and client side, and wires BMOD_OP_EXT_H
     assert fused.contains("BmodUiLayer")
     assert !fused.contains("BmodWorldWriteLayer")
 }
+
+test "manifest stack_clicks parse, clone, format round-trip, and enforce strict bounds" {
+    assert explain_of("Mod { id: \"x\", version: \"1.0.0\", bogus: 1 }").contains("stack_clicks")
+    let src: str = "Mod {\n  id: \"pockets\"\n  version: \"1.0.0\"\n  side: .Both\n  stack_clicks: [\"#minecraft:foot_armor\", \"minecraft:shulker_box\", \"#c:tools/melee_weapon\"]\n}\n"
+    let m: ModManifest = parse_manifest(src)?
+    assert m.stack_clicks.len() == 3u64
+    assert m.stack_clicks[0u64] == "#minecraft:foot_armor"
+    assert m.stack_clicks[1u64] == "minecraft:shulker_box"
+    let mc: ModManifest = clone_manifest(m)
+    assert mc.stack_clicks.len() == 3u64 && mc.stack_clicks[2u64] == "#c:tools/melee_weapon"
+    let fmt: str = format_manifest(m)
+    assert fmt.contains("stack_clicks: [\"#minecraft:foot_armor\", \"minecraft:shulker_box\", \"#c:tools/melee_weapon\"]")
+    let m2: ModManifest = parse_manifest(fmt)?
+    assert m2.stack_clicks.len() == 3u64
+
+    let m_def: ModManifest = parse_manifest("Mod { id: \"d\", version: \"1.0.0\" }")?
+    assert m_def.stack_clicks.is_empty()
+    assert !format_manifest(m_def).contains("stack_clicks:")
+    let m_cli_empty: ModManifest = parse_manifest("Mod { id: \"c\", version: \"1.0.0\", side: .Client, stack_clicks: [] }")?
+    assert m_cli_empty.stack_clicks.is_empty()
+    let m_srv: ModManifest = parse_manifest("Mod { id: \"s\", version: \"1.0.0\", side: .Server, stack_clicks: [\"minecraft:bucket\"] }")?
+    assert m_srv.stack_clicks.len() == 1u64
+
+    // Reject invalid entries, duplicates, air, and side: .Client.
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"shulker_box\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"minecraft:air\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"##minecraft:logs\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"minecraft:Bad\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"minecraft:a b\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"minecraft:../x\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"minecraft:a//b\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"minecraft:/a\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"minecraft:a/\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\".mc:a\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"a:b:c\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [\"minecraft:bucket\", \"minecraft:bucket\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [], stack_clicks: [] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", side: .Client, stack_clicks: [\"minecraft:bucket\"] }").is_some()
+    // 256 OK, 257 rejected.
+    let b256: std.bytes.Bytes = std.bytes.Bytes.new()
+    b256.push_str("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [")
+    let i: u64 = 0u64
+    while i < 256u64 {
+        if i > 0u64 { b256.push_str(", ") }
+        b256.push_str("\"minecraft:i${i}\"")
+        i += 1u64
+    }
+    let s256: str = "${finish_utf8(b256)}] }"
+    assert parse_err_of(s256).is_none()
+    let b257: std.bytes.Bytes = std.bytes.Bytes.new()
+    b257.push_str("Mod { id: \"x\", version: \"1.0.0\", stack_clicks: [")
+    i = 0u64
+    while i < 257u64 {
+        if i > 0u64 { b257.push_str(", ") }
+        b257.push_str("\"minecraft:i${i}\"")
+        i += 1u64
+    }
+    let s257: str = "${finish_utf8(b257)}] }"
+    assert parse_err_of(s257).is_some()
+}

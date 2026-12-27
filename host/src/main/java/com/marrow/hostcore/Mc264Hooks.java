@@ -105,6 +105,7 @@ public final class Mc264Hooks {
     public static final String IFACE_STAT_TYPE_RESET = "com/marrow/bridge/MarrowStatTypeReset";
     public static final String CREATIVE_RESET = "com/marrow/bridge/MarrowCreativeReset";
     public static final String PLAYER_OPS = "com/marrow/mc264/Mc264PlayerOps";
+    public static final String STACK_CLICKS = "com/marrow/mc264/Mc264StackClicks";
     public static final String IFACE_FOOD_DATA_ACCESS = "com/marrow/bridge/MarrowFoodDataAccess";
     public static final String IFACE_TADPOLE_ACCESS = "com/marrow/bridge/MarrowTadpoleAccess";
     public static final String IFACE_ARMADILLO_ACCESS = "com/marrow/bridge/MarrowArmadilloAccess";
@@ -1455,7 +1456,27 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/player/Player;)V"),
                 WORLD_OPS, "onItemStackCraftedBy",
                 "(Lnet/minecraft/world/item/Item;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/player/Player;I)V",
-                Arg.iload(2))
+                Arg.iload(2)),
+            // #1484: declarative marrow.blood stack_clicks (MEXT/MSCK) for vanilla/external items.
+            // Single volatile boolean fast path when inactive; skips self-dispatching Marrow items.
+            Hook.redirectInvoke(
+                "overrideStackedOnOther",
+                "(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;)Z",
+                InvokeMatch.first(
+                    CLS_ITEM,
+                    "overrideStackedOnOther",
+                    "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;)Z"),
+                STACK_CLICKS, "onOverrideStackedOnOther",
+                "(Lnet/minecraft/world/item/Item;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;)Z"),
+            Hook.redirectInvoke(
+                "overrideOtherStackedOnMe",
+                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z",
+                InvokeMatch.first(
+                    CLS_ITEM,
+                    "overrideOtherStackedOnMe",
+                    "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z"),
+                STACK_CLICKS, "onOverrideOtherStackedOnMe",
+                "(Lnet/minecraft/world/item/Item;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z")
         )),
         Map.entry(CLS_CRAFTING_MENU, List.of(
             // CraftingMenu.quickMoveStack calls Item.onCraftedBy before moveItemStackTo (so Marrow

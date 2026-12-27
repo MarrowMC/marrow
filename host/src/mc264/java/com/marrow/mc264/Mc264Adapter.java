@@ -1450,6 +1450,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264BlockExtras.reset();
         Mc264VanillaBlockLight.reset();
         Mc264BeaconEffects.reset();
+        Mc264StackClicks.reset();
         pendingItemActivation.set(null);
         runtime.setServerCommandListener(null);
         Mc264BlockOps.setClientLookup(null);
@@ -8276,6 +8277,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         registered += registerLoadedEffects(effects);
         registered += Mc264Potions.registerPotions(runtime.potionDefs(), runtime.diagnostics());
         Mc264BeaconEffects.apply(runtime.beaconEffectDefs(), runtime.diagnostics());
+        Mc264StackClicks.apply(runtime.stackClickDefs());
         McntDefs.ParticleDef[] particles = runtime.particleDefs();
         nextParticleDefId = Math.max(nextParticleDefId, particles.length);
         registered += registerLoadedParticles(particles);
@@ -11059,6 +11061,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264BeaconEffects.clearRemoteVanillaSuppression(
                     ad.runtime.beaconEffectDefs(), ad.runtime.diagnostics());
             }
+            if (Mc264StackClicks.isSuppressedForRemoteVanilla()) {
+                Mc264StackClicks.clearRemoteVanillaSuppression(ad.runtime.stackClickDefs());
+            }
         }
         if (ad.runtime.isInitialized()) {
             boolean keepRemote = ad.packSyncClient != null && ad.packSyncClient.isRemotePackActive();
@@ -11179,6 +11184,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264CreativeVariants.reset();
         Mc264VanillaBlockLight.reset();
         Mc264BeaconEffects.reset();
+        Mc264StackClicks.reset();
         Mc264WorldOps.resetRemoteItemDefaults();
         Mc264ServerPolicy.resetRemoteClient();
         ad.resetVcatPublishState();
@@ -12366,6 +12372,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (Mc264BeaconEffects.isSuppressedForRemoteVanilla()) {
                 Mc264BeaconEffects.clearRemoteVanillaSuppression(
                     ad.runtime.beaconEffectDefs(), ad.runtime.diagnostics());
+            }
+            if (Mc264StackClicks.isSuppressedForRemoteVanilla()) {
+                Mc264StackClicks.clearRemoteVanillaSuppression(ad.runtime.stackClickDefs());
             }
         }
         ad.runtime.onBeforeWorldLoad();
@@ -13705,6 +13714,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     ad.invalidateBlockExtraPublish();
                 }
                 Mc264BeaconEffects.suppressForRemoteVanilla();
+                Mc264StackClicks.suppressForRemoteVanilla();
             }
             if (!mc.isLocalServer() && !mc.hasSingleplayerServer() && ad.server == null
                 && ad.runtime.isInitialized()) {
@@ -15631,6 +15641,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.resetVcatPublishState();
                 Mc264VanillaBlockLight.reset();
                 Mc264BeaconEffects.reset();
+        Mc264StackClicks.reset();
             }
             ad.lastServerResourceManager = null;
             ad.runtime.clearVanillaTagsMtag();

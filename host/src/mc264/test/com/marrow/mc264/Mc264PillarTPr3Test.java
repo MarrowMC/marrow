@@ -76,6 +76,7 @@ public final class Mc264PillarTPr3Test {
         testBlockBreakCommittedContract();
         testItemLostContract();
         testChatMessageContract();
+        testStackClicksContract();
         testScreenMetaCreateWorldAndModConfig();
         testServerExportsAndConfigJson();
         if (runtimeCp) {
@@ -398,6 +399,31 @@ public final class Mc264PillarTPr3Test {
             }
         }
         checkEq(3, audited, "i1348: audited all 3 .PlayerSleep methods");
+    }
+
+    private static void testStackClicksContract() throws IOException {
+        check(!Mc264StackClicks.isActive(), "i1484: inactive by default");
+        for (boolean dedi : new boolean[] { true, false }) {
+            var hs = Mc264Hooks.hooksFor(Mc264Hooks.CLS_ITEM_STACK, dedi);
+            check(hs.stream().anyMatch(h -> "overrideStackedOnOther".equals(h.methodName()) && "onOverrideStackedOnOther".equals(h.targetName())),
+                "i1484: overrideStackedOnOther hook dedi=" + dedi);
+            check(hs.stream().anyMatch(h -> "overrideOtherStackedOnMe".equals(h.methodName()) && "onOverrideOtherStackedOnMe".equals(h.targetName())),
+                "i1484: overrideOtherStackedOnMe hook dedi=" + dedi);
+        }
+        try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264StackClicks.class")) {
+            check(is != null, "i1484: Mc264StackClicks.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1484: no reflection in " + mm.methodName());
+                        check(!owner.startsWith("net/minecraft/client/"), "i1484: no client ref in " + mm.methodName());
+                    }
+                }
+            }
+        }
     }
 
     private static void testChatMessageContract() throws IOException {
@@ -1297,6 +1323,49 @@ public final class Mc264PillarTPr3Test {
                             var decMsg = origMsg.withUnsignedContent((net.minecraft.network.chat.Component) cmOut.overrideComponent());
                             checkEq("hi \u00e9!", decMsg.signedContent(), "i1482/bs: signedContent preserved");
                             checkEq("decorated", decMsg.decoratedContent().getString(), "i1482/bs: decoratedContent updated");
+
+                            // Issue #1484: Mc264StackClicks snapshot, suppression, tag reload, and self-dispatch skip.
+                            try {
+                                Mc264StackClicks.reset();
+                                check(!Mc264StackClicks.isActive(), "i1484/bs: inactive after reset");
+                                var scDefs = new com.marrow.hostcore.McntExtDir.StackClickDef[] {
+                                    new com.marrow.hostcore.McntExtDir.StackClickDef(
+                                        com.marrow.hostcore.Xxh64.hash("minecraft:shulker_box"), "minecraft:shulker_box", false),
+                                    new com.marrow.hostcore.McntExtDir.StackClickDef(
+                                        com.marrow.hostcore.Xxh64.hash("minecraft:leather_leggings"), "minecraft:leather_leggings", false),
+                                    new com.marrow.hostcore.McntExtDir.StackClickDef(
+                                        com.marrow.hostcore.Xxh64.hash("#minecraft:foot_armor"), "#minecraft:foot_armor", true)
+                                };
+                                Mc264StackClicks.apply(scDefs);
+                                check(Mc264StackClicks.isActive(), "i1484/bs: active after apply");
+                                check(Mc264StackClicks.matches(net.minecraft.world.item.Items.SHULKER_BOX), "i1484/bs: matches shulker_box");
+                                check(Mc264StackClicks.matches(net.minecraft.world.item.Items.LEATHER_LEGGINGS), "i1484/bs: matches leather_leggings");
+                                check(!Mc264StackClicks.matches(net.minecraft.world.item.Items.DIAMOND), "i1484/bs: skips unlisted diamond");
+                                check(!Mc264StackClicks.matches(net.minecraft.world.item.Items.AIR), "i1484/bs: skips air");
+                                Mc264StackClicks.onTagsUpdated();
+                                check(Mc264StackClicks.matches(net.minecraft.world.item.Items.SHULKER_BOX), "i1484/bs: survives tag reload");
+                                // Self-dispatching MarrowItem is excluded.
+                                MarrowItem miStub = (MarrowItem) alloc.invoke(unsafe, MarrowItem.class);
+                                check(Mc264StackClicks.isSelfDispatchingMarrowItem(miStub), "i1484/bs: MarrowItem self-dispatching");
+                                check(!Mc264StackClicks.matches(miStub), "i1484/bs: MarrowItem never matched");
+                                // Vanilla fallthrough when no player/result.
+                                var sbStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX);
+                                check(!Mc264StackClicks.onOverrideStackedOnOther(
+                                    net.minecraft.world.item.Items.SHULKER_BOX, sbStack, null,
+                                    net.minecraft.world.inventory.ClickAction.SECONDARY, null),
+                                    "i1484/bs: falls through to vanilla Item.overrideStackedOnOther");
+                                // Remote vanilla suppression & restore.
+                                Mc264StackClicks.suppressForRemoteVanilla();
+                                check(!Mc264StackClicks.isActive() && Mc264StackClicks.isSuppressedForRemoteVanilla(),
+                                    "i1484/bs: suppressed on remote vanilla");
+                                Mc264StackClicks.clearRemoteVanillaSuppression(scDefs);
+                                check(Mc264StackClicks.isActive() && Mc264StackClicks.matches(net.minecraft.world.item.Items.SHULKER_BOX),
+                                    "i1484/bs: restored after suppression cleared");
+                                Mc264StackClicks.revertToVanilla();
+                                check(!Mc264StackClicks.isActive(), "i1484/bs: cleared on revertToVanilla");
+                            } finally {
+                                Mc264StackClicks.reset();
+                            }
                         } finally {
                             ad.uninstall();
                         }

@@ -158,6 +158,73 @@ pub struct ModManifest {
     pub keybinds: Vec<KeybindSpec> = []
     /// Optional off-by-default data pack folder names under `resourcepacks/<name>/`, offered to the server pack repository as `<mod>/<name>`.
     pub data_packs: Vec<str> = []
+    /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose inventory stack clicks dispatch to `.ItemAction` (`MEXT`/`MSCK`).
+    pub stack_clicks: Vec<str> = []
+}
+
+/// Maximum number of `stack_clicks` entries allowed in one `marrow.blood` manifest (`256`).
+pub const MAX_STACK_CLICKS_PER_MOD: u64 = 256u64
+/// Maximum UTF-8 byte length of one `stack_clicks` entry (optional `#` plus `3..=256`-byte `ns:path`).
+pub const MAX_STACK_CLICK_ENTRY_BYTES: u64 = 257u64
+
+/// Returns `true` when `entry` is a valid `marrow.blood` `stack_clicks` selector:
+/// either a strict lowercase `ns:path` item ID (not `minecraft:air`) or `#ns:path` item tag ID,
+/// with `ns:path` in `3..=256` bytes, no whitespace, no `..`, no leading/trailing `.` in `ns`,
+/// and no leading/trailing `/` or `//` in `path`.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_stack_click_entry(entry: str) -> bool {
+    let raw: [u8] = entry
+    if raw.len() < 3u64 || raw.len() > MAX_STACK_CLICK_ENTRY_BYTES {
+        return false
+    }
+    let is_tag: bool = raw[0u64] == '#'
+    let start: u64 = if is_tag { 1u64 } else { 0u64 }
+    let body_len: u64 = raw.len() - start
+    if body_len < 3u64 || body_len > 256u64 {
+        return false
+    }
+    let body: [u8] = raw[start..raw.len()]
+    let colon: u64 = body_len
+    let i: u64 = 0u64
+    while i < body_len {
+        let c: u8 = body[i]
+        if c == ':' {
+            if colon != body_len { return false }
+            colon = i
+        }
+        i += 1u64
+    }
+    if colon == 0u64 || colon + 1u64 >= body_len {
+        return false
+    }
+    if body[0u64] == '.' || body[colon - 1u64] == '.' {
+        return false
+    }
+    i = 0u64
+    while i < colon {
+        let c: u8 = body[i]
+        let ok: bool = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+        if !ok { return false }
+        if c == '.' && i > 0u64 && body[i - 1u64] == '.' { return false }
+        i += 1u64
+    }
+    let p0: u64 = colon + 1u64
+    if body[p0] == '/' || body[body_len - 1u64] == '/' {
+        return false
+    }
+    i = p0
+    while i < body_len {
+        let c: u8 = body[i]
+        let ok: bool = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/'
+        if !ok { return false }
+        if c == '/' && i > p0 && body[i - 1u64] == '/' { return false }
+        if c == '.' && i > p0 && body[i - 1u64] == '.' { return false }
+        i += 1u64
+    }
+    if !is_tag && std.bytes.eq(body, "minecraft:air") {
+        return false
+    }
+    true
 }
 
 /// Errors produced while parsing or resolving Marrow mod manifests.
@@ -417,6 +484,7 @@ pub fn clone_manifest(m: ModManifest) -> ModManifest {
         include_c_tags: m.include_c_tags
         keybinds: clone_keybind_vec(m.keybinds)
         data_packs: clone_str_vec(m.data_packs)
+        stack_clicks: clone_str_vec(m.stack_clicks)
     }
 }
 

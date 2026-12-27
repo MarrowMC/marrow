@@ -489,6 +489,7 @@ describe("parseMarrowManifest", () => {
       include_c_tags: "true",
       keybinds: '[Keybind { id: "demo:config", category: "key.category.demo.main", default_key: 320, mods: [.Shift], context: .Universal }, Keybind { id: "demo:ping", category: "misc", key_type: .Mouse, default_key: 5 }]',
       data_packs: '["hard", "alt_1.0-beta"]',
+      stack_clicks: '["#minecraft:foot_armor", "minecraft:shulker_box"]',
     };
     expect(Object.keys(sampleValues).sort()).toEqual([...validFields].sort());
 
@@ -1165,6 +1166,8 @@ describe("inspectMarrowArchive", () => {
     mdv.setUint32(352, 0x4645424d, true);
     expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
     mdv.setUint32(352, 0x444d424d, true);
+    expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
+    mdv.setUint32(352, 0x4b43534d, true);
     expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
 
     expect(scanMcntBinary(new Uint8Array(MAX_CONTENT_MCNT_BYTES + 1)).errs[0]).toContain("exceeds maximum size");

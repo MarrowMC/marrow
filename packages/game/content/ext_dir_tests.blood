@@ -2238,3 +2238,32 @@ test "mext_mbmd_block_models_roundtrip_lww_merge_and_validation" {
     let .Some(dkf) = v_kf.block_model_for(r_kf.view_of(), h_s) else { assert false; return }
     assert std.bytes.eq(v_kf.read_str(r_kf.view_of(), dkf.parent_off, dkf.parent_len), "comp:block/tier_3")
 }
+
+test "mext_msck_stack_clicks_round_trip_and_strict_merge_dedup" {
+    assert STACK_CLICKS_MAGIC == 0x4B43_534Du32
+    assert STACK_CLICKS_VERSION == 1u32
+    assert STRIDE_STACK_CLICK == 24u32
+    assert STACK_CLICKS_MAX_COUNT == 4096u64
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert ContentPackBuilder.add_stack_click(mut b1, "#minecraft:foot_armor")
+    assert ContentPackBuilder.add_stack_click(mut b1, "minecraft:shulker_box")
+    assert !ContentPackBuilder.add_stack_click(mut b1, "minecraft:shulker_box")
+    assert !ContentPackBuilder.add_stack_click(mut b1, "minecraft:air")
+    assert !ContentPackBuilder.add_stack_click(mut b1, "minecraft:../bad")
+    let .Ok { value: raw1 } = ContentPackBuilder.finish_checked(move b1) else { assert false; return }
+    let .Ok { value: v1 } = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.stack_clicks_count() == 2u32
+    let d0: StackClickDef = v1.stack_click_at(raw1.view_of(), 0u32) ?? StackClickDef { entry_hash: 0u64, entry_off: 0u32, entry_len: 0u32, flags: 0u8, reserved0: 0u8, reserved1: 0u16, reserved2: 0u32 }
+    let d1: StackClickDef = v1.stack_click_at(raw1.view_of(), 1u32) ?? StackClickDef { entry_hash: 0u64, entry_off: 0u32, entry_len: 0u32, flags: 0u8, reserved0: 0u8, reserved1: 0u16, reserved2: 0u32 }
+    assert d0.entry_hash != 0u64 && d0.entry_hash < d1.entry_hash
+
+    // Second mod sharing "minecraft:shulker_box" merges cleanly with deduplication even in strict mode.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    assert ContentPackBuilder.add_stack_click(mut b2, "minecraft:shulker_box")
+    assert ContentPackBuilder.add_stack_click(mut b2, "minecraft:bucket")
+    let .Ok { value: raw2 } = ContentPackBuilder.finish_checked(move b2) else { assert false; return }
+    let .Ok { value: merged } = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok { value: vm } = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.stack_clicks_count() == 3u32
+}

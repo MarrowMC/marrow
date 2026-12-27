@@ -9685,6 +9685,20 @@ public final class Mc264HooksTest {
                 code.aload(0).invokevirtual(cdStack, "getItem", MethodTypeDesc.of(cdItem))
                     .aload(0).aload(1).invokevirtual(cdItem, "onCraftedBy", mtdItemCrafted).return_();
             });
+            cb.withMethodBody("overrideStackedOnOther",
+                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;)Z"),
+                ClassFile.ACC_PUBLIC, code -> code.aload(0).invokevirtual(cdStack, "getItem", MethodTypeDesc.of(cdItem))
+                    .aload(0).aload(1).aload(2).aload(3)
+                    .invokevirtual(cdItem, "overrideStackedOnOther",
+                        MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;)Z"))
+                    .ireturn());
+            cb.withMethodBody("overrideOtherStackedOnMe",
+                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z"),
+                ClassFile.ACC_PUBLIC, code -> code.aload(0).invokevirtual(cdStack, "getItem", MethodTypeDesc.of(cdItem))
+                    .aload(0).aload(1).aload(2).aload(3).aload(4).aload(5)
+                    .invokevirtual(cdItem, "overrideOtherStackedOnMe",
+                        MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z"))
+                    .ireturn());
         });
         byte[] slotBytes = cf.build(cdSlot, cb -> {
             cb.withFlags(ClassFile.ACC_PUBLIC);
@@ -9756,6 +9770,8 @@ public final class Mc264HooksTest {
         Map<String, byte[]> map = new HashMap<>();
         for (String stub : new String[] {
             "net/minecraft/world/entity/LivingEntity",
+            "net/minecraft/world/entity/SlotAccess",
+            "net/minecraft/world/inventory/ClickAction",
             "net/minecraft/server/level/ServerLevel",
             "net/minecraft/server/level/ServerPlayer"
         }) {
@@ -14722,6 +14738,16 @@ public final class Mc264HooksTest {
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onGetTooltipLines"),
                             "server ItemStack omits client tooltip hook");
                         for (byte[] bytes : new byte[][] { patched, srvStack }) {
+                            Set<String> osoInv = methodInvokes(bytes, "overrideStackedOnOther",
+                                "(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;)Z");
+                            check(osoInv.contains(Mc264Hooks.STACK_CLICKS + ".onOverrideStackedOnOther")
+                                    && !osoInv.contains(Mc264Hooks.CLS_ITEM + ".overrideStackedOnOther"),
+                                "i1484: ItemStack.overrideStackedOnOther redirects to Mc264StackClicks: " + osoInv);
+                            Set<String> oomInv = methodInvokes(bytes, "overrideOtherStackedOnMe",
+                                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z");
+                            check(oomInv.contains(Mc264Hooks.STACK_CLICKS + ".onOverrideOtherStackedOnMe")
+                                    && !oomInv.contains(Mc264Hooks.CLS_ITEM + ".overrideOtherStackedOnMe"),
+                                "i1484: ItemStack.overrideOtherStackedOnMe redirects to Mc264StackClicks: " + oomInv);
                             var craftInvs = methodInvokes(bytes, "onCraftedBy",
                                 "(Lnet/minecraft/world/entity/player/Player;I)V");
                             check(craftInvs.contains(Mc264Hooks.WORLD_OPS + ".onItemStackCraftedBy"),

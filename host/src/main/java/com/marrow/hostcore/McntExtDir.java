@@ -207,6 +207,17 @@ public final class McntExtDir {
     public static final int BEACON_EFFECT_MIN_LEVEL = 1;
     public static final int BEACON_EFFECT_MAX_LEVEL = 4;
 
+    /** Little-endian {@code "MSCK"} magic word ({@code 0x4B43534D}) for declarative {@code stack_clicks}. */
+    public static final int MSCK_MAGIC = 0x4B43_534D;
+    public static final int MSCK_VERSION = 1;
+    public static final int STRIDE_STACK_CLICK = 24;
+    public static final int STACK_CLICKS_MAX_COUNT = 4_096;
+    public static final int STACK_CLICKS_MAX_ENTRY_BYTES = 257;
+    public static final int STACK_CLICK_FLAG_TAG = 1;
+
+    /** One parsed {@code MEXT}/{@code MSCK} v1 {@code stack_clicks} selector ({@code ns:path} or {@code #ns:path}). */
+    public record StackClickDef(long entryHash, String entry, boolean isTag) {}
+
     /** Little-endian {@code "MBMD"} magic word ({@code 0x444D424D}) for declarative block-model templates. */
     public static final int MBMD_MAGIC = 0x444D_424D;
     public static final int MBMD_VERSION = 1;
@@ -688,7 +699,8 @@ public final class McntExtDir {
         BlockOpenSoundsDef[] blockOpenSounds,
         BlockCloneItemDef[] blockCloneItems,
         BeaconEffectDef[] beaconEffects,
-        BlockModelDef[] blockModels
+        BlockModelDef[] blockModels,
+        StackClickDef[] stackClicks
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -698,7 +710,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0]);
     }
 
     private record Range(long start, long end) {}
@@ -888,10 +900,14 @@ public final class McntExtDir {
         BlockModelDef[] blockModels = mbmd != null
             ? parseBlockModels(mcnt, mbmd, (int) poolOff, (int) poolLen)
             : new BlockModelDef[0];
+        DirEntry msck = entries.get(Integer.valueOf(MSCK_MAGIC));
+        StackClickDef[] stackClicks = msck != null
+            ? parseStackClicks(mcnt, msck, (int) poolOff, (int) poolLen)
+            : new StackClickDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -900,7 +916,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -1875,6 +1891,102 @@ public final class McntExtDir {
     /** Returns {@code true} when {@code s} is a valid {@code MBEF} strict lowercase {@code ns:path} effect ID (not already in vanilla {@code BEACON_EFFECTS}). */
     public static boolean isValidBeaconEffectId(String s) {
         return isValidBlockOpenSoundId(s) && !isVanillaBeaconEffectId(s);
+    }
+
+    /**
+     * Returns {@code true} when {@code s} is a valid {@code MSCK} {@code stack_clicks} selector
+     * (strict lowercase {@code ns:path} item ID other than {@code minecraft:air}, or {@code #ns:path}
+     * item tag ID, with {@code ns:path} in {@code 3..=256} bytes and no whitespace, {@code ..},
+     * leading/trailing {@code .} in {@code ns}, or leading/trailing {@code /} or {@code //} in {@code path}).
+     */
+    public static boolean isValidStackClickEntry(String s) {
+        if (s == null || s.length() < 3 || s.length() > STACK_CLICKS_MAX_ENTRY_BYTES) {
+            return false;
+        }
+        boolean isTag = s.charAt(0) == '#';
+        int start = isTag ? 1 : 0;
+        int bodyLen = s.length() - start;
+        if (bodyLen < 3 || bodyLen > 256) {
+            return false;
+        }
+        int colon = -1;
+        for (int i = start; i < s.length(); i++) {
+            if (s.charAt(i) == ':') {
+                if (colon >= 0) return false;
+                colon = i;
+            }
+        }
+        if (colon <= start || colon + 1 >= s.length()) {
+            return false;
+        }
+        if (s.charAt(start) == '.' || s.charAt(colon - 1) == '.') {
+            return false;
+        }
+        for (int i = start; i < colon; i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+            if (!ok || (c == '.' && i > start && s.charAt(i - 1) == '.')) {
+                return false;
+            }
+        }
+        int p0 = colon + 1;
+        if (s.charAt(p0) == '/' || s.charAt(s.length() - 1) == '/') {
+            return false;
+        }
+        for (int i = p0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/';
+            if (!ok) return false;
+            if (c == '/' && i > p0 && s.charAt(i - 1) == '/') return false;
+            if (c == '.' && i > p0 && s.charAt(i - 1) == '.') return false;
+        }
+        return isTag || !"minecraft:air".equals(s);
+    }
+
+    private static StackClickDef[] parseStackClicks(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MSCK_VERSION) {
+            throw new IllegalArgumentException("unsupported MSCK version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MSCK_MAGIC, STRIDE_STACK_CLICK, MSCK_VERSION, STACK_CLICKS_MAX_COUNT, "MSCK");
+        StackClickDef[] out = new StackClickDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_STACK_CLICK;
+            long h = le64(mcnt, at);
+            if (h == 0L) {
+                throw new IllegalArgumentException("MSCK zero entry_hash at " + i);
+            }
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MSCK entry_hash unsorted or duplicate at " + i);
+            }
+            int eOff = Xxh64.le32(mcnt, at + 8);
+            int eLen = Xxh64.le32(mcnt, at + 12);
+            int flags = mcnt[at + 16] & 0xFF;
+            int rsv0 = mcnt[at + 17] & 0xFF;
+            int rsv1 = (mcnt[at + 18] & 0xFF) | ((mcnt[at + 19] & 0xFF) << 8);
+            int rsv2 = Xxh64.le32(mcnt, at + 20);
+            if (eLen < 3 || eLen > STACK_CLICKS_MAX_ENTRY_BYTES
+                || (flags & ~STACK_CLICK_FLAG_TAG) != 0
+                || rsv0 != 0 || rsv1 != 0 || rsv2 != 0) {
+                throw new IllegalArgumentException("MSCK invalid record at " + i);
+            }
+            String entry = readUtf8(mcnt, poolOff, poolLen, eOff, eLen);
+            if (!isValidStackClickEntry(entry)) {
+                throw new IllegalArgumentException("MSCK invalid selector at " + i + ": " + entry);
+            }
+            boolean isTag = entry.charAt(0) == '#';
+            if ((isTag ? STACK_CLICK_FLAG_TAG : 0) != flags) {
+                throw new IllegalArgumentException("MSCK tag flag mismatch at " + i + " for " + entry);
+            }
+            if (Xxh64.hash(entry) != h) {
+                throw new IllegalArgumentException("MSCK entry_hash mismatch at " + i + " for " + entry);
+            }
+            out[i] = new StackClickDef(h, entry, isTag);
+            prevHash = h;
+        }
+        return out;
     }
 
     private static BeaconEffectDef[] parseBeaconEffects(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {

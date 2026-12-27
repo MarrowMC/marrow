@@ -310,6 +310,7 @@ public final class Mc264PackSyncClient {
                 ad.invalidateBlockExtraPublish();
             }
             Mc264BeaconEffects.suppressForRemoteVanilla();
+            Mc264StackClicks.suppressForRemoteVanilla();
         }
         if (!self.transferDeferred && !self.samePackRemoteActive) {
             return;
@@ -638,10 +639,12 @@ public final class Mc264PackSyncClient {
         pendingTransferAddress = null;
         boolean wasLightSuppressed = Mc264VanillaBlockLight.isSuppressedForRemoteVanilla();
         boolean wasBeaconSuppressed = Mc264BeaconEffects.isSuppressedForRemoteVanilla();
+        boolean wasStackClicksSuppressed = Mc264StackClicks.isSuppressedForRemoteVanilla();
         boolean hadRemoteLightCfg = Mc264VanillaBlockLight.clearRemoteConfigSession();
         if (swappedFromBaseline) {
             Mc264VanillaBlockLight.setSuppressedForRemoteVanilla(false);
             Mc264BeaconEffects.setSuppressedForRemoteVanilla(false);
+            Mc264StackClicks.setSuppressedForRemoteVanilla(false);
             // Never call marrow.ctl.cfg.server_clear while remote .bmods are still loaded;
             // swap_begin(baseline) flushes remote_cfg_dir and clears server_overlay during teardown.
             restoreBaselineNowOrDefer(mc, true);
@@ -655,9 +658,13 @@ public final class Mc264PackSyncClient {
             if (wasBeaconSuppressed) {
                 Mc264BeaconEffects.clearRemoteVanillaSuppression(runtime.beaconEffectDefs(), runtime.diagnostics());
             }
+            if (wasStackClicksSuppressed) {
+                Mc264StackClicks.clearRemoteVanillaSuppression(runtime.stackClickDefs());
+            }
         } else if (Mc264RegistrySwap.isAppendModeDirty()) {
             Mc264VanillaBlockLight.setSuppressedForRemoteVanilla(false);
             Mc264BeaconEffects.setSuppressedForRemoteVanilla(false);
+            Mc264StackClicks.setSuppressedForRemoteVanilla(false);
             restoreBaselineNowOrDefer(mc, true);
         } else {
             if (wasLightSuppressed || hadRemoteLightCfg) {
@@ -667,6 +674,9 @@ public final class Mc264PackSyncClient {
             }
             if (wasBeaconSuppressed) {
                 Mc264BeaconEffects.clearRemoteVanillaSuppression(runtime.beaconEffectDefs(), runtime.diagnostics());
+            }
+            if (wasStackClicksSuppressed) {
+                Mc264StackClicks.clearRemoteVanillaSuppression(runtime.stackClickDefs());
             }
         }
     }
@@ -1522,6 +1532,7 @@ public final class Mc264PackSyncClient {
         try {
             Mc264VanillaBlockLight.setSuppressedForRemoteVanilla(false);
             Mc264BeaconEffects.setSuppressedForRemoteVanilla(false);
+            Mc264StackClicks.setSuppressedForRemoteVanilla(false);
             Mc264VanillaBlockLight.beginRemoteConfigSession();
             byte[] mergedMcnt = runtime.syncMountedClotsAfterPackSwap(plan.slotPaths());
             rebuild = Mc264ClientRegistrySwap.fullRebuild(adapter, mc);
@@ -1984,6 +1995,9 @@ public final class Mc264PackSyncClient {
         if (Mc264BeaconEffects.isSuppressedForRemoteVanilla()) {
             Mc264BeaconEffects.clearRemoteVanillaSuppression(runtime.beaconEffectDefs(), runtime.diagnostics());
         }
+        if (Mc264StackClicks.isSuppressedForRemoteVanilla()) {
+            Mc264StackClicks.clearRemoteVanillaSuppression(runtime.stackClickDefs());
+        }
         s.samePackSkipped = true;
         this.activeRemoteConnection = s.connection;
         runtime.publishSessionState(false, true);
@@ -2047,6 +2061,7 @@ public final class Mc264PackSyncClient {
                     adapter.invalidateBlockExtraPublish();
                 }
                 Mc264BeaconEffects.revertToVanilla();
+                Mc264StackClicks.revertToVanilla();
                 runtime.publishSessionState(false, true);
             }
             return;
