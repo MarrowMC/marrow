@@ -795,6 +795,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_VOID_DARKNESS_SUPPRESS"), "set_void_darkness_suppress must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_VOID_DARKNESS_SUPPRESS), "set_void_darkness_suppress routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_VOID_DARKNESS_SUPPRESS), "set_void_darkness_suppress not common");
+        check(mutatingOps.contains("SYNC_OP_SET_VIEW_BOBBING"), "set_view_bobbing must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_VIEW_BOBBING), "set_view_bobbing routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_VIEW_BOBBING), "set_view_bobbing not common");
         check(mutatingOps.contains("SYNC_OP_ENTITY_HITBOXES"), "entity_hitboxes must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES), "entity_hitboxes routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES), "entity_hitboxes not common");

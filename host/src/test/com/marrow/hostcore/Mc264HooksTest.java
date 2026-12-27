@@ -11612,6 +11612,13 @@ public final class Mc264HooksTest {
                         check(bhInv.contains(Mc264Hooks.CAMERA_OPS + ".rotateBobHurt")
                                 && !bhInv.contains("com/mojang/blaze3d/vertex/PoseStack.rotateDegrees"),
                             "patched 26.4.1 GameRenderer.bobHurt redirects all PoseStack.rotateDegrees calls: " + bhInv);
+                        Set<String> rlBobInv = methodInvokes(patched, "renderLevel", "()V");
+                        check(rlBobInv.contains(Mc264Hooks.CAMERA_OPS + ".onBobViewCamera")
+                                && !rlBobInv.contains(Mc264Hooks.CLS_GAME_RENDERER + ".bobView"),
+                            "i1712: patched 26.4.1 GameRenderer.renderLevel redirects bobView to onBobViewCamera: " + rlBobInv);
+                        check(handInv.contains(Mc264Hooks.CAMERA_OPS + ".onBobViewHand")
+                                && !handInv.contains(Mc264Hooks.CLS_GAME_RENDERER + ".bobView"),
+                            "i1712: patched 26.4.1 GameRenderer.renderItemInHand redirects bobView to onBobViewHand: " + handInv);
                     }
                     if (Mc264Hooks.CLS_LOCAL_PLAYER.equals(internal)) {
                         Set<String> scInv = methodInvokes(patched, "sendChanges", "()V");

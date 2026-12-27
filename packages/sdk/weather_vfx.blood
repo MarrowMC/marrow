@@ -1321,3 +1321,176 @@ pub fn sim_clear_void_darkness_suppress(s: std.sync.Shared<std.sync.Mutex<SimSta
         st.client_vfx.void_darkness_slots.clear()
     })
 }
+
+/// Exact wire size of `OP_GPU_SET_VIEW_BOBBING` (`camera: f32, hand: f32, hurt: f32`, LE).
+pub const VIEW_BOBBING_REQ_WIRE_BYTES: u64 = 12u64
+/// Minimum allowed `Gpu.set_view_bobbing` multiplier (`0.0`, disables the motion).
+pub const VIEW_BOBBING_MIN_SCALE: f32 = 0.0f32
+/// Maximum allowed `Gpu.set_view_bobbing` multiplier (`2.0`, doubles the motion).
+pub const VIEW_BOBBING_MAX_SCALE: f32 = 2.0f32
+/// Default (neutral) `Gpu.set_view_bobbing` multiplier (`1.0`, vanilla motion).
+pub const VIEW_BOBBING_DEFAULT_SCALE: f32 = 1.0f32
+
+/// Simulated per-mod-slot `Gpu.set_view_bobbing` override stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimViewBobbing {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Multiplier for `GameRenderer.bobView` in `renderLevel` (`0.0..=2.0`).
+    pub camera: f32
+    /// Multiplier for `GameRenderer.bobView` in `renderItemInHand` (`0.0..=2.0`).
+    pub hand: f32
+    /// Multiplier for `GameRenderer.bobHurt` roll (`0.0..=2.0`).
+    pub hurt: f32
+}
+
+/// Returns `true` when `camera`, `hand`, and `hurt` are each finite in `0.0..=2.0`.
+@budget(max_heap_allocs: 0)
+pub fn view_bobbing_args_valid(camera: f32, hand: f32, hurt: f32) -> bool {
+    std.f32.is_finite(camera)
+        && std.f32.is_finite(hand)
+        && std.f32.is_finite(hurt)
+        && camera >= VIEW_BOBBING_MIN_SCALE && camera <= VIEW_BOBBING_MAX_SCALE
+        && hand >= VIEW_BOBBING_MIN_SCALE && hand <= VIEW_BOBBING_MAX_SCALE
+        && hurt >= VIEW_BOBBING_MIN_SCALE && hurt <= VIEW_BOBBING_MAX_SCALE
+}
+
+/// Returns `true` when `(camera, hand, hurt)` is the neutral default `(1.0, 1.0, 1.0)` that clears a slot.
+@budget(max_heap_allocs: 0)
+pub fn view_bobbing_is_clear(camera: f32, hand: f32, hurt: f32) -> bool {
+    camera == VIEW_BOBBING_DEFAULT_SCALE
+        && hand == VIEW_BOBBING_DEFAULT_SCALE
+        && hurt == VIEW_BOBBING_DEFAULT_SCALE
+}
+
+/// Encodes a 12-byte little-endian `OP_GPU_SET_VIEW_BOBBING` request into `dst`.
+/// Normalizes `-0.0` to `+0.0`. Returns `false` when `dst` is too short or arguments are invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_view_bobbing_req(mut dst: [u8], camera: f32, hand: f32, hurt: f32) -> bool {
+    if dst.len() < VIEW_BOBBING_REQ_WIRE_BYTES || !view_bobbing_args_valid(camera, hand, hurt) {
+        return false
+    }
+    let c: f32 = if camera == 0.0f32 { 0.0f32 } else { camera }
+    let h: f32 = if hand == 0.0f32 { 0.0f32 } else { hand }
+    let u: f32 = if hurt == 0.0f32 { 0.0f32 } else { hurt }
+    wire.put_u32_le(mut dst, 0u64, c.to_bits())
+    wire.put_u32_le(mut dst, 4u64, h.to_bits())
+    wire.put_u32_le(mut dst, 8u64, u.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 12-byte little-endian `OP_GPU_SET_VIEW_BOBBING` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_view_bobbing_req(src: [u8]) -> Option<(f32, f32, f32)> {
+    if src.len() != VIEW_BOBBING_REQ_WIRE_BYTES {
+        return .None
+    }
+    let c0: f32 = std.f32.from_bits(wire.get_u32_le(src, 0u64))
+    let h0: f32 = std.f32.from_bits(wire.get_u32_le(src, 4u64))
+    let u0: f32 = std.f32.from_bits(wire.get_u32_le(src, 8u64))
+    if !view_bobbing_args_valid(c0, h0, u0) {
+        return .None
+    }
+    let c: f32 = if c0 == 0.0f32 { 0.0f32 } else { c0 }
+    let h: f32 = if h0 == 0.0f32 { 0.0f32 } else { h0 }
+    let u: f32 = if u0 == 0.0f32 { 0.0f32 } else { u0 }
+    .Some((c, h, u))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn clamp_view_bob_prod(zero: bool, prod: f64) -> f32 {
+    if zero || prod <= 0.0f64 {
+        0.0f32
+    } else if prod >= 2.0f64 {
+        2.0f32
+    } else {
+        prod.to_f32()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_view_bobbing_locked(mut st: SimState) {
+    let n: u64 = st.client_vfx.view_bobbing_entries.len()
+    if n == 0u64 {
+        st.client_vfx.view_bobbing = (VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE)
+        return
+    }
+    let cz: bool = false
+    let hz: bool = false
+    let uz: bool = false
+    let cp: f64 = 1.0f64
+    let hp: f64 = 1.0f64
+    let up: f64 = 1.0f64
+    let i: u64 = 0u64
+    while i < n {
+        let e: SimViewBobbing = st.client_vfx.view_bobbing_entries[i]
+        if e.camera == 0.0f32 { cz = true } else { cp = cp * e.camera.to_f64() }
+        if e.hand == 0.0f32 { hz = true } else { hp = hp * e.hand.to_f64() }
+        if e.hurt == 0.0f32 { uz = true } else { up = up * e.hurt.to_f64() }
+        i += 1u64
+    }
+    st.client_vfx.view_bobbing = (
+        clamp_view_bob_prod(cz, cp),
+        clamp_view_bob_prod(hz, hp),
+        clamp_view_bob_prod(uz, up),
+    )
+}
+
+/// Applies `Gpu.set_view_bobbing(camera, hand, hurt)` for `slot` on a locked `SimState`.
+/// Multiplies across active slots and clamps each component to `0.0..=2.0`.
+pub fn sim_set_view_bobbing_locked(mut st: SimState, slot: u32, camera: f32, hand: f32, hurt: f32) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !view_bobbing_args_valid(camera, hand, hurt) {
+        return false
+    }
+    let c: f32 = if camera == 0.0f32 { 0.0f32 } else { camera }
+    let h: f32 = if hand == 0.0f32 { 0.0f32 } else { hand }
+    let u: f32 = if hurt == 0.0f32 { 0.0f32 } else { hurt }
+    let clear: bool = view_bobbing_is_clear(c, h, u)
+    let i: u64 = 0u64
+    while i < st.client_vfx.view_bobbing_entries.len() {
+        if st.client_vfx.view_bobbing_entries[i].slot == slot {
+            if clear {
+                let _rm: SimViewBobbing = st.client_vfx.view_bobbing_entries.swap_remove(i) ?? SimViewBobbing { slot: 0u32, camera: 1.0f32, hand: 1.0f32, hurt: 1.0f32 }
+            } else {
+                st.client_vfx.view_bobbing_entries[i] = SimViewBobbing { slot: slot, camera: c, hand: h, hurt: u }
+            }
+            sim_recompute_view_bobbing_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    if !clear {
+        st.client_vfx.view_bobbing_entries.push(SimViewBobbing { slot: slot, camera: c, hand: h, hurt: u })
+        sim_recompute_view_bobbing_locked(mut st)
+    }
+    true
+}
+
+/// Removes one mod slot's simulated view-bobbing override.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_view_bobbing_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_vfx.view_bobbing_entries.len() {
+        if st.client_vfx.view_bobbing_entries[i].slot == slot {
+            let _rm: SimViewBobbing = st.client_vfx.view_bobbing_entries.swap_remove(i) ?? SimViewBobbing { slot: 0u32, camera: 1.0f32, hand: 1.0f32, hurt: 1.0f32 }
+            sim_recompute_view_bobbing_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the combined `(camera, hand, hurt)` view-bobbing multipliers in `SimHost`.
+pub fn sim_view_bobbing(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, f32, f32) {
+    std.sync.Shared.with_mutex<SimState, (f32, f32, f32)>(s, |mut st: SimState| -> (f32, f32, f32) {
+        st.client_vfx.view_bobbing
+    })
+}
+
+/// Clears all simulated view-bobbing overrides in `SimHost`.
+pub fn sim_clear_view_bobbing(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_vfx.view_bobbing_entries.clear()
+        st.client_vfx.view_bobbing = (VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE)
+    })
+}

@@ -1177,10 +1177,102 @@ public final class Mc264CameraOpsTest {
         }
     }
 
+    private static void testViewBobbingOverride() {
+        Mc264CameraOps.resetViewBobbing();
+        Mc264CameraOps.resetHurtTilt();
+        try {
+            check(!Mc264CameraOps.isViewBobbingActive(), "vb initially inactive");
+            checkNear(Mc264CameraOps.activeViewBobCameraScale(), 1.0f, 0.0f, "vb idle cam");
+            checkNear(Mc264CameraOps.activeViewBobHandScale(), 1.0f, 0.0f, "vb idle hand");
+            checkNear(Mc264CameraOps.activeViewBobHurtScale(), 1.0f, 0.0f, "vb idle hurt");
+
+            byte[] out = new byte[1];
+            byte[] req = new byte[16];
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(req, 0, 1);
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(req, 4, Float.floatToRawIntBits(0.0f));
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(req, 8, Float.floatToRawIntBits(1.5f));
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(req, 12, Float.floatToRawIntBits(0.5f));
+            check(Mc264CameraOps.syncSetViewBobbing(null, new byte[15], 15, out, 1) == -1, "vb short");
+            check(Mc264CameraOps.syncSetViewBobbing(null, new byte[17], 17, out, 1) == -1, "vb long");
+            check(Mc264CameraOps.syncSetViewBobbing(null, req, 16, out, 0) == -1, "vb 0 outCap");
+            check(Mc264CameraOps.syncSetViewBobbing(null, req, 16, out, 1) == 1 && out[0] == 1, "vb slot 1 set");
+            check(Mc264CameraOps.isViewBobbingActive(), "vb active");
+            checkNear(Mc264CameraOps.activeViewBobCameraScale(), 0.0f, 0.0f, "vb cam 0");
+            checkNear(Mc264CameraOps.activeViewBobHandScale(), 1.5f, 0.0f, "vb hand 1.5");
+            checkNear(Mc264CameraOps.activeViewBobHurtScale(), 0.5f, 0.0f, "vb hurt 0.5");
+
+            // Invalid inputs rejected without wiping slot 1.
+            check(!Mc264CameraOps.setViewBobbing(1, Float.NaN, 1.0f, 1.0f), "vb reject NaN");
+            check(!Mc264CameraOps.setViewBobbing(1, -0.1f, 1.0f, 1.0f), "vb reject <0");
+            check(!Mc264CameraOps.setViewBobbing(1, 1.0f, 2.01f, 1.0f), "vb reject >2");
+            check(!Mc264CameraOps.setViewBobbing(1, 1.0f, 1.0f, Float.POSITIVE_INFINITY), "vb reject Inf");
+            check(!Mc264CameraOps.setViewBobbing(-1, 0.5f, 0.5f, 0.5f), "vb reject neg slot");
+            check(!Mc264CameraOps.setViewBobbing(1024, 0.5f, 0.5f, 0.5f), "vb reject slot 1024");
+            checkNear(Mc264CameraOps.activeViewBobHandScale(), 1.5f, 0.0f, "vb preserves prior entry");
+
+            // Multi-slot product clamped to 0..=2.
+            check(Mc264CameraOps.setViewBobbing(2, 2.0f, 2.0f, 0.5f), "vb slot 2 set");
+            checkNear(Mc264CameraOps.activeViewBobCameraScale(), 0.0f, 0.0f, "vb 0*2=0");
+            checkNear(Mc264CameraOps.activeViewBobHandScale(), 2.0f, 0.0f, "vb 1.5*2 clamped 2");
+            checkNear(Mc264CameraOps.activeViewBobHurtScale(), 0.25f, 0.0f, "vb 0.5*0.5=0.25");
+
+            // Composes cleanly with set_hurt_tilt.
+            check(Mc264CameraOps.setHurtTilt(1, 2.0f, false), "ht 2.0 non-dir");
+            checkNear(Mc264CameraOps.scaleHurtTiltRoll(10.0f), 5.0f, 1.0e-5f, "vb hurt * hurt_tilt");
+            checkNear(Mc264CameraOps.filterHurtTiltDir(45.0f), 0.0f, 0.0f, "ht dir preserved");
+            Mc264CameraOps.resetHurtTilt();
+            checkNear(Mc264CameraOps.scaleHurtTiltRoll(10.0f), 2.5f, 1.0e-5f, "vb hurt remains after ht reset");
+
+            // Verify onBobViewCamera (0 -> identity) vs onBobViewHand (2 -> moved) and RenderpearlTerrainAccel.
+            try {
+                var cam = new net.minecraft.client.renderer.state.level.CameraRenderState();
+                var ent = new net.minecraft.client.renderer.state.level.CameraEntityRenderState();
+                ent.isPlayer = true;
+                ent.backwardsInterpolatedWalkDistance = 0.25f;
+                ent.bob = 0.1f;
+                cam.entityRenderState = ent;
+                var psCam = new com.mojang.blaze3d.vertex.PoseStack();
+                Mc264CameraOps.onBobViewCamera(null, cam, psCam);
+                check(psCam.last().pose().equals(new Matrix4f(), 1.0e-6f), "vb cam=0 leaves PoseStack identity");
+                var psHand = new com.mojang.blaze3d.vertex.PoseStack();
+                Mc264CameraOps.onBobViewHand(null, cam, psHand);
+                check(!psHand.last().pose().equals(new Matrix4f(), 1.0e-6f), "vb hand=2 moves PoseStack");
+
+                var opts = new net.minecraft.client.renderer.state.OptionsRenderState();
+                opts.bobView = true;
+                Matrix4f m = new Matrix4f();
+                check(!RenderpearlTerrainAccel.applyEntityCameraEffects(m, ent, opts), "vb cam=0 skips terrain accel bob");
+                check(m.equals(new Matrix4f(), 1.0e-6f), "vb cam=0 keeps terrain accel identity");
+                check(Mc264CameraOps.setViewBobbing(1, 0.5f, 1.0f, 1.0f), "vb slot 1 cam 0.5");
+                opts.bobView = false;
+                check(!RenderpearlTerrainAccel.applyEntityCameraEffects(m, ent, opts), "vb respects opts.bobView=false");
+                opts.bobView = true;
+                check(RenderpearlTerrainAccel.applyEntityCameraEffects(m, ent, opts), "vb cam=1 applies terrain accel bob");
+            } catch (NoClassDefFoundError | ExceptionInInitializerError e) {
+                System.out.println("[Mc264CameraOpsTest] SKIP CameraRenderState/PoseStack (compile-only CP): " + e);
+            }
+
+            // Lifecycle: survives onWorldSwap, cleared by (1,1,1), clearSlot, and reset.
+            Mc264ClientParticles.onWorldSwap();
+            check(Mc264CameraOps.isViewBobbingActive(), "vb survives onWorldSwap");
+            check(Mc264CameraOps.setViewBobbing(2, 1.0f, 1.0f, 1.0f), "vb slot 2 clear");
+            check(Mc264CameraOps.isViewBobbingActive(), "vb slot 1 still active");
+            Mc264ClientParticles.clearSlot(1);
+            check(!Mc264CameraOps.isViewBobbingActive(), "vb cleared by clearSlot");
+            checkNear(Mc264CameraOps.scaleHurtTiltRoll(10.0f), 10.0f, 0.0f, "vb hurt idle after clearSlot");
+            check(Mc264CameraOps.setViewBobbing(3, 0.5f, 0.5f, 0.5f), "vb slot 3 set");
+            Mc264ClientParticles.reset();
+            check(!Mc264CameraOps.isViewBobbingActive(), "vb cleared by reset");
+        } finally {
+            Mc264CameraOps.resetViewBobbing();
+            Mc264CameraOps.resetHurtTilt();
+        }
+    }
     public static void main(String[] args) {
         testCodecs();
         testHurtTiltOverrideAndRotation();
         testFireOverlayOverride();
+        testViewBobbingOverride();
         testProjectionAndCullFov();
         testSmoothCameraSaveRestoreAndSink();
         testEntityPoseCodecTableAndModels();

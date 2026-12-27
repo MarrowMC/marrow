@@ -4312,6 +4312,24 @@ public final class Mc264Hooks {
                     "(Lcom/mojang/math/Axis;F)V"),
                 CAMERA_OPS, "rotateBobHurt",
                 "(Lcom/mojang/blaze3d/vertex/PoseStack;Lcom/mojang/math/Axis;F)V"),
+            // Gpu.set_view_bobbing (#1712): scale camera (renderLevel) and hand (renderItemInHand) bobView independently.
+            Hook.redirectInvoke(
+                "renderLevel", "()V",
+                InvokeMatch.first(
+                    CLS_GAME_RENDERER,
+                    "bobView",
+                    "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V"),
+                CAMERA_OPS, "onBobViewCamera",
+                "(Lnet/minecraft/client/renderer/GameRenderer;Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V"),
+            Hook.redirectInvoke(
+                "renderItemInHand",
+                "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V",
+                InvokeMatch.first(
+                    CLS_GAME_RENDERER,
+                    "bobView",
+                    "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V"),
+                CAMERA_OPS, "onBobViewHand",
+                "(Lnet/minecraft/client/renderer/GameRenderer;Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V"),
             Hook.headVeto(
                 "renderItemInHand",
                 "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V",

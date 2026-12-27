@@ -2753,7 +2753,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_DIMENSION_FLAGS,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 247] = [
+        let mut_ops: [u32; 248] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2840,6 +2840,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_SET_HURT_TILT,
             SYNC_OP_SET_FIRE_OVERLAY,
             SYNC_OP_SET_VOID_DARKNESS_SUPPRESS,
+            SYNC_OP_SET_VIEW_BOBBING,
             SYNC_OP_ENTITY_HITBOXES,
             SYNC_OP_TOOLTIP_SET_OFFSET,
             SYNC_OP_TOOLTIP_SET_MAX_WIDTH,

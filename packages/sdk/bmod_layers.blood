@@ -5749,6 +5749,12 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if !encode_void_darkness_suppress_req(mut req, suppress) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_VOID_DARKNESS_SUPPRESS, req)
     }
+    fn set_view_bobbing(camera: f32, hand: f32, hurt: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_view_bobbing_req(mut req, camera, hand, hurt) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_VIEW_BOBBING, req)
+    }
     fn entity_hitboxes(replace: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return false

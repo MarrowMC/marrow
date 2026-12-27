@@ -56,7 +56,7 @@ public final class Mc264PillarOPr3Test {
 
         checkEq(422, ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW, "SYNC_OP_WORLD_ENTITY_DRAW");
         check(ClientVfxCodec.isClientSyncOp(422), "isClientSyncOp 422");
-        check(!ClientVfxCodec.isClientSyncOp(454), "!isClientSyncOp 454");
+        check(!ClientVfxCodec.isClientSyncOp(455), "!isClientSyncOp 455");
         checkEq(48, ClientVfxCodec.WORLD_ENTITY_INSTANCE_BYTES, "WORLD_ENTITY_INSTANCE_BYTES");
         checkEq(256, ClientVfxCodec.WORLD_ENTITY_MAX_PER_FRAME, "WORLD_ENTITY_MAX_PER_FRAME");
 

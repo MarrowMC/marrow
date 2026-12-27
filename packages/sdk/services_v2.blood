@@ -4378,6 +4378,24 @@ pub shareable service Gpu {
     /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks, dedicated servers, and
     /// remote server-pushed mods).
     fn set_void_darkness_suppress(suppress: bool) -> bool
+    /// Scales vanilla walking view bobbing (separately for the camera and the first-person hand)
+    /// and hurt/death camera tilt for the calling mod slot.
+    ///
+    /// Each multiplier must be finite in `0.0..=2.0` (`-0.0` is normalized to `+0.0`); invalid
+    /// values return `false` without changing the slot's prior entry. Passing `(1.0, 1.0, 1.0)`
+    /// clears the calling slot's entry. Across multiple active mod slots, each component is
+    /// multiplied and clamped to `0.0..=2.0`.
+    ///
+    /// `camera` scales `GameRenderer.bobView` in `renderLevel` (and mod meshes, lines, and
+    /// particles follow the scaled projection automatically), `hand` scales `GameRenderer.bobView`
+    /// in `renderItemInHand`, and `hurt` multiplies `GameRenderer.bobHurt` roll (composing with
+    /// `set_hurt_tilt`). When vanilla's View Bobbing option is off, neither `bobView` call runs.
+    ///
+    /// Retained across same-session dimension swaps; cleared on mod disable, reload, unload,
+    /// quarantine, pack swap, disconnect, client close, and shutdown. Client-only and `.Init`-safe
+    /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks, dedicated servers, and
+    /// remote server-pushed mods).
+    fn set_view_bobbing(camera: f32, hand: f32, hurt: f32) -> bool
     /// Returns `true` when Minecraft's F3+B entity hitboxes (`DebugScreenEntries.ENTITY_HITBOXES`)
     /// are currently enabled in the active client level, and sets whether the calling mod slot
     /// suppresses vanilla's `EntityHitboxDebugRenderer` so the mod can draw its own hitboxes.

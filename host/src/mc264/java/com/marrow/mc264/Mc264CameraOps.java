@@ -369,6 +369,7 @@ public final class Mc264CameraOps {
         Mc264DetachedCamera.reset(mc);
         resetHurtTilt();
         resetFireOverlay();
+        resetViewBobbing();
         this.smoothMode = LodBridgeCodec.SMOOTH_CAMERA_INHERIT;
         this.handHidden = false;
         this.blockOutlineHidden = false;
@@ -424,7 +425,11 @@ public final class Mc264CameraOps {
 
     /** Scales a {@code bobHurt} {@code Axis.ZP} roll angle (in degrees) when an override is active. */
     static float scaleHurtTiltRoll(float degrees) {
-        return hurtTiltActive ? degrees * hurtTiltScale : degrees;
+        if (!bobHurtOverrideActive) {
+            return degrees;
+        }
+        float out = hurtTiltActive ? degrees * hurtTiltScale : degrees;
+        return viewBobbingActive ? out * viewBobHurtScale : out;
     }
 
     /** Returns {@code 0.0f} when an active override sets {@code directional = false}, else {@code hurtDir}. */
@@ -446,10 +451,15 @@ public final class Mc264CameraOps {
         if (pose == null) {
             return;
         }
-        if (hurtTiltActive) {
+        if (bobHurtOverrideActive) {
             if (axis == com.mojang.math.Axis.ZP) {
-                degrees *= hurtTiltScale;
-            } else if (axis == com.mojang.math.Axis.YP && !hurtTiltDirectional) {
+                if (hurtTiltActive) {
+                    degrees *= hurtTiltScale;
+                }
+                if (viewBobbingActive) {
+                    degrees *= viewBobHurtScale;
+                }
+            } else if (axis == com.mojang.math.Axis.YP && hurtTiltActive && !hurtTiltDirectional) {
                 degrees = 0.0f;
             }
         }
@@ -535,6 +545,7 @@ public final class Mc264CameraOps {
             hurtTiltScale = com.marrow.hostcore.ClientVfxCodec.HURT_TILT_DEFAULT_SCALE;
             hurtTiltDirectional = true;
             hurtTiltActive = false;
+            bobHurtOverrideActive = viewBobbingActive && viewBobHurtScale != 1.0f;
         }
     }
 
@@ -549,6 +560,7 @@ public final class Mc264CameraOps {
             hurtTiltDirectional = last.getValue().directional();
             hurtTiltActive = true;
         }
+        bobHurtOverrideActive = hurtTiltActive || (viewBobbingActive && viewBobHurtScale != 1.0f);
     }
 
     // ---- Per-mod-slot first-person fire overlay (Gpu.set_fire_overlay, SYNC_OP_SET_FIRE_OVERLAY = 446) ----
@@ -745,5 +757,194 @@ public final class Mc264CameraOps {
         fireOverlayOffsetY = bestOy;
         fireOverlayAlpha = bestAl;
         fireOverlayActive = true;
+    }
+
+    // ---- Per-mod-slot view/hand/hurt bobbing (Gpu.set_view_bobbing) ----
+
+    private record ViewBobbingEntry(float camera, float hand, float hurt) {}
+
+    // Guarded by HURT_TILT_LOCK so bobHurtOverrideActive stays consistent with hurtTiltActive.
+    private static final java.util.HashMap<Integer, ViewBobbingEntry> VIEW_BOBBING_BY_SLOT =
+        new java.util.HashMap<>();
+    private static volatile float viewBobCameraScale = 1.0f;
+    private static volatile float viewBobHandScale = 1.0f;
+    private static volatile float viewBobHurtScale = 1.0f;
+    private static volatile boolean viewBobbingActive;
+    private static volatile boolean bobHurtOverrideActive;
+
+    /** Returns {@code true} when at least one active mod slot overrides view/hand/hurt bobbing. */
+    static boolean isViewBobbingActive() {
+        return viewBobbingActive;
+    }
+
+    /** Returns the combined camera {@code bobView} multiplier ({@code 1.0f} when idle). */
+    static float activeViewBobCameraScale() {
+        return viewBobbingActive ? viewBobCameraScale : 1.0f;
+    }
+
+    /** Returns the combined hand {@code bobView} multiplier ({@code 1.0f} when idle). */
+    static float activeViewBobHandScale() {
+        return viewBobbingActive ? viewBobHandScale : 1.0f;
+    }
+
+    /** Returns the combined {@code bobHurt} multiplier ({@code 1.0f} when idle). */
+    static float activeViewBobHurtScale() {
+        return viewBobbingActive ? viewBobHurtScale : 1.0f;
+    }
+
+    /**
+     * Redirects {@code GameRenderer.bobView} inside {@code GameRenderer.renderLevel} (only invoked
+     * by vanilla when {@code optionsRenderState.bobView} is {@code true}). Single
+     * {@code volatile boolean} read and zero allocations; bit-for-bit identical to vanilla
+     * {@code 26.4.1} when idle.
+     */
+    public static void onBobViewCamera(
+        net.minecraft.client.renderer.GameRenderer renderer,
+        CameraRenderState cam,
+        com.mojang.blaze3d.vertex.PoseStack pose
+    ) {
+        applyBobView(cam, pose, viewBobbingActive ? viewBobCameraScale : 1.0f);
+    }
+
+    /**
+     * Redirects {@code GameRenderer.bobView} inside {@code GameRenderer.renderItemInHand} (only
+     * invoked by vanilla when {@code optionsRenderState.bobView} is {@code true}). Single
+     * {@code volatile boolean} read and zero allocations; bit-for-bit identical to vanilla
+     * {@code 26.4.1} when idle.
+     */
+    public static void onBobViewHand(
+        net.minecraft.client.renderer.GameRenderer renderer,
+        CameraRenderState cam,
+        com.mojang.blaze3d.vertex.PoseStack pose
+    ) {
+        applyBobView(cam, pose, viewBobbingActive ? viewBobHandScale : 1.0f);
+    }
+
+    private static void applyBobView(
+        CameraRenderState cam,
+        com.mojang.blaze3d.vertex.PoseStack pose,
+        float scale
+    ) {
+        if (cam == null || pose == null || scale == 0.0f) {
+            return;
+        }
+        var ent = cam.entityRenderState;
+        if (ent == null || !ent.isPlayer) {
+            return;
+        }
+        float walk = ent.backwardsInterpolatedWalkDistance;
+        float bob = scale == 1.0f ? ent.bob : ent.bob * scale;
+        float wp = walk * (float) Math.PI;
+        pose.translate(
+            net.minecraft.util.Mth.sin(wp) * bob * 0.5f,
+            -Math.abs(net.minecraft.util.Mth.cos(wp) * bob),
+            0.0f);
+        pose.rotateDegrees(com.mojang.math.Axis.ZP, net.minecraft.util.Mth.sin(wp) * bob * 3.0f);
+        pose.rotateDegrees(com.mojang.math.Axis.XP, Math.abs(net.minecraft.util.Mth.cos(wp - 0.2f) * bob) * 5.0f);
+    }
+
+    /** Handles {@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_SET_VIEW_BOBBING} (16-byte LE request, 1-byte bool reply). */
+    static int syncSetViewBobbing(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        int reqLen = com.marrow.hostcore.ClientVfxCodec.SET_VIEW_BOBBING_SYNC_BYTES;
+        if (in == null || inLen != reqLen || in.length < reqLen
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        float camera = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 4));
+        float hand = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 8));
+        float hurt = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 12));
+        out[0] = (byte) (setViewBobbing(slot, camera, hand, hurt) ? 1 : 0);
+        return 1;
+    }
+
+    static boolean setViewBobbing(int slot, float camera, float hand, float hurt) {
+        if (slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.HURT_TILT_MAX_MOD_SLOTS
+            || !com.marrow.hostcore.ClientVfxCodec.isValidViewBobbing(camera, hand, hurt)) {
+            return false;
+        }
+        float c = camera == 0.0f ? 0.0f : camera;
+        float h = hand == 0.0f ? 0.0f : hand;
+        float u = hurt == 0.0f ? 0.0f : hurt;
+        Integer key = Integer.valueOf(slot);
+        if (com.marrow.hostcore.ClientVfxCodec.isViewBobbingClear(c, h, u)) {
+            if (!viewBobbingActive) {
+                return true;
+            }
+            synchronized (HURT_TILT_LOCK) {
+                if (VIEW_BOBBING_BY_SLOT.remove(key) != null) {
+                    recomputeViewBobbingLocked();
+                }
+            }
+            return true;
+        }
+        synchronized (HURT_TILT_LOCK) {
+            VIEW_BOBBING_BY_SLOT.put(key, new ViewBobbingEntry(c, h, u));
+            recomputeViewBobbingLocked();
+        }
+        return true;
+    }
+
+    static void clearViewBobbingSlot(int slot) {
+        if (!viewBobbingActive || slot < 0
+            || slot >= com.marrow.hostcore.ClientVfxCodec.HURT_TILT_MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (HURT_TILT_LOCK) {
+            if (VIEW_BOBBING_BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                recomputeViewBobbingLocked();
+            }
+        }
+    }
+
+    static void resetViewBobbing() {
+        if (!viewBobbingActive) {
+            return;
+        }
+        synchronized (HURT_TILT_LOCK) {
+            VIEW_BOBBING_BY_SLOT.clear();
+            viewBobCameraScale = 1.0f;
+            viewBobHandScale = 1.0f;
+            viewBobHurtScale = 1.0f;
+            viewBobbingActive = false;
+            bobHurtOverrideActive = hurtTiltActive;
+        }
+    }
+
+    private static float clampViewBobProd(boolean zero, double prod) {
+        if (zero || prod <= 0.0) return 0.0f;
+        if (prod >= 2.0) return 2.0f;
+        return (float) prod;
+    }
+
+    private static void recomputeViewBobbingLocked() {
+        if (VIEW_BOBBING_BY_SLOT.isEmpty()) {
+            viewBobCameraScale = 1.0f;
+            viewBobHandScale = 1.0f;
+            viewBobHurtScale = 1.0f;
+            viewBobbingActive = false;
+            bobHurtOverrideActive = hurtTiltActive;
+            return;
+        }
+        boolean cz = false;
+        boolean hz = false;
+        boolean uz = false;
+        double cp = 1.0;
+        double hp = 1.0;
+        double up = 1.0;
+        for (ViewBobbingEntry e : VIEW_BOBBING_BY_SLOT.values()) {
+            if (e.camera() == 0.0f) cz = true; else cp *= e.camera();
+            if (e.hand() == 0.0f) hz = true; else hp *= e.hand();
+            if (e.hurt() == 0.0f) uz = true; else up *= e.hurt();
+        }
+        viewBobCameraScale = clampViewBobProd(cz, cp);
+        viewBobHandScale = clampViewBobProd(hz, hp);
+        viewBobHurtScale = clampViewBobProd(uz, up);
+        viewBobbingActive = true;
+        bobHurtOverrideActive = hurtTiltActive || viewBobHurtScale != 1.0f;
     }
 }

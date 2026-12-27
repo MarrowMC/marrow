@@ -642,3 +642,54 @@ test "issue_1639_set_void_darkness_suppress_codec_and_sim_host" {
     assert !sim_void_darkness_suppressed(s)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_view_bobbing_codec_zero_alloc() -> bool {
+    let buf: [u8; 12] = [0u8; 12]
+    let short: [u8; 11] = [0u8; 11]
+    if encode_view_bobbing_req(mut short, 1.0f32, 1.0f32, 1.0f32) { return false }
+    if encode_view_bobbing_req(mut buf, std.f32.from_bits(0x7FC0_0000u32), 1.0f32, 1.0f32) { return false }
+    if encode_view_bobbing_req(mut buf, -0.01f32, 1.0f32, 1.0f32) { return false }
+    if encode_view_bobbing_req(mut buf, 1.0f32, 2.01f32, 1.0f32) { return false }
+    if encode_view_bobbing_req(mut buf, 1.0f32, 1.0f32, std.f32.from_bits(0x7F80_0000u32)) { return false }
+    if !encode_view_bobbing_req(mut buf, -0.0f32, 0.5f32, 2.0f32) { return false }
+    if wire.get_u32_le(buf, 0u64) != 0u32 { return false }
+    if decode_view_bobbing_req(buf) != .Some((0.0f32, 0.5f32, 2.0f32)) { return false }
+    decode_view_bobbing_req(short).is_none()
+}
+
+test "issue_1712_set_view_bobbing_codec_and_sim_host" {
+    assert VIEW_BOBBING_REQ_WIRE_BYTES == 12u64
+    assert check_view_bobbing_codec_zero_alloc()
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    assert sim_view_bobbing(s) == (1.0f32, 1.0f32, 1.0f32)
+    provide { SimHost(s) } {
+        assert Gpu.set_view_bobbing(0.5f32, 1.5f32, 0.5f32)
+        assert sim_view_bobbing(s) == (0.5f32, 1.5f32, 0.5f32)
+        // Invalid call preserves prior entry.
+        assert !Gpu.set_view_bobbing(2.5f32, 1.0f32, 1.0f32)
+        assert !Gpu.set_view_bobbing(std.f32.from_bits(0x7FC0_0000u32), 1.0f32, 1.0f32)
+        assert sim_view_bobbing(s) == (0.5f32, 1.5f32, 0.5f32)
+        // Multi-slot product clamped to 0.0..=2.0.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Gpu.set_view_bobbing(0.5f32, 2.0f32, 0.0f32)
+        assert sim_view_bobbing(s) == (0.25f32, 2.0f32, 0.0f32)
+        // Clear slot 2 restores slot 0.
+        assert Gpu.set_view_bobbing(1.0f32, 1.0f32, 1.0f32)
+        assert sim_view_bobbing(s) == (0.5f32, 1.5f32, 0.5f32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 0u16 })
+        assert Gpu.set_view_bobbing(1.0f32, 1.0f32, 1.0f32)
+        assert sim_view_bobbing(s) == (1.0f32, 1.0f32, 1.0f32)
+        // Server domain and missing .Render denied.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Gpu.set_view_bobbing(0.0f32, 1.0f32, 1.0f32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.active_state_domain = STATE_DOMAIN_CLIENT
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.set_view_bobbing(0.0f32, 1.0f32, 1.0f32)
+    }
+    sim_clear_view_bobbing(s)
+    assert sim_view_bobbing(s) == (1.0f32, 1.0f32, 1.0f32)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

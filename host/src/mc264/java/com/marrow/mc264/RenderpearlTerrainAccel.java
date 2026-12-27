@@ -1047,7 +1047,7 @@ public final class RenderpearlTerrainAccel {
         float eps = BASE_BUCKET_EPS;
         if (opts.bobView && cam != null && cam.entityRenderState != null
             && cam.entityRenderState.isPlayer) {
-            float bob = Math.abs(cam.entityRenderState.bob);
+            float bob = Math.abs(cam.entityRenderState.bob) * Mc264CameraOps.activeViewBobCameraScale();
             if (bob > 0.0f) {
                 eps += 1.2f * bob;
             }
@@ -2558,14 +2558,16 @@ public final class RenderpearlTerrainAccel {
             }
         }
         if (opts.bobView && ent.isPlayer && ent.bob != 0.0f) {
-            float bob = ent.bob;
-            float wp = ent.backwardsInterpolatedWalkDistance * (float) Math.PI;
-            float s = Mth.sin(wp);
-            float c = Mth.cos(wp);
-            proj.translate(s * bob * 0.5f, -Math.abs(c * bob), 0.0f);
-            proj.rotateZ(s * bob * 3.0f * DEG_TO_RAD);
-            proj.rotateX(Math.abs(Mth.cos(wp - 0.2f) * bob) * 5.0f * DEG_TO_RAD);
-            applied = true;
+            float bob = ent.bob * Mc264CameraOps.activeViewBobCameraScale();
+            if (bob != 0.0f) {
+                float wp = ent.backwardsInterpolatedWalkDistance * (float) Math.PI;
+                float s = Mth.sin(wp);
+                float c = Mth.cos(wp);
+                proj.translate(s * bob * 0.5f, -Math.abs(c * bob), 0.0f);
+                proj.rotateZ(s * bob * 3.0f * DEG_TO_RAD);
+                proj.rotateX(Math.abs(Mth.cos(wp - 0.2f) * bob) * 5.0f * DEG_TO_RAD);
+                applied = true;
+            }
         }
         return applied;
     }
