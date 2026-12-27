@@ -20244,7 +20244,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-895.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5124F10C1FE61A83L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1588: prior 895-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 251, "i1588: at least 251 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-897.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9624B11E33DA189FL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1600: prior 897-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 252, "i1600: at least 252 compatible ABI v4 hashes");
         checkEq(922, ServerPolicyCodec.SYNC_OP_GAME_EVENT_LISTEN, "i1588: listen");
         checkEq(923, ServerPolicyCodec.SYNC_OP_GAME_EVENTS, "i1588: poll");
         checkEq(546, CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH, "i1602: SYNC_OP_ENTITY_MAX_HEALTH == 546");

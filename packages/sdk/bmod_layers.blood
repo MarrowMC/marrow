@@ -7179,6 +7179,17 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_u64_le(mut req, 0u64, entity.bits)
         ai.EntityId { bits: bmod_call_u64(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_TARGET, req) }
     }
+    fn player_score(player_id: u32) -> i32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || player_id == 0u32 { return 0i32 }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        let resp: [u8; 4] = [0u8; 4]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_SCORE, req, mut resp) else {
+            return 0i32
+        }
+        if n < 4u64 { return 0i32 }
+        wire.get_i32_le(resp, 0u64)
+    }
     fn trade_price_offers(mut out: [TradePriceOffer]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.len() == 0u64 {
             return 0u32

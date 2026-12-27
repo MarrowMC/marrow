@@ -6364,6 +6364,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_target_locked(st, entity)
         })
     }
+    fn player_score(player_id: u32) -> i32 {
+        if player_id == 0u32 { return 0i32 }
+        std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return 0i32 }
+            sim_player_score_locked(st, player_id)
+        })
+    }
     fn trade_price_offers(mut out: [TradePriceOffer]) -> u32 {
         if out.len() == 0u64 { return 0u32 }
         let max_o: u64 = TRADE_PRICE_MAX_OFFERS.to_u64()

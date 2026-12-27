@@ -567,6 +567,17 @@ pub fn sim_set_player_score(s: std.sync.Shared<std.sync.Mutex<SimState>>, player
     })
 }
 
+/// Fixed request wire size in bytes for `OP_WR_PLAYER_SCORE` (`player_id: u32` LE).
+pub const PLAYER_SCORE_REQ_WIRE_BYTES: u64 = 4u64
+/// Fixed response wire size in bytes for `OP_WR_PLAYER_SCORE` (`score: i32` LE).
+pub const PLAYER_SCORE_RESP_WIRE_BYTES: u64 = 4u64
+
+/// Locked `SimHost` implementation of `WorldRead.player_score` (`0` for `player_id == 0` or unset).
+pub fn sim_player_score_locked(st: SimState, player_id: u32) -> i32 {
+    if player_id == 0u32 { return 0i32 }
+    st.xp.player_scores.lookup(player_id) ?? 0i32
+}
+
 /// Returns the simulated `Player.getScore()` for `player_id` on `s` (`0` when unset).
 pub fn sim_player_score(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> i32 {
     std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {

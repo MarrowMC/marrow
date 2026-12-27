@@ -41,12 +41,14 @@ public final class Mc264PillarPPr4Test {
         testVillagerOffersContract();
         testAnimalBreedContract();
         testVillagerReleasePoisContract();
+        testPlayerScoreContract();
         if (hasRuntimeCp()) {
             EntityNavBootstrapChecks.run();
             TradePricesBootstrapChecks.run();
             VillagerOffersBootstrapChecks.run();
             AnimalBreedBootstrapChecks.run();
             VillagerReleasePoisBootstrapChecks.run();
+            PlayerScoreBootstrapChecks.run();
         }
         testFireworkBurstGuardsAndBudgets();
         if (hasBootstrapRuntimeDeps()) {
@@ -1545,6 +1547,118 @@ public final class Mc264PillarPPr4Test {
             rf.setAccessible(true);
             rf.set(vill, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
             check(!Mc264VillagerPoi.applyVillagerReleasePois(vill), "i1598/bs: removed rejected");
+        }
+    }
+
+    private static void testPlayerScoreContract() {
+        checkEq(547, CombatEntityCodec.SYNC_OP_PLAYER_SCORE, "i1600: 547");
+        check(CombatEntityCodec.isCombatEntitySyncOp(547), "i1600: in range");
+        checkEq(4, CombatEntityCodec.PLAYER_SCORE_REQ_BYTES, "i1600: req bytes");
+        checkEq(4, CombatEntityCodec.PLAYER_SCORE_RESP_BYTES, "i1600: resp bytes");
+        int op = CombatEntityCodec.SYNC_OP_PLAYER_SCORE;
+        byte[] in = new byte[4];
+        byte[] out = new byte[4];
+        PlayerOpsCodec.putLe32(in, 0, 7);
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, op, null, 4, out, 4), "i1600: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, op, in, 3, out, 4), "i1600: short in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityCombat.handleSyncCall(null, null, op, in, 4, out, 3), "i1600: short out");
+        checkEq(4, Mc264EntityCombat.handleSyncCall(null, null, op, in, 4, out, 4), "i1600: null srv");
+        checkEq(0, PlayerOpsCodec.le32(out, 0), "i1600: null srv 0");
+        checkEq(0, Mc264XpOps.readPlayerScore(null), "i1600: read null 0");
+        try (var is = Mc264PillarPPr4Test.class.getResourceAsStream("/com/marrow/mc264/Mc264XpOps.class")) {
+            check(is != null, "i1600: class present");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            int audited = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if ((!"syncPlayerScore".equals(mn) && !"readPlayerScore".equals(mn)) || mm.code().isEmpty()) continue;
+                audited++;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        String name = ii.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1600: no reflect in " + mn);
+                        check(!owner.startsWith("java/lang/invoke/"), "i1600: no invoke in " + mn);
+                        check(!owner.startsWith("net/minecraft/client/"), "i1600: no client in " + mn);
+                        check(!"isDeadOrDying".equals(name), "i1600: must not reject isDeadOrDying");
+                        check(!"isAlive".equals(name), "i1600: must not reject !isAlive");
+                    }
+                }
+            }
+            checkEq(2, audited, "i1600: audited 2 methods");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("i1600: read classfile failed", ex);
+        }
+    }
+
+    /** Lazy full-runtime check verifying readPlayerScore works on dead/dying players and rejects removed/disconnected/synthetic. */
+    private static final class PlayerScoreBootstrapChecks {
+        private static Class<?> defineScorePlayer(String name, boolean synth) throws Exception {
+            var desc = java.lang.constant.ClassDesc.of(name);
+            var cdInt = java.lang.constant.ConstantDescs.CD_int;
+            var cdBool = java.lang.constant.ConstantDescs.CD_boolean;
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer"));
+                if (synth) {
+                    cb.withInterfaceSymbols(java.lang.constant.ClassDesc.of("com.marrow.mc264.Mc264FakePlayer$SynthAccess"));
+                    cb.withMethodBody("marrow$setAttackStrengthTicker",
+                        java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"),
+                        java.lang.classfile.ClassFile.ACC_PUBLIC, c -> c.return_());
+                }
+                cb.withField("testScore", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("testDisc", cdBool, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("getScore", java.lang.constant.MethodTypeDesc.ofDescriptor("()I"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(desc, "testScore", cdInt).ireturn());
+                cb.withMethodBody("hasDisconnected", java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(desc, "testDisc", cdBool).ireturn());
+                cb.withMethodBody("isDeadOrDying", java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC, c -> c.iconst_1().ireturn());
+                cb.withMethodBody("isAlive", java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC, c -> c.iconst_0().ireturn());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+        static void run() {
+            try { runChecked(); } catch (Exception ex) { throw new AssertionError("i1600: bootstrap failed", ex); }
+        }
+        private static void runChecked() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            var uf = uc.getDeclaredField("theUnsafe"); uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = uc.getMethod("allocateInstance", Class.class);
+            var conn = (net.minecraft.server.network.ServerGamePacketListenerImpl)
+                alloc.invoke(unsafe, net.minecraft.server.network.ServerGamePacketListenerImpl.class);
+            Class<?> pCls = defineScorePlayer("com.marrow.mc264.I1600ScorePlayer", false);
+            Class<?> sCls = defineScorePlayer("com.marrow.mc264.I1600SynthPlayer", true);
+            var sp = (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, pCls);
+            pCls.getField("testScore").setInt(sp, 12345);
+            // Null connection -> 0.
+            checkEq(0, Mc264XpOps.readPlayerScore(sp), "i1600/bs: null conn 0");
+            // Connected, dead/dying (inside .PlayerDeath) -> 12345!
+            sp.connection = conn;
+            checkEq(12345, Mc264XpOps.readPlayerScore(sp), "i1600/bs: dead/dying returns score");
+            // Disconnected -> 0.
+            pCls.getField("testDisc").setBoolean(sp, true);
+            checkEq(0, Mc264XpOps.readPlayerScore(sp), "i1600/bs: disconnected 0");
+            pCls.getField("testDisc").setBoolean(sp, false);
+            // Removed -> 0.
+            var rf = net.minecraft.world.entity.Entity.class.getDeclaredField("removalReason");
+            rf.setAccessible(true);
+            rf.set(sp, net.minecraft.world.entity.Entity.RemovalReason.KILLED);
+            checkEq(0, Mc264XpOps.readPlayerScore(sp), "i1600/bs: removed 0");
+            // Synthetic -> 0.
+            var syn = (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, sCls);
+            syn.connection = conn;
+            sCls.getField("testScore").setInt(syn, 999);
+            checkEq(0, Mc264XpOps.readPlayerScore(syn), "i1600/bs: synthetic 0");
         }
     }
 

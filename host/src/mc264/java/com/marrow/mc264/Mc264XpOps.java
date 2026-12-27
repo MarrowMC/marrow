@@ -228,4 +228,53 @@ final class Mc264XpOps {
         PlayerOpsCodec.putLe32(out, 0, next);
         return CombatEntityCodec.PLAYER_ADD_XP_EX_RESP_BYTES;
     }
+
+    /**
+     * Synchronous server-thread handler for {@link CombatEntityCodec#SYNC_OP_PLAYER_SCORE}
+     * ({@code WorldRead.player_score}, {@code 4 B: player_id:u32 -> 4 B: score:i32}).
+     * Intentionally does not reject {@code isDeadOrDying()} so mods can read the score inside
+     * {@code .PlayerDeath}. Returns {@code 0} for missing, removed, disconnected, or synthetic
+     * players.
+     */
+    static int syncPlayerScore(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.PLAYER_SCORE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < CombatEntityCodec.PLAYER_SCORE_RESP_BYTES
+            || out.length < CombatEntityCodec.PLAYER_SCORE_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (srv == null || !srv.isSameThread() || adapter == null) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return CombatEntityCodec.PLAYER_SCORE_RESP_BYTES;
+        }
+        int playerId = PlayerOpsCodec.le32(in, 0);
+        if (playerId == 0) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return CombatEntityCodec.PLAYER_SCORE_RESP_BYTES;
+        }
+        ServerPlayer sp = adapter.findServerPlayerOnThread(playerId);
+        PlayerOpsCodec.putLe32(out, 0, readPlayerScore(sp));
+        return CombatEntityCodec.PLAYER_SCORE_RESP_BYTES;
+    }
+
+    /**
+     * Reads {@link ServerPlayer#getScore()} for a present, non-removed, connected, non-synthetic
+     * {@link ServerPlayer} without rejecting dead or dying players (so {@code .PlayerDeath} works).
+     * Package-private for tests.
+     */
+    static int readPlayerScore(ServerPlayer sp) {
+        if (sp == null || sp.isRemoved() || sp.connection == null || sp.hasDisconnected()
+            || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return 0;
+        }
+        return sp.getScore();
+    }
 }

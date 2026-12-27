@@ -150,6 +150,12 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_VILLAGER_RELEASE_POIS = 545;
     /** Exact request byte length for {@link #SYNC_OP_VILLAGER_RELEASE_POIS} ({@code entity: u64} LE). */
     public static final int VILLAGER_RELEASE_POIS_REQ_BYTES = 8;
+    /** Server-only, read-only: read a present {@code ServerPlayer}'s {@code Player.getScore()} (4 B -> 4 B i32; works during {@code .PlayerDeath}). */
+    public static final int SYNC_OP_PLAYER_SCORE = 547;
+    /** Exact request byte length for {@link #SYNC_OP_PLAYER_SCORE} ({@code player_id: u32} LE). */
+    public static final int PLAYER_SCORE_REQ_BYTES = 4;
+    /** Exact response byte length for {@link #SYNC_OP_PLAYER_SCORE} ({@code score: i32} LE). */
+    public static final int PLAYER_SCORE_RESP_BYTES = 4;
     /** Maximum UTF-8 byte length of the active {@code .ChatMessage} signed text. */
     public static final int CHAT_MESSAGE_TEXT_MAX_BYTES = 1_024;
     /** Fixed reply header byte length for {@link #SYNC_OP_CHAT_MESSAGE_TEXT} ({@code total_len: i32} LE). */

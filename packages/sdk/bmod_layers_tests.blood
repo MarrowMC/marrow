@@ -1756,6 +1756,13 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x07DBu32 => {
+            if in_bytes.len() != PLAYER_SCORE_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
+            let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
+            wire.put_i32_le(mut out, 0u64, if pid == 7u32 { 4321i32 } else { 0i32 })
+            mock_finish(lm, 4u64)
+        },
         0x07D2u32 => {
             if in_bytes.len() != TRADE_PRICE_OFFERS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             let max_o: u32 = wire.get_u32_le(in_bytes, 0u64)
@@ -12488,5 +12495,33 @@ test "issue_1588_bmod_game_events_wire_and_gates" {
             assert !WorldRead.game_event_listen(3u64, 0i32, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 8.0f32, 0u32)
         }
         assert mock_call_count(s) == before
+    }
+}
+
+test "issue_1600_bmod_player_score_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_CORE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
+            assert WorldRead.player_score(7u32) == 4321i32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_SCORE)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 4u64 && wire.get_u32_le(req.view_of(), 0u64) == 7u32
+            assert WorldRead.player_score(99u32) == 0i32
+            let before: u64 = mock_call_count(s)
+            assert WorldRead.player_score(0u32) == 0i32
+            assert mock_call_count(s) == before
+        }
+        let denied: VtableCallCtx = VtableCallCtx { vtable_addr: ctx_wr.vtable_addr, host_ctx: 0u64, mod_slot: 321u32, granted_caps: abi_vtable.SVC_BIT_WORLD_READ }
+        provide { marrow.WorldRead = BmodWorldReadLayer(denied) } {
+            assert WorldRead.player_score(7u32) == 0i32
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.player_score(7u32) == 0i32
+        }
+        assert mock_call_count(s) == before_no
     }
 }

@@ -373,6 +373,7 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_MENU_DATA), "player_menu_data routed to hostCall");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "entity_navigation routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_TRADE_PRICE_OFFERS), "trade_price_offers routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_PLAYER_SCORE), "player_score routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF), "trade_set_price_diff routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_VILLAGER_ROLL_OFFERS), "villager_roll_offers routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_VILLAGER_SET_OFFERS), "villager_set_offers routed to combatEntity");
@@ -639,6 +640,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_PLAYER_MENU_SLOT_GET"), "player_menu_slot_get must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_NAVIGATION"), "entity_navigation must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_TRADE_PRICE_OFFERS"), "trade_price_offers must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_PLAYER_SCORE"), "player_score must stay read-only");
         check(mutatingOps.contains("SYNC_OP_TRADE_SET_PRICE_DIFF"), "trade_set_price_diff must be mutating");
         check(mutatingOps.contains("SYNC_OP_VILLAGER_ROLL_OFFERS"), "villager_roll_offers must be mutating");
         check(mutatingOps.contains("SYNC_OP_VILLAGER_SET_OFFERS"), "villager_set_offers must be mutating");

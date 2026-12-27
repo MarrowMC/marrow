@@ -5075,6 +5075,14 @@ pub shareable service WorldRead {
     /// Returns `0` outside `.TradePrices` or when `out` is empty. Server-only: calling from a live
     /// client hook or `remote_session` is denied on the vtable (`SVC_ERR_DENIED`) and returns `0`.
     fn trade_price_offers(mut out: [TradePriceOffer]) -> u32
+    /// Returns a present `ServerPlayer`'s `Player.getScore()` (the number shown as "Score" on the
+    /// death screen, distinct from total XP once levels are spent).
+    ///
+    /// Works inside `.PlayerDeath` (does not reject dead or dying players). Returns `0` for
+    /// `player_id == 0` or an unknown, removed, disconnected, or synthetic player. Server-only:
+    /// calling from a live client hook or `remote_session` is denied on the vtable
+    /// (`SVC_ERR_DENIED`) and returns `0`. Seed offline with `sim_set_player_score`.
+    fn player_score(player_id: u32) -> i32
     /// Returns the active `XpOrbEvent` during `HOOK_XP_ORB`, or `.None` outside `HOOK_XP_ORB`.
     fn xp_orb_event() -> Option<XpOrbEvent>
     /// Reads live `ExperienceOrb` `value`, `count`, `age`, and `health` for `entity`.

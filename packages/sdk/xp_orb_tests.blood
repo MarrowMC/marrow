@@ -199,3 +199,26 @@ test "issue_1384_player_add_xp_ex_codec_and_sim_host" {
         assert WorldWrite.player_add_xp_ex(pid, 50i32, XP_KEEP_SCORE) == 0i32
     }
 }
+
+test "issue_1600_player_score_sim_host_and_xp_ex" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pid: u32 = 7u32
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    sim_set_player_score(s, pid, 500i32)
+    provide { SimHost(s) } {
+        assert WorldRead.player_score(pid) == 500i32
+        assert WorldRead.player_score(0u32) == 0i32
+        assert WorldRead.player_score(999u32) == 0i32
+        let _ = WorldWrite.player_add_xp_ex(pid, 25i32, XP_FLAG_NONE)
+        assert WorldRead.player_score(pid) == 525i32
+        let _ = WorldWrite.player_add_xp_ex(pid, -10i32, XP_KEEP_SCORE)
+        assert WorldRead.player_score(pid) == 525i32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_READ)
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.player_score(pid) == 0i32
+    }
+}
