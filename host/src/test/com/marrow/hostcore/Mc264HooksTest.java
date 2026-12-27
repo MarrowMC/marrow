@@ -10212,13 +10212,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 318,
-            "expected 318 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 319,
+            "expected 319 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 319,
-            "expected 319 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 320,
+            "expected 320 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 320, "expected 320 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 321, "expected 321 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, true), "dedicated server skips DeathScreen");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_DEATH_SCREEN, false).size() == 2, "DeathScreen has 2 client hooks");
@@ -10413,6 +10413,10 @@ public final class Mc264HooksTest {
             "base client targets PictureInPictureRenderer");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PICTURE_IN_PICTURE_RENDERER, true),
             "dedicated server skips PictureInPictureRenderer");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SUBMIT_NODE_COLLECTION, false, false, false),
+            "base client targets SubmitNodeCollection");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SUBMIT_NODE_COLLECTION, true),
+            "dedicated server skips SubmitNodeCollection");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREEN_EFFECT_RENDERER, false, false, false),
             "base client targets ScreenEffectRenderer");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREEN_EFFECT_RENDERER, true),
@@ -14977,6 +14981,19 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 BeaconScreen.init redirects List.get and lays out buttons: " + bsInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 BeaconScreen");
+                    } else if (Mc264Hooks.CLS_SUBMIT_NODE_COLLECTION.equals(internal)) {
+                        Set<String> sntInv = methodInvokes(
+                            patched,
+                            "submitNameTag",
+                            "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/world/phys/Vec3;ILnet/minecraft/network/chat/Component;ZILnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
+                        check(sntInv.contains(Mc264Hooks.ENTITY_GLOW + ".filterNameTagBackgroundOpacity")
+                                && !sntInv.contains("net/minecraft/client/renderer/state/OptionsRenderState.getBackgroundOpacity"),
+                            "i1752: patched 26.4.1 SubmitNodeCollection.submitNameTag redirects getBackgroundOpacity: " + sntInv);
+                        check(sntInv.contains(Mc264Hooks.ENTITY_GLOW + ".createNameTagSubmit")
+                                && !sntInv.contains(Mc264Hooks.CLS_SUBMIT_NODE_COLLECTION + ".nameTag"),
+                            "i1752: patched 26.4.1 SubmitNodeCollection.submitNameTag redirects all nameTag calls: " + sntInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 SubmitNodeCollection");
                     } else if (Mc264Hooks.CLS_SCREEN_EFFECT_RENDERER.equals(internal)) {
                         check(invokesBefore(patched, "submitFire",
                                 "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;)V",

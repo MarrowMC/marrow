@@ -287,6 +287,8 @@ public final class Mc264Hooks {
         "net/minecraft/client/renderer/debug/EntityHitboxDebugRenderer";
     public static final String CLS_SCREEN_EFFECT_RENDERER =
         "net/minecraft/client/renderer/ScreenEffectRenderer";
+    public static final String CLS_SUBMIT_NODE_COLLECTION =
+        "net/minecraft/client/renderer/SubmitNodeCollection";
     public static final String CLS_DEBUG_SCREEN_OVERLAY =
         "net/minecraft/client/gui/components/DebugScreenOverlay";
     public static final String CLS_DEBUG_COLUMN =
@@ -5342,6 +5344,27 @@ public final class Mc264Hooks {
             Hook.head("rebuildCurrentList", "()V",
                 DEBUG_SCREEN, "onBeforeRebuildEntryList", "(Ljava/util/Map;)V",
                 Arg.field(CLS_DEBUG_SCREEN_ENTRY_LIST, "allStatuses", "Ljava/util/Map;"))
+        )),
+        // Gpu.set_name_tag_style (#1752): name-tag-only background opacity and NORMAL-pass drop shadow.
+        Map.entry(CLS_SUBMIT_NODE_COLLECTION, List.of(
+            Hook.redirectInvoke(
+                "submitNameTag",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/world/phys/Vec3;ILnet/minecraft/network/chat/Component;ZILnet/minecraft/client/renderer/state/level/CameraRenderState;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/renderer/state/OptionsRenderState",
+                    "getBackgroundOpacity",
+                    "(F)F"),
+                ENTITY_GLOW, "filterNameTagBackgroundOpacity",
+                "(Lnet/minecraft/client/renderer/state/OptionsRenderState;F)F"),
+            Hook.redirectInvoke(
+                "submitNameTag",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/world/phys/Vec3;ILnet/minecraft/network/chat/Component;ZILnet/minecraft/client/renderer/state/level/CameraRenderState;)V",
+                InvokeMatch.all(
+                    CLS_SUBMIT_NODE_COLLECTION,
+                    "nameTag",
+                    "(Lorg/joml/Matrix4f;FFLnet/minecraft/util/FormattedCharSequence;IIILnet/minecraft/client/gui/Font$DisplayMode;)Lnet/minecraft/client/renderer/feature/TextFeatureRenderer$Submit;"),
+                ENTITY_GLOW, "createNameTagSubmit",
+                "(Lorg/joml/Matrix4f;FFLnet/minecraft/util/FormattedCharSequence;IIILnet/minecraft/client/gui/Font$DisplayMode;)Lnet/minecraft/client/renderer/feature/TextFeatureRenderer$Submit;")
         )),
         Map.entry(CLS_SCREEN_EFFECT_RENDERER, List.of(
             Hook.headVeto(

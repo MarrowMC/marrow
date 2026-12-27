@@ -158,6 +158,28 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_VIEW_BOBBING = 454;
     /** Set or clear one mod slot's third-person own-name-tag flag ({@code Gpu.set_own_name_tag}). */
     public static final int SYNC_OP_SET_OWN_NAME_TAG = 455;
+    /** Set or clear one mod slot's name-tag style override ({@code Gpu.set_name_tag_style}). */
+    public static final int SYNC_OP_SET_NAME_TAG_STYLE = 456;
+    /** Fixed byte size of a {@link #SYNC_OP_SET_NAME_TAG_STYLE} request ({@code slot: u32, background_alpha: f32, flags: u32}). */
+    public static final int SET_NAME_TAG_STYLE_SYNC_BYTES = 12;
+    /** Sentinel {@code background_alpha} keeping the player's own Text Background setting. */
+    public static final float NAME_TAG_BG_INHERIT = -1.0f;
+    /** {@code Gpu.set_name_tag_style} flag: draw the normal (non-see-through) copy with a drop shadow. */
+    public static final int NAME_TAG_SHADOW = 1;
+    /** Bitmask of all valid {@code Gpu.set_name_tag_style} flags. */
+    public static final int NAME_TAG_STYLE_FLAGS_MASK = NAME_TAG_SHADOW;
+
+    /** Returns {@code true} when {@code backgroundAlpha} is {@code -1.0f} or finite in {@code [0, 1]} and {@code flags} has no unknown bits. */
+    public static boolean isValidNameTagStyle(float backgroundAlpha, int flags) {
+        return Float.isFinite(backgroundAlpha)
+            && (backgroundAlpha == NAME_TAG_BG_INHERIT || (backgroundAlpha >= 0.0f && backgroundAlpha <= 1.0f))
+            && (flags & ~NAME_TAG_STYLE_FLAGS_MASK) == 0;
+    }
+
+    /** Returns {@code true} when {@code (backgroundAlpha, flags)} is the neutral {@code (-1.0f, 0)} clear sentinel. */
+    public static boolean isNameTagStyleClear(float backgroundAlpha, int flags) {
+        return backgroundAlpha == NAME_TAG_BG_INHERIT && flags == 0;
+    }
     /** Fixed byte size of a {@link #SYNC_OP_SET_OWN_NAME_TAG} request ({@code slot: u32, shown: u8, pad: u8[3]}). */
     public static final int SET_OWN_NAME_TAG_SYNC_BYTES = 8;
     /** Fixed byte size of a {@link #SYNC_OP_SET_VIEW_BOBBING} request ({@code slot: u32, camera: f32, hand: f32, hurt: f32}). */
@@ -387,7 +409,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_OWN_NAME_TAG);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_NAME_TAG_STYLE);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

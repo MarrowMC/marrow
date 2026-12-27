@@ -4429,6 +4429,25 @@ pub shareable service Gpu {
     /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks, dedicated servers, and
     /// remote server-pushed mods).
     fn set_own_name_tag(shown: bool) -> bool
+    /// Styles all rendered entity name tags on this client for the calling mod slot without
+    /// changing chat, subtitles, or text displays, and without revealing hidden, sneaking, or
+    /// invisible name tags.
+    ///
+    /// `background_alpha` must be `NAME_TAG_BG_INHERIT` (`-1.0`, keeps the player's own Text
+    /// Background setting) or finite in `0.0..=1.0` (replaces it for name tags only; `-0.0` is
+    /// normalized to `+0.0`). `flags` accepts `NAME_TAG_SHADOW` (`1`), which draws the normal
+    /// (non-see-through) copy of the name-tag text with a drop shadow; unknown bits are rejected.
+    /// Invalid arguments return `false` without changing the slot's prior entry. Passing
+    /// `(-1.0, 0)` clears the calling slot's entry.
+    ///
+    /// Across multiple active mod slots, the highest slot index with `background_alpha >= 0.0`
+    /// wins for background opacity (or `-1.0` if all inherit), and `flags` are OR-combined.
+    ///
+    /// Retained across same-session dimension swaps; cleared on mod disable, reload, unload,
+    /// quarantine, pack swap, disconnect, client close, and shutdown. Client-only and `.Init`-safe
+    /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks, dedicated servers, and
+    /// remote server-pushed mods).
+    fn set_name_tag_style(background_alpha: f32, flags: u32) -> bool
     /// Returns `true` when Minecraft's F3+B entity hitboxes (`DebugScreenEntries.ENTITY_HITBOXES`)
     /// are currently enabled in the active client level, and sets whether the calling mod slot
     /// suppresses vanilla's `EntityHitboxDebugRenderer` so the mod can draw its own hitboxes.

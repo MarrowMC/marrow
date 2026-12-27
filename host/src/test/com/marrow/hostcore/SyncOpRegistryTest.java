@@ -809,6 +809,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_OWN_NAME_TAG"), "set_own_name_tag must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_OWN_NAME_TAG), "set_own_name_tag routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_OWN_NAME_TAG), "set_own_name_tag not common");
+        check(mutatingOps.contains("SYNC_OP_SET_NAME_TAG_STYLE"), "set_name_tag_style must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_NAME_TAG_STYLE), "set_name_tag_style routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_NAME_TAG_STYLE), "set_name_tag_style not common");
         check(mutatingOps.contains("SYNC_OP_ENTITY_HITBOXES"), "entity_hitboxes must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES), "entity_hitboxes routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES), "entity_hitboxes not common");

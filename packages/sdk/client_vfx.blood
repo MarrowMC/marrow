@@ -1014,6 +1014,10 @@ pub struct SimClientVfxState {
     pub view_bobbing: (f32, f32, f32)
     /// Active mod slots showing the local player's own name tag in third person (`Gpu.set_own_name_tag`).
     pub own_name_tag_slots: Vec<u32>
+    /// Active per-slot `Gpu.set_name_tag_style` overrides.
+    pub name_tag_style_entries: Vec<SimNameTagStyle>
+    /// Combined `(background_alpha, flags)` name-tag style (`-1.0` inherits).
+    pub name_tag_style: (f32, u32)
     /// Whether simulated F3+B entity hitboxes are currently enabled (`sim_set_entity_hitboxes_shown`).
     pub entity_hitboxes_shown: bool
     /// Mod slots currently requesting `Gpu.entity_hitboxes(true)` replacement.
@@ -1077,6 +1081,8 @@ pub fn sim_client_vfx_state_new() -> SimClientVfxState {
         view_bobbing_entries: Vec.new<SimViewBobbing>(),
         view_bobbing: (VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE),
         own_name_tag_slots: Vec.new<u32>(),
+        name_tag_style_entries: Vec.new<SimNameTagStyle>(),
+        name_tag_style: (NAME_TAG_BG_INHERIT, 0u32),
         entity_hitboxes_shown: false,
         entity_hitboxes_replace_slots: Vec.new<u32>(),
         entity_hitboxes_replaced: false,

@@ -735,6 +735,7 @@ public final class Mc264EntityGlow {
         }
         clearEntityHitboxesSlot(slot);
         clearOwnNameTagSlot(slot);
+        clearNameTagStyleSlot(slot);
     }
 
     /** Thread-safely clears all mod slots' glowing, hidden, and invisibility overrides (world swap, disconnect, shutdown). */
@@ -1146,5 +1147,170 @@ public final class Mc264EntityGlow {
             OWN_NAME_TAG_SLOTS.clear();
             ownNameTagShown = false;
         }
+    }
+
+    // ---- Per-mod-slot name-tag style (Gpu.set_name_tag_style) ----
+
+    private record NameTagStyleEntry(float backgroundAlpha, int flags) {}
+
+    private static final HashMap<Integer, NameTagStyleEntry> NAME_TAG_STYLE_BY_SLOT = new HashMap<>();
+    private static volatile float nameTagBgAlpha = ClientVfxCodec.NAME_TAG_BG_INHERIT;
+    private static volatile int nameTagStyleFlags;
+    private static volatile boolean nameTagShadow;
+    private static volatile boolean nameTagStyleActive;
+
+    /** Returns {@code true} when at least one active mod slot overrides name-tag styling. */
+    static boolean isNameTagStyleActive() {
+        return nameTagStyleActive;
+    }
+
+    /** Returns the merged name-tag background alpha ({@code -1.0f} when inheriting). */
+    static float activeNameTagBackgroundAlpha() {
+        return nameTagStyleActive ? nameTagBgAlpha : ClientVfxCodec.NAME_TAG_BG_INHERIT;
+    }
+
+    /** Returns the merged name-tag style flags bitmask ({@code 0} when idle). */
+    static int activeNameTagStyleFlags() {
+        return nameTagStyleActive ? nameTagStyleFlags : 0;
+    }
+
+    /**
+     * Redirects {@code OptionsRenderState.getBackgroundOpacity(float)} inside
+     * {@code SubmitNodeCollection.submitNameTag} so {@code Gpu.set_name_tag_style} replaces the
+     * background opacity for name tags only (never chat, subtitles, HUD, or text displays).
+     * Single {@code volatile boolean} fast path when idle.
+     */
+    public static float filterNameTagBackgroundOpacity(
+        net.minecraft.client.renderer.state.OptionsRenderState opts,
+        float fallback
+    ) {
+        if (nameTagStyleActive) {
+            float a = nameTagBgAlpha;
+            if (a >= 0.0f) {
+                return a;
+            }
+        }
+        return opts != null ? opts.getBackgroundOpacity(fallback) : fallback;
+    }
+
+    /**
+     * Redirects {@code SubmitNodeCollection.nameTag} inside
+     * {@code SubmitNodeCollection.submitNameTag}. Mirrors vanilla {@code 26.4.1} with zero extra
+     * allocations, enabling {@code dropShadow} strictly for {@code Font.DisplayMode.NORMAL} when
+     * {@link ClientVfxCodec#NAME_TAG_SHADOW} is active (never for {@code SEE_THROUGH}).
+     */
+    public static net.minecraft.client.renderer.feature.TextFeatureRenderer.Submit createNameTagSubmit(
+        org.joml.Matrix4f pose,
+        float x,
+        float y,
+        net.minecraft.util.FormattedCharSequence text,
+        int lightCoords,
+        int color,
+        int backgroundColor,
+        net.minecraft.client.gui.Font.DisplayMode displayMode
+    ) {
+        boolean shadow = nameTagStyleActive
+            && nameTagShadow
+            && displayMode == net.minecraft.client.gui.Font.DisplayMode.NORMAL;
+        var content = new net.minecraft.client.renderer.feature.TextFeatureRenderer.Content.Text(
+            x, y, text, shadow, color, backgroundColor, 0);
+        return new net.minecraft.client.renderer.feature.TextFeatureRenderer.Submit(
+            pose, displayMode, lightCoords, content);
+    }
+
+    /** Handles {@link ClientVfxCodec#SYNC_OP_SET_NAME_TAG_STYLE} (12-byte LE request, 1-byte bool reply; {@code .Init}-safe). */
+    static int syncSetNameTagStyle(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        int reqLen = ClientVfxCodec.SET_NAME_TAG_STYLE_SYNC_BYTES;
+        if (in == null || inLen != reqLen || in.length < reqLen
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        float bgAlpha = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 4));
+        int flags = com.marrow.hostcore.PlayerOpsCodec.le32(in, 8);
+        out[0] = (byte) (setNameTagStyle(slot, bgAlpha, flags) ? 1 : 0);
+        return 1;
+    }
+
+    static boolean setNameTagStyle(int slot, float backgroundAlpha, int flags) {
+        if (slot < 0 || slot >= ClientVfxCodec.ENTITY_HITBOXES_MAX_MOD_SLOTS
+            || !ClientVfxCodec.isValidNameTagStyle(backgroundAlpha, flags)) {
+            return false;
+        }
+        float a = backgroundAlpha == 0.0f ? 0.0f : backgroundAlpha;
+        Integer key = Integer.valueOf(slot);
+        if (ClientVfxCodec.isNameTagStyleClear(a, flags)) {
+            if (!nameTagStyleActive) {
+                return true;
+            }
+            synchronized (NAME_TAG_LOCK) {
+                if (NAME_TAG_STYLE_BY_SLOT.remove(key) != null) {
+                    recomputeNameTagStyleLocked();
+                }
+            }
+            return true;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            NAME_TAG_STYLE_BY_SLOT.put(key, new NameTagStyleEntry(a, flags));
+            recomputeNameTagStyleLocked();
+        }
+        return true;
+    }
+
+    static void clearNameTagStyleSlot(int slot) {
+        if (!nameTagStyleActive || slot < 0 || slot >= ClientVfxCodec.ENTITY_HITBOXES_MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            if (NAME_TAG_STYLE_BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                recomputeNameTagStyleLocked();
+            }
+        }
+    }
+
+    /** Clears all name-tag style overrides (disconnect, pack swap, client close, uninstall). */
+    static void resetNameTagStyle() {
+        if (!nameTagStyleActive) {
+            return;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            NAME_TAG_STYLE_BY_SLOT.clear();
+            nameTagBgAlpha = ClientVfxCodec.NAME_TAG_BG_INHERIT;
+            nameTagStyleFlags = 0;
+            nameTagShadow = false;
+            nameTagStyleActive = false;
+        }
+    }
+
+    private static void recomputeNameTagStyleLocked() {
+        if (NAME_TAG_STYLE_BY_SLOT.isEmpty()) {
+            nameTagBgAlpha = ClientVfxCodec.NAME_TAG_BG_INHERIT;
+            nameTagStyleFlags = 0;
+            nameTagShadow = false;
+            nameTagStyleActive = false;
+            return;
+        }
+        boolean hasBg = false;
+        int bestSlot = -1;
+        float bestBg = ClientVfxCodec.NAME_TAG_BG_INHERIT;
+        int mergedFlags = 0;
+        for (var entry : NAME_TAG_STYLE_BY_SLOT.entrySet()) {
+            int s = entry.getKey().intValue();
+            NameTagStyleEntry v = entry.getValue();
+            mergedFlags |= v.flags();
+            if (v.backgroundAlpha() >= 0.0f && (!hasBg || s > bestSlot)) {
+                hasBg = true;
+                bestSlot = s;
+                bestBg = v.backgroundAlpha();
+            }
+        }
+        nameTagBgAlpha = bestBg;
+        nameTagStyleFlags = mergedFlags;
+        nameTagShadow = (mergedFlags & ClientVfxCodec.NAME_TAG_SHADOW) != 0;
+        nameTagStyleActive = true;
     }
 }

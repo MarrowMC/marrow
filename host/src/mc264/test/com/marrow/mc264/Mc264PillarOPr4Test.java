@@ -112,7 +112,7 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(456), "!isClientSyncOp 456");
+        check(!ClientVfxCodec.isClientSyncOp(457), "!isClientSyncOp 457");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "SYNC_OP_ENTITY_USE_ITEM_SHOW");
         check(ClientVfxCodec.isClientSyncOp(433), "isClientSyncOp 433");
@@ -1337,6 +1337,74 @@ public final class Mc264PillarOPr4Test {
             check(Mc264EntityGlow.setOwnNameTag(3, true), "ont slot 3 on");
             Mc264ClientParticles.reset();
             check(!Mc264EntityGlow.isOwnNameTagShown(), "ont cleared on reset");
+            // #1752: Gpu.set_name_tag_style (validation, highest-slot bg alpha, OR flags, NORMAL-only shadow, lifecycle).
+            Mc264EntityGlow.resetNameTagStyle();
+            check(!Mc264EntityGlow.isNameTagStyleActive(), "ntst initially inactive");
+            check(Mc264EntityGlow.activeNameTagBackgroundAlpha() == -1.0f, "ntst idle bg -1");
+            checkEq(0, Mc264EntityGlow.activeNameTagStyleFlags(), "ntst idle flags 0");
+            check(Mc264EntityGlow.filterNameTagBackgroundOpacity(null, 0.25f) == 0.25f, "ntst idle fallback");
+            byte[] ntstReq = new byte[12];
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(ntstReq, 0, 1);
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(ntstReq, 4, Float.floatToRawIntBits(-0.0f));
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(ntstReq, 8, ClientVfxCodec.NAME_TAG_SHADOW);
+            checkEq(-1, Mc264EntityGlow.syncSetNameTagStyle(null, new byte[11], 11, r, 1), "ntst short");
+            checkEq(-1, Mc264EntityGlow.syncSetNameTagStyle(null, new byte[13], 13, r, 1), "ntst long");
+            checkEq(-1, Mc264EntityGlow.syncSetNameTagStyle(null, ntstReq, 12, r, 0), "ntst 0 outCap");
+            check(Mc264EntityGlow.syncSetNameTagStyle(null, ntstReq, 12, r, 1) == 1 && r[0] == 1, "ntst slot 1 set");
+            check(Mc264EntityGlow.isNameTagStyleActive(), "ntst active");
+            checkEq(0, Float.floatToRawIntBits(Mc264EntityGlow.activeNameTagBackgroundAlpha()), "ntst -0 normalized to +0");
+            check(Mc264EntityGlow.filterNameTagBackgroundOpacity(null, 0.25f) == 0.0f, "ntst replaces bg with 0");
+            // Invalid inputs rejected without wiping slot 1.
+            check(!Mc264EntityGlow.setNameTagStyle(1, Float.NaN, 0), "ntst reject NaN");
+            check(!Mc264EntityGlow.setNameTagStyle(1, Float.POSITIVE_INFINITY, 0), "ntst reject +Inf");
+            check(!Mc264EntityGlow.setNameTagStyle(1, Float.NEGATIVE_INFINITY, 0), "ntst reject -Inf");
+            check(!Mc264EntityGlow.setNameTagStyle(1, -0.5f, 0), "ntst reject -0.5");
+            check(!Mc264EntityGlow.setNameTagStyle(1, -1.1f, 0), "ntst reject -1.1");
+            check(!Mc264EntityGlow.setNameTagStyle(1, 1.01f, 0), "ntst reject 1.01");
+            check(!Mc264EntityGlow.setNameTagStyle(1, 0.5f, 2), "ntst reject unknown flag");
+            check(!Mc264EntityGlow.setNameTagStyle(-1, 0.5f, 0), "ntst reject neg slot");
+            check(!Mc264EntityGlow.setNameTagStyle(1024, 0.5f, 0), "ntst reject slot 1024");
+            check(Mc264EntityGlow.activeNameTagBackgroundAlpha() == 0.0f && Mc264EntityGlow.activeNameTagStyleFlags() == 1, "ntst preserves slot 1");
+            // Deterministic merge: highest-slot non-(-1) bg alpha wins; flags OR.
+            check(Mc264EntityGlow.setNameTagStyle(4, 0.75f, 0), "ntst slot 4 set");
+            check(Mc264EntityGlow.setNameTagStyle(2, 0.4f, 0), "ntst slot 2 set after 4");
+            check(Mc264EntityGlow.activeNameTagBackgroundAlpha() == 0.75f, "ntst highest slot 4 wins");
+            checkEq(ClientVfxCodec.NAME_TAG_SHADOW, Mc264EntityGlow.activeNameTagStyleFlags(), "ntst flags OR");
+            check(Mc264EntityGlow.setNameTagStyle(5, -1.0f, ClientVfxCodec.NAME_TAG_SHADOW), "ntst slot 5 inherit bg");
+            check(Mc264EntityGlow.activeNameTagBackgroundAlpha() == 0.75f, "ntst slot 5 -1 keeps slot 4 bg");
+            // createNameTagSubmit: dropShadow only on NORMAL, never SEE_THROUGH.
+            try {
+                var mat = new org.joml.Matrix4f();
+                var subNorm = Mc264EntityGlow.createNameTagSubmit(
+                    mat, 0.0f, 0.0f, net.minecraft.util.FormattedCharSequence.EMPTY,
+                    0xF000F0, -1, 0, net.minecraft.client.gui.Font.DisplayMode.NORMAL);
+                var subSee = Mc264EntityGlow.createNameTagSubmit(
+                    mat, 0.0f, 0.0f, net.minecraft.util.FormattedCharSequence.EMPTY,
+                    0xF000F0, -1, 0x40000000, net.minecraft.client.gui.Font.DisplayMode.SEE_THROUGH);
+                check(((net.minecraft.client.renderer.feature.TextFeatureRenderer.Content.Text) subNorm.content()).dropShadow(),
+                    "ntst NORMAL has shadow");
+                check(!((net.minecraft.client.renderer.feature.TextFeatureRenderer.Content.Text) subSee.content()).dropShadow(),
+                    "ntst SEE_THROUGH has no shadow");
+                var opts = new net.minecraft.client.renderer.state.OptionsRenderState();
+                opts.backgroundForChatOnly = false;
+                opts.textBackgroundOpacity = 0.6f;
+                check(Mc264EntityGlow.filterNameTagBackgroundOpacity(opts, 0.25f) == 0.75f, "ntst overrides OptionsRenderState");
+            } catch (NoClassDefFoundError | ExceptionInInitializerError e) {
+                System.out.println("[Mc264PillarOPr4Test] SKIP TextFeatureRenderer/OptionsRenderState (compile-only CP): " + e);
+            }
+            // Lifecycle: survives onWorldSwap; cleared by (-1,0), clearSlot (403), and reset.
+            Mc264ClientParticles.onWorldSwap();
+            check(Mc264EntityGlow.isNameTagStyleActive(), "ntst survives onWorldSwap");
+            Mc264ClientParticles.clearSlot(4);
+            check(Mc264EntityGlow.activeNameTagBackgroundAlpha() == 0.4f, "ntst clearSlot(4) falls back to slot 2");
+            check(Mc264EntityGlow.setNameTagStyle(2, -1.0f, 0), "ntst clear slot 2");
+            check(Mc264EntityGlow.activeNameTagBackgroundAlpha() == 0.0f, "ntst falls back to slot 1");
+            Mc264ClientParticles.clearSlot(1);
+            check(Mc264EntityGlow.activeNameTagBackgroundAlpha() == -1.0f, "ntst only slot 5 -> inherit bg");
+            check(Mc264EntityGlow.filterNameTagBackgroundOpacity(null, 0.25f) == 0.25f, "ntst inherit uses fallback");
+            checkEq(ClientVfxCodec.NAME_TAG_SHADOW, Mc264EntityGlow.activeNameTagStyleFlags(), "ntst slot 5 shadow stays");
+            Mc264ClientParticles.reset();
+            check(!Mc264EntityGlow.isNameTagStyleActive(), "ntst cleared on reset");
             // #1646: Mc264EntityGlow name-tag suffix validation, ascending-slot ordering, caps, and lifecycle.
             check(!Mc264EntityGlow.hasAnyNameTagSuffix(), "nts initially inactive");
             check(" -2".equals(Mc264EntityGlow.decodeNameTagSuffix(" -2".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, 3)), "nts valid ascii");
