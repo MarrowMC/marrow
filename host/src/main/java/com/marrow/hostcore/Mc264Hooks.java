@@ -3952,7 +3952,13 @@ public final class Mc264Hooks {
                     "isInvisible",
                     "()Z"),
                 ENTITY_GLOW, "isEntityInvisibleForRender",
-                "(Lnet/minecraft/world/entity/Entity;)Z")
+                "(Lnet/minecraft/world/entity/Entity;)Z"),
+            Hook.tail(
+                "extractNameTags",
+                "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;FDD)V",
+                ENTITY_GLOW, "onAfterExtractNameTags",
+                "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;)V",
+                Arg.aload(1), Arg.aload(2))
         )),
         Map.entry(CLS_LIVING_ENTITY_RENDERER, List.of(
             Hook.redirectInvoke(

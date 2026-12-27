@@ -106,6 +106,14 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_TOOLTIP_SET_OFFSET = 432;
     /** Populate a remote living entity's empty client-side {@code useItem} from its synced used hand ({@code Gpu.entity_use_item_show}). */
     public static final int SYNC_OP_ENTITY_USE_ITEM_SHOW = 433;
+    /** Hide or unhide one entity's name tag and below-name score line for one mod slot on this client ({@code Gpu.entity_name_tag_set_hidden}). */
+    public static final int SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN = 434;
+    /** Fixed byte size of a {@link #SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN} request ({@code entity: u64, slot: u32, hidden: u8, reserved: u8[3]}). */
+    public static final int ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES = 16;
+    /** Maximum hidden name-tag entries per mod slot in {@link #SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN}. */
+    public static final int ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT = 256;
+    /** Maximum total {@code (slot, entity)} hidden name-tag entries across all mod slots. */
+    public static final int ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL = 1024;
     /** Fixed byte size of a {@link #SYNC_OP_ENTITY_USE_ITEM_SHOW} request ({@code entity: u64, hand: u8, reserved: u8[7]}). */
     public static final int ENTITY_USE_ITEM_SHOW_REQ_BYTES = 16;
     /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_OFFSET} request ({@code slot: u32, dx: i32, dy: i32, flags: u8, pad: u8[3]}). */
@@ -157,7 +165,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_USE_ITEM_SHOW);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

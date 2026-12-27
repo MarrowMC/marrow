@@ -14008,6 +14008,12 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 EntityRenderer.extractRenderState calls isEntityInvisibleForRender: " + extInv);
                         check(!extInv.contains("net/minecraft/world/entity/Entity.isInvisible"),
                             "patched 26.4.1 EntityRenderer.extractRenderState redirects Entity.isInvisible: " + extInv);
+                        Set<String> ntInv = methodInvokes(
+                            patched,
+                            "extractNameTags",
+                            "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;FDD)V");
+                        check(ntInv.contains(Mc264Hooks.ENTITY_GLOW + ".onAfterExtractNameTags"),
+                            "patched 26.4.1 EntityRenderer.extractNameTags calls onAfterExtractNameTags: " + ntInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 EntityRenderer");
                     } else if (Mc264Hooks.CLS_LIVING_ENTITY_RENDERER.equals(internal)) {

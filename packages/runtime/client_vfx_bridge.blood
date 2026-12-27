@@ -84,6 +84,8 @@ pub struct ClientVfxBridgeState {
     pub active_entity_hitboxes: [u64; 16]
     /// 1024-bit mask of mod slots with an active `Ui.tooltip_set_offset` contribution.
     pub active_tooltip_offset: [u64; 16]
+    /// 1024-bit mask of mod slots with active client-side hidden entity name-tag overrides.
+    pub active_name_tag_hidden: [u64; 16]
     /// 1024-bit mask of mod slots awaiting `SYNC_OP_PARTICLE_FILTER_CLEAR_SLOT`.
     pub pending_clear_filters: [u64; 16]
 }
@@ -103,6 +105,7 @@ pub fn client_vfx_bridge_state_new() -> ClientVfxBridgeState {
         active_hurt_tilt: [0u64; 16],
         active_entity_hitboxes: [0u64; 16],
         active_tooltip_offset: [0u64; 16],
+        active_name_tag_hidden: [0u64; 16],
         pending_clear_filters: [0u64; 16],
     }
 }
@@ -120,7 +123,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_tooltip_offset_slot_locked(mut b.sim, slot)
     let w: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
-    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w]) & bit) != 0u64 {
+    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_name_tag_hidden[w]) & bit) != 0u64 {
         b.client_vfx.active_filters[w] = b.client_vfx.active_filters[w] & (~bit)
         b.client_vfx.active_weather[w] = b.client_vfx.active_weather[w] & (~bit)
         b.client_vfx.active_scenes[w] = b.client_vfx.active_scenes[w] & (~bit)
@@ -132,6 +135,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
         b.client_vfx.active_hurt_tilt[w] = b.client_vfx.active_hurt_tilt[w] & (~bit)
         b.client_vfx.active_entity_hitboxes[w] = b.client_vfx.active_entity_hitboxes[w] & (~bit)
         b.client_vfx.active_tooltip_offset[w] = b.client_vfx.active_tooltip_offset[w] & (~bit)
+        b.client_vfx.active_name_tag_hidden[w] = b.client_vfx.active_name_tag_hidden[w] & (~bit)
         b.client_vfx.pending_clear_filters[w] = b.client_vfx.pending_clear_filters[w] | bit
     }
     let _cleared_scenes: u32 = marrow.sim_block_scene_clear_slot_locked(mut b.sim.block_scene, slot)
@@ -140,6 +144,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_entity_glow_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_hidden_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_invisible_slot_locked(mut b.sim.expl_animal, slot)
+    marrow.sim_clear_entity_name_tag_hidden_slot_locked(mut b.sim.expl_animal, slot)
 }
 
 /// Flushes pending quarantined/unloaded particle-filter clears (host handler is thread-safe).
@@ -1364,4 +1369,8 @@ test "client_vfx_bridge slot cleanup bitmask and sync op predicates" {
     rt_client_vfx_clear_slot(mut b, 7u32)
     assert b.client_vfx.active_entity_visible[0u64] == 0u64
     assert (b.client_vfx.pending_clear_filters[0u64] & (1u64 << 7u64)) != 0u64
+    b.client_vfx.active_name_tag_hidden[0u64] = 1u64 << 8u64
+    rt_client_vfx_clear_slot(mut b, 8u32)
+    assert b.client_vfx.active_name_tag_hidden[0u64] == 0u64
+    assert (b.client_vfx.pending_clear_filters[0u64] & (1u64 << 8u64)) != 0u64
 }

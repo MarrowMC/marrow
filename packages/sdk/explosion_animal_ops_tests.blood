@@ -756,3 +756,73 @@ test "issue_1397_entity_use_item_show_sim_host_parity" {
     }
     assert sim_entity_has_use_item(sim, main_user)
 }
+
+test "issue_1426_entity_name_tag_set_hidden_sim_host_parity" {
+    assert ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT == 256u64
+    assert ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL == 1024u64
+    assert ENTITY_NAME_TAG_SET_HIDDEN_REQ_BYTES == 16u64
+    assert OP_GPU_ENTITY_NAME_TAG_SET_HIDDEN == 0x0662u32
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+
+    let a: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 10u64 }
+    let b: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 20u64 }
+
+    provide { SimHost(sim) } {
+        assert !Gpu.entity_name_tag_set_hidden(ai.ENTITY_NULL, true)
+        assert !Gpu.entity_name_tag_set_hidden(ai.ENTITY_NULL, false)
+        assert Gpu.entity_name_tag_set_hidden(a, false)
+        assert !sim_entity_name_tag_is_hidden(sim, a)
+        assert Gpu.entity_name_tag_set_hidden(a, true)
+        assert Gpu.entity_name_tag_set_hidden(a, true)
+        assert Gpu.entity_name_tag_set_hidden(b, true)
+    }
+    assert sim_entity_name_tag_is_hidden(sim, a) && sim_entity_name_tag_is_hidden(sim, b)
+
+    // Per-slot OR: slot 2 also hides a; slot 0 unhiding a leaves a hidden via slot 2.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(sim) } { assert Gpu.entity_name_tag_set_hidden(a, true) }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(sim) } {
+        assert Gpu.entity_name_tag_set_hidden(a, false)
+        assert Gpu.entity_name_tag_set_hidden(b, false)
+    }
+    assert sim_entity_name_tag_is_hidden(sim, a) && !sim_entity_name_tag_is_hidden(sim, b)
+
+    // Missing .Render cap rejected.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.active_mod_slot = 2u16
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+    })
+    provide { SimHost(sim) } { assert !Gpu.entity_name_tag_set_hidden(a, false) }
+    assert sim_entity_name_tag_is_hidden(sim, a)
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_GPU
+        sim_clear_entity_name_tag_hidden_slot_locked(mut st.expl_animal, 2u32)
+    })
+    assert !sim_entity_name_tag_is_hidden(sim, a)
+
+    // Per-slot cap (256) and global cap (1024 = 4 * 256) without dropping existing entries.
+    let sl: u16 = 0u16
+    while sl < 4u16 {
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = sl })
+        provide { SimHost(sim) } {
+            let k: u64 = 1u64
+            while k <= 256u64 {
+                let id: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | (sl.to_u64() * 1000u64 + k) }
+                assert Gpu.entity_name_tag_set_hidden(id, true)
+                k += 1u64
+            }
+            let extra: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | (sl.to_u64() * 1000u64 + 999u64) }
+            assert !Gpu.entity_name_tag_set_hidden(extra, true)
+            let dup: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | (sl.to_u64() * 1000u64 + 1u64) }
+            assert Gpu.entity_name_tag_set_hidden(dup, true)
+        }
+        sl += 1u16
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 5u16 })
+    let over_g: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 99999u64 }
+    provide { SimHost(sim) } { assert !Gpu.entity_name_tag_set_hidden(over_g, true) }
+    assert sim_entity_name_tag_is_hidden(sim, ai.EntityId { bits: (1u64 << 32u64) | 1u64 })
+}

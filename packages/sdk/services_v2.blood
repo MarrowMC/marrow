@@ -3965,6 +3965,25 @@ pub shareable service Gpu {
     /// `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers; suppressed outside
     /// `SIM_CMD_LIVE`).
     fn entity_use_item_show(entity: ai.EntityId, hand: u8) -> bool
+    /// Hides or stops hiding `entity`'s name tag and below-name scoreboard line on this client for
+    /// the calling mod slot.
+    ///
+    /// Hide-only: passing `hidden == false` removes only the calling slot's hide entry and can
+    /// never force-show a tag hidden by vanilla, the server, a team, sneaking, or invisibility.
+    /// Across mod slots, entries combine with logical OR (hidden while at least one active slot
+    /// hides `entity`). `ENTITY_FLAG_NAME_TAG_HIDDEN` keeps reporting vanilla Minecraft's own
+    /// visibility decision, unaffected by this override.
+    ///
+    /// Bounded to `ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT` (`256`) entries per slot and
+    /// `ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL` (`1024`) total `(slot, entity)` entries across all
+    /// slots. Returns `false` for null/unresolved entities or when a new entry would exceed either
+    /// cap (without dropping existing entries).
+    ///
+    /// Auto-cleared on entity removal, world change, disconnect, pack swap, slot
+    /// disable/reload/quarantine/trap/unload, client close, and shutdown. Client-only (denied with
+    /// `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers; suppressed outside
+    /// `SIM_CMD_LIVE`).
+    fn entity_name_tag_set_hidden(entity: ai.EntityId, hidden: bool) -> bool
     /// Sets or clears client-side per-position `0xRRGGBBAA` block-tint overrides on a single model
     /// quad `tint_index` (`0..=BLOCK_TINT_LAYER_MAX`, replacing that layer's default `MBTN`/`MBTP`
     /// color while leaving other layers untouched), or across all quads when

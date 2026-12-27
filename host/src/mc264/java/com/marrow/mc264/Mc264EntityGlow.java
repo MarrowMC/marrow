@@ -6,6 +6,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -43,6 +44,10 @@ public final class Mc264EntityGlow {
     private static final OverrideSet FORCE_INVISIBLE = new OverrideSet(INVIS_LOCK);
     private static final OverrideSet FORCE_VISIBLE = new OverrideSet(INVIS_LOCK);
     private static volatile boolean hasAnyInvisibleOverride;
+    private static final Object NAME_TAG_LOCK = new Object();
+    private static final OverrideSet NAME_TAG_HIDDEN = new OverrideSet(NAME_TAG_LOCK);
+    private static int nameTagHiddenTotalEntries;
+    private static volatile boolean hasAnyNameTagHidden;
 
     private Mc264EntityGlow() {}
 
@@ -258,7 +263,180 @@ public final class Mc264EntityGlow {
         return true;
     }
 
-    /** Thread-safely clears one mod slot's glowing, hidden, and invisibility overrides. */
+    /**
+     * Lock-free, zero-allocation tail hook on
+     * {@code EntityRenderer.extractNameTags(Entity, EntityRenderState, float, double, double)}.
+     * Hide-only: clears both {@code state.nameTag} and {@code state.scoreText} when at least one
+     * active mod slot hides {@code entity}'s name tag, leaving {@code distanceToCameraSq} and
+     * {@code ENTITY_FLAG_NAME_TAG_HIDDEN} untouched.
+     */
+    public static void onAfterExtractNameTags(Entity entity, EntityRenderState state) {
+        if (!hasAnyNameTagHidden || entity == null || state == null) {
+            return;
+        }
+        if (NAME_TAG_HIDDEN.containsId(entity.getId())) {
+            state.nameTag = null;
+            state.scoreText = null;
+        }
+    }
+
+    /** Pure name-tag-hidden entity-ID lookup shared with unit tests. */
+    static boolean shouldHideNameTagId(int mcEntityId) {
+        return hasAnyNameTagHidden && NAME_TAG_HIDDEN.containsId(mcEntityId);
+    }
+
+    static boolean hasAnyNameTagHidden() {
+        return hasAnyNameTagHidden;
+    }
+
+    static int activeNameTagHiddenUnionSize() {
+        return NAME_TAG_HIDDEN.unionSorted.length;
+    }
+
+    static int activeNameTagHiddenEntryCount() {
+        synchronized (NAME_TAG_LOCK) {
+            return nameTagHiddenTotalEntries;
+        }
+    }
+
+    /** Handles {@link ClientVfxCodec#SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN}. */
+    static int syncEntityNameTagSetHidden(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        int reqLen = ClientVfxCodec.ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES;
+        if (in == null || inLen != reqLen || in.length < reqLen || out == null || outCap < 1) {
+            return -1;
+        }
+        int slot = HostCallCodec.getLe32(in, 8);
+        int hiddenByte = in[12] & 0xFF;
+        if (slot < 0 || hiddenByte > 1 || in[13] != 0 || in[14] != 0 || in[15] != 0) {
+            return -1;
+        }
+        if (mc == null || !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        return syncEntityNameTagSetHiddenUnchecked(ad, in, inLen, out, outCap);
+    }
+
+    /**
+     * Thread-check-free name-tag-hidden handler shared with unit tests.
+     * Wire layout: {@code entity: u64, slot: u32, hidden: u8 (0|1), reserved: u8[3] (0)}.
+     */
+    static int syncEntityNameTagSetHiddenUnchecked(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        int reqLen = ClientVfxCodec.ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES;
+        if (in == null || inLen != reqLen || in.length < reqLen || out == null || outCap < 1) {
+            return -1;
+        }
+        int slot = HostCallCodec.getLe32(in, 8);
+        int hiddenByte = in[12] & 0xFF;
+        if (slot < 0 || hiddenByte > 1 || in[13] != 0 || in[14] != 0 || in[15] != 0) {
+            return -1;
+        }
+        long bits = HostCallCodec.getLe64(in, 0);
+        if (bits == 0L) {
+            out[0] = 0;
+            return 1;
+        }
+        long gen = bits >>> 32;
+        int mcId = 0;
+        if (gen == 1L) {
+            mcId = (int) bits;
+        } else if (gen != 0L && ad != null) {
+            Entity resolved = ad.resolveClientEntityForGlow(bits);
+            if (resolved != null) mcId = resolved.getId();
+        }
+        if (mcId == 0) {
+            out[0] = 0;
+            return 1;
+        }
+        boolean hidden = hiddenByte == 1;
+        boolean ok;
+        synchronized (NAME_TAG_LOCK) {
+            Integer key = Integer.valueOf(slot);
+            int[] cur = NAME_TAG_HIDDEN.bySlot.get(key);
+            if (hidden) {
+                if (cur != null && Arrays.binarySearch(cur, mcId) >= 0) {
+                    ok = true;
+                } else if ((cur != null && cur.length >= ClientVfxCodec.ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT)
+                    || nameTagHiddenTotalEntries >= ClientVfxCodec.ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL) {
+                    ok = false;
+                } else {
+                    int[] next = cur == null ? new int[1] : Arrays.copyOf(cur, cur.length + 1);
+                    next[next.length - 1] = mcId;
+                    Arrays.sort(next);
+                    NAME_TAG_HIDDEN.bySlot.put(key, next);
+                    nameTagHiddenTotalEntries++;
+                    NAME_TAG_HIDDEN.rebuildLocked();
+                    hasAnyNameTagHidden = NAME_TAG_HIDDEN.hasAny;
+                    ok = true;
+                }
+            } else {
+                if (cur != null) {
+                    int pos = Arrays.binarySearch(cur, mcId);
+                    if (pos >= 0) {
+                        if (cur.length == 1) {
+                            NAME_TAG_HIDDEN.bySlot.remove(key);
+                        } else {
+                            int[] next = new int[cur.length - 1];
+                            System.arraycopy(cur, 0, next, 0, pos);
+                            System.arraycopy(cur, pos + 1, next, pos, cur.length - pos - 1);
+                            NAME_TAG_HIDDEN.bySlot.put(key, next);
+                        }
+                        nameTagHiddenTotalEntries--;
+                        NAME_TAG_HIDDEN.rebuildLocked();
+                        hasAnyNameTagHidden = NAME_TAG_HIDDEN.hasAny;
+                    }
+                }
+                ok = true;
+            }
+        }
+        out[0] = (byte) (ok ? 1 : 0);
+        return 1;
+    }
+
+    /** Clears all mod slots' hidden name-tag overrides (also called on client pack swap). */
+    static void resetNameTagHidden() {
+        if (!hasAnyNameTagHidden) {
+            return;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            NAME_TAG_HIDDEN.resetLocked();
+            nameTagHiddenTotalEntries = 0;
+            hasAnyNameTagHidden = false;
+        }
+    }
+
+    /** Prunes a removed client entity from all slots' hidden name-tag overrides (called from {@code ClientLevel.removeEntity}). */
+    static void onEntityRemoved(int mcEntityId) {
+        if (!hasAnyNameTagHidden || mcEntityId == 0) {
+            return;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            boolean changed = false;
+            var it = NAME_TAG_HIDDEN.bySlot.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                int[] cur = e.getValue();
+                int pos = Arrays.binarySearch(cur, mcEntityId);
+                if (pos < 0) continue;
+                changed = true;
+                nameTagHiddenTotalEntries--;
+                if (cur.length == 1) {
+                    it.remove();
+                } else {
+                    int[] next = new int[cur.length - 1];
+                    System.arraycopy(cur, 0, next, 0, pos);
+                    System.arraycopy(cur, pos + 1, next, pos, cur.length - pos - 1);
+                    e.setValue(next);
+                }
+            }
+            if (changed) {
+                NAME_TAG_HIDDEN.rebuildLocked();
+                hasAnyNameTagHidden = NAME_TAG_HIDDEN.hasAny;
+            }
+        }
+    }
+
+    /** Thread-safely clears one mod slot's glowing, hidden, invisibility, and name-tag overrides. */
     static void clearSlot(int slot) {
         GLOW.clearSlot(slot);
         HIDDEN.clearSlot(slot);
@@ -266,6 +444,14 @@ public final class Mc264EntityGlow {
             FORCE_INVISIBLE.clearSlotLocked(slot);
             FORCE_VISIBLE.clearSlotLocked(slot);
             hasAnyInvisibleOverride = FORCE_INVISIBLE.hasAny || FORCE_VISIBLE.hasAny;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            int[] removed = NAME_TAG_HIDDEN.bySlot.remove(Integer.valueOf(slot));
+            if (removed != null) {
+                nameTagHiddenTotalEntries -= removed.length;
+                NAME_TAG_HIDDEN.rebuildLocked();
+                hasAnyNameTagHidden = NAME_TAG_HIDDEN.hasAny;
+            }
         }
         clearEntityHitboxesSlot(slot);
     }
@@ -279,6 +465,7 @@ public final class Mc264EntityGlow {
             FORCE_VISIBLE.resetLocked();
             hasAnyInvisibleOverride = false;
         }
+        resetNameTagHidden();
     }
 
     static int activeUnionSize() {

@@ -496,6 +496,19 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x0662u32 => {
+            if in_bytes.len() != ENTITY_NAME_TAG_SET_HIDDEN_REQ_BYTES || in_bytes[8u64] > 1u8 {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let ri: u64 = 9u64
+            while ri < ENTITY_NAME_TAG_SET_HIDDEN_REQ_BYTES {
+                if in_bytes[ri] != 0u8 { return abi_vtable.SVC_ERR_BAD_ARG }
+                ri += 1u64
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+
         // 7: WorldRead
         0x0701u32 => { let _ = encode_u32_resp(mut out, 17u32); mock_finish(lm, 4u64) },
         0x0702u32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
@@ -8179,6 +8192,40 @@ test "issue_1397_bmod_entity_use_item_show_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } { assert !Gpu.entity_use_item_show(e1, HAND_MAIN) }
         provide { marrow.Gpu = BmodGpuLayer(unbound) } { assert !Gpu.entity_use_item_show(e1, HAND_MAIN) }
+        assert mock_call_count(s) == before_no
+    }
+}
+test "issue_1426_bmod_entity_name_tag_set_hidden_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 88u64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx_gpu) } {
+            assert Gpu.entity_name_tag_set_hidden(e1, true)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_ENTITY_NAME_TAG_SET_HIDDEN)
+            let r1: Vec<u8> = mock_last_req(s)
+            assert r1.len() == 16u64
+            let v1: [u8] = r1.view_of()
+            assert wire.get_u64_le(v1, 0u64) == e1.bits && v1[8u64] == 1u8
+            let i: u64 = 9u64
+            while i < 16u64 { assert v1[i] == 0u8; i += 1u64 }
+
+            assert Gpu.entity_name_tag_set_hidden(e1, false)
+            assert mock_last_req(s).view_of()[8u64] == 0u8
+
+            let b0: u64 = mock_call_count(s)
+            assert !Gpu.entity_name_tag_set_hidden(ai.ENTITY_NULL, true)
+            assert !Gpu.entity_name_tag_set_hidden(ai.ENTITY_NULL, false)
+            assert mock_call_count(s) == b0
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } { assert !Gpu.entity_name_tag_set_hidden(e1, true) }
+        provide { marrow.Gpu = BmodGpuLayer(unbound) } { assert !Gpu.entity_name_tag_set_hidden(e1, true) }
         assert mock_call_count(s) == before_no
     }
 }

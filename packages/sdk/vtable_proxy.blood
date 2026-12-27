@@ -5025,6 +5025,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_use_item_show_locked(mut st, entity, hand)
         })
     }
+    fn entity_name_tag_set_hidden(entity: ai.EntityId, hidden: bool) -> bool {
+        if ai.EntityId.is_null(entity) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+            sim_set_entity_name_tag_hidden_locked(mut st.expl_animal, slot, resolved, hidden)
+        })
+    }
     fn world_entity_draw(instances: [WorldEntityInstance]) -> u32 {
         if instances.len() == 0u64 { return 0u32 }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {

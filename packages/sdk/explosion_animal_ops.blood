@@ -41,6 +41,12 @@ pub const ENTITY_INVISIBLE_MAX_PER_SLOT: u64 = 256u64
 pub const ENTITY_INVISIBLE_REQ_HEADER_BYTES: u64 = 8u64
 /// Fixed request byte length for `OP_GPU_ENTITY_USE_ITEM_SHOW` (`entity: u64, hand: u8, reserved: u8[7]`).
 pub const ENTITY_USE_ITEM_SHOW_REQ_BYTES: u64 = 16u64
+/// Fixed vtable request byte length for `OP_GPU_ENTITY_NAME_TAG_SET_HIDDEN` (`entity: u64, hidden: u8, reserved: u8[7]`).
+pub const ENTITY_NAME_TAG_SET_HIDDEN_REQ_BYTES: u64 = 16u64
+/// Maximum hidden name-tag entries per mod slot in `Gpu.entity_name_tag_set_hidden`.
+pub const ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT: u64 = 256u64
+/// Maximum total `(slot, entity)` hidden name-tag entries across all mod slots in `Gpu.entity_name_tag_set_hidden`.
+pub const ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL: u64 = 1024u64
 
 /// Typed server-side event passed to `pub fn on_explosion_detonate(ev: marrow.ExplosionDetonateEvent)`.
 @derive(Copy)
@@ -193,6 +199,8 @@ pub struct SimExplosionAnimalState {
     pub force_visible_slots: Vec<SimGlowSlot>
     /// Simulated client-side synced item-use states for `Gpu.entity_use_item_show`.
     pub use_item_states: Vec<SimEntityUseItemEntry>
+    /// Per-slot client hidden entity name-tag overrides (`Gpu.entity_name_tag_set_hidden`).
+    pub name_tag_hidden_slots: Vec<SimGlowSlot>
 }
 
 /// Returns an empty `SimExplosionAnimalState`.
@@ -212,6 +220,7 @@ pub fn sim_explosion_animal_state_new() -> SimExplosionAnimalState {
         force_invisible_slots: Vec.new<SimGlowSlot>(),
         force_visible_slots: Vec.new<SimGlowSlot>(),
         use_item_states: Vec.new<SimEntityUseItemEntry>(),
+        name_tag_hidden_slots: Vec.new<SimGlowSlot>(),
     }
 }
 
@@ -1086,4 +1095,89 @@ pub fn sim_entity_use_item_show_locked(mut st: SimState, entity: ai.EntityId, ha
         i += 1u64
     }
     false
+}
+
+/// Locked `SimExplosionAnimalState` implementation of `Gpu.entity_name_tag_set_hidden`.
+pub fn sim_set_entity_name_tag_hidden_locked(
+    mut ea: SimExplosionAnimalState,
+    slot: u32,
+    entity: ai.EntityId,
+    hidden: bool,
+) -> bool {
+    if ai.EntityId.is_null(entity) { return false }
+    let slot_idx: Option<u64> = .None
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ea.name_tag_hidden_slots.len() {
+        total += ea.name_tag_hidden_slots[i].entities.len()
+        if ea.name_tag_hidden_slots[i].slot == slot {
+            slot_idx = .Some(i)
+        }
+        i += 1u64
+    }
+    if hidden {
+        if slot_idx is .Some(si) {
+            let j: u64 = 0u64
+            let slen: u64 = ea.name_tag_hidden_slots[si].entities.len()
+            while j < slen {
+                if ea.name_tag_hidden_slots[si].entities[j].bits == entity.bits {
+                    return true
+                }
+                j += 1u64
+            }
+            if slen >= ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT || total >= ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL {
+                return false
+            }
+            ea.name_tag_hidden_slots[si].entities.push(entity)
+            return true
+        }
+        if total >= ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL {
+            return false
+        }
+        let v: Vec<ai.EntityId> = Vec.with_capacity<ai.EntityId>(1u64)
+        v.push(entity)
+        ea.name_tag_hidden_slots.push(SimGlowSlot { slot: slot, entities: move v })
+        return true
+    }
+    if slot_idx is .Some(_) {
+        let rem: [ai.EntityId; 1] = [entity]
+        sim_remove_from_glow_slot_list_locked(mut ea.name_tag_hidden_slots, slot, rem)
+    }
+    true
+}
+
+/// Zero-allocation slot clear for simulated client hidden entity name-tag overrides.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_entity_name_tag_hidden_slot_locked(mut ea: SimExplosionAnimalState, slot: u32) {
+    sim_clear_glow_slot_list_locked(mut ea.name_tag_hidden_slots, slot)
+}
+
+/// Returns `true` when `slot` has at least one active simulated hidden name-tag override.
+@budget(max_heap_allocs: 0)
+pub fn sim_slot_has_entity_name_tag_hidden_locked(ea: SimExplosionAnimalState, slot: u32) -> bool {
+    let i: u64 = 0u64
+    while i < ea.name_tag_hidden_slots.len() {
+        if ea.name_tag_hidden_slots[i].slot == slot {
+            return ea.name_tag_hidden_slots[i].entities.len() > 0u64
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when any mod slot currently hides `entity`'s name tag in `ea`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_name_tag_is_hidden_locked(ea: SimExplosionAnimalState, entity: ai.EntityId) -> bool {
+    if ai.EntityId.is_null(entity) { return false }
+    sim_glow_slot_list_contains(ea.name_tag_hidden_slots, entity.bits)
+}
+
+/// Returns `true` when any mod slot currently hides `entity`'s name tag via `Gpu.entity_name_tag_set_hidden` on `SimHost`.
+pub fn sim_entity_name_tag_is_hidden(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId) -> bool {
+    if ai.EntityId.is_null(entity) { return false }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return false }
+        sim_entity_name_tag_is_hidden_locked(st.expl_animal, resolved)
+    })
 }

@@ -293,6 +293,7 @@ public final class Mc264HeldItemTint {
 
     /** Tail hook on {@code ClientLevel.removeEntity(int, Entity$RemovalReason)}: prunes removed entity tints. */
     public static void onEntityRemoved(int mcEntityId) {
+        Mc264EntityGlow.onEntityRemoved(mcEntityId);
         if (!hasAny || mcEntityId == 0) {
             return;
         }

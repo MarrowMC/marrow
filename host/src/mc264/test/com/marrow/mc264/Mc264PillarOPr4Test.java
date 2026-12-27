@@ -112,13 +112,19 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(434), "!isClientSyncOp 434");
+        check(!ClientVfxCodec.isClientSyncOp(435), "!isClientSyncOp 435");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "SYNC_OP_ENTITY_USE_ITEM_SHOW");
         check(ClientVfxCodec.isClientSyncOp(433), "isClientSyncOp 433");
         check(!ClientVfxCodec.isCommonSyncOp(433), "!isCommonSyncOp 433");
-        check(!ClientVfxCodec.isCommonSyncOp(434), "!isCommonSyncOp 434");
+        check(!ClientVfxCodec.isCommonSyncOp(435), "!isCommonSyncOp 435");
         checkEq(16, ClientVfxCodec.ENTITY_USE_ITEM_SHOW_REQ_BYTES, "ENTITY_USE_ITEM_SHOW_REQ_BYTES");
+        checkEq(434, ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN, "SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN");
+        check(ClientVfxCodec.isClientSyncOp(434), "isClientSyncOp 434");
+        check(!ClientVfxCodec.isCommonSyncOp(434), "!isCommonSyncOp 434");
+        checkEq(16, ClientVfxCodec.ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES, "ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES");
+        checkEq(256, ClientVfxCodec.ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT, "ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT");
+        checkEq(1024, ClientVfxCodec.ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL, "ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL");
         checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "ENTITY_GLOW_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "ENTITY_HIDDEN_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_INVISIBLE_MAX_PER_SLOT, "ENTITY_INVISIBLE_MAX_PER_SLOT");
@@ -840,6 +846,84 @@ public final class Mc264PillarOPr4Test {
             checkEq(1, Mc264EntityGlow.syncEntityUseItemShow(null, null, uiReq, 16, r, 1), "useitem null mc/ad");
             checkEq(0, r[0], "useitem null mc/ad -> false");
             check(!Mc264EntityGlow.tryShowEntityUseItem(null, null, 0), "useitem null entity -> false");
+            // #1426: Mc264EntityGlow hide-only per-slot OR name-tag overrides, caps, lifecycle, and validation.
+            check(!Mc264EntityGlow.hasAnyNameTagHidden(), "nt initially inactive");
+            check(!Mc264EntityGlow.shouldHideNameTagId(42), "nt 42 initially false");
+            Mc264EntityGlow.onAfterExtractNameTags(null, null);
+
+            byte[] ntS1A = buildNameTagReq((1L << 32) | 42L, 1, true);
+            byte[] ntS2A = buildNameTagReq((1L << 32) | 42L, 2, true);
+            byte[] ntS1AClr = buildNameTagReq((1L << 32) | 42L, 1, false);
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1A, 16, r, 1), "nt s1 add 42");
+            checkEq(1, r[0], "nt s1 add ok");
+            check(Mc264EntityGlow.hasAnyNameTagHidden(), "nt active");
+            check(Mc264EntityGlow.shouldHideNameTagId(42), "nt 42 hidden");
+            // Idempotent re-add does not double-count.
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1A, 16, r, 1), "nt s1 dup 42");
+            checkEq(1, r[0], "nt s1 dup ok");
+            checkEq(1, Mc264EntityGlow.activeNameTagHiddenEntryCount(), "nt count 1 after dup");
+
+            // Per-slot OR.
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS2A, 16, r, 1), "nt s2 add 42");
+            checkEq(2, Mc264EntityGlow.activeNameTagHiddenEntryCount(), "nt count 2");
+            checkEq(1, Mc264EntityGlow.activeNameTagHiddenUnionSize(), "nt union 1");
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1AClr, 16, r, 1), "nt s1 clr 42");
+            checkEq(1, r[0], "nt s1 clr ok");
+            check(Mc264EntityGlow.shouldHideNameTagId(42), "nt 42 still hidden via s2");
+            // Removing entity from ClientLevel (via Mc264HeldItemTint.onEntityRemoved) prunes it.
+            Mc264HeldItemTint.onEntityRemoved(42);
+            check(!Mc264EntityGlow.shouldHideNameTagId(42), "nt 42 pruned onEntityRemoved");
+            check(!Mc264EntityGlow.hasAnyNameTagHidden(), "nt inactive after prune");
+            checkEq(0, Mc264EntityGlow.activeNameTagHiddenEntryCount(), "nt count 0 after prune");
+
+            // Null / gen==0 rejected with ok=0; bad wire rejected with -1; null mc -> ok=0.
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, buildNameTagReq(0L, 1, true), 16, r, 1), "nt null eid");
+            checkEq(0, r[0], "nt null eid -> false");
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, buildNameTagReq(42L, 1, true), 16, r, 1), "nt gen0");
+            checkEq(0, r[0], "nt gen0 -> false");
+            checkEq(-1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, buildNameTagReq((1L << 32) | 42L, -1, true), 16, r, 1), "nt neg slot");
+            checkEq(-1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1A, 15, r, 1), "nt 15B");
+            checkEq(-1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1A, 16, r, 0), "nt outCap 0");
+            byte[] ntBad = buildNameTagReq((1L << 32) | 42L, 1, true);
+            ntBad[12] = 2;
+            checkEq(-1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntBad, 16, r, 1), "nt hidden=2");
+            ntBad[12] = 1;
+            for (int ri = 13; ri < 16; ri++) {
+                ntBad[ri] = 1;
+                checkEq(-1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntBad, 16, r, 1), "nt pad[" + ri + "]");
+                ntBad[ri] = 0;
+            }
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHidden(null, null, ntS1A, 16, r, 1), "nt null mc");
+            checkEq(0, r[0], "nt null mc -> false");
+
+            // Per-slot cap (256) and global cap (1024 = 4 * 256) without dropping existing entries.
+            for (int sl = 0; sl < 4; sl++) {
+                for (int k = 1; k <= 256; k++) {
+                    byte[] rq = buildNameTagReq((1L << 32) | (sl * 1000L + k), sl, true);
+                    checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, rq, 16, r, 1), "nt fill");
+                    checkEq(1, r[0], "nt fill ok");
+                }
+                byte[] overSl = buildNameTagReq((1L << 32) | (sl * 1000L + 999L), sl, true);
+                checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, overSl, 16, r, 1), "nt over slot");
+                checkEq(0, r[0], "nt over slot -> false");
+            }
+            checkEq(1024, Mc264EntityGlow.activeNameTagHiddenEntryCount(), "nt global 1024");
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, buildNameTagReq((1L << 32) | 99999L, 9, true), 16, r, 1), "nt over global");
+            checkEq(0, r[0], "nt over global -> false");
+            check(Mc264EntityGlow.shouldHideNameTagId(1), "nt existing entry kept");
+
+            // clearSlot frees 256, resetNameTagHidden (pack swap) and onWorldSwap clear all.
+            Mc264EntityGlow.clearSlot(0);
+            checkEq(768, Mc264EntityGlow.activeNameTagHiddenEntryCount(), "nt clearSlot 0 -> 768");
+            check(!Mc264EntityGlow.shouldHideNameTagId(1), "nt slot 0 entry cleared");
+            check(Mc264EntityGlow.shouldHideNameTagId(1001), "nt slot 1 entry kept");
+            Mc264EntityGlow.resetNameTagHidden();
+            check(!Mc264EntityGlow.hasAnyNameTagHidden(), "nt resetNameTagHidden");
+            checkEq(0, Mc264EntityGlow.activeNameTagHiddenEntryCount(), "nt count 0 after pack swap reset");
+
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1A, 16, r, 1), "nt before worldSwap");
+            Mc264ClientParticles.onWorldSwap();
+            check(!Mc264EntityGlow.hasAnyNameTagHidden(), "nt cleared onWorldSwap");
             verifyEntityGlowBytecode();
         } finally {
             Mc264EntityGlow.reset();
@@ -1587,6 +1671,13 @@ public final class Mc264PillarOPr4Test {
     }
 
 
+    private static byte[] buildNameTagReq(long entityBits, int slot, boolean hidden) {
+        return ByteBuffer.allocate(ClientVfxCodec.ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(entityBits).putInt(slot).put((byte) (hidden ? 1 : 0))
+            .array();
+    }
+
     private static byte[] buildInvisReq(int slot, boolean invisible, long... ids) {
         ByteBuffer bb = ByteBuffer.allocate(ClientVfxCodec.ENTITY_INVISIBLE_SYNC_HEADER_BYTES + ids.length * 8)
             .order(ByteOrder.LITTLE_ENDIAN);
@@ -1644,6 +1735,27 @@ public final class Mc264PillarOPr4Test {
             }
             check(!usesReflect, "Mc264EntityGlow has zero reflection");
             check(!mutatesEntity, "Mc264EntityGlow never mutates Entity invisibility or SynchedEntityData");
+            boolean foundNtFlag = cm.fields().stream().anyMatch(fm ->
+                "hasAnyNameTagHidden".equals(fm.fieldName().stringValue())
+                    && "Z".equals(fm.fieldType().stringValue())
+                    && (fm.flags().flagsMask() & ClassFile.ACC_VOLATILE) != 0);
+            boolean foundNtHook = cm.methods().stream().anyMatch(mm ->
+                "onAfterExtractNameTags".equals(mm.methodName().stringValue())
+                    && "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;)V".equals(mm.methodType().stringValue())
+                    && (mm.flags().flagsMask() & (ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC)) == (ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC));
+            check(foundNtFlag, "Mc264EntityGlow.hasAnyNameTagHidden is volatile boolean");
+            check(foundNtHook, "Mc264EntityGlow.onAfterExtractNameTags public static descriptor");
+            try (InputStream eiIn = Mc264PillarOPr4Test.class.getResourceAsStream("/com/marrow/mc264/Mc264EntityInspect.class")) {
+                check(eiIn != null, "Mc264EntityInspect.class present");
+                ClassModel eiCm = ClassFile.of().parse(eiIn.readAllBytes());
+                boolean refsGlow = false;
+                for (var pe : eiCm.constantPool()) {
+                    if (pe instanceof ClassEntry ce && "com/marrow/mc264/Mc264EntityGlow".equals(ce.asInternalName())) {
+                        refsGlow = true;
+                    }
+                }
+                check(!refsGlow, "Mc264EntityInspect (ENTITY_FLAG_NAME_TAG_HIDDEN) never references Mc264EntityGlow");
+            }
         } catch (java.io.IOException ex) {
             throw new AssertionError("failed reading Mc264EntityGlow.class", ex);
         }
@@ -1772,6 +1884,28 @@ public final class Mc264PillarOPr4Test {
                 teamField.set(player, teamB);
                 check(Mc264EntityGlow.isEntityInvisibleToForRender(stand, player), "rt: different team stays invisible");
                 check(!stand.isInvisible(), "rt: stand entity still false");
+
+                // #1426: onAfterExtractNameTags clears both nameTag and scoreText, keeps distanceToCameraSq,
+                // and is hide-only (never populates null tags).
+                var rs = new net.minecraft.client.renderer.entity.state.EntityRenderState();
+                rs.distanceToCameraSq = 25.0;
+                rs.nameTag = net.minecraft.network.chat.Component.literal("Alex");
+                rs.scoreText = net.minecraft.network.chat.Component.literal("20 HP");
+                Mc264EntityGlow.onAfterExtractNameTags(stand, rs);
+                check(rs.nameTag != null && rs.scoreText != null, "nt rt: unhidden keeps nameTag & scoreText");
+
+                byte[] ntHide = buildNameTagReq((1L << 32) | 202L, 1, true);
+                checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntHide, 16, r, 1), "nt rt: hide stand");
+                Mc264EntityGlow.onAfterExtractNameTags(frame, rs);
+                check(rs.nameTag != null && rs.scoreText != null, "nt rt: other entity untouched");
+                Mc264EntityGlow.onAfterExtractNameTags(stand, rs);
+                check(rs.nameTag == null && rs.scoreText == null, "nt rt: clears both nameTag and scoreText");
+                check(rs.distanceToCameraSq == 25.0, "nt rt: preserves distanceToCameraSq");
+
+                byte[] ntShow = buildNameTagReq((1L << 32) | 202L, 1, false);
+                checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntShow, 16, r, 1), "nt rt: unhide stand");
+                Mc264EntityGlow.onAfterExtractNameTags(stand, rs);
+                check(rs.nameTag == null && rs.scoreText == null, "nt rt: hide-only never restores null tag");
             } finally {
                 Mc264EntityGlow.reset();
             }

@@ -409,7 +409,7 @@ public final class Mc264PillarKPrTest {
         checkEq(419, ClientVfxCodec.SYNC_OP_SET_CLIENT_PARTICLE_WIND_FIELD, "SYNC_OP_SET_CLIENT_PARTICLE_WIND_FIELD");
         check(ClientVfxCodec.isClientSyncOp(419), "isClientSyncOp 419");
         check(!ClientVfxCodec.isCommonSyncOp(419), "!isCommonSyncOp 419");
-        check(!ClientVfxCodec.isClientSyncOp(434), "!isClientSyncOp 434");
+        check(!ClientVfxCodec.isClientSyncOp(435), "!isClientSyncOp 435");
         checkEq(32, ClientVfxCodec.PARTICLE_WIND_FIELD_MAX_DIM, "wf max dim");
         checkEq(64, ClientVfxCodec.PARTICLE_WIND_FIELD_MAX_CELL, "wf max cell");
         checkEq(10, ClientVfxCodec.PARTICLE_WIND_FIELD_TTL_TICKS, "wf ttl");
@@ -721,7 +721,7 @@ public final class Mc264PillarKPrTest {
         checkEq(420, ClientVfxCodec.SYNC_OP_SET_WEATHER_LEAN, "SYNC_OP_SET_WEATHER_LEAN");
         check(ClientVfxCodec.isClientSyncOp(420), "isClientSyncOp 420");
         check(!ClientVfxCodec.isCommonSyncOp(420), "!isCommonSyncOp 420");
-        check(!ClientVfxCodec.isClientSyncOp(434), "!isClientSyncOp 434");
+        check(!ClientVfxCodec.isClientSyncOp(435), "!isClientSyncOp 435");
         checkNear(0.75f, ClientVfxCodec.WEATHER_LEAN_MAX, 0.0f, "WEATHER_LEAN_MAX");
         checkEq(10, ClientVfxCodec.WEATHER_LEAN_TTL_TICKS, "WEATHER_LEAN_TTL_TICKS");
         checkEq(20, ClientVfxCodec.SET_WEATHER_LEAN_SYNC_BYTES, "SET_WEATHER_LEAN_SYNC_BYTES");
@@ -921,7 +921,7 @@ public final class Mc264PillarKPrTest {
         checkEq(428, ClientVfxCodec.SYNC_OP_SET_SKY_OVERRIDE, "SYNC_OP_SET_SKY_OVERRIDE");
         check(ClientVfxCodec.isClientSyncOp(428), "isClientSyncOp 428");
         check(!ClientVfxCodec.isCommonSyncOp(428), "!isCommonSyncOp 428");
-        check(!ClientVfxCodec.isClientSyncOp(434), "!isClientSyncOp 434");
+        check(!ClientVfxCodec.isClientSyncOp(435), "!isClientSyncOp 435");
         checkEq(-1L, ClientVfxCodec.SKY_OVERRIDE_TIME_INHERIT, "SKY_OVERRIDE_TIME_INHERIT");
         checkNear(-1.0f, ClientVfxCodec.SKY_OVERRIDE_WEATHER_INHERIT, 0.0f, "SKY_OVERRIDE_WEATHER_INHERIT");
         checkEq(192_000L, ClientVfxCodec.SKY_OVERRIDE_DAY_TIME_PERIOD, "SKY_OVERRIDE_DAY_TIME_PERIOD");
