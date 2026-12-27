@@ -43,8 +43,12 @@ public final class HudPhaseCodec {
     public static final int MHC1_INSET_EFFECTS_OFF = 144;
     /** Byte offset of {@code MHC1} combined {@code inset_subtitles_bottom}. */
     public static final int MHC1_INSET_SUBTITLES_OFF = 148;
+    /** Byte offset of {@code MHC1} combined {@code crosshair_dx} ({@code f32} LE). */
+    public static final int MHC1_CROSSHAIR_DX_OFF = 152;
+    /** Byte offset of {@code MHC1} combined {@code crosshair_dy} ({@code f32} LE). */
+    public static final int MHC1_CROSSHAIR_DY_OFF = 156;
     /** Active byte size of {@code MHC1}. */
-    public static final int MHC1_BYTES = 24;
+    public static final int MHC1_BYTES = 32;
 
     // ---- HUD phase region (MHP1) ----
 
@@ -153,6 +157,8 @@ public final class HudPhaseCodec {
     public static final int INSET_SUBTITLES_BOTTOM = 2;
     public static final int INSET_COUNT = 3;
     public static final int INSET_MAX_PX = 2048;
+    /** Maximum absolute crosshair sprite offset per axis in GUI pixels (matches {@link #INSET_MAX_PX}). */
+    public static final float CROSSHAIR_OFFSET_MAX_PX = 2048.0f;
 
     // ---- MHP1 draw commands ----
 
@@ -238,6 +244,34 @@ public final class HudPhaseCodec {
             return 0;
         }
         return Math.min(px, INSET_MAX_PX);
+    }
+
+    /**
+     * Sanitizes a {@code MHC1} crosshair offset component in GUI pixels: non-finite values and
+     * {@code -0.0f} fold to {@code +0.0f}, and finite values clamp to
+     * {@code [-CROSSHAIR_OFFSET_MAX_PX, +CROSSHAIR_OFFSET_MAX_PX]}.
+     */
+    public static float sanitizeCrosshairOffset(float px) {
+        if (!Float.isFinite(px) || px == 0.0f) {
+            return 0.0f;
+        }
+        if (px <= -CROSSHAIR_OFFSET_MAX_PX) {
+            return -CROSSHAIR_OFFSET_MAX_PX;
+        }
+        if (px >= CROSSHAIR_OFFSET_MAX_PX) {
+            return CROSSHAIR_OFFSET_MAX_PX;
+        }
+        return px;
+    }
+
+    /**
+     * Sanitizes and packs {@code (dx, dy)} into a single {@code long} ({@code dx} in low 32 bits,
+     * {@code dy} in high 32 bits). Returns {@code 0L} if and only if both components are {@code +0.0f}.
+     */
+    public static long packCrosshairOffset(float dx, float dy) {
+        int bx = Float.floatToRawIntBits(sanitizeCrosshairOffset(dx));
+        int by = Float.floatToRawIntBits(sanitizeCrosshairOffset(dy));
+        return (bx & 0xFFFF_FFFFL) | ((long) by << 32);
     }
 
     /** Converts Marrow canonical {@code 0xRRGGBBAA} color to Minecraft {@code 0xAARRGGBB}. */

@@ -1160,6 +1160,18 @@ priv fn mock_dispatch(
             wire.put_f32_le(mut out, 13u64, 0.75f32)
             mock_finish(lm, 17u64)
         },
+        0x0590u32 => {
+            if in_bytes.len() != UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let .Some((dx, _dy)) = decode_ui_crosshair_offset_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            if dx == 99.0f32 {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x058Du32 => {
             if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8809,6 +8821,58 @@ test "issue_1239_bmod_player_inventory_transfer_and_give_wire_and_gates" {
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert WorldWrite.player_inventory_transfer(42u32, 0u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
             assert !WorldWrite.player_give(42u32, stone_h, 0u32, 1u32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1250_bmod_ui_set_crosshair_offset_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let nan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let pinf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    let neg_zero: f32 = std.f32.from_bits(0x8000_0000u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.set_crosshair_offset(0.5f32, -0.25f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_CROSSHAIR_OFFSET)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 8u64
+            assert wire.get_u32_le(req.view_of(), 0u64) == (0.5f32).to_bits()
+            assert wire.get_u32_le(req.view_of(), 4u64) == (-0.25f32).to_bits()
+
+            assert Ui.set_crosshair_offset(neg_zero, 9999.0f32)
+            let req2: Vec<u8> = mock_last_req(s)
+            assert wire.get_u32_le(req2.view_of(), 0u64) == 0u32
+            assert wire.get_u32_le(req2.view_of(), 4u64) == (2048.0f32).to_bits()
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.set_crosshair_offset(nan, 0.0f32)
+            assert !Ui.set_crosshair_offset(0.0f32, pinf)
+            assert mock_call_count(s) == before_bad
+
+            assert !Ui.set_crosshair_offset(99.0f32, 0.0f32)
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 3u64
+        assert errs[0u64].op == OP_UI_SET_CROSSHAIR_OFFSET && errs[0u64].code == abi_vtable.SVC_ERR_BAD_ARG
+        assert errs[1u64].op == OP_UI_SET_CROSSHAIR_OFFSET && errs[1u64].code == abi_vtable.SVC_ERR_BAD_ARG
+        assert errs[2u64].op == OP_UI_SET_CROSSHAIR_OFFSET && errs[2u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert !Ui.set_crosshair_offset(0.5f32, 0.5f32)
+        }
+        provide { marrow.Ui = BmodUiLayer(unbound) } {
+            assert !Ui.set_crosshair_offset(0.5f32, 0.5f32)
         }
         assert mock_call_count(s) == before_no
     }

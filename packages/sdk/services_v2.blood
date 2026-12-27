@@ -1727,6 +1727,24 @@ pub shareable service Ui {
     /// non-quarantined mods via `max` per target and cleared automatically on quarantine,
     /// disable, unload, shutdown, or disconnect. Fails with `SVC_ERR_BAD_ARG` when `target >= HUD_INSET_COUNT`.
     fn set_hud_inset(target: u8, offset_px: i32) -> bool
+    /// Shifts only the vanilla 2D crosshair sprite (`minecraft:hud/crosshair` in
+    /// `Hud.extractCrosshair`) by `(dx, dy)` GUI pixels, allowing fractional values for
+    /// sub-GUI-pixel centering. Vanilla visibility rules, sprite choice, `GuiPipeline.CROSSHAIR`
+    /// invert blending, the attack indicator, and the 3D debug crosshair stay untouched.
+    /// Rejects non-finite `dx` or `dy` with `SVC_ERR_BAD_ARG` (leaving this slot's offset
+    /// unchanged), clamps finite values to `-CROSSHAIR_OFFSET_MAX_PX..=CROSSHAIR_OFFSET_MAX_PX`
+    /// (`-2048.0..=2048.0`), and folds `-0.0` to `+0.0`. Summed across active non-quarantined
+    /// local mod slots (clamped to the same range) and cleared automatically on quarantine,
+    /// disable, unload, disconnect, level drop, client close, or shutdown. Client-only (`.Hud`):
+    /// denied with `SVC_ERR_DENIED` on server hooks, dedicated servers, unregistered, disabled,
+    /// or quarantined slots, and remote server-pushed mods not installed locally; returns `false`
+    /// without changing state during non-live simulation. To compute the true framebuffer center
+    /// (including on HiDPI displays), read `window_w`, `window_h`, and `gui_scale` from
+    /// `Ui.debug_overlay_state()`, which returns `Window.getWidth()`, `Window.getHeight()`, and
+    /// `Window.getGuiScale()` even when F3 is closed; vanilla places the 15x15 sprite at integer
+    /// `((gui_w - 15) / 2, (gui_h - 15) / 2)` inside a `window_w / gui_scale` by
+    /// `window_h / gui_scale` orthographic GUI projection.
+    fn set_crosshair_offset(dx: f32, dy: f32) -> bool
     /// Plays a registered vanilla or mod (`TBL_SOUND`) `SoundEvent` locally on the client
     /// under `source` (`SOUND_SOURCE_*`, `0..=10`) without requiring `CAP_WORLD_WRITE`.
     /// When `relative` is `true`, plays non-attenuated at the listener; otherwise plays at
@@ -1860,7 +1878,9 @@ pub shareable service Ui {
     /// next client tick. Client-only.
     fn display_item_activation(item_hash: u64, meta_id: u32) -> bool
     /// Returns the current `DebugScreenOverlay` visibility, chart flags, `reducedDebugInfo`,
-    /// resolved `debugGuiScale`, and `reset_seq`, or `.None` when unavailable.
+    /// active `gui_scale`, resolved `debugGuiScale`, physical framebuffer pixel size
+    /// (`window_w` = `Window.getWidth()`, `window_h` = `Window.getHeight()`, even when F3 is
+    /// closed), and `reset_seq`, or `.None` when unavailable.
     fn debug_overlay_state() -> Option<DebugOverlayState>
     /// Updates `DebugScreenOverlay` visibility and chart toggles selected by `set_mask`
     /// (`DEBUG_CTRL_*`) to the corresponding bits in `values`. Fails with `SVC_ERR_BAD_ARG`

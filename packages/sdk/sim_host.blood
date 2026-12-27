@@ -2192,6 +2192,8 @@ pub struct SimState {
     pub player_skins: Vec<SimPlayerSkin>
     /// Last clamped vertical HUD inset offsets (`HUD_INSET_*`) set via `Ui.set_hud_inset`.
     pub hud_insets: [i32; 3]
+    /// Last clamped `(dx, dy)` crosshair sprite offset in GUI pixels set via `Ui.set_crosshair_offset`.
+    pub crosshair_offset: (f32, f32)
     /// Phase-tagged UI draws recorded while `hud_phase_ctx` is `.Some(...)`.
     pub hud_phase_draws: Vec<HudPhaseDraw>
     /// Recorded `Ui.player_head` calls on `SimHost`.
@@ -2962,6 +2964,7 @@ pub fn SimState.new() -> SimState {
         client_options: Vec.new<SimClientOption>()
         player_skins: Vec.new<SimPlayerSkin>()
         hud_insets: [0i32; 3]
+        crosshair_offset: (0.0f32, 0.0f32)
         hud_phase_draws: Vec.new<HudPhaseDraw>()
         player_head_draws: Vec.new<PlayerHeadDraw>()
         hud_pose_depth: 0u32

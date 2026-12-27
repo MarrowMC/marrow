@@ -9260,6 +9260,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn set_crosshair_offset(dx: f32, dy: f32) -> bool {
+        let .Some(cdx) = clamp_crosshair_offset_px(dx) else { return false }
+        let .Some(cdy) = clamp_crosshair_offset_px(dy) else { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return false
+            }
+            st.crosshair_offset = (cdx, cdy)
+            true
+        })
+    }
     fn play_client_sound(sound_hash: u64, source: u8, volume: f32, pitch: f32, relative: bool, pos: Vec3d) -> bool {
         if sound_hash == 0u64
             || !std.f32.is_finite(volume)
@@ -13749,6 +13760,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hidden_sidebar_chars.clear()
         st.delta_tracker = .None
         st.menu_selected_offer = .None
+        st.crosshair_offset = (0.0f32, 0.0f32)
         let i: u64 = 0u64
         while i < st.client_texts.len() {
             if st.client_texts[i].source >= SIM_TEXT_SCOREBOARD { st.client_texts[i].runs.clear() }
@@ -14987,6 +14999,13 @@ pub fn sim_hud_inset(s: std.sync.Shared<std.sync.Mutex<SimState>>, target: u8) -
     }
     std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
         st.hud_insets[target.to_u64()]
+    })
+}
+
+/// Returns the current simulated `(dx, dy)` crosshair offset in GUI pixels set via `Ui.set_crosshair_offset`.
+pub fn sim_crosshair_offset(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, f32) {
+    std.sync.Shared.with_mutex<SimState, (f32, f32)>(s, |mut st: SimState| -> (f32, f32) {
+        st.crosshair_offset
     })
 }
 

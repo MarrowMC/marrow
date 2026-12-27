@@ -3984,17 +3984,29 @@ public final class HostCoreRuntimeTest {
             st.putInt(HudPhaseCodec.MHC1_INSET_BOSSBAR_OFF, 36);
             st.putInt(HudPhaseCodec.MHC1_INSET_EFFECTS_OFF, 9999);
             st.putInt(HudPhaseCodec.MHC1_INSET_SUBTITLES_OFF, -5);
+            st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, Float.floatToRawIntBits(0.5f));
+            st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, Float.floatToRawIntBits(-0.25f));
             st.putInt(HudPhaseCodec.MHC1_OFF, HudPhaseCodec.MHC1_MAGIC);
             checkEq(HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits, rt.hudSuppressMask(), "hp: suppress masked");
             checkEq(36, rt.hudInsetPx(HudPhaseCodec.INSET_BOSSBAR_TOP), "hp: inset bossbar");
             checkEq(2048, rt.hudInsetPx(HudPhaseCodec.INSET_EFFECTS_TOP), "hp: inset clamped");
             checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_SUBTITLES_BOTTOM), "hp: inset neg clamped");
+            check(rt.hudCrosshairOffsetX() == 0.5f && rt.hudCrosshairOffsetY() == -0.25f, "hp: crosshair fractional");
+            st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, Float.floatToRawIntBits(Float.NaN));
+            st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, Float.floatToRawIntBits(-0.0f));
+            checkEq(0L, rt.hudCrosshairOffsetPacked(), "hp: crosshair NaN/-0.0 -> 0L");
+            st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, Float.floatToRawIntBits(9999.0f));
+            st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, Float.floatToRawIntBits(-9999.0f));
+            check(rt.hudCrosshairOffsetX() == 2048.0f && rt.hudCrosshairOffsetY() == -2048.0f, "hp: crosshair clamped");
 
             // Disconnect clears MHB1/MHC1 and bumps reset_seq even when hudMirror ring is unallocated.
             rt.clearHudMirror();
             checkEq(0, st.getInt(HudPhaseCodec.MHB1_OFF), "hp: MHB1 cleared");
             checkEq(0, rt.hudSuppressMask(), "hp: suppress cleared on disconnect");
             checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_BOSSBAR_TOP), "hp: inset cleared on disconnect");
+            checkEq(0L, rt.hudCrosshairOffsetPacked(), "hp: crosshair cleared on disconnect");
+            checkEq(0, st.getInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF), "hp: crosshair dx zeroed");
+            checkEq(0, st.getInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF), "hp: crosshair dy zeroed");
             checkEq(1, st.getInt(HudPhaseCodec.MHB1_RESET_SEQ_OFF), "hp: reset seq bumped");
 
             final int[] nested = new int[1];
@@ -17377,7 +17389,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-794.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1E200CBC7DDD7F47L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1256: prior 794-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 172, "i1256: at least 172 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-795.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9EA3133694F29239L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1250: prior 795-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 173, "i1250: at least 173 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");

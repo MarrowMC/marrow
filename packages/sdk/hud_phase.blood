@@ -639,6 +639,55 @@ pub fn clamp_hud_inset_px(offset_px: i32) -> i32 {
     }
 }
 
+/// Maximum absolute `Ui.set_crosshair_offset` shift per axis in GUI pixels (matches `HUD_INSET_MAX_PX`).
+pub const CROSSHAIR_OFFSET_MAX_PX: f32 = 2048.0f32
+/// Fixed wire byte length of an `OP_UI_SET_CROSSHAIR_OFFSET` request (`dx: f32`, `dy: f32`, little-endian).
+pub const UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Validates and clamps a `Ui.set_crosshair_offset` component into
+/// `-CROSSHAIR_OFFSET_MAX_PX..=CROSSHAIR_OFFSET_MAX_PX`, folding `-0.0` to `+0.0`.
+/// Returns `.None` when `offset_px` is `NaN` or infinite.
+pub fn clamp_crosshair_offset_px(offset_px: f32) -> Option<f32> {
+    if !std.f32.is_finite(offset_px) {
+        return .None
+    }
+    if offset_px == 0.0f32 {
+        .Some(0.0f32)
+    } else if offset_px <= -CROSSHAIR_OFFSET_MAX_PX {
+        .Some(-CROSSHAIR_OFFSET_MAX_PX)
+    } else if offset_px >= CROSSHAIR_OFFSET_MAX_PX {
+        .Some(CROSSHAIR_OFFSET_MAX_PX)
+    } else {
+        .Some(offset_px)
+    }
+}
+
+/// Encodes a validated, clamped `OP_UI_SET_CROSSHAIR_OFFSET` request (`8 B`) into `out`.
+/// Returns `false` when `out.len() < 8` or either `dx` or `dy` is non-finite.
+pub fn encode_ui_crosshair_offset_req(mut out: [u8], dx: f32, dy: f32) -> bool {
+    if out.len() < UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES {
+        return false
+    }
+    let .Some(cdx) = clamp_crosshair_offset_px(dx) else { return false }
+    let .Some(cdy) = clamp_crosshair_offset_px(dy) else { return false }
+    wire.put_u32_le(mut out, 0u64, cdx.to_bits())
+    wire.put_u32_le(mut out, 4u64, cdy.to_bits())
+    true
+}
+
+/// Decodes and clamps an exact 8-byte `OP_UI_SET_CROSSHAIR_OFFSET` request, returning `.None`
+/// on wrong length or non-finite IEEE-754 floats and folding `-0.0` to `+0.0`.
+pub fn decode_ui_crosshair_offset_req(src: [u8]) -> Option<(f32, f32)> {
+    if src.len() != UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES {
+        return .None
+    }
+    let dx: f32 = std.f32.from_bits(wire.get_u32_le(src, 0u64))
+    let dy: f32 = std.f32.from_bits(wire.get_u32_le(src, 4u64))
+    let .Some(cdx) = clamp_crosshair_offset_px(dx) else { return .None }
+    let .Some(cdy) = clamp_crosshair_offset_px(dy) else { return .None }
+    .Some((cdx, cdy))
+}
+
 // ---------------------------------------------------------------------------
 // Client-side SoundEvent playback (`Ui.play_client_sound`)
 // ---------------------------------------------------------------------------

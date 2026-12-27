@@ -1501,6 +1501,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (!runtime.isDedicatedServer()) {
             Mc264HostAssets.reset();
             Mc264HudPhases.resetAll();
+            runtime.clearHudStateRegion();
             Mc264Keybinds.reset();
             Mc264DebugScreen.resetAll();
         }
@@ -10640,6 +10641,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.resetRegistryIdsLocal();
         Mc264HostAssets.reset();
         Mc264HudPhases.resetAll();
+        ad.runtime.clearHudStateRegion();
         Mc264Keybinds.reset();
         Mc264DebugScreen.resetAll();
         CreativeTabPages.reset();
@@ -12994,6 +12996,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (newLevel == null) {
             Mc264BlockOps.clearClientRenderStacks();
+            if (prev != null) {
+                ad.runtime.clearHudStateRegion();
+            }
             MarrowScreen.clearParent(mc);
             ad.forgetServerScreen();
             ad.suspendedForVanillaChild = false;

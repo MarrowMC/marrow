@@ -581,6 +581,83 @@ public final class Mc264HudPhases {
         return rt != null && (rt.hudSuppressMask() & HudPhaseCodec.SUPPRESS_CROSSHAIR) != 0;
     }
 
+    /** Minimal zero-allocation sprite target so {@link #blitCrosshairWithOffset} is testable directly. */
+    interface CrosshairBlitSink {
+        Matrix3x2fStack pose();
+        void blitSprite(GuiPipeline pipeline, Identifier sprite, int x, int y, int width, int height);
+    }
+
+    private static final class GuiCrosshairBlitSink implements CrosshairBlitSink {
+        GuiGraphicsExtractor g;
+
+        @Override public Matrix3x2fStack pose() { return g.pose(); }
+        @Override public void blitSprite(GuiPipeline pipeline, Identifier sprite, int x, int y, int width, int height) {
+            g.blitSprite(pipeline, sprite, x, y, width, height);
+        }
+    }
+
+    private static final GuiCrosshairBlitSink GUI_CROSSHAIR_SINK = new GuiCrosshairBlitSink();
+
+    /**
+     * {@code REDIRECT_INVOKE} on the first 6-arg {@code GuiGraphicsExtractor.blitSprite} inside
+     * {@code Hud.extractCrosshair} (the {@code CROSSHAIR_SPRITE} draw only; attack indicator draws
+     * and the 3D debug crosshair remain untouched). Translates {@code pose()} by the combined
+     * {@code Ui.set_crosshair_offset} in GUI pixels when non-zero.
+     */
+    public static void blitCrosshairSprite(
+        GuiGraphicsExtractor g,
+        GuiPipeline pipeline,
+        Identifier sprite,
+        int x,
+        int y,
+        int width,
+        int height
+    ) {
+        if (g == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        HostCoreRuntime rt = ad != null ? ad.hostRuntime() : null;
+        long packed = rt != null ? rt.hudCrosshairOffsetPacked() : 0L;
+        if (packed == 0L) {
+            g.blitSprite(pipeline, sprite, x, y, width, height);
+            return;
+        }
+        GuiGraphicsExtractor prev = GUI_CROSSHAIR_SINK.g;
+        GUI_CROSSHAIR_SINK.g = g;
+        try {
+            blitCrosshairWithOffset(GUI_CROSSHAIR_SINK, packed, pipeline, sprite, x, y, width, height);
+        } finally {
+            GUI_CROSSHAIR_SINK.g = prev;
+        }
+    }
+
+    static void blitCrosshairWithOffset(
+        CrosshairBlitSink out,
+        long packed,
+        GuiPipeline pipeline,
+        Identifier sprite,
+        int x,
+        int y,
+        int width,
+        int height
+    ) {
+        float dx = HudPhaseCodec.sanitizeCrosshairOffset(Float.intBitsToFloat((int) packed));
+        float dy = HudPhaseCodec.sanitizeCrosshairOffset(Float.intBitsToFloat((int) (packed >>> 32)));
+        if (dx == 0.0f && dy == 0.0f) {
+            out.blitSprite(pipeline, sprite, x, y, width, height);
+            return;
+        }
+        Matrix3x2fStack pose = out.pose();
+        pose.pushMatrix();
+        try {
+            pose.translate(dx, dy);
+            out.blitSprite(pipeline, sprite, x, y, width, height);
+        } finally {
+            pose.popMatrix();
+        }
+    }
+
     /** {@code HEAD_VETO} on {@code Hud.extractHotbarAndDecorations(GuiGraphicsExtractor)}. */
     public static boolean shouldSuppressHotbar() {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();

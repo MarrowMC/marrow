@@ -6135,6 +6135,8 @@ public final class Mc264HooksTest {
             "Hud.extractHotbarAndDecorations redirects ContextualBar.extractRenderState");
         check(hasHudHook(hudHooks, "extractCrosshair", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressCrosshair"),
             "Hud.extractCrosshair keeps shouldSuppressCrosshair");
+        check(hasHudHook(hudHooks, "extractCrosshair", ClassFileHooker.Point.REDIRECT_INVOKE, "blitCrosshairSprite"),
+            "Hud.extractCrosshair redirects first blitSprite to blitCrosshairSprite");
         check(hasHudHook(hudHooks, "extractCrosshair", ClassFileHooker.Point.REDIRECT_INVOKE, "getHudAttackIndicator"),
             "Hud.extractCrosshair redirects attackIndicator OptionInstance.get");
         check(hasHudHook(hudHooks, "extractItemHotbar", ClassFileHooker.Point.HEAD, "onHotbarHead"),
@@ -6297,6 +6299,93 @@ public final class Mc264HooksTest {
         }
     }
 
+    private static void verifyCrosshairBlitRedirect(byte[] rawHud, byte[] patchedHud) {
+        String blit6 = "net/minecraft/client/gui/GuiGraphicsExtractor.blitSprite"
+            + "(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIII)V";
+        String blit10 = "net/minecraft/client/gui/GuiGraphicsExtractor.blitSprite"
+            + "(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIIIIIII)V";
+        String redir = Mc264Hooks.HUD_PHASES + ".blitCrosshairSprite"
+            + "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/gui/GuiPipeline;"
+            + "Lnet/minecraft/resources/Identifier;IIII)V";
+        String optRedir = Mc264Hooks.HUD_PHASES + ".getHudAttackIndicator"
+            + "(Lnet/minecraft/client/OptionInstance;)Ljava/lang/Object;";
+
+        int rawBlit6 = 0;
+        int rawBlit10 = 0;
+        String firstSpriteField = "";
+        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(rawHud).methods()) {
+            if (!"extractCrosshair".equals(mm.methodName().stringValue())
+                || !Mc264Hooks.DESC_TOAST_EXTRACT.equals(mm.methodType().stringValue())
+                || mm.code().isEmpty()) {
+                continue;
+            }
+            String lastHudIdField = "";
+            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                    && Mc264Hooks.CLS_HUD.equals(fi.owner().asInternalName())
+                    && "Lnet/minecraft/resources/Identifier;".equals(fi.type().stringValue())) {
+                    lastHudIdField = fi.name().stringValue();
+                } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    String ref = ii.owner().asInternalName() + "." + ii.name().stringValue()
+                        + ii.type().stringValue();
+                    if (blit6.equals(ref)) {
+                        if (rawBlit6 == 0) {
+                            firstSpriteField = lastHudIdField;
+                        } else {
+                            check(lastHudIdField.startsWith("CROSSHAIR_ATTACK_INDICATOR_"),
+                                "raw 26.4.1 Hud.extractCrosshair later blitSprite is attack indicator: " + lastHudIdField);
+                        }
+                        rawBlit6++;
+                    } else if (blit10.equals(ref)) {
+                        check(lastHudIdField.startsWith("CROSSHAIR_ATTACK_INDICATOR_"),
+                            "raw 26.4.1 Hud.extractCrosshair 10-arg blitSprite is attack indicator: " + lastHudIdField);
+                        rawBlit10++;
+                    }
+                }
+            }
+        }
+        check("CROSSHAIR_SPRITE".equals(firstSpriteField),
+            "raw 26.4.1 Hud.extractCrosshair first blitSprite draws CROSSHAIR_SPRITE, got " + firstSpriteField);
+        check(rawBlit6 == 3, "raw 26.4.1 Hud.extractCrosshair 6-arg blitSprite count: " + rawBlit6);
+        check(rawBlit10 == 1, "raw 26.4.1 Hud.extractCrosshair 10-arg blitSprite count: " + rawBlit10);
+
+        int patchedRedir = 0;
+        int patchedBlit6 = 0;
+        int patchedBlit10 = 0;
+        boolean sawAttackIndicatorCheck = false;
+        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patchedHud).methods()) {
+            if (!"extractCrosshair".equals(mm.methodName().stringValue())
+                || !Mc264Hooks.DESC_TOAST_EXTRACT.equals(mm.methodType().stringValue())
+                || mm.code().isEmpty()) {
+                continue;
+            }
+            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    String ref = ii.owner().asInternalName() + "." + ii.name().stringValue()
+                        + ii.type().stringValue();
+                    if (optRedir.equals(ref)) {
+                        sawAttackIndicatorCheck = true;
+                    } else if (redir.equals(ref)) {
+                        check(!sawAttackIndicatorCheck,
+                            "patched Hud.extractCrosshair blitCrosshairSprite precedes attack indicator check");
+                        patchedRedir++;
+                    } else if (blit6.equals(ref)) {
+                        check(sawAttackIndicatorCheck,
+                            "patched Hud.extractCrosshair remaining 6-arg blitSprite is after attack indicator check");
+                        patchedBlit6++;
+                    } else if (blit10.equals(ref)) {
+                        check(sawAttackIndicatorCheck,
+                            "patched Hud.extractCrosshair 10-arg blitSprite is after attack indicator check");
+                        patchedBlit10++;
+                    }
+                }
+            }
+        }
+        check(patchedRedir == 1, "patched 26.4.1 Hud.extractCrosshair redirects only CROSSHAIR_SPRITE: " + patchedRedir);
+        check(patchedBlit6 == 2, "patched 26.4.1 Hud.extractCrosshair keeps 2 attack-indicator 6-arg blitSprites: " + patchedBlit6);
+        check(patchedBlit10 == 1, "patched 26.4.1 Hud.extractCrosshair keeps attack-indicator 10-arg blitSprite: " + patchedBlit10);
+    }
+
     private static void verifySingleAttackIndicatorOptionGet(byte[] rawHud, String methodName) {
         ClassModel cm = ClassFile.of().parse(rawHud);
         int optGets = 0;
@@ -6350,8 +6439,9 @@ public final class Mc264HooksTest {
         check(crossInv.contains(hp + ".getHudAttackIndicator") && !crossInv.contains(optGet),
             "patched 26.4.1 Hud.extractCrosshair redirects OptionInstance.get to getHudAttackIndicator");
         check(invokesBefore(patched, "extractCrosshair", dExt,
-                "net/minecraft/client/gui/GuiGraphicsExtractor.blitSprite", hp + ".getHudAttackIndicator"),
-            "patched 26.4.1 Hud.extractCrosshair draws crosshair sprite before attack indicator check");
+                hp + ".blitCrosshairSprite", hp + ".getHudAttackIndicator"),
+            "patched 26.4.1 Hud.extractCrosshair draws redirected crosshair sprite before attack indicator check");
+        verifyCrosshairBlitRedirect(raw, patched);
 
         Set<String> hotbarInv = methodInvokes(patched, "extractItemHotbar", dExt);
         check(hotbarInv.contains(hp + ".onHotbarHead") && hotbarInv.contains(hp + ".onHotbarTail"),

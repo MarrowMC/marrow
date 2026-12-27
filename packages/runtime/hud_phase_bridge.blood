@@ -21,8 +21,12 @@ pub const MHB1_RESET_SEQ_OFF: u64 = 112u64
 pub const MHC1_MAGIC: u32 = 0x3143_484Du32
 /// Byte offset of `MHC1` inside `CFG_HUD_STATE_REGION`.
 pub const MHC1_OFF: u64 = 128u64
-/// Byte size of the active `MHC1` block (`magic, seq, suppress_mask, inset[0..3]`).
-pub const MHC1_BYTES: u64 = 24u64
+/// Byte offset of `MHC1` combined `crosshair_dx` (`f32` LE) inside `CFG_HUD_STATE_REGION`.
+pub const MHC1_CROSSHAIR_DX_OFF: u64 = 152u64
+/// Byte offset of `MHC1` combined `crosshair_dy` (`f32` LE) inside `CFG_HUD_STATE_REGION`.
+pub const MHC1_CROSSHAIR_DY_OFF: u64 = 156u64
+/// Byte size of the active `MHC1` block (`magic, seq, suppress_mask, inset[0..3], crosshair_dx, crosshair_dy`).
+pub const MHC1_BYTES: u64 = 32u64
 
 /// Config key carrying the host-published 128 KiB `MHP1` off-heap `HOOK_HUD_PHASE` region (`"<addr>:<len>"`).
 pub const CFG_HUD_PHASE_REGION: str = "marrow.hud_phase_region"
@@ -131,12 +135,20 @@ pub struct HudPhaseState {
     pub slot_inset_effects: Vec<i32>
     /// Per-mod-slot `HUD_INSET_SUBTITLES_BOTTOM` offsets (`0..=2048`).
     pub slot_inset_subtitles: Vec<i32>
-    /// One past the highest mod slot with a non-zero suppress mask or inset (bounds recompute/clear scans).
+    /// Per-mod-slot horizontal crosshair sprite offsets in GUI pixels (`-2048.0..=2048.0`, `-0.0` folded).
+    pub slot_crosshair_dx: Vec<f32>
+    /// Per-mod-slot vertical crosshair sprite offsets in GUI pixels (`-2048.0..=2048.0`, `-0.0` folded).
+    pub slot_crosshair_dy: Vec<f32>
+    /// One past the highest mod slot with a non-zero suppress mask, inset, or crosshair offset (bounds recompute/clear scans).
     pub ctrl_high_water: u32
     /// Combined OR of `slot_suppress` across all 1024 slots.
     pub eff_suppress: u32
     /// Combined max of `slot_inset_*` across all 1024 slots.
     pub eff_insets: [i32; 3]
+    /// Combined clamped sum of `slot_crosshair_dx` across all 1024 slots (`-0.0` folded to `+0.0`).
+    pub eff_crosshair_dx: f32
+    /// Combined clamped sum of `slot_crosshair_dy` across all 1024 slots (`-0.0` folded to `+0.0`).
+    pub eff_crosshair_dy: f32
     /// Monotonic `MHC1` sequence counter published to the host.
     pub ctrl_seq: u32
     /// `true` when `eff_suppress` or `eff_insets` needs to be written to `CFG_HUD_STATE_REGION`.
@@ -167,13 +179,32 @@ pub fn hud_phase_state_new() -> HudPhaseState {
         slot_inset_bossbar: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
         slot_inset_effects: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
         slot_inset_subtitles: Vec.filled<i32>(MAX_MOD_SLOTS.to_u64(), 0i32),
+        slot_crosshair_dx: Vec.filled<f32>(MAX_MOD_SLOTS.to_u64(), 0.0f32),
+        slot_crosshair_dy: Vec.filled<f32>(MAX_MOD_SLOTS.to_u64(), 0.0f32),
         ctrl_high_water: 0u32,
         eff_suppress: 0u32,
         eff_insets: [0i32; 3],
+        eff_crosshair_dx: 0.0f32,
+        eff_crosshair_dy: 0.0f32,
         ctrl_seq: 0u32,
         ctrl_dirty: false,
         last_reset_seq: 0u32,
         pending_local_msgs: Vec.new<PendingLocalClientMsg>(),
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hp_clamp_crosshair_sum(sum: f64) -> f32 {
+    let cap: f64 = marrow.CROSSHAIR_OFFSET_MAX_PX.to_f64()
+    if !std.f64.is_finite(sum) || sum == 0.0f64 {
+        0.0f32
+    } else if sum <= -cap {
+        -marrow.CROSSHAIR_OFFSET_MAX_PX
+    } else if sum >= cap {
+        marrow.CROSSHAIR_OFFSET_MAX_PX
+    } else {
+        let f: f32 = sum.to_f32()
+        if f == 0.0f32 { 0.0f32 } else { f }
     }
 }
 
@@ -183,6 +214,8 @@ priv fn hp_recompute_controls(mut st: HudPhaseState) {
     let m0: i32 = 0i32
     let m1: i32 = 0i32
     let m2: i32 = 0i32
+    let sx: f64 = 0.0f64
+    let sy: f64 = 0.0f64
     let lim: u64 = if st.ctrl_high_water < MAX_MOD_SLOTS { st.ctrl_high_water.to_u64() } else { MAX_MOD_SLOTS.to_u64() }
     let next_hw: u32 = 0u32
     let i: u64 = 0u64
@@ -195,21 +228,31 @@ priv fn hp_recompute_controls(mut st: HudPhaseState) {
         if v1 > m1 { m1 = v1 }
         let v2: i32 = st.slot_inset_subtitles[i]
         if v2 > m2 { m2 = v2 }
-        if sv != 0u32 || v0 != 0i32 || v1 != 0i32 || v2 != 0i32 {
+        let cx: f32 = st.slot_crosshair_dx[i]
+        let cy: f32 = st.slot_crosshair_dy[i]
+        if cx != 0.0f32 && std.f32.is_finite(cx) { sx += cx.to_f64() }
+        if cy != 0.0f32 && std.f32.is_finite(cy) { sy += cy.to_f64() }
+        if sv != 0u32 || v0 != 0i32 || v1 != 0i32 || v2 != 0i32 || cx != 0.0f32 || cy != 0.0f32 {
             next_hw = (i + 1u64).to_u32()
         }
         i += 1u64
     }
+    let dx: f32 = hp_clamp_crosshair_sum(sx)
+    let dy: f32 = hp_clamp_crosshair_sum(sy)
     st.ctrl_high_water = next_hw
     if sup != st.eff_suppress
         || m0 != st.eff_insets[0u64]
         || m1 != st.eff_insets[1u64]
         || m2 != st.eff_insets[2u64]
+        || dx.to_bits() != st.eff_crosshair_dx.to_bits()
+        || dy.to_bits() != st.eff_crosshair_dy.to_bits()
     {
         st.eff_suppress = sup
         st.eff_insets[0u64] = m0
         st.eff_insets[1u64] = m1
         st.eff_insets[2u64] = m2
+        st.eff_crosshair_dx = dx
+        st.eff_crosshair_dy = dy
         st.ctrl_dirty = true
     }
 }
@@ -241,15 +284,17 @@ pub fn rt_hud_ctrl_flush(mut b: HostBridge) needs { sys.SysC } {
     }
     let next_seq: u32 = if b.hud_phase.ctrl_seq == 0xFFFF_FFFFu32 { 1u32 } else { b.hud_phase.ctrl_seq + 1u32 }
     b.hud_phase.ctrl_seq = next_seq
-    let buf: [u8; 24] = [0u8; 24]
+    let buf: [u8; 32] = [0u8; 32]
     wire.put_u32_le(mut buf, 0u64, MHC1_MAGIC)
     wire.put_u32_le(mut buf, 4u64, next_seq)
     wire.put_u32_le(mut buf, 8u64, b.hud_phase.eff_suppress)
     wire.put_i32_le(mut buf, 12u64, b.hud_phase.eff_insets[0u64])
     wire.put_i32_le(mut buf, 16u64, b.hud_phase.eff_insets[1u64])
     wire.put_i32_le(mut buf, 20u64, b.hud_phase.eff_insets[2u64])
+    wire.put_u32_le(mut buf, 24u64, b.hud_phase.eff_crosshair_dx.to_bits())
+    wire.put_u32_le(mut buf, 28u64, b.hud_phase.eff_crosshair_dy.to_bits())
     // Write payload fields before publishing the magic/seq words.
-    sys.SysC.msys_mem_write(addr + MHC1_OFF + 8u64, buf[8u64..24u64])
+    sys.SysC.msys_mem_write(addr + MHC1_OFF + 8u64, buf[8u64..32u64])
     raw_write_u32(addr + MHC1_OFF + 4u64, next_seq)
     raw_write_u32(addr + MHC1_OFF, MHC1_MAGIC)
     b.hud_phase.ctrl_dirty = false
@@ -267,12 +312,19 @@ pub fn rt_hud_phase_clear_slot(mut b: HostBridge, slot: u32) {
         || b.hud_phase.slot_inset_bossbar[idx] != 0i32
         || b.hud_phase.slot_inset_effects[idx] != 0i32
         || b.hud_phase.slot_inset_subtitles[idx] != 0i32
+        || b.hud_phase.slot_crosshair_dx[idx].to_bits() != 0u32
+        || b.hud_phase.slot_crosshair_dy[idx].to_bits() != 0u32
     if had {
         b.hud_phase.slot_suppress[idx] = 0u32
         b.hud_phase.slot_inset_bossbar[idx] = 0i32
         b.hud_phase.slot_inset_effects[idx] = 0i32
         b.hud_phase.slot_inset_subtitles[idx] = 0i32
+        b.hud_phase.slot_crosshair_dx[idx] = 0.0f32
+        b.hud_phase.slot_crosshair_dy[idx] = 0.0f32
         hp_recompute_controls(mut b.hud_phase)
+        if b.frame_addr == 0u64 {
+            b.sim.crosshair_offset = (b.hud_phase.eff_crosshair_dx, b.hud_phase.eff_crosshair_dy)
+        }
     }
     if b.hud_phase.pending_local_msgs.len() > 0u64 {
         let old: Vec<PendingLocalClientMsg> = std.mem.replace<Vec<PendingLocalClientMsg>>(
@@ -299,6 +351,8 @@ pub fn rt_hud_phase_clear_all_controls(mut b: HostBridge) {
         || b.hud_phase.eff_insets[0u64] != 0i32
         || b.hud_phase.eff_insets[1u64] != 0i32
         || b.hud_phase.eff_insets[2u64] != 0i32
+        || b.hud_phase.eff_crosshair_dx.to_bits() != 0u32
+        || b.hud_phase.eff_crosshair_dy.to_bits() != 0u32
     let lim: u64 = b.hud_phase.slot_suppress.len()
     let i: u64 = 0u64
     while i < lim {
@@ -306,15 +360,40 @@ pub fn rt_hud_phase_clear_all_controls(mut b: HostBridge) {
         b.hud_phase.slot_inset_bossbar[i] = 0i32
         b.hud_phase.slot_inset_effects[i] = 0i32
         b.hud_phase.slot_inset_subtitles[i] = 0i32
+        b.hud_phase.slot_crosshair_dx[i] = 0.0f32
+        b.hud_phase.slot_crosshair_dy[i] = 0.0f32
         i += 1u64
     }
     b.hud_phase.ctrl_high_water = 0u32
     b.hud_phase.eff_suppress = 0u32
     b.hud_phase.eff_insets = [0i32; 3]
+    b.hud_phase.eff_crosshair_dx = 0.0f32
+    b.hud_phase.eff_crosshair_dy = 0.0f32
+    b.sim.crosshair_offset = (0.0f32, 0.0f32)
     if had {
         b.hud_phase.ctrl_dirty = true
     }
     b.hud_phase.pending_local_msgs.clear()
+}
+
+/// Clears all per-slot and effective crosshair offsets without altering suppress masks or insets.
+@budget(max_heap_allocs: 0)
+pub fn rt_hud_clear_crosshair_offsets(mut b: HostBridge) {
+    let had: bool = b.hud_phase.eff_crosshair_dx.to_bits() != 0u32
+        || b.hud_phase.eff_crosshair_dy.to_bits() != 0u32
+    let lim: u64 = b.hud_phase.slot_crosshair_dx.len()
+    let i: u64 = 0u64
+    while i < lim {
+        b.hud_phase.slot_crosshair_dx[i] = 0.0f32
+        b.hud_phase.slot_crosshair_dy[i] = 0.0f32
+        i += 1u64
+    }
+    b.hud_phase.eff_crosshair_dx = 0.0f32
+    b.hud_phase.eff_crosshair_dy = 0.0f32
+    b.sim.crosshair_offset = (0.0f32, 0.0f32)
+    if had {
+        b.hud_phase.ctrl_dirty = true
+    }
 }
 
 /// Resets HUD phase and control state and unbinds both off-heap regions on runtime shutdown.
@@ -418,6 +497,33 @@ pub fn rt_hud_set_inset(mut b: HostBridge, mod_slot: u32, target: u8, offset_px:
     }
     if b.frame_addr == 0u64 {
         b.sim.hud_insets = b.hud_phase.eff_insets
+    }
+    true
+}
+
+/// Sets `mod_slot`'s clamped crosshair sprite offset `(dx, dy)` in GUI pixels and immediately
+/// flushes `MHC1` if bound. Rejects non-finite values and disallowed/remote-pushed slots.
+@budget(max_heap_allocs: 0)
+pub fn rt_hud_set_crosshair_offset(mut b: HostBridge, mod_slot: u32, dx: f32, dy: f32) -> bool needs { sys.SysC } {
+    if !rt_client_session_slot_allowed(b, mod_slot) {
+        return false
+    }
+    let .Some(cdx) = marrow.clamp_crosshair_offset_px(dx) else { return false }
+    let .Some(cdy) = marrow.clamp_crosshair_offset_px(dy) else { return false }
+    let idx: u64 = mod_slot.to_u64()
+    if b.hud_phase.slot_crosshair_dx[idx].to_bits() != cdx.to_bits()
+        || b.hud_phase.slot_crosshair_dy[idx].to_bits() != cdy.to_bits()
+    {
+        b.hud_phase.slot_crosshair_dx[idx] = cdx
+        b.hud_phase.slot_crosshair_dy[idx] = cdy
+        if (cdx != 0.0f32 || cdy != 0.0f32) && mod_slot + 1u32 > b.hud_phase.ctrl_high_water {
+            b.hud_phase.ctrl_high_water = mod_slot + 1u32
+        }
+        hp_recompute_controls(mut b.hud_phase)
+        rt_hud_ctrl_flush(mut b)
+    }
+    if b.frame_addr == 0u64 {
+        b.sim.crosshair_offset = (b.hud_phase.eff_crosshair_dx, b.hud_phase.eff_crosshair_dy)
     }
     true
 }
@@ -1131,6 +1237,23 @@ pub fn svc_dispatch_ui_hud_phase(
         if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
         let offset_px: i32 = wire.get_i32_le(in_bytes, 4u64)
         let ok: bool = rt_hud_set_inset(mut b_sl[0u64], mod_slot, target, offset_px)
+        svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_UI_SET_CROSSHAIR_OFFSET {
+        if svc_recipes_is_dedicated_server(b_sl[0u64])
+            || !rt_client_session_slot_allowed(b_sl[0u64], mod_slot)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let .Some((dx, dy)) = marrow.decode_ui_crosshair_offset_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        let ok: bool = rt_hud_set_crosshair_offset(mut b_sl[0u64], mod_slot, dx, dy)
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_UI_PLAY_CLIENT_SOUND {
         let .Some((sound_hash, source, volume, pitch, relative, pos)) = marrow.decode_ui_play_client_sound_req(in_bytes) else {

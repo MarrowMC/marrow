@@ -3918,6 +3918,13 @@ public final class Mc264Hooks {
                 HUD_PHASES, "extractContextualBarRenderState",
                 "(Lnet/minecraft/client/gui/contextualbar/ContextualBar;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V"),
             Hook.redirectInvoke("extractCrosshair", DESC_TOAST_EXTRACT,
+                InvokeMatch.first(
+                    "net/minecraft/client/gui/GuiGraphicsExtractor",
+                    "blitSprite",
+                    "(Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIII)V"),
+                HUD_PHASES, "blitCrosshairSprite",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/gui/GuiPipeline;Lnet/minecraft/resources/Identifier;IIII)V"),
+            Hook.redirectInvoke("extractCrosshair", DESC_TOAST_EXTRACT,
                 InvokeMatch.first(CLS_OPTION_INSTANCE, "get", "()Ljava/lang/Object;"),
                 HUD_PHASES, "getHudAttackIndicator",
                 "(Lnet/minecraft/client/OptionInstance;)Ljava/lang/Object;"),

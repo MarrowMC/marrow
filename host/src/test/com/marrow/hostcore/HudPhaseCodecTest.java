@@ -130,6 +130,25 @@ public final class HudPhaseCodecTest {
         checkEq(0, HudPhaseCodec.SUPPRESS_ALL_VANILLA & HudPhaseCodec.SUPPRESS_SCREEN,
             "SUPPRESS_ALL_VANILLA excludes SUPPRESS_SCREEN");
         checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 18), "bit 18 excluded");
+
+        // MHC1 crosshair offset layout and sanitization (#1250).
+        checkEq(152, HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF, "MHC1_CROSSHAIR_DX_OFF");
+        checkEq(156, HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, "MHC1_CROSSHAIR_DY_OFF");
+        checkEq(32, HudPhaseCodec.MHC1_BYTES, "MHC1_BYTES");
+        check(HudPhaseCodec.MHC1_OFF + HudPhaseCodec.MHC1_BYTES <= HudPhaseCodec.HUD_STATE_REGION_BYTES,
+            "MHC1 fits in HUD_STATE_REGION_BYTES");
+        check(HudPhaseCodec.sanitizeCrosshairOffset(0.5f) == 0.5f, "crosshair +0.5");
+        check(HudPhaseCodec.sanitizeCrosshairOffset(-0.25f) == -0.25f, "crosshair -0.25");
+        checkEq(0, Float.floatToRawIntBits(HudPhaseCodec.sanitizeCrosshairOffset(-0.0f)), "crosshair -0.0 folded");
+        checkEq(0, Float.floatToRawIntBits(HudPhaseCodec.sanitizeCrosshairOffset(Float.NaN)), "crosshair NaN -> 0");
+        checkEq(0, Float.floatToRawIntBits(HudPhaseCodec.sanitizeCrosshairOffset(Float.POSITIVE_INFINITY)), "crosshair +Inf -> 0");
+        checkEq(0, Float.floatToRawIntBits(HudPhaseCodec.sanitizeCrosshairOffset(Float.NEGATIVE_INFINITY)), "crosshair -Inf -> 0");
+        check(HudPhaseCodec.sanitizeCrosshairOffset(5000.0f) == 2048.0f, "crosshair clamp +2048");
+        check(HudPhaseCodec.sanitizeCrosshairOffset(-5000.0f) == -2048.0f, "crosshair clamp -2048");
+        check(HudPhaseCodec.packCrosshairOffset(-0.0f, Float.NaN) == 0L, "pack -0/NaN == 0L");
+        long pk = HudPhaseCodec.packCrosshairOffset(0.5f, -0.25f);
+        check(Float.intBitsToFloat((int) pk) == 0.5f, "unpack dx");
+        check(Float.intBitsToFloat((int) (pk >>> 32)) == -0.25f, "unpack dy");
     }
 
     private static void testPhaseContextCodec() {

@@ -8767,12 +8767,13 @@ public final class HostCoreRuntime {
 
     /**
      * Zeroes {@code MHB1} and {@code MHC1} in {@value #CFG_HUD_STATE_REGION} and increments the
-     * host reset counter so native per-slot HUD suppress masks and insets reset on disconnect.
+     * host reset counter so native per-slot HUD suppress masks, insets, and crosshair offsets
+     * reset on disconnect, level drop, client close, and uninstall.
      */
     public void clearHudStateRegion() {
         synchronized (hudMsgSeqLock) {
             OffHeapRegion reg = hudStateRegion.current();
-            if (reg == null) {
+            if (shutdownDone || reg == null) {
                 return;
             }
             reg.putInt(HudPhaseCodec.MHB1_OFF, 0);
@@ -8818,6 +8819,34 @@ public final class HostCoreRuntime {
         }
         long off = HudPhaseCodec.MHC1_INSET_BOSSBAR_OFF + (long) target * 4L;
         return HudPhaseCodec.clampInset(reg.getInt(off));
+    }
+
+    /**
+     * Returns the combined (clamped sum across active non-quarantined local mods) crosshair sprite
+     * offset in GUI pixels packed as {@code (dxBits & 0xFFFFFFFFL) | ((long) dyBits << 32)}, or
+     * {@code 0L} when zero, on dedicated servers, without {@code CAP_HUD}, or after shutdown.
+     */
+    public long hudCrosshairOffsetPacked() {
+        if (shutdownDone || !isHudMirrorActive()) {
+            return 0L;
+        }
+        OffHeapRegion reg = hudStateRegion.current();
+        if (reg == null || reg.getInt(HudPhaseCodec.MHC1_OFF) != HudPhaseCodec.MHC1_MAGIC) {
+            return 0L;
+        }
+        float dx = Float.intBitsToFloat(reg.getInt(HudPhaseCodec.MHC1_CROSSHAIR_DX_OFF));
+        float dy = Float.intBitsToFloat(reg.getInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF));
+        return HudPhaseCodec.packCrosshairOffset(dx, dy);
+    }
+
+    /** Returns the combined horizontal crosshair sprite offset in GUI pixels ({@code -2048..=2048}). */
+    public float hudCrosshairOffsetX() {
+        return Float.intBitsToFloat((int) hudCrosshairOffsetPacked());
+    }
+
+    /** Returns the combined vertical crosshair sprite offset in GUI pixels ({@code -2048..=2048}). */
+    public float hudCrosshairOffsetY() {
+        return Float.intBitsToFloat((int) (hudCrosshairOffsetPacked() >>> 32));
     }
 
     /**

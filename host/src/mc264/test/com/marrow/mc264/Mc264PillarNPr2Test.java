@@ -99,6 +99,7 @@ public final class Mc264PillarNPr2Test {
         testTooltipGpuTexValidation();
         testClientSessionGuards();
         testReplayFillGradients();
+        testCrosshairOffsetBlit();
         System.out.println("[Mc264PillarNPr2Test] PASS (" + checks + " checks)");
     }
 
@@ -704,5 +705,66 @@ public final class Mc264PillarNPr2Test {
             Mc264HudPhases.replayFill(sink, encodeMhpFill(0f, 0f, 10f, 10f, pair[0], pair[1], gradH), 0, gradH);
             checkEq(0, calls.size(), "both-transparent skipped: " + Integer.toHexString(pair[0]) + " -> " + Integer.toHexString(pair[1]));
         }
+    }
+
+    private static void testCrosshairOffsetBlit() {
+        Mc264HudPhases.blitCrosshairSprite(null, null, null, 312, 172, 15, 15);
+
+        org.joml.Matrix3x2fStack stack = new org.joml.Matrix3x2fStack(8);
+        org.joml.Matrix3x2f identity = new org.joml.Matrix3x2f();
+        int[] poseCalls = new int[1];
+        int[] blitCalls = new int[1];
+        boolean[] throwOnBlit = new boolean[1];
+        org.joml.Matrix3x2f captured = new org.joml.Matrix3x2f();
+        int[] rect = new int[4];
+        Mc264HudPhases.CrosshairBlitSink sink = new Mc264HudPhases.CrosshairBlitSink() {
+            @Override public org.joml.Matrix3x2fStack pose() {
+                poseCalls[0]++;
+                return stack;
+            }
+            @Override public void blitSprite(
+                net.minecraft.client.gui.GuiPipeline pipeline,
+                net.minecraft.resources.Identifier sprite,
+                int x, int y, int width, int height
+            ) {
+                blitCalls[0]++;
+                captured.set(stack);
+                rect[0] = x; rect[1] = y; rect[2] = width; rect[3] = height;
+                if (throwOnBlit[0]) {
+                    throw new IllegalStateException("boom");
+                }
+            }
+        };
+
+        Mc264HudPhases.blitCrosshairWithOffset(sink, 0L, null, null, 312, 172, 15, 15);
+        long rawNegZeroNan = (Float.floatToRawIntBits(-0.0f) & 0xFFFF_FFFFL)
+            | ((long) Float.floatToRawIntBits(Float.NaN) << 32);
+        Mc264HudPhases.blitCrosshairWithOffset(sink, rawNegZeroNan, null, null, 312, 172, 15, 15);
+        checkEq(0, poseCalls[0], "zero/NaN crosshair offset skips pose()");
+        checkEq(2, blitCalls[0], "zero/NaN crosshair offset still blits");
+
+        long pk = HudPhaseCodec.packCrosshairOffset(0.5f, -0.25f);
+        Mc264HudPhases.blitCrosshairWithOffset(sink, pk, null, null, 312, 172, 15, 15);
+        checkEq(1, poseCalls[0], "fractional offset uses pose()");
+        checkEq(3, blitCalls[0], "fractional offset blits once");
+        check(rect[0] == 312 && rect[1] == 172 && rect[2] == 15 && rect[3] == 15, "crosshair rect preserved");
+        org.joml.Vector2f p = new org.joml.Vector2f();
+        captured.transformPosition(312f, 172f, p);
+        check(Math.abs(p.x - 312.5f) < 1e-5f && Math.abs(p.y - 171.75f) < 1e-5f, "fractional translate applied");
+        check(stack.equals(identity, 1e-6f), "pose restored after blit");
+
+        long rawHuge = (Float.floatToRawIntBits(9999.0f) & 0xFFFF_FFFFL)
+            | ((long) Float.floatToRawIntBits(-9999.0f) << 32);
+        throwOnBlit[0] = true;
+        boolean caught = false;
+        try {
+            Mc264HudPhases.blitCrosshairWithOffset(sink, rawHuge, null, null, 0, 0, 15, 15);
+        } catch (IllegalStateException expected) {
+            caught = true;
+        }
+        check(caught, "blit exception propagates");
+        captured.transformPosition(0f, 0f, p);
+        check(p.x == 2048.0f && p.y == -2048.0f, "oversized offset clamped before translate");
+        check(stack.equals(identity, 1e-6f), "pose restored on exception");
     }
 }

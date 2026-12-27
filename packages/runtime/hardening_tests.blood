@@ -342,11 +342,14 @@ test "hardening: ps_teardown_for_full_swap clears item_hash_by_id28 and player t
             b_sl[0u64].hud_phase.slot_suppress[0u64] = 3u32
             b_sl[0u64].hud_phase.eff_suppress = 3u32
             b_sl[0u64].hud_phase.eff_insets[0u64] = 12i32
+            b_sl[0u64].hud_phase.slot_crosshair_dx[0u64] = 0.5f32
+            b_sl[0u64].hud_phase.eff_crosshair_dx = 0.5f32
             b_sl[0u64].hud_phase.current_ctx = .Some(marrow.hud_phase_context_empty(marrow.HUD_PHASE_PRE_FOOD))
             b_sl[0u64].hud_phase.stream_bytes = 64u64
             b_sl[0u64].hud_phase.stream_count = 2u32
             b_sl[0u64].sim.hud_suppress_mask = 3u32
             b_sl[0u64].sim.hud_insets = [12i32, 0i32, 0i32]
+            b_sl[0u64].sim.crosshair_offset = (0.5f32, -0.25f32)
             rt_item_comp_refresh_cfg_key(mut b_sl[0u64], CFG_COMPONENT_DELTA_RING, "${ic_ring}:${ic_ring_len}")
             if std.mem.take<Option<std.Box<ItemCompBridgeState>>>(mut b_sl[0u64].item_comp) is .Some(ic_bx) {
                 let ic_sl: [ItemCompBridgeState] = std.Box.view_of_mut<ItemCompBridgeState>(mut ic_bx)
@@ -381,7 +384,8 @@ test "hardening: ps_teardown_for_full_swap clears item_hash_by_id28 and player t
             assert b_sl[0u64].hud_phase.stream_bytes == 0u64 && b_sl[0u64].hud_phase.stream_count == 0u32
             assert b_sl[0u64].hud_phase.state_addr == hp_state && b_sl[0u64].hud_phase.state_len == HUD_STATE_REGION_BYTES
             assert b_sl[0u64].hud_phase.phase_addr == hp_phase && b_sl[0u64].hud_phase.phase_len == 256u64
-            assert b_sl[0u64].sim.hud_suppress_mask == 0u32 && b_sl[0u64].sim.hud_insets[0u64] == 0i32
+            assert b_sl[0u64].hud_phase.slot_crosshair_dx[0u64] == 0.0f32 && b_sl[0u64].hud_phase.eff_crosshair_dx == 0.0f32
+            assert b_sl[0u64].sim.hud_suppress_mask == 0u32 && b_sl[0u64].sim.hud_insets[0u64] == 0i32 && b_sl[0u64].sim.crosshair_offset == (0.0f32, 0.0f32)
             // item_comp reset bumped epoch while preserving ring binding.
             let ic_ok: bool = false
             if std.mem.take<Option<std.Box<ItemCompBridgeState>>>(mut b_sl[0u64].item_comp) is .Some(ic_bx) {
