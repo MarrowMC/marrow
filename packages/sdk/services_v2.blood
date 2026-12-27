@@ -6682,6 +6682,35 @@ pub shareable service WorldWrite {
     /// components and bumping the Ender Chest revision on commit. Fails closed when the player is
     /// missing, dead, removed, or in spectator mode. Server-only.
     fn player_ender_chest_transfer(player_id: u32, slot: u16, item_hash: u64, meta_id: u32, signed_delta: i64, keep_per_slot: u16, simulate: bool) -> TransferResult
+    /// Atomically inserts (`signed_delta > 0`) or extracts (`signed_delta < 0`) `(item_hash, meta_id)`
+    /// in `player_id`'s inventory, preserving full `MCP1` components and honoring `MAX_STACK_SIZE`
+    /// overrides (up to `99`).
+    ///
+    /// `slot` accepts `0..=35` (hotbar and main), `40` (offhand), or `STORAGE_SLOT_ANY`; armor slots
+    /// `36..=39` and out-of-range indices are rejected (use `set_player_slot` or `entity_equip_set`
+    /// for armor). With `STORAGE_SLOT_ANY`, insertion merges into matching stackable slots in vanilla
+    /// `Inventory` order (selected hotbar slot, offhand `40`, then `0..=35`) before filling empty
+    /// `0..=35` slots, and never fills empty armor or empty offhand slots. Extraction scans `0..=35`
+    /// then offhand `40` (never armor), keeps at least `keep_per_slot` items per matching slot, and
+    /// handles `i64.MIN` without overflow. Unlike `Inventory.add`, creative mode never silently voids
+    /// items that do not fit. When `simulate` is `true`, returns the exact same `TransferResult` with
+    /// zero mutation and zero menu broadcasts. Rejects `player_id == 0`, `minecraft:air`, unknown
+    /// items or `meta_id`, UI-only `ClientRenderStack` render keys, and missing, dead, removed,
+    /// disconnected, spectator, or synthetic players. Server-only (`SVC_ERR_DENIED` on client hooks
+    /// and `remote_session`).
+    fn player_inventory_transfer(player_id: u32, slot: u16, item_hash: u64, meta_id: u32, signed_delta: i64, keep_per_slot: u16, simulate: bool) -> TransferResult
+    /// Inserts `count` of `(item_hash, meta_id)` into `player_id`'s inventory in vanilla order
+    /// (matching selected hotbar slot, offhand `40`, `0..=35`, then empty `0..=35`) and drops any
+    /// remainder at the player in chunks of at most `getMaxStackSize()` with `setNoPickUpDelay()` and
+    /// `setTarget(player.getUUID())` (matching vanilla `GiveCommand` overflow drops, without voiding
+    /// items in creative mode or spawning fake pickup entities).
+    ///
+    /// Rejects `count == 0` and `count > max_stack_size * PLAYER_GIVE_MAX_STACKS` (`100` stacks, at
+    /// most `9900`), `player_id == 0`, `minecraft:air`, unknown items or `meta_id`, UI-only
+    /// `ClientRenderStack` render keys, and missing, dead, removed, disconnected, spectator, or
+    /// synthetic players with `false` and zero mutation. Server-only (`SVC_ERR_DENIED` on client
+    /// hooks and `remote_session`).
+    fn player_give(player_id: u32, item_hash: u64, meta_id: u32, count: u32) -> bool
     /// Calls `BlockStateBase.spawnAfterBreak(level, pos, toolStack, drop_xp, null)` on a loaded chunk
     /// (for ore XP and infested-block spawns, honoring Silk Touch on `tool_meta_id`). Server-only.
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool

@@ -11811,6 +11811,36 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if rc < 17i32 { return fail }
         decode_transfer_result(out) ?? fail
     }
+    fn player_inventory_transfer(player_id: u32, slot: u16, item_hash: u64, meta_id: u32, signed_delta: i64, keep_per_slot: u16, simulate: bool) -> TransferResult {
+        let fail: TransferResult = TransferResult { moved: 0i64, remaining: signed_delta, simulated: simulate }
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 || signed_delta == 0i64
+            || item_hash == 0u64 || is_client_render_stack_key(item_hash) || meta_id == META_ID_INVALID
+            || !is_valid_player_inv_transfer_slot(slot)
+        {
+            return fail
+        }
+        let req: [u8; 32] = [0u8; 32]
+        if !encode_player_inventory_transfer_req(mut req, player_id, slot, item_hash, meta_id, signed_delta, keep_per_slot, simulate) {
+            return fail
+        }
+        let out: [u8; 17] = [0u8; 17]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_INVENTORY_TRANSFER, req, mut out)
+        if rc < 17i32 { return fail }
+        decode_transfer_result(out) ?? fail
+    }
+    fn player_give(player_id: u32, item_hash: u64, meta_id: u32, count: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32
+            || count == 0u32 || count > PLAYER_GIVE_MAX_COUNT
+            || item_hash == 0u64 || is_client_render_stack_key(item_hash) || meta_id == META_ID_INVALID
+        {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_player_give_req(mut req, player_id, item_hash, meta_id, count) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_GIVE, req)
+    }
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || state_id == 0u32 || tool_meta_id == META_ID_INVALID {
             return false

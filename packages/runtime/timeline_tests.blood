@@ -2630,7 +2630,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_READ_STAGED_BLOCKS,
             SYNC_OP_STRUCTURES_AT,
         ]
-        let mut_ops: [u32; 141] = [
+        let mut_ops: [u32; 143] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2741,6 +2741,8 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             HC_ENTITY_PLAY_AMBIENT_SOUND,
             HC_ENTITY_PANIC,
             HC_BLOCK_LID_SET,
+            HC_PLAYER_INVENTORY_TRANSFER,
+            HC_PLAYER_GIVE,
             SYNC_OP_CLIPBOARD_SET,
             SYNC_OP_CHAT_INPUT_SET,
             SYNC_OP_EXPLODE,

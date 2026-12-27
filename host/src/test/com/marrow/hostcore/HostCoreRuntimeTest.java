@@ -17359,7 +17359,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-791.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x65B78897CF717487L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1241: prior 791-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 170, "i1241: at least 170 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-792.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x400F7700150C623DL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1239: prior 792-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 171, "i1239: at least 171 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -17533,6 +17536,38 @@ public final class HostCoreRuntimeTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENTITY_HAS_PENDING_LOOT), "i1222: 191 in range");
         checkEq(8, HostCallCodec.ENTITY_HAS_PENDING_LOOT_REQ_WIRE_BYTES, "i1222: ehpl req == 8");
         checkEq(2, HostCallCodec.ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES, "i1222: ehpl resp == 2");
+        checkEq(192, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, "i1239: HC_PLAYER_INVENTORY_TRANSFER == 192");
+        checkEq(193, HostCallCodec.HC_PLAYER_GIVE, "i1239: HC_PLAYER_GIVE == 193");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER), "i1239: 192 in range");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_GIVE), "i1239: 193 in range");
+        checkEq(32, HostCallCodec.PLAYER_INV_TRANSFER_REQ_WIRE_BYTES, "i1239: pit req == 32");
+        checkEq(8, HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES, "i1239: pit resp == 8");
+        checkEq(20, HostCallCodec.PLAYER_GIVE_REQ_WIRE_BYTES, "i1239: pg req == 20");
+        checkEq(1, HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES, "i1239: pg resp == 1");
+        checkEq(36, HostCallCodec.PLAYER_INV_MAIN_SLOTS, "i1239: main slots == 36");
+        checkEq(40, HostCallCodec.PLAYER_INV_SLOT_OFFHAND, "i1239: offhand == 40");
+        checkEq(99, HostCallCodec.PLAYER_INV_MAX_STACK_SIZE, "i1239: max stack == 99");
+        checkEq(100, HostCallCodec.PLAYER_GIVE_MAX_STACKS, "i1239: max stacks == 100");
+        checkEq(9900, HostCallCodec.PLAYER_GIVE_MAX_COUNT, "i1239: max count == 9900");
+        check(HostCallCodec.isValidPlayerInvTransferSlot(0), "i1239: slot 0 valid");
+        check(HostCallCodec.isValidPlayerInvTransferSlot(35), "i1239: slot 35 valid");
+        check(!HostCallCodec.isValidPlayerInvTransferSlot(-1), "i1239: slot -1 invalid");
+        check(!HostCallCodec.isValidPlayerInvTransferSlot(36), "i1239: armor 36 invalid");
+        check(!HostCallCodec.isValidPlayerInvTransferSlot(39), "i1239: armor 39 invalid");
+        check(HostCallCodec.isValidPlayerInvTransferSlot(40), "i1239: offhand 40 valid");
+        check(!HostCallCodec.isValidPlayerInvTransferSlot(41), "i1239: slot 41 invalid");
+        check(HostCallCodec.isValidPlayerInvTransferSlot(HostCallCodec.STORAGE_SLOT_ANY), "i1239: ANY valid");
+        check(!HostCallCodec.isValidPlayerGiveCount(0L, 64), "i1239: count 0 invalid");
+        check(!HostCallCodec.isValidPlayerGiveCount(-1L, 64), "i1239: count -1 invalid");
+        check(!HostCallCodec.isValidPlayerGiveCount(1L, 0), "i1239: maxStack 0 invalid");
+        check(HostCallCodec.isValidPlayerGiveCount(100L, 1), "i1239: 100x1 valid");
+        check(!HostCallCodec.isValidPlayerGiveCount(101L, 1), "i1239: 101x1 invalid");
+        check(HostCallCodec.isValidPlayerGiveCount(6400L, 64), "i1239: 6400 valid");
+        check(!HostCallCodec.isValidPlayerGiveCount(6401L, 64), "i1239: 6401 invalid");
+        check(HostCallCodec.isValidPlayerGiveCount(9900L, 99), "i1239: 9900 valid");
+        check(!HostCallCodec.isValidPlayerGiveCount(9901L, 99), "i1239: 9901 invalid");
+        check(!HostCallCodec.isValidPlayerGiveCount(9901L, Integer.MAX_VALUE), "i1239: clamped maxStack");
+        check(!HostCallCodec.isValidPlayerGiveCount(0xFFFF_FFFFL, 64), "i1239: u32 max invalid");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_DEBUG_PERMISSIONS), "i1222: 187 in range");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LOOT_TABLE), "i1222: 188 in range");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENTITY_LOOT_TABLE), "i1222: 189 in range");

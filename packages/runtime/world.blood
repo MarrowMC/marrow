@@ -8835,6 +8835,20 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_player_ender_chest_transfer(mut b_sl[0u64], player_id, slot, item_hash, meta_id, signed_delta, keep_per_slot, simulate)
     }
+    fn player_inventory_transfer(player_id: u32, slot: u16, item_hash: u64, meta_id: u32, signed_delta: i64, keep_per_slot: u16, simulate: bool) -> marrow.TransferResult {
+        if h == 0u64 { return marrow.TransferResult { moved: 0i64, remaining: signed_delta, simulated: simulate } }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_inventory_transfer(mut b_sl[0u64], player_id, slot, item_hash, meta_id, signed_delta, keep_per_slot, simulate)
+    }
+    fn player_give(player_id: u32, item_hash: u64, meta_id: u32, count: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_give(mut b_sl[0u64], player_id, item_hash, meta_id, count)
+    }
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

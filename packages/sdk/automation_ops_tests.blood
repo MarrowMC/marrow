@@ -216,3 +216,198 @@ test "issue_833_entity_set_carrier_codec_bounds_and_simhost" {
         assert !WorldWrite.entity_set_carrier(walker, 0i32, z, dst, 100u64, 20u32, 0u32)
     }
 }
+
+priv fn i1239_mk(h: u64, n: i64, m: u32) -> StackHandle {
+    StackHandle { key: resource.key_from_bits(h), amount: n, aux_val: m.to_u64() }
+}
+
+test "issue_1239_player_inventory_transfer_and_give_codecs_and_simhost" {
+    let bowl_h: u64 = std.hash.xxh64("minecraft:mushroom_stew", 0u64)
+    let pearl_h: u64 = std.hash.xxh64("minecraft:ender_pearl", 0u64)
+    let stone_h: u64 = std.hash.xxh64("minecraft:stone", 0u64)
+    let dirt_h: u64 = std.hash.xxh64("minecraft:dirt", 0u64)
+    let air_h: u64 = std.hash.xxh64("minecraft:air", 0u64)
+    let render_k: u64 = CLIENT_RENDER_STACK_KEY_TAG | (3u64 << 20u64) | 7u64
+
+    // Slot and count validators.
+    assert is_valid_player_inv_transfer_slot(0u16)
+    assert is_valid_player_inv_transfer_slot(35u16)
+    assert !is_valid_player_inv_transfer_slot(36u16)
+    assert !is_valid_player_inv_transfer_slot(37u16)
+    assert !is_valid_player_inv_transfer_slot(38u16)
+    assert !is_valid_player_inv_transfer_slot(39u16)
+    assert is_valid_player_inv_transfer_slot(40u16)
+    assert !is_valid_player_inv_transfer_slot(41u16)
+    assert !is_valid_player_inv_transfer_slot(65534u16)
+    assert is_valid_player_inv_transfer_slot(STORAGE_SLOT_ANY)
+
+    assert !is_valid_player_give_count(0u32, 64u32)
+    assert !is_valid_player_give_count(1u32, 0u32)
+    assert is_valid_player_give_count(1u32, 1u32)
+    assert is_valid_player_give_count(100u32, 1u32)
+    assert !is_valid_player_give_count(101u32, 1u32)
+    assert is_valid_player_give_count(1600u32, 16u32)
+    assert !is_valid_player_give_count(1601u32, 16u32)
+    assert is_valid_player_give_count(6400u32, 64u32)
+    assert !is_valid_player_give_count(6401u32, 64u32)
+    assert is_valid_player_give_count(9900u32, 99u32)
+    assert !is_valid_player_give_count(9901u32, 99u32)
+    assert !is_valid_player_give_count(9901u32, 200u32)
+    assert !is_valid_player_give_count(0xFFFF_FFFFu32, 64u32)
+
+    // Wire codecs: round-trip + strict malformed rejection.
+    let tbuf: [u8; 32] = [0xAAu8; 32]
+    let short_t: [u8; 31] = [0u8; 31]
+    assert !encode_player_inventory_transfer_req(mut short_t, 7u32, STORAGE_SLOT_ANY, pearl_h, 5u32, std.i64.MIN, 2u16, true)
+    assert encode_player_inventory_transfer_req(mut tbuf, 7u32, STORAGE_SLOT_ANY, pearl_h, 5u32, std.i64.MIN, 2u16, true)
+    let .Some(tdec) = decode_player_inventory_transfer_req(tbuf) else { assert false; return }
+    assert tdec.player_id == 7u32 && tdec.slot == STORAGE_SLOT_ANY && tdec.keep_per_slot == 2u16
+    assert tdec.item_hash == pearl_h && tdec.meta_id == 5u32 && tdec.simulate && tdec.signed_delta == std.i64.MIN
+    assert decode_player_inventory_transfer_req(tbuf[0u64..31u64]) is .None
+    let bad_sim: [u8; 32] = tbuf
+    bad_sim[20u64] = 2u8
+    assert decode_player_inventory_transfer_req(bad_sim) is .None
+    let bad_pad: [u8; 32] = tbuf
+    bad_pad[22u64] = 1u8
+    assert decode_player_inventory_transfer_req(bad_pad) is .None
+
+    let gbuf: [u8; 20] = [0u8; 20]
+    let short_g: [u8; 19] = [0u8; 19]
+    assert !encode_player_give_req(mut short_g, 7u32, stone_h, 9u32, 128u32)
+    assert encode_player_give_req(mut gbuf, 7u32, stone_h, 9u32, 128u32)
+    let .Some((gp, gh, gm, gc)) = decode_player_give_req(gbuf) else { assert false; return }
+    assert gp == 7u32 && gh == stone_h && gm == 9u32 && gc == 128u32
+    assert decode_player_give_req(gbuf[0u64..19u64]) is .None
+
+    // SimHost parity: vanilla insert order (selected -> offhand 40 -> 0..35 -> empty 0..35),
+    // max_stack_size, meta_id separation, simulate parity (no double-count of selected slot).
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let pid: u32 = 11u32
+    let ppos: Vec3d = Vec3d { x: 4.5f64, y: 64.0f64, z: -3.5f64 }
+    let peid: ai.EntityId = sim_add_player(s, pid, -1i32, ppos)
+    assert peid != ai.ENTITY_NULL
+    sim_set_item_max_stack(s, pearl_h, 0u32, 16u32)
+    sim_set_item_max_stack(s, pearl_h, 9u32, 99u32)
+    sim_set_item_max_stack(s, bowl_h, 0u32, 1u32)
+    sim_set_player_selected_slot(s, pid.to_u64(), 3u32)
+
+    provide { SimHost(s) } {
+        // Seed slot 1 (10), selected slot 3 (12), offhand 40 (14), slot 2 (10, different meta_id=1).
+        assert WorldWrite.set_player_slot(pid, 1u16, i1239_mk(pearl_h, 10i64, 0u32))
+        assert WorldWrite.set_player_slot(pid, 2u16, i1239_mk(pearl_h, 10i64, 1u32))
+        assert WorldWrite.set_player_slot(pid, 3u16, i1239_mk(pearl_h, 12i64, 0u32))
+        assert WorldWrite.set_player_slot(pid, 40u16, i1239_mk(pearl_h, 14i64, 0u32))
+        // Insert 5: selected slot 3 takes 4 (12->16), offhand 40 takes 1 (14->15); slot 1 stays 10.
+        let r_sim: TransferResult = WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, 5i64, 0u16, true)
+        assert r_sim.moved == 5i64 && r_sim.remaining == 0i64 && r_sim.simulated
+        assert WorldRead.player_slot_get(pid, 3u16).amount == 12i64
+        assert WorldRead.player_slot_get(pid, 40u16).amount == 14i64
+        let r_ins: TransferResult = WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, 5i64, 0u16, false)
+        assert r_ins.moved == 5i64 && r_ins.remaining == 0i64 && !r_ins.simulated
+        assert WorldRead.player_slot_get(pid, 3u16).amount == 16i64
+        assert WorldRead.player_slot_get(pid, 40u16).amount == 15i64
+        assert WorldRead.player_slot_get(pid, 1u16).amount == 10i64
+        assert WorldRead.player_slot_get(pid, 2u16).amount == 10i64
+
+        // Insert 10 more: offhand 40 takes 1 (->16), slot 1 takes 6 (->16), empty slot 0 takes 3.
+        let r_ins2: TransferResult = WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, 10i64, 0u16, false)
+        assert r_ins2.moved == 10i64 && r_ins2.remaining == 0i64
+        assert WorldRead.player_slot_get(pid, 40u16).amount == 16i64
+        assert WorldRead.player_slot_get(pid, 1u16).amount == 16i64
+        assert WorldRead.player_slot_get(pid, 0u16).amount == 3i64
+        assert WorldRead.player_slot_get(pid, 2u16).amount == 10i64
+
+        // MAX_STACK_SIZE override (meta_id=9 -> 99) lands in empty slot 4.
+        let r_99: TransferResult = WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 9u32, 99i64, 0u16, false)
+        assert r_99.moved == 99i64 && WorldRead.player_slot_get(pid, 4u16).amount == 99i64
+
+        // Place matching pearl in armor slot 36; STORAGE_SLOT_ANY extract must never strip armor.
+        assert WorldWrite.set_player_slot(pid, 36u16, i1239_mk(pearl_h, 1i64, 0u32))
+        // Currently meta=0 pearls: slot 0=3, slot 1=16, slot 3=16, slot 40=16 (total 51).
+        // Extract with i64.MIN and keep_per_slot=2 -> takes 1+14+14+14 = 43.
+        let e_sim: TransferResult = WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, std.i64.MIN, 2u16, true)
+        assert e_sim.moved == -43i64 && e_sim.remaining == std.i64.MIN + 43i64 && e_sim.simulated
+        assert WorldRead.player_slot_get(pid, 0u16).amount == 3i64
+        let e_act: TransferResult = WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, std.i64.MIN, 2u16, false)
+        assert e_act.moved == -43i64 && e_act.remaining == std.i64.MIN + 43i64 && !e_act.simulated
+        assert WorldRead.player_slot_get(pid, 0u16).amount == 2i64
+        assert WorldRead.player_slot_get(pid, 1u16).amount == 2i64
+        assert WorldRead.player_slot_get(pid, 3u16).amount == 2i64
+        assert WorldRead.player_slot_get(pid, 40u16).amount == 2i64
+        assert WorldRead.player_slot_get(pid, 36u16).amount == 1i64
+        assert WorldRead.player_slot_get(pid, 2u16).amount == 10i64
+
+        // Explicit offhand 40 extract to empty + explicit insert into empty offhand; armor 36..39 & 41 rejected.
+        assert WorldWrite.player_inventory_transfer(pid, 40u16, pearl_h, 0u32, -2i64, 0u16, false).moved == -2i64
+        assert stack_handle_is_empty(WorldRead.player_slot_get(pid, 40u16))
+        assert WorldWrite.player_inventory_transfer(pid, 36u16, pearl_h, 0u32, -1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(pid, 39u16, pearl_h, 0u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(pid, 41u16, pearl_h, 0u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(pid, 40u16, bowl_h, 0u32, 3i64, 0u16, false).moved == 1i64
+        assert WorldWrite.player_inventory_transfer(pid, 40u16, bowl_h, 0u32, -1i64, 0u16, false).moved == -1i64
+
+        // Fill 0..35 with dirt (except slot 35 has 10 pearls), leave armor 36..39 and offhand 40 empty.
+        let k: u16 = 0u16
+        while k < 36u16 {
+            assert WorldWrite.set_player_slot(pid, k, i1239_mk(dirt_h, 64i64, 0u32))
+            k += 1u16
+        }
+        assert WorldWrite.set_player_slot(pid, 36u16, stack_handle_empty())
+        assert WorldWrite.set_player_slot(pid, 3u16, i1239_mk(pearl_h, 12i64, 0u32))
+        // Simulate vs commit when only selected slot 3 has 4 room (must NOT double-count slot 3 or touch empty 40/36..39).
+        let f_sim: TransferResult = WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, 20i64, 0u16, true)
+        assert f_sim.moved == 4i64 && f_sim.remaining == 16i64
+        // player_give rejects invalid inputs and over-cap counts with zero mutation.
+        assert !WorldWrite.player_give(0u32, pearl_h, 0u32, 1u32)
+        assert !WorldWrite.player_give(pid, 0u64, 0u32, 1u32)
+        assert !WorldWrite.player_give(pid, air_h, 0u32, 1u32)
+        assert !WorldWrite.player_give(pid, render_k, 0u32, 1u32)
+        assert !WorldWrite.player_give(pid, pearl_h, META_ID_INVALID, 1u32)
+        assert !WorldWrite.player_give(pid, pearl_h, 0u32, 0u32)
+        assert !WorldWrite.player_give(pid, pearl_h, 0u32, 1601u32)
+        assert !WorldWrite.player_give(pid, bowl_h, 0u32, 101u32)
+        assert WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, render_k, 0u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, air_h, 0u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_inventory_transfer(0u32, STORAGE_SLOT_ANY, pearl_h, 0u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldRead.player_slot_get(pid, 3u16).amount == 12i64
+
+        // player_give 39 pearls: 4 merge into slot 3 (->16), 35 overflow into 16 + 16 + 3 drops.
+        assert WorldWrite.player_give(pid, pearl_h, 0u32, 39u32)
+        assert WorldRead.player_slot_get(pid, 3u16).amount == 16i64
+        assert stack_handle_is_empty(WorldRead.player_slot_get(pid, 40u16))
+        assert stack_handle_is_empty(WorldRead.player_slot_get(pid, 36u16))
+    }
+    let drops: Vec<SimPlayerGiveDrop> = sim_player_give_drops(s)
+    assert drops.len() == 3u64
+    assert drops[0u64].count == 16u32 && drops[1u64].count == 16u32 && drops[2u64].count == 3u32
+    assert drops[0u64].player_id == pid && drops[0u64].dim == -1i32 && drops[0u64].pickup_delay == 0i32
+    assert drops[0u64].item_hash == pearl_h && drops[0u64].meta_id == 0u32
+    assert drops[0u64].target_uuid_hi == (0x4D52_5750_0000_0000u64 | pid.to_u64())
+
+    // Spectator, dead, and missing WorldWrite cap fail closed.
+    let spec: PlayerVitals = player_vitals_empty()
+    spec.game_mode = GAME_MODE_SPECTATOR
+    sim_set_player_vitals(s, pid, .Some(spec))
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_give(pid, stone_h, 0u32, 1u32)
+        assert WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, -1i64, 0u16, false).moved == 0i64
+    }
+    sim_set_player_vitals(s, pid, .None)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 0.0f32
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_give(pid, stone_h, 0u32, 1u32)
+        assert WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, -1i64, 0u16, false).moved == 0i64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 20.0f32
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_give(pid, stone_h, 0u32, 1u32)
+        assert WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, -1i64, 0u16, false).moved == 0i64
+    }
+    assert sim_player_give_drops(s).len() == 3u64
+}

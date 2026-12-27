@@ -150,6 +150,7 @@ public final class Mc264PillarOPr2Test {
         testIssue859SynthGuardPreChecks();
         testIssue859SynthGuardBytecode();
         testIssue927SuppressDropsBytecode();
+        testIssue1239PreChecksAndBytecode();
         if (hasRuntimeDeps()) {
             Issue859RuntimeChecks.run();
         } else {
@@ -707,8 +708,11 @@ public final class Mc264PillarOPr2Test {
                 return null;
             }
 
+            List<net.minecraft.world.entity.Entity> spawned;
+
             @Override
             public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
+                if (spawned != null) spawned.add(entity);
                 return true;
             }
         }
@@ -926,6 +930,322 @@ public final class Mc264PillarOPr2Test {
                 "i859: [" + label + "] cleared synth inventory (slot 0="
                     + synth.getInventory().getItem(0) + ")");
             assertFollowUpSucceeds(adapter, synth, stickHash, label);
+        }
+
+        private static byte[] pitReq(int pid, int slot, long itemHash, int metaId, long delta, int keep, boolean sim) {
+            byte[] req = new byte[HostCallCodec.PLAYER_INV_TRANSFER_REQ_WIRE_BYTES];
+            HostCallCodec.putLe32(req, 0, pid);
+            HostCallCodec.putLe16(req, 4, slot);
+            HostCallCodec.putLe16(req, 6, keep);
+            HostCallCodec.putLe64(req, 8, itemHash);
+            HostCallCodec.putLe32(req, 16, metaId);
+            req[20] = (byte) (sim ? 1 : 0);
+            HostCallCodec.putLe64(req, 24, delta);
+            return req;
+        }
+
+        private static byte[] pgReq(int pid, long itemHash, int metaId, int count) {
+            byte[] req = new byte[HostCallCodec.PLAYER_GIVE_REQ_WIRE_BYTES];
+            HostCallCodec.putLe32(req, 0, pid);
+            HostCallCodec.putLe32(req, 4, count);
+            HostCallCodec.putLe64(req, 8, itemHash);
+            HostCallCodec.putLe32(req, 16, metaId);
+            return req;
+        }
+
+        private static void runIssue1239Checks(
+            Method alloc,
+            Object unsafe,
+            Mc264Adapter adapter,
+            StubServer server,
+            StubLevel overworld
+        ) throws Exception {
+            // Confirm no vanilla 26.4.1 item hash collides with ClientRenderStack render-key tag.
+            for (net.minecraft.world.item.Item it : net.minecraft.core.registries.BuiltInRegistries.ITEM) {
+                net.minecraft.resources.Identifier id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(it);
+                if (id != null) {
+                    check(!HostCallCodec.isClientRenderStackKey(com.marrow.hostcore.Xxh64.hash(id.toString())),
+                        "i1239: no render-key collision for " + id);
+                }
+            }
+
+            // Build a live ServerPlayer with its own SynchedEntityData, Inventory, and counting menus.
+            net.minecraft.world.entity.monster.zombie.Zombie hpSrc =
+                new net.minecraft.world.entity.monster.zombie.Zombie(
+                    net.minecraft.world.entity.EntityTypes.ZOMBIE, overworld);
+            net.minecraft.server.level.ServerPlayer sp =
+                (net.minecraft.server.level.ServerPlayer) alloc.invoke(
+                    unsafe, net.minecraft.server.level.ServerPlayer.class);
+            java.util.UUID spUuid = java.util.UUID.fromString("12391239-0000-4000-8000-000000000001");
+            setField(sp, net.minecraft.world.entity.Entity.class, "id", 77);
+            setField(sp, net.minecraft.world.entity.Entity.class, "uuid", spUuid);
+            setField(sp, net.minecraft.world.entity.Entity.class, "type", net.minecraft.world.entity.EntityTypes.PLAYER);
+            setField(sp, net.minecraft.world.entity.Entity.class, "level", overworld);
+            setField(sp, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(2.5, 64.0, -1.5));
+            setField(sp, net.minecraft.world.entity.Entity.class, "blockPosition", new net.minecraft.core.BlockPos(2, 64, -2));
+            setField(sp, net.minecraft.world.entity.Entity.class, "dimensions",
+                net.minecraft.world.entity.EntityDimensions.fixed(0.6f, 1.8f));
+            setField(sp, net.minecraft.world.entity.Entity.class, "eyeHeight", 1.62f);
+            setField(sp, net.minecraft.world.entity.Entity.class, "random", net.minecraft.util.RandomSource.create(1239L));
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            setField(sp, net.minecraft.world.entity.Entity.class, "entityData", hpSrc.getEntityData());
+            net.minecraft.world.entity.player.PlayerEquipment eq =
+                new net.minecraft.world.entity.player.PlayerEquipment(sp);
+            net.minecraft.world.entity.player.Inventory inv =
+                new net.minecraft.world.entity.player.Inventory(sp, eq);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "equipment", eq);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "useItem", net.minecraft.world.item.ItemStack.EMPTY);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "attributes",
+                new net.minecraft.world.entity.ai.attributes.AttributeMap(
+                    net.minecraft.world.entity.player.Player.createAttributes().build()));
+            net.minecraft.world.entity.player.Abilities abilities = new net.minecraft.world.entity.player.Abilities();
+            setField(sp, net.minecraft.world.entity.player.Player.class, "inventory", inv);
+            setField(sp, net.minecraft.world.entity.player.Player.class, "abilities", abilities);
+            final int[] invBroadcasts = { 0 };
+            final int[] activeBroadcasts = { 0 };
+            net.minecraft.world.inventory.InventoryMenu invMenu =
+                new net.minecraft.world.inventory.InventoryMenu(inv, false, sp) {
+                    @Override
+                    public void broadcastChanges() {
+                        invBroadcasts[0]++;
+                    }
+                };
+            net.minecraft.world.inventory.AbstractContainerMenu otherMenu =
+                new net.minecraft.world.inventory.AbstractContainerMenu(null, 55) {
+                    @Override
+                    public void broadcastChanges() {
+                        activeBroadcasts[0]++;
+                    }
+
+                    @Override
+                    public net.minecraft.world.item.ItemStack quickMoveStack(
+                        net.minecraft.world.entity.player.Player p, int idx) {
+                        return net.minecraft.world.item.ItemStack.EMPTY;
+                    }
+
+                    @Override
+                    public boolean stillValid(net.minecraft.world.entity.player.Player p) {
+                        return true;
+                    }
+                };
+            setField(sp, net.minecraft.world.entity.player.Player.class, "inventoryMenu", invMenu);
+            sp.containerMenu = otherMenu;
+            net.minecraft.server.level.ServerPlayerGameMode gm =
+                new net.minecraft.server.level.ServerPlayerGameMode(sp);
+            setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                net.minecraft.world.level.GameType.SURVIVAL);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "gameMode", gm);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+
+            // Wire PlayerList containing sp (plus a synthetic player to verify rejection).
+            net.minecraft.server.dedicated.DedicatedPlayerList pl =
+                (net.minecraft.server.dedicated.DedicatedPlayerList) alloc.invoke(
+                    unsafe, net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            List<net.minecraft.server.level.ServerPlayer> players = new ArrayList<>();
+            players.add(sp);
+            setField(pl, net.minecraft.server.players.PlayerList.class, "players", players);
+            setField(server, net.minecraft.server.MinecraftServer.class, "playerList", pl);
+            setField(server, net.minecraft.server.MinecraftServer.class, "registries",
+                net.minecraft.server.RegistryLayer.createRegistryAccess());
+
+            long pearlH = com.marrow.hostcore.Xxh64.hash("minecraft:ender_pearl");
+            long stewH = com.marrow.hostcore.Xxh64.hash("minecraft:mushroom_stew");
+            long airH = com.marrow.hostcore.Xxh64.hash("minecraft:air");
+            long unknownH = com.marrow.hostcore.Xxh64.hash("marrow:does_not_exist_1239");
+            long renderKey = HostCallCodec.CLIENT_RENDER_STACK_KEY_TAG | (2L << 20) | 9L;
+            byte[] out = new byte[16];
+
+            // 1. Vanilla insert order: selected (3) -> offhand (40) -> 0..35 -> empty 0..35;
+            //    component mismatch skipped; simulate triggers zero setChanged and zero broadcastChanges.
+            inv.setSelectedSlot(3);
+            inv.setItem(1, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_PEARL, 10));
+            net.minecraft.world.item.ItemStack namedPearl =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_PEARL, 5);
+            namedPearl.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                net.minecraft.network.chat.Component.literal("Special"));
+            inv.setItem(2, namedPearl);
+            inv.setItem(3, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_PEARL, 12));
+            inv.setItem(40, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_PEARL, 14));
+            int tc0 = inv.getTimesChanged();
+            int rc = Mc264BlockOps.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, HostCallCodec.STORAGE_SLOT_ANY, pearlH, 0, 5L, 0, true), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == 5L, "i1239: sim insert 5");
+            check(inv.getTimesChanged() == tc0 && invBroadcasts[0] == 0 && activeBroadcasts[0] == 0,
+                "i1239: sim zero setChanged/broadcast");
+            check(inv.getItem(3).getCount() == 12 && inv.getItem(40).getCount() == 14, "i1239: sim zero mutation");
+
+            rc = Mc264BlockOps.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, HostCallCodec.STORAGE_SLOT_ANY, pearlH, 0, 5L, 0, false), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == 5L, "i1239: commit insert 5");
+            check(inv.getItem(3).getCount() == 16 && inv.getItem(40).getCount() == 15
+                && inv.getItem(1).getCount() == 10 && inv.getItem(2).getCount() == 5,
+                "i1239: selected -> offhand order and component separation");
+            check(inv.getTimesChanged() == tc0 + 1 && invBroadcasts[0] == 1 && activeBroadcasts[0] == 1,
+                "i1239: commit calls setChanged + both menus broadcastChanges");
+
+            // Insert 10 more: offhand 40 (+1 -> 16), slot 1 (+6 -> 16), empty slot 0 (+3).
+            rc = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, HostCallCodec.STORAGE_SLOT_ANY, pearlH, 0, 10L, 0, false), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == 10L, "i1239: commit insert 10");
+            check(inv.getItem(40).getCount() == 16 && inv.getItem(1).getCount() == 16
+                && inv.getItem(0).getCount() == 3 && inv.getItem(2).getCount() == 5,
+                "i1239: offhand -> main -> empty slot 0");
+
+            // 2. MAX_STACK_SIZE override (99) via applyPlayerInventoryDelta.
+            net.minecraft.world.item.ItemStack bigPearl =
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_PEARL, 1);
+            bigPearl.set(net.minecraft.core.component.DataComponents.MAX_STACK_SIZE, 99);
+            check(Mc264FakePlayer.applyPlayerInventoryDelta(inv, 4, bigPearl, 120L, 0, true) == 99L,
+                "i1239: MAX_STACK_SIZE=99 sim");
+            check(Mc264FakePlayer.applyPlayerInventoryDelta(inv, 4, bigPearl, 120L, 0, false) == 99L
+                && inv.getItem(4).getCount() == 99, "i1239: MAX_STACK_SIZE=99 commit");
+
+            // 3. Extract with Long.MIN_VALUE and keep_per_slot=2; never strips armor 36..39 or mismatched components.
+            inv.setItem(36, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_PEARL, 1));
+            int tcBeforeExt = inv.getTimesChanged();
+            int ibBeforeExt = invBroadcasts[0];
+            rc = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, HostCallCodec.STORAGE_SLOT_ANY, pearlH, 0, Long.MIN_VALUE, 2, true), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == -43L
+                && inv.getTimesChanged() == tcBeforeExt && invBroadcasts[0] == ibBeforeExt,
+                "i1239: sim extract Long.MIN_VALUE keep=2");
+            rc = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, HostCallCodec.STORAGE_SLOT_ANY, pearlH, 0, Long.MIN_VALUE, 2, false), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == -43L, "i1239: commit extract Long.MIN_VALUE keep=2");
+            check(inv.getItem(0).getCount() == 2 && inv.getItem(1).getCount() == 2
+                && inv.getItem(3).getCount() == 2 && inv.getItem(40).getCount() == 2
+                && inv.getItem(36).getCount() == 1 && inv.getItem(2).getCount() == 5,
+                "i1239: keep_per_slot respected and armor 36 untouched");
+
+            // Explicit offhand extract to canonical EMPTY, explicit insert into empty offhand, armor rejected.
+            rc = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, 40, pearlH, 0, -2L, 0, false), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == -2L && inv.getItem(40) == net.minecraft.world.item.ItemStack.EMPTY,
+                "i1239: explicit offhand extract clears to EMPTY");
+            rc = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, 36, pearlH, 0, -1L, 0, false), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == 0L && inv.getItem(36).getCount() == 1,
+                "i1239: explicit armor 36 rejected");
+            rc = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, 40, stewH, 0, 5L, 0, false), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == 1L && inv.getItem(40).getCount() == 1,
+                "i1239: explicit empty offhand insert honors maxStack=1");
+            inv.setItem(40, net.minecraft.world.item.ItemStack.EMPTY);
+            inv.setItem(36, net.minecraft.world.item.ItemStack.EMPTY);
+
+            // 4. Full inventory in CREATIVE mode: never voids overflow, never fills empty armor or empty offhand,
+            //    and simulate never double-counts selected slot 3.
+            for (int s = 0; s < 36; s++) {
+                inv.setItem(s, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIRT, 64));
+            }
+            inv.setItem(3, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.ENDER_PEARL, 12));
+            abilities.instabuild = true;
+            setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                net.minecraft.world.level.GameType.CREATIVE);
+            rc = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, HostCallCodec.STORAGE_SLOT_ANY, pearlH, 0, 20L, 0, true), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == 4L, "i1239: sim full inv no double-count selected");
+
+            // 5. player_give rejections (zero mutation, zero spawned entities).
+            overworld.spawned = new ArrayList<>();
+            int tcGive0 = inv.getTimesChanged();
+            int[][] badCounts = { { 0 }, { 1601 }, { -1 }, { Integer.MIN_VALUE } };
+            for (int[] bc : badCounts) {
+                rc = Mc264BlockOps.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                    pgReq(77, pearlH, 0, bc[0]), 20, out, 1);
+                check(rc == 1 && out[0] == 0, "i1239: pg rejects count=" + bc[0]);
+            }
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, stewH, 0, 101), 20, out, 1) == 1 && out[0] == 0, "i1239: pg rejects 101 unstackable");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(0, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: pg rejects player_id=0");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(0, HostCallCodec.STORAGE_SLOT_ANY, pearlH, 0, 1L, 0, false), 32, out, 8) == 8
+                && HostCallCodec.getLe64(out, 0) == 0L, "i1239: pit rejects player_id=0");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, airH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: pg rejects air");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, unknownH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: pg rejects unknown item");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, renderKey, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: pg rejects render key");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, HostCallCodec.CLIENT_RENDER_STACK_KEY_TAG, 0, 1), 20, out, 1) == 1 && out[0] == 0,
+                "i1239: pg rejects bare render key tag");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, pearlH, com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID, 1), 20, out, 1) == 1
+                && out[0] == 0, "i1239: pg rejects META_ID_INVALID");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, pearlH, 0x123456, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: pg rejects unknown meta_id");
+            check(inv.getTimesChanged() == tcGive0 && overworld.spawned.isEmpty(),
+                "i1239: rejected pg calls had zero mutation");
+
+            // 6. player_give 39 pearls (even in creative): 4 fill slot 3 (->16), 35 drop as 16 + 16 + 3
+            //    with no pickup delay and target == sp.getUUID().
+            rc = Mc264BlockOps.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, pearlH, 0, 39), 20, out, 1);
+            check(rc == 1 && out[0] == 1, "i1239: pg 39 pearls ok");
+            check(inv.getItem(3).getCount() == 16 && inv.getItem(40).isEmpty() && inv.getItem(36).isEmpty(),
+                "i1239: pg filled slot 3 without touching empty offhand/armor");
+            check(overworld.spawned.size() == 3, "i1239: pg spawned 3 overflow drops (got " + overworld.spawned.size() + ")");
+            Field targetField = net.minecraft.world.entity.item.ItemEntity.class.getDeclaredField("target");
+            targetField.setAccessible(true);
+            int[] expectedCounts = { 16, 16, 3 };
+            for (int i = 0; i < 3; i++) {
+                net.minecraft.world.entity.item.ItemEntity ie =
+                    (net.minecraft.world.entity.item.ItemEntity) overworld.spawned.get(i);
+                check(ie.getItem().getItem() == net.minecraft.world.item.Items.ENDER_PEARL
+                    && ie.getItem().getCount() == expectedCounts[i], "i1239: drop " + i + " count");
+                check(!ie.hasPickUpDelay(), "i1239: drop " + i + " no pickup delay");
+                check(spUuid.equals(targetField.get(ie)), "i1239: drop " + i + " targeted to player UUID");
+            }
+            // Full inventory transfer of 10 returns 0 in creative (no voiding, no broadcast).
+            int ibFull = invBroadcasts[0];
+            rc = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, HostCallCodec.STORAGE_SLOT_ANY, pearlH, 0, 10L, 0, false), 32, out, 8);
+            check(rc == 8 && HostCallCodec.getLe64(out, 0) == 0L && invBroadcasts[0] == ibFull,
+                "i1239: creative full inv returns 0 with no broadcast");
+
+            // 7. Off-thread, spectator, disconnected, removed, and dead player all fail closed.
+            overworld.spawned.clear();
+            final boolean[] offThreadOk = { false };
+            Thread t = new Thread(() -> {
+                byte[] to = new byte[8];
+                int r1 = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                    pgReq(77, pearlH, 0, 1), 20, to, 1);
+                int r2 = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                    pitReq(77, 3, pearlH, 0, -1L, 0, false), 32, to, 8);
+                offThreadOk[0] = r1 == 1 && to[0] == 0 && r2 == 8 && HostCallCodec.getLe64(to, 0) == 0L;
+            }, "i1239-off-thread");
+            t.start();
+            t.join();
+            check(offThreadOk[0] && overworld.spawned.isEmpty(), "i1239: off-thread rejected");
+
+            setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                net.minecraft.world.level.GameType.SPECTATOR);
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: spectator rejected");
+            setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                net.minecraft.world.level.GameType.SURVIVAL);
+
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", true);
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: disconnected rejected");
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason",
+                net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: removed rejected");
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+            hpSrc.setHealth(0.0f);
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
+                pgReq(77, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: dead rejected");
+            check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
+                pitReq(77, 3, pearlH, 0, -1L, 0, false), 32, out, 8) == 8
+                && HostCallCodec.getLe64(out, 0) == 0L, "i1239: pit dead rejected");
+            check(overworld.spawned.isEmpty(), "i1239: ineligible states spawned zero drops");
+            overworld.spawned = null;
         }
 
         static void run() throws Exception {
@@ -1355,6 +1675,8 @@ public final class Mc264PillarOPr2Test {
                 check(Mc264FakePlayer.isDeathLootSuppressed(mobA), "i927: mobA latched before reset");
                 Mc264FakePlayer.reset();
                 check(!Mc264FakePlayer.isDeathLootSuppressed(mobA), "i927: reset clears latched suppression");
+
+                runIssue1239Checks(alloc, unsafe, adapter, server, overworld);
             } finally {
                 Mc264FakePlayer.reset();
                 rt.shutdown();
@@ -1368,6 +1690,81 @@ public final class Mc264PillarOPr2Test {
                     });
                 }
             }
+        }
+    }
+
+    private static void testIssue1239PreChecksAndBytecode() throws IOException {
+        byte[] out = new byte[64];
+        byte[] pit = new byte[32];
+        byte[] pg = new byte[20];
+        // Null-adapter, bad-arg, reserved-byte, and too-small checks (routed through Mc264BlockOps and Mc264FakePlayer).
+        check(Mc264BlockOps.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, pit, 32, out, 64)
+            == HostCallCodec.HC_ERR_UNBOUND, "i1239: pit null adapter via Mc264BlockOps");
+        check(Mc264BlockOps.handleHostCall(null, HostCallCodec.HC_PLAYER_GIVE, pg, 20, out, 64)
+            == HostCallCodec.HC_ERR_UNBOUND, "i1239: pg null adapter via Mc264BlockOps");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, pit, 32, out, 64) == 8
+            && HostCallCodec.getLe64(out, 0) == 0L, "i1239: pit null adapter");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_GIVE, pg, 20, out, 64) == 1
+            && out[0] == 0, "i1239: pg null adapter");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, null, 32, out, 64)
+            == HostCallCodec.HC_ERR_BAD_ARG, "i1239: pit null in");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, pit, 31, out, 64)
+            == HostCallCodec.HC_ERR_BAD_ARG, "i1239: pit short inLen");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, new byte[16], 32, out, 64)
+            == HostCallCodec.HC_ERR_BAD_ARG, "i1239: pit short backing array");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, pit, 32, out, 7)
+            == HostCallCodec.HC_ERR_TOO_SMALL, "i1239: pit small outCap");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, pit, 32, null, 8)
+            == HostCallCodec.HC_ERR_TOO_SMALL, "i1239: pit null out");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, pit, 32, new byte[4], 8)
+            == HostCallCodec.HC_ERR_TOO_SMALL, "i1239: pit short out backing");
+        pit[20] = 2;
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, pit, 32, out, 8)
+            == HostCallCodec.HC_ERR_BAD_ARG, "i1239: pit simulate=2 rejected");
+        pit[20] = 0;
+        pit[23] = 1;
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER, pit, 32, out, 8)
+            == HostCallCodec.HC_ERR_BAD_ARG, "i1239: pit non-zero pad rejected");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_GIVE, null, 20, out, 64)
+            == HostCallCodec.HC_ERR_BAD_ARG, "i1239: pg null in");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_GIVE, pg, 19, out, 64)
+            == HostCallCodec.HC_ERR_BAD_ARG, "i1239: pg short inLen");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_GIVE, pg, 21, out, 64)
+            == HostCallCodec.HC_ERR_BAD_ARG, "i1239: pg long inLen");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_GIVE, pg, 20, out, 0)
+            == HostCallCodec.HC_ERR_TOO_SMALL, "i1239: pg small outCap");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_GIVE, pg, 20, null, 1)
+            == HostCallCodec.HC_ERR_TOO_SMALL, "i1239: pg null out");
+
+        // Bytecode check: new methods never call Inventory.add (creative voiding), reflection, or client classes.
+        try (var in = Mc264PillarOPr2Test.class.getResourceAsStream("Mc264FakePlayer.class")) {
+            check(in != null, "i1239: readable Mc264FakePlayer.class");
+            ClassModel cm = ClassFile.of().parse(in.readAllBytes());
+            Set<String> targetMethods = Set.of(
+                "isEligibleInventoryPlayer", "effectiveMaxStack", "mergeIntoPlayerSlot",
+                "fillEmptyPlayerSlot", "extractFromPlayerSlot", "applyPlayerInventoryDelta",
+                "broadcastPlayerInventory", "giveToPlayer", "hcPlayerInventoryTransfer", "hcPlayerGive");
+            int seen = 0;
+            for (MethodModel mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!targetMethods.contains(mn) || mm.code().isEmpty()) continue;
+                seen++;
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/") && !owner.startsWith("java/lang/invoke/"),
+                            "i1239: " + mn + " has no reflection: " + owner + "." + name);
+                        check(!owner.startsWith("net/minecraft/client/"),
+                            "i1239: " + mn + " has no client ref: " + owner + "." + name);
+                        check(!(owner.equals("net/minecraft/world/entity/player/Inventory") && name.equals("add")),
+                            "i1239: " + mn + " avoids Inventory.add creative voiding");
+                        check(!name.equals("resolveItemStackForUiIcon"),
+                            "i1239: " + mn + " never resolves UI render keys");
+                    }
+                }
+            }
+            check(seen == targetMethods.size(), "i1239: inspected all " + targetMethods.size() + " methods (got " + seen + ")");
         }
     }
 

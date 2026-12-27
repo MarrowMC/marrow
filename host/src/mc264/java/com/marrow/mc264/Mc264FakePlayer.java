@@ -53,6 +53,7 @@ import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.PlayerEnderChestContainer;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
@@ -82,6 +83,8 @@ import net.minecraft.world.phys.Vec3;
  *   <li>{@code HC_APPLY_DAMAGE_EX}: damage with optional offline synthetic-player attribution
  *       ({@code LAST_DAMAGE_PLAYER}, player-only loot, XP) and {@code minecraft:looting} level.</li>
  *   <li>{@code HC_PLAYER_ENDER_CHEST_TRANSFER}: atomic {@code MCP1}-preserving Ender Chest transfer.</li>
+ *   <li>{@code HC_PLAYER_INVENTORY_TRANSFER} &amp; {@code HC_PLAYER_GIVE}: atomic {@code MCP1}-preserving
+ *       player inventory transfer and vanilla-order give with targeted overflow drops.</li>
  *   <li>{@code HC_BLOCK_TOOL_CHECK_FOR} &amp; {@code HC_BLOCK_SPAWN_AFTER_BREAK}.</li>
  *   <li>{@code HC_ENTITY_TELEPORT}: cross-dimension non-player {@link Entity#teleport(TeleportTransition)}.</li>
  * </ul>
@@ -152,6 +155,8 @@ public final class Mc264FakePlayer {
             case HostCallCodec.HC_SYNTHETIC_PLAYER_ACT -> hcSyntheticPlayerAct(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_APPLY_DAMAGE_EX -> hcApplyDamageEx(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_PLAYER_ENDER_CHEST_TRANSFER -> hcEnderChestTransfer(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER -> hcPlayerInventoryTransfer(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_PLAYER_GIVE -> hcPlayerGive(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_BLOCK_SPAWN_AFTER_BREAK -> hcBlockSpawnAfterBreak(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_ENTITY_TELEPORT -> hcEntityTeleport(ad, in, inLen, out, outCap);
             default -> Mc264FluidWorldOps.handleHostCall(ad, op, in, inLen, out, outCap);
@@ -929,6 +934,315 @@ public final class Mc264FakePlayer {
         long moved = Mc264PortBeOps.applyContainerDelta(ec, null, slots, template, delta, keepPerSlot, simulate);
         HostCallCodec.putLe64(out, 0, moved);
         return 8;
+    }
+
+    // -----------------------------------------------------------------------
+    // HC_PLAYER_INVENTORY_TRANSFER & HC_PLAYER_GIVE
+    // -----------------------------------------------------------------------
+
+    /**
+     * Returns {@code true} when {@code sp} is a live, connected, non-removed, non-spectator,
+     * non-synthetic {@link ServerPlayer}.
+     */
+    static boolean isEligibleInventoryPlayer(ServerPlayer sp) {
+        return sp != null
+            && !sp.isRemoved()
+            && !sp.hasDisconnected()
+            && sp.isAlive()
+            && !sp.isSpectator()
+            && !isSyntheticPlayer(sp);
+    }
+
+    private static int effectiveMaxStack(Inventory inv, ItemStack ref) {
+        int cap = Math.min(inv.getMaxStackSize(ref), ref.getMaxStackSize());
+        cap = Math.min(cap, HostCallCodec.PLAYER_INV_MAX_STACK_SIZE);
+        if (!ref.isStackable() && cap > 1) {
+            cap = 1;
+        }
+        return Math.max(0, cap);
+    }
+
+    private static int mergeIntoPlayerSlot(
+        Inventory inv, int slot, ItemStack template, long remaining, boolean simulate
+    ) {
+        if (remaining <= 0L) return 0;
+        ItemStack cur = inv.getItem(slot);
+        if (cur.isEmpty()
+            || !ItemStack.isSameItemSameComponents(cur, template)
+            || !cur.isStackable()
+            || !inv.canPlaceItem(slot, template)) {
+            return 0;
+        }
+        int cap = effectiveMaxStack(inv, cur);
+        int room = cap - cur.getCount();
+        if (room <= 0) return 0;
+        int take = (int) Math.min(remaining, room);
+        if (!simulate) {
+            cur.grow(take);
+            inv.setItem(slot, cur);
+        }
+        return take;
+    }
+
+    private static int fillEmptyPlayerSlot(
+        Inventory inv, int slot, ItemStack template, long remaining, boolean simulate
+    ) {
+        if (remaining <= 0L) return 0;
+        ItemStack cur = inv.getItem(slot);
+        if (!cur.isEmpty() || !inv.canPlaceItem(slot, template)) {
+            return 0;
+        }
+        int cap = effectiveMaxStack(inv, template);
+        if (cap <= 0) return 0;
+        int take = (int) Math.min(remaining, cap);
+        if (!simulate) {
+            inv.setItem(slot, template.copyWithCount(take));
+        }
+        return take;
+    }
+
+    private static int extractFromPlayerSlot(
+        Inventory inv, int slot, ItemStack template, long remaining, int keep, boolean simulate
+    ) {
+        if (remaining <= 0L) return 0;
+        ItemStack cur = inv.getItem(slot);
+        if (cur.isEmpty() || !ItemStack.isSameItemSameComponents(cur, template)) {
+            return 0;
+        }
+        int have = cur.getCount() - keep;
+        if (have <= 0) return 0;
+        int take = (int) Math.min(remaining, have);
+        if (simulate) {
+            return take;
+        }
+        int removed = inv.removeItem(slot, take).getCount();
+        if (removed > 0 && inv.getItem(slot).isEmpty()) {
+            inv.setItem(slot, ItemStack.EMPTY);
+        }
+        return Math.max(0, removed);
+    }
+
+    /**
+     * Inserts ({@code signedDelta > 0}) or extracts ({@code signedDelta < 0}) {@code template} in
+     * {@code inv} without calling {@code Inventory.add} (so creative mode never silently voids
+     * overflow). Calls {@link Inventory#setChanged()} only when {@code !simulate && moved != 0}.
+     */
+    static long applyPlayerInventoryDelta(
+        Inventory inv,
+        int reqSlot,
+        ItemStack template,
+        long signedDelta,
+        int keepPerSlot,
+        boolean simulate
+    ) {
+        if (inv == null
+            || inv.getContainerSize() <= HostCallCodec.PLAYER_INV_SLOT_OFFHAND
+            || template == null
+            || template.isEmpty()
+            || signedDelta == 0L
+            || !HostCallCodec.isValidPlayerInvTransferSlot(reqSlot)) {
+            return 0L;
+        }
+        final int mainSlots = HostCallCodec.PLAYER_INV_MAIN_SLOTS;
+        final int offhand = HostCallCodec.PLAYER_INV_SLOT_OFFHAND;
+        if (signedDelta > 0L) {
+            long want = signedDelta;
+            long moved = 0L;
+            if (reqSlot == HostCallCodec.STORAGE_SLOT_ANY) {
+                // Pass 1: vanilla Inventory.getSlotWithRemainingSpace order (selected -> 40 -> 0..35).
+                int sel = inv.getSelectedSlot();
+                if (sel >= 0 && sel < mainSlots) {
+                    moved += mergeIntoPlayerSlot(inv, sel, template, want - moved, simulate);
+                }
+                if (moved < want) {
+                    moved += mergeIntoPlayerSlot(inv, offhand, template, want - moved, simulate);
+                }
+                for (int s = 0; s < mainSlots && moved < want; s++) {
+                    if (s == sel) continue;
+                    moved += mergeIntoPlayerSlot(inv, s, template, want - moved, simulate);
+                }
+                // Pass 2: vanilla Inventory.getFreeSlot order (empty 0..35 only; never armor or empty offhand).
+                for (int s = 0; s < mainSlots && moved < want; s++) {
+                    moved += fillEmptyPlayerSlot(inv, s, template, want - moved, simulate);
+                }
+            } else if (inv.getItem(reqSlot).isEmpty()) {
+                moved = fillEmptyPlayerSlot(inv, reqSlot, template, want, simulate);
+            } else {
+                moved = mergeIntoPlayerSlot(inv, reqSlot, template, want, simulate);
+            }
+            if (!simulate && moved > 0L) {
+                inv.setChanged();
+            }
+            return moved;
+        }
+        long want = signedDelta == Long.MIN_VALUE ? Long.MAX_VALUE : -signedDelta;
+        int keep = Math.max(0, keepPerSlot);
+        long moved = 0L;
+        if (reqSlot == HostCallCodec.STORAGE_SLOT_ANY) {
+            for (int s = 0; s < mainSlots && moved < want; s++) {
+                moved += extractFromPlayerSlot(inv, s, template, want - moved, keep, simulate);
+            }
+            if (moved < want) {
+                moved += extractFromPlayerSlot(inv, offhand, template, want - moved, keep, simulate);
+            }
+        } else {
+            moved = extractFromPlayerSlot(inv, reqSlot, template, want, keep, simulate);
+        }
+        if (!simulate && moved > 0L) {
+            inv.setChanged();
+        }
+        return -moved;
+    }
+
+    static void broadcastPlayerInventory(ServerPlayer sp) {
+        AbstractContainerMenu activeMenu = sp.containerMenu;
+        if (activeMenu != null) {
+            activeMenu.broadcastChanges();
+        }
+        AbstractContainerMenu invMenu = sp.inventoryMenu;
+        if (invMenu != null && invMenu != activeMenu) {
+            invMenu.broadcastChanges();
+        }
+    }
+
+    /**
+     * Inserts {@code count} of {@code template} into {@code sp}'s inventory in vanilla order and
+     * drops any remainder at {@code sp} in chunks of at most {@code maxStack} with
+     * {@code setNoPickUpDelay()} and {@code setTarget(sp.getUUID())}.
+     */
+    static boolean giveToPlayer(ServerPlayer sp, ItemStack template, long count) {
+        if (!isEligibleInventoryPlayer(sp) || sp.level() == null || template == null || template.isEmpty()) {
+            return false;
+        }
+        Inventory inv = sp.getInventory();
+        if (inv == null || inv.getContainerSize() <= HostCallCodec.PLAYER_INV_SLOT_OFFHAND) {
+            return false;
+        }
+        int maxStack = effectiveMaxStack(inv, template);
+        if (!HostCallCodec.isValidPlayerGiveCount(count, maxStack)) {
+            return false;
+        }
+        long inserted = applyPlayerInventoryDelta(
+            inv, HostCallCodec.STORAGE_SLOT_ANY, template, count, 0, false);
+        if (inserted > 0L) {
+            broadcastPlayerInventory(sp);
+        }
+        long remaining = count - inserted;
+        boolean allDropped = true;
+        while (remaining > 0L) {
+            int chunk = (int) Math.min(remaining, maxStack);
+            remaining -= chunk;
+            ItemEntity drop = sp.createItemStackToDrop(template.copyWithCount(chunk), false, false);
+            if (drop != null && drop.level() != null) {
+                drop.setNoPickUpDelay();
+                drop.setTarget(sp.getUUID());
+                if (!drop.level().addFreshEntity(drop)) {
+                    allDropped = false;
+                }
+            } else {
+                allDropped = false;
+            }
+        }
+        return allDropped;
+    }
+
+    private static int hcPlayerInventoryTransfer(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != HostCallCodec.PLAYER_INV_TRANSFER_REQ_WIRE_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if ((in[20] & 0xFF) > 1 || in[21] != 0 || in[22] != 0 || in[23] != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        HostCallCodec.putLe64(out, 0, 0L);
+        MinecraftServer srv = ad != null ? ad.server() : null;
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        int reqSlot = HostCallCodec.getLe16(in, 4);
+        int keepPerSlot = HostCallCodec.getLe16(in, 6);
+        long itemHash = HostCallCodec.getLe64(in, 8);
+        int metaId = HostCallCodec.getLe32(in, 16);
+        boolean simulate = in[20] == 1;
+        long delta = HostCallCodec.getLe64(in, 24);
+        if (playerId == 0 || delta == 0L || itemHash == 0L
+            || HostCallCodec.isClientRenderStackKey(itemHash)
+            || metaId == ComponentInternBridge.META_ID_INVALID
+            || !HostCallCodec.isValidPlayerInvTransferSlot(reqSlot)) {
+            return HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleInventoryPlayer(sp)) {
+            return HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES;
+        }
+        Inventory inv = sp.getInventory();
+        if (inv == null || inv.getContainerSize() <= HostCallCodec.PLAYER_INV_SLOT_OFFHAND) {
+            return HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES;
+        }
+        Item item = ad.resolveItemByHash(itemHash);
+        if (item == null || item == Items.AIR) {
+            return HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES;
+        }
+        ItemStack template = ad.buildItemStack(item, itemHash, 1, metaId, "PLAYER_INV_TRANSFER_META");
+        if (template == null || template.isEmpty()) {
+            return HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES;
+        }
+        long moved = applyPlayerInventoryDelta(inv, reqSlot, template, delta, keepPerSlot, simulate);
+        if (!simulate && moved != 0L) {
+            broadcastPlayerInventory(sp);
+            ad.forceRepublishServerPlayerInventory(sp, Mc264Adapter.liveEntityId(sp.getId()));
+        }
+        HostCallCodec.putLe64(out, 0, moved);
+        return HostCallCodec.PLAYER_INV_TRANSFER_RESP_WIRE_BYTES;
+    }
+
+    private static int hcPlayerGive(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != HostCallCodec.PLAYER_GIVE_REQ_WIRE_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        MinecraftServer srv = ad != null ? ad.server() : null;
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        long count = Integer.toUnsignedLong(HostCallCodec.getLe32(in, 4));
+        long itemHash = HostCallCodec.getLe64(in, 8);
+        int metaId = HostCallCodec.getLe32(in, 16);
+        if (playerId == 0 || count == 0L || count > HostCallCodec.PLAYER_GIVE_MAX_COUNT
+            || itemHash == 0L || HostCallCodec.isClientRenderStackKey(itemHash)
+            || metaId == ComponentInternBridge.META_ID_INVALID) {
+            return HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleInventoryPlayer(sp) || sp.level() == null) {
+            return HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES;
+        }
+        Inventory inv = sp.getInventory();
+        if (inv == null || inv.getContainerSize() <= HostCallCodec.PLAYER_INV_SLOT_OFFHAND) {
+            return HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES;
+        }
+        Item item = ad.resolveItemByHash(itemHash);
+        if (item == null || item == Items.AIR) {
+            return HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES;
+        }
+        ItemStack template = ad.buildItemStack(item, itemHash, 1, metaId, "PLAYER_GIVE_META");
+        if (template == null || template.isEmpty()) {
+            return HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES;
+        }
+        int beforeChanges = inv.getTimesChanged();
+        boolean ok = giveToPlayer(sp, template, count);
+        if (inv.getTimesChanged() != beforeChanges) {
+            ad.forceRepublishServerPlayerInventory(sp, Mc264Adapter.liveEntityId(sp.getId()));
+        }
+        out[0] = (byte) (ok ? 1 : 0);
+        return HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES;
     }
 
     // -----------------------------------------------------------------------

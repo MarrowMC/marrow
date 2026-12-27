@@ -1541,6 +1541,23 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x08B0u32 => {
+            let .Some(req) = decode_player_inventory_transfer_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let mv: i64 = if req.player_id == 999u32 { 0i64 } else if req.signed_delta > 10i64 { 10i64 } else if req.signed_delta < -10i64 { -10i64 } else { req.signed_delta }
+            let _ = encode_transfer_result(mut out, TransferResult { moved: mv, remaining: req.signed_delta - mv, simulated: req.simulate })
+            mock_finish(lm, 17u64)
+        },
+
+        0x08B1u32 => {
+            let .Some((pid, ih, mid, cnt)) = decode_player_give_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, pid != 0u32 && pid != 999u32 && ih != 0u64 && mid != META_ID_INVALID && cnt > 0u32 && cnt <= PLAYER_GIVE_MAX_COUNT)
+            mock_finish(lm, 1u64)
+        },
+
         // 9: Save
         0x0901u32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
         0x0902u32 => {
@@ -8728,6 +8745,71 @@ test "issue_1241_bmod_menu_selected_offer_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert Ui.menu_selected_offer() is .None }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert Ui.menu_selected_offer() is .None }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1239_bmod_player_inventory_transfer_and_give_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let stone_h: u64 = std.hash.xxh64("minecraft:stone", 0u64)
+    let render_k: u64 = CLIENT_RENDER_STACK_KEY_TAG | (1u64 << 20u64) | 2u64
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            let r: TransferResult = WorldWrite.player_inventory_transfer(42u32, STORAGE_SLOT_ANY, stone_h, 7u32, 25i64, 3u16, true)
+            assert r.moved == 10i64 && r.remaining == 15i64 && r.simulated
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 32u64
+            let .Some(dec) = decode_player_inventory_transfer_req(req.view_of()) else { assert false; return }
+            assert dec.player_id == 42u32 && dec.slot == STORAGE_SLOT_ANY && dec.keep_per_slot == 3u16
+            assert dec.item_hash == stone_h && dec.meta_id == 7u32 && dec.simulate && dec.signed_delta == 25i64
+
+            let r_min: TransferResult = WorldWrite.player_inventory_transfer(42u32, 40u16, stone_h, 0u32, std.i64.MIN, 1u16, false)
+            assert r_min.moved == -10i64 && r_min.remaining == std.i64.MIN + 10i64 && !r_min.simulated
+
+            assert WorldWrite.player_give(42u32, stone_h, 5u32, 64u32)
+            let greq: Vec<u8> = mock_last_req(s)
+            assert greq.len() == 20u64
+            assert wire.get_u32_le(greq.view_of(), 0u64) == 42u32
+            assert wire.get_u32_le(greq.view_of(), 4u64) == 64u32
+            assert wire.get_u64_le(greq.view_of(), 8u64) == stone_h
+            assert wire.get_u32_le(greq.view_of(), 16u64) == 5u32
+            assert !WorldWrite.player_give(999u32, stone_h, 0u32, 1u32)
+
+            // Invalid arguments short-circuit without invoking the vtable.
+            let before: u64 = mock_call_count(s)
+            assert WorldWrite.player_inventory_transfer(0u32, 0u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
+            assert WorldWrite.player_inventory_transfer(42u32, 0u16, stone_h, 0u32, 0i64, 0u16, false).moved == 0i64
+            assert WorldWrite.player_inventory_transfer(42u32, 0u16, 0u64, 0u32, 1i64, 0u16, false).moved == 0i64
+            assert WorldWrite.player_inventory_transfer(42u32, 0u16, render_k, 0u32, 1i64, 0u16, false).moved == 0i64
+            assert WorldWrite.player_inventory_transfer(42u32, 0u16, stone_h, META_ID_INVALID, 1i64, 0u16, false).moved == 0i64
+            assert WorldWrite.player_inventory_transfer(42u32, 36u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
+            assert WorldWrite.player_inventory_transfer(42u32, 41u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
+            assert !WorldWrite.player_give(0u32, stone_h, 0u32, 1u32)
+            assert !WorldWrite.player_give(42u32, 0u64, 0u32, 1u32)
+            assert !WorldWrite.player_give(42u32, render_k, 0u32, 1u32)
+            assert !WorldWrite.player_give(42u32, stone_h, META_ID_INVALID, 1u32)
+            assert !WorldWrite.player_give(42u32, stone_h, 0u32, 0u32)
+            assert !WorldWrite.player_give(42u32, stone_h, 0u32, PLAYER_GIVE_MAX_COUNT + 1u32)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert WorldWrite.player_inventory_transfer(42u32, 0u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
+            assert !WorldWrite.player_give(42u32, stone_h, 0u32, 1u32)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert WorldWrite.player_inventory_transfer(42u32, 0u16, stone_h, 0u32, 1i64, 0u16, false).moved == 0i64
+            assert !WorldWrite.player_give(42u32, stone_h, 0u32, 1u32)
+        }
         assert mock_call_count(s) == before_no
     }
 }
