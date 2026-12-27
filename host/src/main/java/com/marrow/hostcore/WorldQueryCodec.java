@@ -94,6 +94,7 @@ public final class WorldQueryCodec {
     // TerrainSampleReq.detail.
     public static final int DETAIL_FAST_GRID = 0;
     public static final int DETAIL_TERRAIN = 1;
+    public static final int DETAIL_FEATURES = 2;
     /**
      * Internal {@code MWQ1_REQ_TERRAIN_SAMPLE} flag (native runtime to JVM only; rejected on public
      * {@code TerrainSampleReq.flags}): skip the vanilla {@code ChunkGenerator} step and return only
@@ -103,6 +104,14 @@ public final class WorldQueryCodec {
     public static final int TERRAIN_FLAG_VALID_MASK = TERRAIN_FLAG_SKIP_VANILLA;
     public static final int TERRAIN_MIN_CHUNK_COORD = -134_217_728;
     public static final int TERRAIN_MAX_CHUNK_COORD = 134_217_727;
+    /** Scratch {@code TERRAIN} neighbor radius (3x3 = 9 chunks) for {@link #DETAIL_FEATURES}. */
+    public static final int FEATURES_TERRAIN_RADIUS = 1;
+    /** Scratch {@code STRUCTURE_STARTS} halo radius (17x17 = 289 slots) for {@link #DETAIL_FEATURES}. */
+    public static final int FEATURES_HALO_RADIUS = 8;
+    /** Minimum valid chunk coordinate for {@link #DETAIL_FEATURES} ({@code (cx - 8) * 16} fits in {@code int}). */
+    public static final int FEATURES_MIN_CHUNK_COORD = TERRAIN_MIN_CHUNK_COORD + FEATURES_HALO_RADIUS;
+    /** Maximum valid chunk coordinate for {@link #DETAIL_FEATURES} ({@code (cx + 8) * 16 + 15} fits in {@code int}). */
+    public static final int FEATURES_MAX_CHUNK_COORD = TERRAIN_MAX_CHUNK_COORD - FEATURES_HALO_RADIUS;
 
     // Anvil region constants.
     public static final int REGION_MASK_BYTES = 128;
@@ -117,6 +126,15 @@ public final class WorldQueryCodec {
     public static final int MAX_CONCURRENT_READS = 8;
     public static final long MAX_UNCLAIMED_BYTES_PER_MOD = 64L * 1024L * 1024L;
     public static final double DEFAULT_MAX_MSPT = 35.0;
+    public static final boolean DEFAULT_FEATURES_ENABLED = true;
+    public static final int DEFAULT_FEATURES_MAX_CONCURRENT = 1;
+    public static final int MAX_FEATURES_CONCURRENT = 4;
+    public static final int DEFAULT_FEATURES_MAX_QUEUED = 16;
+    public static final int MAX_FEATURES_QUEUED = 256;
+    public static final long DEFAULT_FEATURES_TIMEOUT_MS = 2_000L;
+    public static final long MIN_FEATURES_TIMEOUT_MS = 50L;
+    public static final long MAX_FEATURES_TIMEOUT_MS = 30_000L;
+    public static final int DEFAULT_FEATURES_STRUCTURE_RADIUS = FEATURES_HALO_RADIUS;
 
     // Canonical MTS1 v1 constants.
     /** Little-endian FourCC magic for {@code MTS1} terrain-sample grids ({@code "MTS1"}). */
@@ -148,10 +166,20 @@ public final class WorldQueryCodec {
     public static final String PROP_MAX_CONCURRENT = "marrow.worldgen_preview.max_concurrent";
     public static final String PROP_MAX_MSPT = "marrow.worldgen_preview.max_mspt";
     public static final String PROP_ENABLED = "marrow.worldgen_preview.enabled";
+    public static final String PROP_FEATURES_ENABLED = "marrow.worldgen_preview.features_enabled";
+    public static final String PROP_FEATURES_MAX_CONCURRENT = "marrow.worldgen_preview.features_max_concurrent";
+    public static final String PROP_FEATURES_MAX_QUEUED = "marrow.worldgen_preview.features_max_queued";
+    public static final String PROP_FEATURES_TIMEOUT_MS = "marrow.worldgen_preview.features_timeout_ms";
+    public static final String PROP_FEATURES_STRUCTURE_RADIUS = "marrow.worldgen_preview.features_structure_radius";
     private static final Set<String> KNOWN_PROPERTIES = Set.of(
         PROP_MAX_CONCURRENT,
         PROP_MAX_MSPT,
-        PROP_ENABLED
+        PROP_ENABLED,
+        PROP_FEATURES_ENABLED,
+        PROP_FEATURES_MAX_CONCURRENT,
+        PROP_FEATURES_MAX_QUEUED,
+        PROP_FEATURES_TIMEOUT_MS,
+        PROP_FEATURES_STRUCTURE_RADIUS
     );
 
     private static final Pattern REGION_FILE_PATTERN =
@@ -171,8 +199,17 @@ public final class WorldQueryCodec {
         return Math.max(1, Math.min(2, q));
     }
 
-    /** Operator-configurable worldgen preview throttling policy. */
-    public record Policy(int maxConcurrent, double maxMspt, boolean enabled) {
+    /** Operator-configurable worldgen preview throttling and {@link #DETAIL_FEATURES} budget policy. */
+    public record Policy(
+        int maxConcurrent,
+        double maxMspt,
+        boolean enabled,
+        boolean featuresEnabled,
+        int featuresMaxConcurrent,
+        int featuresMaxQueued,
+        long featuresTimeoutMs,
+        int featuresStructureRadius
+    ) {
         public Policy {
             if (maxConcurrent < 1 || maxConcurrent > 8) {
                 throw new IllegalArgumentException("maxConcurrent out of range 1..8: " + maxConcurrent);
@@ -180,6 +217,37 @@ public final class WorldQueryCodec {
             if (!Double.isFinite(maxMspt) || maxMspt < 1.0 || maxMspt > 1000.0) {
                 throw new IllegalArgumentException("maxMspt out of range 1..1000: " + maxMspt);
             }
+            if (featuresMaxConcurrent < 1 || featuresMaxConcurrent > MAX_FEATURES_CONCURRENT) {
+                throw new IllegalArgumentException(
+                    "featuresMaxConcurrent out of range 1.." + MAX_FEATURES_CONCURRENT + ": " + featuresMaxConcurrent);
+            }
+            if (featuresMaxQueued < 0 || featuresMaxQueued > MAX_FEATURES_QUEUED) {
+                throw new IllegalArgumentException(
+                    "featuresMaxQueued out of range 0.." + MAX_FEATURES_QUEUED + ": " + featuresMaxQueued);
+            }
+            if (featuresTimeoutMs < MIN_FEATURES_TIMEOUT_MS || featuresTimeoutMs > MAX_FEATURES_TIMEOUT_MS) {
+                throw new IllegalArgumentException(
+                    "featuresTimeoutMs out of range " + MIN_FEATURES_TIMEOUT_MS + ".."
+                        + MAX_FEATURES_TIMEOUT_MS + ": " + featuresTimeoutMs);
+            }
+            if (featuresStructureRadius < 0 || featuresStructureRadius > FEATURES_HALO_RADIUS) {
+                throw new IllegalArgumentException(
+                    "featuresStructureRadius out of range 0.." + FEATURES_HALO_RADIUS + ": " + featuresStructureRadius);
+            }
+        }
+
+        /** Convenience constructor keeping the default {@link #DETAIL_FEATURES} budget. */
+        public Policy(int maxConcurrent, double maxMspt, boolean enabled) {
+            this(
+                maxConcurrent,
+                maxMspt,
+                enabled,
+                DEFAULT_FEATURES_ENABLED,
+                DEFAULT_FEATURES_MAX_CONCURRENT,
+                DEFAULT_FEATURES_MAX_QUEUED,
+                DEFAULT_FEATURES_TIMEOUT_MS,
+                DEFAULT_FEATURES_STRUCTURE_RADIUS
+            );
         }
 
         /** Returns the default policy for the current host CPU count. */
@@ -194,29 +262,11 @@ public final class WorldQueryCodec {
         /** Parses {@code marrow.worldgen_preview.*} from {@code props}, warning on malformed values. */
         public static Policy fromProperties(Properties props, Consumer<String> warn) {
             int defConc = defaultMaxConcurrent(Runtime.getRuntime().availableProcessors());
-            int conc = defConc;
-            double mspt = DEFAULT_MAX_MSPT;
-            boolean enabled = true;
             if (props == null) {
-                return new Policy(conc, mspt, enabled);
+                return new Policy(defConc, DEFAULT_MAX_MSPT, true);
             }
-            String rawConc = props.getProperty(PROP_MAX_CONCURRENT);
-            if (rawConc != null && !rawConc.isBlank()) {
-                try {
-                    int parsed = Integer.parseInt(rawConc.trim());
-                    if (parsed < 1 || parsed > 8) {
-                        if (warn != null) {
-                            warn.accept("Clamping " + PROP_MAX_CONCURRENT + "=" + parsed + " to 1..8");
-                        }
-                        parsed = Math.max(1, Math.min(8, parsed));
-                    }
-                    conc = parsed;
-                } catch (NumberFormatException e) {
-                    if (warn != null) {
-                        warn.accept("Invalid " + PROP_MAX_CONCURRENT + " '" + rawConc + "'; using " + defConc);
-                    }
-                }
-            }
+            int conc = parseClampedInt(props, PROP_MAX_CONCURRENT, defConc, 1, 8, warn);
+            double mspt = DEFAULT_MAX_MSPT;
             String rawMspt = props.getProperty(PROP_MAX_MSPT);
             if (rawMspt != null && !rawMspt.isBlank()) {
                 try {
@@ -239,19 +289,91 @@ public final class WorldQueryCodec {
                     }
                 }
             }
-            String rawEnabled = props.getProperty(PROP_ENABLED);
-            if (rawEnabled != null && !rawEnabled.isBlank()) {
-                String t = rawEnabled.trim();
-                if ("true".equalsIgnoreCase(t)) {
-                    enabled = true;
-                } else if ("false".equalsIgnoreCase(t)) {
-                    enabled = false;
-                } else if (warn != null) {
-                    warn.accept("Invalid " + PROP_ENABLED + " '" + rawEnabled + "'; using true");
-                }
-            }
-            return new Policy(conc, mspt, enabled);
+            boolean enabled = parseBool(props, PROP_ENABLED, true, warn);
+            boolean featEnabled = parseBool(props, PROP_FEATURES_ENABLED, DEFAULT_FEATURES_ENABLED, warn);
+            int featConc = parseClampedInt(
+                props, PROP_FEATURES_MAX_CONCURRENT, DEFAULT_FEATURES_MAX_CONCURRENT, 1, MAX_FEATURES_CONCURRENT, warn);
+            int featQueued = parseClampedInt(
+                props, PROP_FEATURES_MAX_QUEUED, DEFAULT_FEATURES_MAX_QUEUED, 0, MAX_FEATURES_QUEUED, warn);
+            long featTimeout = parseClampedLong(
+                props, PROP_FEATURES_TIMEOUT_MS, DEFAULT_FEATURES_TIMEOUT_MS,
+                MIN_FEATURES_TIMEOUT_MS, MAX_FEATURES_TIMEOUT_MS, warn);
+            int featStructRadius = parseClampedInt(
+                props, PROP_FEATURES_STRUCTURE_RADIUS, DEFAULT_FEATURES_STRUCTURE_RADIUS, 0, FEATURES_HALO_RADIUS, warn);
+            return new Policy(conc, mspt, enabled, featEnabled, featConc, featQueued, featTimeout, featStructRadius);
         }
+
+        private static boolean parseBool(Properties props, String key, boolean def, Consumer<String> warn) {
+            String raw = props.getProperty(key);
+            if (raw == null || raw.isBlank()) {
+                return def;
+            }
+            String t = raw.trim();
+            if ("true".equalsIgnoreCase(t)) {
+                return true;
+            }
+            if ("false".equalsIgnoreCase(t)) {
+                return false;
+            }
+            if (warn != null) {
+                warn.accept("Invalid " + key + " '" + raw + "'; using " + def);
+            }
+            return def;
+        }
+
+        private static int parseClampedInt(
+            Properties props, String key, int def, int min, int max, Consumer<String> warn
+        ) {
+            String raw = props.getProperty(key);
+            if (raw == null || raw.isBlank()) {
+                return def;
+            }
+            try {
+                int parsed = Integer.parseInt(raw.trim());
+                if (parsed < min || parsed > max) {
+                    if (warn != null) {
+                        warn.accept("Clamping " + key + "=" + parsed + " to " + min + ".." + max);
+                    }
+                    return Math.max(min, Math.min(max, parsed));
+                }
+                return parsed;
+            } catch (NumberFormatException e) {
+                if (warn != null) {
+                    warn.accept("Invalid " + key + " '" + raw + "'; using " + def);
+                }
+                return def;
+            }
+        }
+
+        private static long parseClampedLong(
+            Properties props, String key, long def, long min, long max, Consumer<String> warn
+        ) {
+            String raw = props.getProperty(key);
+            if (raw == null || raw.isBlank()) {
+                return def;
+            }
+            try {
+                long parsed = Long.parseLong(raw.trim());
+                if (parsed < min || parsed > max) {
+                    if (warn != null) {
+                        warn.accept("Clamping " + key + "=" + parsed + " to " + min + ".." + max);
+                    }
+                    return Math.max(min, Math.min(max, parsed));
+                }
+                return parsed;
+            } catch (NumberFormatException e) {
+                if (warn != null) {
+                    warn.accept("Invalid " + key + " '" + raw + "'; using " + def);
+                }
+                return def;
+            }
+        }
+    }
+
+    /** Returns {@code true} when {@code policy} permits {@link #DETAIL_FEATURES} preview queries. */
+    public static boolean isFeaturesAllowed(Policy policy) {
+        Objects.requireNonNull(policy, "policy");
+        return policy.enabled() && policy.featuresEnabled() && policy.featuresMaxQueued() > 0;
     }
 
     /** Returns {@code true} when terrain-preview dequeuing must pause due to server tick load. */
@@ -509,7 +631,7 @@ public final class WorldQueryCodec {
         return end >= Integer.MIN_VALUE && end <= Integer.MAX_VALUE;
     }
 
-    /** Validates {@code TerrainSampleReq} parameters (rejecting {@code detail > 1}). */
+    /** Validates {@code TerrainSampleReq} parameters (rejecting {@code detail > 2}). */
     public static boolean isValidTerrainSampleReq(
         int originX, int originZ, int detail, int step, int countX, int countZ, int flags
     ) {
@@ -528,6 +650,11 @@ public final class WorldQueryCodec {
             return step == 1 && countX == 16 && countZ == 16
                 && originX >= TERRAIN_MIN_CHUNK_COORD && originX <= TERRAIN_MAX_CHUNK_COORD
                 && originZ >= TERRAIN_MIN_CHUNK_COORD && originZ <= TERRAIN_MAX_CHUNK_COORD;
+        }
+        if (detail == DETAIL_FEATURES) {
+            return step == 1 && countX == 16 && countZ == 16
+                && originX >= FEATURES_MIN_CHUNK_COORD && originX <= FEATURES_MAX_CHUNK_COORD
+                && originZ >= FEATURES_MIN_CHUNK_COORD && originZ <= FEATURES_MAX_CHUNK_COORD;
         }
         return false;
     }
@@ -929,15 +1056,17 @@ public final class WorldQueryCodec {
         private final int modSlot;
         private final int kind;
         private final int priority;
+        private final boolean features;
         private final T payload;
         private final AtomicBoolean cancelled = new AtomicBoolean();
         private volatile Runnable onCancel;
 
-        QueuedTask(long id, int modSlot, int kind, int priority, T payload) {
+        QueuedTask(long id, int modSlot, int kind, int priority, boolean features, T payload) {
             this.id = id;
             this.modSlot = modSlot;
             this.kind = kind;
             this.priority = priority;
+            this.features = features;
             this.payload = payload;
         }
 
@@ -945,6 +1074,7 @@ public final class WorldQueryCodec {
         public int modSlot() { return modSlot; }
         public int kind() { return kind; }
         public int priority() { return priority; }
+        public boolean isFeatures() { return features; }
         public T payload() { return payload; }
         public boolean isCancelled() { return cancelled.get(); }
 
@@ -968,8 +1098,10 @@ public final class WorldQueryCodec {
 
     /**
      * Thread-safe bounded priority min-heap (unsigned {@code priority} ascending, unsigned
-     * {@code id} tie-break) with split I/O and terrain heaps so MSPT throttling pauses
-     * {@link #KIND_TERRAIN_SAMPLE} without stalling saved-chunk/region reads, plus eager drop on cancel.
+     * {@code id} tie-break) with split I/O, fast-terrain, and {@link #DETAIL_FEATURES} heaps so
+     * MSPT throttling pauses {@link #KIND_TERRAIN_SAMPLE} without stalling saved-chunk/region reads
+     * and saturated {@link #DETAIL_FEATURES} budgets never stall {@link #DETAIL_FAST_GRID} or
+     * {@link #DETAIL_TERRAIN}, plus eager drop on cancel.
      */
     public static final class QueryQueue<T> {
         private static final Comparator<QueuedTask<?>> ORDER = (a, b) -> {
@@ -981,9 +1113,11 @@ public final class WorldQueryCodec {
         private final int maxGlobal;
         private final PriorityQueue<QueuedTask<T>> ioHeap = new PriorityQueue<>(ORDER);
         private final PriorityQueue<QueuedTask<T>> terrainHeap = new PriorityQueue<>(ORDER);
+        private final PriorityQueue<QueuedTask<T>> featuresHeap = new PriorityQueue<>(ORDER);
         private final Map<Long, QueuedTask<T>> queuedById = new HashMap<>();
         private final Map<Long, QueuedTask<T>> runningById = new HashMap<>();
         private final Map<Integer, Integer> perModQueued = new HashMap<>();
+        private int featuresActive;
 
         public QueryQueue() {
             this(MAX_QUEUED_PER_MOD, MAX_QUEUED_GLOBAL);
@@ -997,20 +1131,37 @@ public final class WorldQueryCodec {
             this.maxGlobal = maxGlobal;
         }
 
-        /** Enqueues a task, or returns {@code null} when per-mod/global caps are full or {@code id} is duplicate. */
-        public synchronized QueuedTask<T> offer(long id, int modSlot, int kind, int priority, T payload) {
+        /** Enqueues a non-features task, or returns {@code null} when caps are full or {@code id} is duplicate. */
+        public QueuedTask<T> offer(long id, int modSlot, int kind, int priority, T payload) {
+            return offer(id, modSlot, kind, priority, false, maxGlobal, payload);
+        }
+
+        /**
+         * Enqueues a task, enforcing {@code maxFeaturesActive} (queued + running) when
+         * {@code features} is {@code true}. Returns {@code null} when any cap is full or {@code id}
+         * is duplicate.
+         */
+        public synchronized QueuedTask<T> offer(
+            long id, int modSlot, int kind, int priority, boolean features, int maxFeaturesActive, T payload
+        ) {
             if (id == 0L || queuedById.size() >= maxGlobal
                 || queuedById.containsKey(id) || runningById.containsKey(id)) {
+                return null;
+            }
+            if (features && (kind != KIND_TERRAIN_SAMPLE || maxFeaturesActive <= 0 || featuresActive >= maxFeaturesActive)) {
                 return null;
             }
             int cur = perModQueued.getOrDefault(modSlot, 0);
             if (cur >= maxPerMod) {
                 return null;
             }
-            QueuedTask<T> task = new QueuedTask<>(id, modSlot, kind, priority, payload);
+            QueuedTask<T> task = new QueuedTask<>(id, modSlot, kind, priority, features, payload);
             queuedById.put(id, task);
             perModQueued.put(modSlot, cur + 1);
-            if (kind == KIND_TERRAIN_SAMPLE) {
+            if (features) {
+                featuresActive++;
+                featuresHeap.add(task);
+            } else if (kind == KIND_TERRAIN_SAMPLE) {
                 terrainHeap.add(task);
             } else {
                 ioHeap.add(task);
@@ -1027,7 +1178,10 @@ public final class WorldQueryCodec {
                 if (q != null && q.modSlot == modSlot) {
                     queuedById.remove(id);
                     decModLocked(modSlot);
-                    if (q.kind == KIND_TERRAIN_SAMPLE) {
+                    if (q.features) {
+                        featuresHeap.remove(q);
+                        decFeaturesActiveLocked();
+                    } else if (q.kind == KIND_TERRAIN_SAMPLE) {
                         terrainHeap.remove(q);
                     } else {
                         ioHeap.remove(q);
@@ -1055,6 +1209,9 @@ public final class WorldQueryCodec {
                     QueuedTask<T> q = it.next();
                     if (q.modSlot == modSlot) {
                         it.remove();
+                        if (q.features) {
+                            decFeaturesActiveLocked();
+                        }
                         toCancel.add(q);
                     }
                 }
@@ -1062,6 +1219,7 @@ public final class WorldQueryCodec {
                     perModQueued.remove(modSlot);
                     ioHeap.removeIf(t -> t.modSlot == modSlot);
                     terrainHeap.removeIf(t -> t.modSlot == modSlot);
+                    featuresHeap.removeIf(t -> t.modSlot == modSlot);
                 }
                 for (QueuedTask<T> r : runningById.values()) {
                     if (r.modSlot == modSlot) {
@@ -1086,6 +1244,14 @@ public final class WorldQueryCodec {
                 perModQueued.clear();
                 ioHeap.clear();
                 terrainHeap.clear();
+                featuresHeap.clear();
+                int runningFeatures = 0;
+                for (QueuedTask<T> r : runningById.values()) {
+                    if (r.features) {
+                        runningFeatures++;
+                    }
+                }
+                featuresActive = runningFeatures;
                 notifyAll();
             }
             for (QueuedTask<T> t : toCancel) {
@@ -1095,25 +1261,41 @@ public final class WorldQueryCodec {
         }
 
         /** Pops the highest-priority eligible task and moves it to the running set, or returns {@code null}. */
-        public synchronized QueuedTask<T> pollNext(boolean pauseTerrain, boolean pauseAll) {
+        public QueuedTask<T> pollNext(boolean pauseTerrain, boolean pauseAll) {
+            return pollNext(pauseTerrain, pauseTerrain, pauseAll);
+        }
+
+        /**
+         * Pops the highest-priority eligible task, independently pausing {@link #DETAIL_FEATURES}
+         * when {@code pauseFeatures} is {@code true} (or whenever {@code pauseTerrain} is {@code true}).
+         */
+        public synchronized QueuedTask<T> pollNext(boolean pauseTerrain, boolean pauseFeatures, boolean pauseAll) {
             if (pauseAll) {
                 return null;
             }
             pruneCancelledLocked(ioHeap);
-            QueuedTask<T> ioTop = ioHeap.peek();
-            QueuedTask<T> trTop = null;
+            PriorityQueue<QueuedTask<T>> bestHeap = ioHeap.isEmpty() ? null : ioHeap;
+            QueuedTask<T> best = bestHeap != null ? bestHeap.peek() : null;
             if (!pauseTerrain) {
                 pruneCancelledLocked(terrainHeap);
-                trTop = terrainHeap.peek();
+                QueuedTask<T> trTop = terrainHeap.peek();
+                if (trTop != null && (best == null || ORDER.compare(trTop, best) < 0)) {
+                    best = trTop;
+                    bestHeap = terrainHeap;
+                }
+                if (!pauseFeatures) {
+                    pruneCancelledLocked(featuresHeap);
+                    QueuedTask<T> ftTop = featuresHeap.peek();
+                    if (ftTop != null && (best == null || ORDER.compare(ftTop, best) < 0)) {
+                        best = ftTop;
+                        bestHeap = featuresHeap;
+                    }
+                }
             }
-            QueuedTask<T> chosen;
-            if (ioTop == null && trTop == null) {
+            if (bestHeap == null) {
                 return null;
-            } else if (trTop == null || (ioTop != null && ORDER.compare(ioTop, trTop) <= 0)) {
-                chosen = ioHeap.poll();
-            } else {
-                chosen = terrainHeap.poll();
             }
+            QueuedTask<T> chosen = bestHeap.poll();
             if (chosen == null) {
                 return null;
             }
@@ -1124,16 +1306,28 @@ public final class WorldQueryCodec {
         }
 
         /** Waits up to {@code timeoutMs} for an eligible task, returning {@code null} on timeout or stop. */
+        public QueuedTask<T> awaitNext(
+            long timeoutMs,
+            BooleanSupplier pauseTerrain,
+            BooleanSupplier pauseAll,
+            BooleanSupplier stopped
+        ) throws InterruptedException {
+            return awaitNext(timeoutMs, pauseTerrain, pauseTerrain, pauseAll, stopped);
+        }
+
+        /** Waits up to {@code timeoutMs} for an eligible task with independent {@link #DETAIL_FEATURES} pause. */
         public synchronized QueuedTask<T> awaitNext(
             long timeoutMs,
             BooleanSupplier pauseTerrain,
+            BooleanSupplier pauseFeatures,
             BooleanSupplier pauseAll,
             BooleanSupplier stopped
         ) throws InterruptedException {
             if (stopped.getAsBoolean()) {
                 return null;
             }
-            QueuedTask<T> next = pollNext(pauseTerrain.getAsBoolean(), pauseAll.getAsBoolean());
+            QueuedTask<T> next = pollNext(
+                pauseTerrain.getAsBoolean(), pauseFeatures.getAsBoolean(), pauseAll.getAsBoolean());
             if (next != null) {
                 return next;
             }
@@ -1143,13 +1337,17 @@ public final class WorldQueryCodec {
             if (stopped.getAsBoolean()) {
                 return null;
             }
-            return pollNext(pauseTerrain.getAsBoolean(), pauseAll.getAsBoolean());
+            return pollNext(
+                pauseTerrain.getAsBoolean(), pauseFeatures.getAsBoolean(), pauseAll.getAsBoolean());
         }
 
         /** Marks a previously polled task finished, removing it from the running set. */
         public synchronized void finish(QueuedTask<T> task) {
             if (task != null) {
-                runningById.remove(task.id, task);
+                if (runningById.remove(task.id, task) && task.features) {
+                    decFeaturesActiveLocked();
+                    notifyAll();
+                }
                 task.onCancel = null;
             }
         }
@@ -1167,6 +1365,14 @@ public final class WorldQueryCodec {
             return runningById.size();
         }
 
+        public synchronized int featuresQueuedSize() {
+            return featuresHeap.size();
+        }
+
+        public synchronized int featuresActiveSize() {
+            return featuresActive;
+        }
+
         public synchronized int queuedForMod(int modSlot) {
             return perModQueued.getOrDefault(modSlot, 0);
         }
@@ -1176,7 +1382,16 @@ public final class WorldQueryCodec {
                 QueuedTask<T> dead = heap.poll();
                 if (queuedById.remove(dead.id, dead)) {
                     decModLocked(dead.modSlot);
+                    if (dead.features) {
+                        decFeaturesActiveLocked();
+                    }
                 }
+            }
+        }
+
+        private void decFeaturesActiveLocked() {
+            if (featuresActive > 0) {
+                featuresActive--;
             }
         }
 

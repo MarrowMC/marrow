@@ -798,6 +798,23 @@ test "issue_365_runtime_terrain_preview_pipeline_gating_and_isolation" {
         assert wire.get_u32_le(out32, 28u64) == 77u32
         assert (wire.get_u16_le(out32, 6u64) & wire.MCS1_FLAG_HAS_MOD_PREVIEW) != 0u16
 
+        // 9b. detail == 2 (TERRAIN_DETAIL_FEATURES, MCS1_ACCURACY_FEATURES = 4) replacement.
+        let ts_feat: marrow.TerrainSampleReq = ts_mcs
+        ts_feat.detail = marrow.TERRAIN_DETAIL_FEATURES
+        let base_feat: [u8; 32] = [0u8; 32]
+        assert wire.mcs1_write_header(mut base_feat, wire.MCS1_FLAG_PREVIEW_ONLY, 0i32, -2i32, 5i32, -4i16, 0u16, 6u8, wire.MCS1_ACCURACY_FEATURES, 1u32)
+        let q6f: u64 = rttp_submit_ts(slot_req, ts_feat)
+        let _f6f: u32 = rttp_pop_req_flags(req_addr)
+        wqt_push_resp_done(resp_addr, q6f, marrow.WQ_KIND_TERRAIN_SAMPLE, marrow.WQ_STATUS_OK, 6u8, wire.MCS1_ACCURACY_FEATURES, 0u32, 8u32, 0i32, 63i16, -64i16, secret_seed, base_feat)
+        let d6f: marrow.WorldQueryDone = rttp_wait_done(jh, slot_req, both_slots, secret_seed)
+        assert d6f.status == marrow.WQ_STATUS_OK && d6f.accuracy == wire.MCS1_ACCURACY_FEATURES
+            && d6f.chunk_status == 6u8
+            && (d6f.flags & wire.MCS1_FLAG_HAS_MOD_PREVIEW.to_u32()) != 0u32
+        let out32f: [u8; 32] = [0u8; 32]
+        assert rttp_take(slot_req, q6f, mut out32f) == 32i64
+        assert wire.get_u32_le(out32f, 28u64) == 77u32
+        assert (wire.get_u16_le(out32f, 6u64) & wire.MCS1_FLAG_HAS_MOD_PREVIEW) != 0u16
+
         // 10. REPLACE_DIM: sends MWQ1_TERRAIN_FLAG_SKIP_VANILLA for dim -1 only; synthesizes from empty base;
         //     empty return on REPLACE_DIM yields WQ_STATUS_ERR + PREVIEW_PARTIAL (no fabricated blocks).
         let rep_dims: [i32; 1] = [-1i32]

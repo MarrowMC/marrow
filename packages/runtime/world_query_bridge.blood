@@ -73,9 +73,9 @@ pub struct WqInFlight {
     pub sent: bool
     /// Target dimension ID.
     pub dim: i32
-    /// Origin block X (`detail = 0`) or chunk X (`detail = 1`) for `WQ_KIND_TERRAIN_SAMPLE`.
+    /// Origin block X (`detail = 0`) or chunk X (`detail = 1 | 2`) for `WQ_KIND_TERRAIN_SAMPLE`.
     pub origin_x: i32 = 0i32
-    /// Origin block Z (`detail = 0`) or chunk Z (`detail = 1`) for `WQ_KIND_TERRAIN_SAMPLE`.
+    /// Origin block Z (`detail = 0`) or chunk Z (`detail = 1 | 2`) for `WQ_KIND_TERRAIN_SAMPLE`.
     pub origin_z: i32 = 0i32
     /// Sample stride for `WQ_KIND_TERRAIN_SAMPLE`.
     pub step: u8 = 0u8
@@ -106,9 +106,9 @@ pub struct WqTerrainPreviewMeta {
     pub mod_slot: u32
     /// Dimension ID.
     pub dim: i32
-    /// Requested detail level (`0 = FAST_GRID` / `MTS1`, `1 = TERRAIN` / `MCS1`).
+    /// Requested detail level (`0 = FAST_GRID` / `MTS1`, `1 = TERRAIN` / `MCS1`, `2 = FEATURES` / `MCS1`).
     pub detail: u8
-    /// Base generator accuracy (`1 = BASE_NOISE`, `2 = TERRAIN_NO_FEATURES`).
+    /// Base generator accuracy (`1 = BASE_NOISE`, `2 = TERRAIN_NO_FEATURES`, `4 = FEATURES`).
     pub accuracy: u8
     /// Generator sea level in blocks.
     pub sea_level: i16
@@ -118,9 +118,9 @@ pub struct WqTerrainPreviewMeta {
     pub seed: u64
     /// Base payload header flags (for example `MCS1_FLAG_PREVIEW_ONLY`).
     pub flags: u32
-    /// Origin block X (`detail = 0`) or chunk X (`detail = 1`).
+    /// Origin block X (`detail = 0`) or chunk X (`detail = 1 | 2`).
     pub origin_x: i32 = 0i32
-    /// Origin block Z (`detail = 0`) or chunk Z (`detail = 1`).
+    /// Origin block Z (`detail = 0`) or chunk Z (`detail = 1 | 2`).
     pub origin_z: i32 = 0i32
     /// Horizontal sample stride in blocks.
     pub step: u8 = 0u8

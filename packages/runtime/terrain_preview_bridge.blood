@@ -776,8 +776,8 @@ priv fn tp_stage_or_publish(
         base: move payload
         replace_dim: meta.replace_dim
         has_mod_preview: false
-        partial: false
-        unpreviewed_gen: has_unprev
+        partial: (done.flags & wire.MCS1_FLAG_PREVIEW_PARTIAL.to_u32()) != 0u32
+        unpreviewed_gen: has_unprev || (done.flags & wire.MCS1_FLAG_UNPREVIEWED_GEN_MOD.to_u32()) != 0u32
         providers: move provs
         provider_gens: move gens
         next_idx: 0u64
@@ -893,7 +893,7 @@ priv fn tp_handle_job_done(
             // Empty return: unchanged pass-through (keep `base`).
         } else if jd.out_len.to_u64() > marrow.TERRAIN_PREVIEW_MAX_OUT_BYTES
             || (req.detail == marrow.TERRAIN_DETAIL_FAST_GRID && jd.out_len.to_u64() > marrow.MTS1_MAX_BYTES)
-            || (req.detail == marrow.TERRAIN_DETAIL_TERRAIN && jd.out_len.to_u64() > marrow.MCS1_MAX_SNAPSHOT_BYTES)
+            || ((req.detail == marrow.TERRAIN_DETAIL_TERRAIN || req.detail == marrow.TERRAIN_DETAIL_FEATURES) && jd.out_len.to_u64() > marrow.MCS1_MAX_SNAPSHOT_BYTES)
         {
             let _c: i32 = sys.SysC.msys_jp_cancel_internal(jh, pslot, jd.id)
             tp.pending[idx].partial = true

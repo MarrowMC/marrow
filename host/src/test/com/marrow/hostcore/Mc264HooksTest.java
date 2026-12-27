@@ -10420,6 +10420,14 @@ public final class Mc264HooksTest {
                 && hook.targetOwner().equals(Mc264Hooks.WORLD_QUERY)
                 && hook.targetName().equals("onChunkMapInit")),
             "server hooks ChunkMap.<init> tail with Mc264WorldQuery.onChunkMapInit");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_LEVEL, true).stream().anyMatch(hook ->
+            hook.methodName().equals("getNextEntityId")
+                && hook.methodDesc().equals("()I")
+                && hook.point() == ClassFileHooker.Point.HEAD_VETO
+                && hook.targetOwner().equals(Mc264Hooks.WORLD_QUERY)
+                && hook.targetName().equals("isInPreviewDecoration")
+                && hook.targetDesc().equals("()Z")),
+            "server hooks ServerLevel.getNextEntityId head-veto with Mc264WorldQuery.isInPreviewDecoration");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_COMMANDS, true).stream()
             .map(ClassFileHooker.Hook::methodName).toList().equals(List.of("performCommand", "registerVanillaCommands")),
             "commands are caught once, where typed, console and command block commands meet");
@@ -10907,6 +10915,29 @@ public final class Mc264HooksTest {
                         check(srvPatched != null
                             && methodInvokes(srvPatched, "<init>", cmDesc).contains(Mc264Hooks.WORLD_QUERY + ".onChunkMapInit"),
                             "dedicated server patches 26.4.1 ChunkMap.<init> with onChunkMapInit");
+                    } else if (Mc264Hooks.CLS_SERVER_LEVEL.equals(internal)) {
+                        List<String> eidOrder = new java.util.ArrayList<>();
+                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                            if ("getNextEntityId".equals(mm.methodName().stringValue())
+                                && "()I".equals(mm.methodType().stringValue())
+                                && mm.code().isPresent()) {
+                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                        eidOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                                    }
+                                }
+                            }
+                        }
+                        int vetoIdx = eidOrder.indexOf(Mc264Hooks.WORLD_QUERY + ".isInPreviewDecoration");
+                        int incIdx = eidOrder.indexOf("java/util/concurrent/atomic/AtomicInteger.incrementAndGet");
+                        int hasIdx = eidOrder.indexOf("net/minecraft/server/level/ServerChunkCache.hasEntityWithId");
+                        check(vetoIdx == 0 && (incIdx < 0 || vetoIdx < incIdx) && (hasIdx < 0 || vetoIdx < hasIdx),
+                            "patched 26.4.1 ServerLevel.getNextEntityId checks isInPreviewDecoration before ENTITY_COUNTER/hasEntityWithId");
+                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+                        check(srvPatched != null
+                            && methodInvokes(srvPatched, "getNextEntityId", "()I")
+                                .contains(Mc264Hooks.WORLD_QUERY + ".isInPreviewDecoration"),
+                            "dedicated server patches 26.4.1 ServerLevel.getNextEntityId with isInPreviewDecoration");
                     } else if (Mc264Hooks.CLS_BOOTSTRAP.equals(internal)) {
                         List<String> bsOrder = new java.util.ArrayList<>();
                         for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {

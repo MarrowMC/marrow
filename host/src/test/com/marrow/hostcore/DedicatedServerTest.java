@@ -447,20 +447,46 @@ public final class DedicatedServerTest {
                     if (wq == null) {
                         throw new AssertionError("Mc264Adapter.worldQuery must be non-null on dedicated server");
                     }
-                    try (java.io.InputStream wqIn = serverLoader.getResourceAsStream("com/marrow/mc264/Mc264WorldQuery.class")) {
-                        if (wqIn == null) {
-                            throw new AssertionError("Missing Mc264WorldQuery.class");
-                        }
-                        byte[] wqBytes = wqIn.readAllBytes();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(wqBytes).methods()) {
-                            if (mm.code().isEmpty()) continue;
-                            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                    String sig = inv.owner().asInternalName() + "." + inv.name().stringValue();
-                                    if ("net/minecraft/world/level/chunk/storage/SerializableChunkData.read".equals(sig)
-                                        || "net/minecraft/world/level/chunk/storage/SimpleRegionStorage.write".equals(sig)
-                                        || "net/minecraft/server/level/ChunkMap.write".equals(sig)) {
-                                        throw new AssertionError("Mc264WorldQuery must never call " + sig);
+                    java.lang.invoke.MethodHandle isPreview = java.lang.invoke.MethodHandles.publicLookup()
+                        .findStatic(wqCls, "isInPreviewDecoration", java.lang.invoke.MethodType.methodType(boolean.class));
+                    if (Boolean.TRUE.equals(isPreview.invoke())) {
+                        throw new AssertionError("Mc264WorldQuery.isInPreviewDecoration must be false outside preview");
+                    }
+                    java.util.Set<String> forbiddenWqCalls = java.util.Set.of(
+                        "net/minecraft/world/level/chunk/storage/SerializableChunkData.read",
+                        "net/minecraft/world/level/chunk/storage/SimpleRegionStorage.write",
+                        "net/minecraft/server/level/ChunkMap.write",
+                        "net/minecraft/server/level/ChunkMap.isOldChunkAround",
+                        "net/minecraft/server/level/ServerLevel.updatePOIOnBlockStateChange",
+                        "net/minecraft/server/level/ServerLevel.onStructureStartsAvailable",
+                        "net/minecraft/server/level/ServerLevel.addFreshEntity",
+                        "net/minecraft/server/level/ServerLevel.setBlock",
+                        "net/minecraft/server/level/WorldGenRegion.setBlock",
+                        "net/minecraft/server/level/WorldGenRegion.addFreshEntity",
+                        "net/minecraft/world/level/chunk/status/ChunkStatusTasks.generateStructureStarts",
+                        "net/minecraft/world/level/chunk/status/ChunkStatusTasks.generateFeatures",
+                        "net/minecraft/world/level/levelgen/structure/StructureCheck.incrementReference",
+                        "net/minecraft/world/level/levelgen/structure/StructureCheck.checkStart"
+                    );
+                    for (String wqRes : new String[] {
+                        "com/marrow/mc264/Mc264WorldQuery.class",
+                        "com/marrow/mc264/Mc264WorldQuery$IsolatedWorldGenRegion.class",
+                        "com/marrow/mc264/Mc264WorldQuery$IsolatedStructureManager.class",
+                        "com/marrow/mc264/Mc264WorldQuery$IsolatedChunkSource.class"
+                    }) {
+                        try (java.io.InputStream wqIn = serverLoader.getResourceAsStream(wqRes)) {
+                            if (wqIn == null) {
+                                throw new AssertionError("Missing " + wqRes);
+                            }
+                            byte[] wqBytes = wqIn.readAllBytes();
+                            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(wqBytes).methods()) {
+                                if (mm.code().isEmpty()) continue;
+                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                        String sig = inv.owner().asInternalName() + "." + inv.name().stringValue();
+                                        if (forbiddenWqCalls.contains(sig)) {
+                                            throw new AssertionError(wqRes + " must never call " + sig);
+                                        }
                                     }
                                 }
                             }

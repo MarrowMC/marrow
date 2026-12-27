@@ -67,6 +67,7 @@ public final class ChunkSnapshotCodec {
     public static final int ACCURACY_BASE_NOISE = 1;
     public static final int ACCURACY_TERRAIN_NO_FEATURES = 2;
     public static final int ACCURACY_SAVED_DISK = 3;
+    public static final int ACCURACY_FEATURES = 4;
 
     /** Minecraft 26.4.1 {@code ChunkStatus.FULL.getIndex()}. */
     public static final int STATUS_FULL = 10;
@@ -190,7 +191,7 @@ public final class ChunkSnapshotCodec {
         if (status < 0 || status > 0xFF) {
             throw new IllegalArgumentException("Invalid MCS1 status: " + status);
         }
-        if (accuracy < 0 || accuracy > ACCURACY_SAVED_DISK) {
+        if (accuracy < 0 || accuracy > ACCURACY_FEATURES) {
             throw new IllegalArgumentException("Invalid MCS1 accuracy: " + accuracy);
         }
         putI32(dst, off, MAGIC);
@@ -486,7 +487,7 @@ public final class ChunkSnapshotCodec {
         }
         int status = buf[off + 24] & 0xFF;
         int accuracy = buf[off + 25] & 0xFF;
-        if (accuracy > ACCURACY_SAVED_DISK) {
+        if (accuracy > ACCURACY_FEATURES) {
             throw new IllegalArgumentException("Invalid MCS1 accuracy: " + accuracy);
         }
         if (getU16(buf, off + 26) != 0) {

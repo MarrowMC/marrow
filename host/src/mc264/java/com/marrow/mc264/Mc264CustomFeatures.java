@@ -199,6 +199,9 @@ public final class Mc264CustomFeatures {
         @Override
         public boolean place(WorldGenLevel level, ChunkGenerator generator, RandomSource random, BlockPos origin) {
             if (level == null || origin == null) return false;
+            // Skip native mod feature callbacks during ephemeral DETAIL_FEATURES previews so
+            // preview workers never mutate mod state or contend on the live event mailbox.
+            if (Mc264WorldQuery.markSkippedCustomFeature(level)) return false;
             Mc264Adapter ad = Mc264Adapter.activeAdapter();
             if (ad == null) return false;
             HostCoreRuntime rt = ad.runtime();

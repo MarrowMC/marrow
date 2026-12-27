@@ -303,7 +303,10 @@ test "issue_361_mcs1_reader_rejects_malformed_truncated_and_oob_palette" {
     assert Mcs1Reader.open(m) == .Err(.InvalidFlags)
     m = h; wire.put_u16_le(mut m, 22u64, 257u16)
     assert Mcs1Reader.open(m) == .Err(.TooManySections)
-    m = h; m[25u64] = 4u8
+    m = h; m[25u64] = MCS1_ACCURACY_FEATURES
+    let .Ok(rf) = Mcs1Reader.open(m) else { assert false; return }
+    assert rf.header.accuracy == MCS1_ACCURACY_FEATURES
+    m = h; m[25u64] = 5u8
     assert Mcs1Reader.open(m) == .Err(.InvalidAccuracy)
     m = h; wire.put_u16_le(mut m, 26u64, 1u16)
     assert Mcs1Reader.open(m) == .Err(.InvalidReserved)

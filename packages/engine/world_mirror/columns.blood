@@ -711,7 +711,7 @@ pub fn encode_column_mcs1(
     mut out: [u8],
 ) -> i64 {
     if (header_flags & (~wire.MCS1_FLAG_VALID_MASK)) != 0u16
-        || accuracy > wire.MCS1_ACCURACY_SAVED_DISK
+        || accuracy > wire.MCS1_ACCURACY_FEATURES
     {
         return -1i64
     }

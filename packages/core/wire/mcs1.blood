@@ -15,7 +15,7 @@ namespace wire
 //   0x14 min_section_y: i16
 //   0x16 section_count: u16 (`0..=MCS1_MAX_SECTIONS`)
 //   0x18 status: u8 (`ChunkStatus.getIndex()`, `10` = `FULL` on MC 26.4.1)
-//   0x19 accuracy: u8 (`MCS1_ACCURACY_*`, `0..=3`)
+//   0x19 accuracy: u8 (`MCS1_ACCURACY_*`, `0..=4`)
 //   0x1A reserved: u16 (must be `0`)
 //   0x1C generation: u32
 //
@@ -129,6 +129,10 @@ pub const MCS1_ACCURACY_TERRAIN_NO_FEATURES: u8 = 2u8
 
 /// `MCS1` `accuracy`: chunk read from saved region storage on disk.
 pub const MCS1_ACCURACY_SAVED_DISK: u8 = 3u8
+
+/// `MCS1` `accuracy`: ephemeral terrain preview decorated through `ChunkStatus.FEATURES`
+/// inside an isolated scratch region (no lighting or neighbor-rooted feature spillover).
+pub const MCS1_ACCURACY_FEATURES: u8 = 4u8
 
 /// Minecraft 26.4.1 `ChunkStatus.FULL.getIndex()` (`10`).
 pub const MCS1_STATUS_FULL: u8 = 10u8
@@ -273,7 +277,7 @@ pub fn mcs1_write_header(
     if dst.len() < MCS1_HEADER_BYTES
         || (flags & (~MCS1_FLAG_VALID_MASK)) != 0u16
         || section_count > MCS1_MAX_SECTIONS
-        || accuracy > MCS1_ACCURACY_SAVED_DISK
+        || accuracy > MCS1_ACCURACY_FEATURES
     {
         return false
     }
@@ -417,7 +421,7 @@ pub fn mcs1_filter_into(
         return -1i64
     }
     let sec_count: u16 = get_u16_le(src, 22u64)
-    if sec_count > MCS1_MAX_SECTIONS || src[25u64] > MCS1_ACCURACY_SAVED_DISK || get_u16_le(src, 26u64) != 0u16 {
+    if sec_count > MCS1_MAX_SECTIONS || src[25u64] > MCS1_ACCURACY_FEATURES || get_u16_le(src, 26u64) != 0u16 {
         return -1i64
     }
     let new_flags: u16 = raw_flags | extra_flags
@@ -504,4 +508,18 @@ pub fn mcs1_filter_into(
         return -1i64
     }
     dst_pos.to_i64()
+}
+
+test "mcs1_wire_accuracy_features_and_bounds" {
+    assert MCS1_ACCURACY_FEATURES == 4u8
+    let hdr: [u8; 32] = [0u8; 32]
+    assert mcs1_write_header(mut hdr, MCS1_FLAG_PREVIEW_ONLY, 0i32, -3i32, 7i32, -4i16, 0u16, 6u8, MCS1_ACCURACY_FEATURES, 0u32)
+    assert hdr[25u64] == MCS1_ACCURACY_FEATURES
+    let out: [u8; 32] = [0u8; 32]
+    assert mcs1_filter_into(hdr, true, false, MCS1_FLAG_PREVIEW_PARTIAL, mut out) == 32i64
+    assert out[25u64] == MCS1_ACCURACY_FEATURES
+    assert get_u16_le(out, 6u64) == (MCS1_FLAG_PREVIEW_ONLY | MCS1_FLAG_PREVIEW_PARTIAL)
+    assert !mcs1_write_header(mut hdr, MCS1_FLAG_PREVIEW_ONLY, 0i32, 0i32, 0i32, -4i16, 0u16, 6u8, 5u8, 0u32)
+    hdr[25u64] = 5u8
+    assert mcs1_filter_into(hdr, false, false, 0u16, mut out) == -1i64
 }

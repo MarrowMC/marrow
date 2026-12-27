@@ -257,3 +257,19 @@ To write plain text onto a placed standing, wall, or hanging sign without `.Admi
 - **Custom boats, zombies, spawn placements, and colored particles (zero-ABI):** Use `ContentPackBuilder.set_entity_boat` (`ENT_BASE_BOAT = 5`), `set_entity_chest_boat` (`ENT_BASE_CHEST_BOAT = 6`), `set_entity_zombie` (`ENT_BASE_ZOMBIE = 7` + `MEXT`/`MZMB` v1), `set_spawn_placement` (`MEXT`/`MSPN` v1), and `PART_FLAG_COLORED` (`1 << 11`, `ParticleType<ColorParticleOption>`).
 - **Block extras v2 (`MEXT`/`MBX2` v1):** Composable per-block setters `set_block_sound_set` (points at `data/<ns>/block_sound_set/<name>.json`), `set_block_speed_factor`, `set_block_stuck_speed`, `set_block_graze_revert` (sheep `EatBlockGoal`), `set_block_beacon_beam_rainbow`, and `set_block_beacon_beam_color`.
 - **Ambient block particles (`MEXT`/`MBAP` v1/v2):** Register zero-upcall client `animateTick` particles with `ContentPackBuilder.set_block_anim_particle(ns, path, particle_id, chance, flags)` (`MBAP` v1, 24 B), or gate them on a live boolean config option with `set_block_anim_particle_if(..., cfg_key)` (`MBAP` v2, 32 B). `cfg_key` is prefixed with `<ns>.` unless it already starts with `<ns>.` (matching `Save.cfg_get`/`Save.cfg_set` and `config/<ns>.bcfg`), accepts `bcfg` booleans (`true`/`1`/`yes`/`on` or `false`/`0`/`no`/`off`), defaults to `true` when unset or invalid, and refreshes its cached per-block flag on load, config reload, `marrow:cfg_sync`, and `Save.cfg_set` with no restart or per-tick mod call.
+
+## Read-only terrain and feature previews {#terrain-previews}
+
+Server-side mods with `.WorldRead` can preview ungenerated chunks asynchronously through `WorldRead.terrain_sample_req` without loading chunks into `ChunkMap` or writing region files:
+
+- `TERRAIN_DETAIL_FAST_GRID` (`0`): fast strided base-noise column and biome grid returning `MTS1` (`MTS1_ACCURACY_BASE_NOISE = 1`, `MTS1_FLAG_PREVIEW_ONLY`).
+- `TERRAIN_DETAIL_TERRAIN` (`1`): single-chunk shaped terrain without placed features or structures, returning `MCS1` (`MCS1_ACCURACY_TERRAIN_NO_FEATURES = 2`, `MCS1_FLAG_PREVIEW_ONLY`).
+- `TERRAIN_DETAIL_FEATURES` (`2`, opt-in): runs `ChunkStatus.FEATURES` (trees, placed features, and structures) on a throwaway 3x3 `TERRAIN` ring plus sparse `STRUCTURE_STARTS` up to radius `8` inside an isolated scratch `WorldGenRegion`, returning `MCS1` with `MCS1_ACCURACY_FEATURES = 4` and `MCS1_FLAG_PREVIEW_ONLY`. It requires `step = 1`, `count_x = 16`, `count_z = 16`, and chunk coordinates in `TERRAIN_FEATURES_MIN_CHUNK_COORD..=TERRAIN_FEATURES_MAX_CHUNK_COORD`. POI updates, entities, entity ID allocation, block/fluid ticks, lighting, and `StructureCheck` writes are suppressed. Only the target chunk is decorated (matching `ChunkStatus.FEATURES`), so features rooted in a neighbor chunk that overhang the border are not included, and native `marrow:feature` callbacks are skipped (setting `MCS1_FLAG_PREVIEW_PARTIAL | MCS1_FLAG_UNPREVIEWED_GEN_MOD`).
+
+Servers can cap or disable `TERRAIN_DETAIL_FEATURES` with JVM system properties (disabled, over-cap, and timed-out requests complete with `WQ_STATUS_ERR` and never fall back to `TERRAIN_DETAIL_TERRAIN`):
+
+- `-Dmarrow.worldgen_preview.features_enabled=true|false` (default `true`)
+- `-Dmarrow.worldgen_preview.features_max_concurrent=1..4` (default `1`)
+- `-Dmarrow.worldgen_preview.features_max_queued=0..256` (default `16`; `0` disables)
+- `-Dmarrow.worldgen_preview.features_timeout_ms=50..30000` (default `2000`)
+- `-Dmarrow.worldgen_preview.features_structure_radius=0..8` (default `8`; values below `8` set `MCS1_FLAG_PREVIEW_PARTIAL` when structures are enabled)

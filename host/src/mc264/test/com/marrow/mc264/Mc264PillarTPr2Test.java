@@ -1964,17 +1964,831 @@ public final class Mc264PillarTPr2Test {
         }
     }
 
+    private static void testDetailFeaturesBytecodeInvariants() throws IOException {
+        java.util.Set<String> forbidden = java.util.Set.of(
+            "net/minecraft/world/level/chunk/storage/SerializableChunkData.read",
+            "net/minecraft/world/level/chunk/storage/SimpleRegionStorage.write",
+            "net/minecraft/world/level/chunk/storage/SimpleRegionStorage.isOldChunkAround",
+            "net/minecraft/server/level/ChunkMap.write",
+            "net/minecraft/server/level/ChunkMap.isOldChunkAround",
+            "net/minecraft/server/level/ServerLevel.updatePOIOnBlockStateChange",
+            "net/minecraft/server/level/ServerLevel.onStructureStartsAvailable",
+            "net/minecraft/server/level/ServerLevel.addFreshEntity",
+            "net/minecraft/server/level/ServerLevel.setBlock",
+            "net/minecraft/server/level/WorldGenRegion.setBlock",
+            "net/minecraft/server/level/WorldGenRegion.addFreshEntity",
+            "net/minecraft/world/level/chunk/status/ChunkStatusTasks.generateStructureStarts",
+            "net/minecraft/world/level/chunk/status/ChunkStatusTasks.generateFeatures",
+            "net/minecraft/world/level/levelgen/structure/StructureCheck.incrementReference",
+            "net/minecraft/world/level/levelgen/structure/StructureCheck.checkStart"
+        );
+        for (String res : new String[] {
+            "com/marrow/mc264/Mc264WorldQuery.class",
+            "com/marrow/mc264/Mc264WorldQuery$IsolatedWorldGenRegion.class",
+            "com/marrow/mc264/Mc264WorldQuery$IsolatedStructureManager.class",
+            "com/marrow/mc264/Mc264WorldQuery$IsolatedChunkSource.class",
+            "com/marrow/mc264/Mc264WorldQuery$IsolatedChunkHolder.class"
+        }) {
+            ClassModel cm = readClassModel(res);
+            for (MethodModel mm : cm.methods()) {
+                var codeOpt = mm.code();
+                if (codeOpt.isEmpty()) continue;
+                for (CodeElement ce : codeOpt.get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String sig = owner + "." + inv.name().stringValue();
+                        check(!owner.startsWith("net/minecraft/client/"),
+                            "i462: " + res + " must not reference client class " + owner);
+                        check(!owner.startsWith("java/lang/reflect/"),
+                            "i462: " + res + " must not use reflection: " + sig);
+                        check(!forbidden.contains(sig),
+                            "i462: " + res + " must never call " + sig);
+                    }
+                }
+            }
+        }
+        ClassModel wgrCm = readClassModel("com/marrow/mc264/Mc264WorldQuery$IsolatedWorldGenRegion.class");
+        java.util.Set<String> wgrMethods = new java.util.HashSet<>();
+        for (MethodModel mm : wgrCm.methods()) wgrMethods.add(mm.methodName().stringValue());
+        for (String req : new String[] {
+            "setBlock", "ensureCanWrite", "setCurrentlyGenerating",
+            "addFreshEntity", "addFreshEntityWithPassengers",
+            "getBlockTicks", "getFluidTicks", "isOldChunkAround",
+            "getLightEngine", "getChunkSource", "getCurrentDifficultyAt",
+            "getUncachedBiome", "updateNeighborsAt"
+        }) {
+            check(wgrMethods.contains(req), "i462: IsolatedWorldGenRegion overrides " + req);
+        }
+        ClassModel smCm = readClassModel("com/marrow/mc264/Mc264WorldQuery$IsolatedStructureManager.class");
+        java.util.Set<String> smMethods = new java.util.HashSet<>();
+        for (MethodModel mm : smCm.methods()) smMethods.add(mm.methodName().stringValue());
+        for (String req : new String[] {
+            "forWorldGenRegion", "startsForStructure", "fillStartsForStructure",
+            "getAllStructuresAt", "checkStructurePresence", "addReference"
+        }) {
+            check(smMethods.contains(req), "i462: IsolatedStructureManager overrides " + req);
+        }
+        check(!Mc264WorldQuery.isInPreviewDecoration(), "i462: isInPreviewDecoration false outside preview");
+        check(!Mc264WorldQuery.markSkippedCustomFeature(null), "i462: markSkippedCustomFeature(null) false");
+    }
+
+    private static final class DetailFeaturesRuntime {
+        private static final class RecordingChunkMap extends net.minecraft.server.level.ChunkMap {
+            java.util.concurrent.atomic.AtomicInteger writes;
+            java.util.concurrent.atomic.AtomicInteger oldChunkCalls;
+
+            RecordingChunkMap() {
+                super(null, null, null, null, null, null, null, null, null, null, 0, false);
+            }
+
+            @Override
+            public boolean isOldChunkAround(net.minecraft.world.level.ChunkPos pos, int radius) {
+                oldChunkCalls.incrementAndGet();
+                return false;
+            }
+
+            @Override
+            public java.util.concurrent.CompletableFuture<Void> write(
+                net.minecraft.world.level.ChunkPos pos, net.minecraft.nbt.CompoundTag tag
+            ) {
+                writes.incrementAndGet();
+                return java.util.concurrent.CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public java.util.concurrent.CompletableFuture<Void> write(
+                net.minecraft.world.level.ChunkPos pos,
+                java.util.function.Supplier<net.minecraft.nbt.CompoundTag> tag
+            ) {
+                writes.incrementAndGet();
+                return java.util.concurrent.CompletableFuture.completedFuture(null);
+            }
+        }
+
+        private static final class RecordingChunkCache extends net.minecraft.server.level.ServerChunkCache {
+            volatile net.minecraft.world.level.chunk.ChunkGenerator generator;
+            volatile net.minecraft.world.level.levelgen.RandomState randomState;
+            volatile net.minecraft.world.level.chunk.ChunkGeneratorStructureState structureState;
+            java.util.concurrent.atomic.AtomicInteger blockingGetChunk;
+            java.util.concurrent.atomic.AtomicInteger getChunkNowCalls;
+
+            RecordingChunkCache() {
+                super(null, null, null, null, null, null, 0, 0, false, null);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.ChunkGenerator getGenerator() {
+                return generator;
+            }
+
+            @Override
+            public net.minecraft.world.level.levelgen.RandomState randomState() {
+                return randomState;
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.ChunkGeneratorStructureState getGeneratorState() {
+                return structureState;
+            }
+
+            @Override
+            public LevelChunk getChunkNow(int cx, int cz) {
+                getChunkNowCalls.incrementAndGet();
+                return null;
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.ChunkAccess getChunk(
+                int cx, int cz, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load
+            ) {
+                blockingGetChunk.incrementAndGet();
+                throw new AssertionError("i462: unexpected live getChunk(" + cx + ", " + cz + ")");
+            }
+        }
+
+        private static final class RecordingServerLevel extends net.minecraft.server.level.ServerLevel {
+            net.minecraft.server.MinecraftServer srv;
+            RecordingChunkCache cache;
+            net.minecraft.world.level.chunk.PalettedContainerFactory pcf;
+            net.minecraft.core.RegistryAccess regAccess;
+            net.minecraft.world.level.dimension.DimensionType dimType;
+            net.minecraft.world.level.storage.LevelData data;
+            long seed;
+            java.util.concurrent.atomic.AtomicInteger poiUpdates;
+            java.util.concurrent.atomic.AtomicInteger structStartsAvail;
+            java.util.concurrent.atomic.AtomicInteger liveSetBlock;
+            java.util.concurrent.atomic.AtomicInteger liveAddEntity;
+            java.util.concurrent.atomic.AtomicInteger liveLightEngine;
+            java.util.concurrent.atomic.AtomicInteger liveMoonBrightness;
+            java.util.concurrent.atomic.AtomicInteger liveClockTime;
+            java.util.concurrent.atomic.AtomicInteger liveUncachedBiome;
+            java.util.concurrent.atomic.AtomicInteger liveStructureManager;
+
+            RecordingServerLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override public net.minecraft.server.MinecraftServer getServer() { return srv; }
+            @Override public net.minecraft.server.level.ServerChunkCache getChunkSource() { return cache; }
+            @Override public net.minecraft.world.level.chunk.PalettedContainerFactory palettedContainerFactory() { return pcf; }
+            @Override public net.minecraft.core.RegistryAccess registryAccess() { return regAccess; }
+            @Override public net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension() {
+                return net.minecraft.world.level.Level.OVERWORLD;
+            }
+            @Override public net.minecraft.world.level.dimension.DimensionType dimensionType() { return dimType; }
+            @Override public net.minecraft.world.level.storage.LevelData getLevelData() { return data; }
+            @Override public long getSeed() { return seed; }
+            @Override public int getMinY() { return -64; }
+            @Override public int getHeight() { return 384; }
+            @Override public int getSeaLevel() { return 63; }
+            @Override public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+                return net.minecraft.world.flag.FeatureFlags.VANILLA_SET;
+            }
+            @Override public net.minecraft.world.level.border.WorldBorder getWorldBorder() {
+                return new net.minecraft.world.level.border.WorldBorder();
+            }
+            @Override public net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager getStructureTemplateManager() {
+                return null;
+            }
+            @Override public void updatePOIOnBlockStateChange(
+                BlockPos pos,
+                net.minecraft.world.level.block.state.BlockState oldState,
+                net.minecraft.world.level.block.state.BlockState newState
+            ) {
+                poiUpdates.incrementAndGet();
+            }
+            @Override public void onStructureStartsAvailable(net.minecraft.world.level.chunk.ChunkAccess chunk) {
+                structStartsAvail.incrementAndGet();
+            }
+            @Override public boolean setBlock(
+                BlockPos pos, net.minecraft.world.level.block.state.BlockState state, int flags, int rec
+            ) {
+                liveSetBlock.incrementAndGet();
+                return false;
+            }
+            @Override public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
+                liveAddEntity.incrementAndGet();
+                return false;
+            }
+            @Override public net.minecraft.world.level.lighting.LevelLightEngine getLightEngine() {
+                liveLightEngine.incrementAndGet();
+                return net.minecraft.world.level.lighting.LevelLightEngine.EMPTY;
+            }
+            @Override public float getMoonBrightness(BlockPos pos) {
+                liveMoonBrightness.incrementAndGet();
+                return 0.0f;
+            }
+            @Override public long getOverworldClockTime() {
+                liveClockTime.incrementAndGet();
+                return 0L;
+            }
+            @Override public net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> getUncachedBiome(int x, int y, int z) {
+                liveUncachedBiome.incrementAndGet();
+                return null;
+            }
+            @Override public net.minecraft.world.level.StructureManager structureManager() {
+                liveStructureManager.incrementAndGet();
+                throw new AssertionError("i462: DETAIL_FEATURES must not touch live ServerLevel.structureManager()");
+            }
+        }
+
+        private static final class MarkerPiece extends net.minecraft.world.level.levelgen.structure.StructurePiece {
+            private final BlockPos marker;
+
+            MarkerPiece(net.minecraft.world.level.levelgen.structure.BoundingBox box, BlockPos marker) {
+                super(net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType.MINE_SHAFT_ROOM, 0, box);
+                this.marker = marker;
+            }
+
+            @Override
+            protected void addAdditionalSaveData(
+                net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext ctx,
+                net.minecraft.nbt.CompoundTag tag
+            ) {}
+
+            @Override
+            public void postProcess(
+                net.minecraft.world.level.WorldGenLevel level,
+                net.minecraft.world.level.StructureManager sm,
+                net.minecraft.world.level.chunk.ChunkGenerator gen,
+                net.minecraft.util.RandomSource rng,
+                net.minecraft.world.level.levelgen.structure.BoundingBox box,
+                net.minecraft.world.level.ChunkPos pos,
+                BlockPos center
+            ) {
+                if (box.isInside(marker)) {
+                    level.setBlock(marker, Blocks.GOLD_BLOCK.defaultBlockState(), 2);
+                    level.setBlock(marker.above(), Blocks.BELL.defaultBlockState(), 2);
+                }
+            }
+        }
+
+        private static final class MarkerStructure extends net.minecraft.world.level.levelgen.structure.Structure {
+            private final int startCx;
+            private final int startCz;
+            private final BlockPos marker;
+
+            MarkerStructure(
+                net.minecraft.core.HolderSet<net.minecraft.world.level.biome.Biome> biomes,
+                int startCx,
+                int startCz,
+                BlockPos marker
+            ) {
+                super(new StructureSettings(
+                    biomes,
+                    Map.of(),
+                    net.minecraft.world.level.levelgen.GenerationStep.Decoration.SURFACE_STRUCTURES,
+                    net.minecraft.world.level.levelgen.structure.TerrainAdjustment.NONE
+                ));
+                this.startCx = startCx;
+                this.startCz = startCz;
+                this.marker = marker;
+            }
+
+            @Override
+            protected java.util.Optional<GenerationStub> findGenerationPoint(GenerationContext ctx) {
+                if (ctx.chunkPos().x() != startCx || ctx.chunkPos().z() != startCz) {
+                    return java.util.Optional.empty();
+                }
+                int sx = startCx << 4;
+                int sz = startCz << 4;
+                var box = new net.minecraft.world.level.levelgen.structure.BoundingBox(
+                    Math.min(sx, marker.getX()), -60, Math.min(sz, marker.getZ()),
+                    Math.max(sx + 15, marker.getX()), -40, Math.max(sz + 15, marker.getZ())
+                );
+                return java.util.Optional.of(new GenerationStub(
+                    new BlockPos(sx, -59, sz),
+                    builder -> builder.addPiece(new MarkerPiece(box, marker))
+                ));
+            }
+
+            @Override
+            public net.minecraft.world.level.levelgen.structure.StructureType<?> type() {
+                return null;
+            }
+        }
+
+        private static final class ProbeGenerator extends net.minecraft.world.level.levelgen.FlatLevelSource {
+            final int mode; // 0=isolation probe, 1=cancel, 2=timeout, 3=throw
+            final java.util.concurrent.atomic.AtomicBoolean cancelFlag;
+            boolean sawInPreview;
+            boolean sawDetachedChest;
+            boolean neighborWriteOk;
+            boolean outerWriteRejected;
+            boolean belowMinRejected;
+            boolean entityDropped;
+            boolean oldChunkFalse;
+            boolean emptyLight;
+            boolean isolatedCsOk;
+            boolean diffOk;
+            boolean uncachedOk;
+            boolean smSafe;
+            boolean customFeatSkipped;
+
+            ProbeGenerator(
+                net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings settings,
+                int mode,
+                java.util.concurrent.atomic.AtomicBoolean cancelFlag
+            ) {
+                super(settings);
+                this.mode = mode;
+                this.cancelFlag = cancelFlag;
+            }
+
+            @Override
+            public void applyBiomeDecoration(
+                net.minecraft.world.level.WorldGenLevel wgl,
+                net.minecraft.world.level.chunk.ChunkAccess chunk,
+                net.minecraft.world.level.StructureManager sm
+            ) {
+                sawInPreview = Mc264WorldQuery.isInPreviewDecoration();
+                if (mode == 1) {
+                    cancelFlag.set(true);
+                    wgl.setCurrentlyGenerating(() -> "probe:cancel");
+                    return;
+                }
+                if (mode == 2) {
+                    try {
+                        Thread.sleep(70L);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    wgl.setCurrentlyGenerating(() -> "probe:timeout");
+                    return;
+                }
+                if (mode == 3) {
+                    throw new IllegalStateException("probe boom");
+                }
+                int bx = chunk.getPos().getMinBlockX();
+                int bz = chunk.getPos().getMinBlockZ();
+                wgl.setCurrentlyGenerating(() -> "probe:isolation");
+                // POI blocks (must NOT invoke ServerLevel.updatePOIOnBlockStateChange).
+                wgl.setBlock(new BlockPos(bx + 1, -59, bz + 1), Blocks.BEEHIVE.defaultBlockState(), 2);
+                wgl.setBlock(new BlockPos(bx + 2, -59, bz + 1), Blocks.BELL.defaultBlockState(), 2);
+                wgl.setBlock(new BlockPos(bx + 3, -59, bz + 1), Blocks.COMPOSTER.defaultBlockState(), 2);
+                // BlockEntity stays detached (level == null) inside throwaway ProtoChunk.
+                BlockPos chestPos = new BlockPos(bx + 4, -59, bz + 1);
+                wgl.setBlock(chestPos, Blocks.CHEST.defaultBlockState(), 2);
+                BlockEntity be = wgl.getBlockEntity(chestPos);
+                sawDetachedChest = (be instanceof ChestBlockEntity) && be.getLevel() == null;
+                // Write-zone and build-height enforcement.
+                neighborWriteOk = wgl.setBlock(new BlockPos(bx + 18, -59, bz + 1), Blocks.OAK_LEAVES.defaultBlockState(), 2);
+                outerWriteRejected = !wgl.setBlock(new BlockPos(bx + 40, -59, bz + 1), Blocks.STONE.defaultBlockState(), 2);
+                belowMinRejected = !wgl.setBlock(new BlockPos(bx + 1, -100, bz + 1), Blocks.STONE.defaultBlockState(), 2);
+                // Entities and ticks are dropped.
+                entityDropped = !wgl.addFreshEntity(null);
+                wgl.addFreshEntityWithPassengers(null);
+                wgl.scheduleTick(new BlockPos(bx + 1, -59, bz + 2), Blocks.SAND, 1);
+                wgl.scheduleTick(new BlockPos(bx + 1, -59, bz + 3), net.minecraft.world.level.material.Fluids.WATER, 1);
+                // Old-chunk, light engine, chunk source, difficulty, uncached biome, structure manager.
+                oldChunkFalse = !((net.minecraft.server.level.WorldGenRegion) wgl).isOldChunkAround(chunk.getPos(), 2);
+                emptyLight = wgl.getLightEngine() == net.minecraft.world.level.lighting.LevelLightEngine.EMPTY;
+                var cs = wgl.getChunkSource();
+                isolatedCsOk = cs.getChunk(chunk.getPos().x() + 99, chunk.getPos().z(),
+                    net.minecraft.world.level.chunk.status.ChunkStatus.EMPTY, true) == null
+                    && cs.getChunkNow(chunk.getPos().x(), chunk.getPos().z()) == null
+                    && !cs.updateChunkForced(chunk.getPos(), true)
+                    && cs.getLightEngine() == net.minecraft.world.level.lighting.LevelLightEngine.EMPTY;
+                diffOk = wgl.getCurrentDifficultyAt(chestPos).getDifficulty() == net.minecraft.world.Difficulty.HARD;
+                uncachedOk = wgl.getUncachedBiome(bx, -59, bz) != null;
+                sm.addReference(null);
+                smSafe = sm.checkStructurePresence(chunk.getPos(), null, null, false)
+                    == net.minecraft.world.level.levelgen.structure.StructureCheckResult.CHUNK_LOAD_NEEDED;
+                // Custom native marrow:feature is skipped and marks partial/unpreviewed.
+                var mf = new Mc264CustomFeatures.MarrowFeature(
+                    net.minecraft.resources.Identifier.fromNamespaceAndPath("demo", "probe"), 0, "");
+                customFeatSkipped = !mf.place(wgl, this, wgl.getRandom(), chestPos);
+                wgl.setCurrentlyGenerating(null);
+            }
+        }
+
+        private static byte[] popResp(com.marrow.hostcore.DualSpscRing ring) {
+            int len = ring.peekLength();
+            if (len < 0) return null;
+            byte[] buf = new byte[len];
+            int got = ring.tryPop(buf);
+            return got == len ? buf : null;
+        }
+
+        private static <T> net.minecraft.core.MappedRegistry<T> copyRegistry(
+            net.minecraft.core.HolderLookup.Provider provider,
+            net.minecraft.resources.ResourceKey<? extends net.minecraft.core.Registry<T>> key
+        ) {
+            var reg = new net.minecraft.core.MappedRegistry<T>(key, com.mojang.serialization.Lifecycle.stable());
+            provider.lookupOrThrow(key).listElements().forEach(ref ->
+                reg.register(ref.key(), ref.value(), net.minecraft.core.RegistrationInfo.BUILT_IN));
+            reg.freeze();
+            return reg;
+        }
+
+        static void run() throws Exception {
+            var featStatus = net.minecraft.world.level.chunk.status.ChunkStatus.FEATURES;
+            var featStep = net.minecraft.world.level.chunk.status.ChunkPyramid.GENERATION_PYRAMID.getStepTo(featStatus);
+            check(featStatus.getIndex() == 6, "i462: 26.4.1 ChunkStatus.FEATURES index == 6");
+            check(featStep.directDependencies().getRadius() == 8, "i462: FEATURES halo radius == 8");
+            check(featStep.directDependencies().getRadiusOf(
+                net.minecraft.world.level.chunk.status.ChunkStatus.TERRAIN) == 1,
+                "i462: FEATURES TERRAIN radius == 1");
+            check(featStep.blockStateWriteRadius() == 1, "i462: FEATURES blockStateWriteRadius == 1");
+
+            // Bind real vanilla SERVER_DATA tags (e.g. #minecraft:supports_vegetation, #minecraft:replaceable_by_trees)
+            // so real vanilla TreeFeature and vegetation features place normally in the scratch region.
+            var staticAccess = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+            try (var rm = new net.minecraft.server.packs.resources.MultiPackResourceManager(
+                net.minecraft.server.packs.PackType.SERVER_DATA,
+                List.of(net.minecraft.server.packs.repository.ServerPacksSource.createVanillaPackSource().fullResources()))) {
+                for (var pt : net.minecraft.tags.TagLoader.loadTagsForExistingRegistries(rm, staticAccess)) {
+                    pt.apply();
+                }
+            }
+
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var biomeReg = copyRegistry(worldLookup, net.minecraft.core.registries.Registries.BIOME);
+            var placedReg = copyRegistry(worldLookup, net.minecraft.core.registries.Registries.PLACED_FEATURE);
+            var dimTypeReg = copyRegistry(worldLookup, net.minecraft.core.registries.Registries.DIMENSION_TYPE);
+            var noiseLookup = worldLookup.lookupOrThrow(net.minecraft.core.registries.Registries.NOISE);
+            var forest = biomeReg.getOrThrow(net.minecraft.world.level.biome.Biomes.FOREST);
+            var plains = biomeReg.getOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS);
+
+            // Structure registry containing a cross-chunk MarkerStructure starting at (3, 0) and placing into (0, 0).
+            BlockPos markerPos = new BlockPos(4, -55, 4);
+            var structReg = new net.minecraft.core.MappedRegistry<net.minecraft.world.level.levelgen.structure.Structure>(
+                net.minecraft.core.registries.Registries.STRUCTURE, com.mojang.serialization.Lifecycle.stable());
+            var markerKey = net.minecraft.resources.ResourceKey.create(
+                net.minecraft.core.registries.Registries.STRUCTURE,
+                net.minecraft.resources.Identifier.fromNamespaceAndPath("demo", "marker"));
+            var markerHolder = structReg.register(
+                markerKey,
+                new MarkerStructure(net.minecraft.core.HolderSet.direct(plains, forest), 3, 0, markerPos),
+                net.minecraft.core.RegistrationInfo.BUILT_IN);
+            structReg.freeze();
+
+            var setReg = new net.minecraft.core.MappedRegistry<net.minecraft.world.level.levelgen.structure.StructureSet>(
+                net.minecraft.core.registries.Registries.STRUCTURE_SET, com.mojang.serialization.Lifecycle.stable());
+            var setKey = net.minecraft.resources.ResourceKey.create(
+                net.minecraft.core.registries.Registries.STRUCTURE_SET,
+                net.minecraft.resources.Identifier.fromNamespaceAndPath("demo", "marker_set"));
+            var markerSetHolder = setReg.register(
+                setKey,
+                new net.minecraft.world.level.levelgen.structure.StructureSet(
+                    markerHolder,
+                    new net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement(
+                        1, 0, net.minecraft.world.level.levelgen.structure.placement.RandomSpreadType.LINEAR, 12345)),
+                net.minecraft.core.RegistrationInfo.BUILT_IN);
+            setReg.freeze();
+
+            var regAccess = new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(
+                List.of(biomeReg, placedReg, dimTypeReg, structReg, setReg));
+            var pcf = net.minecraft.world.level.chunk.PalettedContainerFactory.create(biomeReg);
+            var owDimTypeHolder = dimTypeReg.getOrThrow(net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD);
+            var owDimType = owDimTypeHolder.value();
+
+            var levelData = new net.minecraft.world.level.storage.LevelData() {
+                @Override public RespawnData getRespawnData() { return RespawnData.DEFAULT; }
+                @Override public long getGameTime() { return 0L; }
+                @Override public boolean isHardcore() { return false; }
+                @Override public net.minecraft.world.Difficulty getDifficulty() { return net.minecraft.world.Difficulty.HARD; }
+                @Override public boolean isDifficultyLocked() { return false; }
+            };
+
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            var server = (net.minecraft.server.MinecraftServer)
+                alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+            Field levelsField = net.minecraft.server.MinecraftServer.class.getDeclaredField("levels");
+            levelsField.setAccessible(true);
+            Field wgsField = net.minecraft.server.MinecraftServer.class.getDeclaredField("worldGenSettings");
+            wgsField.setAccessible(true);
+            Field chunkMapField = net.minecraft.server.level.ServerChunkCache.class.getDeclaredField("chunkMap");
+            chunkMapField.setAccessible(true);
+
+            RecordingChunkMap recMap = (RecordingChunkMap) alloc.invoke(unsafe, RecordingChunkMap.class);
+            recMap.writes = new java.util.concurrent.atomic.AtomicInteger();
+            recMap.oldChunkCalls = new java.util.concurrent.atomic.AtomicInteger();
+
+            RecordingChunkCache recCache = (RecordingChunkCache) alloc.invoke(unsafe, RecordingChunkCache.class);
+            recCache.blockingGetChunk = new java.util.concurrent.atomic.AtomicInteger();
+            recCache.getChunkNowCalls = new java.util.concurrent.atomic.AtomicInteger();
+            chunkMapField.set(recCache, recMap);
+
+            RecordingServerLevel level = (RecordingServerLevel) alloc.invoke(unsafe, RecordingServerLevel.class);
+            level.srv = server;
+            level.cache = recCache;
+            level.pcf = pcf;
+            level.regAccess = regAccess;
+            level.dimType = owDimType;
+            level.data = levelData;
+            level.seed = 424242L;
+            level.poiUpdates = new java.util.concurrent.atomic.AtomicInteger();
+            level.structStartsAvail = new java.util.concurrent.atomic.AtomicInteger();
+            level.liveSetBlock = new java.util.concurrent.atomic.AtomicInteger();
+            level.liveAddEntity = new java.util.concurrent.atomic.AtomicInteger();
+            level.liveLightEngine = new java.util.concurrent.atomic.AtomicInteger();
+            level.liveMoonBrightness = new java.util.concurrent.atomic.AtomicInteger();
+            level.liveClockTime = new java.util.concurrent.atomic.AtomicInteger();
+            level.liveUncachedBiome = new java.util.concurrent.atomic.AtomicInteger();
+            level.liveStructureManager = new java.util.concurrent.atomic.AtomicInteger();
+
+            Map<Object, Object> levels = new LinkedHashMap<>();
+            levels.put(net.minecraft.world.level.Level.OVERWORLD, level);
+            levelsField.set(server, levels);
+            var noStructOpts = new net.minecraft.world.level.levelgen.WorldOptions(level.seed, false, false);
+            var structOpts = new net.minecraft.world.level.levelgen.WorldOptions(level.seed, true, false);
+
+            // Case A: Real vanilla FlatLevelSource (FOREST, decoration enabled) places real features above y=-60.
+            var forestSettings = new net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings(
+                java.util.Optional.empty(), forest, List.of());
+            forestSettings.getLayersInfo().add(new net.minecraft.world.level.levelgen.flat.FlatLayerInfo(1, Blocks.BEDROCK));
+            forestSettings.getLayersInfo().add(new net.minecraft.world.level.levelgen.flat.FlatLayerInfo(3, Blocks.DIRT));
+            forestSettings.getLayersInfo().add(new net.minecraft.world.level.levelgen.flat.FlatLayerInfo(1, Blocks.GRASS_BLOCK));
+            forestSettings.updateLayers();
+            forestSettings.setDecoration();
+            var forestGen = new net.minecraft.world.level.levelgen.FlatLevelSource(forestSettings);
+            var worldDims = new net.minecraft.world.level.levelgen.WorldDimensions(Map.of(
+                net.minecraft.world.level.dimension.LevelStem.OVERWORLD,
+                new net.minecraft.world.level.dimension.LevelStem(owDimTypeHolder, forestGen)));
+            wgsField.set(server, new net.minecraft.world.level.levelgen.WorldGenSettings(noStructOpts, worldDims));
+            recCache.generator = forestGen;
+            recCache.randomState = net.minecraft.world.level.levelgen.RandomState.createForGenerator(
+                noiseLookup, level.seed, forestGen, level);
+
+            var resForest = Mc264WorldQuery.generateFeaturesPreview(
+                level, 0, 0, noStructOpts, net.minecraft.world.Difficulty.HARD,
+                false, 8, () -> false, true, System.nanoTime() + 15_000_000_000L, null, null);
+            check(resForest.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.OK && resForest.center() != null,
+                "i462: vanilla FOREST FlatLevelSource preview succeeds, got " + resForest.outcome());
+            check(resForest.center().getPersistedStatus() == featStatus, "i462: center status is FEATURES");
+            check(resForest.mcsFlags() == com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_ONLY,
+                "i462: FOREST mcsFlags == PREVIEW_ONLY, got " + resForest.mcsFlags());
+            int placedAbove = 0;
+            int placedLogs = 0;
+            int placedLeaves = 0;
+            for (int y = -59; y < -30; y++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int x = 0; x < 16; x++) {
+                        var st = resForest.center().getBlockState(new BlockPos(x, y, z));
+                        if (!st.isAir()) {
+                            placedAbove++;
+                            if (st.is(net.minecraft.tags.BlockTags.LOGS)) placedLogs++;
+                            if (st.is(net.minecraft.tags.BlockTags.LEAVES)) placedLeaves++;
+                        }
+                    }
+                }
+            }
+            check(placedAbove > 0 && placedLogs > 0 && placedLeaves > 0,
+                "i462: vanilla FOREST placed real trees/features above y=-60 (total="
+                    + placedAbove + ", logs=" + placedLogs + ", leaves=" + placedLeaves + ")");
+            System.out.println("[Mc264PillarTPr2Test] i462 FOREST flat preview placed total="
+                + placedAbove + " logs=" + placedLogs + " leaves=" + placedLeaves);
+            check(resForest.center().getEntities().isEmpty(), "i462: no entities stored on preview ProtoChunk");
+            check(!Mc264WorldQuery.isInPreviewDecoration(), "i462: preview flag cleared after FOREST");
+
+            // Case A1b: Real vanilla NoiseBasedChunkGenerator (OVERWORLD settings, FOREST biome).
+            var noiseSettingsHolder = worldLookup
+                .lookupOrThrow(net.minecraft.core.registries.Registries.NOISE_SETTINGS)
+                .getOrThrow(net.minecraft.world.level.levelgen.NoiseGeneratorSettings.OVERWORLD);
+            var noiseGen = new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(
+                new net.minecraft.world.level.biome.FixedBiomeSource(forest), noiseSettingsHolder);
+            recCache.generator = noiseGen;
+            recCache.randomState = net.minecraft.world.level.levelgen.RandomState.createForGenerator(
+                noiseLookup, level.seed, noiseGen, level);
+            long t0 = System.nanoTime();
+            var resNoise = Mc264WorldQuery.generateFeaturesPreview(
+                level, 0, 0, noStructOpts, net.minecraft.world.Difficulty.NORMAL,
+                false, 8, () -> false, true, System.nanoTime() + 20_000_000_000L, null, null);
+            long noiseMs = (System.nanoTime() - t0) / 1_000_000L;
+            check(resNoise.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.OK
+                && resNoise.center() != null
+                && resNoise.center().getPersistedStatus() == featStatus
+                && resNoise.mcsFlags() == com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_ONLY,
+                "i462: NoiseBasedChunkGenerator OVERWORLD preview OK, got " + resNoise.outcome());
+            System.out.println("[Mc264PillarTPr2Test] i462 NoiseBasedChunkGenerator OVERWORLD preview OK in " + noiseMs + " ms");
+
+            // Case A2: DebugLevelSource places BARRIER at y=60 and does not flag partialStructures.
+            var debugGen = new net.minecraft.world.level.levelgen.DebugLevelSource(plains);
+            recCache.generator = debugGen;
+            recCache.randomState = net.minecraft.world.level.levelgen.RandomState.createForGenerator(
+                noiseLookup, level.seed, debugGen, level);
+            var resDebug = Mc264WorldQuery.generateFeaturesPreview(
+                level, 0, 0, structOpts, net.minecraft.world.Difficulty.NORMAL,
+                true, 0, () -> false, false, 0L, null, null);
+            check(resDebug.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.OK
+                && resDebug.center().getBlockState(new BlockPos(0, 60, 0)).is(Blocks.BARRIER)
+                && resDebug.mcsFlags() == com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_ONLY,
+                "i462: DebugLevelSource preview places barrier at y=60 without partial flag");
+
+            // Case B: Adversarial isolation probe generator.
+            var plainSettings = new net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings(
+                java.util.Optional.of(net.minecraft.core.HolderSet.direct(markerSetHolder)), plains, List.of());
+            plainSettings.getLayersInfo().add(new net.minecraft.world.level.levelgen.flat.FlatLayerInfo(1, Blocks.BEDROCK));
+            plainSettings.getLayersInfo().add(new net.minecraft.world.level.levelgen.flat.FlatLayerInfo(3, Blocks.DIRT));
+            plainSettings.getLayersInfo().add(new net.minecraft.world.level.levelgen.flat.FlatLayerInfo(1, Blocks.GRASS_BLOCK));
+            plainSettings.updateLayers();
+            var probe = new ProbeGenerator(plainSettings, 0, new java.util.concurrent.atomic.AtomicBoolean());
+            recCache.generator = probe;
+            recCache.randomState = net.minecraft.world.level.levelgen.RandomState.createForGenerator(
+                noiseLookup, level.seed, probe, level);
+            var resProbe = Mc264WorldQuery.generateFeaturesPreview(
+                level, -2, 3, noStructOpts, net.minecraft.world.Difficulty.HARD,
+                false, 8, () -> false, false, 0L, null, null);
+            check(resProbe.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.OK, "i462: probe OK");
+            check(probe.sawInPreview && !Mc264WorldQuery.isInPreviewDecoration(), "i462: probe scoped preview flag");
+            check(probe.sawDetachedChest, "i462: probe chest BlockEntity detached (level == null)");
+            check(probe.neighborWriteOk && probe.outerWriteRejected && probe.belowMinRejected,
+                "i462: probe write-zone and build-height enforced");
+            check(probe.entityDropped && resProbe.center().getEntities().isEmpty(), "i462: probe entities dropped");
+            check(resProbe.center().getBlockTicks().count() == 0 && resProbe.center().getFluidTicks().count() == 0,
+                "i462: probe block/fluid ticks blackholed");
+            check(probe.oldChunkFalse && probe.emptyLight && probe.isolatedCsOk && probe.diffOk
+                && probe.uncachedOk && probe.smSafe && probe.customFeatSkipped,
+                "i462: probe isolated all WorldGenRegion/StructureManager/custom-feature hooks");
+            int wantProbeFlags = com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_ONLY
+                | com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_PARTIAL
+                | com.marrow.hostcore.ChunkSnapshotCodec.FLAG_UNPREVIEWED_GEN_MOD;
+            check(resProbe.mcsFlags() == wantProbeFlags,
+                "i462: skipped marrow:feature sets PREVIEW_PARTIAL | UNPREVIEWED_GEN_MOD");
+            check(resProbe.center().getBlockState(new BlockPos(-32 + 1, -59, 48 + 1)).is(Blocks.BEEHIVE),
+                "i462: POI block written to scratch ProtoChunk");
+
+            // Case C: Cross-chunk StructureStart at (3, 0) placed into (0, 0) at radius 8; omitted + PARTIAL at radius 0.
+            var structGen = new net.minecraft.world.level.levelgen.FlatLevelSource(plainSettings);
+            recCache.generator = structGen;
+            recCache.randomState = net.minecraft.world.level.levelgen.RandomState.createForGenerator(
+                noiseLookup, level.seed, structGen, level);
+            recCache.structureState = structGen.createState(setReg, recCache.randomState, level.seed);
+            recCache.structureState.ensureStructuresGenerated();
+            var resStruct = Mc264WorldQuery.generateFeaturesPreview(
+                level, 0, 0, structOpts, net.minecraft.world.Difficulty.NORMAL,
+                true, 8, () -> false, false, 0L, null, null);
+            check(resStruct.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.OK,
+                "i462: cross-chunk structure preview OK, got " + resStruct.outcome());
+            check(resStruct.center().getBlockState(markerPos).is(Blocks.GOLD_BLOCK)
+                && resStruct.center().getBlockState(markerPos.above()).is(Blocks.BELL),
+                "i462: cross-chunk structure from (3,0) placed GOLD_BLOCK + BELL in (0,0)");
+            check(resStruct.mcsFlags() == com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_ONLY,
+                "i462: full structure radius 8 is not marked PARTIAL");
+            var resStructCap = Mc264WorldQuery.generateFeaturesPreview(
+                level, 0, 0, structOpts, net.minecraft.world.Difficulty.NORMAL,
+                false, 0, () -> false, false, 0L, null, null);
+            check(resStructCap.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.OK
+                && resStructCap.center().getBlockState(markerPos).isAir()
+                && (resStructCap.mcsFlags() & com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_PARTIAL) != 0,
+                "i462: structure radius 0 skips structures and sets PREVIEW_PARTIAL");
+
+            // Case D: Cooperative cancel, timeout, and throwing generator all reset preview scope.
+            var cancelFlag = new java.util.concurrent.atomic.AtomicBoolean();
+            recCache.generator = new ProbeGenerator(plainSettings, 1, cancelFlag);
+            var resCancel = Mc264WorldQuery.generateFeaturesPreview(
+                level, 0, 0, noStructOpts, net.minecraft.world.Difficulty.NORMAL,
+                false, 8, cancelFlag::get, false, 0L, null, null);
+            check(resCancel.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.CANCELLED
+                && !Mc264WorldQuery.isInPreviewDecoration(), "i462: cancel aborts cleanly");
+
+            recCache.generator = new ProbeGenerator(plainSettings, 2, new java.util.concurrent.atomic.AtomicBoolean());
+            var resTimeout = Mc264WorldQuery.generateFeaturesPreview(
+                level, 0, 0, noStructOpts, net.minecraft.world.Difficulty.NORMAL,
+                false, 8, () -> false, true, System.nanoTime() + 20_000_000L, null, null);
+            check(resTimeout.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.TIMED_OUT
+                && !Mc264WorldQuery.isInPreviewDecoration(), "i462: timeout aborts cleanly");
+
+            recCache.generator = new ProbeGenerator(plainSettings, 3, new java.util.concurrent.atomic.AtomicBoolean());
+            var resErr = Mc264WorldQuery.generateFeaturesPreview(
+                level, 0, 0, noStructOpts, net.minecraft.world.Difficulty.NORMAL,
+                false, 8, () -> false, false, 0L, null, null);
+            check(resErr.outcome() == Mc264WorldQuery.FeaturePreviewOutcome.ERROR
+                && !Mc264WorldQuery.isInPreviewDecoration(), "i462: throwing generator returns ERROR cleanly");
+
+            // Case E: End-to-end Mc264WorldQuery over MWQ1 rings (disabled, max_queued=0, SKIP_VANILLA, enabled).
+            Path tmp = Files.createTempDirectory("marrow-mc264-i462-");
+            Path regionDir = Files.createDirectories(tmp.resolve("region"));
+            HostCoreRuntime rt = new HostCoreRuntime(
+                NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            Field initField = HostCoreRuntime.class.getDeclaredField("initialized");
+            initField.setAccessible(true);
+            initField.setBoolean(rt, true);
+            Mc264WorldQuery wq = new Mc264WorldQuery(rt);
+            try {
+                recCache.generator = structGen;
+                wgsField.set(server, new net.minecraft.world.level.levelgen.WorldGenSettings(structOpts, worldDims));
+                rt.ensureWorldQueryRings();
+                var reqRing = com.marrow.hostcore.DualSpscRing.attach(rt.worldQueryReqRing());
+                var respRing = com.marrow.hostcore.DualSpscRing.attach(rt.worldQueryRespRing());
+
+                // E1: features_enabled=false -> STATUS_ERR (no fallback to DETAIL_TERRAIN).
+                rt.setWorldQueryPolicy(new com.marrow.hostcore.WorldQueryCodec.Policy(
+                    1, 35.0, true, false, 1, 16, 2_000L, 8));
+                byte[] r1 = com.marrow.hostcore.WorldQueryCodec.encodeReqTerrainSample(
+                    1L, 0, 0, 0, 0, com.marrow.hostcore.WorldQueryCodec.DETAIL_FEATURES, 1, 16, 16, 0, 0);
+                check(reqRing.tryPush(r1), "i462: push r1");
+                wq.onServerTickBefore(server);
+                byte[] raw1 = popResp(respRing);
+                var h1 = com.marrow.hostcore.WorldQueryCodec.decodeResponseHeader(raw1);
+                check(h1 != null && h1.id() == 1L && h1.status() == com.marrow.hostcore.WorldQueryCodec.STATUS_ERR
+                    && h1.payloadLen() == 0, "i462: disabled policy returns STATUS_ERR");
+
+                // E2: features_max_queued=0 -> STATUS_ERR.
+                rt.setWorldQueryPolicy(new com.marrow.hostcore.WorldQueryCodec.Policy(
+                    1, 35.0, true, true, 1, 0, 2_000L, 8));
+                byte[] r2 = com.marrow.hostcore.WorldQueryCodec.encodeReqTerrainSample(
+                    2L, 0, 0, 0, 0, com.marrow.hostcore.WorldQueryCodec.DETAIL_FEATURES, 1, 16, 16, 0, 0);
+                check(reqRing.tryPush(r2), "i462: push r2");
+                wq.onServerTickBefore(server);
+                byte[] raw2 = popResp(respRing);
+                var h2 = com.marrow.hostcore.WorldQueryCodec.decodeResponseHeader(raw2);
+                check(h2 != null && h2.id() == 2L && h2.status() == com.marrow.hostcore.WorldQueryCodec.STATUS_ERR,
+                    "i462: max_queued=0 returns STATUS_ERR");
+
+                // E3: SKIP_VANILLA -> STATUS_OK, status=6, accuracy=4, empty payload.
+                rt.setWorldQueryPolicy(new com.marrow.hostcore.WorldQueryCodec.Policy(
+                    1, 35.0, true, true, 1, 4, 10_000L, 8));
+                byte[] r3 = com.marrow.hostcore.WorldQueryCodec.encodeReqTerrainSample(
+                    3L, 0, 0, 0, 0, com.marrow.hostcore.WorldQueryCodec.DETAIL_FEATURES, 1, 16, 16,
+                    com.marrow.hostcore.WorldQueryCodec.TERRAIN_FLAG_SKIP_VANILLA, 0);
+                check(reqRing.tryPush(r3), "i462: push r3");
+                wq.onServerTickBefore(server);
+                byte[] raw3 = popResp(respRing);
+                var h3 = com.marrow.hostcore.WorldQueryCodec.decodeResponseHeader(raw3);
+                check(h3 != null && h3.id() == 3L && h3.status() == com.marrow.hostcore.WorldQueryCodec.STATUS_OK
+                    && h3.chunkStatus() == 6
+                    && h3.accuracy() == com.marrow.hostcore.ChunkSnapshotCodec.ACCURACY_FEATURES
+                    && h3.flags() == com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_ONLY
+                    && h3.payloadLen() == 0 && h3.seed() == level.seed,
+                    "i462: SKIP_VANILLA returns FEATURES metadata");
+
+                // E4: Full async DETAIL_FEATURES request -> valid MCS1 with ACCURACY_FEATURES + PREVIEW_ONLY.
+                byte[] r4 = com.marrow.hostcore.WorldQueryCodec.encodeReqTerrainSample(
+                    4L, 0, 0, 0, 0, com.marrow.hostcore.WorldQueryCodec.DETAIL_FEATURES, 1, 16, 16, 0, 0);
+                check(reqRing.tryPush(r4), "i462: push r4");
+                wq.onServerTickBefore(server);
+                byte[] raw4 = null;
+                long waitEnd = System.nanoTime() + 10_000_000_000L;
+                while (System.nanoTime() < waitEnd) {
+                    wq.onServerTickAfter(server);
+                    raw4 = popResp(respRing);
+                    if (raw4 != null) break;
+                    Thread.sleep(10L);
+                }
+                var h4 = com.marrow.hostcore.WorldQueryCodec.decodeResponseHeader(raw4);
+                check(h4 != null && h4.id() == 4L && h4.status() == com.marrow.hostcore.WorldQueryCodec.STATUS_OK
+                    && h4.chunkStatus() == 6
+                    && h4.accuracy() == com.marrow.hostcore.ChunkSnapshotCodec.ACCURACY_FEATURES
+                    && h4.flags() == com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_ONLY
+                    && h4.payloadLen() > 0,
+                    "i462: async MWQ1 DETAIL_FEATURES succeeded");
+                var mcsHdr = com.marrow.hostcore.ChunkSnapshotCodec.validate(
+                    raw4, com.marrow.hostcore.WorldQueryCodec.RESP_DONE_HDR_BYTES, h4.payloadLen());
+                check(mcsHdr.accuracy() == com.marrow.hostcore.ChunkSnapshotCodec.ACCURACY_FEATURES
+                    && mcsHdr.status() == 6
+                    && mcsHdr.flags() == com.marrow.hostcore.ChunkSnapshotCodec.FLAG_PREVIEW_ONLY
+                    && mcsHdr.cx() == 0 && mcsHdr.cz() == 0 && mcsHdr.sectionCount() == 24,
+                    "i462: async MCS1 header matches FEATURES preview");
+
+                // E5: Zero files written to disk.
+                try (Stream<Path> files = Files.list(regionDir)) {
+                    check(files.findAny().isEmpty(), "i462: zero region files written");
+                }
+            } finally {
+                wq.shutdown();
+                initField.setBoolean(rt, false);
+                rt.shutdown();
+                SetBiomeRuntime.deleteRecursive(tmp);
+            }
+
+            // Final isolation check across all cases A..E: zero live-world calls or writes.
+            check(level.poiUpdates.get() == 0, "i462: zero POI updates (" + level.poiUpdates.get() + ")");
+            check(level.structStartsAvail.get() == 0, "i462: zero onStructureStartsAvailable");
+            check(level.liveSetBlock.get() == 0, "i462: zero live setBlock");
+            check(level.liveAddEntity.get() == 0, "i462: zero live addFreshEntity");
+            check(level.liveLightEngine.get() == 0, "i462: zero live getLightEngine");
+            check(level.liveMoonBrightness.get() == 0, "i462: zero live getMoonBrightness");
+            check(level.liveClockTime.get() == 0, "i462: zero live getOverworldClockTime");
+            check(level.liveUncachedBiome.get() == 0, "i462: zero live getUncachedBiome");
+            check(level.liveStructureManager.get() == 0, "i462: zero live structureManager");
+            check(recMap.writes.get() == 0, "i462: zero ChunkMap.write");
+            check(recMap.oldChunkCalls.get() == 0, "i462: zero ChunkMap.isOldChunkAround");
+            check(recCache.blockingGetChunk.get() == 0, "i462: zero live blocking getChunk");
+            check(recCache.getChunkNowCalls.get() == 0, "i462: zero live getChunkNow");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
         testSetSignTextBytecodeInvariants();
         testStructuresAtBytecodeInvariants();
+        testDetailFeaturesBytecodeInvariants();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();
             SetBiomeRuntime.run();
             SetSignTextRuntime.run();
             StructuresAtRuntime.run();
+            DetailFeaturesRuntime.run();
         }
         System.out.println("[Mc264PillarTPr2Test] PASS (" + checks + " checks, runtimeCp=" + rt + ")");
     }

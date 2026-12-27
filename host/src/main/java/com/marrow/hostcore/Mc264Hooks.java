@@ -1705,7 +1705,14 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/Entity;)Z",
                 INDUSTRY_OPS, "onServerLevelAddFreshEntity",
                 "(Lnet/minecraft/world/entity/Entity;)Z",
-                Arg.aload(1))
+                Arg.aload(1)),
+            // Return 0 (matching Level.getNextEntityId) for throwaway entities constructed inside
+            // DETAIL_FEATURES preview decoration so ENTITY_COUNTER and ChunkMap.entityMap stay untouched.
+            Hook.headVeto(
+                "getNextEntityId",
+                "()I",
+                WORLD_QUERY, "isInPreviewDecoration",
+                "()Z")
         )),
         Map.entry(CLS_NETHER_FUNGUS_BLOCK, List.of(
             Hook.redirectInvoke(

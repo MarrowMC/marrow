@@ -174,11 +174,18 @@ test "issue_363_364_runtime_world_query_side_gating_rings_and_lifecycle" {
         assert wire.get_i32_le(pop_buf, 20u64) == -1i32
         assert dual_ring_peek_len(req_addr) == DUAL_RING_EMPTY
 
-        // 5. Reject detail > 1 with 0 (no MWQ1 record emitted), and bad padding with SVC_ERR_BAD_ARG.
+        // 5. Reject detail > 2 and DETAIL_FEATURES halo overflow with 0 (no MWQ1 record emitted), and bad padding with SVC_ERR_BAD_ARG.
         let req_ts_bad: [u8; 24] = [0u8; 24]
         assert marrow.encode_terrain_sample_req(mut req_ts_bad, marrow.TerrainSampleReq {
             dim: 0i32, origin_x: 0i32, origin_z: 0i32,
-            detail: 2u8, step: 1u8, count_x: 16u8, count_z: 16u8,
+            detail: 3u8, step: 1u8, count_x: 16u8, count_z: 16u8,
+            flags: 0u32, priority: 0u32,
+        })
+        assert lt_raw_mrt_call(wr, slot_a, marrow.OP_WR_TERRAIN_SAMPLE_REQ, req_ts_bad, mut out8) == 8i32
+        assert wire.get_u64_le(out8, 0u64) == 0u64
+        assert marrow.encode_terrain_sample_req(mut req_ts_bad, marrow.TerrainSampleReq {
+            dim: 0i32, origin_x: marrow.TERRAIN_MAX_CHUNK_COORD, origin_z: 0i32,
+            detail: marrow.TERRAIN_DETAIL_FEATURES, step: 1u8, count_x: 16u8, count_z: 16u8,
             flags: 0u32, priority: 0u32,
         })
         assert lt_raw_mrt_call(wr, slot_a, marrow.OP_WR_TERRAIN_SAMPLE_REQ, req_ts_bad, mut out8) == 8i32
@@ -245,6 +252,35 @@ test "issue_363_364_runtime_world_query_side_gating_rings_and_lifecycle" {
         assert big_out[12u64] == 0x4Du8 && big_out[5011u64] == 0x5Au8
         assert lt_raw_mrt_call(wr, slot_a, marrow.OP_WR_WORLD_QUERY_TAKE, req_take, mut out128) == 12i32
         assert marrow.decode_wq_take_resp_hdr(out128[0u64..12u64]) == .Some((marrow.WQ_TAKE_ERR_MISSING, 0u32))
+
+        // 6b. Submit and complete TERRAIN_DETAIL_FEATURES (detail = 2, accuracy = 4, status = 6) with no seed leak.
+        let req_feat: [u8; 24] = [0u8; 24]
+        assert marrow.encode_terrain_sample_req(mut req_feat, marrow.TerrainSampleReq {
+            dim: 0i32, origin_x: -6i32, origin_z: 11i32,
+            detail: marrow.TERRAIN_DETAIL_FEATURES, step: 1u8, count_x: 16u8, count_z: 16u8,
+            flags: 0u32, priority: 9u32,
+        })
+        assert lt_raw_mrt_call(wr, slot_a, marrow.OP_WR_TERRAIN_SAMPLE_REQ, req_feat, mut out8) == 8i32
+        let id_feat: u64 = wire.get_u64_le(out8, 0u64)
+        assert id_feat > id_ts
+        assert dual_ring_pop(req_addr, mut pop_buf) == 44i64
+        assert pop_buf[5u64] == wire.MWQ1_REQ_TERRAIN_SAMPLE && wire.get_u64_le(pop_buf, 8u64) == id_feat
+        assert pop_buf[32u64] == marrow.TERRAIN_DETAIL_FEATURES && pop_buf[33u64] == 1u8
+            && pop_buf[34u64] == 16u8 && pop_buf[35u64] == 16u8
+        let feat_mcs: [u8; 32] = [0u8; 32]
+        assert wire.mcs1_write_header(mut feat_mcs, wire.MCS1_FLAG_PREVIEW_ONLY, 0i32, -6i32, 11i32, -4i16, 0u16, 6u8, wire.MCS1_ACCURACY_FEATURES, 0u32)
+        wqt_push_resp_done(resp_addr, id_feat, marrow.WQ_KIND_TERRAIN_SAMPLE, marrow.WQ_STATUS_OK, 6u8, marrow.MCS1_ACCURACY_FEATURES, 0u32, marrow.MCS1_FLAG_PREVIEW_ONLY.to_u32(), 0i32, 63i16, -64i16, secret_seed, feat_mcs)
+        let fprc: i32 = lt_raw_mrt_call(wr, slot_a, marrow.OP_WR_WORLD_QUERY_POLL, req_poll, mut out128)
+        assert fprc == 28i32 && wire.get_u32_le(out128, 0u64) == 1u32
+        assert !wqt_contains_u64_le(out128[0u64..28u64], secret_seed)
+        let .Some(fd) = marrow.decode_world_query_done(out128[4u64..28u64]) else { assert false; return }
+        assert fd.id == id_feat && fd.status == marrow.WQ_STATUS_OK && fd.chunk_status == 6u8
+            && fd.accuracy == marrow.MCS1_ACCURACY_FEATURES
+            && fd.flags == marrow.MCS1_FLAG_PREVIEW_ONLY.to_u32() && fd.len == 32u32
+        assert marrow.encode_wq_take_req(mut req_take, id_feat, 32u32)
+        assert lt_raw_mrt_call(wr, slot_a, marrow.OP_WR_WORLD_QUERY_TAKE, req_take, mut out128) == 44i32
+        assert marrow.decode_wq_take_resp_hdr(out128[0u64..12u64]) == .Some((32i64, 32u32))
+        assert out128[12u64 + 25u64] == marrow.MCS1_ACCURACY_FEATURES
 
         // 7. Cleanup on slot close (reload/quarantine/disable) frees unclaimed id_ts and cancels in-flight for slot_a only.
         assert lt_raw_mrt_call(wr, slot_a, marrow.OP_WR_SAVED_REGION_MASK_REQ, req_mask, mut out8) == 8i32

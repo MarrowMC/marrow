@@ -12322,6 +12322,11 @@ public final class HostCoreRuntimeTest {
             props.setProperty("marrow.worldgen_preview.max_concurrent", "2");
             props.setProperty("marrow.worldgen_preview.max_mspt", "35.0");
             props.setProperty("marrow.worldgen_preview.enabled", "true");
+            props.setProperty("marrow.worldgen_preview.features_enabled", "true");
+            props.setProperty("marrow.worldgen_preview.features_max_concurrent", "2");
+            props.setProperty("marrow.worldgen_preview.features_max_queued", "12");
+            props.setProperty("marrow.worldgen_preview.features_timeout_ms", "1500");
+            props.setProperty("marrow.worldgen_preview.features_structure_radius", "6");
             props.setProperty("marrow.worldgen_preview.bogus_typo", "1");
             rt.forwardSystemProperties(props);
             int ignored = 0;
@@ -12339,6 +12344,41 @@ public final class HostCoreRuntimeTest {
             WorldQueryCodec.Policy pol = rt.worldQueryPolicy();
             checkEq(2, pol.maxConcurrent(), "i364: max_concurrent=2");
             check(pol.maxMspt() == 35.0 && pol.enabled(), "i364: max_mspt=35 enabled=true");
+            check(pol.featuresEnabled() && pol.featuresMaxConcurrent() == 2 && pol.featuresMaxQueued() == 12
+                && pol.featuresTimeoutMs() == 1500L && pol.featuresStructureRadius() == 6,
+                "i462: parsed features_* policy");
+            check(WorldQueryCodec.isFeaturesAllowed(pol), "i462: features allowed");
+            WorldQueryCodec.Policy defPol = WorldQueryCodec.Policy.defaults();
+            check(defPol.featuresEnabled() && defPol.featuresMaxConcurrent() == 1
+                && defPol.featuresMaxQueued() == 16 && defPol.featuresTimeoutMs() == 2_000L
+                && defPol.featuresStructureRadius() == 8,
+                "i462: default features_* policy");
+            java.util.Properties clampProps = new java.util.Properties();
+            clampProps.setProperty("marrow.worldgen_preview.features_enabled", "false");
+            clampProps.setProperty("marrow.worldgen_preview.features_max_concurrent", "99");
+            clampProps.setProperty("marrow.worldgen_preview.features_max_queued", "-5");
+            clampProps.setProperty("marrow.worldgen_preview.features_timeout_ms", "10");
+            clampProps.setProperty("marrow.worldgen_preview.features_structure_radius", "42");
+            List<String> warns = new ArrayList<>();
+            WorldQueryCodec.Policy clamped = WorldQueryCodec.Policy.fromProperties(clampProps, warns::add);
+            check(!clamped.featuresEnabled() && clamped.featuresMaxConcurrent() == 4
+                && clamped.featuresMaxQueued() == 0 && clamped.featuresTimeoutMs() == 50L
+                && clamped.featuresStructureRadius() == 8 && warns.size() == 4,
+                "i462: clamped features_* policy");
+            check(!WorldQueryCodec.isFeaturesAllowed(clamped), "i462: features disabled when false");
+            check(!WorldQueryCodec.isFeaturesAllowed(new WorldQueryCodec.Policy(1, 35.0, true, true, 1, 0, 500L, 8)),
+                "i462: features disabled when max_queued=0");
+            check(!WorldQueryCodec.isFeaturesAllowed(new WorldQueryCodec.Policy(1, 35.0, false, true, 1, 8, 500L, 8)),
+                "i462: features disabled when preview.enabled=false");
+            java.util.Properties badProps = new java.util.Properties();
+            badProps.setProperty("marrow.worldgen_preview.features_enabled", "maybe");
+            badProps.setProperty("marrow.worldgen_preview.features_timeout_ms", "999999");
+            badProps.setProperty("marrow.worldgen_preview.features_max_queued", "nope");
+            warns.clear();
+            WorldQueryCodec.Policy badPol = WorldQueryCodec.Policy.fromProperties(badProps, warns::add);
+            check(badPol.featuresEnabled() && badPol.featuresTimeoutMs() == 30_000L
+                && badPol.featuresMaxQueued() == 16 && warns.size() == 3,
+                "i462: malformed features_* values warn and fall back/clamp");
             check(!WorldQueryCodec.shouldPauseTerrain(35.0, pol), "i364: 35.0 ms not paused");
             check(WorldQueryCodec.shouldPauseTerrain(35.01, pol), "i364: >35 ms paused");
             check(WorldQueryCodec.shouldPauseTerrain(Double.NaN, pol), "i364: NaN paused");
@@ -12410,7 +12450,22 @@ public final class HostCoreRuntimeTest {
         check(!WorldQueryCodec.isValidTerrainSampleReq(Integer.MAX_VALUE, 0, 0, 1, 2, 1, 0), "i364: x overflow rejected");
         check(WorldQueryCodec.isValidTerrainSampleReq(-5, 7, 1, 1, 16, 16, 0), "i364: detail=1 16x16 valid");
         check(!WorldQueryCodec.isValidTerrainSampleReq(0, 0, 1, 2, 16, 16, 0), "i364: detail=1 step 2 rejected");
-        check(!WorldQueryCodec.isValidTerrainSampleReq(0, 0, 2, 1, 16, 16, 0), "i364: detail=2 rejected");
+        checkEq(2, WorldQueryCodec.DETAIL_FEATURES, "i462: DETAIL_FEATURES == 2");
+        check(WorldQueryCodec.isValidTerrainSampleReq(0, 0, 2, 1, 16, 16, 0), "i462: detail=2 16x16 valid");
+        check(WorldQueryCodec.isValidTerrainSampleReq(
+            WorldQueryCodec.FEATURES_MIN_CHUNK_COORD, WorldQueryCodec.FEATURES_MAX_CHUNK_COORD, 2, 1, 16, 16, 0),
+            "i462: detail=2 halo boundary valid");
+        check(!WorldQueryCodec.isValidTerrainSampleReq(
+            WorldQueryCodec.FEATURES_MIN_CHUNK_COORD - 1, 0, 2, 1, 16, 16, 0),
+            "i462: detail=2 min halo overflow rejected");
+        check(!WorldQueryCodec.isValidTerrainSampleReq(
+            0, WorldQueryCodec.FEATURES_MAX_CHUNK_COORD + 1, 2, 1, 16, 16, 0),
+            "i462: detail=2 max halo overflow rejected");
+        check(!WorldQueryCodec.isValidTerrainSampleReq(0, 0, 2, 2, 16, 16, 0), "i462: detail=2 step 2 rejected");
+        check(!WorldQueryCodec.isValidTerrainSampleReq(0, 0, 2, 1, 8, 16, 0), "i462: detail=2 8x16 rejected");
+        check(WorldQueryCodec.isValidTerrainSampleReq(-5, 7, 2, 1, 16, 16, WorldQueryCodec.TERRAIN_FLAG_SKIP_VANILLA),
+            "i462: SKIP_VANILLA accepted for detail=2");
+        check(!WorldQueryCodec.isValidTerrainSampleReq(0, 0, 3, 1, 16, 16, 0), "i462: detail=3 rejected");
         check(WorldQueryCodec.isValidTerrainSampleReq(0, 0, 0, 4, 8, 8, WorldQueryCodec.TERRAIN_FLAG_SKIP_VANILLA),
             "i365: SKIP_VANILLA flag accepted for detail=0");
         check(WorldQueryCodec.isValidTerrainSampleReq(-5, 7, 1, 1, 16, 16, WorldQueryCodec.TERRAIN_FLAG_SKIP_VANILLA),
@@ -12569,6 +12624,42 @@ public final class HostCoreRuntimeTest {
         q.finish(p2);
         checkEq(0, q.queuedSize(), "i363: queue empty");
         checkEq(0, q.runningSize(), "i363: running empty");
+
+        // 6. DETAIL_FEATURES heap isolation, active cap (queued + running), and cancel accounting.
+        WorldQueryCodec.QueryQueue<String> fq = new WorldQueryCodec.QueryQueue<>(8, 8);
+        check(fq.offer(100L, 1, WorldQueryCodec.KIND_TERRAIN_SAMPLE, 1, true, 0, "f0") == null,
+            "i462: maxFeaturesActive=0 rejects");
+        check(fq.offer(101L, 1, WorldQueryCodec.KIND_SAVED_CHUNK, 1, true, 2, "bad-kind") == null,
+            "i462: features flag requires KIND_TERRAIN_SAMPLE");
+        check(fq.offer(102L, 1, WorldQueryCodec.KIND_TERRAIN_SAMPLE, 1, true, 2, "f1") != null, "i462: offer f1");
+        check(fq.offer(103L, 2, WorldQueryCodec.KIND_TERRAIN_SAMPLE, 2, true, 2, "f2") != null, "i462: offer f2");
+        check(fq.offer(104L, 1, WorldQueryCodec.KIND_TERRAIN_SAMPLE, 0, true, 2, "f3") == null,
+            "i462: maxFeaturesActive=2 rejects 3rd");
+        check(fq.offer(105L, 1, WorldQueryCodec.KIND_TERRAIN_SAMPLE, 50, "fast-low") != null,
+            "i462: fast terrain still accepted when features cap is full");
+        checkEq(2, fq.featuresActiveSize(), "i462: 2 active features");
+        checkEq(2, fq.featuresQueuedSize(), "i462: 2 queued features");
+        // pauseFeatures=true lets fast terrain (prio 50) run ahead of features (prio 1).
+        WorldQueryCodec.QueuedTask<String> fpFast = fq.pollNext(false, true, false);
+        check(fpFast != null && fpFast.id() == 105L && !fpFast.isFeatures(),
+            "i462: pauseFeatures skips features without stalling fast terrain");
+        fq.finish(fpFast);
+        check(fq.pollNext(false, true, false) == null, "i462: only features left while pauseFeatures -> null");
+        WorldQueryCodec.QueuedTask<String> fp1 = fq.pollNext(false, false, false);
+        check(fp1 != null && fp1.id() == 102L && fp1.isFeatures(), "i462: features dequeues when unpaused");
+        // Running f1 still counts toward featuresActive.
+        checkEq(2, fq.featuresActiveSize(), "i462: running + queued == 2");
+        check(fq.offer(106L, 1, WorldQueryCodec.KIND_TERRAIN_SAMPLE, 0, true, 2, "f4") == null,
+            "i462: running feature counts against cap");
+        // cancelAll drops queued f2 (active -> 1) while keeping running f1 accounted until finish.
+        fq.cancelAll();
+        checkEq(0, fq.featuresQueuedSize(), "i462: cancelAll clears queued features");
+        checkEq(1, fq.featuresActiveSize(), "i462: cancelAll retains running feature count");
+        fq.finish(fp1);
+        checkEq(0, fq.featuresActiveSize(), "i462: finish releases running feature count");
+        check(fq.offer(107L, 1, WorldQueryCodec.KIND_TERRAIN_SAMPLE, 1, true, 1, "f5") != null, "i462: offer f5");
+        check(fq.cancel(107L, 1), "i462: cancel queued f5");
+        checkEq(0, fq.featuresActiveSize(), "i462: cancel queued releases feature count");
     }
 
     private static void testIssue361ChunkSnapshotCodecAndIngestFlags() {
@@ -12648,6 +12739,25 @@ public final class HostCoreRuntimeTest {
         rejected = false;
         try { ChunkSnapshotCodec.validate(badPal4, 0, badPal4.length); } catch (IllegalArgumentException e) { rejected = true; }
         check(rejected, "i361: rejects OOB PAL4 index");
+
+        // #462: ACCURACY_FEATURES (4) accepted; 5 rejected on both encode and validate.
+        checkEq(4, ChunkSnapshotCodec.ACCURACY_FEATURES, "i462: ACCURACY_FEATURES == 4");
+        byte[] featEnc = enc.encodeColumn(
+            ChunkSnapshotCodec.FLAG_PREVIEW_ONLY, 0, -2, 3, (short) -4,
+            6, ChunkSnapshotCodec.ACCURACY_FEATURES, 0, new ChunkSnapshotCodec.SectionData[0]);
+        ChunkSnapshotCodec.Header featHdr = ChunkSnapshotCodec.validate(featEnc, 0, featEnc.length);
+        checkEq(ChunkSnapshotCodec.ACCURACY_FEATURES, featHdr.accuracy(), "i462: MCS1 accuracy 4 round-trip");
+        checkEq(ChunkSnapshotCodec.FLAG_PREVIEW_ONLY, featHdr.flags(), "i462: MCS1 PREVIEW_ONLY");
+        byte[] badAcc = featEnc.clone();
+        badAcc[25] = 5;
+        rejected = false;
+        try { ChunkSnapshotCodec.validate(badAcc, 0, badAcc.length); } catch (IllegalArgumentException e) { rejected = true; }
+        check(rejected, "i462: rejects MCS1 accuracy 5 on validate");
+        rejected = false;
+        try {
+            ChunkSnapshotCodec.writeHeader(new byte[32], 0, 0, 0, 0, 0, (short) 0, 0, 0, 5, 0);
+        } catch (IllegalArgumentException e) { rejected = true; }
+        check(rejected, "i462: rejects MCS1 accuracy 5 on writeHeader");
 
         // Verify packFlags rejects bits outside FLAG_META_MASK and accepts bits 13..15.
         int packed = ChunkIngestBridge.packFlags(

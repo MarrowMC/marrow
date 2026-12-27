@@ -38,7 +38,7 @@ pub const WQ_KIND_REGIONS: u8 = 1u8
 pub const WQ_KIND_REGION_MASK: u8 = 2u8
 /// `WorldQueryDone.kind`: `saved_chunk_req` (`MCS1` v1 column snapshot).
 pub const WQ_KIND_SAVED_CHUNK: u8 = 3u8
-/// `WorldQueryDone.kind`: `terrain_sample_req` (`MTS1` for `detail = 0`, `MCS1` for `detail = 1`).
+/// `WorldQueryDone.kind`: `terrain_sample_req` (`MTS1` for `detail = 0`, `MCS1` for `detail = 1 | 2`).
 pub const WQ_KIND_TERRAIN_SAMPLE: u8 = 4u8
 
 /// `WorldQueryDone.status`: query completed successfully.
@@ -70,6 +70,10 @@ pub const SAVED_FLAG_VALID_MASK: u32 =
 pub const TERRAIN_DETAIL_FAST_GRID: u8 = 0u8
 /// `TerrainSampleReq.detail`: throwaway `ProtoChunk` `buildTerrain` (no features) returning `MCS1`.
 pub const TERRAIN_DETAIL_TERRAIN: u8 = 1u8
+/// `TerrainSampleReq.detail`: opt-in isolated scratch `WorldGenRegion` `ChunkStatus.FEATURES`
+/// preview returning `MCS1` with `MCS1_FLAG_PREVIEW_ONLY` and `MCS1_ACCURACY_FEATURES` (`4`).
+/// Servers may cap or disable this level via `marrow.worldgen_preview.features_*` properties.
+pub const TERRAIN_DETAIL_FEATURES: u8 = 2u8
 /// Bitmask of all valid `TerrainSampleReq.flags` bits (currently `0`; reserved bits must be zero).
 pub const TERRAIN_SAMPLE_FLAG_VALID_MASK: u32 = 0u32
 
@@ -77,6 +81,13 @@ pub const TERRAIN_SAMPLE_FLAG_VALID_MASK: u32 = 0u32
 pub const TERRAIN_MIN_CHUNK_COORD: i32 = -134217728i32
 /// Maximum valid chunk coordinate for `TERRAIN_DETAIL_TERRAIN` (`cx * 16 + 15` fits in `i32`).
 pub const TERRAIN_MAX_CHUNK_COORD: i32 = 134217727i32
+/// Scratch structure-start halo radius in chunks for `TERRAIN_DETAIL_FEATURES` (`8`, matching
+/// Minecraft 26.4.1 `ChunkStatus.MAX_STRUCTURE_DISTANCE`).
+pub const TERRAIN_FEATURES_HALO_RADIUS: i32 = 8i32
+/// Minimum valid chunk coordinate for `TERRAIN_DETAIL_FEATURES` (`(cx - 8) * 16` fits in `i32`).
+pub const TERRAIN_FEATURES_MIN_CHUNK_COORD: i32 = -134217720i32
+/// Maximum valid chunk coordinate for `TERRAIN_DETAIL_FEATURES` (`(cx + 8) * 16 + 15` fits in `i32`).
+pub const TERRAIN_FEATURES_MAX_CHUNK_COORD: i32 = 134217719i32
 
 /// Byte length of a `saved_region_mask_req` presence bitmask (`128` bytes = `1,024` chunks).
 pub const WQ_REGION_MASK_BYTES: u64 = wire.MWQ1_REGION_MASK_BYTES
@@ -88,6 +99,8 @@ pub const WQ_MAX_PAYLOAD_BYTES: u64 = wire.MWQ1_MAX_PAYLOAD_BYTES
 pub const WQ_MAX_QUEUED_PER_MOD: u32 = 256u32
 /// Maximum queued/in-flight world queries across all mods (`512`).
 pub const WQ_MAX_QUEUED_GLOBAL: u32 = 512u32
+/// Default maximum queued/in-flight `TERRAIN_DETAIL_FEATURES` queries on the server (`16`).
+pub const WQ_DEFAULT_MAX_FEATURES_QUEUED: u32 = 16u32
 /// Maximum unclaimed completed result bytes retained per mod (`64 MiB`).
 pub const WQ_MAX_UNCLAIMED_BYTES_PER_MOD: u64 = 64u64 * 1024u64 * 1024u64
 /// Maximum `WorldQueryDone` records returned by one `world_query_poll` vtable call (`256`).
@@ -122,7 +135,7 @@ pub struct WorldQueryDone {
     pub kind: u8
     /// Completion status (`WQ_STATUS_*`, `0..=6`).
     pub status: u8
-    /// `ChunkStatus.getIndex()` for `SavedChunk` and `TERRAIN_DETAIL_TERRAIN` (`0` otherwise).
+    /// `ChunkStatus.getIndex()` for `SavedChunk`, `TERRAIN_DETAIL_TERRAIN`, and `TERRAIN_DETAIL_FEATURES` (`0` otherwise).
     pub chunk_status: u8
     /// `MCS1_ACCURACY_*` / `MTS1_ACCURACY_*` for chunk and terrain payloads (`0` otherwise).
     pub accuracy: u8
@@ -140,23 +153,26 @@ pub struct WorldQueryDone {
 ///
 /// For `TERRAIN_DETAIL_FAST_GRID` (`0`), `origin_x`/`origin_z` are block coordinates,
 /// `step` is `1 | 2 | 4 | 8 | 16`, and `count_x * count_z <= 1024` (both `>= 1`).
-/// For `TERRAIN_DETAIL_TERRAIN` (`1`), `origin_x`/`origin_z` are chunk coordinates `(cx, cz)`,
-/// and `step = 1`, `count_x = 16`, `count_z = 16`. `detail > 1` is rejected with `0`.
+/// For `TERRAIN_DETAIL_TERRAIN` (`1`) and `TERRAIN_DETAIL_FEATURES` (`2`), `origin_x`/`origin_z`
+/// are chunk coordinates `(cx, cz)`, and `step = 1`, `count_x = 16`, `count_z = 16`.
+/// `TERRAIN_DETAIL_FEATURES` reserves an 8-chunk halo inside `i32` block coordinates
+/// (`TERRAIN_FEATURES_MIN_CHUNK_COORD..=TERRAIN_FEATURES_MAX_CHUNK_COORD`).
+/// `detail > 2` is rejected with `0`.
 @derive(Copy, Eq)
 pub struct TerrainSampleReq {
     /// Target dimension ID (`0` overworld, `-1` nether, `1` end, or custom ID).
     pub dim: i32
-    /// Origin block X (`detail = 0`) or chunk X (`detail = 1`).
+    /// Origin block X (`detail = 0`) or chunk X (`detail = 1 | 2`).
     pub origin_x: i32
-    /// Origin block Z (`detail = 0`) or chunk Z (`detail = 1`).
+    /// Origin block Z (`detail = 0`) or chunk Z (`detail = 1 | 2`).
     pub origin_z: i32
-    /// Detail level (`TERRAIN_DETAIL_FAST_GRID = 0` or `TERRAIN_DETAIL_TERRAIN = 1`).
+    /// Detail level (`TERRAIN_DETAIL_FAST_GRID = 0`, `TERRAIN_DETAIL_TERRAIN = 1`, or `TERRAIN_DETAIL_FEATURES = 2`).
     pub detail: u8
-    /// Horizontal sample stride in blocks (`1 | 2 | 4 | 8 | 16`, or `1` for `detail = 1`).
+    /// Horizontal sample stride in blocks (`1 | 2 | 4 | 8 | 16`, or `1` for `detail = 1 | 2`).
     pub step: u8
-    /// Sample count along X (`1..=255`, or `16` for `detail = 1`).
+    /// Sample count along X (`1..=255`, or `16` for `detail = 1 | 2`).
     pub count_x: u8
-    /// Sample count along Z (`1..=255`, or `16` for `detail = 1`).
+    /// Sample count along Z (`1..=255`, or `16` for `detail = 1 | 2`).
     pub count_z: u8
     /// Reserved flags (must be `0`).
     pub flags: u32
@@ -298,7 +314,7 @@ pub fn mts1_sample_empty() -> Mts1Sample {
 }
 
 /// Returns `true` when `req` satisfies the `WorldRead.terrain_sample_req` contract.
-/// Rejects `detail > 1`, invalid strides/dimensions, unknown flags, and coordinate overflow.
+/// Rejects `detail > 2`, invalid strides/dimensions, unknown flags, and coordinate overflow.
 @budget(max_heap_allocs: 0)
 pub fn terrain_sample_req_is_valid(req: TerrainSampleReq) -> bool {
     if (req.flags & (~TERRAIN_SAMPLE_FLAG_VALID_MASK)) != 0u32 {
@@ -322,6 +338,15 @@ pub fn terrain_sample_req_is_valid(req: TerrainSampleReq) -> bool {
             && req.origin_x <= TERRAIN_MAX_CHUNK_COORD
             && req.origin_z >= TERRAIN_MIN_CHUNK_COORD
             && req.origin_z <= TERRAIN_MAX_CHUNK_COORD
+    }
+    if req.detail == TERRAIN_DETAIL_FEATURES {
+        if req.step != 1u8 || req.count_x != 16u8 || req.count_z != 16u8 {
+            return false
+        }
+        return req.origin_x >= TERRAIN_FEATURES_MIN_CHUNK_COORD
+            && req.origin_x <= TERRAIN_FEATURES_MAX_CHUNK_COORD
+            && req.origin_z >= TERRAIN_FEATURES_MIN_CHUNK_COORD
+            && req.origin_z <= TERRAIN_FEATURES_MAX_CHUNK_COORD
     }
     false
 }
@@ -747,6 +772,10 @@ pub struct SimWorldQueryState {
     pub max_queued: u32
     /// Maximum unclaimed completed payload bytes (defaults to `WQ_MAX_UNCLAIMED_BYTES_PER_MOD`).
     pub budget_bytes: u64
+    /// Whether `TERRAIN_DETAIL_FEATURES` queries are allowed (defaults to `true`).
+    pub features_enabled: bool
+    /// Maximum queued `TERRAIN_DETAIL_FEATURES` queries (defaults to `WQ_DEFAULT_MAX_FEATURES_QUEUED`).
+    pub max_features_queued: u32
     /// Current retained payload bytes across `done` and `unclaimed`.
     pub bytes: u64
     /// Pending queries waiting to be popped or completed by test code.
@@ -763,6 +792,8 @@ pub fn sim_world_query_state_new() -> SimWorldQueryState {
         next_id: 1u64
         max_queued: WQ_MAX_QUEUED_PER_MOD
         budget_bytes: WQ_MAX_UNCLAIMED_BYTES_PER_MOD
+        features_enabled: true
+        max_features_queued: WQ_DEFAULT_MAX_FEATURES_QUEUED
         bytes: 0u64
         queued: []
         done: []
@@ -887,10 +918,54 @@ pub fn sim_wq_saved_chunk_in(
     sim_wq_enqueue(mut ws, WQ_KIND_SAVED_CHUNK, dim, cx, cz, min_status, 0u8, 0u8, 0u8, flags, priority)
 }
 
+priv fn sim_wq_queued_features_count(ws: SimWorldQueryState) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ws.queued.len() {
+        if ws.queued[i].kind == WQ_KIND_TERRAIN_SAMPLE && ws.queued[i].param0 == TERRAIN_DETAIL_FEATURES {
+            n += 1u64
+        }
+        i += 1u64
+    }
+    n
+}
+
 /// Enqueues a simulated `terrain_sample_req` on `ws` (returns `0` on invalid request or when full).
+/// When `req.detail == TERRAIN_DETAIL_FEATURES` and the simulated server policy disables or caps
+/// it, completes the assigned ID immediately with `WQ_STATUS_ERR` (matching host `MWQ1` rejection
+/// with no fallback to `TERRAIN_DETAIL_TERRAIN`).
 pub fn sim_wq_terrain_sample_in(mut ws: SimWorldQueryState, req: TerrainSampleReq) -> u64 {
     if !terrain_sample_req_is_valid(req) {
         return 0u64
+    }
+    if req.detail == TERRAIN_DETAIL_FEATURES
+        && (!ws.features_enabled || sim_wq_queued_features_count(ws) >= ws.max_features_queued.to_u64())
+    {
+        if ws.queued.len() >= ws.max_queued.to_u64() || ws.bytes >= ws.budget_bytes {
+            return 0u64
+        }
+        if ws.next_id == 0u64 {
+            ws.next_id = 1u64
+        }
+        let id: u64 = ws.next_id
+        if id == std.u64.MAX {
+            return 0u64
+        }
+        ws.next_id = id + 1u64
+        ws.done.push(SimDoneWorldQuery {
+            meta: WorldQueryDone {
+                id: id
+                kind: WQ_KIND_TERRAIN_SAMPLE
+                status: WQ_STATUS_ERR
+                chunk_status: 0u8
+                accuracy: 0u8
+                len: 0u32
+                aux: 0u32
+                flags: 0u32
+            }
+            payload: []
+        })
+        return id
     }
     sim_wq_enqueue(
         mut ws,
@@ -1101,6 +1176,18 @@ pub fn sim_world_query_set_limits(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
         st.world_queries.max_queued = max_queued
         st.world_queries.budget_bytes = budget_bytes
+    })
+}
+
+/// Overrides the simulated `TERRAIN_DETAIL_FEATURES` enable flag and queue cap on `SimHost`.
+pub fn sim_world_query_set_features_policy(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    enabled: bool,
+    max_features_queued: u32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.world_queries.features_enabled = enabled
+        st.world_queries.max_features_queued = max_features_queued
     })
 }
 

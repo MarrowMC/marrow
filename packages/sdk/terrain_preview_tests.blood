@@ -126,6 +126,34 @@ test "issue_365_terrain_preview_codecs_validation_and_zero_alloc" {
     wire.put_u16_le(mut mcs, 6u64, MCS1_FLAG_PREVIEW_ONLY)
     assert terrain_preview_validate_output(req_mcs, mcs)
 
+    // TERRAIN_DETAIL_FEATURES accepts valid MCS1 (including MCS1_ACCURACY_FEATURES = 4)
+    // and rejects forbidden flags, bad stride/dims, and detail > 2.
+    let mcs_feat: [u8; 32] = [0u8; 32]
+    assert wire.mcs1_write_header(
+        mut mcs_feat,
+        MCS1_FLAG_PREVIEW_ONLY,
+        0i32,
+        3i32,
+        -4i32,
+        -4i16,
+        0u16,
+        6u8,
+        MCS1_ACCURACY_FEATURES,
+        0u32,
+    )
+    let req_feat: TerrainPreviewReq = req_mcs
+    req_feat.detail = TERRAIN_DETAIL_FEATURES
+    assert terrain_preview_validate_output(req_feat, mcs_feat)
+    wire.put_u16_le(mut mcs_feat, 6u64, MCS1_FLAG_PREVIEW_ONLY | MCS1_FLAG_FROM_LOADED)
+    assert !terrain_preview_validate_output(req_feat, mcs_feat)
+    wire.put_u16_le(mut mcs_feat, 6u64, MCS1_FLAG_PREVIEW_ONLY)
+    let req_feat_bad_step: TerrainPreviewReq = req_feat
+    req_feat_bad_step.step = 2u8
+    assert !terrain_preview_validate_output(req_feat_bad_step, mcs_feat)
+    let req_bad_detail: TerrainPreviewReq = req_feat
+    req_bad_detail.detail = 3u8
+    assert !terrain_preview_validate_output(req_bad_detail, mcs_feat)
+
     // Config limit checks.
     assert terrain_preview_cfg_is_valid(0u32, 0u64, 0u64)
     assert terrain_preview_cfg_is_valid(PREVIEW_CFG_FLAG_REPLACE_DIM, 64u64, 16384u64)

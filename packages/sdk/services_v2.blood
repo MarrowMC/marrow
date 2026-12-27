@@ -4044,8 +4044,12 @@ pub shareable service WorldRead {
     ///
     /// `TERRAIN_DETAIL_FAST_GRID` (`0`) returns `MTS1` v1 (`MTS1_FLAG_PREVIEW_ONLY`,
     /// `accuracy = 1`); `TERRAIN_DETAIL_TERRAIN` (`1`, `origin_x/z = cx/cz`, `step = 1`,
-    /// `count_x = count_z = 16`) returns `MCS1` v1 (`MCS1_FLAG_PREVIEW_ONLY`, `accuracy = 2`).
-    /// `detail > 1` and invalid parameters return `0` (`DETAIL_FEATURES` is deferred).
+    /// `count_x = count_z = 16`) returns `MCS1` v1 (`MCS1_FLAG_PREVIEW_ONLY`, `accuracy = 2`);
+    /// opt-in `TERRAIN_DETAIL_FEATURES` (`2`, same `16x16` chunk shape with an 8-chunk halo margin)
+    /// runs `ChunkStatus.FEATURES` inside an isolated scratch `WorldGenRegion` and returns `MCS1`
+    /// v1 (`MCS1_FLAG_PREVIEW_ONLY`, `MCS1_ACCURACY_FEATURES = 4`), or `WQ_STATUS_ERR` when
+    /// disabled, capped, or timed out by `marrow.worldgen_preview.features_*` (never falling back).
+    /// `detail > 2` and invalid parameters return `0`.
     /// Server-only (`SVC_ERR_DENIED` on `.Client` hooks and remote clients).
     fn terrain_sample_req(req: TerrainSampleReq) -> u64
     /// Returns the deterministic `config_hash`, active `terrain_preview: true` provider count,

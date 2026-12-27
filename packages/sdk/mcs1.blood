@@ -58,6 +58,8 @@ pub const MCS1_ACCURACY_BASE_NOISE: u8 = wire.MCS1_ACCURACY_BASE_NOISE
 pub const MCS1_ACCURACY_TERRAIN_NO_FEATURES: u8 = wire.MCS1_ACCURACY_TERRAIN_NO_FEATURES
 /// `MCS1` `accuracy`: chunk read from saved region storage on disk (`3`).
 pub const MCS1_ACCURACY_SAVED_DISK: u8 = wire.MCS1_ACCURACY_SAVED_DISK
+/// `MCS1` `accuracy`: ephemeral terrain preview decorated through `ChunkStatus.FEATURES` (`4`).
+pub const MCS1_ACCURACY_FEATURES: u8 = wire.MCS1_ACCURACY_FEATURES
 /// Minecraft 26.4.1 `ChunkStatus.FULL.getIndex()` (`10`).
 pub const MCS1_STATUS_FULL: u8 = wire.MCS1_STATUS_FULL
 
@@ -298,7 +300,7 @@ pub enum Mcs1Error {
     InvalidFlags,
     /// Header `section_count` exceeded `MCS1_MAX_SECTIONS` (`256`).
     TooManySections,
-    /// Header `accuracy` was outside `0..=3`.
+    /// Header `accuracy` was outside `0..=4`.
     InvalidAccuracy,
     /// Header `reserved` field was non-zero.
     InvalidReserved,
@@ -871,7 +873,7 @@ pub fn Mcs1Reader.open_header(buf: [u8]) -> Result<Mcs1Header, Mcs1Error> {
     }
     let status: u8 = buf[24u64]
     let accuracy: u8 = buf[25u64]
-    if accuracy > MCS1_ACCURACY_SAVED_DISK {
+    if accuracy > MCS1_ACCURACY_FEATURES {
         return .Err(.InvalidAccuracy)
     }
     if wire.get_u16_le(buf, 26u64) != 0u16 {
