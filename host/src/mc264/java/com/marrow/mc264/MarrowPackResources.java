@@ -97,6 +97,107 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
     static byte[] builtinBlockGrayscaleFsh() {
         return BLOCK_GRAYSCALE_FSH_BYTES.clone();
     }
+
+    /** Built-in 16x16 pixel-art GUI sprite ({@code marrow:icon/workbench}) for the dev-mode title-screen button. */
+    static final String WORKBENCH_ICON_PNG_PATH = "textures/gui/sprites/icon/workbench.png";
+    private static final String[] WORKBENCH_ICON_ROWS = {
+        "................",
+        "........###.....",
+        ".......#HHM#....",
+        "......#HM##..#..",
+        "......#HM#..#H#.",
+        "......#HMM##HM#.",
+        "......#HMMMMS##.",
+        ".....#HMMSSS#...",
+        "....#HMS####....",
+        "...#HMS#........",
+        "..#HRr#.........",
+        ".#HRr#..........",
+        ".#Rr#...........",
+        ".#Mr#...........",
+        "..##............",
+        "................",
+    };
+    private static final byte[] WORKBENCH_ICON_PNG_BYTES = encodeWorkbenchIconPng();
+
+    static boolean matchesBuiltinWorkbenchIconPrefix(String prefix) {
+        if (prefix == null || prefix.isEmpty()) return true;
+        String p = prefix.endsWith("/") ? prefix : prefix + "/";
+        return WORKBENCH_ICON_PNG_PATH.startsWith(p) || WORKBENCH_ICON_PNG_PATH.equals(prefix);
+    }
+
+    static byte[] builtinWorkbenchIconPng() {
+        return WORKBENCH_ICON_PNG_BYTES.clone();
+    }
+
+    private static byte[] encodeWorkbenchIconPng() {
+        final int w = 16;
+        final int h = 16;
+        byte[] raw = new byte[h * (1 + w * 4)];
+        int o = 0;
+        for (int y = 0; y < h; y++) {
+            raw[o++] = 0; // PNG filter type 0 (None)
+            String row = WORKBENCH_ICON_ROWS[y];
+            for (int x = 0; x < w; x++) {
+                int rgba = switch (row.charAt(x)) {
+                    case '#' -> 0x1A1B20FF; // 1px dark outline
+                    case 'H' -> 0xF0F3F8FF; // top-left iron highlight
+                    case 'M' -> 0xC2C8D2FF; // mid iron
+                    case 'S' -> 0x767E8CFF; // bottom-right iron shade
+                    case 'R' -> 0xC83E46FF; // crimson grip highlight
+                    case 'r' -> 0x8A232BFF; // crimson grip shade
+                    default -> 0x00000000;
+                };
+                raw[o++] = (byte) (rgba >>> 24);
+                raw[o++] = (byte) (rgba >>> 16);
+                raw[o++] = (byte) (rgba >>> 8);
+                raw[o++] = (byte) rgba;
+            }
+        }
+        java.io.ByteArrayOutputStream idatBuf = new java.io.ByteArrayOutputStream(256);
+        java.util.zip.Deflater def = new java.util.zip.Deflater(java.util.zip.Deflater.BEST_COMPRESSION);
+        try {
+            def.setInput(raw);
+            def.finish();
+            byte[] tmp = new byte[256];
+            while (!def.finished()) {
+                int n = def.deflate(tmp);
+                idatBuf.write(tmp, 0, n);
+            }
+        } finally {
+            def.end();
+        }
+        byte[] ihdr = new byte[13];
+        ihdr[3] = (byte) w;
+        ihdr[7] = (byte) h;
+        ihdr[8] = 8; // 8-bit depth
+        ihdr[9] = 6; // RGBA
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(384);
+        out.writeBytes(new byte[] { (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A });
+        writePngChunk(out, "IHDR", ihdr);
+        writePngChunk(out, "IDAT", idatBuf.toByteArray());
+        writePngChunk(out, "IEND", new byte[0]);
+        return out.toByteArray();
+    }
+
+    private static void writePngChunk(java.io.ByteArrayOutputStream out, String type, byte[] data) {
+        byte[] tb = type.getBytes(StandardCharsets.US_ASCII);
+        int len = data.length;
+        out.write((len >>> 24) & 0xFF);
+        out.write((len >>> 16) & 0xFF);
+        out.write((len >>> 8) & 0xFF);
+        out.write(len & 0xFF);
+        out.writeBytes(tb);
+        out.writeBytes(data);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(tb);
+        crc.update(data);
+        long c = crc.getValue();
+        out.write((int) ((c >>> 24) & 0xFF));
+        out.write((int) ((c >>> 16) & 0xFF));
+        out.write((int) ((c >>> 8) & 0xFF));
+        out.write((int) (c & 0xFF));
+    }
     private static final class BuiltinSources {
         static final PackSource OPTIONAL = PackSource.create(PackSource.BUILT_IN::decorate, false);
         static final PackSource AUTO = PackSource.create(PackSource.BUILT_IN::decorate, true);
@@ -162,9 +263,12 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
                 data = VirtualPackV2.translateConfiguredFeature264(legacy);
             }
         }
-        if (data == null && !serverData && BUILTIN_SHADER_NS.equals(id.getNamespace())
-            && BLOCK_GRAYSCALE_FSH_PATH.equals(path)) {
-            data = BLOCK_GRAYSCALE_FSH_BYTES;
+        if (data == null && !serverData && BUILTIN_SHADER_NS.equals(id.getNamespace())) {
+            if (BLOCK_GRAYSCALE_FSH_PATH.equals(path)) {
+                data = BLOCK_GRAYSCALE_FSH_BYTES;
+            } else if (WORKBENCH_ICON_PNG_PATH.equals(path)) {
+                data = WORKBENCH_ICON_PNG_BYTES;
+            }
         }
         if (data == null) {
             return null;
@@ -200,10 +304,18 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
                 out.accept(id, () -> new ByteArrayInputStream(data));
             }
         }
-        if (!serverData && BUILTIN_SHADER_NS.equals(namespace) && matchesBuiltinGrayscalePrefix(prefix)) {
-            Identifier sid = Identifier.tryBuild(BUILTIN_SHADER_NS, BLOCK_GRAYSCALE_FSH_PATH);
-            if (sid != null && readLayerResource(false, BUILTIN_SHADER_NS, BLOCK_GRAYSCALE_FSH_PATH) == null) {
-                out.accept(sid, () -> new ByteArrayInputStream(BLOCK_GRAYSCALE_FSH_BYTES));
+        if (!serverData && BUILTIN_SHADER_NS.equals(namespace)) {
+            if (matchesBuiltinGrayscalePrefix(prefix)) {
+                Identifier sid = Identifier.tryBuild(BUILTIN_SHADER_NS, BLOCK_GRAYSCALE_FSH_PATH);
+                if (sid != null && readLayerResource(false, BUILTIN_SHADER_NS, BLOCK_GRAYSCALE_FSH_PATH) == null) {
+                    out.accept(sid, () -> new ByteArrayInputStream(BLOCK_GRAYSCALE_FSH_BYTES));
+                }
+            }
+            if (matchesBuiltinWorkbenchIconPrefix(prefix)) {
+                Identifier wid = Identifier.tryBuild(BUILTIN_SHADER_NS, WORKBENCH_ICON_PNG_PATH);
+                if (wid != null && readLayerResource(false, BUILTIN_SHADER_NS, WORKBENCH_ICON_PNG_PATH) == null) {
+                    out.accept(wid, () -> new ByteArrayInputStream(WORKBENCH_ICON_PNG_BYTES));
+                }
             }
         }
         if (mapWg) {

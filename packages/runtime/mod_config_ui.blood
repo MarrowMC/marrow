@@ -298,10 +298,7 @@ priv fn rtw_open_builtin_config_screen(mut b: HostBridge) -> bool needs { sys.Sy
     }
     let over_vanilla_menu: bool = false
     if shown != 0u32 || b.screen_open {
-        let is_eligible_menu: bool = (shown & RT_MC_SCREEN_ALLOW_OVER_MENU) != 0u32
-            && (shown & RT_MC_SCREEN_MARROW) == 0u32
-            && (shown & RT_MC_SCREEN_CONTAINER) == 0u32
-        if !is_eligible_menu {
+        if !rt_mc_screen_is_eligible_over_menu(shown) {
             return false
         }
         over_vanilla_menu = true

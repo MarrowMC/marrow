@@ -162,11 +162,84 @@ public final class Mc264PillarTPr3Test {
         check(cfgAct != null && cfgAct.byteArg() == ScreenMetaCodec.FOLDER_CONFIG && cfgAct.text().isEmpty(),
             "FOLDER_CONFIG still decodes without modId");
 
+        // #1781 Option A: built-in 16x16 workbench icon PNG (18-JAR safe).
+        byte[] wbPng = MarrowPackResources.builtinWorkbenchIconPng();
+        check(wbPng.length > 64 && (wbPng[0] & 0xFF) == 0x89 && wbPng[1] == 'P' && wbPng[2] == 'N' && wbPng[3] == 'G',
+            "i1781: workbench icon PNG signature");
+        check(MarrowPackResources.matchesBuiltinWorkbenchIconPrefix("textures/gui/sprites"),
+            "i1781: matches gui/sprites atlas prefix");
+        check(MarrowPackResources.matchesBuiltinWorkbenchIconPrefix("textures/gui/sprites/icon"),
+            "i1781: matches gui/sprites/icon prefix");
+        check(!MarrowPackResources.matchesBuiltinWorkbenchIconPrefix("shaders/core"),
+            "i1781: does not match shaders/core");
+        try {
+            java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(wbPng));
+            check(img != null && img.getWidth() == 16 && img.getHeight() == 16, "i1781: 16x16 decoded PNG");
+            check((img.getRGB(0, 0) >>> 24) == 0 && (img.getRGB(15, 15) >>> 24) == 0, "i1781: transparent corners");
+            int opaque = 0;
+            int outline = 0xFF1A1B20;
+            boolean allEnclosed = true;
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 16; x++) {
+                    int argb = img.getRGB(x, y);
+                    if ((argb >>> 24) == 0) continue;
+                    opaque++;
+                    if (argb != outline) {
+                        if (x == 0 || y == 0 || x == 15 || y == 15
+                            || (img.getRGB(x - 1, y) >>> 24) == 0
+                            || (img.getRGB(x + 1, y) >>> 24) == 0
+                            || (img.getRGB(x, y - 1) >>> 24) == 0
+                            || (img.getRGB(x, y + 1) >>> 24) == 0) {
+                            allEnclosed = false;
+                        }
+                    }
+                }
+            }
+            check(opaque > 40 && allEnclosed, "i1781: crisp enclosed 1px outline (opaque=" + opaque + ")");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("i1781: failed to decode workbench icon PNG", ioe);
+        }
+
     }
 
     private static void testRuntimeScreenHooksAndBedInRange() {
         net.minecraft.SharedConstants.tryDetectVersion();
         net.minecraft.server.Bootstrap.bootStrap();
+        // #1781 Option A: Mc264ScreenHooks dev-mode gate, Locale.ROOT formatting, and MarrowPackResources serving.
+        ScreenMetaCodec.MenuButton loaderWb = new ScreenMetaCodec.MenuButton(
+            ScreenMetaCodec.LOADER_OWNER_SLOT, 1L, ScreenMetaCodec.TARGET_TITLE, ScreenMetaCodec.PLACE_ICON_ROW,
+            false, ScreenMetaCodec.BUILTIN_SCREEN_WORKBENCH, 0, "", "Workbench",
+            "Workbench: open the Mod Workbench", "marrow:icon/workbench", "", "");
+        ScreenMetaCodec.MenuButton loaderTl = new ScreenMetaCodec.MenuButton(
+            ScreenMetaCodec.LOADER_OWNER_SLOT, 2L, ScreenMetaCodec.TARGET_TITLE, ScreenMetaCodec.PLACE_ICON_ROW,
+            false, 0xFF02, 0, "", "Timeline", "", "", "", "");
+        ScreenMetaCodec.MenuButton modWb = new ScreenMetaCodec.MenuButton(
+            0, 3L, ScreenMetaCodec.TARGET_TITLE, ScreenMetaCodec.PLACE_ICON_ROW,
+            false, ScreenMetaCodec.BUILTIN_SCREEN_WORKBENCH, 0, "", "Workbench", "", "", "", "");
+        ScreenMetaCodec.MenuButton modNormal = new ScreenMetaCodec.MenuButton(
+            0, 4L, ScreenMetaCodec.TARGET_TITLE, ScreenMetaCodec.PLACE_ICON_ROW,
+            false, 0x0010, 0, "", "Cfg", "", "", "", "");
+        check(!Mc264ScreenHooks.shouldAcceptMenuButton(loaderWb, false), "i1781: loader wb blocked when !devMode");
+        check(Mc264ScreenHooks.shouldAcceptMenuButton(loaderWb, true), "i1781: loader wb allowed in devMode");
+        check(!Mc264ScreenHooks.shouldAcceptMenuButton(loaderTl, true), "i1781: loader 0xFF02 blocked even in devMode");
+        check(!Mc264ScreenHooks.shouldAcceptMenuButton(modWb, true), "i1781: mod 0xFF01 blocked even in devMode");
+        check(Mc264ScreenHooks.shouldAcceptMenuButton(modNormal, false), "i1781: mod normal button allowed");
+        check("0xFF01".equals(Mc264ScreenHooks.formatBuiltinScreenId(0xFF01)), "i1781: formatBuiltinScreenId");
+        {
+            var vp = new com.marrow.hostcore.VirtualPackV2(com.marrow.hostcore.HostAbi.MC_26_4_1);
+            var loc = new net.minecraft.server.packs.PackLocationInfo(
+                MarrowPackResources.PACK_ID, net.minecraft.network.chat.Component.literal("Marrow"),
+                net.minecraft.server.packs.repository.PackSource.BUILT_IN, java.util.Optional.empty());
+            var mpr = new MarrowPackResources(loc, vp);
+            var wid = net.minecraft.resources.Identifier.fromNamespaceAndPath("marrow", MarrowPackResources.WORKBENCH_ICON_PNG_PATH);
+            check(mpr.getNamespaces(net.minecraft.server.packs.PackType.CLIENT_RESOURCES).contains("marrow"), "i1781: marrow ns");
+            check(mpr.getResource(net.minecraft.server.packs.PackType.CLIENT_RESOURCES, wid) != null, "i1781: getResource serves workbench.png");
+            check(mpr.getResource(net.minecraft.server.packs.PackType.SERVER_DATA, wid) == null, "i1781: not served as server data");
+            java.util.List<String> listed = new java.util.ArrayList<>();
+            mpr.listResources(net.minecraft.server.packs.PackType.CLIENT_RESOURCES, "marrow", "textures/gui/sprites", (id, sup) -> listed.add(id.toString()));
+            check(listed.contains("marrow:textures/gui/sprites/icon/workbench.png"), "i1781: listResources includes workbench.png");
+        }
+
         // Null-safe guard on onCreateWorldMoreTabInit and isAllowOverMenuScreen.
         Mc264ScreenHooks.onCreateWorldMoreTabInit(null, null);
         check(!Mc264ScreenHooks.isAllowOverMenuScreen(null), "null not allowed over menu");

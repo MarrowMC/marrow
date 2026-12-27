@@ -86,6 +86,15 @@ pub const RT_MC_SCREEN_MARROW_SUSPENDED: u32 = 64u32
 /// `HF_MC_SCREEN_OPEN` bit 7: active vanilla screen is a suspendable text editor (chat, sign, book, anvil).
 pub const RT_MC_SCREEN_ALLOW_OVER_EDITOR: u32 = 128u32
 
+/// Returns `true` when `HF_MC_SCREEN_OPEN` word `shown` represents an eligible vanilla menu
+/// screen (title, pause, options, controls, create world) with no Marrow or container screen open.
+@budget(max_heap_allocs: 0)
+pub fn rt_mc_screen_is_eligible_over_menu(shown: u32) -> bool {
+    (shown & RT_MC_SCREEN_ALLOW_OVER_MENU) != 0u32
+        && (shown & RT_MC_SCREEN_MARROW) == 0u32
+        && (shown & RT_MC_SCREEN_CONTAINER) == 0u32
+}
+
 /// `CMD_OPEN_SCREEN` flag (with bit 0): allow opening over an eligible vanilla menu screen.
 pub const RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU: u16 = 64u16
 /// `CMD_OPEN_SCREEN` flag (with bit 0): pause singleplayer while `MarrowScreen` is open.
@@ -1279,9 +1288,7 @@ pub fn rtw_open_local_screen_ex(
     let over_vanilla_menu: bool = false
     let over_vanilla_editor: bool = false
     if shown != 0u32 || b.screen_open {
-        let is_eligible_menu: bool = (shown & RT_MC_SCREEN_ALLOW_OVER_MENU) != 0u32
-            && (shown & RT_MC_SCREEN_MARROW) == 0u32
-            && (shown & RT_MC_SCREEN_CONTAINER) == 0u32
+        let is_eligible_menu: bool = rt_mc_screen_is_eligible_over_menu(shown)
         let is_eligible_editor: bool = (flags & marrow.SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32
             && (shown & RT_MC_SCREEN_ALLOW_OVER_EDITOR) != 0u32
             && (shown & RT_MC_SCREEN_MARROW) == 0u32

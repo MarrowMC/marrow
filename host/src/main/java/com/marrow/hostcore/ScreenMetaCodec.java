@@ -141,6 +141,15 @@ public final class ScreenMetaCodec {
     public static final int MSC1_FRAME_BYTES = 36;
     /** First screen ID reserved for built-in runtime screens (never opened by a remote server). */
     public static final int BUILTIN_SCREEN_MIN = 0xFF00;
+    /** Owner slot used for loader-owned built-in menu buttons ({@code NO_ACTIVE_MOD_SLOT}). */
+    public static final int LOADER_OWNER_SLOT = -1;
+    /** Built-in Mod Workbench screen ID (the only built-in screen allowed on a loader menu button). */
+    public static final int BUILTIN_SCREEN_WORKBENCH = 0xFF01;
+
+    /** Returns {@code true} iff {@code screenId} is explicitly allowed for a loader-owned menu button. */
+    public static boolean isAllowedLoaderBuiltinScreen(int screenId) {
+        return screenId == BUILTIN_SCREEN_WORKBENCH;
+    }
 
     public static final int MUP1_MAGIC = 0x3150_554D; // "MUP1"
     public static final int MUP1_VERSION = 1;
@@ -343,7 +352,11 @@ public final class ScreenMetaCodec {
                 int openScreenId = bb.getShort() & 0xFFFF;
                 bb.getShort(); // pad1
                 int actionId = bb.getInt();
-                if (idHash == 0L || badge > 1 || openScreenId >= 0xFF00) yield null;
+                if (idHash == 0L || badge > 1) yield null;
+                if (openScreenId >= BUILTIN_SCREEN_MIN
+                    && !(ownerSlot == LOADER_OWNER_SLOT && isAllowedLoaderBuiltinScreen(openScreenId))) {
+                    yield null;
+                }
                 if (openScreenId == 0 && actionId == 0) yield null;
                 if (!isValidTargetPlacement(target, placement)) yield null;
                 String anchor = readStr(bb, MAX_MENU_STR_BYTES);

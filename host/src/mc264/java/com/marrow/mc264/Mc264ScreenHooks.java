@@ -18,6 +18,7 @@ import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Locale;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -511,8 +512,11 @@ public final class Mc264ScreenHooks {
             }
             switch (act.kind()) {
                 case ScreenMetaCodec.ACT_SET_MENU_BUTTON -> {
-                    upsertMenuButton(act.button());
-                    menuDirty = true;
+                    MenuButton mb = act.button();
+                    if (mb != null && shouldAcceptMenuButton(mb, rt.isDevMode())) {
+                        upsertMenuButton(mb);
+                        menuDirty = true;
+                    }
                 }
                 case ScreenMetaCodec.ACT_CLEAR_MENU_BUTTON -> {
                     if (MENU_BUTTONS.removeIf(b -> b.ownerSlot() == act.ownerSlot() && b.idHash() == act.idHash())) {
@@ -794,11 +798,33 @@ public final class Mc264ScreenHooks {
         return Identifier.tryParse(raw);
     }
 
+    /** Returns {@code true} when {@code spec} may be registered on this client (loader built-in buttons require dev mode). */
+    static boolean shouldAcceptMenuButton(MenuButton spec, boolean devMode) {
+        if (spec == null) return false;
+        if (spec.openScreenId() >= ScreenMetaCodec.BUILTIN_SCREEN_MIN) {
+            return devMode
+                && spec.ownerSlot() == ScreenMetaCodec.LOADER_OWNER_SLOT
+                && ScreenMetaCodec.isAllowedLoaderBuiltinScreen(spec.openScreenId());
+        }
+        return true;
+    }
+
+    /** Formats a built-in screen ID payload for {@link HostCoreRuntime#CTL_UI_OPEN_BUILTIN} using {@link Locale#ROOT}. */
+    static String formatBuiltinScreenId(int screenId) {
+        return String.format(Locale.ROOT, "0x%04X", screenId & 0xFFFF);
+    }
+
     private static void onMenuButtonPressed(Minecraft mc, MenuButton spec) {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null) return;
         HostCoreRuntime rt = ad.runtimeInstance();
         if (rt == null || !rt.isInitialized()) return;
+        if (spec.openScreenId() >= ScreenMetaCodec.BUILTIN_SCREEN_MIN) {
+            if (shouldAcceptMenuButton(spec, rt.isDevMode())) {
+                rt.setControl(HostCoreRuntime.CTL_UI_OPEN_BUILTIN, formatBuiltinScreenId(spec.openScreenId()));
+            }
+            return;
+        }
         int screenFlags = ScreenMetaCodec.SCREEN_FLAG_ALLOW_OVER_MENU
             | ScreenMetaCodec.SCREEN_FLAG_PAUSE
             | ScreenMetaCodec.SCREEN_FLAG_MENU_BG;

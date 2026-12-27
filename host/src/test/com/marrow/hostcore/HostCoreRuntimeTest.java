@@ -3880,6 +3880,53 @@ public final class HostCoreRuntimeTest {
         ScreenMetaCodec.ScreenAction act = ScreenMetaCodec.decodeAction(setUrl.array(), setUrl.position());
         check(act != null && act.kind() == ScreenMetaCodec.ACT_CONFIRM_OPEN_URL && act.ownerSlot() == 3, "msa1: url ok");
         {
+            // #1781 Option A: loader-owned (-1) ACT_SET_MENU_BUTTON may target ONLY BUILTIN_SCREEN_WORKBENCH (0xFF01).
+            java.util.function.Function<int[], ScreenMetaCodec.ScreenAction> decBtn = args -> {
+                ByteBuffer bb = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN);
+                bb.putInt(ScreenMetaCodec.MSA1_MAGIC).putShort((short) 1)
+                    .putShort((short) ScreenMetaCodec.ACT_SET_MENU_BUTTON).putInt(args[0]);
+                bb.putLong(0x1122_3344_5566_7788L);
+                bb.put((byte) args[1]).put((byte) args[2]).put((byte) 0).put((byte) 0);
+                bb.putShort((short) args[3]).putShort((short) 0).putInt(0);
+                String[] strs = { "", "Workbench", "Workbench: open the Mod Workbench",
+                    args[4] != 0 ? "marrow:icon/workbench" : "", "", "" };
+                for (String s : strs) {
+                    byte[] sb = s.getBytes(StandardCharsets.UTF_8);
+                    bb.putInt(sb.length).put(sb);
+                }
+                return ScreenMetaCodec.decodeAction(bb.array(), bb.position());
+            };
+            ScreenMetaCodec.ScreenAction wbTitle = decBtn.apply(new int[] {
+                ScreenMetaCodec.LOADER_OWNER_SLOT, ScreenMetaCodec.TARGET_TITLE,
+                ScreenMetaCodec.PLACE_ICON_ROW, ScreenMetaCodec.BUILTIN_SCREEN_WORKBENCH, 1 });
+            check(wbTitle != null && wbTitle.button() != null
+                && wbTitle.ownerSlot() == -1
+                && wbTitle.button().openScreenId() == 0xFF01
+                && "Workbench".equals(wbTitle.button().label())
+                && "marrow:icon/workbench".equals(wbTitle.button().spriteEnabled()), "i1781: loader title button ok");
+            ScreenMetaCodec.ScreenAction wbPause = decBtn.apply(new int[] {
+                ScreenMetaCodec.LOADER_OWNER_SLOT, ScreenMetaCodec.TARGET_PAUSE,
+                ScreenMetaCodec.PLACE_FULL_ROW_AFTER_ICONS, ScreenMetaCodec.BUILTIN_SCREEN_WORKBENCH, 0 });
+            check(wbPause != null && wbPause.button() != null
+                && wbPause.button().openScreenId() == 0xFF01, "i1781: loader pause button ok");
+            for (int badSid : new int[] { 0xFF00, 0xFF02, 0xFF03, 0xFFFF }) {
+                check(decBtn.apply(new int[] {
+                    ScreenMetaCodec.LOADER_OWNER_SLOT, ScreenMetaCodec.TARGET_TITLE,
+                    ScreenMetaCodec.PLACE_ICON_ROW, badSid, 0 }) == null,
+                    "i1781: loader rejects non-workbench builtin " + badSid);
+            }
+            for (int modOwner : new int[] { 0, 3, 1023, -2 }) {
+                check(decBtn.apply(new int[] {
+                    modOwner, ScreenMetaCodec.TARGET_TITLE,
+                    ScreenMetaCodec.PLACE_ICON_ROW, ScreenMetaCodec.BUILTIN_SCREEN_WORKBENCH, 0 }) == null,
+                    "i1781: non-loader owner " + modOwner + " rejects 0xFF01");
+            }
+            ScreenMetaCodec.ScreenAction modOk = decBtn.apply(new int[] {
+                3, ScreenMetaCodec.TARGET_TITLE, ScreenMetaCodec.PLACE_ICON_ROW, 0x0042, 0 });
+            check(modOk != null && modOk.button() != null && modOk.button().openScreenId() == 0x0042,
+                "i1781: mod ordinary screen ok");
+        }
+        {
             java.util.function.BiFunction<Integer, byte[], ScreenMetaCodec.ScreenAction> decSess = (action, addr) -> {
                 ByteBuffer sb = ByteBuffer.allocate(20 + addr.length).order(ByteOrder.LITTLE_ENDIAN);
                 sb.putInt(ScreenMetaCodec.MSA1_MAGIC).putShort((short) 1)

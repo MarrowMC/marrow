@@ -383,12 +383,19 @@ priv fn rt_builtin_ui_tick(mut core: RuntimeCore, frame_addr: u64) -> u32 needs 
         return cl_flags
     }
     let shown: u32 = wire.get_u32_le(core.frame.bytes, wire.HF_MC_SCREEN_OPEN)
-    if shown != 0u32 {
+    // Only SCREEN_WORKBENCH (0xFF01) may open over an eligible vanilla menu here; other built-in
+    // screens such as SCREEN_TIMELINE (0xFF02) stay held until the screen closes.
+    let over_menu_ok: bool = target == SCREEN_WORKBENCH && rt_mc_screen_is_eligible_over_menu(shown)
+    if shown != 0u32 && !over_menu_ok {
         return 0u32
     }
     let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-    let opened: bool = rtw_open_local_screen_unchecked(mut b_sl[0u64], target)
+    let opened: bool = if target == SCREEN_WORKBENCH {
+        rtw_open_builtin_workbench_screen(mut b_sl[0u64])
+    } else {
+        rtw_open_local_screen_unchecked(mut b_sl[0u64], target)
+    }
     let extra_flags: u32 = if opened {
         let fl: u32 = b_sl[0u64].out_flags
         b_sl[0u64].out_flags = 0u32

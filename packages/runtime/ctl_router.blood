@@ -436,7 +436,18 @@ priv fn rt_dispatch_ctl(
     payload: [u8],
 ) -> i32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock } {
     if key == "marrow.ctl.dev_flags" {
-        return ctl_handle_dev_flags(mut core, payload)
+        let rc: i32 = ctl_handle_dev_flags(mut core, payload)
+        if rc == CTL_OK && core.initialized && core.dev_mode {
+            let bh: u64 = bridge_handle()
+            if bh != 0u64 {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                rt_workbench_menu_buttons_register(mut b_sl[0u64], true)
+                let _wb_f: u64 = rt_flush_pending_screen_actions(mut b_sl[0u64])
+                rt_box_put<HostBridge>(bh, move b_bx)
+            }
+        }
+        return rc
     }
     if key == "marrow.ctl.session_state" {
         return ctl_handle_session_state(mut core, payload)

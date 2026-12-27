@@ -2328,6 +2328,9 @@ priv fn ps_teardown_for_full_swap(mut core: RuntimeCore) needs { sys.SysC, RtC, 
         rt_hud_phase_clear_all_controls(mut b_sl[0u64])
         rt_hud_ctrl_flush(mut b_sl[0u64])
         rt_screen_meta_clear_all_pack(mut b_sl[0u64])
+        if core.dev_mode {
+            rt_workbench_menu_buttons_register(mut b_sl[0u64], true)
+        }
         let _sm_f: u64 = rt_flush_pending_screen_actions(mut b_sl[0u64])
         b_sl[0u64].hud_phase.current_ctx = .None
         b_sl[0u64].hud_phase.stream_bytes = 0u64

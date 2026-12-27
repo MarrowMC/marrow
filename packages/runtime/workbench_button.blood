@@ -1,0 +1,157 @@
+namespace runtime
+
+// Dev-mode-only loader-owned "Workbench" menu buttons opening `SCREEN_WORKBENCH` (`0xFF01`):
+// - TitleScreen: 20x20 icon button in the title icon row using `marrow:icon/workbench` (16x16).
+// - PauseScreen: full-width "Workbench" row directly under the pause icon row.
+//
+// Gated strictly behind `-Dmarrow.dev=true` (`core.dev_mode`) so normal players keep vanilla
+// menus and there is no overlap with `MarrowMC/modmenu`. Never registered on server hooks,
+// dedicated servers, or during runtime shutdown.
+
+/// Owner slot for loader-owned built-in menu buttons (`NO_ACTIVE_MOD_SLOT`, `-1` in `ScreenMetaCodec`).
+pub const WORKBENCH_MENU_BUTTON_OWNER: u32 = NO_ACTIVE_MOD_SLOT
+
+/// Visible label for the dev-mode Workbench menu buttons (distinct from `Mods` / `modmenu`).
+pub const WORKBENCH_MENU_BUTTON_LABEL: str = "Workbench"
+
+/// Hover tooltip for the dev-mode Workbench menu buttons.
+pub const WORKBENCH_MENU_BUTTON_TOOLTIP: str = "Workbench: open the Mod Workbench"
+
+/// Built-in 16x16 GUI sprite ID served by `MarrowPackResources` for the title-screen icon button.
+pub const WORKBENCH_MENU_BUTTON_SPRITE: str = "marrow:icon/workbench"
+
+priv fn rt_workbench_button_enqueue(
+    mut b: HostBridge,
+    id_key: str,
+    target: u8,
+    placement: u8,
+    sprite_enabled: str,
+) {
+    let id_hash: u64 = prim.id_hash_full(id_key)
+    let i: u64 = 0u64
+    while i < b.screen_meta.menu_buttons.len() {
+        if b.screen_meta.menu_buttons[i].owner_slot == WORKBENCH_MENU_BUTTON_OWNER
+            && b.screen_meta.menu_buttons[i].spec.id_hash == id_hash
+        {
+            return
+        }
+        i += 1u64
+    }
+    if b.screen_meta.menu_buttons.len() >= MAX_RETAINED_MENU_BUTTONS {
+        return
+    }
+    let spec: marrow.MenuButtonSpec = marrow.MenuButtonSpec {
+        id_hash: id_hash,
+        target: target,
+        placement: placement,
+        show_badge: false,
+        open_screen_id: SCREEN_WORKBENCH,
+        action_id: 0u32,
+        anchor_key: "",
+        label: WORKBENCH_MENU_BUTTON_LABEL.clone(),
+        tooltip: WORKBENCH_MENU_BUTTON_TOOLTIP.clone(),
+        sprite_enabled: sprite_enabled.clone(),
+        sprite_disabled: "",
+        sprite_focused: "",
+    }
+    let rec: Vec<u8> = rt_msa_encode_set_button(WORKBENCH_MENU_BUTTON_OWNER, spec)
+    if !rt_msa_enqueue(mut b.screen_meta, move rec) {
+        return
+    }
+    b.screen_meta.menu_buttons.push(RetainedMenuButton {
+        owner_slot: WORKBENCH_MENU_BUTTON_OWNER,
+        spec: move spec,
+    })
+}
+
+/// Idempotently registers the loader-owned `Workbench` buttons on `TitleScreen` and `PauseScreen`
+/// when `dev_mode` is `true`. No-op when `!dev_mode`, on a server hook, or on a dedicated server.
+/// Callers invoke this only at `rt_init` (or when `marrow.ctl.dev_flags` enables dev mode on an
+/// already-initialized runtime) and after a live pack reset, never during shutdown.
+pub fn rt_workbench_menu_buttons_register(mut b: HostBridge, dev_mode: bool) {
+    if !dev_mode || b.is_server_hook || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return
+    }
+    rt_workbench_button_enqueue(
+        mut b,
+        "marrow:workbench:title",
+        marrow.MENU_TARGET_TITLE,
+        marrow.MENU_PLACE_ICON_ROW,
+        WORKBENCH_MENU_BUTTON_SPRITE,
+    )
+    rt_workbench_button_enqueue(
+        mut b,
+        "marrow:workbench:pause",
+        marrow.MENU_TARGET_PAUSE,
+        marrow.MENU_PLACE_FULL_ROW_AFTER_ICONS,
+        "",
+    )
+}
+
+/// Opens `SCREEN_WORKBENCH` (`0xFF01`) when no screen is open or over an eligible vanilla menu
+/// screen (title, pause, options, controls, create world). Unlike `rtw_open_local_screen_unchecked`,
+/// this leaves the plain `Ui.open_local_screen` contract untouched and never clobbers an open or
+/// pending (un-acked) Marrow screen.
+priv fn rtw_open_builtin_workbench_screen(mut b: HostBridge) -> bool needs { sys.SysC } {
+    if rt_bridge_has_marrow_screen(b) {
+        return false
+    }
+    let shown: u32 = if b.frame_addr != 0u64 {
+        raw_read_u32(b.frame_addr + wire.HF_MC_SCREEN_OPEN)
+    } else {
+        0u32
+    }
+    let over_vanilla_menu: bool = false
+    if shown != 0u32 || b.screen_open {
+        if !rt_mc_screen_is_eligible_over_menu(shown) {
+            return false
+        }
+        over_vanilla_menu = true
+    }
+    let cmd_flags: u16 = if over_vanilla_menu {
+        1u16 | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU | RT_OPEN_SCREEN_FLAG_PAUSE | RT_OPEN_SCREEN_FLAG_MENU_BG
+    } else {
+        1u16
+    }
+    if rt_bridge_has_cmd_ring(b) {
+        let payload: [u8; 16] = [0u8; 16]
+        wire.put_u16_le(mut payload, 2u64, SCREEN_WORKBENCH)
+        if !rt_bridge_cmd_push(b, wire.CMD_OPEN_SCREEN, cmd_flags, payload) {
+            return false
+        }
+    }
+    if !rt_bridge_uses_live_world(b) {
+        marrow.sim_reset_screen_owner_locked(mut b.sim)
+        b.sim.gui_screen_open = true
+        b.sim.gui_screen_id = SCREEN_WORKBENCH.to_u32()
+        b.sim.screen_meta.active_screen_owner = NO_ACTIVE_MOD_SLOT
+        b.sim.screen_meta.active_screen_owner_hash = 0u64
+        b.sim.screen_meta.active_screen_orphaned = false
+    }
+    b.active_screen_id = SCREEN_WORKBENCH.to_u32()
+    b.marrow_screen_open = true
+    b.marrow_screen_host_acked = false
+    b.screen_open = true
+    b.screen_meta.stack.clear()
+    b.screen_meta.active_screen_owner = NO_ACTIVE_MOD_SLOT
+    b.screen_meta.active_screen_owner_hash = 0u64
+    b.screen_meta.active_screen_from_server = false
+    b.screen_meta.active_screen_orphaned = false
+    b.screen_meta.active_screen_flags = if over_vanilla_menu {
+        (marrow.SCREEN_FLAG_NO_OVERLAYS
+            | marrow.SCREEN_FLAG_ALLOW_OVER_MENU
+            | marrow.SCREEN_FLAG_PAUSE
+            | marrow.SCREEN_FLAG_MENU_BG).to_u16()
+    } else {
+        0u16
+    }
+    b.screen_meta.has_vanilla_parent = over_vanilla_menu
+    b.screen_meta.suspended_for_vanilla_child = false
+    b.screen_meta.pop_suspend_pending = false
+    b.screen_meta.accept_mod_drop = false
+    b.screen_meta.clear_focus_pending = true
+    b.menu.ui_text_focused = false
+    rt_virt_menu_clear(mut b.menu.virt)
+    b.out_flags = (b.out_flags & (~wire.OUT_GRAB_CURSOR)) | wire.OUT_UNGRAB_CURSOR
+    true
+}
