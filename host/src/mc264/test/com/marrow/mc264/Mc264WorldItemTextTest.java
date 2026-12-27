@@ -542,11 +542,238 @@ public final class Mc264WorldItemTextTest {
         }
     }
 
-    public static void main(String[] args) {
+    private static void testIssue1955PeacefulEntityPreviews() throws Exception {
+        // Null guards work on both 18-JAR and full-runtime CP.
+        check(Mc264WorldItemText.createPreviewEntity(null, null) == null, "i1955: null/null -> null");
+        check(Mc264WorldItemText.createLoadedPreviewEntity(null, null, null) == null, "i1955: loaded null -> null");
+        check(Mc264EntityItemRenderer.resolveDummyEntity(null, null) == null, "i1955: item renderer null -> null");
+
+        // Bytecode audit: neither preview class may call EntityType.create(Level, EntitySpawnReason),
+        // and Mc264WorldItemText must call EntityType.create(Level, EntitySpawnRequest).
+        ClassLoader cl = Mc264WorldItemTextTest.class.getClassLoader();
+        String reasonDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/EntitySpawnReason;)Lnet/minecraft/world/entity/Entity;";
+        String reqDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/EntitySpawnRequest;)Lnet/minecraft/world/entity/Entity;";
+        for (String cls : new String[] {
+            "com/marrow/mc264/Mc264WorldItemText.class",
+            "com/marrow/mc264/Mc264EntityItemRenderer.class",
+        }) {
+            try (var in = cl.getResourceAsStream(cls)) {
+                check(in != null, "i1955: class present " + cls);
+                var cm = java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+                int reasonCalls = 0;
+                int reqCalls = 0;
+                int helperCalls = 0;
+                for (var mm : cm.methods()) {
+                    if (mm.code().isEmpty()) continue;
+                    for (var el : mm.code().get()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                            String owner = ii.owner().asInternalName();
+                            String name = ii.name().stringValue();
+                            String desc = ii.type().stringValue();
+                            if ("net/minecraft/world/entity/EntityType".equals(owner) && "create".equals(name)) {
+                                if (reasonDesc.equals(desc)) reasonCalls++;
+                                if (reqDesc.equals(desc)) reqCalls++;
+                            }
+                            if ("com/marrow/mc264/Mc264WorldItemText".equals(owner) && "createPreviewEntity".equals(name)) {
+                                helperCalls++;
+                            }
+                        }
+                    }
+                }
+                check(reasonCalls == 0, "i1955: " + cls + " has 0 EntityType.create(Level, EntitySpawnReason) calls");
+                if (cls.endsWith("Mc264WorldItemText.class")) {
+                    check(reqCalls == 1 && helperCalls >= 2, "i1955: Mc264WorldItemText routes both sites through createPreviewEntity");
+                } else {
+                    check(reqCalls == 0 && helperCalls == 1, "i1955: Mc264EntityItemRenderer routes through createPreviewEntity");
+                }
+            }
+        }
+
+        // Real 26.4.1 EntityTypes check on full-runtime CP.
+        boolean hasRt = cl.getResource("com/mojang/logging/LogUtils.class") != null
+            && cl.getResource("io/netty/handler/codec/DecoderException.class") != null
+            && cl.getResource("org/apache/commons/lang3/StringEscapeUtils.class") != null
+            && cl.getResource("com/mojang/authlib/GameProfile.class") != null;
+        if (!hasRt) {
+            System.out.println("[Mc264WorldItemTextTest] SKIP i1955 live peaceful entity preview checks on compile-only CP");
+            return;
+        }
+        Issue1955LiveCheck.run();
+    }
+
+    private static final class Issue1955LiveCheck {
+        private static final class StubClientLevel extends net.minecraft.client.multiplayer.ClientLevel {
+            net.minecraft.world.Difficulty difficulty;
+            net.minecraft.world.flag.FeatureFlagSet features;
+            net.minecraft.core.RegistryAccess registries;
+            int addEntityCalls;
+
+            StubClientLevel() {
+                super(null, null, null, null, 0, 0, null, 0);
+            }
+
+            @Override
+            public net.minecraft.world.Difficulty getDifficulty() {
+                return difficulty;
+            }
+
+            @Override
+            public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+                return features;
+            }
+
+            @Override
+            public net.minecraft.core.RegistryAccess registryAccess() {
+                return registries;
+            }
+
+            @Override
+            public void addEntity(net.minecraft.world.entity.Entity entity) {
+                addEntityCalls++;
+            }
+
+            @Override
+            public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
+                addEntityCalls++;
+                return false;
+            }
+
+            @Override
+            public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+            }
+
+            @Override
+            public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos pos) {
+                return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.ChunkAccess getChunk(
+                int x, int z, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load
+            ) {
+                return null;
+            }
+
+            @Override
+            public boolean noCollision(net.minecraft.world.entity.Entity entity, net.minecraft.world.phys.AABB box) {
+                return true;
+            }
+        }
+
+        private static <T> net.minecraft.core.MappedRegistry<T> copyRegistry(
+            net.minecraft.core.HolderLookup.Provider lookup,
+            net.minecraft.resources.ResourceKey<net.minecraft.core.Registry<T>> key
+        ) {
+            var reg = new net.minecraft.core.MappedRegistry<>(key, com.mojang.serialization.Lifecycle.stable());
+            lookup.lookupOrThrow(key).listElements().forEach(h ->
+                reg.register(h.key(), h.value(), net.minecraft.core.RegistrationInfo.BUILT_IN));
+            return reg;
+        }
+
+        private static void setField(Object o, Class<?> owner, String name, Object val) throws Exception {
+            var f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(o, val);
+        }
+
+        static void run() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            var uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            StubClientLevel lvl = (StubClientLevel) uc.getMethod("allocateInstance", Class.class)
+                .invoke(unsafe, StubClientLevel.class);
+            setField(lvl, net.minecraft.world.level.Level.class, "isClientSide", true);
+            setField(lvl, net.minecraft.world.level.Level.class, "random", net.minecraft.util.RandomSource.create(1955L));
+            setField(lvl, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var reloadable = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+            java.util.List<net.minecraft.core.Registry<?>> regs = new java.util.ArrayList<>();
+            for (net.minecraft.core.Registry<?> r : net.minecraft.core.registries.BuiltInRegistries.REGISTRY) {
+                regs.add(r);
+            }
+            regs.add(copyRegistry(reloadable, net.minecraft.core.registries.Registries.PIG_VARIANT));
+            regs.add(copyRegistry(reloadable, net.minecraft.core.registries.Registries.PIG_SOUND_VARIANT));
+            lvl.registries = new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(regs);
+            lvl.features = net.minecraft.world.flag.FeatureFlags.VANILLA_SET;
+            lvl.difficulty = net.minecraft.world.Difficulty.PEACEFUL;
+
+            // Confirm vanilla 26.4.1 rejects monsters on PEACEFUL via EntityType.create(Level, EntitySpawnReason).
+            check(!net.minecraft.world.entity.EntityTypes.CREEPER.canSpawn(lvl), "i1955: creeper canSpawn=false on PEACEFUL");
+            check(!net.minecraft.world.entity.EntityTypes.ZOMBIE.canSpawn(lvl), "i1955: zombie canSpawn=false on PEACEFUL");
+            check(net.minecraft.world.entity.EntityTypes.PIG.canSpawn(lvl), "i1955: pig canSpawn=true on PEACEFUL");
+            check(net.minecraft.world.entity.EntityTypes.CREEPER.create(lvl, net.minecraft.world.entity.EntitySpawnReason.LOAD) == null,
+                "i1955: vanilla create(LOAD) returns null for creeper on PEACEFUL");
+
+            // Preview helper creates creeper, zombie, and pig identically on PEACEFUL and EASY.
+            for (var diff : new net.minecraft.world.Difficulty[] {
+                net.minecraft.world.Difficulty.PEACEFUL,
+                net.minecraft.world.Difficulty.EASY,
+            }) {
+                lvl.difficulty = diff;
+                var creeper = Mc264WorldItemText.createPreviewEntity(lvl, net.minecraft.world.entity.EntityTypes.CREEPER);
+                var zombie = Mc264WorldItemText.createPreviewEntity(lvl, net.minecraft.world.entity.EntityTypes.ZOMBIE);
+                var pig = Mc264WorldItemText.createPreviewEntity(lvl, net.minecraft.world.entity.EntityTypes.PIG);
+                check(creeper != null && creeper.getType() == net.minecraft.world.entity.EntityTypes.CREEPER,
+                    "i1955: creeper preview created on " + diff);
+                check(zombie != null && zombie.getType() == net.minecraft.world.entity.EntityTypes.ZOMBIE,
+                    "i1955: zombie preview created on " + diff);
+                check(pig != null && pig.getType() == net.minecraft.world.entity.EntityTypes.PIG,
+                    "i1955: pig preview created on " + diff);
+                check(Mc264WorldItemText.createPreviewEntity(lvl, net.minecraft.world.entity.EntityTypes.PLAYER) == null,
+                    "i1955: PLAYER returns null on " + diff);
+                check(Mc264WorldItemText.createPreviewEntity(lvl, null) == null,
+                    "i1955: null type returns null on " + diff);
+            }
+
+            // All 3 preview entry points succeed on PEACEFUL with id == -1 and never add to level.
+            lvl.difficulty = net.minecraft.world.Difficulty.PEACEFUL;
+            var loaded = Mc264WorldItemText.createLoadedPreviewEntity(
+                lvl, net.minecraft.world.entity.EntityTypes.CREEPER, new net.minecraft.nbt.CompoundTag());
+            check(loaded != null && loaded.getId() == -1, "i1955: createLoadedPreviewEntity creeper on PEACEFUL");
+
+            try (Mc264WorldItemText wit = new Mc264WorldItemText(null, null)) {
+                var resolved = wit.resolvePreviewEntity(lvl, 0L, com.marrow.hostcore.Xxh64.hash("minecraft:zombie"));
+                check(resolved != null && resolved.getId() == -1
+                    && resolved.getType() == net.minecraft.world.entity.EntityTypes.ZOMBIE,
+                    "i1955: resolvePreviewEntity zombie on PEACEFUL");
+            }
+
+            Mc264EntityItemRenderer.reset();
+            try {
+                var dummy = Mc264EntityItemRenderer.resolveDummyEntity(
+                    lvl, new Mc264EntityItemRenderer.EntitySpec("minecraft:creeper", 0L, ""));
+                check(dummy != null && dummy.getId() == -1
+                    && dummy.getType() == net.minecraft.world.entity.EntityTypes.CREEPER,
+                    "i1955: Mc264EntityItemRenderer.resolveDummyEntity creeper on PEACEFUL");
+            } finally {
+                Mc264EntityItemRenderer.reset();
+            }
+
+            // Feature-flag guard stays enforced even though ignoreChecks=true.
+            lvl.features = net.minecraft.world.flag.FeatureFlagSet.of();
+            check(Mc264WorldItemText.createPreviewEntity(lvl, net.minecraft.world.entity.EntityTypes.CREEPER) == null,
+                "i1955: disabled feature flag rejects creeper");
+            check(Mc264WorldItemText.createPreviewEntity(lvl, net.minecraft.world.entity.EntityTypes.PIG) == null,
+                "i1955: disabled feature flag rejects pig");
+            lvl.features = null;
+            check(Mc264WorldItemText.createPreviewEntity(lvl, net.minecraft.world.entity.EntityTypes.PIG) == null,
+                "i1955: null enabledFeatures rejects pig");
+
+            check(lvl.addEntityCalls == 0, "i1955: preview entities are never added to level");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
         testCodecsAndCaps();
         testHelpersAndBoatState();
         testIssue1641UiMap();
         testIssue1947PlayerArmFollowHand();
+        testIssue1955PeacefulEntityPreviews();
         System.out.println("[Mc264WorldItemTextTest] PASS (" + checks + " checks)");
     }
 }

@@ -57,7 +57,6 @@ import net.minecraft.nbt.TagParser;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.ItemOwner;
@@ -1410,7 +1409,7 @@ public final class Mc264EntityItemRenderer {
         return isAllowedEntityType(hit) ? hit : null;
     }
 
-    private static Entity resolveDummyEntity(ClientLevel level, EntitySpec spec) {
+    static Entity resolveDummyEntity(ClientLevel level, EntitySpec spec) {
         if (level == null || spec == null) {
             return null;
         }
@@ -1439,7 +1438,7 @@ public final class Mc264EntityItemRenderer {
                 markFailed(spec);
                 return null;
             }
-            created = type.create(level, EntitySpawnReason.LOAD);
+            created = Mc264WorldItemText.createPreviewEntity(level, type);
             if (created == null || created instanceof Player) {
                 markFailed(spec);
                 return null;

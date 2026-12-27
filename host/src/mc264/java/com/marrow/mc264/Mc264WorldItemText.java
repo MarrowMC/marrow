@@ -65,6 +65,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntitySpawnRequest;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.item.ItemDisplayContext;
@@ -315,15 +316,38 @@ public final class Mc264WorldItemText implements AutoCloseable {
         }
     }
 
+    /** Shared {@code ignoreChecks = true} request for unspawned client-side preview entities. */
+    private static final EntitySpawnRequest PREVIEW_SPAWN_REQUEST =
+        new EntitySpawnRequest(EntitySpawnReason.LOAD, true);
+
+    /**
+     * Instantiates an unspawned client-side preview entity for {@code type} without adding it to
+     * {@code level}. Passes {@code ignoreChecks = true} on {@link EntitySpawnRequest} so monsters
+     * still render on {@code Difficulty.PEACEFUL}, while preserving the
+     * {@link EntityType#isEnabled(net.minecraft.world.flag.FeatureFlagSet)} check that
+     * {@code ignoreChecks} would otherwise skip. Never use on real world-spawning paths.
+     */
+    static Entity createPreviewEntity(net.minecraft.world.level.Level level, EntityType<?> type) {
+        if (level == null || type == null || type == net.minecraft.world.entity.EntityTypes.PLAYER) {
+            return null;
+        }
+        net.minecraft.world.flag.FeatureFlagSet features = level.enabledFeatures();
+        if (features == null || !type.isEnabled(features)) {
+            return null;
+        }
+        try {
+            return type.create(level, PREVIEW_SPAWN_REQUEST);
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
     /** Creates an unspawned preview entity for {@code type}, loads {@code tag}, and resets position to origin. */
     static Entity createLoadedPreviewEntity(
         net.minecraft.world.level.Level level, EntityType<?> type, net.minecraft.nbt.CompoundTag tag
     ) {
-        if (level == null || type == null || type == net.minecraft.world.entity.EntityTypes.PLAYER) {
-            return null;
-        }
         try {
-            Entity created = type.create(level, EntitySpawnReason.LOAD);
+            Entity created = createPreviewEntity(level, type);
             if (created == null) return null;
             created.setId(-1);
             if (tag != null && !tag.isEmpty()) {
@@ -1499,7 +1523,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
         return entityTypeByHash.get(typeHash);
     }
 
-    private Entity resolvePreviewEntity(ClientLevel level, long entityBits, long typeHash) {
+    Entity resolvePreviewEntity(ClientLevel level, long entityBits, long typeHash) {
         if (level == null) return null;
         if (previewEntityLevel != level) {
             previewEntities.clear();
@@ -1515,8 +1539,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
         Entity cached = previewEntities.get(typeHash);
         if (cached != null) return cached;
         EntityType<?> type = resolveEntityType(typeHash);
-        if (type == null || type == net.minecraft.world.entity.EntityTypes.PLAYER) return null;
-        Entity created = type.create(level, EntitySpawnReason.LOAD);
+        Entity created = createPreviewEntity(level, type);
         if (created == null) return null;
         created.setId(-1);
         previewEntities.put(typeHash, created);
