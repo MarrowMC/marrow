@@ -270,11 +270,11 @@ public final class CombatEntityCodec {
     }
     /** Exact host-call request byte length for {@link #SYNC_OP_SET_MINECART_MAX_SPEED}. */
     public static final int MINECART_MAX_SPEED_HC_REQ_BYTES = 16;
-    /** Maximum minecart top speed in blocks/tick accepted by {@link #SYNC_OP_SET_MINECART_MAX_SPEED} (vanilla is {@code 0.4f}). */
-    public static final float MINECART_MAX_SPEED_LIMIT = 4.0f;
+    /** Maximum minecart top speed in blocks/tick accepted by {@link #SYNC_OP_SET_MINECART_MAX_SPEED} (vanilla is {@code 0.4f}; {@code 10.0f} is 200 blocks/s, well under {@code MAX_MINECART_SPEED}'s 1000 blocks/s). */
+    public static final float MINECART_MAX_SPEED_LIMIT = 10.0f;
     /** Maximum active minecart max-speed overrides per mod slot. */
     public static final int MINECART_MAX_SPEED_MAX_PER_SLOT = 4096;
-    /** Returns {@code true} when {@code speed} is finite and {@code <= 4.0f} (finite {@code < 0.0f} clears). */
+    /** Returns {@code true} when {@code speed} is finite and {@code <= 10.0f} (finite {@code < 0.0f} clears). */
     public static boolean isValidMinecartMaxSpeed(float speed) {
         return Float.isFinite(speed) && speed <= MINECART_MAX_SPEED_LIMIT;
     }

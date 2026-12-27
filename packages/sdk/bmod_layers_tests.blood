@@ -14112,7 +14112,7 @@ test "issue_1789_bmod_set_minecart_max_speed_wire_and_gates" {
             assert de.bits == 77u64 && ds == 1.25f32
             let before: u64 = mock_call_count(s)
             assert !WorldWrite.set_minecart_max_speed(ai.ENTITY_NULL, 1.0f32)
-            assert !WorldWrite.set_minecart_max_speed(cart, 4.5f32)
+            assert !WorldWrite.set_minecart_max_speed(cart, 10.5f32)
             assert !WorldWrite.set_minecart_max_speed(cart, std.f32.NAN)
             assert mock_call_count(s) == before
         }

@@ -3290,6 +3290,61 @@ public final class Mc264ServerPolicy {
         return filterMinecartMaxSpeed(orig, cart.getBehavior());
     }
 
+    static double clampOldMinecartHorizontalSpeedForKey(
+        double vanillaCap, double horizontalDist, Object key, boolean inWater, boolean ridden
+    ) {
+        if (!hasAnyMinecartMaxSpeed || key == null) {
+            return Math.min(vanillaCap, horizontalDist);
+        }
+        float min;
+        synchronized (MINECART_LOCK) {
+            MinecartSpeedEntry e = MINECART_SPEEDS.get(key);
+            if (e == null) {
+                return Math.min(vanillaCap, horizontalDist);
+            }
+            min = e.minSpeed;
+        }
+        double effective = inWater ? ((double) min) * 0.5 : (double) min;
+        double needed = ridden ? effective / 0.75 : effective;
+        return Math.min(Math.max(vanillaCap, needed), horizontalDist);
+    }
+
+    /**
+     * {@code redirectInvoke} on the {@code Math.min(2.0, delta.horizontalDistance())} cap inside
+     * {@code OldMinecartBehavior.moveAlongTrack(ServerLevel)}. Raises the {@code 2.0} cap only for
+     * carts with an active {@code set_minecart_max_speed} override (accounting for the subsequent
+     * {@code 0.75} rider multiplier when {@code isVehicle()} is true and water halving). Carts
+     * without an override execute vanilla's exact {@code Math.min(vanillaCap, horizontalDist)}
+     * behind a single {@code volatile boolean} read.
+     */
+    public static double clampOldMinecartHorizontalSpeed(
+        double vanillaCap,
+        double horizontalDist,
+        net.minecraft.world.entity.vehicle.minecart.MinecartBehavior behavior
+    ) {
+        if (!hasAnyMinecartMaxSpeed || behavior == null) {
+            return Math.min(vanillaCap, horizontalDist);
+        }
+        float min;
+        net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart;
+        synchronized (MINECART_LOCK) {
+            MinecartSpeedEntry e = MINECART_SPEEDS.get(behavior);
+            if (e == null) {
+                return Math.min(vanillaCap, horizontalDist);
+            }
+            cart = e.cartRef != null ? e.cartRef.get() : null;
+            if (cart == null || cart.isRemoved()) {
+                MINECART_SPEEDS.remove(behavior);
+                hasAnyMinecartMaxSpeed = !MINECART_SPEEDS.isEmpty();
+                return Math.min(vanillaCap, horizontalDist);
+            }
+            min = e.minSpeed;
+        }
+        double effective = cart.isInWater() ? ((double) min) * 0.5 : (double) min;
+        double needed = cart.isVehicle() ? effective / 0.75 : effective;
+        return Math.min(Math.max(vanillaCap, needed), horizontalDist);
+    }
+
     // =========================================================================
     // #1821: per-(player UUID, ownerSlot) server display-name overrides
     // =========================================================================

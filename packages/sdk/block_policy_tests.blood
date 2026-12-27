@@ -1618,7 +1618,8 @@ test "issue_1789_set_minecart_max_speed_codec_and_simhost" {
     let eid0: ai.EntityId = ai.EntityId { bits: 99u64 }
     let buf: [u8; 12] = [0u8; 12]
     assert !encode_set_minecart_max_speed_req(mut buf, ai.ENTITY_NULL, 1.0f32)
-    assert !encode_set_minecart_max_speed_req(mut buf, eid0, 4.01f32)
+    assert encode_set_minecart_max_speed_req(mut buf, eid0, 10.0f32)
+    assert !encode_set_minecart_max_speed_req(mut buf, eid0, 10.01f32)
     assert !encode_set_minecart_max_speed_req(mut buf, eid0, std.f32.NAN)
     assert !encode_set_minecart_max_speed_req(mut buf, eid0, std.f32.INFINITY)
     assert encode_set_minecart_max_speed_req(mut buf, eid0, -0.0f32)
@@ -1637,8 +1638,9 @@ test "issue_1789_set_minecart_max_speed_codec_and_simhost" {
     provide { SimHost(s) } {
         assert !WorldWrite.set_minecart_max_speed(ai.ENTITY_NULL, 1.0f32)
         assert !WorldWrite.set_minecart_max_speed(ai.EntityId { bits: 0xDEADu64 }, 1.0f32)
+        assert WorldWrite.set_minecart_max_speed(cart, 10.0f32)
         assert WorldWrite.set_minecart_max_speed(cart, 1.5f32)
-        assert !WorldWrite.set_minecart_max_speed(cart, 5.0f32)
+        assert !WorldWrite.set_minecart_max_speed(cart, 10.5f32)
     }
     assert (sim_minecart_max_speed(s, cart) ?? -1.0f32) == 1.5f32
 

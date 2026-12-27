@@ -1412,8 +1412,9 @@ public final class Mc264PillarOPr1Test {
             check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(0.0f), "i1789: 0.0 valid");
             check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(-0.0f), "i1789: -0.0 valid");
             check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(4.0f), "i1789: 4.0 valid");
+            check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(10.0f), "i1898: 10.0 valid");
             check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(-1.0f), "i1789: neg clear valid");
-            check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(4.01f), "i1789: >4.0 invalid");
+            check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(10.01f), "i1898: >10.0 invalid");
             check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(Float.NaN), "i1789: NaN invalid");
             check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(Float.POSITIVE_INFINITY), "i1789: +Inf invalid");
             check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(Float.NEGATIVE_INFINITY), "i1789: -Inf invalid");
@@ -1449,7 +1450,7 @@ public final class Mc264PillarOPr1Test {
             check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k1, false) == 1.5, "i1789: dry 1.5");
             check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.2, k1, true) == 0.75, "i1789: water 0.75");
             check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k2, false) == 0.4, "i1789: other cart untouched");
-            check(!Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, 5.0f), "i1789: >4 rejected");
+            check(!Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, 10.5f), "i1898: >10 rejected");
             check(!Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, Float.NaN), "i1789: NaN rejected");
             check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k1, false) == 1.5, "i1789: prior preserved");
 
@@ -1465,6 +1466,26 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.onBeforeServerStop(null, null);
             check(!Mc264ServerPolicy.hasAnyMinecartMaxSpeed(), "i1789: stop clears");
             check(Mc264ServerPolicy.filterMinecartMaxSpeed(0.4, null) == 0.4, "i1789: null behavior");
+
+            // #1898: OldMinecartBehavior.moveAlongTrack Math.min(2.0, horizDist) cap scaling.
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeed(2.0, 5.0, null) == 2.0, "i1898: idle/null exact 2.0");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 5.0, k1, false, true) == 2.0, "i1898: idle key exact 2.0");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, 2.0f), "i1898: set 2.0 (40 b/s)");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 5.0, k2, false, true) == 2.0, "i1898: other cart exact 2.0");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 5.0, k1, false, false) == 2.0, "i1898: 2.0 empty cap 2.0");
+            check(Math.abs(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 5.0, k1, false, true) - (2.0 / 0.75)) < 1e-12, "i1898: 2.0 ridden cap 2.0/0.75");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 1.2, k1, false, true) == 1.2, "i1898: below cap unchanged");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 5.0, k1, true, true) == 2.0, "i1898: 2.0 in water (1.0 eff) stays 2.0");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, 4.0f), "i1898: set 4.0");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 20.0, k1, false, false) == 4.0, "i1898: 4.0 empty cap 4.0");
+            check(Math.abs(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 20.0, k1, true, true) - (2.0 / 0.75)) < 1e-12, "i1898: 4.0 water ridden cap 2.0/0.75");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, 10.0f), "i1898: set 10.0 (200 b/s)");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 20.0, k1, false, false) == 10.0, "i1898: 10.0 empty cap 10.0");
+            check(Math.abs(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 20.0, k1, false, true) - (10.0 / 0.75)) < 1e-12, "i1898: 10.0 ridden cap 10.0/0.75");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, 0.8f), "i1898: set 0.8");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 5.0, k1, false, true) == 2.0, "i1898: 0.8 keeps vanilla 2.0");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, -1.0f), "i1898: clear");
+            check(Mc264ServerPolicy.clampOldMinecartHorizontalSpeedForKey(2.0, 5.0, k1, false, true) == 2.0, "i1898: cleared back to 2.0");
             check(Mc264ServerPolicy.filterMinecartEntityMaxSpeed(0.2, null) == 0.2, "i1789: null cart");
         } finally {
             Mc264ServerPolicy.reset();

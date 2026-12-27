@@ -6077,8 +6077,8 @@ pub fn sim_raise_entity_teleport(
 
 /// Fixed little-endian request size for `WorldWrite.set_minecart_max_speed` (`12` bytes: `entity:u64, speed:f32`).
 pub const MINECART_MAX_SPEED_REQ_BYTES: u64 = 12u64
-/// Maximum minecart top speed in blocks/tick accepted by `WorldWrite.set_minecart_max_speed` (vanilla is `0.4`).
-pub const MINECART_MAX_SPEED_LIMIT: f32 = 4.0f32
+/// Maximum minecart top speed in blocks/tick accepted by `WorldWrite.set_minecart_max_speed` (vanilla is `0.4`; `10.0` is `200` blocks/s).
+pub const MINECART_MAX_SPEED_LIMIT: f32 = 10.0f32
 /// Maximum active `WorldWrite.set_minecart_max_speed` overrides per mod slot.
 pub const MINECART_MAX_SPEED_MAX_PER_SLOT: u64 = 4096u64
 

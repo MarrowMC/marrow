@@ -3544,6 +3544,12 @@ public final class Mc264Hooks {
                 "getMaxSpeed", "(Lnet/minecraft/server/level/ServerLevel;)D",
                 SERVER_POLICY, "filterMinecartMaxSpeed",
                 "(DLnet/minecraft/world/entity/vehicle/minecart/MinecartBehavior;)D",
+                Arg.THIS),
+            Hook.redirectInvoke(
+                "moveAlongTrack", "(Lnet/minecraft/server/level/ServerLevel;)V",
+                InvokeMatch.first("java/lang/Math", "min", "(DD)D"),
+                SERVER_POLICY, "clampOldMinecartHorizontalSpeed",
+                "(DDLnet/minecraft/world/entity/vehicle/minecart/MinecartBehavior;)D",
                 Arg.THIS)
         )),
         Map.entry(CLS_NEW_MINECART_BEHAVIOR, List.of(

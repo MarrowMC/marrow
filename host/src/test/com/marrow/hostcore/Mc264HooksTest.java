@@ -10460,6 +10460,8 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENCHANTMENT_MENU, true), "i1783: server targets EnchantmentMenu");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_OLD_MINECART_BEHAVIOR, true).stream().anyMatch(h -> "filterMinecartMaxSpeed".equals(h.targetName())),
             "i1789: OldMinecartBehavior.getMaxSpeed hooks filterMinecartMaxSpeed");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_OLD_MINECART_BEHAVIOR, true).stream().anyMatch(h -> "clampOldMinecartHorizontalSpeed".equals(h.targetName())),
+            "i1898: OldMinecartBehavior.moveAlongTrack redirects Math.min to clampOldMinecartHorizontalSpeed");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_NEW_MINECART_BEHAVIOR, true).stream().anyMatch(h -> "filterMinecartMaxSpeed".equals(h.targetName())),
             "i1789: NewMinecartBehavior.getMaxSpeed hooks filterMinecartMaxSpeed");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECART_FURNACE, true).stream().anyMatch(h -> "filterMinecartEntityMaxSpeed".equals(h.targetName())),
