@@ -5697,6 +5697,7 @@ public final class VirtualPackV2 {
 
             Map<String, byte[]> synthesizedClientAssets = null;
             Map<Long, McntExtDir.ItemModelDef> itemModels = null;
+            Map<Long, int[]> blockTints = null;
             if (mcVersion >= HostAbi.MC_26_1_2) {
                 Map<Long, McntExtDir.BlockModelDef> blockModels =
                     knownBlockIds != null && !knownBlockIds.isEmpty() ? collectBlockModels(snap) : null;
@@ -5711,6 +5712,7 @@ public final class VirtualPackV2 {
                 }
                 synthesizedClientAssets = synthesizeTrimOverlayModels(
                     snap, clientMap, clientNs, synthesizedClientAssets);
+                blockTints = collectConstantBlockTints(snap);
                 Set<String> baseBlockIds = null;
                 if (baseBlocks != null) {
                     baseBlockIds = new HashSet<String>(baseBlocks.size() * 2);
@@ -5718,7 +5720,7 @@ public final class VirtualPackV2 {
                         baseBlockIds.add(bd.id());
                     }
                     synthesizedClientAssets = synthesizeBlockBaseClientAssets(
-                        baseBlocks, clientMap, clientNs, synthesizedClientAssets);
+                        baseBlocks, itemModels, blockTints, clientMap, clientNs, synthesizedClientAssets);
                     synthesizedClientAssets = aliasSignGuiTextures(
                         snap, mounted, baseBlocks, clientMap, clientNs, synthesizedClientAssets);
                 }
@@ -5732,7 +5734,6 @@ public final class VirtualPackV2 {
                 }
             }
             if (mcVersion >= HostAbi.MC_26_1_2 && !clientMap.isEmpty()) {
-                Map<Long, int[]> blockTints = collectConstantBlockTints(snap);
                 Map<String, byte[]> itemDefs = synthesizeClientItemDefs(clientMap, clientNs, knownItemIds, itemModels, blockTints);
                 if (itemDefs != null) {
                     if (synthesizedClientAssets == null) {
@@ -6306,6 +6307,8 @@ public final class VirtualPackV2 {
 
     private static Map<String, byte[]> synthesizeBlockBaseClientAssets(
         List<McntDefs.BlockDef> baseBlocks,
+        Map<Long, McntExtDir.ItemModelDef> itemModels,
+        Map<Long, int[]> blockTints,
         Map<String, TreeSet<String>> clientMap,
         TreeSet<String> clientNs,
         Map<String, byte[]> out
@@ -6316,11 +6319,13 @@ public final class VirtualPackV2 {
                 continue;
             }
             String ns = bd.id().substring(0, colon);
+            String path = bd.id().substring(colon + 1);
             if (NS_MINECRAFT.equals(ns) || !isSafeNamespace(ns)) {
                 continue;
             }
             TreeSet<String> existing = clientMap.get(ns);
-            Map<String, String> generated = BlockBaseAssets.synthesizeClientAssets(bd, existing);
+            int[] itemTints = resolveItemDefTints(ns, path, itemModels, blockTints);
+            Map<String, String> generated = BlockBaseAssets.synthesizeClientAssets(bd, existing, itemTints);
             for (Map.Entry<String, String> e : generated.entrySet()) {
                 String rel = e.getKey();
                 if (!isSafePath(rel) || (existing != null && existing.contains(rel))) {

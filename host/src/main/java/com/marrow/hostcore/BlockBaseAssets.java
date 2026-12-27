@@ -1,5 +1,6 @@
 package com.marrow.hostcore;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -251,6 +252,20 @@ public final class BlockBaseAssets {
         McntDefs.BlockDef bd,
         Set<String> existingRels
     ) {
+        return synthesizeClientAssets(bd, existingRels, null);
+    }
+
+    /**
+     * Synthesizes default {@code 26.4.1} relative client asset paths (under {@code assets/<ns>/})
+     * and JSON bodies for one vanilla-base block, attaching optional opaque
+     * {@code minecraft:constant} {@code itemTints} layers to synthesized {@code minecraft:model}
+     * {@code items/<path>.json} definitions (via {@link VirtualPackV2#buildClientItemDefJson}).
+     */
+    public static Map<String, String> synthesizeClientAssets(
+        McntDefs.BlockDef bd,
+        Set<String> existingRels,
+        int[] itemTints
+    ) {
         if (bd == null || bd.base().isNone() || !McntDefs.isValidChannelId(bd.id())) {
             return Collections.emptyMap();
         }
@@ -279,7 +294,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_inner.json", modelBst("minecraft:block/inner_stairs", tex));
                 out.put("models/block/" + p + "_outer.json", modelBst("minecraft:block/outer_stairs", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m));
+                    out.put("items/" + p + ".json", itemDef(m, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_SLAB -> {
@@ -292,7 +307,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_top.json", modelBst("minecraft:block/slab_top", tex));
                 out.put("models/block/" + p + "_double.json", modelOne("minecraft:block/cube_all", "all", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m));
+                    out.put("items/" + p + ".json", itemDef(m, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_WALL -> {
@@ -302,7 +317,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_side_tall.json", modelOne("minecraft:block/template_wall_side_tall", "wall", tex));
                 out.put("models/block/" + p + "_inventory.json", modelOne("minecraft:block/wall_inventory", "wall", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m + "_inventory"));
+                    out.put("items/" + p + ".json", itemDef(m + "_inventory", itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_FENCE -> {
@@ -311,7 +326,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_side.json", modelOne("minecraft:block/fence_side", "texture", tex));
                 out.put("models/block/" + p + "_inventory.json", modelOne("minecraft:block/fence_inventory", "texture", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m + "_inventory"));
+                    out.put("items/" + p + ".json", itemDef(m + "_inventory", itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_FENCE_GATE -> {
@@ -321,7 +336,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_wall.json", modelOne("minecraft:block/template_fence_gate_wall", "texture", tex));
                 out.put("models/block/" + p + "_wall_open.json", modelOne("minecraft:block/template_fence_gate_wall_open", "texture", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m));
+                    out.put("items/" + p + ".json", itemDef(m, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_PANE -> {
@@ -336,7 +351,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_noside.json", paneModel("minecraft:block/template_glass_pane_noside", paneVal, null));
                 out.put("models/block/" + p + "_noside_alt.json", paneModel("minecraft:block/template_glass_pane_noside_alt", paneVal, null));
                 out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", tex));
-                out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
             }
             case McntDefs.BLOCK_BASE_DOOR -> {
                 String bot = rels.contains("textures/block/" + p + "_bottom.png") ? (ns + ":block/" + p + "_bottom") : tex;
@@ -354,7 +369,7 @@ public final class BlockBaseAssets {
                     }
                 }
                 out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
-                out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
             }
             case McntDefs.BLOCK_BASE_TRAPDOOR -> {
                 out.put("blockstates/" + p + ".json", trapdoorBlockstate(m));
@@ -362,7 +377,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_top.json", modelOne("minecraft:block/template_trapdoor_top", "texture", tex));
                 out.put("models/block/" + p + "_open.json", modelOne("minecraft:block/template_trapdoor_open", "texture", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m + "_bottom"));
+                    out.put("items/" + p + ".json", itemDef(m + "_bottom", itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_BUTTON -> {
@@ -371,7 +386,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_pressed.json", modelOne("minecraft:block/button_pressed", "texture", tex));
                 out.put("models/block/" + p + "_inventory.json", modelOne("minecraft:block/button_inventory", "texture", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m + "_inventory"));
+                    out.put("items/" + p + ".json", itemDef(m + "_inventory", itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_PRESSURE_PLATE -> {
@@ -382,7 +397,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + ".json", modelOne("minecraft:block/pressure_plate_up", "texture", tex));
                 out.put("models/block/" + p + "_down.json", modelOne("minecraft:block/pressure_plate_down", "texture", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m));
+                    out.put("items/" + p + ".json", itemDef(m, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_PILLAR -> {
@@ -397,7 +412,7 @@ public final class BlockBaseAssets {
                 out.put("models/block/" + p + "_horizontal.json",
                     "{\"parent\":\"minecraft:block/cube_column_horizontal\",\"textures\":{\"end\":\"" + endTex + "\",\"side\":\"" + tex + "\"}}");
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m));
+                    out.put("items/" + p + ".json", itemDef(m, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_STANDING_SIGN -> {
@@ -409,7 +424,7 @@ public final class BlockBaseAssets {
                 }
                 if (!hasExplicitItemModel && rels.contains("textures/item/" + p + ".png")) {
                     out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", ns + ":item/" + p));
-                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_WALL_SIGN -> {
@@ -428,7 +443,7 @@ public final class BlockBaseAssets {
                 }
                 if (!hasExplicitItemModel && rels.contains("textures/item/" + p + ".png")) {
                     out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", ns + ":item/" + p));
-                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_WALL_HANGING_SIGN -> {
@@ -459,7 +474,7 @@ public final class BlockBaseAssets {
                 out.put("blockstates/" + p + ".json", "{\"variants\":{\"\":{\"model\":\"" + m + "\"}}}");
                 out.put("models/block/" + p + ".json", modelOne("minecraft:block/cube_all", "all", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m));
+                    out.put("items/" + p + ".json", itemDef(m, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_CHEST -> {
@@ -517,7 +532,7 @@ public final class BlockBaseAssets {
                 if (!hasExplicitItemModel) {
                     String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : tex;
                     out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
-                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_GROWING_PLANT -> {
@@ -526,7 +541,7 @@ public final class BlockBaseAssets {
                 if (!hasExplicitItemModel) {
                     String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : tex;
                     out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
-                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY -> {
@@ -544,14 +559,14 @@ public final class BlockBaseAssets {
                 if (!hasExplicitItemModel) {
                     String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : top;
                     out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
-                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_LEAVES -> {
                 out.put("blockstates/" + p + ".json", "{\"variants\":{\"\":{\"model\":\"" + m + "\"}}}");
                 out.put("models/block/" + p + ".json", modelOne("minecraft:block/leaves", "all", tex));
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m));
+                    out.put("items/" + p + ".json", itemDef(m, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_TORCH -> {
@@ -560,7 +575,7 @@ public final class BlockBaseAssets {
                 if (!hasExplicitItemModel) {
                     String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : tex;
                     out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
-                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p, itemTints));
                 }
             }
             case McntDefs.BLOCK_BASE_WALL_TORCH -> {
@@ -598,7 +613,7 @@ public final class BlockBaseAssets {
                     "{\"parent\":\"minecraft:block/cube_bottom_top\",\"textures\":{\"bottom\":\"" + bottom
                         + "\",\"side\":\"" + side + "\",\"top\":\"" + topOpen + "\"}}");
                 if (!hasExplicitItemModel) {
-                    out.put("items/" + p + ".json", itemDef(m));
+                    out.put("items/" + p + ".json", itemDef(m, itemTints));
                 }
             }
             default -> {
@@ -696,7 +711,18 @@ public final class BlockBaseAssets {
             + "\"facing=east\":{\"model\":\"" + model + "\",\"y\":270}}}";
     }
 
-    private static String itemDef(String modelRef) {
+    private static String itemDef(String modelRef, int[] tints) {
+        int colon = modelRef.indexOf(':');
+        int slash = colon >= 0 ? modelRef.indexOf('/', colon + 1) : -1;
+        if (colon > 0 && slash > colon + 1) {
+            return new String(
+                VirtualPackV2.buildClientItemDefJson(
+                    modelRef.substring(0, colon),
+                    modelRef.substring(colon + 1, slash + 1),
+                    modelRef.substring(slash + 1),
+                    tints),
+                StandardCharsets.UTF_8);
+        }
         return "{\"model\":{\"type\":\"minecraft:model\",\"model\":\"" + modelRef + "\"}}";
     }
 

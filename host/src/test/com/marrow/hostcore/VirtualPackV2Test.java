@@ -6263,6 +6263,99 @@ public final class VirtualPackV2Test {
             vp.getResource(false, "comp", "items/ruby.json"), "i1750: MIMD tinted item def");
         checkStr(explicitItemModel, vp.getResource(false, "comp", "models/item/explicit_im.json"), "i1750: explicit item model wins");
 
+        // #1895: BlockBaseAssets-synthesized items/<path>.json inherit constant MBTN block tints
+        // (including gapped multi-layer tints), while MIMD and explicit items/<path>.json still win,
+        // and minecraft:special bases (chest/shulker/skull) stay untinted.
+        String[] bbIds = {
+            "comp:sand_1", "comp:sand_gap", "comp:sand_mimd", "comp:sand_explicit",
+            "comp:tinted_wall", "comp:tinted_leaves", "comp:tinted_pane", "comp:tinted_door",
+            "comp:tinted_chest", "comp:plain_sand"
+        };
+        int[] bbKinds = {
+            McntDefs.BLOCK_BASE_FALLING, McntDefs.BLOCK_BASE_FALLING, McntDefs.BLOCK_BASE_FALLING, McntDefs.BLOCK_BASE_FALLING,
+            McntDefs.BLOCK_BASE_WALL, McntDefs.BLOCK_BASE_LEAVES, McntDefs.BLOCK_BASE_PANE, McntDefs.BLOCK_BASE_DOOR,
+            McntDefs.BLOCK_BASE_CHEST, McntDefs.BLOCK_BASE_FALLING
+        };
+        byte[] bbBlocksMcnt = buildMcntWithBlockBases(bbIds, new int[bbIds.length], bbKinds);
+        byte[] bbItemsMcnt = buildMinimalMcnt(bbIds);
+        byte[] bbMbmdMcnt = buildMbmdOnlyMcnt(
+            new String[] { "comp:sand_1" },
+            new String[] { "minecraft:block/cube_all" },
+            new String[] { "all=minecraft:block/sand" }
+        );
+        long[][] bbTints = new long[][] {
+            { Xxh64.hash("comp:sand_1"), 0, 0xFF80A755L },
+            { Xxh64.hash("comp:sand_gap"), 1, 0x00112233L },
+            { Xxh64.hash("comp:sand_mimd"), 0, 0xFF00FF00L },
+            { Xxh64.hash("comp:sand_explicit"), 0, 0xFFFF0000L },
+            { Xxh64.hash("comp:tinted_wall"), 0, 0xFF80A755L },
+            { Xxh64.hash("comp:tinted_leaves"), 0, 0xFF80A755L },
+            { Xxh64.hash("comp:tinted_pane"), 0, 0xFF00FF00L },
+            { Xxh64.hash("comp:tinted_door"), 0, 0xFF80A755L },
+            { Xxh64.hash("comp:tinted_chest"), 0, 0xFF80A755L }
+        };
+        Arrays.sort(bbTints, (a, b) -> {
+            int c = Long.compareUnsigned(a[0], b[0]);
+            return c != 0 ? c : Long.compare(a[1], b[1]);
+        });
+        int bbMbtnLen = 16 + bbTints.length * McntExtDir.STRIDE_BLOCK_TINT;
+        int bbMbtnMext = (mbtnOff + bbMbtnLen + 7) & ~7;
+        byte[] bbMbtnMcnt = new byte[bbMbtnMext + 32];
+        java.nio.ByteBuffer bbt = java.nio.ByteBuffer.wrap(bbMbtnMcnt).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bbt.putInt(0, ItemDef88.MCNT_MAGIC); bbt.putInt(4, ItemDef88.MCNT_VERSION);
+        bbt.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); bbt.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bbt.putLong(16, bbMbtnMcnt.length); bbt.putInt(24, poolOff); bbt.putInt(28, 0);
+        bbt.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, bbMbtnMext);
+        bbt.putInt(mbtnOff, McntExtDir.MBTN_MAGIC); bbt.putInt(mbtnOff + 4, bbTints.length);
+        bbt.putInt(mbtnOff + 8, McntExtDir.STRIDE_BLOCK_TINT); bbt.putInt(mbtnOff + 12, McntExtDir.MBTN_VERSION);
+        for (int i = 0; i < bbTints.length; i++) {
+            int at = mbtnOff + 16 + i * McntExtDir.STRIDE_BLOCK_TINT;
+            bbt.putLong(at, bbTints[i][0]);
+            bbMbtnMcnt[at + 8] = (byte) bbTints[i][1];
+            bbMbtnMcnt[at + 9] = (byte) McntExtDir.BLOCK_TINT_CONSTANT;
+            bbt.putInt(at + 12, (int) bbTints[i][2]);
+        }
+        bbt.putInt(bbMbtnMext, McntExtDir.MEXT_MAGIC); bbt.putShort(bbMbtnMext + 4, (short) McntExtDir.MEXT_VERSION);
+        bbt.putShort(bbMbtnMext + 6, (short) 1);
+        bbt.putInt(bbMbtnMext + 16, McntExtDir.MBTN_MAGIC); bbt.putInt(bbMbtnMext + 20, mbtnOff);
+        bbt.putInt(bbMbtnMext + 24, bbMbtnLen); bbt.putShort(bbMbtnMext + 28, (short) 1);
+
+        long hSm = Xxh64.hash("comp:sand_mimd");
+        long hTp = Xxh64.hash("comp:tinted_pane");
+        long[] bbImHashes = Long.compareUnsigned(hSm, hTp) < 0 ? new long[] { hSm, hTp } : new long[] { hTp, hSm };
+        byte[] bbMimdMcnt = mimdMcnt.clone();
+        java.nio.ByteBuffer bbi = java.nio.ByteBuffer.wrap(bbMimdMcnt).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bbi.putLong(imOff + 16, bbImHashes[0]);
+        bbi.putLong(imOff + 16 + McntExtDir.STRIDE_ITEM_MODEL, bbImHashes[1]);
+
+        VfsSection bbVfs = buildVfs(entry("assets/comp/items/sand_explicit.json", explicitItemDef));
+        VirtualPackV2 vpBb = new VirtualPackV2(HostAbi.MC_26_4_1);
+        vpBb.mountClotImage(0, buildClotImageWithMcnt(bbVfs.vfs, bbVfs.count, bbVfs.arena, bbBlocksMcnt), true);
+        vpBb.mountClotImage(1, buildMcntOnlyClotImage(bbItemsMcnt), true);
+        vpBb.mountClotImage(2, buildMcntOnlyClotImage(bbMbmdMcnt), true);
+        vpBb.mountClotImage(3, buildMcntOnlyClotImage(bbMbtnMcnt), true);
+        vpBb.mountClotImage(4, buildMcntOnlyClotImage(bbMimdMcnt), true);
+
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/sand_1\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":-8345771}]}}",
+            vpBb.getResource(false, "comp", "items/sand_1.json"), "i1895: falling + MBMD gets constant tint");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/sand_gap\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":-1},{\"type\":\"minecraft:constant\",\"value\":" + (0xFF112233) + "}]}}",
+            vpBb.getResource(false, "comp", "items/sand_gap.json"), "i1895: falling gapped multi-layer tint");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:item/sand_mimd\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":" + (0xFFCC2222) + "}]}}",
+            vpBb.getResource(false, "comp", "items/sand_mimd.json"), "i1895: MIMD overrides falling block tint");
+        checkStr(explicitItemDef, vpBb.getResource(false, "comp", "items/sand_explicit.json"), "i1895: explicit items json wins");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/tinted_wall_inventory\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":-8345771}]}}",
+            vpBb.getResource(false, "comp", "items/tinted_wall.json"), "i1895: wall inventory model gets constant tint");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/tinted_leaves\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":-8345771}]}}",
+            vpBb.getResource(false, "comp", "items/tinted_leaves.json"), "i1895: leaves gets constant tint");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:item/tinted_pane\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":" + (0xFFCC2222) + "}]}}",
+            vpBb.getResource(false, "comp", "items/tinted_pane.json"), "i1895: MIMD overrides pane block tint");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:item/tinted_door\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":-8345771}]}}",
+            vpBb.getResource(false, "comp", "items/tinted_door.json"), "i1895: door item model gets constant tint");
+        String chestDef = new String(vpBb.getResource(false, "comp", "items/tinted_chest.json"), StandardCharsets.UTF_8);
+        check(chestDef.contains("\"minecraft:special\"") && !chestDef.contains("\"tints\""), "i1895: chest stays minecraft:special without tints");
+        checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:block/plain_sand\"}}",
+            vpBb.getResource(false, "comp", "items/plain_sand.json"), "i1895: untinted falling has no tints");
+
         // #1861: MTMI-only slot synthesizes 4 trim overlay models under assets/marrow/models/item/trim_overlay/.
         byte[] mat = "ii:platinum".getBytes(StandardCharsets.UTF_8);
         byte[] sfx = "platinum".getBytes(StandardCharsets.UTF_8);
