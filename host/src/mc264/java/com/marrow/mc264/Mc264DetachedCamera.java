@@ -789,21 +789,26 @@ public final class Mc264DetachedCamera {
         return false;
     }
 
-    /** {@code HEAD_VETO} on {@code Minecraft.startAttack}, {@code continueAttack}, and {@code pickBlockOrEntity}. */
+    /** {@code HEAD_VETO} on {@code Minecraft.pickBlockOrEntity} (kept on {@code INPUT_CAP_BLOCK_INTERACT} alone). */
     public static boolean shouldBlockInteract() {
         return (inputCapFlags & LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT) != 0;
     }
 
+    /** {@code HEAD_VETO} on {@code Minecraft.startAttack} and {@code continueAttack}. */
+    public static boolean shouldBlockAttack() {
+        return (inputCapFlags & (LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT | LodBridgeCodec.INPUT_CAP_BLOCK_ATTACK)) != 0;
+    }
+
     /** {@code HEAD_OVERRIDE_REF} on {@code MultiPlayerGameMode.useItem} and {@code useItemOn}. */
     public static InteractionResult overrideUseItemOn() {
-        return (inputCapFlags & LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT) != 0
+        return (inputCapFlags & (LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT | LodBridgeCodec.INPUT_CAP_BLOCK_USE)) != 0
             ? InteractionResult.PASS : null;
     }
 
     /** {@code HEAD_OVERRIDE_REF} on {@code MultiPlayerGameMode.interact}. */
     public static InteractionResult overrideInteractEntity(Player actor, Entity target) {
         int cap = inputCapFlags;
-        if ((cap & LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT) != 0) {
+        if ((cap & (LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT | LodBridgeCodec.INPUT_CAP_BLOCK_USE)) != 0) {
             return InteractionResult.PASS;
         }
         if ((cap & LodBridgeCodec.INPUT_CAP_BLOCK_SELF_TARGET) != 0 && isSelfTarget(actor, target)) {
@@ -815,7 +820,7 @@ public final class Mc264DetachedCamera {
     /** {@code HEAD_VETO} on {@code MultiPlayerGameMode.attack}. */
     public static boolean shouldVetoAttackEntity(Player actor, Entity target) {
         int cap = inputCapFlags;
-        if ((cap & LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT) != 0) {
+        if ((cap & (LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT | LodBridgeCodec.INPUT_CAP_BLOCK_ATTACK)) != 0) {
             return true;
         }
         return (cap & LodBridgeCodec.INPUT_CAP_BLOCK_SELF_TARGET) != 0 && isSelfTarget(actor, target);

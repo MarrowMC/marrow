@@ -54,8 +54,12 @@ pub const INPUT_CAP_FREEZE_LOCAL_PLAYER: u32 = 1u32 << 4u32
 pub const INPUT_CAP_BLOCK_INTERACT: u32 = 1u32 << 5u32
 /// `InputWrite.set_player_input_capture` bit 6: block client `interact` and `attack` when the target is the local player.
 pub const INPUT_CAP_BLOCK_SELF_TARGET: u32 = 1u32 << 6u32
+/// `InputWrite.set_player_input_capture` bit 7: suppress client attack and continued attack only (leaves `useItem`, `useItemOn`, entity `interact`, and pick-block active).
+pub const INPUT_CAP_BLOCK_ATTACK: u32 = 1u32 << 7u32
+/// `InputWrite.set_player_input_capture` bit 8: suppress client `useItem`, `useItemOn`, and entity `interact` only (leaves attack, continued attack, and pick-block active).
+pub const INPUT_CAP_BLOCK_USE: u32 = 1u32 << 8u32
 /// Bitmask of all valid `InputWrite.set_player_input_capture` flag bits.
-pub const INPUT_CAP_FLAG_MASK: u32 = (1u32 << 7u32) - 1u32
+pub const INPUT_CAP_FLAG_MASK: u32 = (1u32 << 9u32) - 1u32
 
 /// Composable detached camera pose and rendering specification for `Gpu.set_detached_camera`.
 ///

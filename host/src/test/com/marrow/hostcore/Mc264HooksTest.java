@@ -11143,6 +11143,15 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE, false).stream()
                 .anyMatch(h -> h.methodName().equals("useItem") && h.targetName().equals("overrideUseItemOn")),
             "blocked interaction also covers items used in the air");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECRAFT, false).stream()
+                .anyMatch(h -> h.methodName().equals("startAttack") && h.targetName().equals("shouldBlockAttack")),
+            "i1946: startAttack targets shouldBlockAttack");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECRAFT, false).stream()
+                .anyMatch(h -> h.methodName().equals("continueAttack") && h.targetName().equals("shouldBlockAttack")),
+            "i1946: continueAttack targets shouldBlockAttack");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECRAFT, false).stream()
+                .anyMatch(h -> h.methodName().equals("pickBlockOrEntity") && h.targetName().equals("shouldBlockInteract")),
+            "i1946: pickBlockOrEntity stays on shouldBlockInteract");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_SCREEN, false),
             "client targets AbstractContainerScreen");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_SCREEN, true),

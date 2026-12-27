@@ -163,9 +163,40 @@ public final class Mc264PillarKFcTest {
             LodBridgeCodec.INPUT_CAP_LOOK | LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT, 16.0f);
         check(ops.applyResourcePacket(ByteBuffer.wrap(ebuf).order(ByteOrder.LITTLE_ENDIAN), null, null), "apply ext via ops");
         check(Mc264DetachedCamera.shouldBlockInteract(), "block interact");
+        check(Mc264DetachedCamera.shouldBlockAttack(), "block interact also blocks attack");
         check(Mc264DetachedCamera.overrideUseItemOn() == InteractionResult.PASS, "useItemOn PASS");
         check(Mc264DetachedCamera.overrideInteractEntity(null, null) == InteractionResult.PASS, "interact PASS");
         check(Mc264DetachedCamera.shouldVetoAttackEntity(null, null), "attack vetoed");
+
+        // #1946: INPUT_CAP_BLOCK_ATTACK and INPUT_CAP_BLOCK_USE split cleanly; pick-block stays on BLOCK_INTERACT.
+        check(LodBridgeCodec.INPUT_CAP_BLOCK_ATTACK == (1 << 7), "i1946: BLOCK_ATTACK == 1<<7");
+        check(LodBridgeCodec.INPUT_CAP_BLOCK_USE == (1 << 8), "i1946: BLOCK_USE == 1<<8");
+        check(LodBridgeCodec.INPUT_CAP_FLAG_MASK == ((1 << 9) - 1), "i1946: FLAG_MASK == 0x1FF");
+        byte[] badCap = new byte[16];
+        LodBridgeCodec.encodeCameraExt(badCap, 0, 0, -1.0f);
+        ByteBuffer.wrap(badCap).order(ByteOrder.LITTLE_ENDIAN).putInt(4, 1 << 9);
+        check(LodBridgeCodec.decodeCameraExt(badCap, 0, 16) == null, "i1946: decode rejects 1<<9");
+
+        LodBridgeCodec.encodeCameraExt(ebuf, 0, LodBridgeCodec.INPUT_CAP_BLOCK_ATTACK, 16.0f);
+        check(ops.applyResourcePacket(ByteBuffer.wrap(ebuf).order(ByteOrder.LITTLE_ENDIAN), null, null), "i1946: apply BLOCK_ATTACK");
+        check(Mc264DetachedCamera.shouldBlockAttack(), "i1946: BLOCK_ATTACK blocks start/continueAttack");
+        check(Mc264DetachedCamera.shouldVetoAttackEntity(null, null), "i1946: BLOCK_ATTACK vetoes entity attack");
+        check(!Mc264DetachedCamera.shouldBlockInteract(), "i1946: BLOCK_ATTACK leaves pick-block active");
+        check(Mc264DetachedCamera.overrideUseItemOn() == null, "i1946: BLOCK_ATTACK leaves useItem/useItemOn active");
+        check(Mc264DetachedCamera.overrideInteractEntity(null, null) == null, "i1946: BLOCK_ATTACK leaves entity interact active");
+
+        LodBridgeCodec.encodeCameraExt(ebuf, 0, LodBridgeCodec.INPUT_CAP_BLOCK_USE, 16.0f);
+        check(ops.applyResourcePacket(ByteBuffer.wrap(ebuf).order(ByteOrder.LITTLE_ENDIAN), null, null), "i1946: apply BLOCK_USE");
+        check(!Mc264DetachedCamera.shouldBlockAttack(), "i1946: BLOCK_USE leaves start/continueAttack active");
+        check(!Mc264DetachedCamera.shouldVetoAttackEntity(null, null), "i1946: BLOCK_USE leaves entity attack active");
+        check(!Mc264DetachedCamera.shouldBlockInteract(), "i1946: BLOCK_USE leaves pick-block active");
+        check(Mc264DetachedCamera.overrideUseItemOn() == InteractionResult.PASS, "i1946: BLOCK_USE blocks useItem/useItemOn");
+        check(Mc264DetachedCamera.overrideInteractEntity(null, null) == InteractionResult.PASS, "i1946: BLOCK_USE blocks entity interact");
+
+        // Restore LOOK | BLOCK_INTERACT for the remainder of the test.
+        LodBridgeCodec.encodeCameraExt(ebuf, 0,
+            LodBridgeCodec.INPUT_CAP_LOOK | LodBridgeCodec.INPUT_CAP_BLOCK_INTERACT, 16.0f);
+        check(ops.applyResourcePacket(ByteBuffer.wrap(ebuf).order(ByteOrder.LITTLE_ENDIAN), null, null), "i1946: restore LOOK|BLOCK_INTERACT");
 
         // Zero-lag live mouse look accumulation (100 * 0.15 = 15 deg yaw, 1000 * 0.15 clamped to 90 pitch).
         Mc264DetachedCamera.onMouseTurnPlayer(null, 100.0, 1000.0);

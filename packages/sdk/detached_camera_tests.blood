@@ -283,3 +283,30 @@ test "pillar_k_fc_sim_host_updates_zero_alloc" {
         assert st.player_input_capture == 0u32
     })
 }
+
+test "issue_1946_input_cap_block_attack_and_use_split" {
+    assert INPUT_CAP_BLOCK_INTERACT == (1u32 << 5u32)
+    assert INPUT_CAP_BLOCK_ATTACK == (1u32 << 7u32)
+    assert INPUT_CAP_BLOCK_USE == (1u32 << 8u32)
+    assert INPUT_CAP_FLAG_MASK == ((1u32 << 9u32) - 1u32)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+        assert InputWrite.set_player_input_capture(INPUT_CAP_BLOCK_ATTACK)
+        assert !InputWrite.set_player_input_capture(1u32 << 9u32)
+        assert !InputWrite.set_player_input_capture(INPUT_CAP_BLOCK_USE | (1u32 << 9u32))
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert InputWrite.set_player_input_capture(INPUT_CAP_BLOCK_USE)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.player_input_capture == (INPUT_CAP_BLOCK_ATTACK | INPUT_CAP_BLOCK_USE)
+            assert (st.player_input_capture & INPUT_CAP_BLOCK_INTERACT) == 0u32
+        })
+        assert InputWrite.set_player_input_capture(0u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.player_input_capture == INPUT_CAP_BLOCK_ATTACK
+        })
+    }
+}

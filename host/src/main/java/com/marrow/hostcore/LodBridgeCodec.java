@@ -180,7 +180,9 @@ public final class LodBridgeCodec {
     public static final int INPUT_CAP_FREEZE_LOCAL_PLAYER = 1 << 4;
     public static final int INPUT_CAP_BLOCK_INTERACT = 1 << 5;
     public static final int INPUT_CAP_BLOCK_SELF_TARGET = 1 << 6;
-    public static final int INPUT_CAP_FLAG_MASK = (1 << 7) - 1;
+    public static final int INPUT_CAP_BLOCK_ATTACK = 1 << 7;
+    public static final int INPUT_CAP_BLOCK_USE = 1 << 8;
+    public static final int INPUT_CAP_FLAG_MASK = (1 << 9) - 1;
 
     public static final float LIGHTMAP_BRIGHTNESS_INHERIT = -1.0f;
     public static final float LIGHTMAP_BRIGHTNESS_MAX = 16.0f;
