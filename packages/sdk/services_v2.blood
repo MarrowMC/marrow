@@ -7827,6 +7827,15 @@ pub shareable service WorldWrite {
     /// slot clear, pack swap, world load, server stop, and uninstall. Server-only
     /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn set_boat_friction(block_hash: u64, friction: f32) -> bool
+    /// Sets the top speed of a loaded `AbstractMinecart` `entity` in blocks per tick (vanilla is
+    /// `0.4`, i.e. `8` blocks/s; finite `0.0..=MINECART_MAX_SPEED_LIMIT` (`4.0`), `-0.0` normalized
+    /// to `0.0`), or clears this mod slot's override with a finite `speed < 0.0`. Rejects `NaN`,
+    /// `±Inf`, and `> 4.0` without wiping any prior entry, and returns `false` for `ENTITY_NULL`,
+    /// unknown/removed entities, or non-minecarts. Lowest active slot value wins; halved in water
+    /// matching vanilla (covers `OldMinecartBehavior`, `NewMinecartBehavior`, and `MinecartFurnace`).
+    /// Capped at `4096` per slot and cleared on unload/GC, slot clear, pack swap, server stop, and
+    /// uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn set_minecart_max_speed(entity: ai.EntityId, speed: f32) -> bool
     /// Heals `player_id` by `amount` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.heal`. Server-only.
     fn player_heal(player_id: u32, amount: f32) -> bool
     /// Sets `player_id`'s health to `health` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.setHealth`. Server-only.

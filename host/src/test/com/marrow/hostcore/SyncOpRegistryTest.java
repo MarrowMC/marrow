@@ -408,6 +408,7 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX), "player_add_xp_ex routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY), "open_player_inventory routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE), "entity_set_melee routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED), "set_minecart_max_speed routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_TEXT), "chat_message_text routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_SET), "chat_message_set routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
@@ -642,6 +643,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_ANVIL_ADJUST_WEAR"), "anvil_adjust_wear must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENCHANTMENT_DENY_PAIR"), "enchantment_deny_pair must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENCHANTMENT_DENY"), "enchantment_deny must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_MINECART_MAX_SPEED"), "set_minecart_max_speed must be mutating");
         check(readOnlyOps.contains("SYNC_OP_GAME_EVENTS"), "game_events must be read-only");
         check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_BIOME"), "set_biome must be mutating");

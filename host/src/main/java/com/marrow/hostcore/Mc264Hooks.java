@@ -247,6 +247,9 @@ public final class Mc264Hooks {
     public static final String CLS_BLOCK_GETTER = "net/minecraft/world/level/BlockGetter";
     public static final String CLS_BLOCK_LIGHT_ENGINE = "net/minecraft/world/level/lighting/BlockLightEngine";
     public static final String CLS_ABSTRACT_BOAT = "net/minecraft/world/entity/vehicle/boat/AbstractBoat";
+    public static final String CLS_OLD_MINECART_BEHAVIOR = "net/minecraft/world/entity/vehicle/minecart/OldMinecartBehavior";
+    public static final String CLS_NEW_MINECART_BEHAVIOR = "net/minecraft/world/entity/vehicle/minecart/NewMinecartBehavior";
+    public static final String CLS_MINECART_FURNACE = "net/minecraft/world/entity/vehicle/minecart/MinecartFurnace";
     public static final String CLS_LEASHABLE = "net/minecraft/world/entity/Leashable";
     public static final String CLS_EXPLOSION_DAMAGE_CALC = "net/minecraft/world/level/ExplosionDamageCalculator";
     public static final String CLS_WITHER_SKULL = "net/minecraft/world/entity/projectile/hurtingprojectile/WitherSkull";
@@ -3379,6 +3382,27 @@ public final class Mc264Hooks {
                 Arg.THIS, Arg.aload(1))
         )),
         // Position-aware block friction for MarrowBlock IMITATE_FRICTION on boats and leashed entities.
+        Map.entry(CLS_OLD_MINECART_BEHAVIOR, List.of(
+            Hook.tailFilterReturn(
+                "getMaxSpeed", "(Lnet/minecraft/server/level/ServerLevel;)D",
+                SERVER_POLICY, "filterMinecartMaxSpeed",
+                "(DLnet/minecraft/world/entity/vehicle/minecart/MinecartBehavior;)D",
+                Arg.THIS)
+        )),
+        Map.entry(CLS_NEW_MINECART_BEHAVIOR, List.of(
+            Hook.tailFilterReturn(
+                "getMaxSpeed", "(Lnet/minecraft/server/level/ServerLevel;)D",
+                SERVER_POLICY, "filterMinecartMaxSpeed",
+                "(DLnet/minecraft/world/entity/vehicle/minecart/MinecartBehavior;)D",
+                Arg.THIS)
+        )),
+        Map.entry(CLS_MINECART_FURNACE, List.of(
+            Hook.tailFilterReturn(
+                "getMaxSpeed", "(Lnet/minecraft/server/level/ServerLevel;)D",
+                SERVER_POLICY, "filterMinecartEntityMaxSpeed",
+                "(DLnet/minecraft/world/entity/vehicle/minecart/AbstractMinecart;)D",
+                Arg.THIS)
+        )),
         Map.entry(CLS_ABSTRACT_BOAT, List.of(
             Hook.redirectInvoke(
                 "getGroundFriction", "()F",

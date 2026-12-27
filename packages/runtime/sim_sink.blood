@@ -1632,6 +1632,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_PLAYER_ADD_XP_EX
         || op == SYNC_OP_OPEN_PLAYER_INVENTORY
         || op == SYNC_OP_ENTITY_SET_MELEE
+        || op == SYNC_OP_SET_MINECART_MAX_SPEED
         || op == SYNC_OP_CHAT_MESSAGE_SET
         || op == SYNC_OP_ENTITY_SET_SIZE
         || op == SYNC_OP_ENTITY_EQUIP_SET

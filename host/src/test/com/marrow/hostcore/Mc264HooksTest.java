@@ -10164,7 +10164,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 193, "expected 193 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 196, "expected 196 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL, true), "server targets EndermanTakeBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL, true), "server targets EndermanLeaveBlockGoal");
@@ -10224,13 +10224,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 321,
-            "expected 321 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 324,
+            "expected 324 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 322,
-            "expected 322 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 325,
+            "expected 325 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 323, "expected 323 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 326, "expected 326 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, true), "dedicated server skips DeathScreen");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_DEATH_SCREEN, false).size() == 2, "DeathScreen has 2 client hooks");
@@ -10405,6 +10405,12 @@ public final class Mc264HooksTest {
             "WorldDimensions has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENCHANTMENT, true), "server targets Enchantment");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENCHANTMENT_MENU, true), "i1783: server targets EnchantmentMenu");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_OLD_MINECART_BEHAVIOR, true).stream().anyMatch(h -> "filterMinecartMaxSpeed".equals(h.targetName())),
+            "i1789: OldMinecartBehavior.getMaxSpeed hooks filterMinecartMaxSpeed");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_NEW_MINECART_BEHAVIOR, true).stream().anyMatch(h -> "filterMinecartMaxSpeed".equals(h.targetName())),
+            "i1789: NewMinecartBehavior.getMaxSpeed hooks filterMinecartMaxSpeed");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECART_FURNACE, true).stream().anyMatch(h -> "filterMinecartEntityMaxSpeed".equals(h.targetName())),
+            "i1789: MinecartFurnace.getMaxSpeed hooks filterMinecartEntityMaxSpeed");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT_MENU, true).stream().anyMatch(h -> "selectTableEnchantments".equals(h.targetName())),
             "i1783: EnchantmentMenu.getEnchantmentList redirects selectEnchantment");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENCHANTMENT, true).size() == 7, "Enchantment has 7 common hooks");

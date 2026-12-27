@@ -1161,6 +1161,71 @@ public final class Mc264PillarOPr1Test {
         return b;
     }
 
+    private static void testIssue1789MinecartMaxSpeed() {
+        Mc264ServerPolicy.reset();
+        try {
+            check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(0.0f), "i1789: 0.0 valid");
+            check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(-0.0f), "i1789: -0.0 valid");
+            check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(4.0f), "i1789: 4.0 valid");
+            check(com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(-1.0f), "i1789: neg clear valid");
+            check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(4.01f), "i1789: >4.0 invalid");
+            check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(Float.NaN), "i1789: NaN invalid");
+            check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(Float.POSITIVE_INFINITY), "i1789: +Inf invalid");
+            check(!com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(Float.NEGATIVE_INFINITY), "i1789: -Inf invalid");
+
+            // Wire validation via Mc264EntityCombat.handleSyncCall.
+            byte[] req = new byte[16];
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264EntityCombat.handleSyncCall(null, null, com.marrow.hostcore.CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED, req, 15, out, 1),
+                "i1789: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264EntityCombat.handleSyncCall(null, null, com.marrow.hostcore.CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED, req, 16, out, 0),
+                "i1789: small out");
+            HostCallCodec.putLe32(req, 0, ServerPolicyCodec.MAX_MOD_SLOTS);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264EntityCombat.handleSyncCall(null, null, com.marrow.hostcore.CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED, req, 16, out, 1),
+                "i1789: bad slot");
+            HostCallCodec.putLe32(req, 0, 1);
+            HostCallCodec.putLe64(req, 4, 0L);
+            HostCallCodec.putLe32(req, 12, Float.floatToRawIntBits(1.0f));
+            out[0] = 9;
+            checkEq(1,
+                Mc264EntityCombat.handleSyncCall(null, null, com.marrow.hostcore.CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED, req, 16, out, 1),
+                "i1789: ENTITY_NULL returns ok=0");
+            checkEq(0, out[0], "i1789: ENTITY_NULL out=0");
+
+            // Lowest active slot wins, water halving, invalid does not wipe prior, clearSlot, stop.
+            Object k1 = new Object();
+            Object k2 = new Object();
+            check(!Mc264ServerPolicy.hasAnyMinecartMaxSpeed(), "i1789: idle false");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, 1.5f), "i1789: slot1 1.5");
+            check(Mc264ServerPolicy.hasAnyMinecartMaxSpeed(), "i1789: active true");
+            check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k1, false) == 1.5, "i1789: dry 1.5");
+            check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.2, k1, true) == 0.75, "i1789: water 0.75");
+            check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k2, false) == 0.4, "i1789: other cart untouched");
+            check(!Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, 5.0f), "i1789: >4 rejected");
+            check(!Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, Float.NaN), "i1789: NaN rejected");
+            check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k1, false) == 1.5, "i1789: prior preserved");
+
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 2, 0.8f), "i1789: slot2 0.8");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 3, 2.0f), "i1789: slot3 2.0");
+            check(Math.abs(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k1, false) - 0.8) < 1e-6, "i1789: lowest 0.8 wins");
+            Mc264ServerPolicy.clearSlot(2);
+            check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k1, false) == 1.5, "i1789: clearSlot 2 -> 1.5");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 1, -1.0f), "i1789: clear slot1");
+            check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k1, false) == 2.0, "i1789: slot3 2.0");
+            check(Mc264ServerPolicy.setMinecartMaxSpeedForKey(k1, null, 3, -0.0f), "i1789: -0.0 sets 0.0");
+            check(Mc264ServerPolicy.resolveMinecartMaxSpeedForKey(0.4, k1, false) == 0.0, "i1789: 0.0 stops cart");
+            Mc264ServerPolicy.onBeforeServerStop(null, null);
+            check(!Mc264ServerPolicy.hasAnyMinecartMaxSpeed(), "i1789: stop clears");
+            check(Mc264ServerPolicy.filterMinecartMaxSpeed(0.4, null) == 0.4, "i1789: null behavior");
+            check(Mc264ServerPolicy.filterMinecartEntityMaxSpeed(0.2, null) == 0.2, "i1789: null cart");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1740PlaySoundToPlayer() {
         Mc264ServerPolicy.reset();
         try {
@@ -4170,6 +4235,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1637BoatFriction();
         testIssue1701PlayerSprintBlocked();
         testIssue1740PlaySoundToPlayer();
+        testIssue1789MinecartMaxSpeed();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

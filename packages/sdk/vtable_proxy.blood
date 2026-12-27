@@ -12591,6 +12591,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_boat_friction_locked(mut st.block_policy, slot, block_hash, friction)
         })
     }
+    fn set_minecart_max_speed(entity: ai.EntityId, speed: f32) -> bool {
+        if entity.bits == 0u64 || !minecart_max_speed_valid(speed) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_minecart_max_speed_locked(mut st, slot, entity, speed)
+        })
+    }
     fn block_collider_upsert(id: u32, blocks: [SceneBlock], flags: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }

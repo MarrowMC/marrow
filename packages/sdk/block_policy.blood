@@ -316,6 +316,8 @@ pub struct SimBlockPolicyState {
     pub wear_scales: Vec<SimPlayerWearScale>
     /// Active per-slot `WorldWrite.set_boat_friction` overrides.
     pub boat_frictions: Vec<SimBoatFriction>
+    /// Active per-slot `WorldWrite.set_minecart_max_speed` overrides.
+    pub minecart_max_speeds: Vec<SimMinecartMaxSpeed>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
@@ -663,6 +665,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         player_sounds_this_frame: 0u32,
         wear_scales: Vec.new<SimPlayerWearScale>(),
         boat_frictions: Vec.new<SimBoatFriction>(),
+        minecart_max_speeds: Vec.new<SimMinecartMaxSpeed>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         map_scans_for: Vec.new<SimMapScanFor>(),
@@ -1169,6 +1172,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.boat_frictions.len() {
         if st.boat_frictions[i].owner_slot == slot {
             let _rm = st.boat_frictions.swap_remove(i) ?? SimBoatFriction { owner_slot: 0u32, block_hash: 0u64, friction: 0.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.minecart_max_speeds.len() {
+        if st.minecart_max_speeds[i].owner_slot == slot {
+            let _rm = st.minecart_max_speeds.swap_remove(i) ?? SimMinecartMaxSpeed { owner_slot: 0u32, entity_bits: 0u64, speed: 0.0f32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -5672,6 +5684,8 @@ pub fn sim_structure_entry_enabled_locked(st: SimBlockPolicyState, structure_has
 pub fn sim_structure_entry_enabled(s: std.sync.Shared<std.sync.Mutex<SimState>>, structure_hash: u64) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
         sim_structure_entry_enabled_locked(st.block_policy, structure_hash)
+    })
+}
 
 // ---------------------------------------------------------------------------
 // .EntityTeleport extended hook (MarrowMC/enderio#37, EXT_HOOK_ID = 40, METP)
@@ -5799,5 +5813,131 @@ pub fn sim_raise_entity_teleport(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.event_cancelled = false
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.set_minecart_max_speed` (`12` bytes: `entity:u64, speed:f32`).
+pub const MINECART_MAX_SPEED_REQ_BYTES: u64 = 12u64
+/// Maximum minecart top speed in blocks/tick accepted by `WorldWrite.set_minecart_max_speed` (vanilla is `0.4`).
+pub const MINECART_MAX_SPEED_LIMIT: f32 = 4.0f32
+/// Maximum active `WorldWrite.set_minecart_max_speed` overrides per mod slot.
+pub const MINECART_MAX_SPEED_MAX_PER_SLOT: u64 = 4096u64
+
+/// Recorded per-slot `WorldWrite.set_minecart_max_speed` override in `SimHost`.
+@derive(Copy)
+pub struct SimMinecartMaxSpeed {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Resolved target entity handle bits.
+    pub entity_bits: u64
+    /// Maximum speed in blocks/tick (`0.0..=4.0`).
+    pub speed: f32
+}
+
+/// Returns `true` when `speed` is finite and `<= 4.0` (finite `< 0.0` clears the calling slot's override).
+@budget(max_heap_allocs: 0)
+pub fn minecart_max_speed_valid(speed: f32) -> bool {
+    std.f32.is_finite(speed) && speed <= MINECART_MAX_SPEED_LIMIT
+}
+
+/// Encodes a 12-byte little-endian `WorldWrite.set_minecart_max_speed` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_set_minecart_max_speed_req(mut out: [u8], entity: ai.EntityId, speed: f32) -> bool {
+    if out.len() < MINECART_MAX_SPEED_REQ_BYTES || entity.bits == 0u64 || !minecart_max_speed_valid(speed) {
+        return false
+    }
+    let norm: f32 = if speed == 0.0f32 { 0.0f32 } else { speed }
+    wire.put_u64_le(mut out, 0u64, entity.bits)
+    wire.put_u32_le(mut out, 8u64, norm.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 12-byte `WorldWrite.set_minecart_max_speed` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_set_minecart_max_speed_req(raw: [u8]) -> Option<(ai.EntityId, f32)> {
+    if raw.len() != MINECART_MAX_SPEED_REQ_BYTES { return .None }
+    let bits: u64 = wire.get_u64_le(raw, 0u64)
+    let speed: f32 = std.f32.from_bits(wire.get_u32_le(raw, 8u64))
+    if bits == 0u64 || !minecart_max_speed_valid(speed) { return .None }
+    let norm: f32 = if speed == 0.0f32 { 0.0f32 } else { speed }
+    .Some((ai.EntityId { bits }, norm))
+}
+
+/// Removes all simulated `set_minecart_max_speed` overrides for `entity_bits` (called on `entity_despawn`).
+@budget(max_heap_allocs: 0)
+pub fn sim_minecart_max_speed_remove_entity_locked(mut st: SimBlockPolicyState, entity_bits: u64) {
+    let i: u64 = 0u64
+    while i < st.minecart_max_speeds.len() {
+        if st.minecart_max_speeds[i].entity_bits == entity_bits {
+            let cur: SimMinecartMaxSpeed = st.minecart_max_speeds[i]
+            let _rm = st.minecart_max_speeds.swap_remove(i) ?? cur
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Applies `WorldWrite.set_minecart_max_speed` on a locked `SimState` (finite `< 0.0` clears `owner_slot`'s entry).
+pub fn sim_set_minecart_max_speed_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    entity: ai.EntityId,
+    speed: f32,
+) -> bool {
+    if owner_slot >= CHUNK_TICKET_MAX_SLOTS || entity.bits == 0u64 || !minecart_max_speed_valid(speed) {
+        return false
+    }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 || !ai.EntityWorld.is_alive(st.entities, resolved) {
+        return false
+    }
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.block_policy.minecart_max_speeds.len() {
+        let cur: SimMinecartMaxSpeed = st.block_policy.minecart_max_speeds[i]
+        if cur.owner_slot == owner_slot {
+            if cur.entity_bits == resolved.bits {
+                if speed < 0.0f32 {
+                    let _rm = st.block_policy.minecart_max_speeds.swap_remove(i) ?? cur
+                } else {
+                    let norm: f32 = if speed == 0.0f32 { 0.0f32 } else { speed }
+                    st.block_policy.minecart_max_speeds[i] = SimMinecartMaxSpeed { owner_slot, entity_bits: resolved.bits, speed: norm }
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if speed < 0.0f32 { return true }
+    if slot_count >= MINECART_MAX_SPEED_MAX_PER_SLOT { return false }
+    let norm: f32 = if speed == 0.0f32 { 0.0f32 } else { speed }
+    st.block_policy.minecart_max_speeds.push(SimMinecartMaxSpeed { owner_slot, entity_bits: resolved.bits, speed: norm })
+    true
+}
+
+/// Returns the effective minecart max-speed override for `entity_bits` (lowest active slot wins), or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn sim_minecart_max_speed_locked(st: SimBlockPolicyState, entity_bits: u64) -> Option<f32> {
+    if entity_bits == 0u64 { return .None }
+    let found: bool = false
+    let best: f32 = MINECART_MAX_SPEED_LIMIT
+    let i: u64 = 0u64
+    while i < st.minecart_max_speeds.len() {
+        let e: SimMinecartMaxSpeed = st.minecart_max_speeds[i]
+        if e.entity_bits == entity_bits && (!found || e.speed < best) {
+            found = true
+            best = e.speed
+        }
+        i += 1u64
+    }
+    if found { .Some(best) } else { .None }
+}
+
+/// Returns the effective minecart max-speed override for `entity` on `SimHost` (lowest active slot wins), or `.None`.
+pub fn sim_minecart_max_speed(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId) -> Option<f32> {
+    std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        sim_minecart_max_speed_locked(st.block_policy, resolved.bits)
     })
 }

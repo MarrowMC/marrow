@@ -2865,6 +2865,207 @@ public final class Mc264ServerPolicy {
     }
 
     // =========================================================================
+    // #1789: per-(MinecartBehavior, ownerSlot) minecart max-speed overrides
+    // =========================================================================
+
+    private static final Object MINECART_LOCK = new Object();
+    private static final class MinecartSpeedEntry {
+        final java.lang.ref.WeakReference<net.minecraft.world.entity.vehicle.minecart.AbstractMinecart> cartRef;
+        final HashMap<Integer, Float> bySlot = new HashMap<>(2);
+        float minSpeed;
+
+        MinecartSpeedEntry(net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart) {
+            this.cartRef = cart != null ? new java.lang.ref.WeakReference<>(cart) : null;
+        }
+
+        void recomputeMin() {
+            float best = Float.POSITIVE_INFINITY;
+            for (Float v : bySlot.values()) {
+                float fv = v.floatValue();
+                if (fv < best) best = fv;
+            }
+            this.minSpeed = best;
+        }
+    }
+    /** Keyed by {@code AbstractMinecart.getBehavior()} (1:1 with cart; weak key + weak cartRef prevents retention). */
+    private static final java.util.WeakHashMap<Object, MinecartSpeedEntry> MINECART_SPEEDS =
+        new java.util.WeakHashMap<>();
+    private static volatile boolean hasAnyMinecartMaxSpeed;
+
+    static boolean hasAnyMinecartMaxSpeed() {
+        return hasAnyMinecartMaxSpeed;
+    }
+
+    private static void clearAllMinecartMaxSpeeds() {
+        if (!hasAnyMinecartMaxSpeed) {
+            return;
+        }
+        synchronized (MINECART_LOCK) {
+            MINECART_SPEEDS.clear();
+            hasAnyMinecartMaxSpeed = false;
+        }
+    }
+
+    /** Handles {@link com.marrow.hostcore.CombatEntityCodec#SYNC_OP_SET_MINECART_MAX_SPEED} (16 B -> 1 B bool). */
+    static int hcSetMinecartMaxSpeed(
+        MinecraftServer srv, Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || inLen != com.marrow.hostcore.CombatEntityCodec.MINECART_MAX_SPEED_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long entityBits = HostCallCodec.getLe64(in, 4);
+        float speed = Float.intBitsToFloat(HostCallCodec.getLe32(in, 12));
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (entityBits == 0L || !com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(speed)) {
+            return 1;
+        }
+        if (srv == null || ad == null || !srv.isSameThread()
+            || ad.isServerStoppingOrStopped() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        net.minecraft.world.entity.Entity e = ad.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (!(e instanceof net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart)
+            || cart.isRemoved()
+            || !(cart.level() instanceof ServerLevel)) {
+            return 1;
+        }
+        net.minecraft.world.entity.vehicle.minecart.MinecartBehavior behavior = cart.getBehavior();
+        if (behavior == null) {
+            return 1;
+        }
+        out[0] = setMinecartMaxSpeedForKey(behavior, cart, ownerSlot, speed) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Sets ({@code 0.0..=4.0}) or clears (finite {@code < 0.0}) {@code ownerSlot}'s max-speed
+     * override on {@code key} (the cart's {@code MinecartBehavior}). Lowest active slot wins.
+     */
+    static boolean setMinecartMaxSpeedForKey(
+        Object key,
+        net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart,
+        int ownerSlot,
+        float speed
+    ) {
+        if (key == null || ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !com.marrow.hostcore.CombatEntityCodec.isValidMinecartMaxSpeed(speed)) {
+            return false;
+        }
+        Integer slotKey = Integer.valueOf(ownerSlot);
+        synchronized (MINECART_LOCK) {
+            MinecartSpeedEntry entry = MINECART_SPEEDS.get(key);
+            if (speed < 0.0f) {
+                if (entry != null && entry.bySlot.remove(slotKey) != null) {
+                    if (entry.bySlot.isEmpty()) {
+                        MINECART_SPEEDS.remove(key);
+                        hasAnyMinecartMaxSpeed = !MINECART_SPEEDS.isEmpty();
+                    } else {
+                        entry.recomputeMin();
+                    }
+                }
+                return true;
+            }
+            float norm = speed == 0.0f ? 0.0f : speed;
+            boolean alreadyHasSlot = entry != null && entry.bySlot.containsKey(slotKey);
+            if (!alreadyHasSlot && MINECART_SPEEDS.size() >= com.marrow.hostcore.CombatEntityCodec.MINECART_MAX_SPEED_MAX_PER_SLOT) {
+                int slotCount = 0;
+                Iterator<Map.Entry<Object, MinecartSpeedEntry>> it = MINECART_SPEEDS.entrySet().iterator();
+                while (it.hasNext()) {
+                    MinecartSpeedEntry cur = it.next().getValue();
+                    if (cur.cartRef != null) {
+                        net.minecraft.world.entity.vehicle.minecart.AbstractMinecart c = cur.cartRef.get();
+                        if (c == null || c.isRemoved()) {
+                            it.remove();
+                            continue;
+                        }
+                    }
+                    if (cur.bySlot.containsKey(slotKey)) {
+                        slotCount++;
+                    }
+                }
+                if (slotCount >= com.marrow.hostcore.CombatEntityCodec.MINECART_MAX_SPEED_MAX_PER_SLOT) {
+                    hasAnyMinecartMaxSpeed = !MINECART_SPEEDS.isEmpty();
+                    return false;
+                }
+            }
+            if (entry == null) {
+                entry = new MinecartSpeedEntry(cart);
+                MINECART_SPEEDS.put(key, entry);
+            }
+            entry.bySlot.put(slotKey, Float.valueOf(norm));
+            entry.recomputeMin();
+            hasAnyMinecartMaxSpeed = true;
+            return true;
+        }
+    }
+
+    static double resolveMinecartMaxSpeedForKey(double orig, Object key, boolean inWater) {
+        if (!hasAnyMinecartMaxSpeed || key == null) {
+            return orig;
+        }
+        float min;
+        synchronized (MINECART_LOCK) {
+            MinecartSpeedEntry e = MINECART_SPEEDS.get(key);
+            if (e == null) {
+                return orig;
+            }
+            min = e.minSpeed;
+        }
+        double s = (double) min;
+        return inWater ? s * 0.5 : s;
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code OldMinecartBehavior.getMaxSpeed(ServerLevel)} and
+     * {@code NewMinecartBehavior.getMaxSpeed(ServerLevel)}. Single {@code volatile boolean} read
+     * with zero allocation when no override is active.
+     */
+    public static double filterMinecartMaxSpeed(
+        double orig, net.minecraft.world.entity.vehicle.minecart.MinecartBehavior behavior
+    ) {
+        if (!hasAnyMinecartMaxSpeed || behavior == null) {
+            return orig;
+        }
+        float min;
+        net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart;
+        synchronized (MINECART_LOCK) {
+            MinecartSpeedEntry e = MINECART_SPEEDS.get(behavior);
+            if (e == null) {
+                return orig;
+            }
+            cart = e.cartRef != null ? e.cartRef.get() : null;
+            if (cart == null || cart.isRemoved()) {
+                MINECART_SPEEDS.remove(behavior);
+                hasAnyMinecartMaxSpeed = !MINECART_SPEEDS.isEmpty();
+                return orig;
+            }
+            min = e.minSpeed;
+        }
+        double s = (double) min;
+        return cart.isInWater() ? s * 0.5 : s;
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code MinecartFurnace.getMaxSpeed(ServerLevel)} so an explicit
+     * per-cart override is not scaled down a second time by {@code MinecartFurnace}'s factor.
+     */
+    public static double filterMinecartEntityMaxSpeed(
+        double orig, net.minecraft.world.entity.vehicle.minecart.AbstractMinecart cart
+    ) {
+        if (!hasAnyMinecartMaxSpeed || cart == null) {
+            return orig;
+        }
+        return filterMinecartMaxSpeed(orig, cart.getBehavior());
+    }
+
+    // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
 
@@ -3525,6 +3726,7 @@ public final class Mc264ServerPolicy {
         clearAllGameEvents();
         clearAllWearScales();
         clearServerBoatFriction();
+        clearAllMinecartMaxSpeeds();
         Set<UUID> hadSprintBlocked;
         synchronized (SPRINT_LOCK) {
             hadSprintBlocked = sprintBlockedSnapshot;
@@ -3639,6 +3841,20 @@ public final class Mc264ServerPolicy {
             }
         }
         GE_RINGS.remove(Integer.valueOf(slot));
+        if (hasAnyMinecartMaxSpeed) {
+            Integer mcSlot = Integer.valueOf(slot);
+            synchronized (MINECART_LOCK) {
+                Iterator<Map.Entry<Object, MinecartSpeedEntry>> it = MINECART_SPEEDS.entrySet().iterator();
+                while (it.hasNext()) {
+                    MinecartSpeedEntry e = it.next().getValue();
+                    if (e.bySlot.remove(mcSlot) != null) {
+                        if (e.bySlot.isEmpty()) it.remove();
+                        else e.recomputeMin();
+                    }
+                }
+                hasAnyMinecartMaxSpeed = !MINECART_SPEEDS.isEmpty();
+            }
+        }
         synchronized (BOAT_LOCK) {
             if (BOAT_FRICTION_SLOT_COUNTS.remove(Integer.valueOf(slot)) != null) {
                 BOAT_FRICTION_ENTRIES.keySet().removeIf(k -> k.ownerSlot() == slot);
@@ -3895,6 +4111,7 @@ public final class Mc264ServerPolicy {
         clearAllWearScales();
         clearServerBoatFriction();
         clearRemoteBoatFriction();
+        clearAllMinecartMaxSpeeds();
         resetPlayerSoundBudget();
         synchronized (SPRINT_LOCK) {
             SPRINT_BLOCKED_BY_PLAYER.clear();

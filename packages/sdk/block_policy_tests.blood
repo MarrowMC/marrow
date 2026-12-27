@@ -1571,6 +1571,7 @@ test "issue_1793_structure_entry_enabled_sim_host_and_bmod" {
         assert WorldWrite.set_structure_entry_enabled(bastion, true)
     }
     assert sim_structure_entry_enabled(sh, bastion)
+}
 
 test "eio37_entity_teleport_event_codec_and_sim" {
     assert HOOK_ID_ENTITY_TELEPORT == 1040u16
@@ -1611,4 +1612,46 @@ test "eio37_entity_teleport_event_codec_and_sim" {
         Core.cancel_event()
     }
     assert sim_event_cancelled(s)
+}
+
+test "issue_1789_set_minecart_max_speed_codec_and_simhost" {
+    let eid0: ai.EntityId = ai.EntityId { bits: 99u64 }
+    let buf: [u8; 12] = [0u8; 12]
+    assert !encode_set_minecart_max_speed_req(mut buf, ai.ENTITY_NULL, 1.0f32)
+    assert !encode_set_minecart_max_speed_req(mut buf, eid0, 4.01f32)
+    assert !encode_set_minecart_max_speed_req(mut buf, eid0, std.f32.NAN)
+    assert !encode_set_minecart_max_speed_req(mut buf, eid0, std.f32.INFINITY)
+    assert encode_set_minecart_max_speed_req(mut buf, eid0, -0.0f32)
+    let .Some((de, ds)) = decode_set_minecart_max_speed_req(buf) else { assert false; return }
+    assert de.bits == 99u64 && ds.to_bits() == 0u32
+    assert decode_set_minecart_max_speed_req(buf[0u64..11u64]).is_none()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let cart: ai.EntityId = std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
+        ai.EntityWorld.spawn(mut st.entities, 1u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.5f32, 0.7f32, 1.0f32)
+    })
+    assert sim_minecart_max_speed(s, cart).is_none()
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_minecart_max_speed(ai.ENTITY_NULL, 1.0f32)
+        assert !WorldWrite.set_minecart_max_speed(ai.EntityId { bits: 0xDEADu64 }, 1.0f32)
+        assert WorldWrite.set_minecart_max_speed(cart, 1.5f32)
+        assert !WorldWrite.set_minecart_max_speed(cart, 5.0f32)
+    }
+    assert (sim_minecart_max_speed(s, cart) ?? -1.0f32) == 1.5f32
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } { assert WorldWrite.set_minecart_max_speed(cart, 0.8f32) }
+    assert (sim_minecart_max_speed(s, cart) ?? -1.0f32) == 0.8f32
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 2u32) == 1u32
+    })
+    assert (sim_minecart_max_speed(s, cart) ?? -1.0f32) == 1.5f32
+
+    // entity_despawn clears overrides.
+    provide { SimHost(s) } { assert WorldWrite.entity_despawn(cart) }
+    assert sim_minecart_max_speed(s, cart).is_none()
 }

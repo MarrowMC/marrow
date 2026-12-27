@@ -199,6 +199,18 @@ public final class CombatEntityCodec {
 
     /** Server-only: install, replace, or remove a per-slot {@code MeleeAttackGoal} on a goal-driven {@code PathfinderMob} (24 B -> 1 B bool). */
     public static final int SYNC_OP_ENTITY_SET_MELEE = 540;
+    /** {@code WorldWrite.set_minecart_max_speed}: {@code slot:u32@0, entity:u64@4, speed:f32@12 -> ok:u8}. */
+    public static final int SYNC_OP_SET_MINECART_MAX_SPEED = 557;
+    /** Exact host-call request byte length for {@link #SYNC_OP_SET_MINECART_MAX_SPEED}. */
+    public static final int MINECART_MAX_SPEED_HC_REQ_BYTES = 16;
+    /** Maximum minecart top speed in blocks/tick accepted by {@link #SYNC_OP_SET_MINECART_MAX_SPEED} (vanilla is {@code 0.4f}). */
+    public static final float MINECART_MAX_SPEED_LIMIT = 4.0f;
+    /** Maximum active minecart max-speed overrides per mod slot. */
+    public static final int MINECART_MAX_SPEED_MAX_PER_SLOT = 4096;
+    /** Returns {@code true} when {@code speed} is finite and {@code <= 4.0f} (finite {@code < 0.0f} clears). */
+    public static boolean isValidMinecartMaxSpeed(float speed) {
+        return Float.isFinite(speed) && speed <= MINECART_MAX_SPEED_LIMIT;
+    }
     /** Server-only, read-only: read the active {@code .ChatMessage} signed UTF-8 text (0 B -> 4 B i32 total + UTF-8 prefix). */
     public static final int SYNC_OP_CHAT_MESSAGE_TEXT = 543;
     /** Server-only, mutating: stage, commit, or roll back a {@code .ChatMessage} JSON component override (1 + len B -> 1 B bool). */

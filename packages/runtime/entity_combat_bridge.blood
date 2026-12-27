@@ -298,6 +298,8 @@ pub const SYNC_OP_ENTITY_PLACEMENT: u32 = 539u32
 pub const SYNC_OP_ANVIL_ADJUST: u32 = 535u32
 /// Synchronous host upcall opcode: install, replace, or remove a per-slot `MeleeAttackGoal` on a goal-driven `PathfinderMob` (mutating, server-only).
 pub const SYNC_OP_ENTITY_SET_MELEE: u32 = 540u32
+/// Host sync opcode: set or clear a per-slot minecart max-speed override (mutating).
+pub const SYNC_OP_SET_MINECART_MAX_SPEED: u32 = 557u32
 /// Synchronous host upcall opcode: read the active `.ChatMessage` signed UTF-8 text (read-only, server-only).
 pub const SYNC_OP_CHAT_MESSAGE_TEXT: u32 = 543u32
 /// Synchronous host upcall opcode: stage, commit, or roll back a `.ChatMessage` JSON component override (mutating, server-only).
