@@ -6323,6 +6323,14 @@ pub shareable service WorldRead {
     /// `canFallInLove()`, `!isInLove()`, tamed for `AbstractHorse`) and, when `item_hash != 0`,
     /// accepts `(item_hash, meta_id)` as breeding food. Server-only.
     fn animal_can_breed_with(entity: ai.EntityId, item_hash: u64, meta_id: u32) -> bool
+    /// Returns `true` if target `index` of `kind` (`EXPLOSION_TARGET_BLOCKS` or `EXPLOSION_TARGET_ENTITIES`)
+    /// was already removed via `WorldWrite.explosion_remove` during the active server-side `.ExplosionDetonate`
+    /// dispatch (by the calling mod or an earlier mod), keeping `explosion_targets` indices unchanged.
+    /// Returns `false` outside `.ExplosionDetonate`, for invalid `kind`, for out-of-bounds `index`, or when unremoved;
+    /// server-only (denied on client and remote sessions with `SVC_ERR_DENIED`).
+    /// Mods running before a protection mod cannot see later removals, so mods that act on listed blocks
+    /// should check `explosion_target_removed` or defer to the next tick.
+    fn explosion_target_removed(kind: u8, index: u32) -> bool
     /// Synchronously samples unloaded-chunk terrain heights and noise biomes for up to `GEN_SAMPLE_MAX_COLUMNS`
     /// (`256`) flat `(x, z)` pairs in `coords_xz` without loading or generating chunks. Uses
     /// `ChunkGenerator.getFirstFreeHeight` (or `getFirstOccupiedHeight` with `GEN_SAMPLE_FLAG_OCCUPIED`) for

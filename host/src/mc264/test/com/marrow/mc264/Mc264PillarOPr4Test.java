@@ -190,6 +190,88 @@ public final class Mc264PillarOPr4Test {
         checkEq(0, out[0], "remove outside false");
         checkEq(HostCallCodec.HC_ERR_BAD_ARG,
             Mc264ExplosionAnimalOps.handleHostCall(null, 168, remReq, 10, out, 64), "remove bad len");
+
+        // SYNC_OP_EXPLOSION_TARGET_REMOVED (562): 8 B (kind:u8, pad:u8[3], index:u32) -> 1 B bool (#1856).
+        checkEq(562, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, "i1856: op id");
+        checkEq(8, CombatEntityCodec.EXPLOSION_TARGET_REMOVED_REQ_BYTES, "i1856: req bytes");
+        byte[] etrReq = new byte[8];
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, null, 8, out, 1), "i1856: null in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, etrReq, 7, out, 1), "i1856: short in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, new byte[9], 9, out, 1), "i1856: long in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, etrReq, 8, out, 0), "i1856: outCap 0");
+        for (int p = 1; p <= 3; p++) {
+            etrReq[p] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, etrReq, 8, out, 1), "i1856: nonzero pad " + p);
+            etrReq[p] = 0;
+        }
+        out[0] = 9;
+        checkEq(1,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_EXPLOSION_TARGET_REMOVED, etrReq, 8, out, 1), "i1856: null srv 1B");
+        checkEq(0, out[0], "i1856: null srv false");
+        check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_BLOCKS, 0L), "i1856: outside hook false");
+        boolean hasNettyCodec = Mc264PillarOPr4Test.class.getClassLoader()
+            .getResource("io/netty/handler/codec/DecoderException.class") != null;
+        net.minecraft.core.BlockPos[] testBlocks = new net.minecraft.core.BlockPos[3];
+        if (hasNettyCodec) {
+            testBlocks[0] = new net.minecraft.core.BlockPos(1, 64, 1);
+            testBlocks[1] = new net.minecraft.core.BlockPos(2, 64, 2);
+            testBlocks[2] = new net.minecraft.core.BlockPos(3, 64, 3);
+        }
+        Mc264ExplosionAnimalOps.withTestExplosion(
+            testBlocks,
+            new long[] { 101L, 202L },
+            () -> {
+                byte[] rOut = new byte[64];
+                check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_BLOCKS, 0L), "i1856: block 0 initially false");
+                byte[] rmB = new byte[16];
+                rmB[0] = (byte) HostCallCodec.EXPLOSION_TARGET_BLOCKS;
+                HostCallCodec.putLe32(rmB, 4, 2);
+                HostCallCodec.putLe32(rmB, 8, 0);
+                HostCallCodec.putLe32(rmB, 12, 2);
+                checkEq(1, Mc264ExplosionAnimalOps.handleHostCall(null, HostCallCodec.HC_EXPLOSION_REMOVE, rmB, 16, rOut, 1), "i1856: rm blocks rc");
+                checkEq(1, rOut[0], "i1856: rm blocks ok");
+                byte[] rmE = new byte[12];
+                rmE[0] = (byte) HostCallCodec.EXPLOSION_TARGET_ENTITIES;
+                HostCallCodec.putLe32(rmE, 4, 1);
+                HostCallCodec.putLe32(rmE, 8, 1);
+                checkEq(1, Mc264ExplosionAnimalOps.handleHostCall(null, HostCallCodec.HC_EXPLOSION_REMOVE, rmE, 12, rOut, 1), "i1856: rm entity rc");
+                checkEq(1, rOut[0], "i1856: rm entity ok");
+                // Snapshot indices stay unchanged (entities on both 18-JAR and 52-JAR; BlockPos coords on 52-JAR).
+                byte[] eReq = new byte[12];
+                eReq[0] = (byte) HostCallCodec.EXPLOSION_TARGET_ENTITIES;
+                HostCallCodec.putLe32(eReq, 4, 1);
+                HostCallCodec.putLe32(eReq, 8, 1);
+                checkEq(16, Mc264ExplosionAnimalOps.handleHostCall(null, HostCallCodec.HC_EXPLOSION_TARGETS, eReq, 12, rOut, 64), "i1856: entity targets len");
+                checkEq(2, HostCallCodec.getLe32(rOut, 0), "i1856: entity targets total 2");
+                checkEq(202L, HostCallCodec.getLe64(rOut, 8), "i1856: entity targets[1] == 202");
+                byte[] tReq = new byte[12];
+                tReq[0] = (byte) HostCallCodec.EXPLOSION_TARGET_BLOCKS;
+                HostCallCodec.putLe32(tReq, 4, 1);
+                HostCallCodec.putLe32(tReq, 8, hasNettyCodec ? 1 : 0);
+                checkEq(hasNettyCodec ? 20 : 8, Mc264ExplosionAnimalOps.handleHostCall(null, HostCallCodec.HC_EXPLOSION_TARGETS, tReq, 12, rOut, 64), "i1856: targets unchanged len");
+                checkEq(3, HostCallCodec.getLe32(rOut, 0), "i1856: targets total 3");
+                if (hasNettyCodec) {
+                    checkEq(2, HostCallCodec.getLe32(rOut, 8), "i1856: targets[1].x == 2");
+                }
+                check(Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_BLOCKS, 0L), "i1856: block 0 removed");
+                check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_BLOCKS, 1L), "i1856: block 1 kept");
+                check(Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_BLOCKS, 2L), "i1856: block 2 removed");
+                check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_BLOCKS, 3L), "i1856: block OOB");
+                check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_BLOCKS, 0xFFFF_FFFFL), "i1856: block u32 max");
+                check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_ENTITIES, 0L), "i1856: entity 0 kept");
+                check(Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_ENTITIES, 1L), "i1856: entity 1 removed");
+                check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_ENTITIES, 2L), "i1856: entity OOB");
+                check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(2, 0L), "i1856: invalid kind");
+                // Even inside an active callback, null server fails closed to false.
+                checkEq(1, Mc264ExplosionAnimalOps.syncExplosionTargetRemoved(null, etrReq, 8, rOut, 1), "i1856: null srv in cb");
+                checkEq(0, rOut[0], "i1856: null srv in cb false");
+            });
+        check(!Mc264ExplosionAnimalOps.isTargetRemovedInActiveCallback(HostCallCodec.EXPLOSION_TARGET_BLOCKS, 0L), "i1856: after exit false");
         // HC_ENTITY_SET_AGE (172): 12 B (entity_bits:u64, age:i32) -> 1 B bool.
         byte[] ageReq = new byte[12];
         HostCallCodec.putLe64(ageReq, 0, (1L << 32) | 42L);

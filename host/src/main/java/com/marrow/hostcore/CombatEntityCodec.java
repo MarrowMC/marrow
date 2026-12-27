@@ -155,6 +155,10 @@ public final class CombatEntityCodec {
     public static final int ENTITY_FROZEN_TICKS_MAX = 1200;
     /** Vanilla {@code Entity.getTicksRequiredToFreeze()} threshold in {@code 26.4.1}. */
     public static final int ENTITY_FROZEN_TICKS_REQUIRED = 140;
+    /** Server-only, read-only {@code WorldRead.explosion_target_removed} ({@code kind:u8@0, pad:u8[3]@1, index:u32@4 -> removed:u8}). */
+    public static final int SYNC_OP_EXPLOSION_TARGET_REMOVED = 562;
+    /** Exact request byte length for {@link #SYNC_OP_EXPLOSION_TARGET_REMOVED}. */
+    public static final int EXPLOSION_TARGET_REMOVED_REQ_BYTES = 8;
     /** Set or clear per-entity hurt/death sound overrides on a Marrow living entity ({@code WorldWrite.entity_set_sounds}, mutating, server-only). */
     public static final int SYNC_OP_ENTITY_SET_SOUNDS = 556;
     /** Exact request byte length for {@link #SYNC_OP_ENTITY_SET_SOUNDS} ({@code entity: u64, hurt_hash: u64, death_hash: u64} LE). */

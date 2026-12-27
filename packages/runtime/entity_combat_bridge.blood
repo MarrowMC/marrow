@@ -298,6 +298,8 @@ pub const SYNC_OP_ENTITY_FUSE: u32 = 555u32
 pub const SYNC_OP_ENTITY_FROZEN_TICKS: u32 = 560u32
 /// Host sync opcode: server-only, mutating `WorldWrite.entity_set_frozen_ticks`.
 pub const SYNC_OP_ENTITY_SET_FROZEN_TICKS: u32 = 561u32
+/// Host sync opcode: server-only, read-only `WorldRead.explosion_target_removed`.
+pub const SYNC_OP_EXPLOSION_TARGET_REMOVED: u32 = 562u32
 /// Synchronous host upcall opcode: read an entity's side-local interpolated placement (read-only, server and client).
 pub const SYNC_OP_ENTITY_PLACEMENT: u32 = 539u32
 /// Synchronous host upcall opcode: adjust vanilla anvil cost limit and pure-rename cost during `.AnvilEval` (mutating, server-only).
@@ -1577,6 +1579,7 @@ priv fn rt_is_wr_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WR_PLAYER_USE_STATE
         || op == marrow.OP_WR_ENTITY_ALLIED
         || op == marrow.OP_WR_ENTITY_CAN_TAKE_EFFECT
+        || op == marrow.OP_WR_EXPLOSION_TARGET_REMOVED
         || op == marrow.OP_WR_TRADE_PRICE_OFFERS
         || op == marrow.OP_WR_PLAYER_SCORE
         || op == marrow.OP_WR_CHAT_MESSAGE_TEXT
@@ -1648,6 +1651,29 @@ priv fn rt_dispatch_wr_entity_combat(
         let buf: [u8; 4] = [0u8; 4]
         wire.put_u32_le(mut buf, 0u64, v.to_bits())
         return svc_reply_bytes(out_ptr, out_cap, buf)
+    }
+    if op == marrow.OP_WR_EXPLOSION_TARGET_REMOVED {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let .Some((kind, index)) = marrow.decode_explosion_target_removed_req(in_bytes) else {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_explosion_target_removed(b_sl[0u64], kind, index)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }
     if op == marrow.OP_WR_ENTITY_CAN_TAKE_EFFECT {
         if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }

@@ -1,5 +1,6 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
@@ -342,6 +343,63 @@ public final class Mc264ExplosionAnimalOps {
         }
         out[0] = 1;
         return 1;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link CombatEntityCodec#SYNC_OP_EXPLOSION_TARGET_REMOVED}
+     * ({@code kind:u8@0, pad:u8[3]@1, index:u32@4 -> removed:u8}). Zero side effects.
+     */
+    static int syncExplosionTargetRemoved(MinecraftServer srv, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != CombatEntityCodec.EXPLOSION_TARGET_REMOVED_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in[1] != 0 || in[2] != 0 || in[3] != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (srv == null || !srv.isSameThread()) {
+            return 1;
+        }
+        int kind = in[0] & 0xFF;
+        long index = Integer.toUnsignedLong(HostCallCodec.getLe32(in, 4));
+        out[0] = isTargetRemovedInActiveCallback(kind, index) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Returns {@code true} iff an active {@code .ExplosionDetonate} callback on this thread marked {@code index} removed. */
+    static boolean isTargetRemovedInActiveCallback(int kind, long index) {
+        if (index < 0L) return false;
+        ActiveExplosion ctx = activeCallback();
+        if (ctx == null) return false;
+        if (kind == HostCallCodec.EXPLOSION_TARGET_BLOCKS) {
+            return index < ctx.blocks.length && ctx.removedBlocks.get((int) index);
+        }
+        if (kind == HostCallCodec.EXPLOSION_TARGET_ENTITIES) {
+            return index < ctx.entityBits.length && ctx.removedEntities.get((int) index);
+        }
+        return false;
+    }
+
+    /** Package-private helper for unit tests exercising {@code hcExplosionRemove} and {@link #isTargetRemovedInActiveCallback}. */
+    static void withTestExplosion(BlockPos[] blocks, long[] entityBits, Runnable body) {
+        ActiveExplosion ctx = new ActiveExplosion(null, blocks, new int[entityBits.length], entityBits);
+        ctx.inCallback = true;
+        ArrayDeque<ActiveExplosion> st = STACK.get();
+        st.push(ctx);
+        try {
+            body.run();
+        } finally {
+            ctx.inCallback = false;
+            if (!st.isEmpty() && st.peek() == ctx) {
+                st.pop();
+            }
+            if (st.isEmpty()) {
+                STACK.remove();
+            }
+        }
     }
 
     // in: entity_bits:u64@0, item_hash:u64@8, meta_id:u32@16 (20 B) -> out: ok:u8 (1 B)

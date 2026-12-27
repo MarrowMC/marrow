@@ -6775,6 +6775,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_animal_can_breed_with(b_sl[0u64], entity, item_hash, meta_id)
     }
+    fn explosion_target_removed(kind: u8, index: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_explosion_target_removed(b_sl[0u64], kind, index)
+    }
     fn item_fuel_info(dim: i32, item_hash: u64, meta_id: u32) -> Option<marrow.FuelInfo> {
         if h == 0u64 { return .None }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

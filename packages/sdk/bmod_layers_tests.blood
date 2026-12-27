@@ -1988,6 +1988,12 @@ priv fn mock_dispatch(
             wire.put_i32_le(mut out, 0u64, 140i32)
             mock_finish(lm, ENTITY_FROZEN_TICKS_RESP_BYTES)
         },
+        0x07E7u32 => {
+            let .Some((kind, idx)) = decode_explosion_target_removed_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, kind == EXPLOSION_TARGET_BLOCKS && idx == 2u32)
+            mock_finish(lm, 1u64)
+        },
         0x07DDu32 => {
             if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -14300,5 +14306,28 @@ test "issue_1831_bmod_crit_set_wire_and_gates" {
             assert !WorldWrite.crit_set(true, 1.5f32)
         }
         assert mock_call_count(s) == b1
+    }
+}
+
+test "issue_1856_bmod_explosion_target_removed_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_r: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_w: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_r) } {
+            assert WorldRead.explosion_target_removed(EXPLOSION_TARGET_BLOCKS, 2u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_EXPLOSION_TARGET_REMOVED)
+            assert decode_explosion_target_removed_req(mock_last_req(s).view_of()) == .Some((EXPLOSION_TARGET_BLOCKS, 2u32))
+            assert !WorldRead.explosion_target_removed(EXPLOSION_TARGET_ENTITIES, 2u32)
+            let before: u64 = mock_call_count(s)
+            assert !WorldRead.explosion_target_removed(2u8, 0u32)
+            assert mock_call_count(s) == before
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_w) } {
+            let before: u64 = mock_call_count(s)
+            assert !WorldRead.explosion_target_removed(EXPLOSION_TARGET_BLOCKS, 2u32)
+            assert mock_call_count(s) == before
+        }
     }
 }

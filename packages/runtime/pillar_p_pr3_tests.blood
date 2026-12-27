@@ -646,3 +646,83 @@ test "issue_1849_entity_frozen_ticks_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem).0 == 1u64 && tlt_spy_read(spy_mem).1 == SYNC_OP_ENTITY_SET_FROZEN_TICKS
     }
 }
+
+test "issue_1856_explosion_target_removed_dispatch_and_gates" {
+    assert rt_is_wr_entity_combat_op(marrow.OP_WR_EXPLOSION_TARGET_REMOVED)
+    assert rt_host_sync_op_is_read_only(SYNC_OP_EXPLOSION_TARGET_REMOVED)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_EXPLOSION_TARGET_REMOVED)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let out_addr: u64 = RtC.mrt_alloc_zero(8u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(out_addr)
+        defer RtC.mrt_free(spy_mem)
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let req: [u8; 8] = [0u8; 8]
+        assert marrow.encode_explosion_target_removed_req(mut req, marrow.EXPLOSION_TARGET_BLOCKS, 1u32)
+        assert rt_dispatch_wr_entity_combat(0u64, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, req, out_addr, 1u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, req, out_addr, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, req[0u64..7u64], out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let bad_pad: [u8; 8] = req
+        bad_pad[2u64] = 1u8
+        assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, bad_pad, out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // SimHost fallback inside HostBridge when no live host is attached.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim.expl_animal.expl_active = true
+            b_sl[0u64].sim.expl_animal.expl_blocks_removed.push(false)
+            b_sl[0u64].sim.expl_animal.expl_blocks_removed.push(true)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, req, out_addr, 1u32) == 1i32
+        let got: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_copy(out_addr, mut got)
+        assert got[0u64] == 1u8
+
+        // Client hook and remote_session must fail closed with SVC_ERR_DENIED without calling the host.
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, req, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, req, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem).0 == 0u64
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, req, out_addr, 1u32) == 1i32
+        assert tlt_spy_read(spy_mem).0 == 1u64
+        assert tlt_spy_read(spy_mem).1 == SYNC_OP_EXPLOSION_TARGET_REMOVED
+
+        // Invalid kind returns 0 (false) without calling the host.
+        tlt_spy_reset(spy_mem)
+        let bad_kind: [u8; 8] = [0u8; 8]
+        assert marrow.encode_explosion_target_removed_req(mut bad_kind, 7u8, 0u32)
+        assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_EXPLOSION_TARGET_REMOVED, bad_kind, out_addr, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut got)
+        assert got[0u64] == 0u8
+        assert tlt_spy_read(spy_mem).0 == 0u64
+    }
+}

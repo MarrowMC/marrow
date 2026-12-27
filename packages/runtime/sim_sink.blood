@@ -1421,6 +1421,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_LOCAL_PLAYER_ENTITY
         || op == SYNC_OP_ENTITY_FUSE
         || op == SYNC_OP_ENTITY_FROZEN_TICKS
+        || op == SYNC_OP_EXPLOSION_TARGET_REMOVED
         || op == SYNC_OP_ENTITY_PLACEMENT
         || op == SYNC_OP_CHAT_MESSAGE_TEXT
         || op == HC_BLOCK_ENTITY_NBT_GET

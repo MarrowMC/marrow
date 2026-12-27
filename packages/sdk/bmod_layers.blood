@@ -8600,6 +8600,16 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_u32_le(mut req, 16u64, meta_id)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ANIMAL_CAN_BREED_WITH, req)
     }
+    fn explosion_target_removed(kind: u8, index: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ)
+            || (kind != EXPLOSION_TARGET_BLOCKS && kind != EXPLOSION_TARGET_ENTITIES)
+        {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_explosion_target_removed_req(mut req, kind, index) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_EXPLOSION_TARGET_REMOVED, req)
+    }
     fn item_fuel_info(dim: i32, item_hash: u64, meta_id: u32) -> Option<FuelInfo> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || item_hash == 0u64 || meta_id == META_ID_INVALID { return .None }
         let req: [u8; 16] = [0u8; 16]

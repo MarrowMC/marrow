@@ -166,6 +166,26 @@ priv fn rtw_explosion_targets(b: HostBridge, kind: u8, start: u32, mut out: [u8]
     total
 }
 
+/// Runtime implementation of server-only, read-only `WorldRead.explosion_target_removed` (`SYNC_OP_EXPLOSION_TARGET_REMOVED = 562`).
+pub fn rtw_explosion_target_removed(b: HostBridge, kind: u8, index: u32) -> bool needs { sys.SysC } {
+    if (kind != marrow.EXPLOSION_TARGET_BLOCKS && kind != marrow.EXPLOSION_TARGET_ENTITIES)
+        || b.mod_cfg.remote_session
+    {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !marrow.encode_explosion_target_removed_req(mut req, kind, index) { return false }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_EXPLOSION_TARGET_REMOVED, req, mut resp)
+        return rc == 1i32 && resp[0u64] == 1u8
+    }
+    marrow.sim_explosion_target_removed_locked(b.sim.expl_animal, kind, index)
+}
+
 priv fn rtw_explosion_remove(mut b: HostBridge, kind: u8, indices: [u32]) -> bool needs { sys.SysC } {
     if (kind != marrow.EXPLOSION_TARGET_BLOCKS && kind != marrow.EXPLOSION_TARGET_ENTITIES)
         || indices.len() > marrow.EXPLOSION_MAX_BLOCKS
