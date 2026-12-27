@@ -355,6 +355,7 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE), "furnace_award_experience routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ANGER_PIGLINS), "anger_piglins routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "block_placement_state_ex routed to hostCall");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "entity_set_custom_name routed to combatEntity");
         check(!HostCallCodec.isHostCallOp(300), "op 300 not swallowed by hostCall range");
 
         // 3. Sibling internal opcode namespaces stay collision-free.
@@ -459,6 +460,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("HC_ENCHANTMENT_ALLOW_PAIR"), "enchantment_allow_pair must be mutating");
         check(mutatingOps.contains("HC_FURNACE_AWARD_EXPERIENCE"), "furnace_award_experience must be mutating");
         check(mutatingOps.contains("HC_ANGER_PIGLINS"), "anger_piglins must be mutating");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_SET_CUSTOM_NAME"), "entity_set_custom_name must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RESERVE"), "exec_cmd_reserve must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RELEASE"), "exec_cmd_release must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_TAKE"), "exec_cmd_take must be mutating");

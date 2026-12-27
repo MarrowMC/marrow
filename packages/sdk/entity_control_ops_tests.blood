@@ -359,3 +359,165 @@ test "issue_1096_simhost_ent_ctrl_invisible_parity" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ec1356_zero_alloc_codec_probe() -> bool {
+    let eid: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 77u64 }
+    let buf: [u8; 64] = [0u8; 64]
+    let n: u64 = encode_entity_set_custom_name_req(mut buf, eid, "Bessie", ENTITY_NAME_FLAG_NONE)
+    if n != 22u64 { return false }
+    let .Some((deid, dflags, dnlen)) = decode_entity_set_custom_name_hdr(buf[0u64..n]) else { return false }
+    if deid != eid || dflags != ENTITY_NAME_FLAG_NONE || dnlen != 6u64 { return false }
+    if !std.bytes.eq(buf[16u64..22u64], "Bessie") { return false }
+    let nc: u64 = encode_entity_set_custom_name_req(mut buf, eid, "", ENTITY_NAME_FLAG_JSON)
+    if nc != 16u64 { return false }
+    let .Some((_, cf, cl)) = decode_entity_set_custom_name_hdr(buf[0u64..nc]) else { return false }
+    if cf != ENTITY_NAME_FLAG_JSON || cl != 0u64 { return false }
+    if encode_entity_set_custom_name_req(mut buf, ai.ENTITY_NULL, "x", 0u32) != 0u64 { return false }
+    if encode_entity_set_custom_name_req(mut buf, eid, "x", 2u32) != 0u64 { return false }
+    if encode_entity_set_custom_name_req(mut buf[0u64..17u64], eid, "ab", 0u32) != 0u64 { return false }
+    if decode_entity_set_custom_name_hdr(buf[0u64..15u64]) is .Some(_) { return false }
+    if decode_entity_set_custom_name_hdr(buf[0u64..17u64]) is .Some(_) { return false }
+    entity_name_max_bytes(ENTITY_NAME_FLAG_NONE) == 512u64
+        && entity_name_max_bytes(ENTITY_NAME_FLAG_JSON) == 2048u64
+}
+
+priv fn ec1356_repeat_ascii(ch: u8, count: u64) -> str {
+    let v: Vec<u8> = Vec.filled<u8>(count, ch)
+    match try std.text.from_utf8_slice(v.view_of()) {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+}
+
+priv fn ec1356_json_with_padding(total_len: u64) -> str {
+    // {"text":"ok","insertion":"..."} -> 28 bytes prefix/suffix, keeps plain text at 2 bytes.
+    let prefix: str = "{\"text\":\"ok\",\"insertion\":\""
+    let suffix: str = "\"}"
+    let pad: u64 = total_len - prefix.len() - suffix.len()
+    let mid: str = ec1356_repeat_ascii('a', pad)
+    "${prefix}${mid}${suffix}"
+}
+
+test "issue_1356_entity_set_custom_name_codec_and_simhost" {
+    assert OP_WW_ENTITY_SET_CUSTOM_NAME == 0x08B8u32
+    assert ENTITY_NAME_FLAG_NONE == 0u32
+    assert ENTITY_NAME_FLAG_JSON == 1u32
+    assert ENTITY_NAME_FLAGS_MASK == 1u32
+    assert ENTITY_NAME_MAX_BYTES == ENTITY_CUSTOM_NAME_MAX_BYTES.to_u64()
+    assert ENTITY_NAME_JSON_MAX_BYTES == 2048u64
+    assert ENTITY_SET_CUSTOM_NAME_HDR_BYTES == 16u64
+    assert ENTITY_SET_CUSTOM_NAME_MAX_REQ_BYTES == 2064u64
+    assert ec1356_zero_alloc_codec_probe()
+
+    // Strict JSON validator parity (no click_event at all, no resolver contents, no NUL).
+    assert entity_name_json_valid("\"Mochi\"")
+    assert entity_name_json_valid("{\"text\":\"Bessie\",\"color\":\"gold\",\"bold\":true}")
+    assert entity_name_json_valid("[\"Sir \",{\"text\":\"Moo\",\"color\":\"#55FF55\"}]")
+    assert entity_name_json_valid("{\"translate\":\"entity.test.boss\",\"fallback\":\"Boss\"}")
+    assert entity_name_json_valid("{\"keybind\":\"key.jump\"}")
+    assert entity_name_json_valid("{\"text\":\"ok\",\"hover_event\":{\"action\":\"show_text\",\"value\":\"hi\"}}")
+    assert entity_name_json_valid(ec1356_json_with_padding(2048u64))
+    assert !entity_name_json_valid(ec1356_json_with_padding(2049u64))
+    assert !entity_name_json_valid("")
+    assert !entity_name_json_valid("{bad")
+    assert !entity_name_json_valid("null")
+    assert !entity_name_json_valid("{\"text\":\"a\\u0000b\"}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op x\"}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"open_file\",\"path\":\"/etc/passwd\"}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"open_url\",\"url\":\"https://example.com\"}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"suggest_command\",\"command\":\"/hi\"}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"change_page\",\"page\":1}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"clickEvent\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"hoverEvent\":{\"action\":\"show_text\",\"value\":\"hi\"}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"hover_event\":{\"action\":\"show_text\",\"value\":{\"text\":\"b\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}}}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"hover_event\":{\"action\":\"show_item\",\"id\":\"minecraft:diamond\",\"components\":{\"minecraft:custom_name\":{\"text\":\"b\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}}}}")
+    assert !entity_name_json_valid("{\"selector\":\"@a\"}")
+    assert !entity_name_json_valid("{\"nbt\":\"Items\",\"block\":\"0 0 0\"}")
+    assert !entity_name_json_valid("{\"score\":{\"name\":\"@p\",\"objective\":\"k\"}}")
+    assert !entity_name_json_valid("{\"type\":\"object\",\"object\":\"player\",\"player\":\"Notch\"}")
+    assert !entity_name_json_valid("{\"text\":\"a\",\"extra\":[{\"selector\":\"@e\"}]}")
+    assert !entity_name_json_valid("{\"text\":\"\\uD800\"}")
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let cow: ai.EntityId = sim_add_entity(s, "minecraft:cow", 0i32, pos, 0.45f32, 1.4f32, 10.0f32)
+    let flagged_p: ai.EntityId = sim_add_entity(s, "minecraft:zombie", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    sim_set_entity_flags(s, flagged_p, ENTITY_FLAG_PLAYER)
+    let p_back: ai.EntityId = sim_add_player(s, 1u32, 0i32, pos)
+    let p_live: ai.EntityId = player_entity(1u32)
+    let missing: ai.EntityId = ai.EntityId { bits: (99u64 << 32u64) | 1234u64 }
+
+    let nul_bytes: [u8; 3] = ['a', 0u8, 'b']
+    let nul_str: str = match try std.text.from_utf8_slice(nul_bytes) {
+        .Ok(v) => v,
+        .Err(_) => "",
+    }
+    let plain512: str = ec1356_repeat_ascii('n', 512u64)
+    let plain513: str = ec1356_repeat_ascii('n', 513u64)
+    let json_plain513: str = "{\"text\":\"${plain513}\"}"
+
+    provide { SimHost(s) } {
+        let out: [u8; 512] = [0u8; 512]
+        assert WorldRead.entity_custom_name(cow, mut out) == -1i64
+
+        // Plain set and readback.
+        assert WorldWrite.entity_set_custom_name(cow, "Bessie", ENTITY_NAME_FLAG_NONE)
+        assert WorldRead.entity_custom_name(cow, mut out) == 6i64
+        assert std.bytes.eq(out[0u64..6u64], "Bessie")
+
+        // Rejections leave existing name untouched.
+        assert !WorldWrite.entity_set_custom_name(cow, "Bad", 2u32)
+        assert !WorldWrite.entity_set_custom_name(cow, nul_str, ENTITY_NAME_FLAG_NONE)
+        assert !WorldWrite.entity_set_custom_name(cow, plain513, ENTITY_NAME_FLAG_NONE)
+        assert !WorldWrite.entity_set_custom_name(cow, "{bad", ENTITY_NAME_FLAG_JSON)
+        assert !WorldWrite.entity_set_custom_name(cow, "{\"selector\":\"@a\"}", ENTITY_NAME_FLAG_JSON)
+        assert !WorldWrite.entity_set_custom_name(cow, "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op\"}}", ENTITY_NAME_FLAG_JSON)
+        assert !WorldWrite.entity_set_custom_name(cow, json_plain513, ENTITY_NAME_FLAG_JSON)
+        assert WorldRead.entity_custom_name(cow, mut out) == 6i64
+        assert std.bytes.eq(out[0u64..6u64], "Bessie")
+
+        // Max plain length (512 B) round-trips.
+        assert WorldWrite.entity_set_custom_name(cow, plain512, ENTITY_NAME_FLAG_NONE)
+        assert WorldRead.entity_custom_name(cow, mut out) == 512i64
+
+        // JSON set extracts plain text for readback.
+        assert WorldWrite.entity_set_custom_name(cow, "{\"text\":\"Sir \",\"color\":\"gold\",\"extra\":[{\"translate\":\"k\",\"fallback\":\"Moo\"}]}", ENTITY_NAME_FLAG_JSON)
+        assert WorldRead.entity_custom_name(cow, mut out) == 7i64
+        assert std.bytes.eq(out[0u64..7u64], "Sir Moo")
+
+        // Clear with "" (flags == 0 and flags == JSON).
+        assert WorldWrite.entity_set_custom_name(cow, "", ENTITY_NAME_FLAG_NONE)
+        assert WorldRead.entity_custom_name(cow, mut out) == -1i64
+        assert WorldWrite.entity_set_custom_name(cow, "Daisy", ENTITY_NAME_FLAG_NONE)
+        assert WorldWrite.entity_set_custom_name(cow, "", ENTITY_NAME_FLAG_JSON)
+        assert WorldRead.entity_custom_name(cow, mut out) == -1i64
+
+        // Reject null, missing, and player entities.
+        assert !WorldWrite.entity_set_custom_name(ai.ENTITY_NULL, "x", 0u32)
+        assert !WorldWrite.entity_set_custom_name(missing, "x", 0u32)
+        assert !WorldWrite.entity_set_custom_name(p_back, "x", 0u32)
+        assert !WorldWrite.entity_set_custom_name(p_live, "x", 0u32)
+        assert !WorldWrite.entity_set_custom_name(flagged_p, "x", 0u32)
+    }
+
+    // Empty extras entry was pruned on clear; despawned entity is rejected.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert !st.entity_extras.contains(cow.bits)
+        let _ = ai.EntityWorld.despawn(mut st.entities, cow)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_set_custom_name(cow, "Ghost", 0u32)
+    }
+
+    // Capability gate in SimHost.
+    let cow2: ai.EntityId = sim_add_entity(s, "minecraft:cow", 0i32, pos, 0.45f32, 1.4f32, 10.0f32)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_set_custom_name(cow2, "Nope", 0u32)
+    }
+}

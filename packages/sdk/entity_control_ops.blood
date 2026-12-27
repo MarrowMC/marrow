@@ -54,6 +54,236 @@ pub const ENTITY_TARGET_IGNORE_MAX_ENTRIES: u64 = 16_384u64
 /// Maximum break-speed multiplier accepted by `WorldWrite.player_set_break_speed_mult` and `TRAIT_STAT_BREAK_SPEED_MULT`.
 pub const BREAK_SPEED_MULT_MAX: f32 = 100_000.0f32
 
+/// `WorldWrite.entity_set_custom_name` flag: interpret non-empty `name` as plain literal UTF-8.
+pub const ENTITY_NAME_FLAG_NONE: u32 = 0u32
+/// `WorldWrite.entity_set_custom_name` flag bit 0: parse non-empty `name` as a strict, sanitized
+/// RFC 8259 JSON text component (`text`, `translatable`, and `keybind` only; all `click_event`s,
+/// `nbt`, `selector`, `score`, `object`, legacy `clickEvent`/`hoverEvent`, and NUL rejected).
+pub const ENTITY_NAME_FLAG_JSON: u32 = 1u32 << 0u32
+/// Bitmask of all valid `ENTITY_NAME_FLAG_*` bits.
+pub const ENTITY_NAME_FLAGS_MASK: u32 = 0x1u32
+/// Maximum plain UTF-8 byte length accepted by `WorldWrite.entity_set_custom_name` (`512`, matching
+/// `ENTITY_CUSTOM_NAME_MAX_BYTES`). Also bounds the rendered plain text of JSON custom names.
+pub const ENTITY_NAME_MAX_BYTES: u64 = 512u64
+/// Maximum JSON text component UTF-8 byte length accepted by `WorldWrite.entity_set_custom_name`
+/// when `ENTITY_NAME_FLAG_JSON` is set (`2048`).
+pub const ENTITY_NAME_JSON_MAX_BYTES: u64 = 2048u64
+/// Fixed wire header byte length for `OP_WW_ENTITY_SET_CUSTOM_NAME` (`entity: u64`, `flags: u32`, `name_len: u32`).
+pub const ENTITY_SET_CUSTOM_NAME_HDR_BYTES: u64 = 16u64
+/// Maximum total wire request byte length for `OP_WW_ENTITY_SET_CUSTOM_NAME` (`2064`).
+pub const ENTITY_SET_CUSTOM_NAME_MAX_REQ_BYTES: u64 = ENTITY_SET_CUSTOM_NAME_HDR_BYTES + ENTITY_NAME_JSON_MAX_BYTES
+
+/// Returns the maximum UTF-8 byte length of `name` for `flags` (`2048` for JSON, `512` for plain).
+@budget(max_heap_allocs: 0)
+pub fn entity_name_max_bytes(flags: u32) -> u64 {
+    if (flags & ENTITY_NAME_FLAG_JSON) != 0u32 {
+        ENTITY_NAME_JSON_MAX_BYTES
+    } else {
+        ENTITY_NAME_MAX_BYTES
+    }
+}
+
+/// Returns `true` when `raw` contains a NUL (`0x00`) byte.
+@budget(max_heap_allocs: 0)
+priv fn entity_name_has_nul(raw: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 0u8 {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Synchronously validates a non-empty JSON text component for `WorldWrite.entity_set_custom_name`
+/// with `ENTITY_NAME_FLAG_JSON`.
+///
+/// Reuses the strict RFC 8259 and Minecraft `26.4.1` component validator behind `MSG_FLAG_JSON`
+/// (depth `<= 16`, nodes `<= 256`, `text`/`translatable`/`keybind` only, no `nbt`/`selector`/`score`/`object`
+/// or legacy `clickEvent`/`hoverEvent`, no unpaired UTF-16 surrogate escapes), while rejecting all
+/// `click_event` entries and any raw or `\u0000`-escaped NUL byte, bounded to `1..=ENTITY_NAME_JSON_MAX_BYTES`.
+pub fn entity_name_json_valid(text: str) -> bool {
+    cmj_validate_json_component(text, ENTITY_NAME_JSON_MAX_BYTES, false, true)
+}
+
+/// Validates `WorldWrite.entity_set_custom_name` arguments (including strict JSON validation when
+/// `ENTITY_NAME_FLAG_JSON` is set and `name` is non-empty).
+pub fn entity_set_custom_name_args_ok(entity: ai.EntityId, name: str, flags: u32) -> bool {
+    if entity.bits == 0u64 || (flags & (~ENTITY_NAME_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    let raw: [u8] = name
+    if raw.len() == 0u64 {
+        return true
+    }
+    if raw.len() > entity_name_max_bytes(flags) || !std.bytes.is_valid_utf8(raw) || entity_name_has_nul(raw) {
+        return false
+    }
+    if (flags & ENTITY_NAME_FLAG_JSON) != 0u32 {
+        return entity_name_json_valid(name)
+    }
+    true
+}
+
+/// Encodes an `OP_WW_ENTITY_SET_CUSTOM_NAME` request into `out` and returns the byte count written
+/// (`16 + name.len()`), or `0` when `flags` is unknown, `name` exceeds its byte cap, contains NUL
+/// or invalid UTF-8, or `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_set_custom_name_req(mut out: [u8], entity: ai.EntityId, name: str, flags: u32) -> u64 {
+    if entity.bits == 0u64 || (flags & (~ENTITY_NAME_FLAGS_MASK)) != 0u32 {
+        return 0u64
+    }
+    let raw: [u8] = name
+    let nlen: u64 = raw.len()
+    if nlen > entity_name_max_bytes(flags) || !std.bytes.is_valid_utf8(raw) || entity_name_has_nul(raw) {
+        return 0u64
+    }
+    let total: u64 = ENTITY_SET_CUSTOM_NAME_HDR_BYTES + nlen
+    if out.len() < total {
+        return 0u64
+    }
+    wire.put_u64_le(mut out, 0u64, entity.bits)
+    wire.put_u32_le(mut out, 8u64, flags)
+    wire.put_u32_le(mut out, 12u64, nlen.to_u32())
+    let i: u64 = 0u64
+    while i < nlen {
+        out[ENTITY_SET_CUSTOM_NAME_HDR_BYTES + i] = raw[i]
+        i += 1u64
+    }
+    total
+}
+
+/// Decodes and validates the 16-byte framing header of an `OP_WW_ENTITY_SET_CUSTOM_NAME` request,
+/// returning `(entity, flags, name_len)` when `flags` is valid and `16 + name_len == raw.len()`.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_set_custom_name_hdr(raw: [u8]) -> Option<(ai.EntityId, u32, u64)> {
+    if raw.len() < ENTITY_SET_CUSTOM_NAME_HDR_BYTES || raw.len() > ENTITY_SET_CUSTOM_NAME_MAX_REQ_BYTES {
+        return .None
+    }
+    let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(raw, 0u64) }
+    let flags: u32 = wire.get_u32_le(raw, 8u64)
+    if (flags & (~ENTITY_NAME_FLAGS_MASK)) != 0u32 {
+        return .None
+    }
+    let nlen: u64 = wire.get_u32_le(raw, 12u64).to_u64()
+    if nlen > entity_name_max_bytes(flags) || ENTITY_SET_CUSTOM_NAME_HDR_BYTES + nlen != raw.len() {
+        return .None
+    }
+    .Some((eid, flags, nlen))
+}
+
+priv fn entity_name_push_plain(mut out: Vec<u8>, s: str) -> bool {
+    let raw: [u8] = s
+    if out.len() + raw.len() > ENTITY_NAME_MAX_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] == 0u8 {
+            return false
+        }
+        out.push(raw[i])
+        i += 1u64
+    }
+    true
+}
+
+priv fn entity_name_collect_json_plain(cur: std.json.Cursor, mut out: Vec<u8>) -> bool {
+    let k: std.json.Kind = try { cur.kind()? } catch { std.json.Bad { .. } => return false }
+    if k is .Str {
+        let s: str = try { cur.as_str()? } catch { std.json.Bad { .. } => return false }
+        return entity_name_push_plain(mut out, s)
+    }
+    if k is .Array {
+        let it: std.json.Cursor = cur
+        loop {
+            let el_opt: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => return false }
+            let .Some(el) = el_opt else { break }
+            if !entity_name_collect_json_plain(el, mut out) {
+                return false
+            }
+        }
+        return true
+    }
+    if !(k is .Object) {
+        return false
+    }
+    let type_kind: u8 = 0u8
+    let has_text: bool = false
+    let text_val: str = ""
+    let has_translate: bool = false
+    let translate_val: str = ""
+    let has_fallback: bool = false
+    let fallback_val: str = ""
+    let has_keybind: bool = false
+    let keybind_val: str = ""
+    let extra_buf: Vec<u8> = Vec.new<u8>()
+    let it: std.json.Cursor = cur
+    loop {
+        let f_opt: Option<std.json.Field> = try { it.next_field()? } catch { std.json.Bad { .. } => return false }
+        let .Some(f) = f_opt else { break }
+        let key: str = try { f.key_str()? } catch { std.json.Bad { .. } => return false }
+        if key == "type" {
+            let t: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return false }
+            if t == "text" {
+                type_kind = 1u8
+            } else if t == "translatable" {
+                type_kind = 2u8
+            } else if t == "keybind" {
+                type_kind = 3u8
+            }
+        } else if key == "text" {
+            let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return false }
+            text_val = move s
+            has_text = true
+        } else if key == "translate" {
+            let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return false }
+            translate_val = move s
+            has_translate = true
+        } else if key == "fallback" {
+            let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return false }
+            fallback_val = move s
+            has_fallback = true
+        } else if key == "keybind" {
+            let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return false }
+            keybind_val = move s
+            has_keybind = true
+        } else if key == "extra" {
+            let eit: std.json.Cursor = f.value
+            loop {
+                let el_opt: Option<std.json.Cursor> = try { eit.next_elem()? } catch { std.json.Bad { .. } => return false }
+                let .Some(el) = el_opt else { break }
+                if !entity_name_collect_json_plain(el, mut extra_buf) {
+                    return false
+                }
+            }
+        }
+    }
+    let ok: bool = if type_kind == 1u8 || (type_kind == 0u8 && has_text) {
+        entity_name_push_plain(mut out, text_val)
+    } else if type_kind == 2u8 || (type_kind == 0u8 && has_translate) {
+        if has_fallback {
+            entity_name_push_plain(mut out, fallback_val)
+        } else {
+            entity_name_push_plain(mut out, translate_val)
+        }
+    } else if type_kind == 3u8 || (type_kind == 0u8 && has_keybind) {
+        entity_name_push_plain(mut out, keybind_val)
+    } else {
+        false
+    }
+    if !ok || out.len() + extra_buf.len() > ENTITY_NAME_MAX_BYTES {
+        return false
+    }
+    let ei: u64 = 0u64
+    while ei < extra_buf.len() {
+        out.push(extra_buf[ei])
+        ei += 1u64
+    }
+    true
+}
+
 /// Validates `WorldRead.entity_save_nbt` arguments.
 @budget(max_heap_allocs: 0)
 pub fn entity_save_nbt_args_ok(entity: ai.EntityId, flags: u32) -> bool {
@@ -396,6 +626,65 @@ pub fn sim_entity_set_air_supply_locked(mut st: SimState, entity: ai.EntityId, a
     if bits == 0u64 { return false }
     let c: i32 = if air_ticks < 0i32 { 0i32 } else if air_ticks > 300i32 { 300i32 } else { air_ticks }
     let _ = st.world_ops.entity_ctrl.air_supply.insert(bits, c)
+    true
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.entity_set_custom_name`.
+///
+/// Updates or clears the simulated custom name observed by `WorldRead.entity_custom_name`
+/// (`-1` after clearing with `""`). Rejects null, missing, despawned, and player entities,
+/// unknown flags, NUL bytes, invalid UTF-8, oversized inputs, and malformed/unsafe JSON
+/// without modifying the entity's existing name. For `ENTITY_NAME_FLAG_JSON`, stores the
+/// extracted plain text (`text`, `fallback` or `translate` key, `keybind`, plus `extra`
+/// siblings, without formatting `with` arguments), rejecting plain text over `ENTITY_NAME_MAX_BYTES`.
+pub fn sim_entity_set_custom_name_locked(
+    mut st: SimState,
+    entity: ai.EntityId,
+    name: str,
+    flags: u32,
+) -> bool {
+    if !entity_set_custom_name_args_ok(entity, name, flags) {
+        return false
+    }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 {
+        return false
+    }
+    let .Some(idx) = ai.EntityWorld.index_of(st.entities, resolved) else {
+        return false
+    }
+    if sim_ei_is_player(st, resolved) || (st.entities.flags[idx.to_u64()] & ENTITY_FLAG_PLAYER) != 0u32 {
+        return false
+    }
+    if st.ei.details.lookup(resolved.bits) is .Some(d0) {
+        if (d0.flags & ED_FLAG_IS_PLAYER) != 0u32 {
+            return false
+        }
+    }
+    let raw: [u8] = name
+    if raw.len() == 0u64 {
+        let ex: SimEntityExtras = sim_take_or_empty_entity_extras(mut st, resolved.bits)
+        ex.has_custom_name = false
+        ex.custom_name = Vec.new<u8>()
+        if !sim_entity_extras_is_empty(ex) {
+            st.entity_extras.insert(resolved.bits, move ex)
+        }
+        return true
+    }
+    let plain: Vec<u8> = if (flags & ENTITY_NAME_FLAG_JSON) != 0u32 {
+        let buf: Vec<u8> = Vec.new<u8>()
+        let root: std.json.Cursor = std.json.Cursor.new(raw)
+        if !entity_name_collect_json_plain(root, mut buf) {
+            return false
+        }
+        buf
+    } else {
+        sim_copy_utf8_clamped(name, ENTITY_CUSTOM_NAME_MAX_BYTES)
+    }
+    let ex: SimEntityExtras = sim_take_or_empty_entity_extras(mut st, resolved.bits)
+    ex.has_custom_name = true
+    ex.custom_name = move plain
+    st.entity_extras.insert(resolved.bits, move ex)
     true
 }
 

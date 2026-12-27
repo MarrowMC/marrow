@@ -18155,7 +18155,18 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-811.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD25C8545F9EE1325L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1363: prior 811-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 187, "i1363: at least 187 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-812.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1380CC03E4A71BCBL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1356: prior 812-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 188, "i1356: at least 188 compatible ABI v4 hashes");
+        checkEq(528, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, "i1356: SYNC_OP_ENTITY_SET_CUSTOM_NAME == 528");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "i1356: 528 in range");
+        checkEq(0, CombatEntityCodec.ENTITY_NAME_FLAG_NONE, "i1356: NONE == 0");
+        checkEq(1, CombatEntityCodec.ENTITY_NAME_FLAG_JSON, "i1356: JSON == 1");
+        checkEq(1, CombatEntityCodec.ENTITY_NAME_FLAGS_MASK, "i1356: MASK == 1");
+        checkEq(512, CombatEntityCodec.ENTITY_NAME_MAX_BYTES, "i1356: MAX_BYTES == 512");
+        checkEq(2048, CombatEntityCodec.ENTITY_NAME_JSON_MAX_BYTES, "i1356: JSON_MAX_BYTES == 2048");
+        checkEq(16, CombatEntityCodec.ENTITY_SET_CUSTOM_NAME_HDR_BYTES, "i1356: HDR == 16");
         checkEq(198, HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX, "i1326: HC_BLOCK_PLACEMENT_STATE_EX == 198");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "i1326: 198 in range");
         checkEq(52, HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES, "i1326: req == 52");

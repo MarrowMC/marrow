@@ -7163,6 +7163,27 @@ pub shareable service WorldWrite {
     fn entity_set_target(entity: ai.EntityId, target: ai.EntityId, ignore_entity: ai.EntityId, ignore_ticks: u32) -> bool
     /// Sets a live entity's air supply, clamped to `[0, entity.getMaxAirSupply()]`. Server-only.
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool
+    /// Sets or removes a live, non-player entity's custom name (`Entity.setCustomName`).
+    ///
+    /// Passing `name == ""` (with either `ENTITY_NAME_FLAG_NONE` or `ENTITY_NAME_FLAG_JSON`) removes
+    /// the custom name (`setCustomName(null)`), so `WorldRead.entity_custom_name` returns `-1`.
+    /// With `ENTITY_NAME_FLAG_NONE` (`0`), a non-empty `name` is stored as a literal UTF-8 component
+    /// bounded to `ENTITY_NAME_MAX_BYTES` (`512`, matching `ENTITY_CUSTOM_NAME_MAX_BYTES`). With
+    /// `ENTITY_NAME_FLAG_JSON` (`1 << 0`), a non-empty `name` (`<= ENTITY_NAME_JSON_MAX_BYTES`,
+    /// `2048` B) is parsed as a strict RFC 8259 JSON text component reusing the `MSG_FLAG_JSON`
+    /// validator: only `text`, `translatable`, and `keybind` contents are allowed (no `nbt`,
+    /// `selector`, `score`, `object`, or legacy `clickEvent`/`hoverEvent`, never resolved), all
+    /// `click_event` entries are rejected, depth/node caps (`16`/`256`) apply, and rendered plain
+    /// text is bounded to `ENTITY_NAME_MAX_BYTES`.
+    ///
+    /// Does not modify `Mob.persistenceRequired`, so mods removing or setting a name control
+    /// despawning separately. Refreshes the server entity-extras mirror immediately on success so
+    /// same-tick `WorldRead.entity_custom_name` calls observe the change. Returns `false` without
+    /// modifying the entity for null, missing, removed, unloaded-chunk, or `Player` entities,
+    /// unknown flags (`SVC_ERR_BAD_ARG` on raw vtable), invalid UTF-8, raw or `\u0000`-escaped NUL,
+    /// oversized or malformed/unsafe JSON, stopping servers, off-thread calls, or non-live
+    /// simulation modes. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn entity_set_custom_name(entity: ai.EntityId, name: str, flags: u32) -> bool
     /// Sets or clears (`mult == 1.0`) this mod slot's per-player, per-position `getDestroyProgress`
     /// multiplier (finite, clamped to `[0.0, BREAK_SPEED_MULT_MAX]`) at `(dim, x, y, z)`, synced to the
     /// owning remote client over `marrow:traits` and auto-cleared on disable, quarantine, trap, unload,

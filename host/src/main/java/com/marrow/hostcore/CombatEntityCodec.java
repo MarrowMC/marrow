@@ -68,6 +68,25 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_SET_BLOCK_DESTROY_PROGRESS = 526;
     /** Server-only: call {@code Player.startAutoSpinAttack} (12 B -> 1 B bool). */
     public static final int SYNC_OP_PLAYER_SPIN_ATTACK = 527;
+    /** Server-only: set or clear a non-player entity's custom name (16 + len B -> 1 B bool). */
+    public static final int SYNC_OP_ENTITY_SET_CUSTOM_NAME = 528;
+
+    // --- WorldWrite.entity_set_custom_name flags & wire bounds ---
+    /** Plain literal UTF-8 custom name (or empty string to clear). */
+    public static final int ENTITY_NAME_FLAG_NONE = 0;
+    /** Parse non-empty {@code name} as a strict, sanitized JSON text component (no click events or resolver contents). */
+    public static final int ENTITY_NAME_FLAG_JSON = 1 << 0;
+    /** Bitmask of all valid {@code ENTITY_NAME_FLAG_*} bits. */
+    public static final int ENTITY_NAME_FLAGS_MASK = ENTITY_NAME_FLAG_JSON;
+    /** Maximum plain UTF-8 custom name byte length (matches {@link EntityExtrasCodec#MAX_CUSTOM_NAME_BYTES}). */
+    public static final int ENTITY_NAME_MAX_BYTES = EntityExtrasCodec.MAX_CUSTOM_NAME_BYTES;
+    /** Maximum JSON text component UTF-8 byte length for {@link #SYNC_OP_ENTITY_SET_CUSTOM_NAME}. */
+    public static final int ENTITY_NAME_JSON_MAX_BYTES = 2048;
+    /** Fixed header byte length for {@link #SYNC_OP_ENTITY_SET_CUSTOM_NAME} ({@code entity:u64, flags:u32, name_len:u32}). */
+    public static final int ENTITY_SET_CUSTOM_NAME_HDR_BYTES = 16;
+    /** Maximum total request byte length for {@link #SYNC_OP_ENTITY_SET_CUSTOM_NAME}. */
+    public static final int ENTITY_SET_CUSTOM_NAME_MAX_REQ_BYTES =
+        ENTITY_SET_CUSTOM_NAME_HDR_BYTES + ENTITY_NAME_JSON_MAX_BYTES;
 
     // --- WorldWrite.roll_loot_table param sets & flags ---
     public static final int LOOT_SET_CHEST = 0;

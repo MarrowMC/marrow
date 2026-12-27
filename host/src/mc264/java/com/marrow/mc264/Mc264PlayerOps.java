@@ -1361,6 +1361,135 @@ public final class Mc264PlayerOps {
     }
 
     /**
+     * Parses and validates a strict RFC 8259 JSON text component for
+     * {@code WorldWrite.entity_set_custom_name(..., ENTITY_NAME_FLAG_JSON)}.
+     *
+     * <p>Combines the server {@code MSG_FLAG_JSON} rule (rejects all {@code click_event} and
+     * {@code clickEvent} entries anywhere in the tree) with the strict content allowlist
+     * ({@code text}, {@code translatable}, and {@code keybind} only; {@code nbt}, {@code selector},
+     * {@code score}, {@code object}, and legacy {@code hoverEvent} rejected), rejects raw and
+     * escaped {@code U+0000} NUL characters, never resolves contents, and enforces
+     * {@link PlayerOpsCodec#JSON_COMPONENT_MAX_DEPTH}, {@link PlayerOpsCodec#JSON_COMPONENT_MAX_NODES},
+     * and {@link com.marrow.hostcore.CombatEntityCodec#ENTITY_NAME_MAX_BYTES} on rendered plain text.
+     */
+    static Component parseEntityNameJsonComponent(DynamicOps<JsonElement> ops, String text, HostDiagRing diag) {
+        if (text == null || text.isEmpty() || text.indexOf('\0') >= 0) {
+            if (diag != null) {
+                diag.warn("ENTITY_NAME_JSON_BAD", "Malformed entity custom name JSON: empty or contains NUL");
+            }
+            return null;
+        }
+        if (!withinJsonNestingDepth(text, PlayerOpsCodec.JSON_COMPONENT_MAX_DEPTH)) {
+            if (diag != null) {
+                diag.warn("ENTITY_NAME_JSON_REJECTED", "Rejected entity custom name JSON exceeding depth limit");
+            }
+            return null;
+        }
+        final JsonElement elem;
+        try {
+            elem = StrictJsonParser.parse(text);
+        } catch (JsonParseException e) {
+            if (diag != null) {
+                diag.warn("ENTITY_NAME_JSON_BAD", "Malformed entity custom name JSON: " + e.getMessage());
+            }
+            return null;
+        }
+        if (elem == null || elem.isJsonNull() || !isSafeJsonComponent(elem, 0, new int[1]) || hasJsonNul(elem)) {
+            if (diag != null) {
+                diag.warn(
+                    "ENTITY_NAME_JSON_REJECTED",
+                    "Rejected entity custom name JSON with click_event, NUL, or exceeding depth/node limit"
+                );
+            }
+            return null;
+        }
+        Component comp = parseJsonComponent(
+            ops, text, true, diag, "ENTITY_NAME_JSON_REJECTED", "ENTITY_NAME_JSON_BAD"
+        );
+        if (comp == null || hasClickEvent(comp, 0, new int[1])) {
+            if (comp != null && diag != null) {
+                diag.warn("ENTITY_NAME_JSON_REJECTED", "Rejected decoded entity custom name JSON with click_event");
+            }
+            return null;
+        }
+        int maxPlain = com.marrow.hostcore.CombatEntityCodec.ENTITY_NAME_MAX_BYTES;
+        String plain = comp.getString(maxPlain + 1);
+        if (plain != null && (plain.indexOf('\0') >= 0
+            || plain.length() > maxPlain
+            || plain.getBytes(StandardCharsets.UTF_8).length > maxPlain)) {
+            if (diag != null) {
+                diag.warn("ENTITY_NAME_JSON_REJECTED", "Rejected entity custom name JSON exceeding plain-text bound or containing NUL");
+            }
+            return null;
+        }
+        return comp;
+    }
+
+    private static boolean hasJsonNul(JsonElement elem) {
+        if (elem == null || elem.isJsonNull()) {
+            return false;
+        }
+        if (elem.isJsonPrimitive()) {
+            JsonPrimitive p = elem.getAsJsonPrimitive();
+            return p.isString() && p.getAsString().indexOf('\0') >= 0;
+        }
+        if (elem.isJsonArray()) {
+            JsonArray arr = elem.getAsJsonArray();
+            for (int i = 0; i < arr.size(); i++) {
+                if (hasJsonNul(arr.get(i))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (elem.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : elem.getAsJsonObject().entrySet()) {
+                if (entry.getKey().indexOf('\0') >= 0 || hasJsonNul(entry.getValue())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasClickEvent(Component comp, int depth, int[] nodes) {
+        if (comp == null) {
+            return false;
+        }
+        if (!enterJsonNode(depth, nodes)) {
+            return true;
+        }
+        Style style = comp.getStyle();
+        if (style != null) {
+            if (style.getClickEvent() != null) {
+                return true;
+            }
+            HoverEvent he = style.getHoverEvent();
+            if (he instanceof HoverEvent.ShowText st && hasClickEvent(st.value(), depth + 1, nodes)) {
+                return true;
+            }
+            if (he instanceof HoverEvent.ShowEntity se && se.entity() != null
+                && se.entity().name.isPresent()
+                && hasClickEvent(se.entity().name.get(), depth + 1, nodes)) {
+                return true;
+            }
+        }
+        if (comp.getContents() instanceof TranslatableContents tc) {
+            for (Object arg : tc.getArgs()) {
+                if (arg instanceof Component c && hasClickEvent(c, depth + 1, nodes)) {
+                    return true;
+                }
+            }
+        }
+        for (Component sib : comp.getSiblings()) {
+            if (hasClickEvent(sib, depth + 1, nodes)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Shared strict RFC 8259 JSON text component parser for server {@code MSG_FLAG_JSON}
      * ({@code allowClientClicks == false}, all click events rejected) and local client
      * {@code Ui.add_client_message} ({@code allowClientClicks == true}, allowlisted click events

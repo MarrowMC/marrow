@@ -421,6 +421,60 @@ public final class Mc264PillarPPr3Test {
         checkEq(0, out[0], "set_air false");
         checkEq(1, Mc264EntityControl.syncPlayerSetBreakSpeedMult(null, null, new byte[32], 32, out, 16), "break_pos null -> false");
         checkEq(0, out[0], "break_pos false");
+        // 528: entity_set_custom_name guards (compile-only 18-JAR CP).
+        checkEq(528, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, "SYNC_OP_ENTITY_SET_CUSTOM_NAME");
+        check(CombatEntityCodec.isCombatEntitySyncOp(528), "528 in CombatEntityCodec range");
+        checkEq(0, CombatEntityCodec.ENTITY_NAME_FLAG_NONE, "ENTITY_NAME_FLAG_NONE");
+        checkEq(1, CombatEntityCodec.ENTITY_NAME_FLAG_JSON, "ENTITY_NAME_FLAG_JSON");
+        checkEq(1, CombatEntityCodec.ENTITY_NAME_FLAGS_MASK, "ENTITY_NAME_FLAGS_MASK");
+        checkEq(512, CombatEntityCodec.ENTITY_NAME_MAX_BYTES, "ENTITY_NAME_MAX_BYTES");
+        checkEq(2048, CombatEntityCodec.ENTITY_NAME_JSON_MAX_BYTES, "ENTITY_NAME_JSON_MAX_BYTES");
+        checkEq(16, CombatEntityCodec.ENTITY_SET_CUSTOM_NAME_HDR_BYTES, "ENTITY_SET_CUSTOM_NAME_HDR_BYTES");
+        checkEq(2064, CombatEntityCodec.ENTITY_SET_CUSTOM_NAME_MAX_REQ_BYTES, "ENTITY_SET_CUSTOM_NAME_MAX_REQ_BYTES");
+
+        byte[] cnClear = new byte[16];
+        ByteBuffer.wrap(cnClear).order(ByteOrder.LITTLE_ENDIAN).putLong(0, (1L << 32) | 9L).putInt(8, 0).putInt(12, 0);
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, cnClear, 16, out, 0), "set_custom_name outCap 0");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, cnClear, 16, null, 1), "set_custom_name null out");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, null, 16, out, 1), "set_custom_name null in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, cnClear, 15, out, 1), "set_custom_name short");
+        byte[] cnMismatch = new byte[18];
+        ByteBuffer.wrap(cnMismatch).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, 0).putInt(12, 1);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, cnMismatch, 18, out, 1), "set_custom_name len mismatch");
+        byte[] cnNeg = new byte[16];
+        ByteBuffer.wrap(cnNeg).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, 0).putInt(12, -1);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, cnNeg, 16, out, 1), "set_custom_name neg len");
+        byte[] cnBadFlag = new byte[16];
+        ByteBuffer.wrap(cnBadFlag).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, 2).putInt(12, 0);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, cnBadFlag, 16, out, 1), "set_custom_name unknown flag");
+        byte[] cnOverPlain = new byte[16 + 513];
+        ByteBuffer.wrap(cnOverPlain).order(ByteOrder.LITTLE_ENDIAN).putLong(0, 1L).putInt(8, 0).putInt(12, 513);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, cnOverPlain, cnOverPlain.length, out, 1),
+            "set_custom_name plain 513 rejected");
+        byte[] cnOverJson = new byte[16 + 2049];
+        ByteBuffer.wrap(cnOverJson).order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(0, 1L).putInt(8, CombatEntityCodec.ENTITY_NAME_FLAG_JSON).putInt(12, 2049);
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityControl.syncEntitySetCustomName(null, null, cnOverJson, cnOverJson.length, out, 1),
+            "set_custom_name json 2049 rejected");
+        out[0] = 1;
+        checkEq(1, Mc264EntityCombat.handleSyncCall(
+            null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, cnClear, 16, out, 1),
+            "set_custom_name routed via Mc264EntityCombat");
+        checkEq(0, out[0], "set_custom_name null srv -> false");
+        out[0] = 1;
+        checkEq(1, Mc264EntityControl.handleSyncCall(
+            null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, cnClear, 16, out, 1),
+            "set_custom_name routed via Mc264EntityControl");
+        checkEq(0, out[0], "set_custom_name null srv -> false (direct)");
     }
 
     /** Isolated so compile-only {@code MARROW_MC264_CP} never loads {@code Bootstrap} or entities. */
@@ -571,6 +625,129 @@ public final class Mc264PillarPPr3Test {
                 check(!Mc264EntityControl.applyEntityFlags(1, frame, inv, 0), "reject removed entity");
                 ServerPlayer player = alloc(ServerPlayer.class);
                 check(!Mc264EntityControl.applyEntityFlags(1, player, inv, 0), "reject ServerPlayer");
+
+                // 6. Issue #1356: WorldWrite.entity_set_custom_name (plain, strict JSON, clear, persistenceRequired, guards).
+                var jsonOps = lookup.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+                var diag = new com.marrow.hostcore.HostDiagRing(32, 0L);
+                int fNone = CombatEntityCodec.ENTITY_NAME_FLAG_NONE;
+                int fJson = CombatEntityCodec.ENTITY_NAME_FLAG_JSON;
+
+                check(!zombie.hasCustomName(), "i1356: zombie starts unnamed");
+                check(!zombie.isPersistenceRequired(), "i1356: zombie starts non-persistent");
+                byte[] bessie = "Bessie".getBytes(StandardCharsets.UTF_8);
+                check(Mc264EntityControl.applyEntityCustomName(zombie, bessie, 0, bessie.length, fNone, jsonOps, diag),
+                    "i1356: plain set on Zombie");
+                check(zombie.hasCustomName() && "Bessie".equals(zombie.getCustomName().getString()),
+                    "i1356: plain name readback");
+                check(!zombie.isPersistenceRequired(), "i1356: setting name does not set persistenceRequired");
+
+                // Multibyte UTF-8 and exact 512 B plain limit.
+                byte[] utf8 = "Caf\u00e9 \uD83D\uDC04".getBytes(StandardCharsets.UTF_8);
+                check(Mc264EntityControl.applyEntityCustomName(zombie, utf8, 0, utf8.length, fNone, jsonOps, diag),
+                    "i1356: multibyte UTF-8 set");
+                check("Caf\u00e9 \uD83D\uDC04".equals(zombie.getCustomName().getString()), "i1356: multibyte readback");
+                byte[] p512 = "n".repeat(512).getBytes(StandardCharsets.UTF_8);
+                check(Mc264EntityControl.applyEntityCustomName(zombie, p512, 0, p512.length, fNone, jsonOps, diag),
+                    "i1356: 512 B plain accepted");
+                checkEq(512, zombie.getCustomName().getString().length(), "i1356: 512 B plain length");
+                byte[] p513 = "n".repeat(513).getBytes(StandardCharsets.UTF_8);
+                check(!Mc264EntityControl.applyEntityCustomName(zombie, p513, 0, p513.length, fNone, jsonOps, diag),
+                    "i1356: 513 B plain rejected");
+
+                // Styled JSON set (literal + extra + translate fallback + keybind).
+                byte[] jGood = "{\"text\":\"Sir \",\"color\":\"gold\",\"bold\":true,\"extra\":[{\"translate\":\"entity.test.moo\",\"fallback\":\"Moo\"}]}"
+                    .getBytes(StandardCharsets.UTF_8);
+                check(Mc264EntityControl.applyEntityCustomName(zombie, jGood, 0, jGood.length, fJson, jsonOps, diag),
+                    "i1356: styled JSON accepted");
+                check("Sir Moo".equals(zombie.getCustomName().getString()), "i1356: styled JSON plain text");
+                check(zombie.getCustomName().getStyle().isBold(), "i1356: styled JSON preserves bold");
+                check(!zombie.isPersistenceRequired(), "i1356: JSON name does not set persistenceRequired");
+
+                // Invalid / unsafe inputs must fail without altering existing custom name.
+                String[] badJsons = {
+                    "{bad",
+                    "null",
+                    "42",
+                    "[]",
+                    "{}",
+                    "{\"text\":\"a\\u0000b\"}",
+                    "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op evil\"}}",
+                    "{\"text\":\"x\",\"click_event\":{\"action\":\"open_file\",\"path\":\"/etc/passwd\"}}",
+                    "{\"text\":\"x\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}",
+                    "{\"text\":\"x\",\"click_event\":{\"action\":\"open_url\",\"url\":\"https://example.com\"}}",
+                    "{\"text\":\"x\",\"click_event\":{\"action\":\"suggest_command\",\"command\":\"/hi\"}}",
+                    "{\"text\":\"x\",\"click_event\":{\"action\":\"change_page\",\"page\":1}}",
+                    "{\"text\":\"x\",\"clickEvent\":{\"action\":\"run_command\",\"value\":\"/op\"}}",
+                    "{\"text\":\"x\",\"hoverEvent\":{\"action\":\"show_text\",\"value\":\"hi\"}}",
+                    "{\"text\":\"x\",\"hover_event\":{\"action\":\"show_text\",\"value\":{\"text\":\"b\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}}}",
+                    "{\"text\":\"x\",\"hover_event\":{\"action\":\"show_item\",\"id\":\"minecraft:diamond\",\"components\":{\"minecraft:custom_name\":{\"text\":\"b\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}}}}",
+                    "{\"selector\":\"@a\"}",
+                    "{\"nbt\":\"Items\",\"block\":\"0 0 0\"}",
+                    "{\"score\":{\"name\":\"@p\",\"objective\":\"kills\"}}",
+                    "{\"type\":\"object\",\"object\":\"player\",\"player\":\"Notch\"}",
+                    "{\"text\":\"a\",\"extra\":[{\"selector\":\"@e\"}]}",
+                    "[".repeat(18) + "\"a\"" + "]".repeat(18),
+                    "{\"text\":\"" + "x".repeat(513) + "\"}",
+                    "{\"translate\":\"" + "%1$s".repeat(20) + "\",\"with\":[\"" + "A".repeat(30) + "\"]}",
+                    "{\"text\":\"ok\",\"insertion\":\"" + "a".repeat(2040) + "\"}"
+                };
+                for (String bj : badJsons) {
+                    byte[] raw = bj.getBytes(StandardCharsets.UTF_8);
+                    check(!Mc264EntityControl.applyEntityCustomName(zombie, raw, 0, raw.length, fJson, jsonOps, diag),
+                        "i1356: reject bad JSON: " + bj.substring(0, Math.min(48, bj.length())));
+                    check("Sir Moo".equals(zombie.getCustomName().getString()),
+                        "i1356: rejected JSON leaves existing name intact");
+                }
+                byte[] badUtf8 = new byte[] { (byte) 0xC3, (byte) 0x28 };
+                check(!Mc264EntityControl.applyEntityCustomName(zombie, badUtf8, 0, badUtf8.length, fNone, jsonOps, diag),
+                    "i1356: reject invalid UTF-8");
+                byte[] rawNul = new byte[] { 'a', 0, 'b' };
+                check(!Mc264EntityControl.applyEntityCustomName(zombie, rawNul, 0, rawNul.length, fNone, jsonOps, diag),
+                    "i1356: reject raw NUL plain");
+                check(!Mc264EntityControl.applyEntityCustomName(zombie, rawNul, 0, rawNul.length, fJson, jsonOps, diag),
+                    "i1356: reject raw NUL JSON");
+                check(!Mc264EntityControl.applyEntityCustomName(zombie, bessie, 0, bessie.length, 2, jsonOps, diag),
+                    "i1356: reject unknown flag");
+                check("Sir Moo".equals(zombie.getCustomName().getString()),
+                    "i1356: rejected plain/flag leaves existing name intact");
+
+                // Clear with "" (flags == 0 and flags == JSON), and preserve pre-existing persistenceRequired.
+                check(Mc264EntityControl.applyEntityCustomName(zombie, new byte[0], 0, 0, fNone, jsonOps, diag),
+                    "i1356: clear with empty plain");
+                check(!zombie.hasCustomName() && zombie.getCustomName() == null, "i1356: custom name is null after clear");
+                check(!zombie.isPersistenceRequired(), "i1356: clearing keeps persistenceRequired false");
+
+                zombie.setPersistenceRequired();
+                check(Mc264EntityControl.applyEntityCustomName(zombie, bessie, 0, bessie.length, fNone, jsonOps, diag),
+                    "i1356: set on persistent zombie");
+                check(Mc264EntityControl.applyEntityCustomName(zombie, new byte[0], 0, 0, fJson, jsonOps, diag),
+                    "i1356: clear with empty JSON flag");
+                check(!zombie.hasCustomName(), "i1356: cleared with JSON flag");
+                check(zombie.isPersistenceRequired(), "i1356: clearing does not clear persistenceRequired");
+
+                // Non-Mob entity (ArmorStand) works; null, removed, and ServerPlayer are rejected.
+                check(Mc264EntityControl.applyEntityCustomName(stand, bessie, 0, bessie.length, fNone, jsonOps, diag),
+                    "i1356: ArmorStand set");
+                check("Bessie".equals(stand.getCustomName().getString()), "i1356: ArmorStand readback");
+                check(!Mc264EntityControl.applyEntityCustomName(null, bessie, 0, bessie.length, fNone, jsonOps, diag),
+                    "i1356: reject null entity");
+                check(!Mc264EntityControl.applyEntityCustomName(frame, bessie, 0, bessie.length, fNone, jsonOps, diag),
+                    "i1356: reject removed entity");
+                check(!Mc264EntityControl.applyEntityCustomName(player, bessie, 0, bessie.length, fNone, jsonOps, diag),
+                    "i1356: reject ServerPlayer");
+                check(!Mc264EntityControl.applyEntityCustomName(player, new byte[0], 0, 0, fNone, jsonOps, diag),
+                    "i1356: reject ServerPlayer clear");
+
+                // Exact 2048 B JSON accepted; keybind accepted.
+                String j2048 = "{\"text\":\"ok\",\"insertion\":\"" + "a".repeat(2048 - 28) + "\"}";
+                byte[] j2048b = j2048.getBytes(StandardCharsets.UTF_8);
+                checkEq(2048, j2048b.length, "i1356: j2048 exact byte len");
+                check(Mc264EntityControl.applyEntityCustomName(stand, j2048b, 0, j2048b.length, fJson, jsonOps, diag),
+                    "i1356: 2048 B JSON accepted");
+                check("ok".equals(stand.getCustomName().getString()), "i1356: 2048 B JSON plain text");
+                byte[] jKb = "{\"keybind\":\"key.jump\"}".getBytes(StandardCharsets.UTF_8);
+                check(Mc264EntityControl.applyEntityCustomName(stand, jKb, 0, jKb.length, fJson, jsonOps, diag),
+                    "i1356: keybind JSON accepted");
             } finally {
                 Mc264EntityControl.resetServer();
             }

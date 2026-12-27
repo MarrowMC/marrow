@@ -12189,6 +12189,17 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_i32_le(mut req, 8u64, air_ticks)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_AIR_SUPPLY, req)
     }
+    fn entity_set_custom_name(entity: ai.EntityId, name: str, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || !entity_set_custom_name_args_ok(entity, name, flags)
+        {
+            return false
+        }
+        let req: [u8; 2064] = [0u8; 2064]
+        let n: u64 = encode_entity_set_custom_name_req(mut req, entity, name, flags)
+        if n == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_CUSTOM_NAME, req[0u64..n])
+    }
     fn player_set_break_speed_mult(player: ai.EntityId, dim: i32, x: i32, y: i32, z: i32, mult: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !break_speed_mult_args_ok(player, mult) {
             return false

@@ -3,8 +3,13 @@ package com.marrow.mc264;
 import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostCallCodec;
+import com.google.gson.JsonElement;
 import com.marrow.hostcore.HostCoreRuntime;
+import com.marrow.hostcore.HostDiagRing;
+import com.marrow.hostcore.HudBridgeCodec;
 import com.marrow.hostcore.PlayerOpsCodec;
+import com.mojang.serialization.DynamicOps;
+import com.mojang.serialization.JsonOps;
 import com.marrow.hostcore.WearablesCodec;
 import com.marrow.hostcore.WorldEventGate;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +26,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
@@ -273,6 +279,7 @@ public final class Mc264EntityControl {
             case CombatEntityCodec.SYNC_OP_ENTITY_SET_FLAGS -> syncEntitySetFlags(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_ENTITY_SET_TARGET -> syncEntitySetTarget(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_ENTITY_SET_AIR_SUPPLY -> syncEntitySetAirSupply(srv, adapter, in, inLen, out, outCap);
+            case CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME -> syncEntitySetCustomName(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_PLAYER_SET_BREAK_SPEED_MULT -> syncPlayerSetBreakSpeedMult(srv, adapter, in, inLen, out, outCap);
             default -> -3;
         };
@@ -730,6 +737,116 @@ public final class Mc264EntityControl {
         int maxAir = Math.max(0, e.getMaxAirSupply());
         e.setAirSupply(Math.clamp(airTicks, 0, maxAir));
         return replyBool(out, true);
+    }
+
+    // --- 528: WorldWrite.entity_set_custom_name (16 + len B: entity:u64, flags:u32, name_len:u32, utf8 -> 1 B bool) ---
+    static int syncEntitySetCustomName(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null
+            || inLen < CombatEntityCodec.ENTITY_SET_CUSTOM_NAME_HDR_BYTES
+            || inLen > CombatEntityCodec.ENTITY_SET_CUSTOM_NAME_MAX_REQ_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        int flags = PlayerOpsCodec.le32(in, 8);
+        int nameLen = PlayerOpsCodec.le32(in, 12);
+        if ((flags & ~CombatEntityCodec.ENTITY_NAME_FLAGS_MASK) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        boolean isJson = (flags & CombatEntityCodec.ENTITY_NAME_FLAG_JSON) != 0;
+        int maxBytes = isJson
+            ? CombatEntityCodec.ENTITY_NAME_JSON_MAX_BYTES
+            : CombatEntityCodec.ENTITY_NAME_MAX_BYTES;
+        if (nameLen < 0 || nameLen > maxBytes || CombatEntityCodec.ENTITY_SET_CUSTOM_NAME_HDR_BYTES + nameLen != inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (entityBits == 0L
+            || srv == null
+            || adapter == null
+            || adapter.isServerStoppingOrStopped()
+            || !srv.isSameThread()) {
+            return replyBool(out, false);
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (e == null || e.isRemoved() || e instanceof Player || !(e.level() instanceof ServerLevel sl)) {
+            return replyBool(out, false);
+        }
+        if (!sl.hasChunk(e.getBlockX() >> 4, e.getBlockZ() >> 4)) {
+            return replyBool(out, false);
+        }
+        HostCoreRuntime rt = adapter.runtime();
+        HostDiagRing diag = rt != null ? rt.diagnostics() : null;
+        DynamicOps<JsonElement> ops = isJson && nameLen > 0 && srv.registryAccess() != null
+            ? srv.registryAccess().createSerializationContext(JsonOps.INSTANCE)
+            : JsonOps.INSTANCE;
+        boolean ok = applyEntityCustomName(
+            e, in, CombatEntityCodec.ENTITY_SET_CUSTOM_NAME_HDR_BYTES, nameLen, flags, ops, diag
+        );
+        if (ok) {
+            adapter.refreshServerEntityExtras(e, srv.getTickCount());
+        }
+        return replyBool(out, ok);
+    }
+
+    /**
+     * Validates and applies a plain or strict-JSON custom name (or clears it when {@code nameLen == 0})
+     * on a live, non-player {@link Entity} without modifying {@link Mob#isPersistenceRequired()}.
+     * Leaves {@code e}'s existing custom name untouched on any rejection.
+     */
+    static boolean applyEntityCustomName(
+        Entity e,
+        byte[] buf,
+        int off,
+        int nameLen,
+        int flags,
+        DynamicOps<JsonElement> jsonOps,
+        HostDiagRing diag
+    ) {
+        if (e == null || e.isRemoved() || e instanceof Player) {
+            return false;
+        }
+        if ((flags & ~CombatEntityCodec.ENTITY_NAME_FLAGS_MASK) != 0) {
+            return false;
+        }
+        boolean isJson = (flags & CombatEntityCodec.ENTITY_NAME_FLAG_JSON) != 0;
+        int maxBytes = isJson
+            ? CombatEntityCodec.ENTITY_NAME_JSON_MAX_BYTES
+            : CombatEntityCodec.ENTITY_NAME_MAX_BYTES;
+        if (nameLen < 0 || nameLen > maxBytes) {
+            return false;
+        }
+        if (nameLen == 0) {
+            e.setCustomName(null);
+            return true;
+        }
+        if (buf == null || off < 0 || off > buf.length - nameLen) {
+            return false;
+        }
+        for (int i = 0; i < nameLen; i++) {
+            if (buf[off + i] == 0) {
+                return false;
+            }
+        }
+        String text = HudBridgeCodec.decodeStrictUtf8(buf, off, nameLen);
+        if (text == null || text.indexOf('\0') >= 0) {
+            return false;
+        }
+        final Component comp;
+        if (isJson) {
+            comp = Mc264PlayerOps.parseEntityNameJsonComponent(jsonOps, text, diag);
+            if (comp == null) {
+                return false;
+            }
+        } else {
+            comp = Component.literal(text);
+        }
+        e.setCustomName(comp);
+        return true;
     }
 
     // --- 516: WorldWrite.player_set_break_speed_mult (32 B: slot:u32, player:u64, dim,x,y,z:i32, mult:f32 -> 1 B) ---

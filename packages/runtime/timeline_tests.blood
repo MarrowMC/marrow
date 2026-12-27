@@ -2691,7 +2691,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_STRUCTURES_AT,
             SYNC_OP_WORLD_SPAWN,
         ]
-        let mut_ops: [u32; 153] = [
+        let mut_ops: [u32; 154] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2794,6 +2794,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_ENCHANT_ITEM_RANDOM,
             SYNC_OP_SET_BLOCK_DESTROY_PROGRESS,
             SYNC_OP_PLAYER_SPIN_ATTACK,
+            SYNC_OP_ENTITY_SET_CUSTOM_NAME,
             HC_FEATURE_SET_BLOCK,
             HC_PLACE_FEATURE,
             HC_ENTITY_SET_CARRIER,

@@ -9130,6 +9130,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_entity_set_air_supply(mut b_sl[0u64], entity, air_ticks)
     }
+    fn entity_set_custom_name(entity: ai.EntityId, name: str, flags: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_set_custom_name(mut b_sl[0u64], entity, name, flags)
+    }
     fn entity_shear(entity: ai.EntityId, tool_hash: u64, tool_meta: u32, capture_drops: bool, mut out: [marrow.LootStack]) -> i32 {
         if h == 0u64 { return -1i32 }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

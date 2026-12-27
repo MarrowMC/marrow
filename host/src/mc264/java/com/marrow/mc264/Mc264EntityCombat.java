@@ -137,6 +137,9 @@ final class Mc264EntityCombat {
             && op <= CombatEntityCodec.SYNC_OP_PLAYER_SPIN_ATTACK) {
             return Mc264IndustryOps.handleSyncCall(srv, adapter, op, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME) {
+            return Mc264EntityControl.syncEntitySetCustomName(srv, adapter, in, inLen, out, outCap);
+        }
         return -3;
     }
 

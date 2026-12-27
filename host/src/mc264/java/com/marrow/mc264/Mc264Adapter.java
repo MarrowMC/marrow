@@ -1002,6 +1002,20 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         serverEntityExtras.invalidate(liveEid);
     }
 
+    /**
+     * Immediately invalidates and re-publishes {@code e}'s {@code EEX1} extras record on the server
+     * thread so same-tick {@code WorldRead.entity_custom_name} reads observe synchronous writes.
+     */
+    void refreshServerEntityExtras(Entity e, int tick) {
+        if (e == null || serverEntityExtras == null) {
+            return;
+        }
+        serverEntityExtras.invalidate(liveEntityId(e.getId()));
+        if (runtime != null && runtime.isWorldReadActive()) {
+            serverEntityExtras.syncSingle(e, this, runtime, tick);
+        }
+    }
+
     public HostCoreRuntime runtime() {
         return runtime;
     }

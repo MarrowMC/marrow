@@ -46,6 +46,8 @@ pub const SYNC_OP_ENTITY_SET_AIR_SUPPLY: u32 = 515u32
 pub const SYNC_OP_PLAYER_SET_BREAK_SPEED_MULT: u32 = 516u32
 /// Host sync opcode: set `AbstractCubeMob` size (`WorldWrite.entity_set_size`, mutating, server-only).
 pub const SYNC_OP_ENTITY_SET_SIZE: u32 = 517u32
+/// Synchronous host upcall opcode: set or clear a non-player entity's custom name (mutating, server-only).
+pub const SYNC_OP_ENTITY_SET_CUSTOM_NAME: u32 = 528u32
 
 /// Runtime implementation of `WorldRead.entity_save_nbt`.
 pub fn rtw_entity_save_nbt(b: HostBridge, entity: ai.EntityId, flags: u32, mut out: [u8]) -> i64 needs { sys.SysC } {
@@ -154,6 +156,28 @@ pub fn rtw_entity_set_air_supply(mut b: HostBridge, entity: ai.EntityId, air_tic
     wire.put_i32_le(mut req, 8u64, air_ticks)
     let out: [u8; 1] = [0u8; 1]
     let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_ENTITY_SET_AIR_SUPPLY, req, mut out)
+    rc == 1i32 && out[0u64] == 1u8
+}
+
+/// Runtime implementation of `WorldWrite.entity_set_custom_name`.
+pub fn rtw_entity_set_custom_name(mut b: HostBridge, entity: ai.EntityId, name: str, flags: u32) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || !marrow.entity_set_custom_name_args_ok(entity, name, flags) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_entity_set_custom_name_locked(mut b.sim, entity, name, flags)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    let req: [u8; 2064] = [0u8; 2064]
+    let n: u64 = marrow.encode_entity_set_custom_name_req(mut req, entity, name, flags)
+    if n == 0u64 { return false }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_ENTITY_SET_CUSTOM_NAME, req[0u64..n], mut out)
     rc == 1i32 && out[0u64] == 1u8
 }
 
@@ -953,6 +977,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_ENTITY_SET_SIZE
         || op == marrow.OP_WW_EFFECT_APPLY_SET_RESULT
         || (op >= marrow.OP_WW_ENTITY_SHEAR && op <= marrow.OP_WW_PLAYER_SPIN_ATTACK)
+        || op == marrow.OP_WW_ENTITY_SET_CUSTOM_NAME
 }
 
 priv fn rt_dispatch_ww_entity_combat(
@@ -1189,6 +1214,36 @@ priv fn rt_dispatch_ww_entity_combat(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_entity_set_air_supply(mut b_sl[0u64], eid, air)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_ENTITY_SET_CUSTOM_NAME {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let .Some((eid, flags, nlen)) = marrow.decode_entity_set_custom_name_hdr(in_bytes) else {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let name: str = match try std.text.from_utf8_slice(in_bytes[16u64..(16u64 + nlen)]) {
+            .Ok(s) => move s,
+            .Err(_) => {
+                rt_box_put<HostBridge>(bh, move b_bx)
+                return abi_vtable.SVC_ERR_BAD_ARG
+            },
+        }
+        let ok: bool = rtw_entity_set_custom_name(mut b_sl[0u64], eid, name, flags)
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }
