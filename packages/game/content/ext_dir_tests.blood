@@ -2621,3 +2621,48 @@ test "mext_mbcp_block_comparator_props_roundtrip_lww_merge_and_validation" {
     let .Ok(rd) = bad_dir.finish_checked() else { assert false; return }
     assert validate_data_only_mcnt(rd.view_of(), ["bakery"], true, true) is .Err
 }
+
+test "mext_mesd_entity_sounds_roundtrip_lww_clear_merge_and_validation" {
+    assert ENTITY_SOUNDS_MAGIC == 0x4453_454Du32
+    assert ENTITY_SOUNDS_VERSION == 1u32
+    assert STRIDE_ENTITY_SOUND == 32u32
+    assert ENTITY_SOUNDS_MAX_COUNT == 4_096u64
+
+    let h_hurt: u64 = id_hash("minecraft", "entity.player.hurt")
+    let h_death: u64 = id_hash("minecraft", "entity.player.death")
+    let h_metal: u64 = id_hash("minecraft", "entity.iron_golem.hurt")
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_entity_sounds("gv", "missing", h_hurt, h_death)
+    b1.add_entity("gv", "guard", mrad_test_entity(SPAWN_MONSTER, ENT_SAVEABLE | ENT_SILENT_DEFAULT_SOUNDS))
+    b1.add_entity("gv", "bot", mrad_test_entity(SPAWN_MONSTER, ENT_SAVEABLE))
+    b1.add_entity("gv", "cleared", mrad_test_entity(SPAWN_MONSTER, ENT_SAVEABLE))
+    b1.add_entity("gv", "prop", mrad_test_entity(SPAWN_MONSTER, ENT_NON_LIVING))
+    assert !b1.set_entity_sounds("gv", "prop", h_hurt, h_death)
+    // Last call wins; (0, 0) clears a previously staged entry.
+    assert b1.set_entity_sounds("gv", "guard", h_metal, 0u64)
+    assert b1.set_entity_sounds("gv", "guard", h_hurt, h_death)
+    assert b1.set_entity_sounds("gv", "bot", h_metal, 0u64)
+    assert b1.set_entity_sounds("gv", "cleared", h_hurt, h_death)
+    assert b1.set_entity_sounds("gv", "cleared", 0u64, 0u64)
+
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.entity_sounds_count() == 2u32
+    let .Some(gs) = v1.entity_sound_for(raw1.view_of(), id_hash("gv", "guard")) else { assert false; return }
+    assert gs.hurt_hash == h_hurt && gs.death_hash == h_death && gs.reserved == 0u64
+    let .Some(bs) = v1.entity_sound_for(raw1.view_of(), id_hash("gv", "bot")) else { assert false; return }
+    assert bs.hurt_hash == h_metal && bs.death_hash == 0u64
+    assert v1.entity_sound_for(raw1.view_of(), id_hash("gv", "cleared")) is .None
+    assert validate_data_only_mcnt(raw1.view_of(), ["gv"], true, true) is .Ok
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_entity("gv", "scout", mrad_test_entity(SPAWN_MONSTER, ENT_SAVEABLE))
+    assert b2.set_entity_sounds("gv", "scout", 0u64, h_death)
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(raw2.view_of(), ["gv"], true, true) is .Ok
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.entity_sounds_count() == 3u32
+    assert vm.entity_sound_for(merged.view_of(), id_hash("gv", "scout")).is_some()
+}

@@ -11329,6 +11329,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 let _ = st.ei.placements.remove(resolved.bits)
                 let _ = st.ei.prev_placements.remove(resolved.bits)
                 let _ = st.ei.block_states.remove(resolved.bits)
+                let _ = st.world_telemetry.entity_sounds.remove(resolved.bits)
+                let _ = st.world_telemetry.entity_sound_overrides.remove(resolved.bits)
                 let _ = st.ei.villager_info.remove(resolved.bits)
                 let _ = st.ei.villager_restock.remove(resolved.bits)
                 let _ = st.ei.zombie_villager_conversion.remove(resolved.bits)
@@ -12303,6 +12305,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
             sim_anvil_adjust_wear_locked(mut st, break_chance, prior_work)
+        })
+    }
+    fn entity_set_sounds(entity: ai.EntityId, hurt_hash: u64, death_hash: u64) -> bool {
+        if ai.EntityId.is_null(entity) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_entity_set_sounds_locked(mut st, entity, hurt_hash, death_hash)
         })
     }
     fn grindstone_set_result(result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle) -> bool {

@@ -201,6 +201,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BLOCK_MODELS_MAGIC
         || tag == ITEM_MODELS_MAGIC
         || tag == BLOCK_COMPARATOR_PROPS_MAGIC
+        || tag == ENTITY_SOUNDS_MAGIC
         || tag == TOOL_CHANGES_MAGIC
         || tag == RAIDERS_MAGIC
         || tag == VILLAGER_THREATS_MAGIC
@@ -2962,6 +2963,45 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += vthc.to_u64()
+
+    // MESD (entity-owned hurt/death sound hashes; must reference a living mob in own TBL_ENTITY).
+    let esdc: u32 = view.entity_sounds_count()
+    if esdc.to_u64() > ENTITY_SOUNDS_MAX_COUNT {
+        return .Err("MESD record count ${esdc} exceeds limit of ${ENTITY_SOUNDS_MAX_COUNT}")
+    }
+    let prev_esd_h: u64 = 0u64
+    i = 0u32
+    while i < esdc {
+        let .Some(d) = view.entity_sound_at(raw, i) else { return .Err("MESD[${i}]: unreadable") }
+        if d.entity_hash == 0u64 || (i > 0u32 && d.entity_hash <= prev_esd_h) {
+            return .Err("MESD[${i}]: zero, duplicate, or unsorted entity_hash")
+        }
+        if d.reserved != 0u64 || (d.hurt_hash == 0u64 && d.death_hash == 0u64) {
+            return .Err("MESD[${i}]: requires non-zero hurt_hash or death_hash and reserved == 0")
+        }
+        let found_ent: bool = false
+        let ok_living: bool = false
+        let ei: u64 = 0u64
+        while ei < ent_cnt {
+            let eat: u64 = ent_base + ei * ent_stride
+            if wire.get_u64_le(raw, eat) == d.entity_hash {
+                found_ent = true
+                let fl: u32 = wire.get_u32_le(raw, eat + 48u64)
+                ok_living = (fl & ENT_NON_LIVING) == 0u32
+                break
+            }
+            ei += 1u64
+        }
+        if !found_ent {
+            return .Err("MESD[${i}]: entity_hash does not match any entity defined in this content.mcnt")
+        }
+        if !ok_living {
+            return .Err("MESD[${i}]: target entity has ENT_NON_LIVING")
+        }
+        prev_esd_h = d.entity_hash
+        i += 1u32
+    }
+    total_recs += esdc.to_u64()
     .Ok(())
 }
 
@@ -3598,6 +3638,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBMD", "block_models", view.block_models.count, mut total)
     vd_push_ext_count(mut exts, "MIMD", "item_models", view.item_models.count, mut total)
     vd_push_ext_count(mut exts, "MBCP", "block_comparator_props", view.block_comparator_props.count, mut total)
+    vd_push_ext_count(mut exts, "MESD", "entity_sounds", view.entity_sounds.count, mut total)
     vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
     vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
     vd_push_ext_count(mut exts, "MVTH", "villager_threats", view.villager_threats.count, mut total)

@@ -80,6 +80,7 @@ public final class McntExtensionsTest {
         testMibkItemBreaks();
         testMimdItemModels();
         testMbcpBlockComparatorProps();
+        testMesdEntitySounds();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3336,6 +3337,56 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testMesdEntitySounds() {
+        check(McntExtDir.MESD_MAGIC == 0x4453_454D && McntExtDir.MESD_VERSION == 1
+            && McntExtDir.STRIDE_ENTITY_SOUND == 32 && McntExtDir.ENTITY_SOUNDS_MAX_COUNT == 4_096,
+            "MESD constants");
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int off = align8(poolOff);
+        int len = 16 + McntExtDir.STRIDE_ENTITY_SOUND;
+        int mextOff = align8(off + len);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, 0);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MESD_MAGIC);
+        bb.putInt(off + 4, 1);
+        bb.putInt(off + 8, McntExtDir.STRIDE_ENTITY_SOUND);
+        bb.putInt(off + 12, McntExtDir.MESD_VERSION);
+        int r0 = off + 16;
+        long eh = Xxh64.hash("gv:guard");
+        long hh = Xxh64.hash("minecraft:entity.player.hurt");
+        long dh = Xxh64.hash("minecraft:entity.player.death");
+        bb.putLong(r0, eh);
+        bb.putLong(r0 + 8, hh);
+        bb.putLong(r0 + 16, dh);
+        bb.putLong(r0 + 24, 0L);
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MESD_MAGIC);
+        bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len);
+        bb.putShort(mextOff + 28, (short) 1);
+        McntExtDir.Parsed p = McntExtDir.parse(raw);
+        check(p.entitySounds().length == 1 && p.entitySounds()[0].entityHash() == eh
+            && p.entitySounds()[0].hurtHash() == hh && p.entitySounds()[0].deathHash() == dh, "MESD roundtrip");
+        byte[] badZero = raw.clone(); ByteBuffer.wrap(badZero).order(ByteOrder.LITTLE_ENDIAN).putLong(r0, 0L);
+        checkThrows(() -> McntExtDir.parse(badZero), "MESD zero entity_hash");
+        byte[] badBoth = raw.clone();
+        ByteBuffer.wrap(badBoth).order(ByteOrder.LITTLE_ENDIAN).putLong(r0 + 8, 0L).putLong(r0 + 16, 0L);
+        checkThrows(() -> McntExtDir.parse(badBoth), "MESD both sounds zero");
+        byte[] badRsv = raw.clone(); ByteBuffer.wrap(badRsv).order(ByteOrder.LITTLE_ENDIAN).putLong(r0 + 24, 1L);
+        checkThrows(() -> McntExtDir.parse(badRsv), "MESD reserved != 0");
     }
 
     private static void testMbcpBlockComparatorProps() {

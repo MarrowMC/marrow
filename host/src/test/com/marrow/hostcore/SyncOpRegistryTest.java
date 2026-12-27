@@ -400,6 +400,7 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER), "entity_leash_holder routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY), "local_player_entity routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_FUSE), "entity_fuse routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_SOUNDS), "entity_set_sounds routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "anvil_adjust routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_GRINDSTONE_SET_RESULT), "grindstone_set_result routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
@@ -720,6 +721,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_VILLAGER_ROLL_OFFERS"), "villager_roll_offers must be mutating");
         check(mutatingOps.contains("SYNC_OP_VILLAGER_SET_OFFERS"), "villager_set_offers must be mutating");
         check(mutatingOps.contains("SYNC_OP_VILLAGER_RELEASE_POIS"), "villager_release_pois must be mutating");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_SET_SOUNDS"), "entity_set_sounds must be mutating");
         check(mutatingOps.contains("SYNC_OP_PROJECTILE_WATCH"), "projectile_watch must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_EVENTS"), "client_damage_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_SOURCE_POS"), "client_damage_source_pos is a read-only ring read");

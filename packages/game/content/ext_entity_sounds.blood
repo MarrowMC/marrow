@@ -1,0 +1,286 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MESD` v1: declarative per-entity-type hurt and death sound
+// overrides for custom living mod entities (`ContentPackBuilder.set_entity_sounds`).
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MESD" (0x4453454D)
+//   4..8   count    u32  0..=4096 (ENTITY_SOUNDS_MAX_COUNT)
+//   8..12  stride   u32  32 (STRIDE_ENTITY_SOUND)
+//   12..16 version  u32  1 (ENTITY_SOUNDS_VERSION)
+//
+// Record layout (32 B, LE, sorted strictly ascending by unsigned `entity_hash`):
+//   0..8   entity_hash  u64  xxh64("ns:path", 0), non-zero, must match own living `TBL_ENTITY`
+//   8..16  hurt_hash    u64  xxh64("ns:path", 0) of hurt SoundEvent, or 0 for default/silent
+//   16..24 death_hash   u64  xxh64("ns:path", 0) of death SoundEvent, or 0 for default/silent
+//   24..32 reserved     u64  must be 0
+//
+// At least one of `hurt_hash` or `death_hash` must be non-zero in a stored record.
+
+/// Declarative per-entity-type hurt and death sound hashes stored in `MEXT`/`MESD` v1 (`32` bytes).
+@derive(Copy, Eq)
+pub struct EntitySoundDef {
+    /// Target living entity `xxh64("ns:path", 0)` lookup key in this pack's `TBL_ENTITY`.
+    pub entity_hash: u64
+    /// Hurt `SoundEvent` `xxh64("ns:path", 0)`, or `0` to keep the entity's default (or silent with `ENT_SILENT_DEFAULT_SOUNDS`).
+    pub hurt_hash: u64
+    /// Death `SoundEvent` `xxh64("ns:path", 0)`, or `0` to keep the entity's default (or silent with `ENT_SILENT_DEFAULT_SOUNDS`).
+    pub death_hash: u64
+    /// Reserved trailing word (must be `0`).
+    pub reserved: u64
+}
+
+@derive(Copy)
+priv struct EntitySoundEntry {
+    pub seq: u64
+    pub def: EntitySoundDef
+}
+
+priv fn upsert_entity_sound_entry(
+    mut b: ContentPackBuilder,
+    entity_hash: u64,
+    hurt_hash: u64,
+    death_hash: u64,
+    keep_first: bool,
+) -> bool {
+    if entity_hash == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < b.entity_sounds.len() {
+        if b.entity_sounds[i].def.entity_hash == entity_hash {
+            if !keep_first {
+                if hurt_hash == 0u64 && death_hash == 0u64 {
+                    let last: u64 = b.entity_sounds.len() - 1u64
+                    if i != last {
+                        b.entity_sounds[i] = b.entity_sounds[last]
+                    }
+                    try { let _ = b.entity_sounds.pop()? } catch { std.NotFound { .. } => () }
+                } else {
+                    b.entity_sounds[i].def.hurt_hash = hurt_hash
+                    b.entity_sounds[i].def.death_hash = death_hash
+                }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if hurt_hash == 0u64 && death_hash == 0u64 {
+        return true
+    }
+    if b.entity_sounds.len() >= ENTITY_SOUNDS_MAX_COUNT {
+        return false
+    }
+    let seq: u64 = b.entity_sounds.len()
+    b.entity_sounds.push(EntitySoundEntry {
+        seq: seq
+        def: EntitySoundDef {
+            entity_hash: entity_hash
+            hurt_hash: hurt_hash
+            death_hash: death_hash
+            reserved: 0u64
+        }
+    })
+    true
+}
+
+/// Sets the default hurt and death `SoundEvent` hashes (`xxh64("ns:path", 0)`) for a living mod
+/// entity type `ns:path` already added via `add_entity` (stored in `MEXT`/`MESD` v1).
+///
+/// Passing `0` for either hash keeps the entity's existing behavior for that sound (the base
+/// entity's default sound, or silent when `ENT_SILENT_DEFAULT_SOUNDS` is set). Passing `0` for
+/// both clears any earlier `set_entity_sounds` entry on this builder. A non-zero hurt or death
+/// sound plays even when `ENT_SILENT_DEFAULT_SOUNDS` is set, because that flag only silences
+/// default sounds. Per-entity overrides set via `WorldWrite.entity_set_sounds` take precedence
+/// over this type-level table.
+///
+/// Last call wins. Returns `false` and leaves `b` unchanged if `ns`/`path` is invalid, the entity
+/// has not been added to `b`, the entity has `ENT_NON_LIVING`, or the `ENTITY_SOUNDS_MAX_COUNT`
+/// (`4096`) cap is full.
+pub fn ContentPackBuilder.set_entity_sounds(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    hurt_sound_hash: u64,
+    death_sound_hash: u64,
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    let .Some(seq) = find_latest_entity_seq(b, ns, path) else { return false }
+    if seq >= b.entities.len() {
+        return false
+    }
+    let ed: EntityDef = b.entities[seq].def
+    if (ed.flags & ENT_NON_LIVING) != 0u32 {
+        return false
+    }
+    upsert_entity_sound_entry(mut b, id_hash(ns, path), hurt_sound_hash, death_sound_hash, false)
+}
+
+priv fn append_mesd_subtable(
+    mut b: ContentPackBuilder,
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.entity_sounds.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > ENTITY_SOUNDS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: EntitySoundDef = b.entity_sounds[i].def
+        if d.entity_hash == 0u64 || d.reserved != 0u64 || (d.hurt_hash == 0u64 && d.death_hash == 0u64) {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.entity_sounds.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: EntitySoundEntry, c: EntitySoundEntry| -> Ordering {
+            if a.def.entity_hash < c.def.entity_hash { .Less }
+            else if a.def.entity_hash > c.def.entity_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.entity_sounds[i - 1u64].def.entity_hash >= b.entity_sounds[i].def.entity_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(ENTITY_SOUNDS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_ENTITY_SOUND)
+    out.push_u32_le(ENTITY_SOUNDS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: EntitySoundDef = b.entity_sounds[i].def
+        out.push_u64_le(d.entity_hash)
+        out.push_u64_le(d.hurt_hash)
+        out.push_u64_le(d.death_hash)
+        out.push_u64_le(0u64)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: ENTITY_SOUNDS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: ENTITY_SOUNDS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mesd_at(raw: [u8], at: u64) -> EntitySoundDef {
+    EntitySoundDef {
+        entity_hash: wire.get_u64_le(raw, at)
+        hurt_hash: wire.get_u64_le(raw, at + 8u64)
+        death_hash: wire.get_u64_le(raw, at + 16u64)
+        reserved: wire.get_u64_le(raw, at + 24u64)
+    }
+}
+
+priv fn validate_mext_entity_sounds_body(raw: [u8], spans: MextSpans) -> Result<(), ContentError> {
+    if !spans.has_mesd {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mesd.count {
+        let at: u64 = spans.mesd.off + i * spans.mesd.stride
+        let d: EntitySoundDef = read_mesd_at(raw, at)
+        if d.entity_hash == 0u64 || (i > 0u64 && d.entity_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if d.reserved != 0u64 || (d.hurt_hash == 0u64 && d.death_hash == 0u64) {
+            return .Err(.MalformedPacket)
+        }
+        prev_h = d.entity_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_entity_sounds_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.entity_sounds_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.entity_sound_at(raw, i) is .Some(d) {
+            if strict {
+                let j: u64 = 0u64
+                while j < b.entity_sounds.len() {
+                    if b.entity_sounds[j].def.entity_hash == d.entity_hash {
+                        return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TBL_ENTITY.to_u32(), id_hash: d.entity_hash })
+                    }
+                    j += 1u64
+                }
+            }
+            if !upsert_entity_sound_entry(mut b, d.entity_hash, d.hurt_hash, d.death_hash, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `EntitySoundDef` records in this view's `MEXT`/`MESD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.entity_sounds_count(v: ContentPackView) -> u32 {
+    v.entity_sounds.count.to_u32()
+}
+
+/// Returns the `EntitySoundDef` at sorted index `idx` from this view's `MEXT`/`MESD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.entity_sound_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<EntitySoundDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.entity_sounds.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mesd_at(raw, v.entity_sounds.off + i * v.entity_sounds.stride))
+}
+
+/// Looks up the `EntitySoundDef` for `entity_hash` in this view's sorted `MEXT`/`MESD` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.entity_sound_for(v: ContentPackView, raw: [u8], entity_hash: u64) -> Option<EntitySoundDef> {
+    if v.entity_sounds.count == 0u64 || raw.len() < v.total_bytes || entity_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.entity_sounds.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.entity_sounds.off + mid * v.entity_sounds.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == entity_hash {
+            return .Some(read_mesd_at(raw, at))
+        }
+        if h < entity_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}

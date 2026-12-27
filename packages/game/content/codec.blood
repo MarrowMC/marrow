@@ -246,6 +246,7 @@ pub struct ContentPackBuilder {
     priv item_models_map: Map<u64, u64>
     priv block_comparator_props: Vec<BlockComparatorPropEntry>
     priv block_comparator_props_map: Map<u64, u64>
+    priv entity_sounds: Vec<EntitySoundEntry>
     priv stack_clicks: Vec<StackClickEntry>
     priv tool_changes: Vec<ToolChangeEntry>
     priv raiders: Vec<RaiderEntry>
@@ -312,6 +313,7 @@ pub struct ContentPackView {
     priv block_models: TableSpan
     priv item_models: TableSpan
     priv block_comparator_props: TableSpan
+    priv entity_sounds: TableSpan
     priv stack_clicks: TableSpan
     priv tool_changes: TableSpan
     priv raiders: TableSpan
@@ -569,6 +571,7 @@ pub fn ContentPackBuilder.new() -> ContentPackBuilder {
         item_models_map: Map.new<u64, u64>()
         block_comparator_props: Vec.new<BlockComparatorPropEntry>()
         block_comparator_props_map: Map.new<u64, u64>()
+        entity_sounds: Vec.new<EntitySoundEntry>()
         stack_clicks: Vec.new<StackClickEntry>()
         tool_changes: Vec.new<ToolChangeEntry>()
         raiders: Vec.new<RaiderEntry>()
@@ -5460,6 +5463,7 @@ priv fn populate_view(raw: [u8], trailing: TrailingSpans) -> ContentPackView {
         block_models: trailing.mext.mbmd
         item_models: trailing.mext.mimd
         block_comparator_props: trailing.mext.mbcp
+        entity_sounds: trailing.mext.mesd
         stack_clicks: trailing.mext.msck
         tool_changes: trailing.mext.mbtc
         raiders: trailing.mext.mrad

@@ -405,11 +405,13 @@ public final class Mc264Boats {
     }
 
     /** Custom {@link Zombie} subclass backing {@link EntityBase#KIND_ZOMBIE} and {@code MEXT}/{@code MZMB}. */
-    public static final class MarrowZombieEntity extends Zombie {
+    public static final class MarrowZombieEntity extends Zombie implements MarrowSoundedEntity {
         private final boolean noSunBurn;
         private final boolean noBaby;
         private final boolean noWaterConvert;
         private final int soundPreset;
+        private SoundEvent hurtSoundOverride;
+        private SoundEvent deathSoundOverride;
 
         public MarrowZombieEntity(EntityType<? extends Zombie> type, Level level, int flags, int soundPreset) {
             super(type, level);
@@ -451,8 +453,29 @@ public final class Mc264Boats {
             };
         }
 
+        @Override public void marrowSetSoundOverrides(SoundEvent hurt, SoundEvent death) { this.hurtSoundOverride = hurt; this.deathSoundOverride = death; }
+        @Override public SoundEvent marrowHurtSoundOverride() { return this.hurtSoundOverride; }
+        @Override public SoundEvent marrowDeathSoundOverride() { return this.deathSoundOverride; }
+
+        @Override
+        protected void addAdditionalSaveData(net.minecraft.world.level.storage.ValueOutput out) {
+            super.addAdditionalSaveData(out);
+            MarrowSoundedEntity.writeSounds(out, this.hurtSoundOverride, this.deathSoundOverride);
+        }
+
+        @Override
+        protected void readAdditionalSaveData(net.minecraft.world.level.storage.ValueInput in) {
+            super.readAdditionalSaveData(in);
+            this.hurtSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_HURT_SOUND);
+            this.deathSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_DEATH_SOUND);
+        }
+
         @Override
         protected SoundEvent getHurtSound(DamageSource source) {
+            SoundEvent s = this.hurtSoundOverride;
+            if (s != null) return s;
+            s = Mc264EntityBases.typeHurtSound(this.getType());
+            if (s != null) return s;
             return switch (soundPreset) {
                 case McntExtDir.ZOMBIE_SOUND_HUSK -> SoundEvents.HUSK_HURT;
                 case McntExtDir.ZOMBIE_SOUND_DROWNED -> SoundEvents.DROWNED_HURT;
@@ -463,6 +486,10 @@ public final class Mc264Boats {
 
         @Override
         protected SoundEvent getDeathSound() {
+            SoundEvent s = this.deathSoundOverride;
+            if (s != null) return s;
+            s = Mc264EntityBases.typeDeathSound(this.getType());
+            if (s != null) return s;
             return switch (soundPreset) {
                 case McntExtDir.ZOMBIE_SOUND_HUSK -> SoundEvents.HUSK_DEATH;
                 case McntExtDir.ZOMBIE_SOUND_DROWNED -> SoundEvents.DROWNED_DEATH;

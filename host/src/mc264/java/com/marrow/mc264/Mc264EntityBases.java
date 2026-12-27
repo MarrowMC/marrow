@@ -98,6 +98,9 @@ public final class Mc264EntityBases {
     private static final Reference2FloatOpenHashMap<EntityType<?>> EMPTY_VILLAGER_THREATS = emptyVillagerThreats();
     private static volatile Reference2FloatOpenHashMap<EntityType<?>> villagerThreats = EMPTY_VILLAGER_THREATS;
     private static volatile boolean hasAnyVillagerThreat;
+    record EntitySoundPair(SoundEvent hurt, SoundEvent death) {}
+    private static volatile java.util.Map<EntityType<?>, EntitySoundPair> entitySounds = java.util.Collections.emptyMap();
+    private static volatile boolean hasAnyEntitySound;
 
     private Mc264EntityBases() {}
 
@@ -120,6 +123,8 @@ public final class Mc264EntityBases {
         hasAnyRaider = false;
         hasAnyVillagerThreat = false;
         villagerThreats = EMPTY_VILLAGER_THREATS;
+        hasAnyEntitySound = false;
+        entitySounds = java.util.Collections.emptyMap();
         hasAny = false;
     }
 
@@ -257,6 +262,127 @@ public final class Mc264EntityBases {
         Reference2FloatOpenHashMap<EntityType<?>> m = new Reference2FloatOpenHashMap<>(0);
         m.defaultReturnValue(0.0f);
         return m;
+    }
+
+    static boolean hasAnyEntitySound() {
+        return hasAnyEntitySound;
+    }
+
+    static SoundEvent typeHurtSound(EntityType<?> type) {
+        if (!hasAnyEntitySound || type == null) return null;
+        EntitySoundPair p = entitySounds.get(type);
+        return p != null ? p.hurt() : null;
+    }
+
+    static SoundEvent typeDeathSound(EntityType<?> type) {
+        if (!hasAnyEntitySound || type == null) return null;
+        EntitySoundPair p = entitySounds.get(type);
+        return p != null ? p.death() : null;
+    }
+
+    /** Rebuilds the immutable {@code MEXT}/{@code MESD} {@link EntityType} -> hurt/death sound snapshot. */
+    static int applyEntitySounds(
+        McntExtDir.EntitySoundDef[] defs,
+        java.util.function.LongFunction<SoundEvent> resolver,
+        com.marrow.hostcore.HostDiagRing diag
+    ) {
+        if (defs == null || defs.length == 0 || resolver == null) {
+            hasAnyEntitySound = false;
+            entitySounds = java.util.Collections.emptyMap();
+            return 0;
+        }
+        java.util.HashMap<Long, McntExtDir.EntitySoundDef> byHash = new java.util.HashMap<>(defs.length * 2);
+        for (McntExtDir.EntitySoundDef d : defs) {
+            if (d != null && d.entityHash() != 0L && (d.hurtHash() != 0L || d.deathHash() != 0L)) {
+                byHash.put(Long.valueOf(d.entityHash()), d);
+            }
+        }
+        if (byHash.isEmpty()) {
+            hasAnyEntitySound = false;
+            entitySounds = java.util.Collections.emptyMap();
+            return 0;
+        }
+        java.util.IdentityHashMap<EntityType<?>, EntitySoundPair> next = new java.util.IdentityHashMap<>(byHash.size());
+        for (EntityType<?> type : BuiltInRegistries.ENTITY_TYPE) {
+            Identifier id = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+            if (id == null) continue;
+            McntExtDir.EntitySoundDef d = byHash.get(Long.valueOf(Xxh64.hash(id.toString())));
+            if (d == null) continue;
+            SoundEvent hurt = d.hurtHash() != 0L ? resolver.apply(d.hurtHash()) : null;
+            SoundEvent death = d.deathHash() != 0L ? resolver.apply(d.deathHash()) : null;
+            if (d.hurtHash() != 0L && hurt == null && diag != null) {
+                diag.warn("MESD_SOUND", "Entity '" + id + "' references unknown hurt sound hash 0x" + Long.toHexString(d.hurtHash()));
+            }
+            if (d.deathHash() != 0L && death == null && diag != null) {
+                diag.warn("MESD_SOUND", "Entity '" + id + "' references unknown death sound hash 0x" + Long.toHexString(d.deathHash()));
+            }
+            if (hurt != null || death != null) {
+                next.put(type, new EntitySoundPair(hurt, death));
+            }
+        }
+        if (next.isEmpty()) {
+            hasAnyEntitySound = false;
+            entitySounds = java.util.Collections.emptyMap();
+            return 0;
+        }
+        entitySounds = java.util.Collections.unmodifiableMap(next);
+        hasAnyEntitySound = true;
+        return next.size();
+    }
+
+    /** Validates both non-zero sound hashes before mutating either override on {@code target}. */
+    static boolean applyEntitySoundOverrides(
+        MarrowSoundedEntity target,
+        long hurtHash,
+        long deathHash,
+        java.util.function.LongFunction<SoundEvent> resolver
+    ) {
+        if (target == null || resolver == null) return false;
+        SoundEvent hurt = null;
+        if (hurtHash != 0L) {
+            hurt = resolver.apply(hurtHash);
+            if (hurt == null) return false;
+        }
+        SoundEvent death = null;
+        if (deathHash != 0L) {
+            death = resolver.apply(deathHash);
+            if (death == null) return false;
+        }
+        target.marrowSetSoundOverrides(hurt, death);
+        return true;
+    }
+
+    /** Server-only sync handler for {@code WorldWrite.entity_set_sounds} ({@code SYNC_OP_ENTITY_SET_SOUNDS = 556}). */
+    static int syncEntitySetSounds(
+        net.minecraft.server.MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || out == null
+            || inLen != com.marrow.hostcore.CombatEntityCodec.ENTITY_SET_SOUNDS_REQ_BYTES
+            || in.length < com.marrow.hostcore.CombatEntityCodec.ENTITY_SET_SOUNDS_REQ_BYTES
+            || outCap < com.marrow.hostcore.CombatEntityCodec.ENTITY_SET_SOUNDS_RESP_BYTES
+            || out.length < com.marrow.hostcore.CombatEntityCodec.ENTITY_SET_SOUNDS_RESP_BYTES) {
+            return -2;
+        }
+        long entityBits = com.marrow.hostcore.PlayerOpsCodec.le64(in, 0);
+        long hurtHash = com.marrow.hostcore.PlayerOpsCodec.le64(in, 8);
+        long deathHash = com.marrow.hostcore.PlayerOpsCodec.le64(in, 16);
+        if (entityBits == 0L || srv == null || adapter == null
+            || adapter.isServerStoppingOrStopped() || !srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (!(e instanceof MarrowSoundedEntity mse) || e.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = applyEntitySoundOverrides(mse, hurtHash, deathHash, adapter::resolveSoundByHash) ? (byte) 1 : (byte) 0;
+        return 1;
     }
 
     static boolean hasAnyVillagerThreat() {
@@ -413,7 +539,7 @@ public final class Mc264EntityBases {
      * and celebration alongside Marrow's {@code .EntityEvent}, {@code .EntityInteract},
      * {@code ENT_*} flags, and {@code marrow_def_id} / {@code marrow_transient_id} persistence.
      */
-    public static final class MarrowRaiderEntity extends Raider {
+    public static final class MarrowRaiderEntity extends Raider implements MarrowSoundedEntity {
         private static final String KEY_DEF_ID = "marrow_def_id";
         private static final String KEY_TRANSIENT_ID = "marrow_transient_id";
 
@@ -423,6 +549,8 @@ public final class Mc264EntityBases {
         private final boolean pushable;
         private final boolean persistent;
         private final boolean silentDefaultSounds;
+        private SoundEvent hurtSoundOverride;
+        private SoundEvent deathSoundOverride;
         private final boolean noDrown;
         private final boolean noFluidPush;
         private volatile boolean pendingLoadEvent;
@@ -486,13 +614,25 @@ public final class Mc264EntityBases {
             return !persistent && super.removeWhenFarAway(distanceToClosestPlayer);
         }
 
+        @Override public void marrowSetSoundOverrides(SoundEvent hurt, SoundEvent death) { this.hurtSoundOverride = hurt; this.deathSoundOverride = death; }
+        @Override public SoundEvent marrowHurtSoundOverride() { return this.hurtSoundOverride; }
+        @Override public SoundEvent marrowDeathSoundOverride() { return this.deathSoundOverride; }
+
         @Override
         protected SoundEvent getHurtSound(DamageSource source) {
+            SoundEvent s = this.hurtSoundOverride;
+            if (s != null) return s;
+            s = typeHurtSound(this.getType());
+            if (s != null) return s;
             return silentDefaultSounds ? null : super.getHurtSound(source);
         }
 
         @Override
         protected SoundEvent getDeathSound() {
+            SoundEvent s = this.deathSoundOverride;
+            if (s != null) return s;
+            s = typeDeathSound(this.getType());
+            if (s != null) return s;
             return silentDefaultSounds ? null : super.getDeathSound();
         }
 
@@ -586,6 +726,7 @@ public final class Mc264EntityBases {
             if (marrowTransientId != 0L) {
                 out.putLong(KEY_TRANSIENT_ID, marrowTransientId);
             }
+            MarrowSoundedEntity.writeSounds(out, this.hurtSoundOverride, this.deathSoundOverride);
         }
 
         @Override
@@ -593,6 +734,8 @@ public final class Mc264EntityBases {
             super.readAdditionalSaveData(in);
             this.marrowDefId = in.getIntOr(KEY_DEF_ID, this.marrowDefId);
             this.marrowTransientId = in.getLongOr(KEY_TRANSIENT_ID, 0L);
+            this.hurtSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_HURT_SOUND);
+            this.deathSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_DEATH_SOUND);
         }
     }
 
@@ -641,13 +784,15 @@ public final class Mc264EntityBases {
     }
 
     /** Custom {@link Slime} ({@link AbstractCubeMob}) entity for {@code ENT_BASE_SLIME}. */
-    public static final class MarrowSlimeEntity extends Slime {
+    public static final class MarrowSlimeEntity extends Slime implements MarrowSoundedEntity {
         private final int defId;
         private final long typeHash;
         private final EntityBase base;
         private final McntExtDir.EntityExtDef extra;
         private volatile ParticleOptions cachedParticle;
         private volatile boolean particleResolved;
+        private SoundEvent hurtSoundOverride;
+        private SoundEvent deathSoundOverride;
 
         public MarrowSlimeEntity(
             EntityType<? extends Slime> type, Level level,
@@ -721,17 +866,45 @@ public final class Mc264EntityBases {
             return out;
         }
 
+        @Override public void marrowSetSoundOverrides(SoundEvent hurt, SoundEvent death) { this.hurtSoundOverride = hurt; this.deathSoundOverride = death; }
+        @Override public SoundEvent marrowHurtSoundOverride() { return this.hurtSoundOverride; }
+        @Override public SoundEvent marrowDeathSoundOverride() { return this.deathSoundOverride; }
+
+        @Override
+        protected SoundEvent getHurtSound(DamageSource source) {
+            SoundEvent s = this.hurtSoundOverride;
+            if (s != null) return s;
+            s = typeHurtSound(this.getType());
+            return s != null ? s : super.getHurtSound(source);
+        }
+
+        @Override
+        protected SoundEvent getDeathSound() {
+            SoundEvent s = this.deathSoundOverride;
+            if (s != null) return s;
+            s = typeDeathSound(this.getType());
+            return s != null ? s : super.getDeathSound();
+        }
+
+        @Override
+        protected void addAdditionalSaveData(ValueOutput out) {
+            super.addAdditionalSaveData(out);
+            MarrowSoundedEntity.writeSounds(out, this.hurtSoundOverride, this.deathSoundOverride);
+        }
+
         @Override
         protected void readAdditionalSaveData(ValueInput in) {
             super.readAdditionalSaveData(in);
             if (extra != null && extra.defaultSize() > 0 && in.getInt("Size").isEmpty()) {
                 this.setSize(extra.defaultSize(), true);
             }
+            this.hurtSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_HURT_SOUND);
+            this.deathSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_DEATH_SOUND);
         }
     }
 
     /** Custom {@link ArmorStand} entity for {@code ENT_BASE_ARMOR_STAND}. */
-    public static final class MarrowArmorStandEntity extends ArmorStand {
+    public static final class MarrowArmorStandEntity extends ArmorStand implements MarrowSoundedEntity {
         private static final EquipmentSlot[] CHECK_SLOTS = {
             EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET,
             EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND
@@ -782,9 +955,40 @@ public final class Mc264EntityBases {
             return super.hurtServer(level, source, amount);
         }
 
+        private SoundEvent hurtSoundOverride;
+        private SoundEvent deathSoundOverride;
+
+        @Override public void marrowSetSoundOverrides(SoundEvent hurt, SoundEvent death) { this.hurtSoundOverride = hurt; this.deathSoundOverride = death; }
+        @Override public SoundEvent marrowHurtSoundOverride() { return this.hurtSoundOverride; }
+        @Override public SoundEvent marrowDeathSoundOverride() { return this.deathSoundOverride; }
+
+        @Override
+        protected SoundEvent getHurtSound(DamageSource source) {
+            SoundEvent s = this.hurtSoundOverride;
+            if (s != null) return s;
+            s = typeHurtSound(this.getType());
+            return s != null ? s : super.getHurtSound(source);
+        }
+
+        @Override
+        protected SoundEvent getDeathSound() {
+            SoundEvent s = this.deathSoundOverride;
+            if (s != null) return s;
+            s = typeDeathSound(this.getType());
+            return s != null ? s : super.getDeathSound();
+        }
+
+        @Override
+        protected void addAdditionalSaveData(ValueOutput out) {
+            super.addAdditionalSaveData(out);
+            MarrowSoundedEntity.writeSounds(out, this.hurtSoundOverride, this.deathSoundOverride);
+        }
+
         @Override
         protected void readAdditionalSaveData(ValueInput in) {
             super.readAdditionalSaveData(in);
+            this.hurtSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_HURT_SOUND);
+            this.deathSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_DEATH_SOUND);
             if (extra != null) {
                 if (extra.small() && in.getBooleanOr("Small", true)) {
                     byte cur = this.entityData.get(DATA_CLIENT_FLAGS).byteValue();

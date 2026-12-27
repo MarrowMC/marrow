@@ -757,6 +757,15 @@ pub const BLOCK_COMPARATOR_PROPS_MAX_LEVELS: u64 = 256u64
 /// Maximum comparator analog output signal level (`15`).
 pub const BLOCK_COMPARATOR_MAX_LEVEL: u8 = 15u8
 
+/// Little-endian 4-byte magic word (`"MESD"`, `0x4453454D`) for the `MEXT` entity hurt/death sounds sub-table.
+pub const ENTITY_SOUNDS_MAGIC: u32 = 0x4453_454Du32
+/// Binary format version of the `MESD` sub-table (`1`).
+pub const ENTITY_SOUNDS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MESD` record (`32` bytes).
+pub const STRIDE_ENTITY_SOUND: u32 = 32u32
+/// Maximum total `MESD` records in one sub-table (`4096`).
+pub const ENTITY_SOUNDS_MAX_COUNT: u64 = 4_096u64
+
 /// Little-endian 4-byte magic word (`"MBTC"`, `0x4354424D`) for the `MEXT` tool-change sub-table.
 pub const TOOL_CHANGES_MAGIC: u32 = 0x4354_424Du32
 /// Binary format version of the `MBTC` sub-table (`1`).

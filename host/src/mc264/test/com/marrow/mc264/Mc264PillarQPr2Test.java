@@ -459,6 +459,18 @@ public final class Mc264PillarQPr2Test {
         Mc264EntityBases.reset();
         check(Mc264EntityBases.raiders().isEmpty(), "i1586: reset clears raiders");
         check(!Mc264EntityBases.hasAnyVillagerThreat(), "i1647: initially no villager threats");
+        // #1780: MarrowSoundedEntity implemented on all living Marrow entities + syncEntitySetSounds guards.
+        check(MarrowSoundedEntity.class.isAssignableFrom(MarrowEntity.class)
+            && MarrowSoundedEntity.class.isAssignableFrom(MarrowEntity.Hostile.class)
+            && MarrowSoundedEntity.class.isAssignableFrom(Mc264EntityBases.MarrowRaiderEntity.class)
+            && MarrowSoundedEntity.class.isAssignableFrom(Mc264EntityBases.MarrowSlimeEntity.class)
+            && MarrowSoundedEntity.class.isAssignableFrom(Mc264EntityBases.MarrowArmorStandEntity.class)
+            && MarrowSoundedEntity.class.isAssignableFrom(Mc264Boats.MarrowZombieEntity.class),
+            "i1780: all living Marrow entities implement MarrowSoundedEntity");
+        check(!Mc264EntityBases.hasAnyEntitySound(), "i1780: initially no entity sounds");
+        byte[] esOut = new byte[1];
+        check(Mc264EntityBases.syncEntitySetSounds(null, null, new byte[8], 8, esOut, 1) == -2, "i1780: bad req len");
+        check(Mc264EntityBases.syncEntitySetSounds(null, null, new byte[24], 24, esOut, 1) == 1 && esOut[0] == 0, "i1780: null srv/entity");
         check(!Mc264EntityBases.isVillagerThreat(null) && !Mc264EntityBases.isVillagerThreatClose(null, null) && !Mc264EntityBases.isVillagerThreatFar(null, null), "i1647: null-safe");
         testFlowerPotTrackerAndFluidFlip();
         boolean rt = hasRuntimeCp();
@@ -474,6 +486,38 @@ public final class Mc264PillarQPr2Test {
             check(Mc264EntityBases.villagerThreatDistance(net.minecraft.world.entity.EntityTypes.COW) == 0.0f, "i1647: cow dist 0");
             Mc264EntityBases.reset();
             check(!Mc264EntityBases.hasAnyVillagerThreat(), "i1647: reset clears threats");
+            // #1780: MESD applyEntitySounds + atomic applyEntitySoundOverrides + reset on bootstrapped 26.4.1.
+            long hHurt = com.marrow.hostcore.Xxh64.hash("minecraft:entity.player.hurt");
+            long hDeath = com.marrow.hostcore.Xxh64.hash("minecraft:entity.player.death");
+            java.util.function.LongFunction<net.minecraft.sounds.SoundEvent> sres = h -> {
+                if (h == hHurt) return net.minecraft.sounds.SoundEvents.PLAYER_HURT;
+                if (h == hDeath) return net.minecraft.sounds.SoundEvents.PLAYER_DEATH;
+                return null;
+            };
+            check(Mc264EntityBases.applyEntitySounds(
+                new McntExtDir.EntitySoundDef[] { new McntExtDir.EntitySoundDef(pigH, hHurt, 0L) }, sres, null) == 1,
+                "i1780: apply pig MESD");
+            check(Mc264EntityBases.typeHurtSound(net.minecraft.world.entity.EntityTypes.PIG) == net.minecraft.sounds.SoundEvents.PLAYER_HURT
+                && Mc264EntityBases.typeDeathSound(net.minecraft.world.entity.EntityTypes.PIG) == null
+                && Mc264EntityBases.typeHurtSound(net.minecraft.world.entity.EntityTypes.COW) == null,
+                "i1780: typeHurtSound/typeDeathSound");
+            final net.minecraft.sounds.SoundEvent[] box = new net.minecraft.sounds.SoundEvent[2];
+            MarrowSoundedEntity fake = new MarrowSoundedEntity() {
+                @Override public void marrowSetSoundOverrides(net.minecraft.sounds.SoundEvent h, net.minecraft.sounds.SoundEvent d) { box[0] = h; box[1] = d; }
+                @Override public net.minecraft.sounds.SoundEvent marrowHurtSoundOverride() { return box[0]; }
+                @Override public net.minecraft.sounds.SoundEvent marrowDeathSoundOverride() { return box[1]; }
+            };
+            check(Mc264EntityBases.applyEntitySoundOverrides(fake, hHurt, hDeath, sres)
+                && box[0] == net.minecraft.sounds.SoundEvents.PLAYER_HURT
+                && box[1] == net.minecraft.sounds.SoundEvents.PLAYER_DEATH, "i1780: set both");
+            // Unknown death hash must reject without mutating hurt override.
+            check(!Mc264EntityBases.applyEntitySoundOverrides(fake, 0L, 0xBADL, sres)
+                && box[0] == net.minecraft.sounds.SoundEvents.PLAYER_HURT
+                && box[1] == net.minecraft.sounds.SoundEvents.PLAYER_DEATH, "i1780: atomic reject");
+            check(Mc264EntityBases.applyEntitySoundOverrides(fake, 0L, 0L, sres)
+                && box[0] == null && box[1] == null, "i1780: 0 reverts");
+            Mc264EntityBases.reset();
+            check(!Mc264EntityBases.hasAnyEntitySound(), "i1780: reset clears entity sounds");
             // #1750: verify VirtualPackV2.buildClientItemDefJson tint entries decode via real 26.4.1 Constant.MAP_CODEC.
             String ciJson = new String(com.marrow.hostcore.VirtualPackV2.buildClientItemDefJson(
                 "comp", "block/", "gapped", new int[] { -1, 0x0080A755 }), java.nio.charset.StandardCharsets.UTF_8);

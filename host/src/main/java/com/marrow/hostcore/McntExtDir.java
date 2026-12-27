@@ -262,6 +262,12 @@ public final class McntExtDir {
     public static final int BLOCK_COMPARATOR_PROPS_MAX_PROP_BYTES = 64;
     public static final int BLOCK_COMPARATOR_PROPS_MAX_LEVELS = 256;
     public static final int BLOCK_COMPARATOR_MAX_LEVEL = 15;
+
+    /** Little-endian {@code "MESD"} magic word ({@code 0x4453454D}) for per-entity-type hurt/death sounds. */
+    public static final int MESD_MAGIC = 0x4453_454D;
+    public static final int MESD_VERSION = 1;
+    public static final int STRIDE_ENTITY_SOUND = 32;
+    public static final int ENTITY_SOUNDS_MAX_COUNT = 4_096;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -756,6 +762,9 @@ public final class McntExtDir {
         }
     }
 
+    /** Decoded 32-byte {@code MESD} per-entity-type hurt/death sound hash entry ({@code 0} = default/silent). */
+    public record EntitySoundDef(long entityHash, long hurtHash, long deathHash) {}
+
     /** Decoded 24-byte {@code MBMD} declarative block-model template entry. */
     public record BlockModelDef(long blockHash, String parent, java.util.List<BlockModelTexture> textures) {
         public BlockModelDef {
@@ -804,7 +813,8 @@ public final class McntExtDir {
         ItemUseDef[] itemUses,
         ItemBreakDef[] itemBreaks,
         ItemModelDef[] itemModels,
-        BlockComparatorPropDef[] blockComparatorProps
+        BlockComparatorPropDef[] blockComparatorProps,
+        EntitySoundDef[] entitySounds
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -814,7 +824,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1056,10 +1066,12 @@ public final class McntExtDir {
         BlockComparatorPropDef[] blockComparatorProps = mbcp != null
             ? parseBlockComparatorProps(mcnt, mbcp, (int) poolOff, (int) poolLen)
             : new BlockComparatorPropDef[0];
+        DirEntry mesd = entries.get(Integer.valueOf(MESD_MAGIC));
+        EntitySoundDef[] entitySounds = mesd != null ? parseEntitySounds(mcnt, mesd) : new EntitySoundDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1068,7 +1080,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -2144,6 +2156,34 @@ public final class McntExtDir {
                 levels[li] = (byte) lv;
             }
             out[i] = new BlockComparatorPropDef(h, prop, levels);
+            prevHash = h;
+        }
+        return out;
+    }
+
+    private static EntitySoundDef[] parseEntitySounds(byte[] mcnt, DirEntry e) {
+        if (e.version() != MESD_VERSION) {
+            throw new IllegalArgumentException("unsupported MESD version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MESD_MAGIC, STRIDE_ENTITY_SOUND, MESD_VERSION, ENTITY_SOUNDS_MAX_COUNT, "MESD");
+        EntitySoundDef[] out = new EntitySoundDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_ENTITY_SOUND;
+            long h = le64(mcnt, at);
+            if (h == 0L) throw new IllegalArgumentException("MESD zero entity_hash at " + i);
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MESD entity_hash unsorted or duplicate at " + i);
+            }
+            long hurt = le64(mcnt, at + 8);
+            long death = le64(mcnt, at + 16);
+            long rsv = le64(mcnt, at + 24);
+            if (rsv != 0L || (hurt == 0L && death == 0L)) {
+                throw new IllegalArgumentException("MESD invalid record at " + i);
+            }
+            out[i] = new EntitySoundDef(h, hurt, death);
             prevHash = h;
         }
         return out;

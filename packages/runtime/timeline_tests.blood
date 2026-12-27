@@ -2779,7 +2779,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_DIMENSION_FLAGS,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 258] = [
+        let mut_ops: [u32; 259] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2919,6 +2919,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_VILLAGER_ROLL_OFFERS,
             SYNC_OP_VILLAGER_SET_OFFERS,
             SYNC_OP_VILLAGER_RELEASE_POIS,
+            SYNC_OP_ENTITY_SET_SOUNDS,
             SYNC_OP_PROJECTILE_WATCH,
             SYNC_OP_ENTITY_SET_CUSTOM_NAME,
             SYNC_OP_ENTITY_MERGE_NBT,

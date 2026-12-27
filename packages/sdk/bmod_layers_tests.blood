@@ -2283,6 +2283,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08F3u32 => {
+            if decode_entity_set_sounds_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08F1u32 => {
             let .Some(v) = decode_enchantment_allow_pair_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, enchantment_allow_pair_args_ok(v.0, v.1))
@@ -13858,6 +13863,32 @@ test "issue_1783_bmod_enchantment_deny_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.enchantment_deny(0xBEEFu64, ENCHANT_SOURCE_TABLE, true)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1780_bmod_entity_set_sounds_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let eid: ai.EntityId = ai.EntityId.from_parts(77u32, 2u32)
+    let h_hurt: u64 = std.hash.xxh64("minecraft:entity.player.hurt", 0u64)
+    let h_death: u64 = std.hash.xxh64("minecraft:entity.player.death", 0u64)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.entity_set_sounds(eid, h_hurt, h_death)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_SOUNDS)
+            let .Some((de, dh, dd)) = decode_entity_set_sounds_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert de.bits == eid.bits && dh == h_hurt && dd == h_death
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.entity_set_sounds(ai.ENTITY_NULL, h_hurt, h_death)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.entity_set_sounds(eid, h_hurt, h_death)
         }
         assert mock_call_count(s) == before_no
     }

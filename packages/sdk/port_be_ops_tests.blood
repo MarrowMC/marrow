@@ -1360,3 +1360,30 @@ test "sim_comparator_signal_mbcp_table_and_override" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_1780_sim_entity_set_sounds_override_and_revert" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let base_h: u64 = std.hash.xxh64("minecraft:entity.villager.hurt", 0u64)
+    let base_d: u64 = std.hash.xxh64("minecraft:entity.villager.death", 0u64)
+    let ov_h: u64 = std.hash.xxh64("minecraft:entity.player.hurt", 0u64)
+    let ov_d: u64 = std.hash.xxh64("minecraft:entity.player.death", 0u64)
+    let mob: ai.EntityId = provide { SimHost(s) } {
+        WorldWrite.spawn_entity(1u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.6f32, 1.8f32, 20.0f32)
+    }
+    sim_set_entity_sounds(s, mob, base_h, base_d)
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_set_sounds(ai.ENTITY_NULL, ov_h, ov_d)
+        assert !WorldWrite.entity_set_sounds(ai.EntityId { bits: 0xDEAD_BEEFu64 }, ov_h, ov_d)
+        assert WorldRead.entity_sounds(mob) == .Some((base_h, base_d))
+        assert WorldWrite.entity_set_sounds(mob, ov_h, 0u64)
+        assert WorldRead.entity_sounds(mob) == .Some((ov_h, base_d))
+        assert WorldWrite.entity_set_sounds(mob, ov_h, ov_d)
+        assert WorldRead.entity_sounds(mob) == .Some((ov_h, ov_d))
+        assert WorldWrite.entity_set_sounds(mob, 0u64, 0u64)
+        assert WorldRead.entity_sounds(mob) == .Some((base_h, base_d))
+        assert WorldWrite.entity_despawn(mob)
+        assert !WorldWrite.entity_set_sounds(mob, ov_h, ov_d)
+        assert WorldRead.entity_sounds(mob) is .None
+    }
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

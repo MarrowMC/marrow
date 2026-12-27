@@ -48,17 +48,6 @@ priv struct BlockComparatorPropEntry {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn mbcp_decode_hex_nibble(c: u8) -> Option<u8> {
-    if c >= '0' && c <= '9' {
-        .Some(c - '0')
-    } else if c >= 'a' && c <= 'f' {
-        .Some(10u8 + (c - 'a'))
-    } else {
-        .None
-    }
-}
-
-@budget(max_heap_allocs: 0)
 priv fn mbcp_is_valid_levels_hex(raw: [u8]) -> bool {
     let n: u64 = raw.len()
     if n == 0u64 || n > BLOCK_COMPARATOR_PROPS_MAX_LEVELS {
@@ -66,7 +55,8 @@ priv fn mbcp_is_valid_levels_hex(raw: [u8]) -> bool {
     }
     let i: u64 = 0u64
     while i < n {
-        if mbcp_decode_hex_nibble(raw[i]) is .None {
+        let c: u8 = raw[i]
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
             return false
         }
         i += 1u64
@@ -550,7 +540,14 @@ pub fn ContentPackView.block_comparator_level(
     if idx >= hex.len() {
         return .None
     }
-    mbcp_decode_hex_nibble(hex[idx])
+    let c: u8 = hex[idx]
+    if c >= '0' && c <= '9' {
+        .Some(c - '0')
+    } else if c >= 'a' && c <= 'f' {
+        .Some(10u8 + (c - 'a'))
+    } else {
+        .None
+    }
 }
 
 /// Resolves the `MEXT`/`MBCP` comparator signal level (`0..=15`) for `block_hash` and serialized

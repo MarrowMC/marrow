@@ -2417,6 +2417,7 @@ public final class HostCoreRuntime {
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.BlockComparatorPropDef> blockComparatorPropsByHash = Collections.emptyMap();
+    private volatile Map<Long, McntExtDir.EntitySoundDef> entitySoundsByEntityHash = Collections.emptyMap();
     private volatile McntExtDir.ToolChangeDef[] toolChangeDefs = new McntExtDir.ToolChangeDef[0];
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
@@ -6519,6 +6520,7 @@ public final class HostCoreRuntime {
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
         this.blockComparatorPropsByHash = Collections.emptyMap();
+        this.entitySoundsByEntityHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
@@ -6833,6 +6835,7 @@ public final class HostCoreRuntime {
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
         this.blockComparatorPropsByHash = Collections.emptyMap();
+        this.entitySoundsByEntityHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
@@ -18158,6 +18161,8 @@ public final class HostCoreRuntime {
     public McntExtDir.RaiderDef raiderDef(long entityHash) { return raidersByEntityHash.get(Long.valueOf(entityHash)); }
     /** Returns a snapshot of loaded {@code MEXT}/{@code MVTH} villager-threat descriptors. */
     public McntExtDir.VillagerThreatDef[] villagerThreatDefs() { return villagerThreatsByEntityHash.values().toArray(new McntExtDir.VillagerThreatDef[0]); }
+    /** Returns a snapshot of loaded {@code MEXT}/{@code MESD} per-entity-type hurt/death sound descriptors. */
+    public McntExtDir.EntitySoundDef[] entitySoundDefs() { return entitySoundsByEntityHash.values().toArray(new McntExtDir.EntitySoundDef[0]); }
     /** Returns the {@code MEXT}/{@code MBX2} block extras v2 descriptor for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockExt2Def blockExt2(long blockHash) { return blockExt2ByHash.get(Long.valueOf(blockHash)); }
     /** Returns a defensive copy of loaded {@code MEXT}/{@code MPOI} {@code PoiType} definitions. */
@@ -18947,6 +18952,22 @@ public final class HostCoreRuntime {
                 m.put(key, d);
             }
             this.blockComparatorPropsByHash = Collections.unmodifiableMap(m);
+        }
+        McntExtDir.EntitySoundDef[] addMesd = ext.entitySounds();
+        if (addMesd.length > 0) {
+            HashMap<Long, McntExtDir.EntitySoundDef> m = new HashMap<>(this.entitySoundsByEntityHash);
+            for (McntExtDir.EntitySoundDef d : addMesd) {
+                if (d == null || d.entityHash() == 0L || (d.hurtHash() == 0L && d.deathHash() == 0L)) continue;
+                Long key = Long.valueOf(d.entityHash());
+                if (m.containsKey(key)) continue;
+                if (m.size() >= McntExtDir.ENTITY_SOUNDS_MAX_COUNT) {
+                    diagRing.warn("MESD_LIMIT", "Ignoring entity sounds for hash 0x" + Long.toHexString(d.entityHash())
+                        + ": exceeds cap of " + McntExtDir.ENTITY_SOUNDS_MAX_COUNT);
+                    continue;
+                }
+                m.put(key, d);
+            }
+            this.entitySoundsByEntityHash = Collections.unmodifiableMap(m);
         }
         McntExtDir.ToolChangeDef[] addMbtc = ext.toolChanges();
         if (addMbtc.length > 0) {

@@ -8654,6 +8654,17 @@ pub shareable service WorldWrite {
     /// result. Non-`-1` fields merge independently (last writer wins). Server-only
     /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn anvil_adjust_wear(break_chance: f32, prior_work: i32) -> bool
+    /// Overrides the hurt and death `SoundEvent` hashes (`xxh64("ns:path", 0)`) for a single live
+    /// Marrow living entity (`MarrowEntity`, `MarrowRaiderEntity`, `MarrowSlimeEntity`,
+    /// `MarrowArmorStandEntity`, or `MarrowZombieEntity`). Passing `0` for either hash reverts
+    /// that sound to the entity type's `MEXT`/`MESD` sound (or its default / silent with
+    /// `ENT_SILENT_DEFAULT_SOUNDS`). Non-zero sounds play even when `ENT_SILENT_DEFAULT_SOUNDS`
+    /// is set, persist in entity NBT (`marrow_hurt_sound` / `marrow_death_sound`), and are
+    /// reflected by `WorldRead.entity_sounds`. Both non-zero hashes are validated against the
+    /// sound registry before either is updated. Returns `false` for `ENTITY_NULL`, unknown or
+    /// removed entities, non-Marrow entities, or unknown non-zero sound hashes. Server-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn entity_set_sounds(entity: ai.EntityId, hurt_hash: u64, death_hash: u64) -> bool
     /// Replaces the output stack, optional XP award, and input-slot remainders for the active
     /// server-side `.GrindstoneEval` (`on_grindstone_eval`) dispatch.
     ///

@@ -164,6 +164,9 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_VILLAGER_RELEASE_POIS) {
             return Mc264VillagerPoi.syncVillagerReleasePois(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_ENTITY_SET_SOUNDS) {
+            return Mc264EntityBases.syncEntitySetSounds(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_FIREWORK_BURST) {
             return Mc264IndustryOps.syncFireworkBurst(srv, adapter, in, inLen, out, outCap);
         }

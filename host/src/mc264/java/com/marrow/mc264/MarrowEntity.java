@@ -33,7 +33,7 @@ import net.minecraft.world.phys.Vec3;
  * <p>Persists its Marrow definition index and spawn-time transient handle via {@link ValueOutput}
  * and {@link ValueInput} with zero reflection or runtime bytecode generation.
  */
-public class MarrowEntity extends PathfinderMob implements MarrowSeatedEntity {
+public class MarrowEntity extends PathfinderMob implements MarrowSeatedEntity, MarrowSoundedEntity {
     private static final String KEY_DEF_ID = "marrow_def_id";
     private static final String KEY_TRANSIENT_ID = "marrow_transient_id";
     private static final String KEY_SAVED_SEATS = "marrow_saved_seats";
@@ -62,6 +62,8 @@ public class MarrowEntity extends PathfinderMob implements MarrowSeatedEntity {
     private final boolean weightless;
     private final boolean persistent;
     private final boolean silentDefaultSounds;
+    private SoundEvent hurtSoundOverride;
+    private SoundEvent deathSoundOverride;
     private final boolean noDrown;
     private final boolean noFluidPush;
     private final int[] seatOccupants = new int[McntDefs.MAX_ENTITY_SEATS];
@@ -209,12 +211,36 @@ public class MarrowEntity extends PathfinderMob implements MarrowSeatedEntity {
     }
 
     @Override
+    public void marrowSetSoundOverrides(SoundEvent hurt, SoundEvent death) {
+        this.hurtSoundOverride = hurt;
+        this.deathSoundOverride = death;
+    }
+
+    @Override
+    public SoundEvent marrowHurtSoundOverride() {
+        return this.hurtSoundOverride;
+    }
+
+    @Override
+    public SoundEvent marrowDeathSoundOverride() {
+        return this.deathSoundOverride;
+    }
+
+    @Override
     protected SoundEvent getHurtSound(DamageSource source) {
+        SoundEvent s = this.hurtSoundOverride;
+        if (s != null) return s;
+        s = Mc264EntityBases.typeHurtSound(this.getType());
+        if (s != null) return s;
         return silentDefaultSounds ? null : super.getHurtSound(source);
     }
 
     @Override
     protected SoundEvent getDeathSound() {
+        SoundEvent s = this.deathSoundOverride;
+        if (s != null) return s;
+        s = Mc264EntityBases.typeDeathSound(this.getType());
+        if (s != null) return s;
         return silentDefaultSounds ? null : super.getDeathSound();
     }
 
@@ -616,6 +642,7 @@ public class MarrowEntity extends PathfinderMob implements MarrowSeatedEntity {
         if (marrowTransientId != 0L) {
             out.putLong(KEY_TRANSIENT_ID, marrowTransientId);
         }
+        MarrowSoundedEntity.writeSounds(out, this.hurtSoundOverride, this.deathSoundOverride);
         if (!seats.isEmpty()) {
             pruneStaleSeatOccupants();
             List<Entity> passengers = getPassengers();
@@ -644,6 +671,8 @@ public class MarrowEntity extends PathfinderMob implements MarrowSeatedEntity {
         super.readAdditionalSaveData(in);
         this.marrowDefId = in.getIntOr(KEY_DEF_ID, this.marrowDefId);
         this.marrowTransientId = in.getLongOr(KEY_TRANSIENT_ID, 0L);
+        this.hurtSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_HURT_SOUND);
+        this.deathSoundOverride = MarrowSoundedEntity.readSound(in, MarrowSoundedEntity.KEY_DEATH_SOUND);
         savedSeatsByUuid.clear();
         if (!seats.isEmpty()) {
             int maxEntries = seats.size();
