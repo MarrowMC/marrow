@@ -663,11 +663,11 @@ pub fn ic_call_hq_intern_blood(meta_id: u32, payload: [u8]) -> Option<bool> need
         let rc: i64 = sys.SysC.msys_host_query_call(HQ_COMPONENT_INTERN_BLOOD, req[0u64..(4u64 + n)], mut resp)
         return if rc == 1i64 { .Some(resp[0u64] == 1u8) } else { .None }
     }
-    let req: Vec<u8> = Vec.filled<u8>(4u64 + n, 0u8)
-    let rv: [u8] = req.view_of_mut()
-    wire.put_u32_le(mut rv, 0u64, meta_id)
-    let i: u64 = 0u64
-    while i < n { rv[4u64 + i] = payload[i]; i += 1u64 }
+    let hdr: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut hdr, 0u64, meta_id)
+    let req: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64 + n)
+    req.push_bytes(hdr)
+    req.push_bytes(payload)
     let rc: i64 = sys.SysC.msys_host_query_call(HQ_COMPONENT_INTERN_BLOOD, req.view_of(), mut resp)
     if rc == 1i64 { .Some(resp[0u64] == 1u8) } else { .None }
 }

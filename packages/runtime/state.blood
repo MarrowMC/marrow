@@ -2722,7 +2722,7 @@ pub fn rt_bridge_has_server_cmd_ring(b: HostBridge) -> bool {
 /// followed by raw `payload` bytes. Stack-buffered for `payload.len() <= 256`.
 pub fn rt_push_component_intern(b: HostBridge, meta_id: u32, payload: [u8]) -> bool needs { sys.SysC } {
     let n: u64 = payload.len()
-    if !marrow.component_intern_args_valid(meta_id, n) {
+    if !marrow.component_intern_args_valid(meta_id, n) || n > marrow.CMD_COMPONENT_INTERN_MAX_BYTES {
         return false
     }
     let blob_hash: u64 = std.hash.xxh64(payload, 0u64)
@@ -2795,19 +2795,34 @@ pub fn rt_flush_pending_component_interns(mut b: HostBridge) -> u64 needs { sys.
         return 0u64
     }
     let pushed: u64 = 0u64
-    let i: u64 = 0u64
-    while i < entries.len() {
-        if !rt_push_component_intern(b, entries[i].meta_id, entries[i].payload.view_of()) {
-            break
+    let consumed: u64 = 0u64
+    let can_hq: bool = b.sim_cmd_mode == SIM_CMD_LIVE && sys.SysC.msys_host_query_get_fn() != 0u64
+    while consumed < entries.len() {
+        let pv: [u8] = entries[consumed].payload.view_of()
+        if pv.len() > marrow.CMD_COMPONENT_INTERN_MAX_BYTES {
+            if !can_hq {
+                break
+            }
+            let .Some(ok) = ic_call_hq_intern_blood(entries[consumed].meta_id, pv) else {
+                break
+            }
+            if ok {
+                pushed += 1u64
+            }
+            consumed += 1u64
+        } else {
+            if !rt_push_component_intern(b, entries[consumed].meta_id, pv) {
+                break
+            }
+            pushed += 1u64
+            consumed += 1u64
         }
-        pushed += 1u64
-        i += 1u64
     }
-    if pushed < entries.len() {
-        let keep_n: u64 = entries.len() - pushed
+    if consumed < entries.len() {
+        let keep_n: u64 = entries.len() - consumed
         let rest: Vec<PendingComponentIntern> = Vec.with_capacity<PendingComponentIntern>(keep_n)
         let kept_bytes: u64 = 0u64
-        let ri: u64 = pushed
+        let ri: u64 = consumed
         while ri < entries.len() {
             let item: PendingComponentIntern = std.mem.replace<PendingComponentIntern>(
                 mut entries[ri],

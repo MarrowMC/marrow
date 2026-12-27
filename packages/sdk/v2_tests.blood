@@ -2157,6 +2157,8 @@ priv fn v2t_zero_alloc_drops_and_component_intern(
     if component_intern_args_valid(0xFFFF_FFFFu32, 1u64) { ok = false }
     if !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MIN, 1u64) { ok = false }
     if !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MAX, CMD_COMPONENT_INTERN_MAX_BYTES) { ok = false }
+    if !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MAX, COMPONENT_INTERN_MAX_BYTES) { ok = false }
+    if component_intern_args_valid(COMPONENT_BLOOD_META_ID_MAX, COMPONENT_INTERN_MAX_BYTES + 1u64) { ok = false }
     provide { SimHost(s) } {
         Core.suppress_vanilla_drops()
         if WorldWrite.component_intern(0u32, dup_payload) { ok = false }
@@ -2180,10 +2182,11 @@ test "sdk_v2_suppress_vanilla_drops_and_component_intern" {
     assert CMD_COMPONENT_INTERN_MAX_BYTES + CMD_COMPONENT_INTERN_HEADER_BYTES == wire.CMD_MAX_PAYLOAD_BYTES
 
     let sample: [u8; 12] = [0x4Du8, 0x43u8, 0x50u8, 0x31u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
-    let exact_max: Vec<u8> = Vec.filled<u8>(CMD_COMPONENT_INTERN_MAX_BYTES, 0x5Au8)
-    let over_max: Vec<u8> = Vec.filled<u8>(CMD_COMPONENT_INTERN_MAX_BYTES + 1u64, 0x5Bu8)
+    assert COMPONENT_INTERN_MAX_BYTES == COMPONENT_MAX_PATCH_BYTES && COMPONENT_INTERN_MAX_BYTES == 1_048_576u64
+    let exact_max: Vec<u8> = Vec.filled<u8>(COMPONENT_INTERN_MAX_BYTES, 0x5Au8)
+    let over_max: Vec<u8> = Vec.filled<u8>(COMPONENT_INTERN_MAX_BYTES + 1u64, 0x5Bu8)
     assert encode_component_intern_req(0x8000_0001u32, over_max.view_of()).len() == 0u64
-    assert encode_component_intern_req(0x8000_0001u32, exact_max.view_of()).len() == COMPONENT_INTERN_REQ_HDR_WIRE_BYTES + CMD_COMPONENT_INTERN_MAX_BYTES
+    assert encode_component_intern_req(0x8000_0001u32, exact_max.view_of()).len() == COMPONENT_INTERN_REQ_HDR_WIRE_BYTES + COMPONENT_INTERN_MAX_BYTES
 
     let s = sim_new()
     defer sim_close(move s)
@@ -6120,4 +6123,45 @@ test "issue_1095_block_lid_set_codec_and_sim_host" {
         assert !WorldWrite.block_lid_set(0i32, 1i32, 2i32, 3i32, true)
     }
     assert !sim_block_lid_is_open(s, 0i32, 1i32, 2i32, 3i32)
+}
+
+test "issue_1829_sim_component_export_intern_round_trip_1mib" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    let sizes: [u64; 3] = [
+        CMD_COMPONENT_INTERN_MAX_BYTES,
+        CMD_COMPONENT_INTERN_MAX_BYTES + 1u64,
+        COMPONENT_INTERN_MAX_BYTES,
+    ]
+    let si: u64 = 0u64
+    while si < 3u64 {
+        let n: u64 = sizes[si]
+        let src_id: u32 = (10u64 + si).to_u32()
+        let dst_id: u32 = 0x8000_1829u32 + si.to_u32()
+        let blob: Vec<u8> = Vec.filled<u8>(n, (0x31u64 + si).to_u8())
+        blob[0u64] = 0x4Du8
+        blob[n - 1u64] = 0xA5u8
+        sim_set_component_bytes(s, src_id, 0u64, blob.view_of())
+
+        let exp1: Vec<u8> = Vec.filled<u8>(n, 0u8)
+        let exp2: Vec<u8> = Vec.filled<u8>(n, 0u8)
+        provide { SimHost(s) } {
+            assert WorldRead.component_export(src_id, mut exp1.view_of_mut()) == n.to_i64()
+            assert std.bytes.eq(exp1.view_of(), blob.view_of())
+            assert WorldWrite.component_intern(dst_id, exp1.view_of())
+            assert WorldRead.component_export(dst_id, mut exp2.view_of_mut()) == n.to_i64()
+            assert std.bytes.eq(exp2.view_of(), blob.view_of())
+        }
+        si += 1u64
+    }
+
+    // 1,048,577 bytes is rejected fail-closed by both component_export and component_intern.
+    let over: Vec<u8> = Vec.filled<u8>(COMPONENT_INTERN_MAX_BYTES + 1u64, 0x7Eu8)
+    sim_set_component_bytes(s, 99u32, 0u64, over.view_of())
+    let probe: [u8; 0] = []
+    provide { SimHost(s) } {
+        assert WorldRead.component_export(99u32, mut probe) == COMPONENT_READ_ERR_OVERSIZED
+        assert !WorldWrite.component_intern(0x8000_1899u32, over.view_of())
+    }
 }

@@ -959,9 +959,12 @@ test "upload limits are inclusive" {
     assert !terrain_region_submit_ok(0u8, GPU_TERRAIN_REGION_MAX_BYTES + 1u64)
 
     assert component_intern_args_valid(COMPONENT_BLOOD_META_ID_MIN, 1u64)
+    assert COMPONENT_INTERN_MAX_BYTES == COMPONENT_MAX_PATCH_BYTES && COMPONENT_INTERN_MAX_BYTES == 1_048_576u64
     assert component_intern_args_valid(COMPONENT_BLOOD_META_ID_MAX, CMD_COMPONENT_INTERN_MAX_BYTES)
+    assert component_intern_args_valid(COMPONENT_BLOOD_META_ID_MAX, CMD_COMPONENT_INTERN_MAX_BYTES + 1u64)
+    assert component_intern_args_valid(COMPONENT_BLOOD_META_ID_MAX, COMPONENT_INTERN_MAX_BYTES)
     assert !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MIN - 1u32, 1u64)
     assert !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MAX + 1u32, 1u64)
     assert !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MIN, 0u64)
-    assert !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MIN, CMD_COMPONENT_INTERN_MAX_BYTES + 1u64)
+    assert !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MIN, COMPONENT_INTERN_MAX_BYTES + 1u64)
 }

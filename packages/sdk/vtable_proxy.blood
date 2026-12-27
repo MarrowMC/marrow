@@ -1380,21 +1380,21 @@ pub fn decode_chunk_ticket_req(src: [u8]) -> Option<(i32, i32, i32, u8, u32)> {
 /// Returns `true` when `(meta_id, payload_len)` satisfies `WorldWrite.component_intern` bounds
 /// (`COMPONENT_BLOOD_META_ID_MIN <= meta_id <= COMPONENT_BLOOD_META_ID_MAX`, rejecting `0`,
 /// the `1..=0x7FFF_FFFF` JVM-reserved range, and `0xFFFF_FFFF`, plus
-/// `1 <= payload_len <= CMD_COMPONENT_INTERN_MAX_BYTES`).
+/// `1 <= payload_len <= COMPONENT_INTERN_MAX_BYTES`).
 @budget(max_heap_allocs: 0)
 pub fn component_intern_args_valid(meta_id: u32, payload_len: u64) -> bool {
     meta_id >= COMPONENT_BLOOD_META_ID_MIN
         && meta_id <= COMPONENT_BLOOD_META_ID_MAX
         && payload_len > 0u64
-        && payload_len <= CMD_COMPONENT_INTERN_MAX_BYTES
+        && payload_len <= COMPONENT_INTERN_MAX_BYTES
 }
 
 /// Encodes a `WorldWrite.component_intern` request (`8`-byte LE header `meta_id: u32`,
 /// `payload_len: u32` followed by raw `payload` bytes).
-/// Returns an empty vector when `payload.len() > CMD_COMPONENT_INTERN_MAX_BYTES`.
+/// Returns an empty vector when `payload.len() > COMPONENT_INTERN_MAX_BYTES`.
 pub fn encode_component_intern_req(meta_id: u32, payload: [u8]) -> Vec<u8> {
     let n: u64 = payload.len()
-    if n > CMD_COMPONENT_INTERN_MAX_BYTES {
+    if n > COMPONENT_INTERN_MAX_BYTES {
         return Vec.new<u8>()
     }
     let w: prim.ByteWriter = prim.ByteWriter.with_capacity(COMPONENT_INTERN_REQ_HDR_WIRE_BYTES + n)
@@ -11278,6 +11278,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 return std.bytes.eq(existing.view_of(), payload)
             }
             if st.interned_components.len() >= COMPONENT_INTERN_MAX_PENDING
+                || st.interned_component_bytes > COMPONENT_INTERN_MAX_PENDING_BYTES
                 || n > COMPONENT_INTERN_MAX_PENDING_BYTES - st.interned_component_bytes
             {
                 return false

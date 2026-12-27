@@ -8603,7 +8603,10 @@ priv fn svc_ww_component_intern(mut b: HostBridge, meta_id: u32, payload: [u8]) 
     // Import synchronously on a live host so the returned Blood-range meta_id is immediately
     // visible to ComponentInternBridge.lookupBytes on both server and render threads (no 1-frame
     // race before server_cmd drains). Keep SIM_CMD_COALESCE / SIM_CMD_FORECAST on the sink path.
-    if b.sim_cmd_mode == SIM_CMD_LIVE && b.frame_addr != 0u64 && sys.SysC.msys_host_query_get_fn() != 0u64 {
+    let sync_hq: bool = b.sim_cmd_mode == SIM_CMD_LIVE
+        && (b.frame_addr != 0u64 || payload.len() > marrow.CMD_COMPONENT_INTERN_MAX_BYTES)
+        && sys.SysC.msys_host_query_get_fn() != 0u64
+    if sync_hq {
         if b.pending_component_interns.len() > 0u64 {
             let old: Vec<PendingComponentIntern> = std.mem.replace<Vec<PendingComponentIntern>>(
                 mut b.pending_component_interns,
@@ -8623,6 +8626,9 @@ priv fn svc_ww_component_intern(mut b: HostBridge, meta_id: u32, payload: [u8]) 
         }
     }
     if rt_bridge_has_server_cmd_ring(b) {
+        if payload.len() > marrow.CMD_COMPONENT_INTERN_MAX_BYTES {
+            return false
+        }
         if b.pending_component_interns.len() > 0u64 {
             let _flushed: u64 = rt_flush_pending_component_interns(mut b)
             if b.pending_component_interns.len() > 0u64 {
@@ -12840,12 +12846,16 @@ priv fn svc_dispatch_with_handles_aux_raw(
         let b_chk_bx99: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_chk_sl99: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_chk_bx99)
         let sync_hq: bool = b_chk_sl99[0u64].sim_cmd_mode == SIM_CMD_LIVE
-            && b_chk_sl99[0u64].frame_addr != 0u64
+            && (b_chk_sl99[0u64].frame_addr != 0u64 || decl > marrow.CMD_COMPONENT_INTERN_MAX_BYTES)
             && sys.SysC.msys_host_query_get_fn() != 0u64
-        let full: bool = !sync_hq && !rt_bridge_has_server_cmd_ring(b_chk_sl99[0u64])
-            && (b_chk_sl99[0u64].pending_component_interns.len() >= marrow.COMPONENT_INTERN_MAX_PENDING
-                || b_chk_sl99[0u64].pending_component_intern_bytes > marrow.COMPONENT_INTERN_MAX_PENDING_BYTES
-                || decl > marrow.COMPONENT_INTERN_MAX_PENDING_BYTES - b_chk_sl99[0u64].pending_component_intern_bytes)
+        let has_ring: bool = rt_bridge_has_server_cmd_ring(b_chk_sl99[0u64])
+        let full: bool = !sync_hq && (
+            (has_ring && decl > marrow.CMD_COMPONENT_INTERN_MAX_BYTES)
+            || (!has_ring
+                && (b_chk_sl99[0u64].pending_component_interns.len() >= marrow.COMPONENT_INTERN_MAX_PENDING
+                    || b_chk_sl99[0u64].pending_component_intern_bytes > marrow.COMPONENT_INTERN_MAX_PENDING_BYTES
+                    || decl > marrow.COMPONENT_INTERN_MAX_PENDING_BYTES - b_chk_sl99[0u64].pending_component_intern_bytes))
+        )
         rt_box_put<HostBridge>(bh, move b_chk_bx99)
         if full {
             return svc_reply_bool(out_ptr, out_cap, false)

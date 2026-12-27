@@ -15667,6 +15667,38 @@ public final class HostCoreRuntimeTest {
                 return true;
             });
 
+            // #1829: OP_COMPONENT_INTERN_BLOOD accepts 65,256, 65,257, and 1,048,576 B and rejects 1,048,577 B.
+            {
+                String key = "marrow:test_blob";
+                int overhead = ComponentInternBridge.PATCH_HEADER_BYTES
+                    + ComponentInternBridge.PATCH_ENTRY_HEADER_BYTES
+                    + key.getBytes(StandardCharsets.UTF_8).length;
+                int[] targets = { 65_256, 65_257, ComponentInternBridge.MAX_PATCH_BYTES };
+                byte[] out1 = new byte[1];
+                for (int ti = 0; ti < targets.length; ti++) {
+                    int target = targets[ti];
+                    byte[] body = new byte[target - overhead];
+                    Arrays.fill(body, (byte) (0x30 + ti));
+                    byte[] mcp = makeI489Patch(key, body);
+                    check(mcp != null && mcp.length == target, "i1829: exact MCP1 len " + target);
+                    int bid = 0x8000_1829 + ti;
+                    byte[] req = new byte[4 + mcp.length];
+                    PlayerOpsCodec.putLe32(req, 0, bid);
+                    System.arraycopy(mcp, 0, req, 4, mcp.length);
+                    checkEq(1L, rt.handleComponentInternBloodQuery(req, out1), "i1829: rc=1 for " + target);
+                    checkEq(1, out1[0], "i1829: accepted " + target);
+                    check(Arrays.equals(mcp, rt.componentBridge().lookupBytes(bid)),
+                        "i1829: round-trip lookupBytes " + target);
+                }
+                check(makeI489Patch(key, new byte[ComponentInternBridge.MAX_PATCH_BYTES + 1 - overhead]) == null,
+                    "i1829: encodePatchChecked rejects 1,048,577");
+                byte[] overReq = new byte[4 + ComponentInternBridge.MAX_PATCH_BYTES + 1];
+                PlayerOpsCodec.putLe32(overReq, 0, 0x8000_1899);
+                checkEq(1L, rt.handleComponentInternBloodQuery(overReq, out1), "i1829: over rc=1");
+                checkEq(0, out1[0], "i1829: 1,048,577 rejected");
+                check(rt.componentBridge().lookupBytes(0x8000_1899) == null, "i1829: 1,048,577 not inserted");
+            }
+
             int metaId = 0x8000_0676;
             byte[] patch = makeI489Patch(ComponentInternBridge.KEY_CUSTOM_NAME,
                 "i676".getBytes(StandardCharsets.UTF_8));

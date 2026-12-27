@@ -383,3 +383,74 @@ test "issue_1724_item_components_snbt_client_hook_and_render_key_gate" {
     }
 }
 
+test "issue_1829_runtime_component_intern_1mib_boundaries" {
+    provide { sys.SysC, RtC } {
+        let prev_hq: u64 = sys.SysC.msys_host_query_get_fn()
+        sys.SysC.msys_host_query_set_fn(0u64)
+        defer sys.SysC.msys_host_query_set_fn(prev_hq)
+
+        let b: HostBridge = HostBridge.new()
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let cap_in: u64 = marrow.COMPONENT_INTERN_MAX_BYTES + 16u64
+        let in_addr: u64 = RtC.mrt_alloc_zero(cap_in)
+        let out_addr: u64 = RtC.mrt_alloc_zero(4u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        let out1: [u8; 1] = [0u8]
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_bit: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let act: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let op: u32 = marrow.OP_WW_COMPONENT_INTERN
+
+        // Offline (no server_cmd ring): 65,256, 65,257, and 1,048,576 B all stage and record into b.sim.
+        let sizes: [u64; 3] = [
+            marrow.CMD_COMPONENT_INTERN_MAX_BYTES,
+            marrow.CMD_COMPONENT_INTERN_MAX_BYTES + 1u64,
+            marrow.COMPONENT_INTERN_MAX_BYTES,
+        ]
+        let si: u64 = 0u64
+        while si < 3u64 {
+            let n: u64 = sizes[si]
+            let mid: u32 = 0x8000_2000u32 + si.to_u32()
+            let blob: Vec<u8> = Vec.filled<u8>(n, (0x61u64 + si).to_u8())
+            let req: Vec<u8> = marrow.encode_component_intern_req(mid, blob.view_of())
+            assert req.len() == 8u64 + n
+            sys.SysC.msys_mem_write(in_addr, req.view_of())
+            assert svc_dispatch_with_handles(ww, ww_bit, act, 0u64, 0u32, op, in_addr, req.len().to_u32(), out_addr, 1u32, 0u64, bh) == 1i32
+            sys.SysC.msys_mem_copy(out_addr, mut out1)
+            assert out1[0u64] == 1u8
+            si += 1u64
+        }
+
+        // 1,048,577 B is rejected fail-closed before reading payload.
+        let over_n: u64 = marrow.COMPONENT_INTERN_MAX_BYTES + 1u64
+        let over_hdr: [u8; 8] = [0u8; 8]
+        wire.put_u32_le(mut over_hdr, 0u64, 0x8000_2099u32)
+        wire.put_u32_le(mut over_hdr, 4u64, over_n.to_u32())
+        sys.SysC.msys_mem_write(in_addr, over_hdr)
+        assert svc_dispatch_with_handles(ww, ww_bit, act, 0u64, 0u32, op, in_addr, (8u64 + over_n).to_u32(), out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out1)
+        assert out1[0u64] == 0u8
+
+        // Flushing onto a 128 KiB server_cmd ring without host_query_fn pushes the 65,256 B entry
+        // and retains the 65,257 B and 1,048,576 B entries instead of truncating or dropping them.
+        let sc: u64 = lt_alloc_ring(131_072u64)
+        defer RtC.mrt_free(sc)
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].pending_component_interns.len() == 3u64
+            assert sl[0u64].sim.interned_components.len() == 3u64
+            sl[0u64].ring_routes.is_dual = true
+            sl[0u64].ring_routes.server_cmd = sc
+            assert rt_flush_pending_component_interns(mut sl[0u64]) == 1u64
+            assert sl[0u64].pending_component_interns.len() == 2u64
+            assert sl[0u64].pending_component_intern_bytes == (marrow.CMD_COMPONENT_INTERN_MAX_BYTES + 1u64) + marrow.COMPONENT_INTERN_MAX_BYTES
+            let big1: Vec<u8> = Vec.filled<u8>(marrow.CMD_COMPONENT_INTERN_MAX_BYTES + 1u64, 0x22u8)
+            assert !rt_push_component_intern(sl[0u64], 0x8000_2050u32, big1.view_of())
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+    }
+}

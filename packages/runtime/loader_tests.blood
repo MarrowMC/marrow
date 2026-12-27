@@ -8453,7 +8453,7 @@ priv fn lt_zero_alloc_drops_and_ci_dispatch(
     let rej_jbig: bool = lt_zero_alloc_ci_rejects(slot, p_jvm_big_hdr, 308u32, p_out, uh, bh)
     let rej_inv: bool = lt_zero_alloc_ci_rejects(slot, p_inv_id, 12u32, p_out, uh, bh)
     let rej_emp: bool = lt_zero_alloc_ci_rejects(slot, p_empty, 8u32, p_out, uh, bh)
-    let over_in_len: u32 = (marrow.CMD_COMPONENT_INTERN_MAX_BYTES + 9u64).to_u32()
+    let over_in_len: u32 = (marrow.COMPONENT_INTERN_MAX_BYTES + 9u64).to_u32()
     let rej_ov: bool = lt_zero_alloc_ci_rejects(slot, p_over_hdr, over_in_len, p_out, uh, bh)
     let r_s16: i32 = svc_dispatch_with_handles(abi_vtable.SVC_WORLD_WRITE, caps, act, 0u64, slot, marrow.OP_WW_COMPONENT_INTERN, p_ok_16, 24u32, p_out, 1u32, uh, bh)
     let r_s256: i32 = svc_dispatch_with_handles(abi_vtable.SVC_WORLD_WRITE, caps, act, 0u64, slot, marrow.OP_WW_COMPONENT_INTERN, p_ok_256, 264u32, p_out, 1u32, uh, bh)
@@ -8582,7 +8582,7 @@ test "sdk_v2_suppress_drops_component_intern_and_flush_helpers" {
         let jhi_req: Vec<u8> = lt_make_ci_req(0x7FFF_FFFFu32, mcp1)
         let inv_req: Vec<u8> = lt_make_ci_req(0xFFFF_FFFFu32, mcp1)
         let emp_req: Vec<u8> = lt_make_ci_req(0x8000_0001u32, empty)
-        let over_req: Vec<u8> = lt_make_ci_req(0x8000_0001u32, Vec.filled<u8>(marrow.CMD_COMPONENT_INTERN_MAX_BYTES + 1u64, 0x77u8).view_of())
+        let over_req: Vec<u8> = lt_make_ci_req(0x8000_0001u32, Vec.filled<u8>(marrow.COMPONENT_INTERN_MAX_BYTES + 1u64, 0x77u8).view_of())
         assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_COMPONENT_INTERN, z_req.view_of(), mut out1) == 1i32 && out1[0u64] == 0u8
         assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_COMPONENT_INTERN, jlo_req.view_of(), mut out1) == 1i32 && out1[0u64] == 0u8
         assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_COMPONENT_INTERN, jhi_req.view_of(), mut out1) == 1i32 && out1[0u64] == 0u8
@@ -8657,6 +8657,10 @@ test "sdk_v2_suppress_drops_component_intern_and_flush_helpers" {
         assert mx_op == wire.CMD_COMPONENT_INTERN && mx_fl == 0u16 && mx_len.to_u64() == wire.CMD_MAX_PAYLOAD_BYTES
         assert wire.get_u32_le(pop_max.view_of(), 0u64) == 0x8000_00AAu32
         assert wire.get_u64_le(pop_max.view_of(), 8u64) == std.hash.xxh64(max_blob.view_of(), 0u64)
+        // Without a host-query handler bound, 65257 B cannot fit one CMD_COMPONENT_INTERN record and fails closed.
+        let ring_over_req: Vec<u8> = lt_make_ci_req(0x8000_00ABu32, Vec.filled<u8>(marrow.CMD_COMPONENT_INTERN_MAX_BYTES + 1u64, 0x4Bu8).view_of())
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_WRITE, slot, marrow.OP_WW_COMPONENT_INTERN, ring_over_req.view_of(), mut out1) == 1i32 && out1[0u64] == 0u8
+        assert dual_ring_cmd_pop(sc, mut pop_max.view_of_mut()) is .None
 
         // 4. Zero-alloc dispatch probe (live push with 16 B and exact 256 B payloads + all rejections).
         let blob_256: Vec<u8> = Vec.filled<u8>(256u64, 0x5Cu8)
@@ -8696,7 +8700,7 @@ test "sdk_v2_suppress_drops_component_intern_and_flush_helpers" {
         raw_write_u32(p_emp, 0x8000_0001u32)
         raw_write_u32(p_emp + 4u64, 0u32)
         raw_write_u32(p_ov, 0x8000_0001u32)
-        raw_write_u32(p_ov + 4u64, (marrow.CMD_COMPONENT_INTERN_MAX_BYTES + 1u64).to_u32())
+        raw_write_u32(p_ov + 4u64, (marrow.COMPONENT_INTERN_MAX_BYTES + 1u64).to_u32())
         sys.SysC.msys_mem_write(p_ok16, ok_req.view_of())
         sys.SysC.msys_mem_write(p_ok256, req_256.view_of())
         raw_write_u32(p_bf, 0x8000_9999u32)

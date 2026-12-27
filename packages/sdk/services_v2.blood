@@ -5496,7 +5496,10 @@ pub shareable service WorldRead {
     fn component_read(meta_id: u32, component_hash: u64, mut out: [u8]) -> i64
     /// Exports the full canonical `MCP1` patch for `meta_id` with `minecraft:container_loot` `seed`
     /// fields stripped recursively and container nesting bounded to `ITEM_MAX_CONTAINER_DEPTH` (`8`),
-    /// suitable for persisting across ticks or saves, or sending to `Ui.component_intern_client`.
+    /// suitable for persisting across ticks or saves (up to `COMPONENT_MAX_PATCH_BYTES` = `1_048_576`
+    /// bytes, matching `WorldWrite.component_intern`'s `COMPONENT_INTERN_MAX_BYTES` 1:1; returns
+    /// `COMPONENT_READ_ERR_OVERSIZED` = `-2` above that limit). `Ui.component_intern_client` keeps its
+    /// separate `CLIENT_COMPONENT_INTERN_MAX_BYTES` (`256 KiB`) client-preview cap.
     /// Mirror-owned JVM `meta_id`s may be evicted after they leave all mirrors and the command-drain
     /// grace window elapses, so export bytes (or pin with `WorldWrite.component_intern`) to keep them.
     fn component_export(meta_id: u32, mut out: [u8]) -> i64
@@ -7419,10 +7422,17 @@ pub const CHUNK_TICKET_TICKING_MAX_CHUNKS_PER_SLOT: u64 = 4_096u64
 pub const CHUNK_TICKET_TICKING_MAX_CHUNKS_GLOBAL: u64 = 8_192u64
 /// Fixed payload header length of `wire.CMD_COMPONENT_INTERN` (`16` bytes: `meta_id: u32`, `codec_flags: u32`, `blob_hash: u64`).
 pub const CMD_COMPONENT_INTERN_HEADER_BYTES: u64 = 16u64
-/// Maximum raw canonical `MCP1` payload byte length accepted by `WorldWrite.component_intern`
-/// (`wire.CMD_MAX_PAYLOAD_BYTES - CMD_COMPONENT_INTERN_HEADER_BYTES` = `65256` bytes so one framed
-/// `CMD_COMPONENT_INTERN` record fits in both legacy v1 and default 64 KiB v2 command rings).
+/// Maximum raw canonical `MCP1` payload byte length carried by a single `wire.CMD_COMPONENT_INTERN`
+/// ring record (`wire.CMD_MAX_PAYLOAD_BYTES - CMD_COMPONENT_INTERN_HEADER_BYTES` = `65256` bytes so one
+/// framed record fits in both legacy v1 and default 64 KiB v2 command rings). For the full
+/// `WorldWrite.component_intern` limit (`1_048_576` bytes), see `COMPONENT_INTERN_MAX_BYTES`.
 pub const CMD_COMPONENT_INTERN_MAX_BYTES: u64 = wire.CMD_MAX_PAYLOAD_BYTES - CMD_COMPONENT_INTERN_HEADER_BYTES
+/// Maximum raw canonical `MCP1` payload byte length accepted by `WorldWrite.component_intern`
+/// (`COMPONENT_MAX_PATCH_BYTES` = `1_048_576` bytes, matching `WorldRead.component_export` and
+/// `ComponentInternBridge.MAX_PATCH_BYTES`). Payloads up to `CMD_COMPONENT_INTERN_MAX_BYTES`
+/// (`65256` bytes) also fit a single `wire.CMD_COMPONENT_INTERN` ring record; larger payloads
+/// (`65257..=1_048_576` bytes) are imported synchronously through `HostQueryCodec.OP_COMPONENT_INTERN_BLOOD`.
+pub const COMPONENT_INTERN_MAX_BYTES: u64 = COMPONENT_MAX_PATCH_BYTES
 /// Maximum number of queued `WorldWrite.component_intern` entries retained before flush (`4096`).
 pub const COMPONENT_INTERN_MAX_PENDING: u64 = 4096u64
 /// Maximum total raw payload bytes retained across queued `WorldWrite.component_intern` entries (`16 MiB`).
@@ -7690,11 +7700,17 @@ pub shareable service WorldWrite {
     /// uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`); returns
     /// `false` off the server thread, during `ChunkGen`, while stopping, or on unknown `dim`.
     fn chunk_ticket_ticking(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool
-    /// Interns opaque canonical `MCP1` item component bytes under `meta_id` for delivery via
-    /// `wire.CMD_COMPONENT_INTERN` (`opcode = 34`, 16-byte LE header `meta_id: u32`,
-    /// `codec_flags: u32 = 0`, `blob_hash: u64 = xxh64(payload, 0)` followed by `payload`).
-    /// Returns `true` when emitted or staged, or `false` when `meta_id` is `0` or `0xFFFF_FFFF`,
-    /// `payload` is empty or exceeds `CMD_COMPONENT_INTERN_MAX_BYTES`, the command ring or bounded
+    /// Interns opaque canonical `MCP1` item component bytes under `meta_id` (up to
+    /// `COMPONENT_INTERN_MAX_BYTES` = `1_048_576` bytes, matching `WorldRead.component_export`).
+    /// On a live host in `SIM_CMD_LIVE`, imports synchronously via `HostQueryCodec.OP_COMPONENT_INTERN_BLOOD`
+    /// so `meta_id` is immediately visible before returning; otherwise payloads up to
+    /// `CMD_COMPONENT_INTERN_MAX_BYTES` (`65256` bytes) travel via `wire.CMD_COMPONENT_INTERN`
+    /// (`opcode = 34`, 16-byte LE header `meta_id: u32`, `codec_flags: u32 = 0`,
+    /// `blob_hash: u64 = xxh64(payload, 0)` followed by `payload`).
+    /// Returns `true` when imported, emitted, or staged, or `false` when `meta_id` is outside the
+    /// Blood range (`0x8000_0000..=0xFFFF_FFFE`), `payload` is empty or exceeds
+    /// `COMPONENT_INTERN_MAX_BYTES`, a `> 65256`-byte payload has no live synchronous host-query
+    /// handler while a command ring is bound, the command ring or bounded
     /// staging queue (`COMPONENT_INTERN_MAX_PENDING` = `4096`, `COMPONENT_INTERN_MAX_PENDING_BYTES`
     /// = `16 MiB`) rejects the entry, or when unimplemented or denied by capability checks.
     /// Accepted entries are mod-owned and remain pinned against host LRU eviction until world unload

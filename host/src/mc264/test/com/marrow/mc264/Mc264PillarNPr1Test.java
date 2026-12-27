@@ -1942,6 +1942,46 @@ public final class Mc264PillarNPr1Test {
             byte[] bad = new byte[] { 1, 0, 0, (byte) 0x80, 9, 9, 9 };
             checkEq(1L, rt.handleComponentInternBloodQuery(bad, out), "corrupt rc=1");
             checkEq((byte) 0, out[0], "corrupt rejected");
+
+            // #1829: 65,256, 65,257, and 1,048,576 B round-trip through sync intern and OP_COMPONENT_READ export; 1,048,577 B rejected.
+            String bigKey = "marrow:test_blob";
+            int overhead = ComponentInternBridge.PATCH_HEADER_BYTES
+                + ComponentInternBridge.PATCH_ENTRY_HEADER_BYTES
+                + bigKey.getBytes(StandardCharsets.UTF_8).length;
+            Mc264ItemComponents ic = new Mc264ItemComponents(rt, null, () -> null, h -> null, st -> 0, null, null, s -> 0);
+            int[] sizes = { 65_256, 65_257, ComponentInternBridge.MAX_PATCH_BYTES };
+            for (int si = 0; si < sizes.length; si++) {
+                int target = sizes[si];
+                byte[] body = new byte[target - overhead];
+                Arrays.fill(body, (byte) (0x41 + si));
+                byte[] bigPatch = ComponentInternBridge.encodePatchChecked(
+                    List.of(ComponentInternBridge.ComponentEntry.present(bigKey, body)));
+                check(bigPatch != null && bigPatch.length == target, "i1829: exact len " + target);
+                int id = 0x8000_1829 + si;
+                byte[] bigReq = new byte[4 + bigPatch.length];
+                ByteBuffer.wrap(bigReq).order(ByteOrder.LITTLE_ENDIAN).putInt(0, id);
+                System.arraycopy(bigPatch, 0, bigReq, 4, bigPatch.length);
+                checkEq(1L, rt.handleComponentInternBloodQuery(bigReq, out), "i1829: intern rc " + target);
+                checkEq((byte) 1, out[0], "i1829: intern ok " + target);
+
+                byte[] readReq = new byte[HostQueryCodec.COMPONENT_READ_REQ_BYTES];
+                ByteBuffer.wrap(readReq).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(0, id)
+                    .putInt(4, HostQueryCodec.COMPONENT_READ_FLAG_REDACT_LOOT_SEED)
+                    .putLong(8, 0L)
+                    .putInt(16, 0)
+                    .putInt(20, target);
+                byte[] readOut = new byte[HostQueryCodec.COMPONENT_READ_RESP_HDR_BYTES + target];
+                long rrc = ic.handle(HostQueryCodec.OP_COMPONENT_READ, readReq, readOut);
+                checkEq((long) readOut.length, rrc, "i1829: export rc " + target);
+                check(Arrays.equals(bigPatch, 0, target,
+                    readOut, HostQueryCodec.COMPONENT_READ_RESP_HDR_BYTES, readOut.length),
+                    "i1829: export matches interned bytes " + target);
+            }
+            byte[] overReq = new byte[4 + ComponentInternBridge.MAX_PATCH_BYTES + 1];
+            ByteBuffer.wrap(overReq).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 0x8000_1899);
+            checkEq(1L, rt.handleComponentInternBloodQuery(overReq, out), "i1829: over rc=1");
+            checkEq((byte) 0, out[0], "i1829: 1,048,577 rejected");
         } finally {
             rt.shutdown();
             Files.deleteIfExists(tmp);
