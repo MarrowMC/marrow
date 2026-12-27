@@ -4895,6 +4895,14 @@ pub shareable service Gpu {
     /// hidden, during a `CAPTURE_FLAG_HIDE_HAND` capture, or when the local player is invisible or
     /// has no extracted skin. Client-only.
     fn player_arm_draw(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3]) -> bool
+    /// Same as `Gpu.player_arm_draw`, plus optional `flags` (`PLAYER_ARM_DRAW_FLAG_MASK`; unknown
+    /// bits including `PLAYER_ARM_FLAG_MAIN_HAND` are rejected and return `false`). Pass
+    /// `PLAYER_ARM_FOLLOW_HAND` to apply the vanilla first-person hand pass's hurt tilt (honoring
+    /// `damageTiltStrength`, `Gpu.set_hurt_tilt`, and `Gpu.set_view_bobbing`), view bob (when the
+    /// player's `bobView` option is on, scaled by `Gpu.set_view_bobbing`), and turn sway
+    /// (`xBob`/`yBob`) before `pos`/`quat`/`scale`, even when `Gpu.set_hand_hidden(true)` is active.
+    /// Shares the `PLAYER_ARM_MAX_PER_FRAME` (`16`) cap with `Gpu.player_arm_draw`. Client-only.
+    fn player_arm_draw_ex(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3], flags: u32) -> bool
     /// Sets or clears a retained client-side multiplicative color tint on the item held in `hand`
     /// (`HAND_MAIN = 0` or `HAND_OFF = 1`) by `entity`, drawn in both first person (local player)
     /// and third person (players and armed entities using `ItemInHandLayer`, including spyglass

@@ -164,8 +164,12 @@ pub const PLAYER_ARM_MAX_PER_FRAME: u32 = 16u32
 pub const PLAYER_ARM_REQ_BYTES: u64 = 44u64
 /// `OP_GPU_PLAYER_ARM_DRAW` / `MRHI_RES_PLAYER_ARM` flags bit 0: draw the main-hand arm (`0` = off-hand).
 pub const PLAYER_ARM_FLAG_MAIN_HAND: u32 = 1u32 << 0u32
-/// Bitmask of all recognized `OP_GPU_PLAYER_ARM_DRAW` flag bits.
-pub const PLAYER_ARM_FLAG_VALID_MASK: u32 = PLAYER_ARM_FLAG_MAIN_HAND
+/// `Gpu.player_arm_draw_ex` / `MRHI_RES_PLAYER_ARM` flags bit 1: apply the vanilla first-person hand pass's hurt tilt, view bob (when `bobView` is on, scaled by `Gpu.set_view_bobbing`), and turn sway before the mod's pose.
+pub const PLAYER_ARM_FOLLOW_HAND: u32 = 1u32 << 1u32
+/// Bitmask of caller-supplied `flags` bits accepted by `Gpu.player_arm_draw_ex` (`main_hand` is passed separately).
+pub const PLAYER_ARM_DRAW_FLAG_MASK: u32 = PLAYER_ARM_FOLLOW_HAND
+/// Bitmask of all recognized `OP_GPU_PLAYER_ARM_DRAW_EX` / `MRHI_RES_PLAYER_ARM` wire flag bits.
+pub const PLAYER_ARM_FLAG_VALID_MASK: u32 = PLAYER_ARM_FLAG_MAIN_HAND | PLAYER_ARM_FOLLOW_HAND
 
 priv const WR_DEG_TO_RAD_HALF: f64 = 0.008726646259971648f64
 priv const WR_MAX_SCALE: f32 = 64.0f32
@@ -277,6 +281,8 @@ pub struct SimPlayerArmDraw {
     pub quat: [f32; 4]
     /// Per-axis scale `[sx, sy, sz]`.
     pub scale: [f32; 3]
+    /// Optional `PLAYER_ARM_DRAW_FLAG_MASK` bits (`0` for `Gpu.player_arm_draw`).
+    pub flags: u32 = 0u32
 }
 
 /// Builds a unit quaternion `[qx, qy, qz, qw]` from intrinsic `Y * X * Z` Euler angles in degrees.
@@ -793,10 +799,26 @@ pub fn encode_player_arm_req(
     quat: [f32; 4],
     scale: [f32; 3],
 ) -> bool {
-    if out.len() < PLAYER_ARM_REQ_BYTES {
+    encode_player_arm_req_ex(mut out, main_hand, pos, quat, scale, 0u32)
+}
+
+/// Encodes a 44-byte `OP_GPU_PLAYER_ARM_DRAW_EX` request (with `PLAYER_ARM_DRAW_FLAG_MASK` `flags`)
+/// into `out[0..44]` in little-endian layout. Returns `false` when `out` is short or `flags` has
+/// unknown bits.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_arm_req_ex(
+    mut out: [u8],
+    main_hand: bool,
+    pos: [f32; 3],
+    quat: [f32; 4],
+    scale: [f32; 3],
+    flags: u32,
+) -> bool {
+    if out.len() < PLAYER_ARM_REQ_BYTES || (flags & (~PLAYER_ARM_DRAW_FLAG_MASK)) != 0u32 {
         return false
     }
-    wire.put_u32_le(mut out, 0u64, if main_hand { PLAYER_ARM_FLAG_MAIN_HAND } else { 0u32 })
+    let wire_flags: u32 = (if main_hand { PLAYER_ARM_FLAG_MAIN_HAND } else { 0u32 }) | flags
+    wire.put_u32_le(mut out, 0u64, wire_flags)
     wire.put_f32_le(mut out, 4u64, pos[0u64])
     wire.put_f32_le(mut out, 8u64, pos[1u64])
     wire.put_f32_le(mut out, 12u64, pos[2u64])
@@ -844,5 +866,6 @@ pub fn decode_player_arm_req(src: [u8]) -> Option<SimPlayerArmDraw> {
         pos: pos,
         quat: quat,
         scale: scale,
+        flags: flags & PLAYER_ARM_DRAW_FLAG_MASK,
     })
 }

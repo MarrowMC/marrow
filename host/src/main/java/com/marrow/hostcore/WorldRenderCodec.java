@@ -33,7 +33,9 @@ public final class WorldRenderCodec {
 
     /** {@link #MRHI_RES_PLAYER_ARM} flags bit 0: draw the player's main-hand arm ({@code 0} = off-hand). */
     public static final int PLAYER_ARM_FLAG_MAIN_HAND = 1;
-    public static final int PLAYER_ARM_FLAG_VALID_MASK = PLAYER_ARM_FLAG_MAIN_HAND;
+    /** {@link #MRHI_RES_PLAYER_ARM} flags bit 1: apply the hand pass's hurt tilt, view bob, and turn sway before the mod's pose. */
+    public static final int PLAYER_ARM_FLAG_FOLLOW_HAND = 1 << 1;
+    public static final int PLAYER_ARM_FLAG_VALID_MASK = PLAYER_ARM_FLAG_MAIN_HAND | PLAYER_ARM_FLAG_FOLLOW_HAND;
 
     /** {@link #MRHI_RES_UI_ENTITY} flags bit 0 ({@code hdr[4..8]}): keep live entity {@code yRot}/{@code xRot}. */
     public static final int ENTITY_UI_KEEP_LOOK = 1 << 0;
@@ -136,7 +138,8 @@ public final class WorldRenderCodec {
         boolean mainHand,
         float x, float y, float z,
         float qx, float qy, float qz, float qw,
-        float sx, float sy, float sz
+        float sx, float sy, float sz,
+        boolean followHand
     ) {}
 
     /** Converts canonical {@code 0xRRGGBBAA} into Minecraft {@code 0xAARRGGBB}. */
@@ -356,6 +359,9 @@ public final class WorldRenderCodec {
             || !scaleValid(sx) || !scaleValid(sy) || !scaleValid(sz)) {
             return null;
         }
-        return new PlayerArm((flags & PLAYER_ARM_FLAG_MAIN_HAND) != 0, x, y, z, qx, qy, qz, qw, sx, sy, sz);
+        return new PlayerArm(
+            (flags & PLAYER_ARM_FLAG_MAIN_HAND) != 0,
+            x, y, z, qx, qy, qz, qw, sx, sy, sz,
+            (flags & PLAYER_ARM_FLAG_FOLLOW_HAND) != 0);
     }
 }

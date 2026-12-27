@@ -6284,6 +6284,19 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_PLAYER_ARM_DRAW, req)
     }
+    fn player_arm_draw_ex(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3], flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU)
+            || (flags & (~PLAYER_ARM_DRAW_FLAG_MASK)) != 0u32
+            || !player_arm_args_valid(pos, quat, scale)
+        {
+            return false
+        }
+        let req: [u8; 44] = [0u8; 44]
+        if !encode_player_arm_req_ex(mut req, main_hand, pos, quat, scale, flags) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_PLAYER_ARM_DRAW_EX, req)
+    }
     fn held_item_tint_set(entity: ai.EntityId, hand: u8, rgba: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return false

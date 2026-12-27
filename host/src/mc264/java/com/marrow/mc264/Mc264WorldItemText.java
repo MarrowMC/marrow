@@ -1169,6 +1169,48 @@ public final class Mc264WorldItemText implements AutoCloseable {
     }
 
     /**
+     * Applies the exact {@code 26.4.1} first-person hand-pass transform ({@code GameRenderer.bobHurt},
+     * {@code GameRenderer.bobView} when {@code bobViewEnabled} is {@code true}, and
+     * {@code FirstPersonHandsAndItemsRenderer.submitHandsWithItems} turn sway) onto {@code pose}
+     * before the mod's {@code player_arm_draw_ex} pose. Routes through {@link Mc264CameraOps} so
+     * {@code Gpu.set_hurt_tilt} and {@code Gpu.set_view_bobbing} apply identically to vanilla hands,
+     * and still works when {@code Gpu.set_hand_hidden(true)} vetoes {@code renderItemInHand}.
+     */
+    static void applyHandPassTransform(
+        PoseStack pose,
+        CameraRenderState camera,
+        net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState hands,
+        boolean bobViewEnabled,
+        double damageTiltStrength
+    ) {
+        if (pose == null) return;
+        var ent = camera != null ? camera.entityRenderState : null;
+        if (ent != null && ent.isLiving) {
+            float hurt = ent.hurtTime;
+            if (ent.isDeadOrDying) {
+                float d = Math.min(ent.deathTime, 20.0f);
+                Mc264CameraOps.rotateBobHurt(pose, com.mojang.math.Axis.ZP, 40.0f - 8000.0f / (d + 200.0f));
+            }
+            if (hurt >= 0.0f && ent.hurtDuration > 0) {
+                hurt /= (float) ent.hurtDuration;
+                hurt = net.minecraft.util.Mth.sin((double) (hurt * hurt * hurt * hurt * (float) Math.PI));
+                float dir = ent.hurtDir;
+                Mc264CameraOps.rotateBobHurt(pose, com.mojang.math.Axis.YP, -dir);
+                float tilt = (float) ((double) (-hurt) * 14.0d * damageTiltStrength);
+                Mc264CameraOps.rotateBobHurt(pose, com.mojang.math.Axis.ZP, tilt);
+                Mc264CameraOps.rotateBobHurt(pose, com.mojang.math.Axis.YP, dir);
+            }
+        }
+        if (bobViewEnabled) {
+            Mc264CameraOps.onBobViewHand(null, camera, pose);
+        }
+        if (hands != null) {
+            pose.rotateDegrees(com.mojang.math.Axis.XP, (hands.viewXRot - hands.xBob) * 0.1f);
+            pose.rotateDegrees(com.mojang.math.Axis.YP, (hands.viewYRot - hands.yBob) * 0.1f);
+        }
+    }
+
+    /**
      * Submits queued {@code Gpu.player_arm_draw} arms into {@code levelTarget} using vanilla's
      * {@link AvatarRenderer#submitRightHand} / {@link AvatarRenderer#submitLeftHand} (matching
      * {@code FirstPersonHandsAndItemsRenderer.submitPlayerHand} for skin, slim/wide model, and
@@ -1176,7 +1218,8 @@ public final class Mc264WorldItemText implements AutoCloseable {
      */
     private int submitPlayerArms(
         Minecraft mc, ClientLevel level, CameraRenderState camera,
-        PlayerRenderState player, Matrix4f invViewRot, SubmitNodeCollector levelTarget
+        PlayerRenderState player, boolean bobViewEnabled, double damageTiltStrength,
+        Matrix4f invViewRot, SubmitNodeCollector levelTarget
     ) {
         if (playerArms.isEmpty()) return 0;
         AvatarRenderState avatar = player.avatarRenderState;
@@ -1205,6 +1248,10 @@ public final class Mc264WorldItemText implements AutoCloseable {
             try {
                 if (invViewRot != null) {
                     poseStack.mulPose(invViewRot);
+                }
+                if (arm.followHand()) {
+                    applyHandPassTransform(
+                        poseStack, camera, player.firstPersonHandsAndItems, bobViewEnabled, damageTiltStrength);
                 }
                 poseStack.translate(arm.x(), arm.y(), arm.z());
                 poseStack.rotate(quatScratch);
@@ -1298,7 +1345,10 @@ public final class Mc264WorldItemText implements AutoCloseable {
                     }
                 }
             }
-            levelCount += submitPlayerArms(mc, level, camera, player, invViewRot, levelNodes);
+            levelCount += submitPlayerArms(
+                mc, level, camera, player,
+                grs.optionsRenderState.bobView, grs.optionsRenderState.damageTiltStrength,
+                invViewRot, levelNodes);
             if (levelCount == 0 && flatCount == 0 && gui3dCount == 0) {
                 return;
             }

@@ -5516,6 +5516,31 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 pos: pos,
                 quat: quat,
                 scale: scale,
+                flags: 0u32,
+            })
+            true
+        })
+    }
+    fn player_arm_draw_ex(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3], flags: u32) -> bool {
+        if (flags & (~PLAYER_ARM_DRAW_FLAG_MASK)) != 0u32 || !player_arm_args_valid(pos, quat, scale) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if !player_arm_camera_allowed(st.camera_state, st.detached_camera.flags) {
+                return false
+            }
+            if st.player_arm_draws.len() >= PLAYER_ARM_MAX_PER_FRAME.to_u64() {
+                return false
+            }
+            st.draw_count += 1u64
+            if !st.record_draws { return true }
+            st.player_arm_draws.push(SimPlayerArmDraw {
+                main_hand: main_hand,
+                pos: pos,
+                quat: quat,
+                scale: scale,
+                flags: flags,
             })
             true
         })

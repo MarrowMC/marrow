@@ -259,8 +259,14 @@ public final class Mc264WorldItemTextTest {
                 "decodePlayerArm main hand at non-zero offset");
             ab.putInt(aLead + 4, 0);
             PlayerArm paOff = WorldRenderCodec.decodePlayerArm(ab);
-            check(paOff != null && !paOff.mainHand(), "decodePlayerArm off hand");
-            ab.putInt(aLead + 4, 2);
+            check(paOff != null && !paOff.mainHand() && !paOff.followHand(), "decodePlayerArm off hand");
+            ab.putInt(aLead + 4, WorldRenderCodec.PLAYER_ARM_FLAG_FOLLOW_HAND);
+            PlayerArm paFollow = WorldRenderCodec.decodePlayerArm(ab);
+            check(paFollow != null && !paFollow.mainHand() && paFollow.followHand(), "decodePlayerArm off hand followHand");
+            ab.putInt(aLead + 4, WorldRenderCodec.PLAYER_ARM_FLAG_MAIN_HAND | WorldRenderCodec.PLAYER_ARM_FLAG_FOLLOW_HAND);
+            PlayerArm paBoth = WorldRenderCodec.decodePlayerArm(ab);
+            check(paBoth != null && paBoth.mainHand() && paBoth.followHand(), "decodePlayerArm main hand followHand");
+            ab.putInt(aLead + 4, 4);
             check(WorldRenderCodec.decodePlayerArm(ab) == null, "decodePlayerArm rejects unknown flag");
             ab.putInt(aLead + 4, 1);
             ab.putFloat(aLead + 8, Float.NaN);
@@ -436,10 +442,111 @@ public final class Mc264WorldItemTextTest {
         }
     }
 
+    private static void testIssue1947PlayerArmFollowHand() {
+        check(WorldRenderCodec.PLAYER_ARM_FLAG_FOLLOW_HAND == 2, "i1947: FOLLOW_HAND == 2");
+        check(WorldRenderCodec.PLAYER_ARM_FLAG_VALID_MASK == 3, "i1947: VALID_MASK == 3");
+
+        // Null-safe no-op check on both 18-JAR and full-runtime CP.
+        var psNull = new com.mojang.blaze3d.vertex.PoseStack();
+        Mc264WorldItemText.applyHandPassTransform(psNull, null, null, true, 1.0d);
+        checkNear(psNull.last().pose().m00(), 1.0f, 1e-6f, "i1947: null camera/hands is identity");
+        Mc264WorldItemText.applyHandPassTransform(null, null, null, true, 1.0d);
+
+        ClassLoader cl = Mc264WorldItemTextTest.class.getClassLoader();
+        boolean hasRt = cl.getResource("com/mojang/logging/LogUtils.class") != null
+            && cl.getResource("io/netty/handler/codec/DecoderException.class") != null;
+        if (!hasRt) {
+            System.out.println("[Mc264WorldItemTextTest] SKIP i1947 live CameraRenderState/sway checks on compile-only CP");
+            return;
+        }
+        Issue1947LiveCheck.run();
+    }
+
+    private static final class Issue1947LiveCheck {
+        static void run() {
+        Mc264CameraOps.resetViewBobbing();
+        Mc264CameraOps.resetHurtTilt();
+        try {
+            var cam = new net.minecraft.client.renderer.state.level.CameraRenderState();
+            cam.entityRenderState.isLiving = true;
+            cam.entityRenderState.isPlayer = true;
+            cam.entityRenderState.hurtTime = -0.5f;
+            cam.entityRenderState.hurtDuration = 10;
+            cam.entityRenderState.backwardsInterpolatedWalkDistance = 0.5f;
+            cam.entityRenderState.bob = 0.1f;
+
+            // 1. View bob disabled and no hurt/sway -> identity.
+            var psOff = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264WorldItemText.applyHandPassTransform(psOff, cam, null, false, 1.0d);
+            checkNear(psOff.last().pose().m30(), 0.0f, 1e-6f, "i1947: bobView=false keeps tx=0");
+            checkNear(psOff.last().pose().m31(), 0.0f, 1e-6f, "i1947: bobView=false keeps ty=0");
+
+            // 2. View bob enabled -> matches Mc264CameraOps.onBobViewHand (sin(0.5*pi) * 0.1 * 0.5 = 0.05).
+            var psBob = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264WorldItemText.applyHandPassTransform(psBob, cam, null, true, 1.0d);
+            checkNear(psBob.last().pose().m30(), 0.05f, 1e-5f, "i1947: bobView=true applies hand bob tx");
+
+            // 3. Gpu.set_view_bobbing hand=0 suppresses hand bob even when bobView=true; hand=2 doubles it.
+            check(Mc264CameraOps.setViewBobbing(1, 1.0f, 0.0f, 1.0f), "i1947: setViewBobbing hand=0");
+            var psZero = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264WorldItemText.applyHandPassTransform(psZero, cam, null, true, 1.0d);
+            checkNear(psZero.last().pose().m30(), 0.0f, 1e-6f, "i1947: set_view_bobbing hand=0 zeroes bob");
+            check(Mc264CameraOps.setViewBobbing(1, 1.0f, 2.0f, 1.0f), "i1947: setViewBobbing hand=2");
+            var ps2x = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264WorldItemText.applyHandPassTransform(ps2x, cam, null, true, 1.0d);
+            checkNear(ps2x.last().pose().m30(), 0.10f, 1e-5f, "i1947: set_view_bobbing hand=2 doubles bob");
+            Mc264CameraOps.resetViewBobbing();
+
+            // 4. Hurt tilt + damageTiltStrength + Gpu.set_view_bobbing hurt=0 + hurtDuration=0 NaN guard.
+            cam.entityRenderState.hurtTime = 8.0f;
+            cam.entityRenderState.hurtDuration = 10;
+            cam.entityRenderState.hurtDir = 0.0f;
+            var psHurt = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264WorldItemText.applyHandPassTransform(psHurt, cam, null, false, 1.0d);
+            check(Math.abs(psHurt.last().pose().m01()) > 0.05f, "i1947: hurt tilt rotates Z");
+            check(Mc264CameraOps.setViewBobbing(1, 1.0f, 1.0f, 0.0f), "i1947: setViewBobbing hurt=0");
+            var psNoHurt = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264WorldItemText.applyHandPassTransform(psNoHurt, cam, null, false, 1.0d);
+            checkNear(psNoHurt.last().pose().m01(), 0.0f, 1e-6f, "i1947: hurt=0 suppresses hurt tilt");
+            Mc264CameraOps.resetViewBobbing();
+            cam.entityRenderState.hurtTime = 0.0f;
+            cam.entityRenderState.hurtDuration = 0;
+            var psGuard = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264WorldItemText.applyHandPassTransform(psGuard, cam, null, false, 1.0d);
+            check(Float.isFinite(psGuard.last().pose().m00()) && Math.abs(psGuard.last().pose().m01()) < 1e-6f,
+                "i1947: hurtDuration=0 does not produce NaN");
+
+            // 5. Turn sway (FirstPersonHandsAndItemsRenderState) on full-runtime CP.
+            Issue1947SwayCheck.run();
+        } finally {
+            Mc264CameraOps.resetViewBobbing();
+            Mc264CameraOps.resetHurtTilt();
+        }
+        }
+    }
+
+    private static final class Issue1947SwayCheck {
+        static void run() {
+            var hands = new net.minecraft.client.renderer.state.level.FirstPersonHandsAndItemsRenderState();
+            hands.viewXRot = 30.0f;
+            hands.xBob = 10.0f; // (30 - 10) * 0.1 = +2 deg XP
+            hands.viewYRot = -40.0f;
+            hands.yBob = 10.0f; // (-40 - 10) * 0.1 = -5 deg YP
+            var actual = new com.mojang.blaze3d.vertex.PoseStack();
+            Mc264WorldItemText.applyHandPassTransform(actual, null, hands, false, 1.0d);
+            var expected = new com.mojang.blaze3d.vertex.PoseStack();
+            expected.rotateDegrees(com.mojang.math.Axis.XP, 2.0f);
+            expected.rotateDegrees(com.mojang.math.Axis.YP, -5.0f);
+            check(actual.last().pose().equals(expected.last().pose(), 1e-6f),
+                "i1947: sway matches (viewXRot-xBob)*0.1 XP then (viewYRot-yBob)*0.1 YP");
+        }
+    }
+
     public static void main(String[] args) {
         testCodecsAndCaps();
         testHelpersAndBoatState();
         testIssue1641UiMap();
+        testIssue1947PlayerArmFollowHand();
         System.out.println("[Mc264WorldItemTextTest] PASS (" + checks + " checks)");
     }
 }

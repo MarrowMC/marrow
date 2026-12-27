@@ -296,7 +296,7 @@ pub fn rt_mrhi_encode_player_arm(mut out: [u8], cmd: marrow.SimPlayerArmDraw) ->
         return false
     }
     wire.put_u32_le(mut out, 0u64, MRHI_RES_PLAYER_ARM)
-    marrow.encode_player_arm_req(mut out[4u64..MRHI_RES_PLAYER_ARM_BYTES], cmd.main_hand, cmd.pos, cmd.quat, cmd.scale)
+    marrow.encode_player_arm_req_ex(mut out[4u64..MRHI_RES_PLAYER_ARM_BYTES], cmd.main_hand, cmd.pos, cmd.quat, cmd.scale, cmd.flags)
 }
 
 /// Emits one validated `Gpu.player_arm_draw` command onto `clientCmd` within `PLAYER_ARM_MAX_PER_FRAME`.
@@ -384,9 +384,13 @@ pub fn rt_svc_dispatch_gpu_world_render(
             in_bytes[pool_end..in_bytes.len()],
         )
         svc_reply_u32(out_ptr, out_cap, n)
-    } else if op == marrow.OP_GPU_PLAYER_ARM_DRAW {
+    } else if op == marrow.OP_GPU_PLAYER_ARM_DRAW || op == marrow.OP_GPU_PLAYER_ARM_DRAW_EX {
         if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
         let .Some(cmd) = marrow.decode_player_arm_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        // Keep OP_GPU_PLAYER_ARM_DRAW strict (only bit 0 MAIN_HAND); OP_GPU_PLAYER_ARM_DRAW_EX accepts PLAYER_ARM_FOLLOW_HAND.
+        if op == marrow.OP_GPU_PLAYER_ARM_DRAW && cmd.flags != 0u32 {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rt_emit_player_arm(mut b_sl[0u64], cmd)

@@ -7315,6 +7315,7 @@ priv fn svc_dispatch_gpu(
         || op == marrow.OP_GPU_WORLD_TEXT_DRAW
         || op == marrow.OP_GPU_WORLD_TEXT_DRAW_OUTLINED
         || op == marrow.OP_GPU_PLAYER_ARM_DRAW
+        || op == marrow.OP_GPU_PLAYER_ARM_DRAW_EX
     {
         rt_svc_dispatch_gpu_world_render(bh, op, in_bytes, out_ptr, out_cap)
     } else if op == marrow.OP_GPU_ENTITY_POSE_OFFSET {

@@ -283,7 +283,7 @@ test "player_arm_draw codec, validation, BmodGpuLayer, and SimHost parity" {
 
     let raw: [u8; 44] = [0u8; 44]
     assert encode_player_arm_req(mut raw, true, pos, q, sc)
-    wire.put_u32_le(mut raw, 0u64, 2u32)
+    wire.put_u32_le(mut raw, 0u64, 4u32)
     assert decode_player_arm_req(raw).is_none()
     assert decode_player_arm_req(raw[0u64..43u64]).is_none()
 
@@ -392,4 +392,41 @@ test "issue_1818_ui_entity_ex_codec_and_sim_host" {
         assert st.ui_entity_draws[0u64].flags == 0u32
         assert st.ui_entity_draws[1u64].flags == (ENTITY_UI_KEEP_LOOK | ENTITY_UI_HUD_LAYER)
     })
+}
+
+test "issue_1947_player_arm_draw_ex_codec_and_sim_host" {
+    assert PLAYER_ARM_FOLLOW_HAND == 2u32
+    assert PLAYER_ARM_DRAW_FLAG_MASK == 2u32
+    assert PLAYER_ARM_FLAG_VALID_MASK == 3u32
+
+    let pos: [f32; 3] = [-0.35f32, -0.45f32, -0.75f32]
+    let q: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let sc: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
+    let buf: [u8; 44] = [0u8; 44]
+    assert !encode_player_arm_req_ex(mut buf, false, pos, q, sc, PLAYER_ARM_FLAG_MAIN_HAND)
+    assert !encode_player_arm_req_ex(mut buf, false, pos, q, sc, 1u32 << 2u32)
+    assert encode_player_arm_req_ex(mut buf, false, pos, q, sc, PLAYER_ARM_FOLLOW_HAND)
+    assert wire.get_u32_le(buf, 0u64) == PLAYER_ARM_FOLLOW_HAND
+    assert decode_player_arm_req(buf) == .Some(SimPlayerArmDraw {
+        main_hand: false, pos: pos, quat: q, scale: sc, flags: PLAYER_ARM_FOLLOW_HAND,
+    })
+    assert encode_player_arm_req_ex(mut buf, true, pos, q, sc, PLAYER_ARM_FOLLOW_HAND)
+    assert wire.get_u32_le(buf, 0u64) == (PLAYER_ARM_FLAG_MAIN_HAND | PLAYER_ARM_FOLLOW_HAND)
+    assert decode_player_arm_req(buf) == .Some(SimPlayerArmDraw {
+        main_hand: true, pos: pos, quat: q, scale: sc, flags: PLAYER_ARM_FOLLOW_HAND,
+    })
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Gpu.player_arm_draw_ex(false, pos, q, sc, PLAYER_ARM_FOLLOW_HAND)
+        assert Gpu.player_arm_draw_ex(true, pos, q, sc, 0u32)
+        assert !Gpu.player_arm_draw_ex(false, pos, q, sc, PLAYER_ARM_FLAG_MAIN_HAND)
+        assert !Gpu.player_arm_draw_ex(false, pos, q, sc, 1u32 << 2u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.player_arm_draws.len() == 2u64
+            assert !st.player_arm_draws[0u64].main_hand && st.player_arm_draws[0u64].flags == PLAYER_ARM_FOLLOW_HAND
+            assert st.player_arm_draws[1u64].main_hand && st.player_arm_draws[1u64].flags == 0u32
+        })
+    }
 }
