@@ -1504,6 +1504,8 @@ test "vtable_dispatch_roundtrip_via_all_11_bmod_layers" {
             pixels: Vec.filled<u8>(16u64, 0u8),
             uploads: 0u32,
         })
+        // OP_UI_CAPTURE_MOUSE requires a registered local mod slot (#1530).
+        nb.mods.push(cst_make_mod_meta(BUILTIN_MOD_COUNT, "vtable_roundtrip_test"))
         rt_slot_put<HostBridge>(bh, move nb)
         defer {
             let _db: HostBridge = rt_slot_take<HostBridge>(bh)
