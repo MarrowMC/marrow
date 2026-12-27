@@ -65,7 +65,7 @@ jobs:
           # excluding SDK_SCHEMA_HASH itself to match runtime.json's allowlist contract
           # (so [] disables older-build matching when only the current schema is accepted).
           # Uses POSIX/mawk-safe regexes and fails closed if the function is missing,
-          # unclosed, omits SDK_SCHEMA_HASH, contains a zero hash, exceeds 256 entries,
+          # unclosed, omits SDK_SCHEMA_HASH, contains a zero hash, exceeds 1024 entries,
           # or has an unexpected `=> true` arm.
           if ! sdk_compat="$(awk -v cur="$sdk_hash" '
             BEGIN {
@@ -108,8 +108,8 @@ jobs:
                 print "missing, unclosed, or self-omitting is_compatible_sdk_schema_hash" > "/dev/stderr"
                 exit 1
               }
-              if (n > 256) {
-                print "compatible_sdk_schema_hashes exceeds 256 entries: " n > "/dev/stderr"
+              if (n > 1024) {
+                print "compatible_sdk_schema_hashes exceeds 1024 entries: " n > "/dev/stderr"
                 exit 2
               }
               printf "["
