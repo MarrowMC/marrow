@@ -98,6 +98,21 @@ public final class Mc264PillarGPr2Test {
         checkEq(err, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(new byte[9], out), "etil: long in");
         checkEq(err, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(req, new byte[0]), "etil: empty out");
         checkEq(1L, Mc264SpawnHooks.handleEntityTypeIsLivingQuery(req, out), "etil: zero hash rc == 1");
+
+        // --- #1644: Data.entity_attr_default framing & zero-hash guards ---
+        checkEq(57, com.marrow.hostcore.HostQueryCodec.OP_ENTITY_ATTR_DEFAULT, "ead: OP == 57");
+        checkEq(16, com.marrow.hostcore.HostQueryCodec.ENTITY_ATTR_DEFAULT_REQ_BYTES, "ead: req == 16");
+        checkEq(9, com.marrow.hostcore.HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES, "ead: reply == 9");
+        byte[] eadReq = new byte[16];
+        byte[] eadOut = new byte[9];
+        eadOut[0] = (byte) 0x55;
+        checkEq(err, Mc264SpawnHooks.handleEntityAttrDefaultQuery(null, eadOut), "ead: null in");
+        checkEq(err, Mc264SpawnHooks.handleEntityAttrDefaultQuery(eadReq, null), "ead: null out");
+        checkEq(err, Mc264SpawnHooks.handleEntityAttrDefaultQuery(new byte[15], eadOut), "ead: short in");
+        checkEq(err, Mc264SpawnHooks.handleEntityAttrDefaultQuery(new byte[17], eadOut), "ead: long in");
+        checkEq(err, Mc264SpawnHooks.handleEntityAttrDefaultQuery(eadReq, new byte[8]), "ead: short out");
+        checkEq(9L, Mc264SpawnHooks.handleEntityAttrDefaultQuery(eadReq, eadOut), "ead: zero hashes rc == 9");
+        checkEq(0, (int) eadOut[0], "ead: zero hashes -> absent");
         checkEq((byte) 0, out[0], "etil: zero hash -> 0");
         checkEq(null, Mc264SpawnHooks.resolveEntityTypeByHash(0L), "etil: resolve 0 -> null");
         check(!Mc264SpawnHooks.isEntityTypeLiving(null), "etil: null type -> false");
@@ -518,6 +533,37 @@ public final class Mc264PillarGPr2Test {
             testSpawnerSourceScope();
             testSpawnerTryAddBootstrapped();
             testEntityTypeIsLivingBootstrapped();
+            testEntityAttrDefaultBootstrapped();
+        }
+
+        private static Double queryAttrDefault(long typeHash, long attrHash) {
+            byte[] req = new byte[16];
+            ByteBuffer.wrap(req).order(ByteOrder.LITTLE_ENDIAN).putLong(0, typeHash).putLong(8, attrHash);
+            byte[] out = new byte[9];
+            out[0] = (byte) 0x55;
+            long rc = Mc264SpawnHooks.handleEntityAttrDefaultQuery(req, out);
+            checkEq(9L, rc, "ead: query rc == 9");
+            check(out[0] == 0 || out[0] == 1, "ead: present byte is 0 or 1");
+            if (out[0] == 0) return null;
+            return Double.valueOf(Double.longBitsToDouble(ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).getLong(1)));
+        }
+
+        private static void testEntityAttrDefaultBootstrapped() {
+            Mc264SpawnHooks.resetCache();
+            long maxHealth = Xxh64.hash("minecraft:max_health");
+            long flyingSpeed = Xxh64.hash("minecraft:flying_speed");
+            Double zombieHp = queryAttrDefault(Xxh64.hash("minecraft:zombie"), maxHealth);
+            check(zombieHp != null && zombieHp.doubleValue() == 20.0, "ead: zombie max_health == 20.0, got " + zombieHp);
+            Double playerHp = queryAttrDefault(Xxh64.hash("minecraft:player"), maxHealth);
+            check(playerHp != null && playerHp.doubleValue() == 20.0, "ead: player max_health == 20.0, got " + playerHp);
+            Double golemHp = queryAttrDefault(Xxh64.hash("minecraft:iron_golem"), maxHealth);
+            check(golemHp != null && golemHp.doubleValue() == 100.0, "ead: iron_golem max_health == 100.0, got " + golemHp);
+            check(queryAttrDefault(Xxh64.hash("minecraft:oak_boat"), maxHealth) == null, "ead: oak_boat -> null");
+            check(queryAttrDefault(Xxh64.hash("minecraft:does_not_exist"), maxHealth) == null, "ead: unknown type -> null");
+            check(queryAttrDefault(Xxh64.hash("minecraft:zombie"), Xxh64.hash("minecraft:no_such_attr")) == null, "ead: unknown attr -> null");
+            check(queryAttrDefault(Xxh64.hash("minecraft:zombie"), flyingSpeed) == null, "ead: zombie flying_speed -> null");
+            check(queryAttrDefault(0L, maxHealth) == null, "ead: zero type -> null");
+            check(queryAttrDefault(Xxh64.hash("minecraft:zombie"), 0L) == null, "ead: zero attr -> null");
         }
 
         private static boolean queryLiving(long typeHash) {

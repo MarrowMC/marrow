@@ -857,3 +857,31 @@ test "issue_1632_entity_allied_sim" {
         assert !WorldRead.entity_allied(p1, wolf)
     }
 }
+
+test "issue_1644_entity_attr_default_sim" {
+    assert OP_DATA_ENTITY_ATTR_DEFAULT == 0x0A14u32
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let h_zombie: u64 = channel_hash("minecraft:zombie")
+    let h_hp: u64 = channel_hash("minecraft:max_health")
+    let h_dmg: u64 = channel_hash("minecraft:attack_damage")
+    provide { SimHost(s) } {
+        assert Data.entity_attr_default(h_zombie, h_hp) is .None
+        assert Data.entity_attr_default(0u64, h_hp) is .None
+        assert Data.entity_attr_default(h_zombie, 0u64) is .None
+    }
+    sim_set_entity_attr_default(s, h_zombie, h_hp, 20.0f64)
+    sim_set_entity_attr_default(s, h_zombie, h_dmg, f64.from_bits(0x7FF8_0000_0000_0000u64))
+    provide { SimHost(s) } {
+        assert Data.entity_attr_default(h_zombie, h_hp) == .Some(20.0f64)
+        assert Data.entity_attr_default(h_zombie, h_dmg) is .None
+    }
+    sim_set_entity_attr_default(s, h_zombie, h_hp, 24.0f64)
+    provide { SimHost(s) } {
+        assert Data.entity_attr_default(h_zombie, h_hp) == .Some(24.0f64)
+    }
+    sim_clear_entity_attr_defaults(s)
+    provide { SimHost(s) } {
+        assert Data.entity_attr_default(h_zombie, h_hp) is .None
+    }
+}

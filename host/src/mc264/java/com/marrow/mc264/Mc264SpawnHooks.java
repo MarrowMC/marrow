@@ -27,6 +27,8 @@ import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.SpawnPlacements;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
 import net.minecraft.world.entity.monster.PatrollingMonster;
 import net.minecraft.world.level.BaseSpawner;
@@ -109,6 +111,7 @@ public final class Mc264SpawnHooks {
     static void resetCache() {
         cachedTypeHashes = new long[0];
         cachedTypesByHash = null;
+        cachedAttrsByHash = null;
     }
 
     /** O(1) zero-allocation lookup of {@code xxh64("ns:path", 0)} for {@code type} after warmup. */
@@ -353,6 +356,176 @@ public final class Mc264SpawnHooks {
         EntityType<?> type = resolveEntityTypeByHash(typeHash);
         out[0] = isEntityTypeLiving(type) ? (byte) 1 : (byte) 0;
         return HostQueryCodec.ENTITY_TYPE_IS_LIVING_REPLY_BYTES;
+    }
+
+    private static volatile AttrHashIndex cachedAttrsByHash;
+
+    private static final class AttrHashIndex {
+        final int registrySize;
+        final long[] keys;
+        final Holder<?>[] values;
+        final int mask;
+
+        AttrHashIndex(int registrySize, long[] keys, Holder<?>[] values) {
+            this.registrySize = registrySize;
+            this.keys = keys;
+            this.values = values;
+            this.mask = keys.length - 1;
+        }
+
+        @SuppressWarnings("unchecked")
+        Holder<Attribute> get(long hash) {
+            int slot = (int) (hash ^ (hash >>> 32)) & mask;
+            while (true) {
+                long k = keys[slot];
+                if (k == 0L) return null;
+                if (k == hash) return (Holder<Attribute>) values[slot];
+                slot = (slot + 1) & mask;
+            }
+        }
+    }
+
+    private static AttrHashIndex buildAttrHashIndex(int expectedSize) {
+        int cap = 16;
+        while (cap < expectedSize * 2) {
+            cap <<= 1;
+        }
+        long[] keys = new long[cap];
+        Holder<?>[] values = new Holder<?>[cap];
+        int mask = cap - 1;
+        int count = 0;
+        boolean complete = true;
+        Iterator<Holder.Reference<Attribute>> it = BuiltInRegistries.ATTRIBUTE.listElements().iterator();
+        while (it.hasNext()) {
+            Holder.Reference<Attribute> ref = it.next();
+            if (ref == null || ref.key() == null || ref.key().identifier() == null || !ref.isBound()) {
+                complete = false;
+                continue;
+            }
+            long h = Xxh64.hash(ref.key().identifier().toString());
+            if (h == 0L) {
+                complete = false;
+                continue;
+            }
+            if ((count + 1) * 2 > cap) {
+                int newCap = cap << 1;
+                long[] nk = new long[newCap];
+                Holder<?>[] nv = new Holder<?>[newCap];
+                int nm = newCap - 1;
+                for (int i = 0; i < cap; i++) {
+                    long ek = keys[i];
+                    if (ek == 0L) continue;
+                    int s = (int) (ek ^ (ek >>> 32)) & nm;
+                    while (nk[s] != 0L) s = (s + 1) & nm;
+                    nk[s] = ek;
+                    nv[s] = values[i];
+                }
+                keys = nk;
+                values = nv;
+                cap = newCap;
+                mask = nm;
+            }
+            int slot = (int) (h ^ (h >>> 32)) & mask;
+            while (keys[slot] != 0L && keys[slot] != h) {
+                slot = (slot + 1) & mask;
+            }
+            if (keys[slot] == 0L) {
+                keys[slot] = h;
+                values[slot] = ref;
+                count++;
+            }
+        }
+        AttrHashIndex built = new AttrHashIndex(complete && count == expectedSize ? expectedSize : -1, keys, values);
+        if (built.registrySize >= 0) {
+            cachedAttrsByHash = built;
+        }
+        return built;
+    }
+
+    /**
+     * Resolves {@code xxh64("ns:path", 0)} to its registered {@link Attribute} holder, or
+     * {@code null} when {@code attrHash == 0} or absent from {@link BuiltInRegistries#ATTRIBUTE}.
+     * Zero-allocation and lock-free after warmup; safe on client, server, and worker threads.
+     */
+    static Holder<Attribute> resolveAttributeByHash(long attrHash) {
+        if (attrHash == 0L) {
+            return null;
+        }
+        int size = BuiltInRegistries.ATTRIBUTE.size();
+        if (size <= 0 || size > HostQueryCodec.MAX_ENTITY_TYPE_CATEGORIES) {
+            return null;
+        }
+        AttrHashIndex idx = cachedAttrsByHash;
+        if (idx == null || idx.registrySize != size) {
+            idx = buildAttrHashIndex(size);
+        }
+        return idx.get(attrHash);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static AttributeSupplier resolveEntityAttributeSupplier(EntityType<?> type) {
+        return Mc264Adapter.resolveEntityAttributes((EntityType<? extends LivingEntity>) type);
+    }
+
+    private static long readLe64(byte[] buf, int off) {
+        return (buf[off] & 0xFFL)
+            | ((buf[off + 1] & 0xFFL) << 8)
+            | ((buf[off + 2] & 0xFFL) << 16)
+            | ((buf[off + 3] & 0xFFL) << 24)
+            | ((buf[off + 4] & 0xFFL) << 32)
+            | ((buf[off + 5] & 0xFFL) << 40)
+            | ((buf[off + 6] & 0xFFL) << 48)
+            | ((buf[off + 7] & 0xFFL) << 56);
+    }
+
+    /**
+     * Handles {@link HostQueryCodec#OP_ENTITY_ATTR_DEFAULT}: reads
+     * {@code type_hash: u64 LE, attr_hash: u64 LE} (16 bytes) and writes
+     * {@code present: u8, value_bits: u64 LE} (9 bytes). Covers both vanilla
+     * {@link DefaultAttributes} and custom Marrow living-entity attribute suppliers via
+     * {@link Mc264Adapter#resolveEntityAttributes(EntityType)}. Never throws for unknown types,
+     * unknown attributes, missing suppliers, absent attributes, or non-finite values.
+     */
+    static long handleEntityAttrDefaultQuery(byte[] in, byte[] out) {
+        if (in == null || in.length != HostQueryCodec.ENTITY_ATTR_DEFAULT_REQ_BYTES
+            || out == null || out.length < HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        for (int i = 0; i < HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES; i++) {
+            out[i] = 0;
+        }
+        long typeHash = readLe64(in, 0);
+        long attrHash = readLe64(in, 8);
+        if (typeHash == 0L || attrHash == 0L) {
+            return HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES;
+        }
+        EntityType<?> type = resolveEntityTypeByHash(typeHash);
+        if (!isEntityTypeLiving(type)) {
+            return HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES;
+        }
+        Holder<Attribute> attr = resolveAttributeByHash(attrHash);
+        if (attr == null) {
+            return HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES;
+        }
+        AttributeSupplier supplier = resolveEntityAttributeSupplier(type);
+        if (supplier == null || !supplier.hasAttribute(attr)) {
+            return HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES;
+        }
+        double val = supplier.getBaseValue(attr);
+        if (!Double.isFinite(val)) {
+            return HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES;
+        }
+        long bits = Double.doubleToRawLongBits(val);
+        out[0] = 1;
+        out[1] = (byte) bits;
+        out[2] = (byte) (bits >>> 8);
+        out[3] = (byte) (bits >>> 16);
+        out[4] = (byte) (bits >>> 24);
+        out[5] = (byte) (bits >>> 32);
+        out[6] = (byte) (bits >>> 40);
+        out[7] = (byte) (bits >>> 48);
+        out[8] = (byte) (bits >>> 56);
+        return HostQueryCodec.ENTITY_ATTR_DEFAULT_REPLY_BYTES;
     }
 
     /** Redirect target for {@code Mob.checkSpawnRules} in {@code NaturalSpawner.isValidPositionForMob} and {@code SpawnUtil.trySpawnMob}. */

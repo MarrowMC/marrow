@@ -163,6 +163,13 @@ public final class HostQueryCodec {
 
     /** Client: set or clear one per-slot player-list ping text override (28..60-byte req, 1-byte bool resp). */
     public static final int OP_SET_TAB_PING_TEXT = 56;
+    /** Common: read an {@code EntityType}'s default base attribute value (16-byte {@code type_hash, attr_hash} req, 9-byte {@code present:u8, value_bits:u64} resp). */
+    public static final int OP_ENTITY_ATTR_DEFAULT = 57;
+
+    /** Request byte size for {@link #OP_ENTITY_ATTR_DEFAULT}: {@code type_hash: u64 LE, attr_hash: u64 LE}. */
+    public static final int ENTITY_ATTR_DEFAULT_REQ_BYTES = 16;
+    /** Reply byte size for {@link #OP_ENTITY_ATTR_DEFAULT}: {@code present: u8} ({@code 0}/{@code 1}) + {@code value_bits: u64 LE}. */
+    public static final int ENTITY_ATTR_DEFAULT_REPLY_BYTES = 9;
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;

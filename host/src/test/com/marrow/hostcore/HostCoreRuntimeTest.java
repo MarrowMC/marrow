@@ -20383,7 +20383,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-904.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2D0C9E076CEFD1E3L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1630: prior 904-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 258, "i1630: at least 258 compatible ABI v4 hashes");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 259, "i1644: at least 259 compatible ABI v4 hashes");
         checkEq(924, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, "i1630: sync op");
         checkEq(319, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, "i1635: SYNC_OP_FIRST_PERSON_ITEM_OFFSET == 319");
         check(WearablesCodec.isClientSyncOp(319) && !WearablesCodec.isAttrSyncOp(319), "i1635: 319 client-only wearables");

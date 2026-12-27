@@ -8920,6 +8920,15 @@ pub shareable service Data {
     /// otherwise; override with `sim_set_entity_type_living` and reset with
     /// `sim_clear_entity_type_living`. Common.
     fn entity_type_is_living(type_hash: u64) -> bool
+    /// Returns the default base value of attribute `attr_hash` (`xxh64("ns:path", 0)`) for entity
+    /// type `type_hash` (`xxh64("ns:path", 0)`) from vanilla `DefaultAttributes` and custom Marrow
+    /// living-entity attribute suppliers. Returns `.None` for `0` hashes, unknown entity types,
+    /// unknown attributes, types without an attribute supplier, attributes absent from that
+    /// supplier, non-finite values, or denied/unavailable calls. Pure registry lookup with zero
+    /// chunk loads; safe on client and server (including `HOOK_ENTITY_SPAWN`). On `SimHost`,
+    /// configure overrides with `sim_set_entity_attr_default` and reset with
+    /// `sim_clear_entity_attr_defaults`. Common.
+    fn entity_attr_default(type_hash: u64, attr_hash: u64) -> Option<f64>
     /// Returns the 24-bit `0x00RRGGBB` tint color for `fluid_hash` from mounted `MCNT` `TBL_FLUID` or vanilla water (`0x3F76E4`) / lava (`0xFFFFFF`).
     fn fluid_tint(fluid_hash: u64) -> Option<u32>
     /// Returns `FluidInfo` (source block state, bucket, fill/empty/vaporize sounds, density, viscosity,

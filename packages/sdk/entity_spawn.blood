@@ -121,6 +121,10 @@ pub const ENTITY_TYPE_CATEGORIES_MAX_BYTES: u64 = 65536u64
 pub const ENTITY_TYPE_IS_LIVING_REQ_WIRE_BYTES: u64 = 8u64
 /// Response wire size for `Data.entity_type_is_living` (`0` or `1` byte).
 pub const ENTITY_TYPE_IS_LIVING_RESP_WIRE_BYTES: u64 = 1u64
+/// Request wire size for `Data.entity_attr_default` (`type_hash: u64 LE, attr_hash: u64 LE`).
+pub const ENTITY_ATTR_DEFAULT_REQ_WIRE_BYTES: u64 = 16u64
+/// Response wire size for `Data.entity_attr_default` (`present: u8, value_bits: u64 LE`).
+pub const ENTITY_ATTR_DEFAULT_RESP_WIRE_BYTES: u64 = 9u64
 
 /// Default vanilla `minecraft:water` / `minecraft:flowing_water` 24-bit RGB tint (`0x003F76E4`).
 pub const FLUID_TINT_WATER_RGB: u32 = 0x003F_76E4u32
@@ -536,6 +540,8 @@ pub struct SimSpawnState {
     pub entity_type_categories: Option<Vec<u8>>
     /// Custom `type_hash -> is_living` overrides for `Data.entity_type_is_living`.
     pub entity_type_living: Map<u64, bool>
+    /// Custom `(type_hash, attr_hash, value)` overrides for `Data.entity_attr_default`.
+    pub entity_attr_defaults: Vec<(u64, u64, f64)>
     /// Custom `fluid_hash -> 0x00RRGGBB` overrides for `Data.fluid_tint`.
     pub fluid_tints: Map<u64, u32>
     /// Custom `fluid_hash -> still_tex` sprite ID overrides for `Data.fluid_texture`.
@@ -558,6 +564,7 @@ pub fn SimSpawnState.new() -> SimSpawnState {
         finalizing_entity: ai.ENTITY_NULL
         entity_type_categories: .None
         entity_type_living: Map.new<u64, bool>()
+        entity_attr_defaults: Vec.new<(u64, u64, f64)>()
         fluid_tints: Map.new<u64, u32>()
         fluid_still_tex: Map.new<u64, str>()
         fluid_flow_tex: Map.new<u64, str>()
@@ -647,6 +654,56 @@ pub fn sim_entity_type_is_living_locked(st: SimState, type_hash: u64) -> bool {
         return living
     }
     type_hash == std.hash.xxh64("minecraft:player", 0u64)
+}
+
+/// Sets a simulated `Data.entity_attr_default` value for `(type_hash, attr_hash)` on `s`.
+/// Ignored when either hash is `0` or `value` is non-finite.
+pub fn sim_set_entity_attr_default(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    type_hash: u64,
+    attr_hash: u64,
+    value: f64,
+) {
+    if type_hash == 0u64 || attr_hash == 0u64 || !value.is_finite() {
+        return
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        let i: u64 = 0u64
+        while i < st.spawn.entity_attr_defaults.len() {
+            let (th, ah, _) = st.spawn.entity_attr_defaults[i]
+            if th == type_hash && ah == attr_hash {
+                st.spawn.entity_attr_defaults[i] = (type_hash, attr_hash, value)
+                return
+            }
+            i += 1u64
+        }
+        st.spawn.entity_attr_defaults.push((type_hash, attr_hash, value))
+    })
+}
+
+/// Clears all simulated `Data.entity_attr_default` overrides on `s`.
+pub fn sim_clear_entity_attr_defaults(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.spawn.entity_attr_defaults.clear()
+    })
+}
+
+/// Resolves `Data.entity_attr_default` against a locked `SimState` (returns `.None` when either
+/// hash is `0`, no override matches, or the stored value is non-finite).
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_attr_default_locked(st: SimState, type_hash: u64, attr_hash: u64) -> Option<f64> {
+    if type_hash == 0u64 || attr_hash == 0u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < st.spawn.entity_attr_defaults.len() {
+        let (th, ah, v) = st.spawn.entity_attr_defaults[i]
+        if th == type_hash && ah == attr_hash {
+            return if v.is_finite() { .Some(v) } else { .None }
+        }
+        i += 1u64
+    }
+    .None
 }
 
 /// Registers a simulated 24-bit RGB `Data.fluid_tint` override for `fluid_hash` on `s`.
