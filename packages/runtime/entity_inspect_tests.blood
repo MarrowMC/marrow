@@ -300,9 +300,15 @@ test "issue_972_offline_runtime_entity_ops_resolve_player_entity" {
             )
             assert n == 2u32 && hits[0u64] == p_live && hits[1u64] == mob
 
-            let .Some(gd) = marrow.WorldRead.entity_details(hits[0u64]) else { assert false; return }
+            let .Some(gd) = marrow.WorldRead.entity_details(hits[0u64]) else {
+            assert false
+            return
+        }
             assert (gd.flags & marrow.ED_FLAG_IS_PLAYER) != 0u32 && gd.health == 10.0f32
-            let .Some(gm) = marrow.WorldRead.entity_details(hits[1u64]) else { assert false; return }
+            let .Some(gm) = marrow.WorldRead.entity_details(hits[1u64]) else {
+            assert false
+            return
+        }
             assert (gm.flags & marrow.ED_FLAG_MOB) != 0u32
             assert marrow.WorldRead.entity_details(unknown) is .None
             assert marrow.WorldRead.entity_details(ai.ENTITY_NULL) is .None
@@ -322,7 +328,10 @@ test "issue_972_offline_runtime_entity_ops_resolve_player_entity" {
 
             assert marrow.WorldWrite.entity_heal(p_live, 4.0f32)
             assert marrow.WorldWrite.entity_set_size(p_live, 2i32, false)
-            let .Some(after) = marrow.WorldRead.entity_details(p_back) else { assert false; return }
+            let .Some(after) = marrow.WorldRead.entity_details(p_back) else {
+            assert false
+            return
+        }
             assert after.health == 14.0f32 && after.cube_size == 2u8
 
             assert marrow.WorldWrite.entity_bind_home(p_live, 0i32, 4i32, 5i32, 6i32, true)
@@ -435,10 +444,16 @@ test "issue_996_entity_set_age_runtime_dispatch_and_side_gate" {
         ) == 1i32
         assert tlt_read_u8(p_out) == 1u8
         provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
-            let .Some(d1) = marrow.WorldRead.entity_details(cow) else { assert false; return }
+            let .Some(d1) = marrow.WorldRead.entity_details(cow) else {
+            assert false
+            return
+        }
             assert d1.age == -24000i32 && (d1.flags & marrow.ED_FLAG_BABY) != 0u32
             assert marrow.WorldWrite.entity_set_age(cow, 9000i32)
-            let .Some(d2) = marrow.WorldRead.entity_details(cow) else { assert false; return }
+            let .Some(d2) = marrow.WorldRead.entity_details(cow) else {
+            assert false
+            return
+        }
             assert d2.age == 9000i32 && (d2.flags & marrow.ED_FLAG_BABY) == 0u32
             assert !marrow.WorldWrite.entity_set_age(zombie, 100i32)
             assert !marrow.WorldWrite.entity_set_age(ai.ENTITY_NULL, 0i32)
@@ -653,7 +668,10 @@ test "issue_1031_entity_eye_height_runtime_dispatch_and_sides" {
 
             provide { RuntimeWorldRead(bh) } {
                 assert marrow.WorldRead.entity_eye_height(ai.EntityId { bits: (1u64 << 32u64) | 2u64 }) == .Some(0.0f32)
-                let .Some(nz) = marrow.WorldRead.entity_eye_height(ai.EntityId { bits: (1u64 << 32u64) | 3u64 }) else { assert false; return }
+                let .Some(nz) = marrow.WorldRead.entity_eye_height(ai.EntityId { bits: (1u64 << 32u64) | 3u64 }) else {
+            assert false
+            return
+        }
                 assert nz.to_bits() == 0u32
                 for bad in 4u64..=11u64 {
                     assert marrow.WorldRead.entity_eye_height(ai.EntityId { bits: (1u64 << 32u64) | bad }) is .None
@@ -781,7 +799,10 @@ test "issue_1063_entity_details_leashed_and_sitting_vtable_and_live_sync" {
         }
         provide { marrow.VtableInvoker = LtMrtInvoker } {
             provide { marrow.WorldRead = marrow.BmodWorldReadLayer(ctx_wr) } {
-                let .Some(gd) = marrow.WorldRead.entity_details(both) else { assert false; return }
+                let .Some(gd) = marrow.WorldRead.entity_details(both) else {
+            assert false
+            return
+        }
                 assert (gd.flags & ls) == ls && gd.health == 16.0f32
             }
         }
@@ -801,11 +822,20 @@ test "issue_1063_entity_details_leashed_and_sitting_vtable_and_live_sync" {
         }
         provide { marrow.VtableInvoker = LtMrtInvoker } {
             provide { marrow.WorldRead = marrow.BmodWorldReadLayer(ctx_wr) } {
-                let .Some(dc) = marrow.WorldRead.entity_details(cow) else { assert false; return }
+                let .Some(dc) = marrow.WorldRead.entity_details(cow) else {
+            assert false
+            return
+        }
                 assert (dc.flags & ls) == marrow.ED_FLAG_LEASHED && dc.type_hash == 0xC0u64
-                let .Some(dw) = marrow.WorldRead.entity_details(wolf) else { assert false; return }
+                let .Some(dw) = marrow.WorldRead.entity_details(wolf) else {
+            assert false
+            return
+        }
                 assert (dw.flags & ls) == marrow.ED_FLAG_SITTING && dw.type_hash == 0u64
-                let .Some(db) = marrow.WorldRead.entity_details(both) else { assert false; return }
+                let .Some(db) = marrow.WorldRead.entity_details(both) else {
+            assert false
+            return
+        }
                 assert (db.flags & ls) == ls && db.type_hash == 0xD0u64
                 assert marrow.WorldRead.entity_details(trunc) is .None
                 assert marrow.WorldRead.entity_details(missing) is .None
@@ -1199,7 +1229,10 @@ test "issue_1062_entity_panic_runtime_dispatch_and_gates" {
         ) == 1i32
         assert tlt_read_u8(p_out) == 1u8
         provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
-            let .Some(d1) = marrow.WorldRead.entity_details(cow) else { assert false; return }
+            let .Some(d1) = marrow.WorldRead.entity_details(cow) else {
+            assert false
+            return
+        }
             assert d1.health == 10.0f32
             assert marrow.WorldWrite.entity_panic(cow, ai.ENTITY_NULL, 60i32)
             assert !marrow.WorldWrite.entity_panic(zombie, ai.ENTITY_NULL, 60i32)
@@ -2001,12 +2034,18 @@ test "issue_1145_attr_base_value_and_ed_flags_runtime_dispatch" {
                 assert marrow.WorldRead.entity_attr_base_value(ai.ENTITY_NULL, 1u64) is .None
                 assert marrow.WorldRead.entity_attr_base_value(cow, 0u64) is .None
 
-                let .Some(dt) = marrow.WorldRead.entity_details(tadpole) else { assert false; return }
+                let .Some(dt) = marrow.WorldRead.entity_details(tadpole) else {
+            assert false
+            return
+        }
                 assert dt.age == -18000i32 && dt.type_hash == 0x7ADu64
                 assert (dt.flags & (marrow.ED_FLAG_AGE_LOCKED | marrow.ED_FLAG_IN_LOVE)) == marrow.ED_FLAG_AGE_LOCKED
                 assert (dt.flags & marrow.ED_FLAG_AGEABLE) == 0u32
 
-                let .Some(dc) = marrow.WorldRead.entity_details(cow) else { assert false; return }
+                let .Some(dc) = marrow.WorldRead.entity_details(cow) else {
+            assert false
+            return
+        }
                 assert dc.age == 0i32
                 assert (dc.flags & (marrow.ED_FLAG_AGE_LOCKED | marrow.ED_FLAG_IN_LOVE)) == marrow.ED_FLAG_IN_LOVE
             }
@@ -2230,7 +2269,10 @@ test "issue_1154_villager_info_and_restock_runtime_dispatch" {
         }
         provide { marrow.VtableInvoker = LtMrtInvoker } {
             provide { marrow.WorldRead = marrow.BmodWorldReadLayer(ctx_wr) } {
-                let .Some(vi) = marrow.WorldRead.villager_info(vil) else { assert false; return }
+                let .Some(vi) = marrow.WorldRead.villager_info(vil) else {
+            assert false
+            return
+        }
                 assert vi.profession_hash == 0x101u64 && vi.type_hash == 0x202u64
                 assert vi.level == 3u32 && vi.has_work_sound
                 assert vi.profession_name == "Cleric" && vi.profession_key == "entity.minecraft.villager.cleric"
@@ -2261,7 +2303,10 @@ test "issue_1154_villager_info_and_restock_runtime_dispatch" {
         assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_VILLAGER_RESTOCK, req, mut out22) == abi_vtable.SVC_ERR_DENIED
         provide { marrow.VtableInvoker = LtMrtInvoker } {
             provide { marrow.WorldRead = marrow.BmodWorldReadLayer(ctx_wr) } {
-                let .Some(vi_c) = marrow.WorldRead.villager_info(vil) else { assert false; return }
+                let .Some(vi_c) = marrow.WorldRead.villager_info(vil) else {
+            assert false
+            return
+        }
                 assert vi_c.profession_name == "Cleric"
                 assert marrow.WorldRead.villager_restock(vil) is .None
             }
@@ -3700,7 +3745,10 @@ test "issue_1209_mannequin_description_runtime_dispatch" {
             b_sl[0u64].sim.ei.mannequin_descriptions.insert(sim_m.bits, move d)
         }
         provide { RuntimeWorldRead(bh) } {
-            let .Some(got) = marrow.WorldRead.mannequin_description(sim_m) else { assert false; return }
+            let .Some(got) = marrow.WorldRead.mannequin_description(sim_m) else {
+            assert false
+            return
+        }
             assert got.present && !got.is_default && got.total_bytes == 5u32 && got.text == "Guard"
         }
         provide { RuntimeWorld(bh) } {
@@ -3786,14 +3834,26 @@ test "issue_1209_mannequin_description_runtime_dispatch" {
         }
         provide { marrow.VtableInvoker = LtMrtInvoker } {
             provide { marrow.WorldRead = marrow.BmodWorldReadLayer(ctx_wr) } {
-                let .Some(d1) = marrow.WorldRead.mannequin_description(m1) else { assert false; return }
+                let .Some(d1) = marrow.WorldRead.mannequin_description(m1) else {
+            assert false
+            return
+        }
                 assert !d1.present && !d1.is_default && d1.total_bytes == 0u32 && d1.text == "" && d1.translation_key == ""
-                let .Some(d2) = marrow.WorldRead.mannequin_description(m2) else { assert false; return }
+                let .Some(d2) = marrow.WorldRead.mannequin_description(m2) else {
+            assert false
+            return
+        }
                 assert d2.present && !d2.is_default && d2.total_bytes == 0u32 && d2.text == "" && d2.translation_key == ""
-                let .Some(d3) = marrow.WorldRead.mannequin_description(m3) else { assert false; return }
+                let .Some(d3) = marrow.WorldRead.mannequin_description(m3) else {
+            assert false
+            return
+        }
                 assert d3.present && d3.is_default && d3.total_bytes == 3u32 && d3.text == "NPC"
                 assert d3.translation_key == marrow.MANNEQUIN_DEFAULT_DESCRIPTION_KEY
-                let .Some(d4) = marrow.WorldRead.mannequin_description(m4) else { assert false; return }
+                let .Some(d4) = marrow.WorldRead.mannequin_description(m4) else {
+            assert false
+            return
+        }
                 assert d4.present && !d4.is_default && d4.total_bytes == 1500u32 && d4.text == "Blacksmith"
                 assert d4.translation_key == "npc.smith"
                 assert marrow.WorldRead.mannequin_description(bad5) is .None
@@ -3814,7 +3874,10 @@ test "issue_1209_mannequin_description_runtime_dispatch" {
             b_sl[0u64].mod_cfg.remote_session = true
         }
         provide { RuntimeWorldRead(bh) } {
-            let .Some(d3) = marrow.WorldRead.mannequin_description(m3) else { assert false; return }
+            let .Some(d3) = marrow.WorldRead.mannequin_description(m3) else {
+            assert false
+            return
+        }
             assert d3.present && d3.is_default && d3.text == "NPC"
         }
 
@@ -4033,6 +4096,199 @@ test "issue_1381_entity_owner_runtime_dispatch_and_sides" {
                 tlt_spy_reset(spy_mem)
                 assert marrow.WorldRead.entity_owner(ai.ENTITY_NULL) is .None
                 assert marrow.WorldRead.entity_owner(ai.EntityId { bits: 1u64 }) is .None
+                assert tlt_spy_read(spy_mem).0 == 0u64
+            }
+        }
+    }
+}
+
+priv shareable extern service EitPlacementSpySym {
+    @c_symbol("mrt_eit_placement_spy")
+    fn entry() -> std.ffi.CFn<u64>
+}
+
+@c_fn("mrt_eit_placement_spy")
+priv fn mrt_eit_placement_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_cap: i32) -> i32 {
+    provide { sys.SysC, RtC } {
+        let base: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        let op_u: u32 = if op >= 0i32 { op.to_u32() } else { 0xFFFF_FFFFu32 }
+        if base != 0u64 {
+            let hdr: [u8; 16] = [0u8; 16]
+            sys.SysC.msys_mem_copy(base, mut hdr)
+            let prev: u64 = wire.get_u64_le(hdr, 0u64)
+            wire.put_u64_le(mut hdr, 0u64, prev + 1u64)
+            wire.put_u32_le(mut hdr, 8u64, op_u)
+            let il: u32 = if in_len >= 0i32 { in_len.to_u32() } else { 0u32 }
+            wire.put_u32_le(mut hdr, 12u64, il)
+            sys.SysC.msys_mem_write(base, hdr)
+        }
+        if op_u != SYNC_OP_ENTITY_PLACEMENT || in_addr == 0u64 || in_len != 12i32 || out_addr == 0u64 || out_cap < 41i32 {
+            return -1i32
+        }
+        let req: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_addr, mut req)
+        let low: u32 = wire.get_u32_le(req, 0u64)
+        let pt: f32 = f32.from_bits(wire.get_u32_le(req, 8u64))
+        let r: [u8; 41] = [0u8; 41]
+        if low == 1u32 {
+            let p: marrow.EntityPlacement = marrow.EntityPlacement {
+                dim: 0i32, pos: [10.0f64 + pt.to_f64(), 64.5f64, -4.0f64],
+                yaw: 30.0f32, pitch: -12.0f32, body_yaw: 15.0f32,
+            }
+            let _ = marrow.encode_entity_placement_resp(p, mut r)
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 41i32
+        }
+        if low == 2u32 {
+            sys.SysC.msys_mem_write(out_addr, r[0u64..1u64])
+            return 1i32
+        }
+        if low == 3u32 {
+            r[0u64] = 2u8
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 41i32
+        }
+        if low == 4u32 {
+            r[0u64] = 1u8
+            sys.SysC.msys_mem_write(out_addr, r[0u64..40u64])
+            return 40i32
+        }
+        if low == 5u32 {
+            r[0u64] = 1u8
+            wire.put_u32_le(mut r, 37u64, 0x7F80_0000u32)
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 41i32
+        }
+        -1i32
+    }
+}
+
+test "issue_1442_entity_placement_runtime_dispatch_and_sides" {
+    assert SYNC_OP_ENTITY_PLACEMENT == 539u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_PLACEMENT)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_PLACEMENT)
+
+    provide { sys.SysC, RtC, EitPlacementSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(64u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let b0: HostBridge = HostBridge.new()
+        let boat: ai.EntityId = ai.EntityId { bits: (2u64 << 32u64) | 56u64 }
+        let want: marrow.EntityPlacement = marrow.EntityPlacement {
+            dim: 0i32, pos: [3.0f64, 62.0f64, 9.0f64], yaw: 45.0f32, pitch: 0.0f32, body_yaw: 45.0f32,
+        }
+        b0.sim.ei.placements.insert(boat.bits, want)
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_u64_le(mut req, 0u64, boat.bits)
+        wire.put_u32_le(mut req, 8u64, 0.5f32.to_bits())
+        sys.SysC.msys_mem_write(p_in, req)
+
+        // Wire validation and capability gating.
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_PLACEMENT, req[0u64..11u64], p_out, 41u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let req13: [u8; 13] = [0u8; 13]
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_PLACEMENT, req13, p_out, 41u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_PLACEMENT, req, p_out, 40u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_PLACEMENT, req, 0u64, 41u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WR_ENTITY_PLACEMENT, p_in, 12u32, p_out, 41u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+
+        // Offline sim dispatch and despawn cleanup.
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 1u32, marrow.OP_WR_ENTITY_PLACEMENT, p_in, 12u32, p_out, 41u32, 0u64, bh
+        ) == 41i32
+        let obuf: [u8; 41] = [0u8; 41]
+        sys.SysC.msys_mem_copy(p_out, mut obuf)
+        let .Some(dec) = marrow.decode_entity_placement(obuf) else {
+            assert false
+            return
+        }
+        assert dec.pos[0u64] == 3.0f64 && dec.yaw == 45.0f32
+
+        let spawned: ai.EntityId = ai.ENTITY_NULL
+        provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
+            spawned = marrow.WorldWrite.spawn_entity(1u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.5f32, 0.5f32, 1.0f32)
+            assert !ai.EntityId.is_null(spawned)
+        }
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim.ei.placements.insert(spawned.bits, want)
+            sl[0u64].sim.ei.prev_placements.insert(spawned.bits, want)
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        provide { RuntimeWorldRead(bh), RuntimeWorldWrite(bh) } {
+            assert marrow.WorldRead.entity_placement(spawned, 0.5f32) is .Some(_)
+            assert marrow.WorldWrite.entity_despawn(spawned)
+            assert marrow.WorldRead.entity_placement(spawned, 0.5f32) is .None
+        }
+
+        // Live world without host_sync_call_fn returns 1 B absent.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].world_borrowed = true
+            sl[0u64].is_headless_sim = false
+            sl[0u64].host_sync_call_fn = 0u64
+            sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_PLACEMENT, req, p_out, 41u32) == 1i32
+        assert tlt_read_u8(p_out) == 0u8
+
+        // Live host_sync_call works on BOTH client and server hooks.
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(EitPlacementSpySym.entry())
+        assert spy_fn != 0u64
+
+        let sides: [bool; 2] = [false, true]
+        let nan_f: f32 = f32.from_bits(0x7FC0_0000u32)
+        for si in 0u64..2u64 {
+            {
+                let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+                sl[0u64].host_sync_call_fn = spy_fn
+                sl[0u64].is_server_hook = sides[si]
+                rt_box_put<HostBridge>(bh, move bx)
+            }
+            let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 1u64 }
+            wire.put_u64_le(mut req, 0u64, e1.bits)
+            wire.put_u32_le(mut req, 8u64, 0.25f32.to_bits())
+            sys.SysC.msys_mem_write(p_in, req)
+            tlt_spy_reset(spy_mem)
+            assert svc_dispatch_with_handles(
+                abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE,
+                0u64, 1u32, marrow.OP_WR_ENTITY_PLACEMENT, p_in, 12u32, p_out, 41u32, 0u64, bh
+            ) == 41i32
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_ENTITY_PLACEMENT)
+            assert raw_read_u32(spy_mem + 12u64) == 12u32
+            sys.SysC.msys_mem_copy(p_out, mut obuf)
+            let .Some(lp) = marrow.decode_entity_placement(obuf) else {
+            assert false
+            return
+        }
+            assert lp.pos[0u64] == 10.25f64 && lp.body_yaw == 15.0f32
+
+            provide { RuntimeWorldRead(bh) } {
+                for bad in 2u64..=6u64 {
+                    assert marrow.WorldRead.entity_placement(ai.EntityId { bits: (1u64 << 32u64) | bad }, 0.5f32) is .None
+                }
+                tlt_spy_reset(spy_mem)
+                assert marrow.WorldRead.entity_placement(ai.ENTITY_NULL, 0.5f32) is .None
+                assert marrow.WorldRead.entity_placement(ai.EntityId { bits: 1u64 }, 0.5f32) is .None
+                assert marrow.WorldRead.entity_placement(e1, nan_f) is .None
                 assert tlt_spy_read(spy_mem).0 == 0u64
             }
         }

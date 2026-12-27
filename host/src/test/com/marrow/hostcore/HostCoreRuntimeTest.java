@@ -18400,6 +18400,13 @@ public final class HostCoreRuntimeTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "i1381: 531 in range");
         checkEq(8, CombatEntityCodec.ENTITY_OWNER_REQ_BYTES, "i1381: ENTITY_OWNER_REQ_BYTES == 8");
         checkEq(9, CombatEntityCodec.ENTITY_OWNER_RESP_BYTES, "i1381: ENTITY_OWNER_RESP_BYTES == 9");
+        check(VersionPolicy.checkClotCompat("prev-846.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC1615B9F2A519B8AL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1442: prior 846-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(539, CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT, "i1442: SYNC_OP_ENTITY_PLACEMENT == 539");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT), "i1442: 539 in range");
+        checkEq(12, CombatEntityCodec.ENTITY_PLACEMENT_REQ_BYTES, "i1442: ENTITY_PLACEMENT_REQ_BYTES == 12");
+        checkEq(41, CombatEntityCodec.ENTITY_PLACEMENT_RESP_BYTES, "i1442: ENTITY_PLACEMENT_RESP_BYTES == 41");
         checkEq(12_400, HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF, "i1381: MLM1_RAW_ATTACKER_ENTITY_OFF == 12400");
         checkEq(12_408, HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF, "i1381: MLM1_LAST_DAMAGE_PLAYER_OFF == 12408");
         check(HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF + 8 <= HostCallCodec.LOOT_MAILBOX_BYTES, "i1381: MLM1 fits 16 KiB");

@@ -126,6 +126,13 @@ public final class CombatEntityCodec {
     /** Exact present response byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code present: u8, owner: u64} LE). */
     public static final int ENTITY_OWNER_RESP_BYTES = 9;
 
+    /** Common, read-only: read an entity's side-local interpolated placement (12 B -> 1 B absent or 41 B present). */
+    public static final int SYNC_OP_ENTITY_PLACEMENT = 539;
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_PLACEMENT} ({@code entity: u64, partial_tick: f32} LE). */
+    public static final int ENTITY_PLACEMENT_REQ_BYTES = 12;
+    /** Exact present response byte length for {@link #SYNC_OP_ENTITY_PLACEMENT} ({@code present: u8, dim: i32, pos: 3*f64, yaw/pitch/body_yaw: 3*f32} LE). */
+    public static final int ENTITY_PLACEMENT_RESP_BYTES = 41;
+
     /** Server-only, mutating: adjust vanilla anvil cost limit and pure-rename cost during {@code .AnvilEval} (8 B -> 1 B bool). */
     public static final int SYNC_OP_ANVIL_ADJUST = 535;
     /** Exact request byte length for {@link #SYNC_OP_ANVIL_ADJUST} ({@code limit: i32, rename_cost: i32} LE). */

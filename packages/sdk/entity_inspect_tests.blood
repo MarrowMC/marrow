@@ -472,7 +472,10 @@ test "issue_1031_entity_eye_height_codec_and_sim_host" {
     // sanitize_entity_eye_height and decode_entity_eye_height edge cases.
     assert sanitize_entity_eye_height(1.74f32) == .Some(1.74f32)
     assert sanitize_entity_eye_height(0.0f32) == .Some(0.0f32)
-    let .Some(nz) = sanitize_entity_eye_height(neg_zero) else { assert false; return }
+    let .Some(nz) = sanitize_entity_eye_height(neg_zero) else {
+            assert false
+            return
+        }
     assert nz.to_bits() == 0u32
     assert sanitize_entity_eye_height(-0.001f32) is .None
     assert sanitize_entity_eye_height(-1.0f32) is .None
@@ -492,7 +495,10 @@ test "issue_1031_entity_eye_height_codec_and_sim_host" {
     assert decode_entity_eye_height(buf) is .None
     buf[0u64] = 1u8
     wire.put_u32_le(mut buf, 1u64, neg_zero.to_bits())
-    let .Some(dnz) = decode_entity_eye_height(buf) else { assert false; return }
+    let .Some(dnz) = decode_entity_eye_height(buf) else {
+            assert false
+            return
+        }
     assert dnz.to_bits() == 0u32
     wire.put_u32_le(mut buf, 1u64, (-0.5f32).to_bits())
     assert decode_entity_eye_height(buf) is .None
@@ -516,7 +522,10 @@ test "issue_1031_entity_eye_height_codec_and_sim_host" {
     provide { SimHost(s) } {
         mob = WorldWrite.spawn_entity(1u32, 0i32, pos, 0.3f32, 2.0f32, 20.0f32)
         assert !ai.EntityId.is_null(mob)
-        let .Some(info) = WorldRead.entity_get(mob) else { assert false; return }
+        let .Some(info) = WorldRead.entity_get(mob) else {
+            assert false
+            return
+        }
         let expected_default: f32 = (info.bb_max.y - info.bb_min.y).to_f32() * DEFAULT_ENTITY_EYE_HEIGHT_FACTOR
         assert WorldRead.entity_eye_height(mob) == .Some(expected_default)
         assert WorldRead.entity_eye_height(ai.ENTITY_NULL) is .None
@@ -549,7 +558,10 @@ test "issue_1031_entity_eye_height_codec_and_sim_host" {
     sim_set_entity_eye_height(s, bare, .Some(neg_zero))
     provide { SimHost(s) } {
         assert WorldRead.entity_eye_height(p_back) == .Some(0.4f32)
-        let .Some(bz) = WorldRead.entity_eye_height(bare) else { assert false; return }
+        let .Some(bz) = WorldRead.entity_eye_height(bare) else {
+            assert false
+            return
+        }
         assert bz.to_bits() == 0u32
     }
 
@@ -619,12 +631,18 @@ test "issue_1063_ed_flag_leashed_and_sitting_codec_and_sim_host" {
         assert encode_entity_details(d, mut b72)
         assert (b72[2u64] & 0x80u8) == (if (cases[i] & ED_FLAG_LEASHED) != 0u32 { 0x80u8 } else { 0u8 })
         assert (b72[3u64] & 0x01u8) == (if (cases[i] & ED_FLAG_SITTING) != 0u32 { 0x01u8 } else { 0u8 })
-        let .Some(g1) = decode_entity_details(b72) else { assert false; return }
+        let .Some(g1) = decode_entity_details(b72) else {
+            assert false
+            return
+        }
         assert g1.flags == cases[i] && g1.health == 10.0f32 && g1.type_hash == 0u64
 
         let b104: [u8; 104] = [0u8; 104]
         assert encode_entity_details(d, mut b104)
-        let .Some(g2) = decode_entity_details(b104) else { assert false; return }
+        let .Some(g2) = decode_entity_details(b104) else {
+            assert false
+            return
+        }
         assert g2.flags == cases[i] && g2.type_hash == d.type_hash && g2.pos.z == -2.5f64
         i += 1u64
     }
@@ -652,14 +670,23 @@ test "issue_1063_ed_flag_leashed_and_sitting_codec_and_sim_host" {
     sim_set_entity_details(s, sit_wolf, .Some(sw))
 
     provide { SimHost(s) } {
-        let .Some(gfc) = WorldRead.entity_details(free_cow) else { assert false; return }
+        let .Some(gfc) = WorldRead.entity_details(free_cow) else {
+            assert false
+            return
+        }
         assert (gfc.flags & (ED_FLAG_LEASHED | ED_FLAG_SITTING)) == 0u32
 
-        let .Some(gtc) = WorldRead.entity_details(tied_cow) else { assert false; return }
+        let .Some(gtc) = WorldRead.entity_details(tied_cow) else {
+            assert false
+            return
+        }
         assert (gtc.flags & ED_FLAG_LEASHED) != 0u32
         assert (gtc.flags & ED_FLAG_SITTING) == 0u32
 
-        let .Some(gsw) = WorldRead.entity_details(sit_wolf) else { assert false; return }
+        let .Some(gsw) = WorldRead.entity_details(sit_wolf) else {
+            assert false
+            return
+        }
         assert (gsw.flags & ED_FLAG_LEASHED) != 0u32
         assert (gsw.flags & ED_FLAG_SITTING) != 0u32
 
@@ -667,7 +694,10 @@ test "issue_1063_ed_flag_leashed_and_sitting_codec_and_sim_host" {
         assert WorldWrite.entity_heal(sit_wolf, 8.0f32)
         assert WorldWrite.entity_set_age(sit_wolf, -1200i32)
         assert WorldWrite.entity_set_size(sit_wolf, 2i32, false)
-        let .Some(after) = WorldRead.entity_details(sit_wolf) else { assert false; return }
+        let .Some(after) = WorldRead.entity_details(sit_wolf) else {
+            assert false
+            return
+        }
         assert after.health == 20.0f32 && after.age == -1200i32 && after.cube_size == 2u8
         assert (after.flags & ED_FLAG_BABY) != 0u32
         assert (after.flags & ED_FLAG_LEASHED) != 0u32
@@ -795,12 +825,18 @@ test "issue_1145_ed_flag_age_locked_in_love_and_tadpole_age" {
         assert encode_entity_details(d, mut b72)
         assert (b72[3u64] & 0x02u8) == (if (d.flags & ED_FLAG_AGE_LOCKED) != 0u32 { 0x02u8 } else { 0u8 })
         assert (b72[3u64] & 0x04u8) == (if (d.flags & ED_FLAG_IN_LOVE) != 0u32 { 0x04u8 } else { 0u8 })
-        let .Some(g1) = decode_entity_details(b72) else { assert false; return }
+        let .Some(g1) = decode_entity_details(b72) else {
+            assert false
+            return
+        }
         assert g1.flags == d.flags && g1.age == d.age && g1.type_hash == 0u64
 
         let b104: [u8; 104] = [0u8; 104]
         assert encode_entity_details(d, mut b104)
-        let .Some(g2) = decode_entity_details(b104) else { assert false; return }
+        let .Some(g2) = decode_entity_details(b104) else {
+            assert false
+            return
+        }
         assert g2.flags == d.flags && g2.age == d.age && g2.type_hash == d.type_hash
         i += 1u64
     }
@@ -837,29 +873,50 @@ test "issue_1145_ed_flag_age_locked_in_love_and_tadpole_age" {
 
     let mask: u32 = ED_FLAG_AGE_LOCKED | ED_FLAG_IN_LOVE
     provide { SimHost(s) } {
-        let .Some(gcg) = WorldRead.entity_details(calf_grow) else { assert false; return }
+        let .Some(gcg) = WorldRead.entity_details(calf_grow) else {
+            assert false
+            return
+        }
         assert gcg.age == -12000i32 && (gcg.flags & mask) == 0u32
 
-        let .Some(gcl) = WorldRead.entity_details(calf_lock) else { assert false; return }
+        let .Some(gcl) = WorldRead.entity_details(calf_lock) else {
+            assert false
+            return
+        }
         assert gcl.age == -12000i32 && (gcl.flags & mask) == ED_FLAG_AGE_LOCKED
         assert WorldWrite.entity_heal(calf_lock, 2.0f32)
         assert WorldWrite.entity_set_age(calf_lock, -9000i32)
-        let .Some(gcl2) = WorldRead.entity_details(calf_lock) else { assert false; return }
+        let .Some(gcl2) = WorldRead.entity_details(calf_lock) else {
+            assert false
+            return
+        }
         assert gcl2.age == -9000i32 && gcl2.health == 8.0f32 && (gcl2.flags & mask) == ED_FLAG_AGE_LOCKED
 
-        let .Some(gcf) = WorldRead.entity_details(cow_fed) else { assert false; return }
+        let .Some(gcf) = WorldRead.entity_details(cow_fed) else {
+            assert false
+            return
+        }
         assert gcf.age == 0i32 && (gcf.flags & mask) == ED_FLAG_IN_LOVE
         // Setting a non-zero breeding cooldown clears ED_FLAG_IN_LOVE (matching Animal.resetLove()).
         assert WorldWrite.entity_set_age(cow_fed, 6000i32)
-        let .Some(gcf_cd) = WorldRead.entity_details(cow_fed) else { assert false; return }
+        let .Some(gcf_cd) = WorldRead.entity_details(cow_fed) else {
+            assert false
+            return
+        }
         assert gcf_cd.age == 6000i32 && (gcf_cd.flags & mask) == 0u32
         // Re-enabling breeding and calling animal_set_in_love sets ED_FLAG_IN_LOVE again.
         sim_set_animal_breedable(s, cow_fed, 0xBEEFu64, true)
         assert WorldWrite.animal_set_in_love(cow_fed, 0u32, 600i32)
-        let .Some(gcf_re) = WorldRead.entity_details(cow_fed) else { assert false; return }
+        let .Some(gcf_re) = WorldRead.entity_details(cow_fed) else {
+            assert false
+            return
+        }
         assert (gcf_re.flags & mask) == ED_FLAG_IN_LOVE
 
-        let .Some(gtp) = WorldRead.entity_details(tadpole) else { assert false; return }
+        let .Some(gtp) = WorldRead.entity_details(tadpole) else {
+            assert false
+            return
+        }
         assert gtp.age == -18000i32 && (gtp.flags & mask) == ED_FLAG_AGE_LOCKED
         assert (gtp.flags & ED_FLAG_AGEABLE) == 0u32
         // Tadpole is not an AgeableMob, so entity_set_age rejects it.
@@ -910,7 +967,10 @@ test "issue_1154_villager_info_and_restock_codec_and_sim_host" {
     let n: i64 = encode_villager_info(mut ibuf, lib_info)
     assert n == (29u64 + 9u64 + 35u64).to_i64()
     let nu: u64 = n.to_u64()
-    let .Some(dec_lib) = decode_villager_info(ibuf[0u64..nu]) else { assert false; return }
+    let .Some(dec_lib) = decode_villager_info(ibuf[0u64..nu]) else {
+            assert false
+            return
+        }
     assert dec_lib.profession_hash == 0x1122_3344_5566_7788u64
     assert dec_lib.type_hash == 0x8877_6655_4433_2211u64
     assert dec_lib.level == 3u32
@@ -940,7 +1000,10 @@ test "issue_1154_villager_info_and_restock_codec_and_sim_host" {
         profession_name: s256.clone(), profession_key: s256.clone(),
     }
     assert encode_villager_info(mut ibuf, max_info) == 541i64
-    let .Some(dec_max) = decode_villager_info(ibuf) else { assert false; return }
+    let .Some(dec_max) = decode_villager_info(ibuf) else {
+            assert false
+            return
+        }
     assert !dec_max.has_work_sound && dec_max.level == 0u32
     assert dec_max.profession_name.len() == 256u64 && dec_max.profession_key.len() == 256u64
 
@@ -1046,11 +1109,20 @@ test "issue_1154_villager_info_and_restock_codec_and_sim_host" {
         profession_name: "Industrialist", profession_key: "entity.minecraft.villager.mymod.industrialist",
     }))
     provide { SimHost(s) } {
-        let .Some(v0) = WorldRead.villager_info(vil) else { assert false; return }
+        let .Some(v0) = WorldRead.villager_info(vil) else {
+            assert false
+            return
+        }
         assert !v0.has_work_sound && v0.level == 1u32 && v0.profession_key == "entity.minecraft.villager.none"
-        let .Some(rv0) = WorldRead.villager_restock(vil) else { assert false; return }
+        let .Some(rv0) = WorldRead.villager_restock(vil) else {
+            assert false
+            return
+        }
         assert !rv0.has_used_offer && rv0.restocks_today == 0u32 && rv0.game_time == 500i64
-        let .Some(zv) = WorldRead.villager_info(zvil) else { assert false; return }
+        let .Some(zv) = WorldRead.villager_info(zvil) else {
+            assert false
+            return
+        }
         assert zv.has_work_sound && zv.level == 2u32 && zv.profession_name == "Industrialist"
         assert WorldRead.villager_restock(zvil) is .None
         assert WorldRead.villager_info(gen0) is .None
@@ -1069,7 +1141,10 @@ test "issue_1154_villager_info_and_restock_codec_and_sim_host" {
     }
     sim_set_villager_restock(s, vil, .Some(r2))
     provide { SimHost(s) } {
-        let .Some(v1) = WorldRead.villager_info(vil) else { assert false; return }
+        let .Some(v1) = WorldRead.villager_info(vil) else {
+            assert false
+            return
+        }
         assert v1.profession_name == "Librarian" && v1.level == 3u32 && v1.has_work_sound
         assert WorldRead.villager_restock(vil) == .Some(r2)
     }
@@ -1085,7 +1160,10 @@ test "issue_1154_villager_info_and_restock_codec_and_sim_host" {
         profession_name: mb_str.clone(), profession_key: mb_str.clone(),
     }))
     provide { SimHost(s) } {
-        let .Some(zc) = WorldRead.villager_info(zvil) else { assert false; return }
+        let .Some(zc) = WorldRead.villager_info(zvil) else {
+            assert false
+            return
+        }
         assert zc.profession_name.len() == 255u64 && zc.profession_key.len() == 255u64
     }
 
@@ -1931,7 +2009,10 @@ test "issue_1172_entity_pose_info_codec_and_sim_host" {
     provide { SimHost(s) } {
         assert WorldRead.entity_pose_info(parrot) == .Some(vis_sit)
         assert WorldRead.entity_pose_info(other) is .None
-        let .Some(d1) = WorldRead.entity_details(parrot) else { assert false; return }
+        let .Some(d1) = WorldRead.entity_details(parrot) else {
+            assert false
+            return
+        }
         assert (d1.flags & ED_FLAG_SITTING) == 0u32
     }
 
@@ -1953,7 +2034,10 @@ test "issue_1172_entity_pose_info_codec_and_sim_host" {
     sim_set_entity_pose_info(s, parrot, zero_info)
     provide { SimHost(s) } {
         assert WorldRead.entity_pose_info(parrot) == .Some(zero_info)
-        let .Some(d2) = WorldRead.entity_details(parrot) else { assert false; return }
+        let .Some(d2) = WorldRead.entity_details(parrot) else {
+            assert false
+            return
+        }
         assert (d2.flags & ED_FLAG_SITTING) != 0u32
         // WorldWrite.entity_set_pose does not clobber entity_pose_info.
         assert WorldWrite.entity_set_pose(parrot, 5.0f64, 65.0f64, 6.0f64, 90.0f32, 0.0f32)
@@ -1964,7 +2048,10 @@ test "issue_1172_entity_pose_info_codec_and_sim_host" {
     sim_clear_entity_pose_info(s, parrot)
     provide { SimHost(s) } {
         assert WorldRead.entity_pose_info(parrot) is .None
-        let .Some(d3) = WorldRead.entity_details(parrot) else { assert false; return }
+        let .Some(d3) = WorldRead.entity_details(parrot) else {
+            assert false
+            return
+        }
         assert (d3.flags & ED_FLAG_SITTING) != 0u32
     }
     let fox_sleep: EntityPoseInfo = EntityPoseInfo { pose_id: ENTITY_POSE_STANDING, flags: ENTITY_POSTURE_SLEEPING }
@@ -2163,13 +2250,19 @@ test "issue_1209_mannequin_description_codec_and_sim_host" {
     assert buf[0u64] == 1u8 && buf[1u64] == 0u8
     assert wire.get_u32_le(buf, 2u64) == 0u32
     assert wire.get_u16_le(buf, 6u64) == 0u16 && wire.get_u16_le(buf, 8u64) == 0u16
-    let .Some(d_abs) = decode_mannequin_description(buf[0u64..10u64]) else { assert false; return }
+    let .Some(d_abs) = decode_mannequin_description(buf[0u64..10u64]) else {
+            assert false
+            return
+        }
     assert !d_abs.present && !d_abs.is_default && d_abs.total_bytes == 0u32
     assert d_abs.text == "" && d_abs.translation_key == ""
 
     // Forward-compatible unknown future flag bits (2..7) are ignored on both absent and present.
     buf[1u64] = 0xFCu8
-    let .Some(d_abs_fut) = decode_mannequin_description(buf[0u64..10u64]) else { assert false; return }
+    let .Some(d_abs_fut) = decode_mannequin_description(buf[0u64..10u64]) else {
+            assert false
+            return
+        }
     assert !d_abs_fut.present && !d_abs_fut.is_default
 
     // Empty present description is distinct from absent.
@@ -2178,7 +2271,10 @@ test "issue_1209_mannequin_description_codec_and_sim_host" {
     }
     assert ei_md_encode_zero_alloc(mut buf, emp) == 10i64
     assert buf[1u64] == MANNEQUIN_DESC_FLAG_PRESENT
-    let .Some(d_emp) = decode_mannequin_description(buf[0u64..10u64]) else { assert false; return }
+    let .Some(d_emp) = decode_mannequin_description(buf[0u64..10u64]) else {
+            assert false
+            return
+        }
     assert d_emp.present && !d_emp.is_default && d_emp.total_bytes == 0u32 && d_emp.text == "" && d_emp.translation_key == ""
 
     // Default description round-trip + unknown future flags ignored.
@@ -2192,7 +2288,10 @@ test "issue_1209_mannequin_description_codec_and_sim_host" {
     let n_def: i64 = ei_md_encode_zero_alloc(mut buf, def)
     assert n_def == (10u64 + 3u64 + MANNEQUIN_DEFAULT_DESCRIPTION_KEY.len()).to_i64()
     buf[1u64] = buf[1u64] | 0xFCu8
-    let .Some(d_def) = decode_mannequin_description(buf[0u64..n_def.to_u64()]) else { assert false; return }
+    let .Some(d_def) = decode_mannequin_description(buf[0u64..n_def.to_u64()]) else {
+            assert false
+            return
+        }
     assert d_def.present && d_def.is_default && d_def.total_bytes == 3u32
     assert d_def.text == "NPC" && d_def.translation_key == MANNEQUIN_DEFAULT_DESCRIPTION_KEY
 
@@ -2218,7 +2317,10 @@ test "issue_1209_mannequin_description_codec_and_sim_host" {
         present: true, is_default: false, total_bytes: 4099u32, text: max_text.clone(), translation_key: max_key.clone(),
     })
     assert n_max == 1290i64
-    let .Some(d_max) = decode_mannequin_description(buf) else { assert false; return }
+    let .Some(d_max) = decode_mannequin_description(buf) else {
+            assert false
+            return
+        }
     assert d_max.present && !d_max.is_default && d_max.total_bytes == 4099u32
     assert d_max.text == max_text && d_max.translation_key == max_key
 
@@ -2304,9 +2406,15 @@ test "issue_1209_mannequin_description_codec_and_sim_host" {
     sim_set_mannequin_description(s, m_a, mannequin_description_absent())
     sim_set_mannequin_description(s, m_b, def)
     provide { SimHost(s) } {
-        let .Some(ga) = WorldRead.mannequin_description(m_a) else { assert false; return }
+        let .Some(ga) = WorldRead.mannequin_description(m_a) else {
+            assert false
+            return
+        }
         assert !ga.present && !ga.is_default && ga.total_bytes == 0u32 && ga.text == ""
-        let .Some(gb) = WorldRead.mannequin_description(m_b) else { assert false; return }
+        let .Some(gb) = WorldRead.mannequin_description(m_b) else {
+            assert false
+            return
+        }
         assert gb.present && gb.is_default && gb.total_bytes == 3u32 && gb.text == "NPC"
         assert gb.translation_key == MANNEQUIN_DEFAULT_DESCRIPTION_KEY
     }
@@ -2314,14 +2422,20 @@ test "issue_1209_mannequin_description_codec_and_sim_host" {
     // Empty, custom, and truncated updates.
     sim_set_mannequin_description(s, m_a, emp)
     provide { SimHost(s) } {
-        let .Some(ge) = WorldRead.mannequin_description(m_a) else { assert false; return }
+        let .Some(ge) = WorldRead.mannequin_description(m_a) else {
+            assert false
+            return
+        }
         assert ge.present && !ge.is_default && ge.total_bytes == 0u32 && ge.text == ""
     }
     sim_set_mannequin_description(s, m_a, MannequinDescription {
         present: true, is_default: false, total_bytes: 0u32, text: "Merchant", translation_key: "npc.merchant",
     })
     provide { SimHost(s) } {
-        let .Some(gc) = WorldRead.mannequin_description(m_a) else { assert false; return }
+        let .Some(gc) = WorldRead.mannequin_description(m_a) else {
+            assert false
+            return
+        }
         assert gc.present && !gc.is_default && gc.total_bytes == 8u32 && gc.text == "Merchant" && gc.translation_key == "npc.merchant"
     }
     let long_s: str = ei_md_make_str(1023u64, 0x61u8, [0xC3u8, 0xA9u8, 0x7Au8])
@@ -2329,7 +2443,10 @@ test "issue_1209_mannequin_description_codec_and_sim_host" {
         present: true, is_default: false, total_bytes: 0u32, text: long_s, translation_key: "",
     })
     provide { SimHost(s) } {
-        let .Some(gt) = WorldRead.mannequin_description(m_a) else { assert false; return }
+        let .Some(gt) = WorldRead.mannequin_description(m_a) else {
+            assert false
+            return
+        }
         assert gt.present && !gt.is_default && gt.text.len() == 1023u64 && gt.total_bytes == 1026u32
     }
 
@@ -2430,7 +2547,10 @@ test "issue_1376_entity_navigation_codec_and_sim_host_parity" {
 
         assert WorldWrite.entity_move_to(zombie, Vec3d { x: -2.2f64, y: 64.9f64, z: 7.1f64 }, 1.0f32)
         let n1: [Vec3i; 4] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 4]
-        let .Some(mv) = WorldRead.entity_navigation(zombie, mut n1) else { assert false; return }
+        let .Some(mv) = WorldRead.entity_navigation(zombie, mut n1) else {
+            assert false
+            return
+        }
         assert mv.has_target && mv.following && mv.reaches_target
         assert mv.target_x == -3i32 && mv.target_y == 64i32 && mv.target_z == 7i32
         assert mv.node_count == 1u32 && mv.next_node == 0u32 && mv.nodes_written == 1u32
@@ -2455,13 +2575,19 @@ test "issue_1376_entity_navigation_codec_and_sim_host_parity" {
     sim_set_entity_no_ai(s, zombie, true)
     provide { SimHost(s) } {
         let big: [Vec3i; 150] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 150]
-        let .Some(g) = WorldRead.entity_navigation(zombie, mut big) else { assert false; return }
+        let .Some(g) = WorldRead.entity_navigation(zombie, mut big) else {
+            assert false
+            return
+        }
         assert g.has_target && g.following && !g.reaches_target
         assert g.node_count == 200u32 && g.next_node == 5u32 && g.nodes_written == 128u32
         assert big[0u64] == Vec3i { x: 0i32, y: 64i32, z: 0i32 }
         assert big[127u64] == Vec3i { x: 127i32, y: 64i32, z: -127i32 }
 
-        let .Some(g0) = WorldRead.entity_navigation(zombie, mut empty_nodes) else { assert false; return }
+        let .Some(g0) = WorldRead.entity_navigation(zombie, mut empty_nodes) else {
+            assert false
+            return
+        }
         assert g0.node_count == 200u32 && g0.nodes_written == 0u32
     }
 
@@ -2554,5 +2680,135 @@ test "issue_1381_sim_entity_owner_and_codec" {
     }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         assert st.ei.owners.lookup(hook.bits) is .None
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ei_placement_zero_alloc(st: SimState, e: ai.EntityId, pt: f32, raw: [u8]) -> (Option<EntityPlacement>, Option<EntityPlacement>) {
+    (sim_entity_placement_locked(st, e, pt), decode_entity_placement(raw))
+}
+
+priv fn ei_placement_eq(a: EntityPlacement, b: EntityPlacement) -> bool {
+    a.dim == b.dim
+        && a.pos[0u64].to_bits() == b.pos[0u64].to_bits()
+        && a.pos[1u64].to_bits() == b.pos[1u64].to_bits()
+        && a.pos[2u64].to_bits() == b.pos[2u64].to_bits()
+        && a.yaw.to_bits() == b.yaw.to_bits()
+        && a.pitch.to_bits() == b.pitch.to_bits()
+        && a.body_yaw.to_bits() == b.body_yaw.to_bits()
+}
+
+test "issue_1442_sim_entity_placement_and_codec" {
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let nan_f: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf_f: f32 = f32.from_bits(0x7F80_0000u32)
+    let ninf_f: f32 = f32.from_bits(0xFF80_0000u32)
+    let neg0_f: f32 = f32.from_bits(0x8000_0000u32)
+    let neg0_d: f64 = f64.from_bits(0x8000_0000_0000_0000u64)
+    let nan_d: f64 = f64.from_bits(0x7FF8_0000_0000_0000u64)
+
+    assert sanitize_entity_placement_partial_tick(nan_f) is .None
+    assert sanitize_entity_placement_partial_tick(inf_f) is .None
+    assert sanitize_entity_placement_partial_tick(ninf_f) is .None
+    assert sanitize_entity_placement_partial_tick(-0.5f32) == .Some(0.0f32)
+    assert sanitize_entity_placement_partial_tick(neg0_f).unwrap_or(1.0f32).to_bits() == 0u32
+    assert sanitize_entity_placement_partial_tick(0.25f32) == .Some(0.25f32)
+    assert sanitize_entity_placement_partial_tick(1.5f32) == .Some(1.0f32)
+
+    let gen0: ai.EntityId = ai.EntityId { bits: 7u64 }
+    let cart: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        cart = WorldWrite.spawn_entity(1u32, -1i32, Vec3d { x: 10.0f64, y: 64.0f64, z: -20.0f64 }, 0.5f32, 0.7f32, 1.0f32)
+        assert !ai.EntityId.is_null(cart)
+        assert WorldRead.entity_placement(ai.ENTITY_NULL, 0.5f32) is .None
+        assert WorldRead.entity_placement(gen0, 0.5f32) is .None
+        assert WorldRead.entity_placement(cart, nan_f) is .None
+        assert WorldRead.entity_placement(cart, inf_f) is .None
+        let .Some(base) = WorldRead.entity_placement(cart, 0.5f32) else {
+            assert false
+            return
+        }
+        assert ei_placement_eq(base, EntityPlacement {
+            dim: -1i32, pos: [10.0f64, 64.0f64, -20.0f64], yaw: 0.0f32, pitch: 0.0f32, body_yaw: 0.0f32,
+        })
+    }
+
+    // Span interpolation including shortest-angle wrap across +-180 and clamping.
+    let prev: EntityPlacement = EntityPlacement {
+        dim: 0i32, pos: [0.0f64, 60.0f64, 10.0f64], yaw: 170.0f32, pitch: -10.0f32, body_yaw: 160.0f32,
+    }
+    let curr: EntityPlacement = EntityPlacement {
+        dim: 0i32, pos: [4.0f64, 62.0f64, 14.0f64], yaw: -170.0f32, pitch: 10.0f32, body_yaw: 180.0f32,
+    }
+    sim_set_entity_placement_span(s, cart, prev, curr)
+    provide { SimHost(s) } {
+        let .Some(p0) = WorldRead.entity_placement(cart, -2.0f32) else {
+            assert false
+            return
+        }
+        assert ei_placement_eq(p0, prev)
+        let .Some(p1) = WorldRead.entity_placement(cart, 2.0f32) else {
+            assert false
+            return
+        }
+        assert ei_placement_eq(p1, curr)
+        let .Some(pm) = WorldRead.entity_placement(cart, 0.5f32) else {
+            assert false
+            return
+        }
+        assert ei_placement_eq(pm, EntityPlacement {
+            dim: 0i32, pos: [2.0f64, 61.0f64, 12.0f64], yaw: 180.0f32, pitch: 0.0f32, body_yaw: 170.0f32,
+        })
+    }
+
+    // Codec round-trip, -0.0 folding, non-finite rejection, and zero-alloc check.
+    let raw_in: EntityPlacement = EntityPlacement {
+        dim: 1i32, pos: [neg0_d, 12.5f64, -3.25f64], yaw: neg0_f, pitch: -15.5f32, body_yaw: 42.0f32,
+    }
+    let want: EntityPlacement = EntityPlacement {
+        dim: 1i32, pos: [0.0f64, 12.5f64, -3.25f64], yaw: 0.0f32, pitch: -15.5f32, body_yaw: 42.0f32,
+    }
+    let buf: [u8; 41] = [0u8; 41]
+    assert !encode_entity_placement_resp(raw_in, mut buf[0u64..40u64])
+    assert encode_entity_placement_resp(raw_in, mut buf)
+    assert decode_entity_placement(buf[0u64..40u64]) is .None
+    let .Some(dec) = decode_entity_placement(buf) else {
+            assert false
+            return
+        }
+    assert ei_placement_eq(dec, want)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let (a, b) = ei_placement_zero_alloc(st, cart, 1.0f32, buf)
+        assert a is .Some(_)
+        assert b is .Some(_)
+    })
+
+    buf[0u64] = 0u8
+    assert decode_entity_placement(buf) is .None
+    buf[0u64] = 2u8
+    assert decode_entity_placement(buf) is .None
+    buf[0u64] = 1u8
+    wire.put_f64_le(mut buf, 5u64, nan_d)
+    assert decode_entity_placement(buf) is .None
+    assert !encode_entity_placement_resp(EntityPlacement {
+        dim: 0i32, pos: [0.0f64, 0.0f64, 0.0f64], yaw: nan_f, pitch: 0.0f32, body_yaw: 0.0f32,
+    }, mut buf)
+
+    // Fixed override and despawn cleanup.
+    sim_set_entity_placement(s, cart, .Some(want))
+    provide { SimHost(s) } {
+        let .Some(pf) = WorldRead.entity_placement(cart, 0.25f32) else {
+            assert false
+            return
+        }
+        assert ei_placement_eq(pf, want)
+        assert WorldWrite.entity_despawn(cart)
+        assert WorldRead.entity_placement(cart, 1.0f32) is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.ei.placements.lookup(cart.bits) is .None
+        assert st.ei.prev_placements.lookup(cart.bits) is .None
     })
 }

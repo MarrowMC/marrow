@@ -1274,6 +1274,10 @@ pub struct SimEntityInspectState {
     pub eye_heights: Map<u64, f32>
     /// Simulated owning entity IDs (`WorldRead.entity_owner`) keyed by `EntityId.bits`.
     pub owners: Map<u64, ai.EntityId>
+    /// Simulated current-tick `EntityPlacement` overrides (`WorldRead.entity_placement`) keyed by `EntityId.bits`.
+    pub placements: Map<u64, EntityPlacement>
+    /// Simulated previous-tick `EntityPlacement` overrides used to interpolate `WorldRead.entity_placement`.
+    pub prev_placements: Map<u64, EntityPlacement>
     /// Simulated `Block.getId(BlockState)` values for `Display.BlockDisplay` and `FallingBlockEntity` keyed by `EntityId.bits`.
     pub block_states: Map<u64, u32>
     /// Simulated `VillagerInfo` snapshots keyed by `EntityId.bits`.
@@ -1346,6 +1350,8 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         details: Map.new<u64, EntityDetails>(),
         eye_heights: Map.new<u64, f32>(),
         owners: Map.new<u64, ai.EntityId>(),
+        placements: Map.new<u64, EntityPlacement>(),
+        prev_placements: Map.new<u64, EntityPlacement>(),
         block_states: Map.new<u64, u32>(),
         villager_info: Map.new<u64, VillagerInfo>(),
         villager_restock: Map.new<u64, VillagerRestock>(),
@@ -1434,6 +1440,178 @@ pub fn sim_entity_owner_locked(st: SimState, entity: ai.EntityId) -> Option<ai.E
         return .Some(owner)
     }
     .None
+}
+
+/// Wire byte length of an `OP_WR_ENTITY_PLACEMENT` request (`entity: u64`, `partial_tick: f32` LE).
+pub const ENTITY_PLACEMENT_REQ_WIRE_BYTES: u64 = 12u64
+
+/// Wire byte length of a present `OP_WR_ENTITY_PLACEMENT` response
+/// (`present: u8`, `dim: i32`, `pos: [f64; 3]`, `yaw: f32`, `pitch: f32`, `body_yaw: f32` LE).
+pub const ENTITY_PLACEMENT_RESP_WIRE_BYTES: u64 = 41u64
+
+/// Interpolated side-local placement of an entity returned by `WorldRead.entity_placement`.
+@derive(Copy)
+pub struct EntityPlacement {
+    /// Dimension ID containing the entity on the calling side.
+    pub dim: i32
+    /// Interpolated feet position `[x, y, z]` in blocks (`-0.0` folded to `+0.0`).
+    pub pos: [f64; 3]
+    /// Interpolated look yaw in degrees (`Entity.getViewYRot(partial_tick)`, `-0.0` folded to `+0.0`).
+    pub yaw: f32
+    /// Interpolated look pitch in degrees, negative when looking up (`-0.0` folded to `+0.0`).
+    pub pitch: f32
+    /// Interpolated body yaw in degrees; equals `yaw` for non-living entities (`-0.0` folded to `+0.0`).
+    pub body_yaw: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ep_norm_f32(v: f32) -> f32 {
+    if v == 0.0f32 { 0.0f32 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ep_norm_f64(v: f64) -> f64 {
+    if v == 0.0f64 { 0.0f64 } else { v }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ep_wrap_degrees(deg: f32) -> f32 {
+    let d: f32 = deg % 360.0f32
+    if d >= 180.0f32 {
+        d - 360.0f32
+    } else if d < -180.0f32 {
+        d + 360.0f32
+    } else {
+        d
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ep_rot_lerp(pt: f32, a: f32, b: f32) -> f32 {
+    a + pt * ep_wrap_degrees(b - a)
+}
+
+/// Validates and clamps a `WorldRead.entity_placement` `partial_tick` to `[0.0, 1.0]`.
+/// Returns `.None` for `NaN` or infinite values, and folds `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn sanitize_entity_placement_partial_tick(partial_tick: f32) -> Option<f32> {
+    if !std.f32.is_finite(partial_tick) {
+        return .None
+    }
+    if partial_tick <= 0.0f32 {
+        .Some(0.0f32)
+    } else if partial_tick >= 1.0f32 {
+        .Some(1.0f32)
+    } else {
+        .Some(partial_tick)
+    }
+}
+
+/// Validates that all floating-point fields of `p` are finite and folds `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn normalize_entity_placement(p: EntityPlacement) -> Option<EntityPlacement> {
+    if !std.f64.is_finite(p.pos[0u64])
+        || !std.f64.is_finite(p.pos[1u64])
+        || !std.f64.is_finite(p.pos[2u64])
+        || !std.f32.is_finite(p.yaw)
+        || !std.f32.is_finite(p.pitch)
+        || !std.f32.is_finite(p.body_yaw)
+    {
+        return .None
+    }
+    .Some(EntityPlacement {
+        dim: p.dim,
+        pos: [ep_norm_f64(p.pos[0u64]), ep_norm_f64(p.pos[1u64]), ep_norm_f64(p.pos[2u64])],
+        yaw: ep_norm_f32(p.yaw),
+        pitch: ep_norm_f32(p.pitch),
+        body_yaw: ep_norm_f32(p.body_yaw),
+    })
+}
+
+/// Encodes a present 41-byte little-endian `OP_WR_ENTITY_PLACEMENT` response into `dst`.
+/// Returns `false` when `dst` is shorter than `ENTITY_PLACEMENT_RESP_WIRE_BYTES` or `p` is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_placement_resp(p: EntityPlacement, mut dst: [u8]) -> bool {
+    if dst.len() < ENTITY_PLACEMENT_RESP_WIRE_BYTES {
+        return false
+    }
+    let .Some(norm) = normalize_entity_placement(p) else {
+        return false
+    }
+    dst[0u64] = 1u8
+    wire.put_i32_le(mut dst, 1u64, norm.dim)
+    wire.put_f64_le(mut dst, 5u64, norm.pos[0u64])
+    wire.put_f64_le(mut dst, 13u64, norm.pos[1u64])
+    wire.put_f64_le(mut dst, 21u64, norm.pos[2u64])
+    wire.put_u32_le(mut dst, 29u64, norm.yaw.to_bits())
+    wire.put_u32_le(mut dst, 33u64, norm.pitch.to_bits())
+    wire.put_u32_le(mut dst, 37u64, norm.body_yaw.to_bits())
+    true
+}
+
+/// Decodes a present 41-byte little-endian `OP_WR_ENTITY_PLACEMENT` response.
+/// Returns `.None` when short, `present != 1`, or any decoded float is non-finite.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_placement(raw: [u8]) -> Option<EntityPlacement> {
+    if raw.len() < ENTITY_PLACEMENT_RESP_WIRE_BYTES || raw[0u64] != 1u8 {
+        return .None
+    }
+    normalize_entity_placement(EntityPlacement {
+        dim: wire.get_i32_le(raw, 1u64),
+        pos: [
+            wire.get_f64_le(raw, 5u64),
+            wire.get_f64_le(raw, 13u64),
+            wire.get_f64_le(raw, 21u64),
+        ],
+        yaw: f32.from_bits(wire.get_u32_le(raw, 29u64)),
+        pitch: f32.from_bits(wire.get_u32_le(raw, 33u64)),
+        body_yaw: f32.from_bits(wire.get_u32_le(raw, 37u64)),
+    })
+}
+
+/// Reads the simulated interpolated placement of `entity` (`WorldRead.entity_placement`) from a
+/// locked `SimState`. Uses an explicit `sim_set_entity_placement` / `sim_set_entity_placement_span`
+/// override first, then falls back to the live `st.entities` pose with `body_yaw == yaw`.
+/// Returns `.None` for null/unknown/removed entities or non-finite `partial_tick`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_placement_locked(st: SimState, entity: ai.EntityId, partial_tick: f32) -> Option<EntityPlacement> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let .Some(pt) = sanitize_entity_placement_partial_tick(partial_tick) else { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    if st.ei.placements.lookup(resolved.bits) is .Some(curr) {
+        if pt < 1.0f32 {
+            if st.ei.prev_placements.lookup(resolved.bits) is .Some(prev) {
+                if prev.dim == curr.dim {
+                    let ptd: f64 = pt.to_f64()
+                    return normalize_entity_placement(EntityPlacement {
+                        dim: curr.dim,
+                        pos: [
+                            prev.pos[0u64] + ptd * (curr.pos[0u64] - prev.pos[0u64]),
+                            prev.pos[1u64] + ptd * (curr.pos[1u64] - prev.pos[1u64]),
+                            prev.pos[2u64] + ptd * (curr.pos[2u64] - prev.pos[2u64]),
+                        ],
+                        yaw: ep_rot_lerp(pt, prev.yaw, curr.yaw),
+                        pitch: prev.pitch + pt * (curr.pitch - prev.pitch),
+                        body_yaw: ep_rot_lerp(pt, prev.body_yaw, curr.body_yaw),
+                    })
+                }
+            }
+        }
+        return normalize_entity_placement(curr)
+    }
+    let .Some(idx) = ai.EntityWorld.index_of(st.entities, resolved) else {
+        return .None
+    }
+    let i: u64 = idx.to_u64()
+    let yaw: f32 = st.entities.yaw[i]
+    normalize_entity_placement(EntityPlacement {
+        dim: st.entities.dim[i],
+        pos: [st.entities.px[i], st.entities.py[i], st.entities.pz[i]],
+        yaw: yaw,
+        pitch: st.entities.pitch[i],
+        body_yaw: yaw,
+    })
 }
 
 /// Normalizes a candidate entity eye height in blocks, returning `.None` for non-finite or
@@ -1770,6 +1948,56 @@ pub fn sim_set_entity_owner(
             .Some(o) => { st.ei.owners.insert(resolved.bits, o) },
             .None => { let _ = st.ei.owners.remove(resolved.bits) },
         }
+    })
+}
+
+/// Sets or clears a fixed simulated `EntityPlacement` override for `entity` on `s`.
+/// Passing `.None` or a non-finite placement clears any stored override and previous-tick span.
+pub fn sim_set_entity_placement(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    placement: Option<EntityPlacement>,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let clean: Option<EntityPlacement> = match placement {
+        .Some(p) => normalize_entity_placement(p),
+        .None => .None,
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let _ = st.ei.prev_placements.remove(resolved.bits)
+        match clean {
+            .Some(p) => { st.ei.placements.insert(resolved.bits, p) },
+            .None => { let _ = st.ei.placements.remove(resolved.bits) },
+        }
+    })
+}
+
+/// Sets a previous-to-current tick `EntityPlacement` span for `entity` on `s` so
+/// `WorldRead.entity_placement` interpolates across `partial_tick` in `SimHost`.
+/// Ignores null handles; clears any stored span if either endpoint is non-finite.
+pub fn sim_set_entity_placement_span(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    prev: EntityPlacement,
+    curr: EntityPlacement,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let np: Option<EntityPlacement> = normalize_entity_placement(prev)
+    let nc: Option<EntityPlacement> = normalize_entity_placement(curr)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        if np is .Some(p0) {
+            if nc is .Some(p1) {
+                st.ei.prev_placements.insert(resolved.bits, p0)
+                st.ei.placements.insert(resolved.bits, p1)
+                return
+            }
+        }
+        let _ = st.ei.prev_placements.remove(resolved.bits)
+        let _ = st.ei.placements.remove(resolved.bits)
     })
 }
 

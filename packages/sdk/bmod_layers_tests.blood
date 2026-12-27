@@ -2012,6 +2012,35 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !(lim == 999i32 && rc == 999i32))
             mock_finish(lm, 1u64)
         },
+        0x07D3u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() != ENTITY_PLACEMENT_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let low: u64 = wire.get_u64_le(in_bytes, 0u64) & 0xFFFF_FFFFu64
+            let pt: f32 = f32.from_bits(wire.get_u32_le(in_bytes, 8u64))
+            if low == 1u64 {
+                let p: EntityPlacement = EntityPlacement {
+                    dim: -1i32, pos: [1.0f64 + pt.to_f64(), 64.0f64, -2.5f64],
+                    yaw: 90.0f32, pitch: -5.0f32, body_yaw: 45.0f32,
+                }
+                let _ = encode_entity_placement_resp(p, mut out)
+                return mock_finish(lm, 41u64)
+            }
+            if low == 2u64 {
+                out[0u64] = 2u8
+                return mock_finish(lm, 41u64)
+            }
+            if low == 3u64 {
+                out[0u64] = 1u8
+                return mock_finish(lm, 40u64)
+            }
+            if low == 4u64 {
+                out[0u64] = 1u8
+                wire.put_u32_le(mut out, 29u64, 0x7FC0_0000u32)
+                return mock_finish(lm, 41u64)
+            }
+            out[0u64] = 0u8
+            mock_finish(lm, 1u64)
+        },
         0x08BCu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -11380,6 +11409,68 @@ test "issue_1394_bmod_villager_offers_wire_and_gates" {
             let buf: [u8; 16] = [0u8; 16]
             assert WorldWrite.villager_roll_offers(eid, 2u8, mut buf) == -1i64
             assert !WorldWrite.villager_set_offers(eid, "{}")
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+test "issue_1442_bmod_entity_placement_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_ww: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 1u64 }
+    let nan_f: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf_f: f32 = f32.from_bits(0x7F80_0000u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
+            let .Some(p) = WorldRead.entity_placement(e1, 0.5f32) else {
+                assert false
+                return
+            }
+            assert p.dim == -1i32
+            assert p.pos[0u64] == 1.5f64 && p.pos[1u64] == 64.0f64 && p.pos[2u64] == -2.5f64
+            assert p.yaw == 90.0f32 && p.pitch == -5.0f32 && p.body_yaw == 45.0f32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_PLACEMENT)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == ENTITY_PLACEMENT_REQ_WIRE_BYTES
+            assert wire.get_u64_le(req.view_of(), 0u64) == e1.bits
+            assert f32.from_bits(wire.get_u32_le(req.view_of(), 8u64)) == 0.5f32
+
+            let .Some(pc) = WorldRead.entity_placement(e1, 3.0f32) else {
+                assert false
+                return
+            }
+            assert pc.pos[0u64] == 2.0f64
+            let .Some(pn) = WorldRead.entity_placement(e1, -1.0f32) else {
+                assert false
+                return
+            }
+            assert pn.pos[0u64] == 1.0f64
+
+            for bad in 2u64..=5u64 {
+                assert WorldRead.entity_placement(ai.EntityId { bits: (1u64 << 32u64) | bad }, 0.5f32) is .None
+            }
+
+            let before: u64 = mock_call_count(s)
+            assert WorldRead.entity_placement(ai.ENTITY_NULL, 0.5f32) is .None
+            assert WorldRead.entity_placement(ai.EntityId { bits: 1u64 }, 0.5f32) is .None
+            assert WorldRead.entity_placement(e1, nan_f) is .None
+            assert WorldRead.entity_placement(e1, inf_f) is .None
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx_wr.vtable_addr, host_ctx: ctx_wr.host_ctx, mod_slot: 220u32, granted_caps: ctx_wr.granted_caps }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c_deny) } {
+            assert WorldRead.entity_placement(e1, 0.5f32) is .None
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_ww) } {
+            assert WorldRead.entity_placement(e1, 0.5f32) is .None
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
+            assert WorldRead.entity_placement(e1, 0.5f32) is .None
         }
         assert mock_call_count(s) == before_no
     }

@@ -1345,6 +1345,140 @@ public final class Mc264EntityInspect {
     }
 
     /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_PLACEMENT}
+     * ({@code WorldRead.entity_placement}) on the calling side only: server thread reads the
+     * server's {@link Entity}; client thread reads {@code Minecraft.getInstance().level}'s client
+     * copy via {@link Mc264BiomeClimate#clientEntityOnClientThread(int)} without ever falling back
+     * to the server entity (even in singleplayer), loading client classes on a dedicated server,
+     * using reflection, or loading chunks.
+     *
+     * <p>Returns {@code -1} on malformed/undersized buffers, {@code 1} with {@code out[0] == 0}
+     * when absent/invalid/removed/off-thread, when {@code partial_tick} or any output coordinate
+     * is non-finite, or when the server is stopping/stopped, or {@code 41} with
+     * {@code out[0] == 1} and {@code dim:i32, x/y/z:f64, yaw/pitch/body_yaw:f32} (LE).
+     */
+    static int syncEntityPlacement(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_PLACEMENT_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_PLACEMENT_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ENTITY_PLACEMENT_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_PLACEMENT_RESP_BYTES) {
+            return -1;
+        }
+        long rawId = PlayerOpsCodec.le64(in, 0);
+        long gen = rawId >>> 32;
+        int lowId = (int) rawId;
+        float partialTick = Float.intBitsToFloat(PlayerOpsCodec.le32(in, 8));
+        if (rawId == 0L || gen == 0L || lowId == 0 || !Float.isFinite(partialTick)) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity e;
+        if (srv != null && srv.isSameThread()) {
+            if (adapter == null || adapter.isServerStoppingOrStopped()
+                || (gen != 1L && gen != EntityAliasCodec.TRANSIENT_ENTITY_GEN)) {
+                out[0] = 0;
+                return 1;
+            }
+            e = adapter.resolveTargetEntity(srv, rawId, lowId);
+            if (e == null || e.level() == null || e.level().isClientSide()) {
+                out[0] = 0;
+                return 1;
+            }
+        } else {
+            if (gen != 1L || adapter == null) {
+                out[0] = 0;
+                return 1;
+            }
+            HostCoreRuntime rt = adapter.hostRuntime();
+            if (rt == null || rt.isDedicatedServer()) {
+                out[0] = 0;
+                return 1;
+            }
+            e = Mc264BiomeClimate.clientEntityOnClientThread(lowId);
+            if (e == null || e.level() == null || !e.level().isClientSide()) {
+                out[0] = 0;
+                return 1;
+            }
+        }
+        return encodeEntityPlacement(e, partialTick, out);
+    }
+
+    /**
+     * Matches Minecraft {@code 26.4.1} {@code LivingEntityRenderer.solveBodyRot}: interpolates
+     * {@code yBodyRotO -> yBodyRot} via {@link Mth#rotLerp}, or clamps against a ridden
+     * {@link LivingEntity}'s interpolated body yaw within {@code [-85, 85]} degrees with the
+     * vanilla {@code 0.2f} pull beyond {@code 50} degrees.
+     */
+    static float solveLivingBodyRot(LivingEntity living, float headRot, float partialTick) {
+        if (living.getVehicle() instanceof LivingEntity vehicle) {
+            float bodyRot = partialTick == 1.0f
+                ? vehicle.yBodyRot
+                : Mth.rotLerp(partialTick, vehicle.yBodyRotO, vehicle.yBodyRot);
+            float diff = Math.clamp(Mth.wrapDegrees(headRot - bodyRot), -85.0f, 85.0f);
+            bodyRot = headRot - diff;
+            if (Math.abs(diff) > 50.0f) {
+                bodyRot += diff * 0.2f;
+            }
+            return bodyRot;
+        }
+        return partialTick == 1.0f
+            ? living.yBodyRot
+            : Mth.rotLerp(partialTick, living.yBodyRotO, living.yBodyRot);
+    }
+
+    /**
+     * Encodes {@code e}'s interpolated placement at {@code partialTick} (clamped to
+     * {@code [0.0, 1.0]}) using the same interpolation as {@code 26.4.1}
+     * {@code EntityRenderer.extractRenderState} ({@code xOld/yOld/zOld -> getX/getY/getZ}) and
+     * {@code LivingEntityRenderer.extractRenderState} ({@code getViewYRot}, {@code getViewXRot},
+     * {@link #solveLivingBodyRot}). Non-living entities report {@code body_yaw == yaw}.
+     */
+    static int encodeEntityPlacement(Entity e, float partialTick, byte[] out) {
+        if (e == null || e.isRemoved() || e.level() == null || !Float.isFinite(partialTick)) {
+            out[0] = 0;
+            return 1;
+        }
+        float pt = Math.clamp(partialTick, 0.0f, 1.0f);
+        if (pt == 0.0f) {
+            pt = 0.0f;
+        }
+        double x = pt == 1.0f ? e.getX() : Mth.lerp((double) pt, e.xOld, e.getX());
+        double y = pt == 1.0f ? e.getY() : Mth.lerp((double) pt, e.yOld, e.getY());
+        double z = pt == 1.0f ? e.getZ() : Mth.lerp((double) pt, e.zOld, e.getZ());
+        float yaw = e.getViewYRot(pt);
+        float pitch = e.getViewXRot(pt);
+        float bodyYaw = e instanceof LivingEntity living ? solveLivingBodyRot(living, yaw, pt) : yaw;
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+            || !Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(bodyYaw)) {
+            out[0] = 0;
+            return 1;
+        }
+        if (x == 0.0) x = 0.0;
+        if (y == 0.0) y = 0.0;
+        if (z == 0.0) z = 0.0;
+        if (yaw == 0.0f) yaw = 0.0f;
+        if (pitch == 0.0f) pitch = 0.0f;
+        if (bodyYaw == 0.0f) bodyYaw = 0.0f;
+        int dim = Mc264Adapter.dimensionId(e.level());
+        out[0] = 1;
+        PlayerOpsCodec.putLe32(out, 1, dim);
+        PlayerOpsCodec.putLe64(out, 5, Double.doubleToRawLongBits(x));
+        PlayerOpsCodec.putLe64(out, 13, Double.doubleToRawLongBits(y));
+        PlayerOpsCodec.putLe64(out, 21, Double.doubleToRawLongBits(z));
+        PlayerOpsCodec.putLe32(out, 29, Float.floatToRawIntBits(yaw));
+        PlayerOpsCodec.putLe32(out, 33, Float.floatToRawIntBits(pitch));
+        PlayerOpsCodec.putLe32(out, 37, Float.floatToRawIntBits(bodyYaw));
+        return CombatEntityCodec.ENTITY_PLACEMENT_RESP_BYTES;
+    }
+
+    /**
      * Handles {@link PlayerOpsCodec#SYNC_OP_ENTITY_BLOCK_STATE} ({@code WorldRead.entity_block_state})
      * on either the server thread or the client thread (never loading client classes on a dedicated
      * server). Returns {@code -1} on malformed buffers or insufficient {@code outCap}, {@code 1}

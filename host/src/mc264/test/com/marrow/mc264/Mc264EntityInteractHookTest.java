@@ -1133,6 +1133,163 @@ public final class Mc264EntityInteractHookTest {
                     }
                 }
 
+                // #1442: SYNC_OP_ENTITY_PLACEMENT (539) side-local routing, interpolation, and body_yaw.
+                {
+                    int opPl = com.marrow.hostcore.CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT;
+                    byte[] plIn = new byte[12];
+                    byte[] plOut = new byte[41];
+                    net.minecraft.world.entity.item.PrimedTnt srvCart = alloc(net.minecraft.world.entity.item.PrimedTnt.class);
+                    setField(srvCart, Entity.class, "level", serverLevel);
+                    setField(srvCart, Entity.class, "position", new net.minecraft.world.phys.Vec3(10.0, 64.0, -20.0));
+                    srvCart.xOld = 6.0;
+                    srvCart.yOld = 60.0;
+                    srvCart.zOld = -24.0;
+                    srvCart.xo = 999.0; // must use xOld, matching EntityRenderer.extractRenderState
+                    setField(srvCart, Entity.class, "yRot", -170.0f);
+                    srvCart.yRotO = 170.0f;
+                    setField(srvCart, Entity.class, "xRot", 10.0f);
+                    srvCart.xRotO = -10.0f;
+                    srvCart.setId(401);
+                    serverLevel.entitiesById.put(401, srvCart);
+
+                    // LivingEntity with distinct head yaw and body yaw, plus ridden LivingEntity clamping.
+                    net.minecraft.world.entity.monster.zombie.Zombie srvMob = alloc(net.minecraft.world.entity.monster.zombie.Zombie.class);
+                    setField(srvMob, Entity.class, "level", serverLevel);
+                    setField(srvMob, Entity.class, "position", new net.minecraft.world.phys.Vec3(2.0, 70.0, 4.0));
+                    srvMob.xOld = 0.0;
+                    srvMob.yOld = 70.0;
+                    srvMob.zOld = 4.0;
+                    srvMob.yHeadRotO = 10.0f;
+                    srvMob.yHeadRot = 30.0f;
+                    srvMob.yBodyRotO = 100.0f;
+                    srvMob.yBodyRot = 120.0f;
+                    setField(srvMob, Entity.class, "xRot", -20.0f);
+                    srvMob.xRotO = -10.0f;
+                    srvMob.setId(402);
+                    serverLevel.entitiesById.put(402, srvMob);
+
+                    // Distinct client-side copy (isClientSide = true) at a different position.
+                    Level fakeCliLevel = alloc(net.minecraft.client.multiplayer.ClientLevel.class);
+                    setField(fakeCliLevel, Level.class, "isClientSide", true);
+                    setField(fakeCliLevel, Level.class, "dimension", Level.OVERWORLD);
+                    net.minecraft.world.entity.item.PrimedTnt cliCart = alloc(net.minecraft.world.entity.item.PrimedTnt.class);
+                    setField(cliCart, Entity.class, "level", fakeCliLevel);
+                    setField(cliCart, Entity.class, "position", new net.minecraft.world.phys.Vec3(9.2, 64.0, -20.0));
+                    cliCart.xOld = 8.4;
+                    cliCart.yOld = 64.0;
+                    cliCart.zOld = -20.0;
+                    setField(cliCart, Entity.class, "yRot", 40.0f);
+                    cliCart.yRotO = 20.0f;
+                    setField(cliCart, Entity.class, "xRot", 0.0f);
+                    cliCart.xRotO = 0.0f;
+                    cliCart.setId(401);
+
+                    java.lang.reflect.Field srvThreadFieldPl = MinecraftServer.class.getDeclaredField("serverThread");
+                    srvThreadFieldPl.setAccessible(true);
+                    Object prevSrvThreadPl = srvThreadFieldPl.get(fakeSrv);
+                    Object prevClPl = clField.get(null);
+                    boolean[] onCliPl = { true };
+                    int[] cliCallsPl = { 0 };
+                    Path cliTmpPl = Files.createDirectories(tmp.resolve("client-placement"));
+                    HostCoreRuntime cliRtPl = new HostCoreRuntime(mod, cliTmpPl, HostAbi.MC_26_4_1, true, false, false);
+                    try {
+                        setField(fakeSrv, MinecraftServer.class, "serverThread", Thread.currentThread());
+                        // Non-living server entity at pt=0.5 uses xOld and rotLerp, body_yaw == yaw.
+                        PlayerOpsCodec.putLe64(plIn, 0, Mc264Adapter.liveEntityId(401));
+                        PlayerOpsCodec.putLe32(plIn, 8, Float.floatToRawIntBits(0.5f));
+                        checkEq(41, Mc264EntityCombat.handleSyncCall(fakeSrv, adapter, opPl, plIn, 12, plOut, 41),
+                            "i1442: server non-living hit");
+                        checkEq((byte) 1, plOut[0], "i1442: present");
+                        check(Double.longBitsToDouble(PlayerOpsCodec.le64(plOut, 5)) == 8.0, "i1442: x uses xOld");
+                        check(Double.longBitsToDouble(PlayerOpsCodec.le64(plOut, 13)) == 62.0, "i1442: y lerp");
+                        check(Double.longBitsToDouble(PlayerOpsCodec.le64(plOut, 21)) == -22.0, "i1442: z lerp");
+                        check(Float.intBitsToFloat(PlayerOpsCodec.le32(plOut, 29)) == 180.0f, "i1442: yaw rotLerp");
+                        check(Float.intBitsToFloat(PlayerOpsCodec.le32(plOut, 33)) == 0.0f, "i1442: pitch lerp");
+                        check(Float.intBitsToFloat(PlayerOpsCodec.le32(plOut, 37)) == 180.0f, "i1442: non-living body_yaw == yaw");
+
+                        // LivingEntity at pt=0.5: yaw=yHeadRot lerp (20), body_yaw=yBodyRot lerp (110).
+                        PlayerOpsCodec.putLe64(plIn, 0, Mc264Adapter.liveEntityId(402));
+                        PlayerOpsCodec.putLe32(plIn, 8, Float.floatToRawIntBits(0.5f));
+                        checkEq(41, Mc264EntityInspect.syncEntityPlacement(fakeSrv, adapter, plIn, 12, plOut, 41),
+                            "i1442: server living hit");
+                        check(Float.intBitsToFloat(PlayerOpsCodec.le32(plOut, 29)) == 20.0f, "i1442: living head yaw");
+                        check(Float.intBitsToFloat(PlayerOpsCodec.le32(plOut, 33)) == -15.0f, "i1442: living pitch");
+                        check(Float.intBitsToFloat(PlayerOpsCodec.le32(plOut, 37)) == 110.0f, "i1442: living body_yaw");
+
+                        // Clamping pt > 1.0 gives exact end-of-tick; NaN returns absent.
+                        PlayerOpsCodec.putLe32(plIn, 8, Float.floatToRawIntBits(2.5f));
+                        checkEq(41, Mc264EntityInspect.syncEntityPlacement(fakeSrv, adapter, plIn, 12, plOut, 41),
+                            "i1442: clamped pt=2.5");
+                        check(Double.longBitsToDouble(PlayerOpsCodec.le64(plOut, 5)) == 2.0, "i1442: clamped x");
+                        check(Float.intBitsToFloat(PlayerOpsCodec.le32(plOut, 37)) == 120.0f, "i1442: clamped body_yaw");
+                        PlayerOpsCodec.putLe32(plIn, 8, Float.floatToRawIntBits(Float.NaN));
+                        checkEq(1, Mc264EntityInspect.syncEntityPlacement(fakeSrv, adapter, plIn, 12, plOut, 41),
+                            "i1442: NaN pt absent");
+
+                        // Ridden LivingEntity clamping matches LivingEntityRenderer.solveBodyRot.
+                        net.minecraft.world.entity.monster.zombie.Zombie mount = alloc(net.minecraft.world.entity.monster.zombie.Zombie.class);
+                        mount.yBodyRotO = 0.0f;
+                        mount.yBodyRot = 0.0f;
+                        setField(srvMob, Entity.class, "vehicle", mount);
+                        float solved = Mc264EntityInspect.solveLivingBodyRot(srvMob, 100.0f, 1.0f);
+                        // diff = clamp(100 - 0, -85, 85) = 85; body = 100 - 85 + 85*0.2 = 32.0
+                        check(Math.abs(solved - 32.0f) < 1e-4f, "i1442: ridden solveBodyRot=" + solved);
+                        setField(srvMob, Entity.class, "vehicle", null);
+
+                        // Client thread in singleplayer reads client copy ONLY, never falling back to server entity 402.
+                        Mc264BiomeClimate.setClientLookup(new Mc264BiomeClimate.ClientLookup() {
+                            @Override public boolean isClientThread() { return onCliPl[0]; }
+                            @Override public Level clientLevelForDim(int dim) { return null; }
+                            @Override public Entity clientEntityById(int mcId) {
+                                cliCallsPl[0]++;
+                                return mcId == 401 ? cliCart : null;
+                            }
+                            @Override public int[] sampleBlendedBiomeColors(int dim, net.minecraft.core.BlockPos pos) { return null; }
+                            @Override public boolean isNearLocalPlayer(int dim, int x, int y, int z, double maxDistSq) { return false; }
+                        });
+                        setField(fakeSrv, MinecraftServer.class, "serverThread", new Thread("other-server-pl"));
+                        Mc264Adapter cliAdPl = alloc(Mc264Adapter.class);
+                        setField(cliAdPl, Mc264Adapter.class, "runtime", cliRtPl);
+
+                        PlayerOpsCodec.putLe64(plIn, 0, Mc264Adapter.liveEntityId(401));
+                        PlayerOpsCodec.putLe32(plIn, 8, Float.floatToRawIntBits(0.5f));
+                        checkEq(41, Mc264EntityCombat.handleSyncCall(fakeSrv, cliAdPl, opPl, plIn, 12, plOut, 41),
+                            "i1442: client copy hit");
+                        check(Math.abs(Double.longBitsToDouble(PlayerOpsCodec.le64(plOut, 5)) - 8.8) < 1e-9,
+                            "i1442: client copy x (not server 8.0)");
+                        check(Float.intBitsToFloat(PlayerOpsCodec.le32(plOut, 29)) == 30.0f, "i1442: client copy yaw");
+
+                        // 402 exists on server only -> client hook MUST get absent (no fallback).
+                        PlayerOpsCodec.putLe64(plIn, 0, Mc264Adapter.liveEntityId(402));
+                        checkEq(1, Mc264EntityInspect.syncEntityPlacement(fakeSrv, cliAdPl, plIn, 12, plOut, 41),
+                            "i1442: client hook does not fall back to server entity");
+                        checkEq((byte) 0, plOut[0], "i1442: client miss byte");
+
+                        // Dedicated server off-thread skips client lookup.
+                        int beforeDed = cliCallsPl[0];
+                        PlayerOpsCodec.putLe64(plIn, 0, Mc264Adapter.liveEntityId(401));
+                        checkEq(1, Mc264EntityInspect.syncEntityPlacement(fakeSrv, adapter, plIn, 12, plOut, 41),
+                            "i1442: dedicated server off-thread absent");
+                        checkEq(beforeDed, cliCallsPl[0], "i1442: dedicated server skips client lookup");
+
+                        // Removed client entity returns absent.
+                        setField(cliCart, Entity.class, "removalReason", Entity.RemovalReason.DISCARDED);
+                        checkEq(1, Mc264EntityInspect.syncEntityPlacement(fakeSrv, cliAdPl, plIn, 12, plOut, 41),
+                            "i1442: removed client entity absent");
+
+                        // Off-thread client returns absent.
+                        onCliPl[0] = false;
+                        checkEq(1, Mc264EntityInspect.syncEntityPlacement(fakeSrv, cliAdPl, plIn, 12, plOut, 41),
+                            "i1442: off-thread absent");
+                    } finally {
+                        cliRtPl.shutdown();
+                        clField.set(null, prevClPl);
+                        srvThreadFieldPl.set(fakeSrv, prevSrvThreadPl);
+                        serverLevel.entitiesById.remove(401);
+                        serverLevel.entitiesById.remove(402);
+                    }
+                }
+
                 // #1051: client-only ENTITY_FLAG_INVISIBLE_TO_LOCAL, ENTITY_FLAG_NAME_TAG_HIDDEN,
                 // and HUD_BAR_FLAG_BELOW_NAME (DisplaySlot.BELOW_NAME).
                 int clientOnlyMask = Mc264EntityInspect.ENTITY_FLAG_INVISIBLE_TO_LOCAL

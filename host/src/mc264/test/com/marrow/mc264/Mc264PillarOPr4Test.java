@@ -336,6 +336,41 @@ public final class Mc264PillarOPr4Test {
         checkEq(1, Mc264EntityInspect.encodeEntityOwner(null, ownOut), "encodeEntityOwner null len");
         checkEq(0, ownOut[0], "encodeEntityOwner null absent");
 
+        // #1442: SYNC_OP_ENTITY_PLACEMENT (539, common, read-only): 12 B -> 1 B (0) or 41 B (1, dim, pos[3], yaw, pitch, body_yaw).
+        checkEq(539, CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT, "SYNC_OP_ENTITY_PLACEMENT");
+        checkEq(12, CombatEntityCodec.ENTITY_PLACEMENT_REQ_BYTES, "ENTITY_PLACEMENT_REQ_BYTES");
+        checkEq(41, CombatEntityCodec.ENTITY_PLACEMENT_RESP_BYTES, "ENTITY_PLACEMENT_RESP_BYTES");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT), "isCombatEntitySyncOp 539");
+        byte[] plReq = new byte[12];
+        PlayerOpsCodec.putLe64(plReq, 0, (1L << 32) | 42L);
+        PlayerOpsCodec.putLe32(plReq, 8, Float.floatToRawIntBits(0.5f));
+        byte[] plOut = new byte[41];
+        checkEq(-1, Mc264EntityInspect.syncEntityPlacement(null, null, null, 12, plOut, 41), "entity_placement null in");
+        checkEq(-1, Mc264EntityInspect.syncEntityPlacement(null, null, plReq, 11, plOut, 41), "entity_placement short inLen");
+        checkEq(-1, Mc264EntityInspect.syncEntityPlacement(null, null, new byte[13], 13, plOut, 41), "entity_placement long inLen");
+        checkEq(-1, Mc264EntityInspect.syncEntityPlacement(null, null, new byte[8], 12, plOut, 41), "entity_placement short in array");
+        checkEq(-1, Mc264EntityInspect.syncEntityPlacement(null, null, plReq, 12, null, 41), "entity_placement null out");
+        checkEq(-1, Mc264EntityInspect.syncEntityPlacement(null, null, plReq, 12, plOut, 40), "entity_placement short outCap");
+        checkEq(-1, Mc264EntityInspect.syncEntityPlacement(null, null, plReq, 12, new byte[40], 41), "entity_placement short out array");
+        for (long badId : new long[] { 0L, 42L, 1L << 32, (2L << 32) | 42L, (0x8000_0000L << 32) | 42L, (1L << 32) | 42L }) {
+            PlayerOpsCodec.putLe64(plReq, 0, badId);
+            plOut[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT, plReq, 12, plOut, 41),
+                "entity_placement routed via Mc264EntityCombat for id=" + badId);
+            checkEq(0, plOut[0], "entity_placement absent for null srv/adapter id=" + badId);
+        }
+        for (float badPt : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+            PlayerOpsCodec.putLe64(plReq, 0, (1L << 32) | 42L);
+            PlayerOpsCodec.putLe32(plReq, 8, Float.floatToRawIntBits(badPt));
+            plOut[0] = 9;
+            checkEq(1, Mc264EntityInspect.syncEntityPlacement(null, null, plReq, 12, plOut, 41),
+                "entity_placement non-finite pt=" + badPt);
+            checkEq(0, plOut[0], "entity_placement absent for non-finite pt=" + badPt);
+        }
+        plOut[0] = 9;
+        checkEq(1, Mc264EntityInspect.encodeEntityPlacement(null, 0.5f, plOut), "encodeEntityPlacement null len");
+        checkEq(0, plOut[0], "encodeEntityPlacement null absent");
+
         // #1154: SYNC_OP_VILLAGER_INFO (37, common) and SYNC_OP_VILLAGER_RESTOCK (38, server-only).
         checkEq(37, PlayerOpsCodec.SYNC_OP_VILLAGER_INFO, "SYNC_OP_VILLAGER_INFO");
         checkEq(38, PlayerOpsCodec.SYNC_OP_VILLAGER_RESTOCK, "SYNC_OP_VILLAGER_RESTOCK");

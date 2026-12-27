@@ -9138,6 +9138,17 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_OWNER_RESP_WIRE_BYTES { return .None }
         decode_entity_owner(resp)
     }
+    fn entity_placement(entity: ai.EntityId, partial_tick: f32) -> Option<EntityPlacement> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
+        let .Some(pt) = sanitize_entity_placement_partial_tick(partial_tick) else { return .None }
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        wire.put_u32_le(mut req, 8u64, pt.to_bits())
+        let resp: [u8; 41] = [0u8; 41]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_PLACEMENT, req, mut resp) else { return .None }
+        if n < ENTITY_PLACEMENT_RESP_WIRE_BYTES { return .None }
+        decode_entity_placement(resp)
+    }
     fn entity_block_state(entity: ai.EntityId) -> Option<u32> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
         let req: [u8; 8] = [0u8; 8]

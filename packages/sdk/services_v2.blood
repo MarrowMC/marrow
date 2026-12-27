@@ -4832,6 +4832,16 @@ pub shareable service WorldRead {
     /// Returns `.None` for null, invalid, unknown, removed, or unowned entities, when the owner is
     /// unloaded or removed, on off-thread calls, or on a stopping/stopped server.
     fn entity_owner(entity: ai.EntityId) -> Option<ai.EntityId>
+    /// Returns where `entity` is on the calling side, interpolated at `partial_tick`, or `.None`
+    /// when that side does not have it. Server hooks read the server entity on the server thread;
+    /// client hooks read `Minecraft.getInstance().level`'s client copy on the client thread, even
+    /// in singleplayer, and never fall back to the server entity. Matches Minecraft `26.4.1`
+    /// `EntityRenderer` / `LivingEntityRenderer` interpolation (`xOld`/`yOld`/`zOld`, `getViewYRot`,
+    /// `getViewXRot`, and `yBodyRot` with ridden-living clamping; `body_yaw == yaw` for non-living
+    /// entities). Finite `partial_tick` values outside `[0.0, 1.0]` are clamped to `[0.0, 1.0]`;
+    /// `NaN`/`Inf`, null/invalid/removed entities, non-finite outputs, off-thread calls, and
+    /// stopping/stopped servers return `.None`. Leaves `WorldRead.entity_get` unchanged.
+    fn entity_placement(entity: ai.EntityId, partial_tick: f32) -> Option<EntityPlacement>
     /// Returns the numeric `Block.getId(BlockState)` displayed by a loaded `Display.BlockDisplay`
     /// or carried by a loaded `FallingBlockEntity` on both server and client hooks, matching
     /// `get_block`, `block_facts`, `block_state_*`, and `block_to_item`, without loading chunks or
