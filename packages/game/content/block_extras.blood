@@ -35,7 +35,7 @@ pub const MBLX_IGNITED_BY_LAVA: u32 = 1u32 << 7u32
 pub const MBLX_BLOCK_SET_IRON: u32 = 1u32 << 8u32
 /// `MBLX` flag: `BlockBehaviour.isPathfindable` always returns `false`.
 pub const MBLX_NOT_PATHFINDABLE: u32 = 1u32 << 9u32
-/// `MBLX` flag: `BlockBehaviour.propagatesSkylightDown` returns `true` when not waterlogged.
+/// `MBLX` flag: `BlockBehaviour.propagatesSkylightDown` returns `true` when not waterlogged on plain `MarrowBlock` and all `BlockBase` subclasses, unless overridden by `MBLX_HI_BLOCKS_LIGHT`, `MBX2_LIGHT_DAMPEN_FULL`, an active `MBLX_LIGHT_DAMPEN_WHEN_ACTIVE`, or an explicit light dampening above `0`.
 pub const MBLX_PROPAGATES_SKYLIGHT: u32 = 1u32 << 10u32
 /// `MBLX` flag: `NodeEvaluator.isBurningBlock` returns `true` (when `LIT` is absent or `true`).
 pub const MBLX_BURNING_PATH: u32 = 1u32 << 11u32
@@ -57,7 +57,7 @@ pub const MBLX_FULL_SHADE_BRIGHTNESS: u32 = 1u32 << 18u32
 pub const MBLX_SKIP_SAME_NEIGHBOR: u32 = 1u32 << 19u32
 /// `MBLX` flag: always return `Shapes.empty()` from `MarrowBlock.getOcclusionShape`.
 pub const MBLX_EMPTY_OCCLUSION: u32 = 1u32 << 20u32
-/// `MBLX` flag: return `15` from `MarrowBlock.getLightDampening` when `STATE_ACTIVE` (or bool prop `"opaque"`) is `true`, else `0`.
+/// `MBLX` flag: return `15` from `getLightDampening` (and `false` from `propagatesSkylightDown`) on plain `MarrowBlock` and `BlockBase` subclasses when `STATE_ACTIVE` (or bool prop `"opaque"`) is `true`, else the explicit `MBLX_HI_HAS_LIGHT_DAMPENING` value or `0`.
 pub const MBLX_LIGHT_DAMPEN_WHEN_ACTIVE: u32 = 1u32 << 21u32
 /// `MBLX` flag: enable `BlockBehaviour.Properties.forceSolidOn()`.
 pub const MBLX_FORCE_SOLID_ON: u32 = 1u32 << 22u32
@@ -87,8 +87,18 @@ pub const MBLX_HI_CREAKING_HEART: u32 = 1u32 << 0u32
 pub const MBLX_HI_STICKY_SLIME: u32 = 1u32 << 1u32
 /// `MBLX` `flags_hi` bit 2: allows `NetherFungusBlock` bonemeal and `HugeFungusFeature` placement on top of this block.
 pub const MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL: u32 = 1u32 << 2u32
+/// `MBLX` `flags_hi` bit 3: block all sky and block light like vanilla tinted glass (`getLightDampening = 15`, `propagatesSkylightDown = false`) on plain `MarrowBlock` and every `BlockBase`.
+pub const MBLX_HI_BLOCKS_LIGHT: u32 = 1u32 << 3u32
+/// `MBLX` `flags_hi` bit 4: override `getLightDampening` with the 4-bit value (`0..=15`) stored in `flags_hi` bits `5..=8` (and return `false` from `propagatesSkylightDown` when the value is above `0`).
+pub const MBLX_HI_HAS_LIGHT_DAMPENING: u32 = 1u32 << 4u32
+/// Bit shift inside `MBLX` `flags_hi` for the 4-bit `light_dampening` override (`0..=15`, bits `5..=8`).
+pub const MBLX_HI_LIGHT_DAMPENING_SHIFT: u32 = 5u32
+/// Bitmask inside `MBLX` `flags_hi` for the 4-bit `light_dampening` override (bits `5..=8`; must be `0` when `MBLX_HI_HAS_LIGHT_DAMPENING` is clear).
+pub const MBLX_HI_LIGHT_DAMPENING_MASK: u32 = 0xFu32 << MBLX_HI_LIGHT_DAMPENING_SHIFT
+/// Highest valid explicit `MBLX` light dampening level (`15`).
+pub const MBLX_LIGHT_DAMPENING_MAX: u8 = 15u8
 /// Bitmask of all defined high `MBLX` flags stored in `flags_hi` at record offset `+28` (unassigned bits fail closed).
-pub const MBLX_FLAGS_HI_MASK: u32 = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL
+pub const MBLX_FLAGS_HI_MASK: u32 = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL | MBLX_HI_BLOCKS_LIGHT | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK
 
 /// `BlockExtras.push_reaction`: keep the default `MarrowBlock` rule (`IMMOVEABLE` unless `BLK_TICKLESS`).
 pub const PUSH_DEFAULT: u8 = 0u8
@@ -263,6 +273,58 @@ priv struct MblxBuildEntry {
     pub entry: BlockExtrasEntry
 }
 
+/// Returns the explicit `0..=15` light dampening level packed in `flags_hi`, or `.None` when `MBLX_HI_HAS_LIGHT_DAMPENING` is clear.
+@budget(max_heap_allocs: 0)
+pub fn mblx_light_dampening(flags_hi: u32) -> Option<u8> {
+    if (flags_hi & MBLX_HI_HAS_LIGHT_DAMPENING) == 0u32 {
+        return .None
+    }
+    .Some(((flags_hi & MBLX_HI_LIGHT_DAMPENING_MASK) >> MBLX_HI_LIGHT_DAMPENING_SHIFT).to_u8())
+}
+
+/// Sets an explicit `0..=15` light dampening override inside `ex.flags_hi`.
+///
+/// Returns `false` and leaves `ex` unchanged when `level > MBLX_LIGHT_DAMPENING_MAX` (`15`).
+/// `MBLX_HI_BLOCKS_LIGHT` and `MBX2_LIGHT_DAMPEN_FULL` still take priority when also set.
+@budget(max_heap_allocs: 0)
+pub fn BlockExtras.set_light_dampening(mut ex: BlockExtras, level: u8) -> bool {
+    if level > MBLX_LIGHT_DAMPENING_MAX {
+        return false
+    }
+    ex.flags_hi = mblx_pack_light_dampening(ex.flags_hi, level)
+    true
+}
+
+/// Returns the explicit `0..=15` light dampening override stored in `ex.flags_hi`, or `.None` when unset.
+@budget(max_heap_allocs: 0)
+pub fn BlockExtras.light_dampening(ex: BlockExtras) -> Option<u8> {
+    mblx_light_dampening(ex.flags_hi)
+}
+
+/// Returns the explicit `0..=15` light dampening override stored in `e.flags_hi`, or `.None` when unset.
+@budget(max_heap_allocs: 0)
+pub fn BlockExtrasEntry.light_dampening(e: BlockExtrasEntry) -> Option<u8> {
+    mblx_light_dampening(e.flags_hi)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mblx_pack_light_dampening(flags_hi: u32, level: u8) -> u32 {
+    (flags_hi & (~MBLX_HI_LIGHT_DAMPENING_MASK))
+        | MBLX_HI_HAS_LIGHT_DAMPENING
+        | ((level.to_u32() & 0xFu32) << MBLX_HI_LIGHT_DAMPENING_SHIFT)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mblx_flags_hi_valid(flags_hi: u32) -> bool {
+    if (flags_hi & (~MBLX_FLAGS_HI_MASK)) != 0u32 { return false }
+    if (flags_hi & MBLX_HI_HAS_LIGHT_DAMPENING) == 0u32
+        && (flags_hi & MBLX_HI_LIGHT_DAMPENING_MASK) != 0u32
+    {
+        return false
+    }
+    true
+}
+
 @budget(max_heap_allocs: 0)
 priv fn mblx_support_uses_tag(rule: u8) -> bool {
     rule == SUPPORT_TAG_BELOW || rule == SUPPORT_TAG_ABOVE
@@ -287,7 +349,7 @@ priv fn mblx_fields_valid(
     bounce_other: f32,
 ) -> bool {
     if (flags & (~MBLX_FLAGS_MASK)) != 0u32 { return false }
-    if (flags_hi & (~MBLX_FLAGS_HI_MASK)) != 0u32 { return false }
+    if !mblx_flags_hi_valid(flags_hi) { return false }
     if push_reaction > PUSH_REACTION_MAX { return false }
     if offset_type > OFFSET_TYPE_MAX { return false }
     if support_rule > SUPPORT_RULE_MAX { return false }
@@ -361,6 +423,36 @@ pub fn ContentPackBuilder.set_block_extras(
         return true
     }
     false
+}
+
+/// Sets an explicit `MBLX` light dampening level (`0..=15`) on the most recently added block matching `ns:path`.
+///
+/// Works on plain `MarrowBlock` and every `BlockBase` (doors, trapdoors, panes, slabs, stairs, and the rest).
+/// Values above `0` also return `false` from `propagatesSkylightDown`; `15` matches vanilla tinted glass.
+/// Preserves any `BlockExtras` already staged for `ns:path` (calling `set_block_extras` afterward replaces it).
+/// Returns `false` if `level > 15` or no matching block exists.
+pub fn ContentPackBuilder.set_block_light_dampening(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    level: u8,
+) -> bool {
+    if level > MBLX_LIGHT_DAMPENING_MAX {
+        return false
+    }
+    let .Some(seq) = find_latest_block_seq(b, ns, path) else { return false }
+    let i: u64 = b.block_extras.len()
+    while i > 0u64 {
+        i -= 1u64
+        if b.block_extras[i].block_seq == seq {
+            b.block_extras[i].flags_hi = mblx_pack_light_dampening(b.block_extras[i].flags_hi, level)
+            return true
+        }
+    }
+    let ex: BlockExtras = block_extras_default()
+    ex.flags_hi = mblx_pack_light_dampening(0u32, level)
+    stage_block_extras(mut b, seq, ex)
+    true
 }
 
 priv fn append_mblx_table(

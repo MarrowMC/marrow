@@ -1813,6 +1813,9 @@ priv fn vd_check_direct_extensions(
             let rec: u64 = view.block_extras.off + i * view.block_extras.stride
             let bidx: u32 = wire.get_u32_le(raw, rec)
             let .Some(ex) = view.block_extras(raw, bidx) else { return .Err("MBLX[${i}]: unreadable") }
+            if !mblx_flags_hi_valid(ex.flags_hi) {
+                return .Err("MBLX[${i}]: invalid flags_hi")
+            }
             if !std.f32.is_finite(ex.fall_damage_mult) || !std.f32.is_finite(ex.bounce_living) || !std.f32.is_finite(ex.bounce_other) {
                 return .Err("MBLX[${i}]: non-finite float field")
             }

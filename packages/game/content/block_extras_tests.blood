@@ -329,7 +329,20 @@ priv fn be_recompute_digest(mut buf: Vec<u8>) {
 
 test "MBLX flags_hi offset +28 layout, v1/v2 round-trip, and fail-closed validation" {
     assert MBLX_FLAGS_MASK == 0xFFFF_FFFFu32
-    assert MBLX_FLAGS_HI_MASK == (MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL)
+    assert MBLX_HI_BLOCKS_LIGHT == (1u32 << 3u32)
+    assert MBLX_HI_HAS_LIGHT_DAMPENING == (1u32 << 4u32)
+    assert MBLX_HI_LIGHT_DAMPENING_SHIFT == 5u32
+    assert MBLX_HI_LIGHT_DAMPENING_MASK == (0xFu32 << 5u32)
+    assert MBLX_LIGHT_DAMPENING_MAX == 15u8
+    assert MBLX_FLAGS_HI_MASK == (
+        MBLX_HI_CREAKING_HEART
+            | MBLX_HI_STICKY_SLIME
+            | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL
+            | MBLX_HI_BLOCKS_LIGHT
+            | MBLX_HI_HAS_LIGHT_DAMPENING
+            | MBLX_HI_LIGHT_DAMPENING_MASK
+    )
+    assert MBLX_FLAGS_HI_MASK == 0x1FFu32
     assert block_extras_default().flags_hi == 0u32
 
     // Default-omission check must treat any non-zero flags_hi as non-default.
@@ -496,4 +509,133 @@ test "MBLX flags_hi offset +28 layout, v1/v2 round-trip, and fail-closed validat
     let .Some(m2) = find_block_extras_by_hash(msl, id_hash("m", "v2")) else { assert false; return }
     assert m1.flags == MBLX_FLAGS_MASK && m1.flags_hi == 0u32
     assert m2.flags == MBLX_DYNAMIC_SHAPE && m2.flags_hi == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn be_light_dampening_zero_alloc_probe() -> bool {
+    let ex: BlockExtras = block_extras_default()
+    if ex.light_dampening().is_some() { return false }
+    if !ex.set_light_dampening(0u8) { return false }
+    if ex.light_dampening() != .Some(0u8) { return false }
+    if !ex.set_light_dampening(15u8) { return false }
+    if ex.light_dampening() != .Some(15u8) { return false }
+    if ex.set_light_dampening(16u8) { return false }
+    if ex.set_light_dampening(255u8) { return false }
+    if ex.light_dampening() != .Some(15u8) { return false }
+    if !ex.set_light_dampening(3u8) { return false }
+    if ex.light_dampening() != .Some(3u8) { return false }
+    if !mblx_flags_hi_valid(ex.flags_hi) { return false }
+    if !mblx_flags_hi_valid(MBLX_HI_BLOCKS_LIGHT) { return false }
+    if !mblx_flags_hi_valid(MBLX_HI_BLOCKS_LIGHT | MBLX_HI_HAS_LIGHT_DAMPENING | (3u32 << MBLX_HI_LIGHT_DAMPENING_SHIFT)) {
+        return false
+    }
+    if mblx_flags_hi_valid(1u32 << MBLX_HI_LIGHT_DAMPENING_SHIFT) { return false }
+    if mblx_flags_hi_valid(MBLX_HI_LIGHT_DAMPENING_MASK) { return false }
+    if mblx_light_dampening(MBLX_HI_LIGHT_DAMPENING_MASK).is_some() { return false }
+    true
+}
+
+test "MBLX_HI_BLOCKS_LIGHT and light_dampening 0..=15 round-trip, merge, and fail-closed validation" {
+    assert be_light_dampening_zero_alloc_probe()
+
+    // 1. Every level 0..=15 round-trips in v1 (48 B) and v2 (56 B), and 0 is still emitted (non-default).
+    let lvl: u8 = 0u8
+    while lvl <= MBLX_LIGHT_DAMPENING_MAX {
+        let b: ContentPackBuilder = ContentPackBuilder.new()
+        b.add_block("m", "d", be_plain_block())
+        assert b.set_block_light_dampening("m", "d", lvl)
+        let .Ok(raw) = b.finish_checked() else { assert false; return }
+        let sl: [u8] = raw.view_of()
+        let off: u64 = wire.get_u32_le(sl, MCNT_MBLX_DIR_EXT_OFF).to_u64()
+        assert wire.get_u32_le(sl, off + 8u64) == STRIDE_BLOCK_EXTRAS
+        assert wire.get_u32_le(sl, off + 12u64) == BLOCK_EXTRAS_VERSION
+        let .Some(e) = find_block_extras_by_hash(sl, id_hash("m", "d")) else { assert false; return }
+        assert (e.flags_hi & MBLX_HI_HAS_LIGHT_DAMPENING) != 0u32
+        assert (e.flags_hi & MBLX_HI_BLOCKS_LIGHT) == 0u32
+        assert e.light_dampening() == .Some(lvl)
+        lvl += 1u8
+    }
+
+    // 2. set_block_light_dampening rejects > 15 and missing blocks, preserves prior BlockExtras,
+    //    overwrites prior dampening cleanly (15 -> 0), and set_block_extras afterward replaces it.
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_block_light_dampening("m", "missing", 1u8)
+    b1.add_block("m", "door", be_plain_block())
+    assert !b1.set_block_light_dampening("m", "door", 16u8)
+    assert !b1.set_block_light_dampening("m", "door", 255u8)
+    let dex: BlockExtras = block_extras_default()
+    dex.flags = MBLX_PROPAGATES_SKYLIGHT
+    dex.flags_hi = MBLX_HI_BLOCKS_LIGHT
+    assert b1.set_block_extras("m", "door", dex)
+
+    b1.add_block("m", "ice_pane", be_plain_block())
+    let iex: BlockExtras = block_extras_default()
+    iex.flags = MBLX_NO_MOB_SPAWN
+    iex.flags_hi = MBLX_HI_STICKY_SLIME
+    assert b1.set_block_extras("m", "ice_pane", iex)
+    assert b1.set_block_light_dampening("m", "ice_pane", 15u8)
+    assert !b1.set_block_light_dampening("m", "ice_pane", 16u8)
+    assert b1.set_block_light_dampening("m", "ice_pane", 0u8)
+
+    b1.add_block("m", "replaced", be_plain_block())
+    assert b1.set_block_light_dampening("m", "replaced", 7u8)
+    let rex: BlockExtras = block_extras_default()
+    rex.flags = MBLX_RANDOM_TICKS
+    assert b1.set_block_extras("m", "replaced", rex)
+
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Some(ed) = find_block_extras_by_hash(raw1.view_of(), id_hash("m", "door")) else { assert false; return }
+    assert ed.flags == MBLX_PROPAGATES_SKYLIGHT && ed.flags_hi == MBLX_HI_BLOCKS_LIGHT && ed.light_dampening().is_none()
+    let .Some(ei) = find_block_extras_by_hash(raw1.view_of(), id_hash("m", "ice_pane")) else { assert false; return }
+    assert ei.flags == MBLX_NO_MOB_SPAWN
+    assert ei.flags_hi == (MBLX_HI_STICKY_SLIME | MBLX_HI_HAS_LIGHT_DAMPENING)
+    assert ei.light_dampening() == .Some(0u8)
+    let .Some(er) = find_block_extras_by_hash(raw1.view_of(), id_hash("m", "replaced")) else { assert false; return }
+    assert er.flags == MBLX_RANDOM_TICKS && er.flags_hi == 0u32 && er.light_dampening().is_none()
+
+    // 3. v2 (with desc_key) + merge with v1 preserves MBLX_HI_BLOCKS_LIGHT and packed light_dampening.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block("m", "leaf_slab", be_plain_block())
+    let lex: BlockExtras = block_extras_default()
+    lex.desc_key = "block.m.leaf_slab"
+    assert lex.set_light_dampening(3u8)
+    assert b2.set_block_extras("m", "leaf_slab", lex)
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let off2: u64 = wire.get_u32_le(raw2.view_of(), MCNT_MBLX_DIR_EXT_OFF).to_u64()
+    assert wire.get_u32_le(raw2.view_of(), off2 + 8u64) == STRIDE_BLOCK_EXTRAS_V2
+
+    let pair: [Vec<u8>; 2] = [raw1.clone(), raw2.clone()]
+    let .Ok(merged) = merge_content_packs_strict(pair) else { assert false; return }
+    let .Some(md) = find_block_extras_by_hash(merged.view_of(), id_hash("m", "door")) else { assert false; return }
+    let .Some(ml) = find_block_extras_by_hash(merged.view_of(), id_hash("m", "leaf_slab")) else { assert false; return }
+    assert md.flags_hi == MBLX_HI_BLOCKS_LIGHT
+    assert ml.light_dampening() == .Some(3u8)
+
+    // 4. Non-zero dampening bits without MBLX_HI_HAS_LIGHT_DAMPENING fail closed on encode and decode (v1 and v2).
+    let rec1: u64 = wire.get_u32_le(raw1.view_of(), MCNT_MBLX_DIR_EXT_OFF).to_u64() + BLOCK_EXTRAS_HEADER_BYTES
+    let rec2: u64 = off2 + BLOCK_EXTRAS_HEADER_BYTES
+    let bad_lvl: u32 = 1u32
+    while bad_lvl <= 15u32 {
+        let stray: u32 = bad_lvl << MBLX_HI_LIGHT_DAMPENING_SHIFT
+        assert !mblx_flags_hi_valid(stray)
+
+        let be: ContentPackBuilder = ContentPackBuilder.new()
+        be.add_block("m", "bad", be_plain_block())
+        let bad_ex: BlockExtras = block_extras_default()
+        bad_ex.flags_hi = stray
+        assert be.set_block_extras("m", "bad", bad_ex)
+        assert be.finish_checked() is .Err(.MalformedPacket)
+
+        let t1: Vec<u8> = raw1.clone()
+        wire.put_u32_le(mut t1, rec1 + 28u64, stray)
+        be_recompute_digest(mut t1)
+        assert ContentPackView.open(t1.view_of()) is .Err(.MalformedPacket)
+
+        let t2: Vec<u8> = raw2.clone()
+        wire.put_u32_le(mut t2, rec2 + 28u64, MBLX_HI_BLOCKS_LIGHT | stray)
+        be_recompute_digest(mut t2)
+        assert ContentPackView.open(t2.view_of()) is .Err(.MalformedPacket)
+
+        bad_lvl += 1u32
+    }
 }

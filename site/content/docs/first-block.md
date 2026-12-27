@@ -75,6 +75,18 @@ To change the emitted light level (`0..=15`) of a vanilla block without adding a
 ```blood
 let _ = pack.set_vanilla_block_light("minecraft:torchflower", 10)
 ```
+
+To make a block keep sky and block light out like tinted glass, set `content.MBLX_HI_BLOCKS_LIGHT` in `BlockExtras.flags_hi` (or call `pack.set_block_light_dampen_full(ns, path, true)`). For partial dampening (`0..=15`, such as leaves or ice), call `pack.set_block_light_dampening` or `ex.set_light_dampening`. Both work on plain blocks and every `BlockBase` (doors, trapdoors, panes, slabs, stairs, fences, walls, signs, skulls, flower pots, falling blocks, chests, and shulker boxes), and are applied before `BlockState.initCache()` runs. `MBLX_HI_BLOCKS_LIGHT` sets `getLightDampening` to `15` and `propagatesSkylightDown` to `false`. Any explicit dampening above `0` also sets `propagatesSkylightDown` to `false`; values above `15` return `false` without changing the block. Calling `set_block_extras` after `set_block_light_dampening` replaces the block's `BlockExtras`, so set it on `ex` or call `set_block_light_dampening` afterward. `MBLX_PROPAGATES_SKYLIGHT` and `MBLX_LIGHT_DAMPEN_WHEN_ACTIVE` also apply across all `BlockBase` subclasses, with `MBLX_HI_BLOCKS_LIGHT` and `MBX2_LIGHT_DAMPEN_FULL` taking priority:
+
+```blood
+let ex = content.block_extras_default()
+ex.flags_hi = content.MBLX_HI_BLOCKS_LIGHT
+assert pack.set_block_extras("ember", "tinted_glass_door", ex)
+
+// Or pick an explicit 0..=15 dampening level (for example 1 for leaves or ice):
+assert pack.set_block_light_dampening("ember", "frosted_trapdoor", 1u8)
+```
+
 For animated chests and shulker boxes, pass `content.BlockBase.chest()` (single-only), `content.BlockBase.double_chest()` (or `.Chest { double: true }`, joining only with adjacent blocks of the exact same `Block` and `facing`), or `content.BlockBase.shulker_box()` (6-way `facing`, non-nestable item) to `.with_base(...)` with `state_bits: 0u16`. Both reuse vanilla's `ChestRenderer` and `ShulkerBoxRenderer` and auto-synthesize their blockstate, particle-only block model, and 3D `minecraft:special` item definition. Place your textures at `assets/<ns>/textures/entity/chest/<path>.png` (plus `<path>_left.png` and `<path>_right.png` when `double` is `true`) or `assets/<ns>/textures/entity/shulker/<path>.png`, which vanilla's `chests` and `shulker_boxes` atlases stitch automatically, plus an optional `assets/<ns>/textures/block/<path>.png` for break particles. Toggle the lid from the server with `marrow.WorldWrite.block_lid_set(dim, x, y, z, open)`.
 
 :::details Show manifest, package.blood, model, blockstate & lang JSON

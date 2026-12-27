@@ -906,7 +906,12 @@ public final class McntExtensionsTest {
 
     private static void testMblxFlagsHi() {
         check(McntDefs.MBLX_FLAGS_MASK == 0xFFFF_FFFF, "MBLX_FLAGS_MASK all 32 low bits");
-        check(McntDefs.MBLX_FLAGS_HI_MASK == 7, "MBLX_FLAGS_HI_MASK matches assigned high bits");
+        check(McntDefs.MBLX_HI_BLOCKS_LIGHT == (1 << 3), "MBLX_HI_BLOCKS_LIGHT == 1<<3");
+        check(McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING == (1 << 4), "MBLX_HI_HAS_LIGHT_DAMPENING == 1<<4");
+        check(McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT == 5, "MBLX_HI_LIGHT_DAMPENING_SHIFT == 5");
+        check(McntDefs.MBLX_HI_LIGHT_DAMPENING_MASK == (0xF << 5), "MBLX_HI_LIGHT_DAMPENING_MASK == 0xF<<5");
+        check(McntDefs.MBLX_LIGHT_DAMPENING_MAX == 15, "MBLX_LIGHT_DAMPENING_MAX == 15");
+        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x1FF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
 
         // 12-arg and 13-arg constructors default flagsHi to 0; 14-arg sets flagsHi directly.
         McntDefs.BlockExtras c12 = new McntDefs.BlockExtras(0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "");
@@ -976,6 +981,44 @@ public final class McntExtensionsTest {
             byte[] badV2R1 = v2.clone();
             ByteBuffer.wrap(badV2R1).order(ByteOrder.LITTLE_ENDIAN).putInt(v2R1 + 28, unassigned);
             checkThrows(() -> McntDefs.decodeBlocksFromMcnt(badV2R1, 0), "MBLX v2 rec 1 all unassigned flags_hi");
+        }
+
+        // MBLX_HI_BLOCKS_LIGHT and explicit 0..15 light_dampening decode cleanly in v1 and v2.
+        check(!c12.blocksLight() && !c12.hasLightDampening() && c12.lightDampening() == -1,
+            "BlockExtras default has no light override");
+        byte[] blkV1 = v1.clone();
+        ByteBuffer.wrap(blkV1).order(ByteOrder.LITTLE_ENDIAN).putInt(v1R0 + 28, McntDefs.MBLX_HI_BLOCKS_LIGHT);
+        McntDefs.BlockExtras db1 = McntDefs.decodeBlocksFromMcnt(blkV1, 0)[0].extras();
+        check(db1.blocksLight() && !db1.hasLightDampening() && db1.lightDampening() == -1,
+            "MBLX v1 decodes MBLX_HI_BLOCKS_LIGHT");
+        for (int lvl = 0; lvl <= McntDefs.MBLX_LIGHT_DAMPENING_MAX; lvl++) {
+            int packed = McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING | (lvl << McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT);
+            check(McntDefs.isValidMblxFlagsHi(packed), "isValidMblxFlagsHi accepts level " + lvl);
+            byte[] okV1 = v1.clone();
+            ByteBuffer.wrap(okV1).order(ByteOrder.LITTLE_ENDIAN).putInt(v1R0 + 28, packed);
+            McntDefs.BlockExtras ex1 = McntDefs.decodeBlocksFromMcnt(okV1, 0)[0].extras();
+            check(!ex1.blocksLight() && ex1.hasLightDampening() && ex1.lightDampening() == lvl,
+                "MBLX v1 light_dampening " + lvl);
+
+            byte[] okV2 = v2.clone();
+            ByteBuffer.wrap(okV2).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(v2R0 + 28, McntDefs.MBLX_HI_BLOCKS_LIGHT | packed);
+            McntDefs.BlockExtras ex2 = McntDefs.decodeBlocksFromMcnt(okV2, 0)[0].extras();
+            check(ex2.blocksLight() && ex2.hasLightDampening() && ex2.lightDampening() == lvl,
+                "MBLX v2 MBLX_HI_BLOCKS_LIGHT + light_dampening " + lvl);
+        }
+        // Stray dampening bits without MBLX_HI_HAS_LIGHT_DAMPENING fail closed in both v1 and v2.
+        for (int lvl = 1; lvl <= McntDefs.MBLX_LIGHT_DAMPENING_MAX; lvl++) {
+            int stray = lvl << McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT;
+            check(!McntDefs.isValidMblxFlagsHi(stray), "isValidMblxFlagsHi rejects stray level " + lvl);
+            byte[] badV1 = v1.clone();
+            ByteBuffer.wrap(badV1).order(ByteOrder.LITTLE_ENDIAN).putInt(v1R0 + 28, stray);
+            checkThrows(() -> McntDefs.decodeBlocksFromMcnt(badV1, 0), "MBLX v1 stray light_dampening " + lvl);
+
+            byte[] badV2 = v2.clone();
+            ByteBuffer.wrap(badV2).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(v2R0 + 28, McntDefs.MBLX_HI_BLOCKS_LIGHT | stray);
+            checkThrows(() -> McntDefs.decodeBlocksFromMcnt(badV2, 0), "MBLX v2 stray light_dampening " + lvl);
         }
     }
 

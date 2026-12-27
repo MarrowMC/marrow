@@ -258,8 +258,29 @@ public final class McntDefs {
     public static final int MBLX_HI_STICKY_SLIME = 1 << 1;
     /** {@code MBLX} {@code flags_hi} bit 2: allows {@code NetherFungusBlock} bonemeal and {@code HugeFungusFeature} placement on top. */
     public static final int MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL = 1 << 2;
+    /** {@code MBLX} {@code flags_hi} bit 3: always return {@code 15} from {@code getLightDampening} and {@code false} from {@code propagatesSkylightDown} (like tinted glass). */
+    public static final int MBLX_HI_BLOCKS_LIGHT = 1 << 3;
+    /** {@code MBLX} {@code flags_hi} bit 4: override {@code getLightDampening} with the 4-bit value ({@code 0..15}) in bits {@code 5..8}. */
+    public static final int MBLX_HI_HAS_LIGHT_DAMPENING = 1 << 4;
+    /** Bit shift inside {@code MBLX} {@code flags_hi} for the 4-bit light dampening override (bits {@code 5..8}). */
+    public static final int MBLX_HI_LIGHT_DAMPENING_SHIFT = 5;
+    /** Bitmask inside {@code MBLX} {@code flags_hi} for the 4-bit light dampening override (must be {@code 0} when {@link #MBLX_HI_HAS_LIGHT_DAMPENING} is clear). */
+    public static final int MBLX_HI_LIGHT_DAMPENING_MASK = 0xF << MBLX_HI_LIGHT_DAMPENING_SHIFT;
+    /** Highest valid explicit {@code MBLX} light dampening level ({@code 15}). */
+    public static final int MBLX_LIGHT_DAMPENING_MAX = 15;
     /** Bitmask of all defined high {@code MBLX} flags stored in {@code flags_hi} at record offset {@code +28}. */
-    public static final int MBLX_FLAGS_HI_MASK = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL;
+    public static final int MBLX_FLAGS_HI_MASK = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME
+        | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL | MBLX_HI_BLOCKS_LIGHT
+        | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK;
+
+    /** Returns {@code true} when {@code flagsHi} uses only assigned bits and sets dampening bits only with {@link #MBLX_HI_HAS_LIGHT_DAMPENING}. */
+    public static boolean isValidMblxFlagsHi(int flagsHi) {
+        if ((flagsHi & ~MBLX_FLAGS_HI_MASK) != 0) {
+            return false;
+        }
+        return (flagsHi & MBLX_HI_HAS_LIGHT_DAMPENING) != 0
+            || (flagsHi & MBLX_HI_LIGHT_DAMPENING_MASK) == 0;
+    }
     public static final int PUSH_DEFAULT = 0;
     public static final int PUSH_PULL = 1;
     public static final int PUSH_POPPED = 2;
@@ -533,6 +554,16 @@ public final class McntDefs {
         public boolean isNone() { return this.equals(NONE); }
         public boolean hasFlag(int bit) { return (flags & bit) != 0; }
         public boolean hasFlagHi(int bit) { return (flagsHi & bit) != 0; }
+        /** Returns {@code true} when {@link #MBLX_HI_BLOCKS_LIGHT} is set. */
+        public boolean blocksLight() { return (flagsHi & MBLX_HI_BLOCKS_LIGHT) != 0; }
+        /** Returns {@code true} when {@link #MBLX_HI_HAS_LIGHT_DAMPENING} is set. */
+        public boolean hasLightDampening() { return (flagsHi & MBLX_HI_HAS_LIGHT_DAMPENING) != 0; }
+        /** Returns the explicit {@code 0..15} light dampening override, or {@code -1} when unset. */
+        public int lightDampening() {
+            return hasLightDampening()
+                ? ((flagsHi & MBLX_HI_LIGHT_DAMPENING_MASK) >>> MBLX_HI_LIGHT_DAMPENING_SHIFT)
+                : -1;
+        }
     }
 
     /** Optional vanilla block behaviour attached to a {@link BlockDef} via trailing {@code MBLB}. */
@@ -1722,7 +1753,7 @@ public final class McntDefs {
             long cloneHash = Xxh64.le64(mcnt, rec + 32);
             long tagOff = Integer.toUnsignedLong(Xxh64.le32(mcnt, rec + 40));
             long tagLen = Integer.toUnsignedLong(Xxh64.le32(mcnt, rec + 44));
-            if ((flags & ~MBLX_FLAGS_MASK) != 0 || (flagsHi & ~MBLX_FLAGS_HI_MASK) != 0
+            if ((flags & ~MBLX_FLAGS_MASK) != 0 || !isValidMblxFlagsHi(flagsHi)
                 || pushR > PUSH_ONLY || offT > OFFSET_XYZ || supR > SUPPORT_STURDY_BELOW || partR > PARTNER_ABOVE
                 || !Float.isFinite(fallM) || fallM < 0.0f
                 || !Float.isFinite(bLiv) || bLiv < 0.0f || bLiv > MBLX_MAX_BOUNCE

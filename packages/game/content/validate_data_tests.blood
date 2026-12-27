@@ -549,3 +549,53 @@ test "validate_data_only_mcnt_accepts_entity_float_and_rejects_the_next_bit" {
     let .Ok { value: bad } = ContentPackBuilder.finish_checked(move unknown) else { assert false; return }
     vdt_expect_err(bad.view_of(), ["pond"], true, "or flags")
 }
+
+test "validate_data_only_mcnt_accepts_mblx_light_bits_and_rejects_invalid_flags_hi" {
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    let door: BlockDef = vdt_block()
+    door.state_bits = 0u16
+    door.render_layer = RENDER_TRANSLUCENT
+    door.flags = BLK_TICKLESS
+    b.add_block_spec("doors", "tinted_door", door.with_base(.Door))
+    let dex: BlockExtras = block_extras_default()
+    dex.flags_hi = MBLX_HI_BLOCKS_LIGHT
+    assert b.set_block_extras("doors", "tinted_door", dex)
+
+    b.add_block_spec("doors", "ice_trapdoor", door.with_base(.Trapdoor))
+    assert b.set_block_light_dampening("doors", "ice_trapdoor", 1u8)
+
+    b.add_block_spec("doors", "clear_pillar", door.with_base(.Pillar))
+    assert b.set_block_light_dampening("doors", "clear_pillar", 0u8)
+
+    b.add_block_spec("doors", "dark_pane", door.with_base(.Pane))
+    let pex: BlockExtras = block_extras_default()
+    pex.desc_key = "block.doors.dark_pane"
+    assert pex.set_light_dampening(15u8)
+    assert b.set_block_extras("doors", "dark_pane", pex)
+
+    b.add_block("doors", "legacy", vdt_block())
+    let lex: BlockExtras = block_extras_default()
+    lex.flags = MBLX_RANDOM_TICKS
+    assert b.set_block_extras("doors", "legacy", lex)
+
+    let .Ok { value: good } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let .Ok { value: canon } = validate_data_only_mcnt(good.view_of(), ["doors"], true, true) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(good.view_of(), canon.view_of())
+
+    let rec0: u64 = wire.get_u32_le(good.view_of(), MCNT_MBLX_DIR_EXT_OFF).to_u64() + BLOCK_EXTRAS_HEADER_BYTES
+
+    // Stray dampening bits without MBLX_HI_HAS_LIGHT_DAMPENING fail closed.
+    let stray: Vec<u8> = good.clone()
+    vdt_put_u32(mut stray, rec0 + 28u64, 1u32 << MBLX_HI_LIGHT_DAMPENING_SHIFT)
+    vdt_resign(mut stray)
+    vdt_expect_err(stray.view_of(), ["doors"], true, "malformed MCNT")
+
+    // Next unassigned flags_hi bit (bit 9) fails closed.
+    let next_bit: Vec<u8> = good.clone()
+    vdt_put_u32(mut next_bit, rec0 + 28u64, 1u32 << 9u32)
+    vdt_resign(mut next_bit)
+    vdt_expect_err(next_bit.view_of(), ["doors"], true, "malformed MCNT")
+}

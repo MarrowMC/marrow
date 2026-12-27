@@ -108,6 +108,11 @@ public final class MarrowBlockBases {
         void configureEntityInside(long blockHash, boolean enabled);
     }
 
+    /** Internal post-construction light hook applied before {@code BlockStateBase.initCache()}. */
+    private interface LightConfigTarget {
+        void configureLight(int lightConfig);
+    }
+
     /** Custom {@link net.minecraft.world.level.block.SkullBlock.Type} registered in {@code SkullBlock.Type.TYPES}. */
     public static final class MarrowSkullType implements net.minecraft.world.level.block.SkullBlock.Type {
         private final String name;
@@ -327,6 +332,8 @@ public final class MarrowBlockBases {
         int kind = bd.base().kind();
         long blockHash = Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id());
         boolean entityInsideEvent = bd.extras() != null && bd.extras().hasFlag(McntDefs.MBLX_ENTITY_INSIDE_EVENT);
+        com.marrow.hostcore.McntExtDir.BlockExt2Def ext2 = runtime != null ? runtime.blockExt2(blockHash) : null;
+        int lightConfig = MarrowBlock.packLightConfig(bd.extras(), ext2 != null && ext2.lightDampenFull());
         // Door, trapdoor, button, pressure plate, and fence gate constructors overwrite props.sound(...)
         // with their BlockSetType/WoodType sound set. Keep an explicit non-default BlockSound instead,
         // while leaving default (STONE = 0) blocks on their existing BlockSetType/WoodType sound.
@@ -429,6 +436,7 @@ public final class MarrowBlockBases {
             default -> throw new IllegalArgumentException("Unsupported MBLB block base kind " + kind + " for '" + bd.id() + "'");
         };
         ((EntityInsideTarget) block).configureEntityInside(blockHash, entityInsideEvent);
+        ((LightConfigTarget) block).configureLight(lightConfig);
         return block;
     }
 
@@ -632,7 +640,7 @@ public final class MarrowBlockBases {
     }
 
     static final class MarrowChestBlock extends net.minecraft.world.level.block.ChestBlock
-            implements MarrowChestRef, net.minecraft.world.WorldlyContainerHolder, EntityInsideTarget {
+            implements MarrowChestRef, net.minecraft.world.WorldlyContainerHolder, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final net.minecraft.resources.Identifier textureId;
         private final boolean allowDouble;
@@ -640,6 +648,7 @@ public final class MarrowBlockBases {
         private volatile boolean dynamicAnalogOutput;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
 
         MarrowChestBlock(
             int defId,
@@ -775,16 +784,26 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
     static final class MarrowShulkerBoxBlock extends net.minecraft.world.level.block.ShulkerBoxBlock
-            implements MarrowShulkerBoxRef, net.minecraft.world.WorldlyContainerHolder, EntityInsideTarget {
+            implements MarrowShulkerBoxRef, net.minecraft.world.WorldlyContainerHolder, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final net.minecraft.resources.Identifier textureId;
         private final HostCoreRuntime runtime;
         private volatile boolean dynamicAnalogOutput;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
 
         MarrowShulkerBoxBlock(
             int defId,
@@ -872,14 +891,24 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowFallingBlock extends ColoredFallingBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowFallingBlock extends ColoredFallingBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final boolean hasExplicitDustColor;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         MarrowFallingBlock(int defId, int dustColorRgb, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(new ColorRGBA(dustColorRgb >= 0 ? (0xFF00_0000 | (dustColorRgb & McntDefs.BLOCK_BASE_DUST_COLOR_MAX)) : 0), props);
             this.defId = defId;
@@ -925,13 +954,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowFlowerPotBlock extends net.minecraft.world.level.block.FlowerPotBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowFlowerPotBlock extends net.minecraft.world.level.block.FlowerPotBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         MarrowFlowerPotBlock(int defId, Block potted, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(potted, props); this.defId = defId; this.runtime = runtime;
         }
@@ -971,13 +1010,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowStairBlock extends StairBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowStairBlock extends StairBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         MarrowStairBlock(int defId, BlockState baseState, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(baseState, props); this.defId = defId; this.runtime = runtime;
         }
@@ -1017,13 +1066,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowSlabBlock extends SlabBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowSlabBlock extends SlabBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         MarrowSlabBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(props); this.defId = defId; this.runtime = runtime;
         }
@@ -1063,13 +1122,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowWallBlock extends WallBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowWallBlock extends WallBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         MarrowWallBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(props); this.defId = defId; this.runtime = runtime;
         }
@@ -1109,13 +1178,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowFenceBlock extends FenceBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowFenceBlock extends FenceBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         MarrowFenceBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(props); this.defId = defId; this.runtime = runtime;
         }
@@ -1155,13 +1234,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowFenceGateBlock extends FenceGateBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowFenceGateBlock extends FenceGateBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         private final Optional<ResourceKey<BlockSoundSet>> soundOverride;
         MarrowFenceGateBlock(int defId, WoodType woodType, BlockBehaviour.Properties props, HostCoreRuntime runtime,
                 Optional<ResourceKey<BlockSoundSet>> soundOverride) {
@@ -1206,13 +1295,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowPaneBlock extends IronBarsBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowPaneBlock extends IronBarsBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         MarrowPaneBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(props); this.defId = defId; this.runtime = runtime;
         }
@@ -1252,13 +1351,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowDoorBlock extends DoorBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowDoorBlock extends DoorBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         private final Optional<ResourceKey<BlockSoundSet>> soundOverride;
         MarrowDoorBlock(int defId, BlockSetType setType, BlockBehaviour.Properties props, HostCoreRuntime runtime,
                 Optional<ResourceKey<BlockSoundSet>> soundOverride) {
@@ -1303,13 +1412,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowTrapDoorBlock extends TrapDoorBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowTrapDoorBlock extends TrapDoorBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         private final Optional<ResourceKey<BlockSoundSet>> soundOverride;
         MarrowTrapDoorBlock(int defId, BlockSetType setType, BlockBehaviour.Properties props, HostCoreRuntime runtime,
                 Optional<ResourceKey<BlockSoundSet>> soundOverride) {
@@ -1354,13 +1473,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowButtonBlock extends ButtonBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowButtonBlock extends ButtonBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         private final Optional<ResourceKey<BlockSoundSet>> soundOverride;
         MarrowButtonBlock(int defId, BlockSetType setType, int ticks, BlockBehaviour.Properties props, HostCoreRuntime runtime,
                 Optional<ResourceKey<BlockSoundSet>> soundOverride) {
@@ -1405,13 +1534,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowPressurePlateBlock extends PressurePlateBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowPressurePlateBlock extends PressurePlateBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         private final Optional<ResourceKey<BlockSoundSet>> soundOverride;
         MarrowPressurePlateBlock(int defId, BlockSetType setType, BlockBehaviour.Properties props, HostCoreRuntime runtime,
                 Optional<ResourceKey<BlockSoundSet>> soundOverride) {
@@ -1456,13 +1595,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowPillarBlock extends RotatedPillarBlock implements MarrowBlockRef, EntityInsideTarget {
+    static final class MarrowPillarBlock extends RotatedPillarBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         MarrowPillarBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(props); this.defId = defId; this.runtime = runtime;
         }
@@ -1502,13 +1651,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowStandingSignBlock extends StandingSignBlock implements MarrowSignRef, EntityInsideTarget {
+    static final class MarrowStandingSignBlock extends StandingSignBlock implements MarrowSignRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         final DyeColor defaultTextColor;
         private volatile Block pairedWallBlock;
         MarrowStandingSignBlock(int defId, WoodType wt, DyeColor color, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
@@ -1543,13 +1702,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowWallSignBlock extends WallSignBlock implements MarrowSignRef, EntityInsideTarget {
+    static final class MarrowWallSignBlock extends WallSignBlock implements MarrowSignRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         final DyeColor defaultTextColor;
         MarrowWallSignBlock(int defId, WoodType wt, DyeColor color, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(wt, props); this.defId = defId; this.defaultTextColor = color; this.runtime = runtime;
@@ -1581,13 +1750,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowCeilingHangingSignBlock extends CeilingHangingSignBlock implements MarrowHangingSignRef, EntityInsideTarget {
+    static final class MarrowCeilingHangingSignBlock extends CeilingHangingSignBlock implements MarrowHangingSignRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         final DyeColor defaultTextColor;
         private volatile Block pairedWallBlock;
         MarrowCeilingHangingSignBlock(int defId, WoodType wt, DyeColor color, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
@@ -1622,13 +1801,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowWallHangingSignBlock extends WallHangingSignBlock implements MarrowHangingSignRef, EntityInsideTarget {
+    static final class MarrowWallHangingSignBlock extends WallHangingSignBlock implements MarrowHangingSignRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         final DyeColor defaultTextColor;
         MarrowWallHangingSignBlock(int defId, WoodType wt, DyeColor color, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
             super(wt, props); this.defId = defId; this.defaultTextColor = color; this.runtime = runtime;
@@ -1660,13 +1849,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowSkullBlock extends net.minecraft.world.level.block.SkullBlock implements MarrowSkullRef, EntityInsideTarget {
+    static final class MarrowSkullBlock extends net.minecraft.world.level.block.SkullBlock implements MarrowSkullRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         private final net.minecraft.resources.Identifier noteBlockSound;
         private volatile Block pairedWallBlock;
         MarrowSkullBlock(
@@ -1703,13 +1902,23 @@ public final class MarrowBlockBases {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
         }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
     }
 
-    static final class MarrowWallSkullBlock extends net.minecraft.world.level.block.WallSkullBlock implements MarrowSkullRef, EntityInsideTarget {
+    static final class MarrowWallSkullBlock extends net.minecraft.world.level.block.WallSkullBlock implements MarrowSkullRef, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final HostCoreRuntime runtime;
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
         private final net.minecraft.resources.Identifier noteBlockSound;
         MarrowWallSkullBlock(
             int defId, net.minecraft.world.level.block.SkullBlock.Type type,
@@ -1742,6 +1951,15 @@ public final class MarrowBlockBases {
         @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
             super.entityInside(s, l, p, e, a, i);
             MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
         }
     }
 }

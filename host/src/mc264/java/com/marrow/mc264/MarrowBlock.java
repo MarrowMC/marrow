@@ -1347,16 +1347,126 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         return oq != null && Boolean.TRUE.equals(state.getValue(oq));
     }
 
-    @Override
-    protected int getLightDampening(BlockState state) {
-        if (this.lightDampenFull) {
+    static final int LIGHT_CFG_BLOCKS_LIGHT = 1 << 0;
+    static final int LIGHT_CFG_DAMPEN_WHEN_ACTIVE = 1 << 1;
+    static final int LIGHT_CFG_PROPAGATES_SKYLIGHT = 1 << 2;
+    static final int LIGHT_CFG_HAS_DAMPENING = 1 << 3;
+    static final int LIGHT_CFG_DAMPENING_SHIFT = 4;
+    static final int LIGHT_CFG_DAMPENING_MASK = 0xF << LIGHT_CFG_DAMPENING_SHIFT;
+
+    /**
+     * Packs {@code MBLX} and {@code MBX2} light overrides into one {@code int}
+     * ({@code 0} keeps the vanilla block class default).
+     */
+    static int packLightConfig(McntDefs.BlockExtras ex, boolean lightDampenFull) {
+        int cfg = lightDampenFull ? LIGHT_CFG_BLOCKS_LIGHT : 0;
+        if (ex == null) {
+            return cfg;
+        }
+        if (ex.blocksLight()) {
+            cfg |= LIGHT_CFG_BLOCKS_LIGHT;
+        }
+        if (ex.hasFlag(McntDefs.MBLX_LIGHT_DAMPEN_WHEN_ACTIVE)) {
+            cfg |= LIGHT_CFG_DAMPEN_WHEN_ACTIVE;
+        }
+        if (ex.hasFlag(McntDefs.MBLX_PROPAGATES_SKYLIGHT)) {
+            cfg |= LIGHT_CFG_PROPAGATES_SKYLIGHT;
+        }
+        if (ex.hasLightDampening()) {
+            cfg |= LIGHT_CFG_HAS_DAMPENING | ((ex.lightDampening() & 0xF) << LIGHT_CFG_DAMPENING_SHIFT);
+        }
+        return cfg;
+    }
+
+    /**
+     * Returns the overridden {@code getLightDampening} level ({@code 0..15}), or {@code -1} to
+     * delegate to {@code super.getLightDampening(state)}.
+     * Shared by {@link MarrowBlock} and all {@link MarrowBlockBases} subclasses.
+     */
+    static int resolveLightDampening(int lightConfig, boolean activeOrOpaque) {
+        if (lightConfig == 0) {
+            return -1;
+        }
+        if ((lightConfig & LIGHT_CFG_BLOCKS_LIGHT) != 0) {
             return 15;
         }
-        McntDefs.BlockExtras ex = this.extras;
-        if (ex != null && ex.hasFlag(McntDefs.MBLX_LIGHT_DAMPEN_WHEN_ACTIVE)) {
-            return isActiveOrOpaque(state) ? 15 : 0;
+        if ((lightConfig & LIGHT_CFG_DAMPEN_WHEN_ACTIVE) != 0) {
+            if (activeOrOpaque) {
+                return 15;
+            }
+            return (lightConfig & LIGHT_CFG_HAS_DAMPENING) != 0
+                ? ((lightConfig & LIGHT_CFG_DAMPENING_MASK) >>> LIGHT_CFG_DAMPENING_SHIFT)
+                : 0;
         }
-        return super.getLightDampening(state);
+        if ((lightConfig & LIGHT_CFG_HAS_DAMPENING) != 0) {
+            return (lightConfig & LIGHT_CFG_DAMPENING_MASK) >>> LIGHT_CFG_DAMPENING_SHIFT;
+        }
+        return -1;
+    }
+
+    /**
+     * Returns {@code 1} for {@code true}, {@code 0} for {@code false}, or {@code -1} to delegate
+     * to {@code super.propagatesSkylightDown(state)}.
+     * Shared by {@link MarrowBlock} and all {@link MarrowBlockBases} subclasses.
+     *
+     * <p>Checks the packed config directly rather than calling {@code getLightDampening(state)}:
+     * {@code BlockStateBase.initCache()} caches {@code propagatesSkylightDown} before
+     * {@code lightDampening}, and {@code BlockBehaviour.getLightDampening} reads the cached
+     * {@code state.propagatesSkylightDown()} field.
+     */
+    static int resolvePropagatesSkylight(
+        int lightConfig, boolean airLike, boolean activeOrOpaque, BlockState state
+    ) {
+        if ((lightConfig & LIGHT_CFG_BLOCKS_LIGHT) != 0) {
+            return 0;
+        }
+        if ((lightConfig & LIGHT_CFG_DAMPEN_WHEN_ACTIVE) != 0 && activeOrOpaque) {
+            return 0;
+        }
+        if ((lightConfig & LIGHT_CFG_HAS_DAMPENING) != 0
+            && ((lightConfig & LIGHT_CFG_DAMPENING_MASK) >>> LIGHT_CFG_DAMPENING_SHIFT) > 0) {
+            return 0;
+        }
+        if (airLike || (lightConfig & LIGHT_CFG_PROPAGATES_SKYLIGHT) != 0) {
+            return state.getFluidState().isEmpty() ? 1 : 0;
+        }
+        return -1;
+    }
+
+    private static boolean isBaseActiveOrOpaque(int lightConfig, BlockState state) {
+        if ((lightConfig & LIGHT_CFG_DAMPEN_WHEN_ACTIVE) == 0 || state == null) {
+            return false;
+        }
+        Property<?> ap = state.getBlock().getStateDefinition().getProperty("active");
+        if (ap instanceof BooleanProperty bp && Boolean.TRUE.equals(state.getValue(bp))) {
+            return true;
+        }
+        Property<?> op = state.getBlock().getStateDefinition().getProperty("opaque");
+        return op instanceof BooleanProperty bp && Boolean.TRUE.equals(state.getValue(bp));
+    }
+
+    /** Shared {@code getLightDampening} entry point for {@link MarrowBlockBases} subclasses. */
+    static int resolveBaseLightDampening(int lightConfig, BlockState state) {
+        if (lightConfig == 0) {
+            return -1;
+        }
+        return resolveLightDampening(lightConfig, isBaseActiveOrOpaque(lightConfig, state));
+    }
+
+    /** Shared {@code propagatesSkylightDown} entry point for {@link MarrowBlockBases} subclasses. */
+    static int resolveBasePropagatesSkylight(int lightConfig, BlockState state) {
+        if (lightConfig == 0) {
+            return -1;
+        }
+        return resolvePropagatesSkylight(lightConfig, false, isBaseActiveOrOpaque(lightConfig, state), state);
+    }
+
+    @Override
+    protected int getLightDampening(BlockState state) {
+        int cfg = packLightConfig(this.extras, this.lightDampenFull);
+        boolean active = (cfg & LIGHT_CFG_DAMPEN_WHEN_ACTIVE) != 0 && isActiveOrOpaque(state);
+        int ov = resolveLightDampening(cfg, active);
+        return ov >= 0 ? ov : super.getLightDampening(state);
     }
 
     /** Returns {@code true} when this block was declared with {@link McntDefs#BLK_AIR}. */
@@ -1371,20 +1481,10 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
 
     @Override
     protected boolean propagatesSkylightDown(BlockState state) {
-        McntDefs.BlockExtras ex = this.extras;
-        // Check active/opaque directly rather than calling getLightDampening(state):
-        // BlockStateBase.initCache() caches propagatesSkylightDown before lightDampening, and
-        // BlockBehaviour.getLightDampening reads the cached state.propagatesSkylightDown() field.
-        if (this.lightDampenFull) {
-            return false;
-        }
-        if (ex != null && ex.hasFlag(McntDefs.MBLX_LIGHT_DAMPEN_WHEN_ACTIVE) && isActiveOrOpaque(state)) {
-            return false;
-        }
-        if (airLike || (ex != null && ex.hasFlag(McntDefs.MBLX_PROPAGATES_SKYLIGHT))) {
-            return state.getFluidState().isEmpty();
-        }
-        return super.propagatesSkylightDown(state);
+        int cfg = packLightConfig(this.extras, this.lightDampenFull);
+        boolean active = (cfg & LIGHT_CFG_DAMPEN_WHEN_ACTIVE) != 0 && isActiveOrOpaque(state);
+        int ov = resolvePropagatesSkylight(cfg, this.airLike, active, state);
+        return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(state);
     }
 
     @Override

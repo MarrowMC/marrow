@@ -7,6 +7,7 @@ import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.ItemDef88;
 import com.marrow.hostcore.ItemExtras;
 import com.marrow.hostcore.McntDefs;
+import com.marrow.hostcore.McntExtDir;
 import com.marrow.hostcore.Msh2ShapeReader;
 import com.marrow.hostcore.NativeBackend;
 import com.marrow.hostcore.OffHeapRegion;
@@ -103,6 +104,7 @@ public final class Mc264PillarHPr3Test {
         testConstants();
         testFluidAndMflxParse();
         testBlockBasesEntityInsideBytecode();
+        testBlockBasesLightBytecode();
 
         ClassLoader cl = Mc264PillarHPr3Test.class.getClassLoader();
         boolean hasRuntime = true;
@@ -116,6 +118,7 @@ public final class Mc264PillarHPr3Test {
             testBlockExtrasDescKeyAndClientLanguage();
             testBlockExtrasOffsetTypeDynamicShape();
             testBlockExtrasSkylightDampenWhenActive();
+            testBlockBasesLightBlocking();
             EntityInsideRuntime.run();
             testAnimatedGuiSpriteFrameDims();
             check(!net.minecraft.world.entity.LivingEntity.class.isAssignableFrom(MarrowPlainEntity.class),
@@ -132,7 +135,13 @@ public final class Mc264PillarHPr3Test {
         check(McntDefs.ENT_NON_LIVING == (1 << 7) && McntDefs.ENT_NO_PHYSICS == (1 << 8) && McntDefs.ENT_INVULNERABLE == (1 << 9),
             "ENT_* bits 7..9");
         check(McntDefs.MBLX_FLAGS_MASK == 0xFFFF_FFFF, "MBLX_FLAGS_MASK 32 bits");
-        check(McntDefs.MBLX_FLAGS_HI_MASK == 7, "MBLX_FLAGS_HI_MASK matches assigned high bits");
+        check(McntDefs.MBLX_HI_BLOCKS_LIGHT == (1 << 3)
+            && McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING == (1 << 4)
+            && McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT == 5
+            && McntDefs.MBLX_HI_LIGHT_DAMPENING_MASK == (0xF << 5)
+            && McntDefs.MBLX_LIGHT_DAMPENING_MAX == 15,
+            "MBLX_HI light constants");
+        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x1FF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
         check(McntDefs.MBLX_VERSION == 1 && McntDefs.STRIDE_BLOCK_EXTRAS == 48, "MBLX v1 48B");
         check(McntDefs.MBLX_VERSION_V2 == 2 && McntDefs.STRIDE_BLOCK_EXTRAS_V2 == 56, "MBLX v2 56B");
         check(BlockFactsCodec.BLOCK_STURDY_DOWN == (1 << 15) && BlockFactsCodec.BLOCK_CONNECT_EXCEPTION == (1 << 23),
@@ -869,6 +878,451 @@ public final class Mc264PillarHPr3Test {
                 true, 0, "int_opaque opaque=0");
             checkLightState(intBlk, intBlk.defaultBlockState().setValue(intOpaque, 1),
                 true, 0, "int_opaque opaque=1");
+        } finally {
+            rt.shutdown();
+        }
+    }
+
+    private static final String LIGHT_DAMPENING_DESC =
+        "(Lnet/minecraft/world/level/block/state/BlockState;)I";
+    private static final String PROPAGATES_SKYLIGHT_DESC =
+        "(Lnet/minecraft/world/level/block/state/BlockState;)Z";
+
+    private static McntDefs.BlockDef lightBaseDef(
+        int defId, String id, int renderLayer, int stateBits, int blockFlags,
+        McntDefs.BlockBase base, int mblxFlags, int mblxFlagsHi
+    ) {
+        McntDefs.BlockExtras ex = (mblxFlags == 0 && mblxFlagsHi == 0)
+            ? McntDefs.BlockExtras.NONE
+            : new McntDefs.BlockExtras(
+                mblxFlags, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "", "", mblxFlagsHi);
+        return new McntDefs.BlockDef(
+            defId, id, Xxh64.hash(id),
+            1.5f, 6.0f, 0, 0, renderLayer, 0, stateBits, blockFlags, 0, 0, 0,
+            base, List.of(), 0, ex);
+    }
+
+    private static byte[] buildMbx2LightFullMcnt(String... blockIds) {
+        long[] hashes = new long[blockIds.length];
+        for (int i = 0; i < blockIds.length; i++) {
+            hashes[i] = Xxh64.hash(blockIds[i]);
+        }
+        // MBX2 requires strictly ascending unsigned block_hash order.
+        for (int i = 0; i < hashes.length; i++) {
+            for (int j = i + 1; j < hashes.length; j++) {
+                if (Long.compareUnsigned(hashes[j], hashes[i]) < 0) {
+                    long tmp = hashes[i];
+                    hashes[i] = hashes[j];
+                    hashes[j] = tmp;
+                }
+            }
+        }
+        int mbx2Off = (ItemDef88.MCNT_HEADER_AND_DIR_BYTES + 7) & ~7;
+        int mbx2Len = 16 + hashes.length * McntExtDir.STRIDE_BLOCK_EXT2;
+        int mextOff = (mbx2Off + mbx2Len + 7) & ~7;
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, 1);
+        bb.putInt(8, McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putLong(16, total);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+
+        bb.putInt(mbx2Off, McntExtDir.MBX2_MAGIC);
+        bb.putInt(mbx2Off + 4, hashes.length);
+        bb.putInt(mbx2Off + 8, McntExtDir.STRIDE_BLOCK_EXT2);
+        bb.putInt(mbx2Off + 12, McntExtDir.MBX2_VERSION);
+        for (int i = 0; i < hashes.length; i++) {
+            int rec = mbx2Off + 16 + i * McntExtDir.STRIDE_BLOCK_EXT2;
+            bb.putLong(rec, hashes[i]);
+            bb.putInt(rec + 8, McntExtDir.MBX2_LIGHT_DAMPEN_FULL);
+        }
+
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 8, 0);
+        int eo = mextOff + McntExtDir.MEXT_HEADER_BYTES;
+        bb.putInt(eo, McntExtDir.MBX2_MAGIC);
+        bb.putInt(eo + 4, mbx2Off);
+        bb.putInt(eo + 8, mbx2Len);
+        bb.putShort(eo + 12, (short) McntExtDir.MBX2_VERSION);
+        return raw;
+    }
+
+    /**
+     * Compile-classpath regression test for #1232: every concrete {@link MarrowBlockBases} block
+     * subclass must implement {@code LightConfigTarget} and override 26.4.1's
+     * {@code getLightDampening} and {@code propagatesSkylightDown} through the shared
+     * {@link MarrowBlock} helpers (without calling {@code getLightDampening} from
+     * {@code propagatesSkylightDown}).
+     */
+    private static void testBlockBasesLightBytecode() throws Exception {
+        ClassLoader cl = Mc264PillarHPr3Test.class.getClassLoader();
+        ClassModel bb = parseClassResource(cl, "net/minecraft/world/level/block/state/BlockBehaviour");
+        check(findMethod(bb, "getLightDampening", LIGHT_DAMPENING_DESC) != null,
+            "26.4.1 BlockBehaviour.getLightDampening matches expected descriptor");
+        check(findMethod(bb, "propagatesSkylightDown", PROPAGATES_SKYLIGHT_DESC) != null,
+            "26.4.1 BlockBehaviour.propagatesSkylightDown matches expected descriptor");
+
+        String targetIface = "com/marrow/mc264/MarrowBlockBases$LightConfigTarget";
+        Set<String> refIfaces = Set.of(
+            "com/marrow/mc264/MarrowBlockBases$MarrowBlockRef",
+            "com/marrow/mc264/MarrowBlockBases$MarrowSignRef",
+            "com/marrow/mc264/MarrowBlockBases$MarrowHangingSignRef",
+            "com/marrow/mc264/MarrowBlockBases$MarrowSkullRef",
+            "com/marrow/mc264/MarrowBlockBases$MarrowChestRef",
+            "com/marrow/mc264/MarrowBlockBases$MarrowShulkerBoxRef"
+        );
+
+        ClassModel bases = parseClassResource(cl, "com/marrow/mc264/MarrowBlockBases");
+        MethodModel createMm = findMethod(bases, "create", null);
+        check(createMm != null && createMm.code().isPresent(), "MarrowBlockBases.create present for light");
+        boolean createPacks = false;
+        boolean createConfigures = false;
+        for (CodeElement el : createMm.code().orElseThrow()) {
+            if (el instanceof InvokeInstruction inv) {
+                if (inv.opcode() == Opcode.INVOKESTATIC
+                    && inv.owner().asInternalName().equals("com/marrow/mc264/MarrowBlock")
+                    && inv.name().equalsString("packLightConfig")) {
+                    createPacks = true;
+                } else if (inv.opcode() == Opcode.INVOKEINTERFACE
+                    && inv.owner().asInternalName().equals(targetIface)
+                    && inv.name().equalsString("configureLight")
+                    && inv.type().equalsString("(I)V")) {
+                    createConfigures = true;
+                }
+            }
+        }
+        check(createPacks, "MarrowBlockBases.create calls MarrowBlock.packLightConfig");
+        check(createConfigures, "MarrowBlockBases.create calls LightConfigTarget.configureLight");
+
+        NestMembersAttribute nest = bases.findAttribute(Attributes.nestMembers()).orElse(null);
+        check(nest != null, "MarrowBlockBases has NestMembers attribute for light");
+        List<String> subclasses = new ArrayList<>();
+        for (ClassEntry member : nest.nestMembers()) {
+            String name = member.asInternalName();
+            ClassModel cm = parseClassResource(cl, name);
+            if (cm.flags().has(AccessFlag.INTERFACE) || cm.flags().has(AccessFlag.ABSTRACT)) {
+                continue;
+            }
+            String superName = cm.superclass().map(ClassEntry::asInternalName).orElse("");
+            boolean isRef = false;
+            boolean isTarget = false;
+            for (ClassEntry iface : cm.interfaces()) {
+                String in = iface.asInternalName();
+                if (refIfaces.contains(in)) isRef = true;
+                if (targetIface.equals(in)) isTarget = true;
+            }
+            if (!isRef && !superName.startsWith("net/minecraft/world/level/block/")) {
+                continue;
+            }
+            subclasses.add(name);
+            check(isTarget, name + " implements LightConfigTarget");
+            checkLightOverrideDelegates(cm, superName, name, "resolveBaseLightDampening", "resolveBasePropagatesSkylight");
+        }
+        check(subclasses.size() == McntDefs.BLOCK_BASE_MAX,
+            "i1232: checked all " + McntDefs.BLOCK_BASE_MAX + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
+
+        ClassModel mb = parseClassResource(cl, "com/marrow/mc264/MarrowBlock");
+        String mbSuper = mb.superclass().map(ClassEntry::asInternalName).orElse("");
+        checkLightOverrideDelegates(mb, mbSuper, "com/marrow/mc264/MarrowBlock",
+            "resolveLightDampening", "resolvePropagatesSkylight");
+        for (String sub : List.of(
+            "com/marrow/mc264/MarrowBlock$Waterlogged",
+            "com/marrow/mc264/MarrowBlock$WaterloggedBonemealable",
+            "com/marrow/mc264/MarrowBlock$BeaconBeam",
+            "com/marrow/mc264/MarrowBlock$Bonemealable"
+        )) {
+            ClassModel scm = parseClassResource(cl, sub);
+            check(findMethod(scm, "getLightDampening", LIGHT_DAMPENING_DESC) == null,
+                sub + " inherits MarrowBlock.getLightDampening");
+            check(findMethod(scm, "propagatesSkylightDown", PROPAGATES_SKYLIGHT_DESC) == null,
+                sub + " inherits MarrowBlock.propagatesSkylightDown");
+        }
+    }
+
+    private static void checkLightOverrideDelegates(
+        ClassModel cm, String superName, String label, String dampenHelper, String skylightHelper
+    ) {
+        MethodModel dm = findMethod(cm, "getLightDampening", LIGHT_DAMPENING_DESC);
+        check(dm != null && dm.code().isPresent(), label + " overrides getLightDampening");
+        boolean callsDampenHelper = false;
+        boolean callsDampenSuper = false;
+        for (CodeElement el : dm.code().orElseThrow()) {
+            if (el instanceof InvokeInstruction inv) {
+                if (inv.opcode() == Opcode.INVOKESTATIC
+                    && inv.owner().asInternalName().equals("com/marrow/mc264/MarrowBlock")
+                    && inv.name().equalsString(dampenHelper)) {
+                    callsDampenHelper = true;
+                } else if (inv.opcode() == Opcode.INVOKESPECIAL
+                    && inv.owner().asInternalName().equals(superName)
+                    && inv.name().equalsString("getLightDampening")
+                    && inv.type().equalsString(LIGHT_DAMPENING_DESC)) {
+                    callsDampenSuper = true;
+                }
+            }
+        }
+        check(callsDampenHelper, label + ".getLightDampening calls MarrowBlock." + dampenHelper);
+        check(callsDampenSuper, label + ".getLightDampening falls back to super.getLightDampening");
+
+        MethodModel sm = findMethod(cm, "propagatesSkylightDown", PROPAGATES_SKYLIGHT_DESC);
+        check(sm != null && sm.code().isPresent(), label + " overrides propagatesSkylightDown");
+        boolean callsSkyHelper = false;
+        boolean callsSkySuper = false;
+        boolean callsDampen = false;
+        for (CodeElement el : sm.code().orElseThrow()) {
+            if (el instanceof InvokeInstruction inv) {
+                if (inv.opcode() == Opcode.INVOKESTATIC
+                    && inv.owner().asInternalName().equals("com/marrow/mc264/MarrowBlock")
+                    && inv.name().equalsString(skylightHelper)) {
+                    callsSkyHelper = true;
+                } else if (inv.opcode() == Opcode.INVOKESPECIAL
+                    && inv.owner().asInternalName().equals(superName)
+                    && inv.name().equalsString("propagatesSkylightDown")
+                    && inv.type().equalsString(PROPAGATES_SKYLIGHT_DESC)) {
+                    callsSkySuper = true;
+                } else if (inv.name().equalsString("getLightDampening")) {
+                    callsDampen = true;
+                }
+            }
+        }
+        check(callsSkyHelper, label + ".propagatesSkylightDown calls MarrowBlock." + skylightHelper);
+        check(callsSkySuper, label + ".propagatesSkylightDown falls back to super.propagatesSkylightDown");
+        check(!callsDampen, label + ".propagatesSkylightDown does not call getLightDampening");
+    }
+
+    private static void checkAllStatesLight(Block block, boolean expectSky, int expectDampen, String label) {
+        for (BlockState st : block.getStateDefinition().getPossibleStates()) {
+            check(st.propagatesSkylightDown() == expectSky,
+                label + " " + st + " cached propagatesSkylightDown expected " + expectSky
+                    + " got " + st.propagatesSkylightDown());
+            check(st.getLightDampening() == expectDampen,
+                label + " " + st + " cached getLightDampening expected " + expectDampen
+                    + " got " + st.getLightDampening());
+        }
+    }
+
+    /**
+     * Full-runtime regression test for #1232: {@code MBLX_HI_BLOCKS_LIGHT},
+     * {@code MBLX_HI_HAS_LIGHT_DAMPENING} ({@code 0..15}), {@code MBX2_LIGHT_DAMPEN_FULL},
+     * {@code MBLX_PROPAGATES_SKYLIGHT}, and {@code MBLX_LIGHT_DAMPEN_WHEN_ACTIVE} apply to
+     * plain {@link MarrowBlock} and every {@link MarrowBlockBases} subclass before
+     * {@code BlockStateBase.initCache()} runs.
+     */
+    private static void testBlockBasesLightBlocking() throws Exception {
+        // BuiltInRegistries.BLOCK was unfrozen by testBlockExtrasDescKeyAndClientLanguage().
+        HostCoreRuntime rt = new HostCoreRuntime(
+            NativeBackend.create(), Files.createTempDirectory("mc264-i1232"),
+            HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            rt.mergeExtBlockDefs(McntExtDir.parse(buildMbx2LightFullMcnt(
+                "lb_test:mbx2_door", "lb_test:mbx2_trapdoor")));
+            Mc264Adapter adapter = new Mc264Adapter(rt);
+            Map<String, Block> local = new LinkedHashMap<>();
+            BlockState air = Blocks.AIR.defaultBlockState();
+
+            // 1. Plain MarrowBlock: MBLX_HI_BLOCKS_LIGHT (including with PROPAGATES_SKYLIGHT,
+            //    lower explicit dampening, WATERLOGGED, BONEMEALABLE, and BLK_AIR).
+            int damp2 = McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING | (2 << McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT);
+            int damp3 = McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING | (3 << McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT);
+            int damp0 = McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING;
+            int damp1 = McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING | (1 << McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT);
+            int damp15 = McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING | (15 << McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT);
+
+            MarrowBlock plainTinted = (MarrowBlock) adapter.registerBlockDef(
+                lightBaseDef(400, "lb_test:plain_tinted", McntDefs.RENDER_TRANSLUCENT,
+                    McntDefs.STATE_WATERLOGGED, McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE,
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT | McntDefs.MBLX_BONEMEALABLE,
+                    McntDefs.MBLX_HI_BLOCKS_LIGHT | damp2),
+                Identifier.parse("lb_test:plain_tinted"), null, local);
+            local.put("lb_test:plain_tinted", plainTinted);
+            checkAllStatesLight(plainTinted, false, 15, "i1232: plain_tinted");
+            checkLightState(plainTinted, plainTinted.defaultBlockState(), false, 15, "i1232: plain_tinted direct");
+
+            MarrowBlock plainAirDark = (MarrowBlock) adapter.registerBlockDef(
+                lightBaseDef(401, "lb_test:plain_air_dark", McntDefs.RENDER_TRANSLUCENT,
+                    0, McntDefs.BLK_AIR | McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE,
+                    0, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+                Identifier.parse("lb_test:plain_air_dark"), null, local);
+            checkLightState(plainAirDark, plainAirDark.defaultBlockState(), false, 15, "i1232: plain_air_dark");
+
+            MarrowBlock plainLeaf = (MarrowBlock) adapter.registerBlockDef(
+                lightBaseDef(402, "lb_test:plain_leaf", McntDefs.RENDER_TRANSLUCENT,
+                    0, McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE,
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, damp1),
+                Identifier.parse("lb_test:plain_leaf"), null, local);
+            local.put("lb_test:plain_leaf", plainLeaf);
+            checkLightState(plainLeaf, plainLeaf.defaultBlockState(), false, 1, "i1232: plain_leaf (1 beats skylight)");
+
+            MarrowBlock plainZeroClear = (MarrowBlock) adapter.registerBlockDef(
+                lightBaseDef(403, "lb_test:plain_zero_clear", McntDefs.RENDER_SOLID,
+                    0, McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE,
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, damp0),
+                Identifier.parse("lb_test:plain_zero_clear"), null, local);
+            checkLightState(plainZeroClear, plainZeroClear.defaultBlockState(), true, 0, "i1232: plain_zero_clear");
+
+            MarrowBlock plainZeroNoSky = (MarrowBlock) adapter.registerBlockDef(
+                lightBaseDef(404, "lb_test:plain_zero_nosky", McntDefs.RENDER_SOLID,
+                    0, McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE,
+                    0, damp0),
+                Identifier.parse("lb_test:plain_zero_nosky"), null, local);
+            checkLightState(plainZeroNoSky, plainZeroNoSky.defaultBlockState(), false, 0, "i1232: plain_zero_nosky");
+
+            MarrowBlock plain15 = (MarrowBlock) adapter.registerBlockDef(
+                lightBaseDef(405, "lb_test:plain_15", McntDefs.RENDER_TRANSLUCENT,
+                    0, McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE, 0, damp15),
+                Identifier.parse("lb_test:plain_15"), null, local);
+            checkLightState(plain15, plain15.defaultBlockState(), false, 15, "i1232: plain_15");
+
+            MarrowBlock plainActive3 = (MarrowBlock) adapter.registerBlockDef(
+                lightBaseDef(406, "lb_test:plain_active_3", McntDefs.RENDER_TRANSLUCENT,
+                    McntDefs.STATE_ACTIVE, McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE,
+                    McntDefs.MBLX_LIGHT_DAMPEN_WHEN_ACTIVE | McntDefs.MBLX_PROPAGATES_SKYLIGHT, damp3),
+                Identifier.parse("lb_test:plain_active_3"), null, local);
+            checkLightState(plainActive3, plainActive3.defaultBlockState().setValue(MarrowBlock.ACTIVE, Boolean.FALSE),
+                false, 3, "i1232: plain_active_3 inactive");
+            checkLightState(plainActive3, plainActive3.defaultBlockState().setValue(MarrowBlock.ACTIVE, Boolean.TRUE),
+                false, 15, "i1232: plain_active_3 active");
+
+            // 2. Every MBLB block base (1..=BLOCK_BASE_MAX): MBLX_HI_BLOCKS_LIGHT and explicit dampening 3.
+            Set<Class<?>> seenClasses = new HashSet<>();
+            Block tintedDoor = null;
+            for (int kind = 1; kind <= McntDefs.BLOCK_BASE_MAX; kind++) {
+                String fullId = "lb_test:full_" + kind;
+                McntDefs.BlockDef fullDef = lightBaseDef(
+                    420 + kind, fullId, McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    EntityInsideRuntime.baseForKind(kind, "lb_test:full_", "lb_test:plain_tinted"),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT);
+                Block fullBlk = adapter.registerBlockDef(fullDef, Identifier.parse(fullId), null, local);
+                local.put(fullId, fullBlk);
+                seenClasses.add(fullBlk.getClass());
+                if (kind == McntDefs.BLOCK_BASE_DOOR) tintedDoor = fullBlk;
+                checkAllStatesLight(fullBlk, false, 15, "i1232: full " + fullBlk.getClass().getSimpleName());
+                BlockState fDef = fullBlk.defaultBlockState();
+                check(LightEngine.getLightDampeningInto(air, fDef, Direction.DOWN, fDef.getLightDampening()) == 15,
+                    "i1232: LightEngine blocks downward light into " + fullBlk.getClass().getSimpleName());
+
+                String partId = "lb_test:part_" + kind;
+                McntDefs.BlockDef partDef = lightBaseDef(
+                    480 + kind, partId, McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    EntityInsideRuntime.baseForKind(kind, "lb_test:part_", "lb_test:plain_leaf"),
+                    0, damp3);
+                Block partBlk = adapter.registerBlockDef(partDef, Identifier.parse(partId), null, local);
+                local.put(partId, partBlk);
+                checkAllStatesLight(partBlk, false, 3, "i1232: damp3 " + partBlk.getClass().getSimpleName());
+            }
+            Set<Class<?>> expectedClasses = new HashSet<>();
+            for (Class<?> dc : MarrowBlockBases.class.getDeclaredClasses()) {
+                if (Block.class.isAssignableFrom(dc)) {
+                    expectedClasses.add(dc);
+                }
+            }
+            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX && seenClasses.equals(expectedClasses),
+                "i1232: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
+
+            // 3. Unflagged translucent door, trapdoor, pane, slab, and stairs keep vanilla skylight (stained glass).
+            int[] clearKinds = {
+                McntDefs.BLOCK_BASE_DOOR,
+                McntDefs.BLOCK_BASE_TRAPDOOR,
+                McntDefs.BLOCK_BASE_PANE,
+                McntDefs.BLOCK_BASE_SLAB,
+                McntDefs.BLOCK_BASE_STAIRS
+            };
+            Block clearDoor = null;
+            for (int kind : clearKinds) {
+                String cid = "lb_test:clear_" + kind;
+                McntDefs.BlockDef cdef = lightBaseDef(
+                    540 + kind, cid, McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    EntityInsideRuntime.baseForKind(kind, "lb_test:clear_", "lb_test:plain_leaf"),
+                    0, 0);
+                Block cblk = adapter.registerBlockDef(cdef, Identifier.parse(cid), null, local);
+                if (kind == McntDefs.BLOCK_BASE_DOOR) clearDoor = cblk;
+                BlockState cs = cblk.defaultBlockState();
+                check(cs.propagatesSkylightDown() && cs.getLightDampening() == 0,
+                    "i1232: unflagged translucent kind=" + kind + " keeps vanilla skylight=true, dampen=0");
+            }
+            check(tintedDoor != null && clearDoor != null
+                && LightEngine.hasDifferentLightProperties(clearDoor.defaultBlockState(), tintedDoor.defaultBlockState()),
+                "i1232: tinted door differs from clear door in LightEngine");
+
+            // 4. Explicit dampening 0 and MBLX_PROPAGATES_SKYLIGHT on opaque/full bases and waterlogged slab.
+            Block clearPillar = adapter.registerBlockDef(
+                lightBaseDef(570, "lb_test:clear_pillar", McntDefs.RENDER_SOLID, 0,
+                    McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_PILLAR, 0, ""),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, damp0),
+                Identifier.parse("lb_test:clear_pillar"), null, local);
+            checkAllStatesLight(clearPillar, true, 0, "i1232: clear_pillar");
+
+            Block clearShulker = adapter.registerBlockDef(
+                lightBaseDef(571, "lb_test:clear_shulker", McntDefs.RENDER_TRANSLUCENT, 0,
+                    McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SHULKER_BOX, 0, ""),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, damp0),
+                Identifier.parse("lb_test:clear_shulker"), null, local);
+            checkAllStatesLight(clearShulker, true, 0, "i1232: clear_shulker");
+
+            Block clearSlab = adapter.registerBlockDef(
+                lightBaseDef(572, "lb_test:clear_slab", McntDefs.RENDER_SOLID, 0,
+                    McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, damp0),
+                Identifier.parse("lb_test:clear_slab"), null, local);
+            for (BlockState st : clearSlab.getStateDefinition().getPossibleStates()) {
+                boolean wl = Boolean.TRUE.equals(st.getValue(BlockStateProperties.WATERLOGGED));
+                check(st.propagatesSkylightDown() == !wl && st.getLightDampening() == 0,
+                    "i1232: clear_slab " + st + " skylight=" + (!wl) + " dampen=0");
+            }
+
+            // 5. MBLX_LIGHT_DAMPEN_WHEN_ACTIVE on a base without active/opaque returns 0 (or explicit dampening).
+            Block activePillar0 = adapter.registerBlockDef(
+                lightBaseDef(573, "lb_test:active_pillar_0", McntDefs.RENDER_SOLID, 0,
+                    McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_PILLAR, 0, ""),
+                    McntDefs.MBLX_LIGHT_DAMPEN_WHEN_ACTIVE, 0),
+                Identifier.parse("lb_test:active_pillar_0"), null, local);
+            check(activePillar0.defaultBlockState().getLightDampening() == 0,
+                "i1232: active_pillar_0 dampen=0");
+
+            int damp4 = McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING | (4 << McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT);
+            Block activePillar4 = adapter.registerBlockDef(
+                lightBaseDef(574, "lb_test:active_pillar_4", McntDefs.RENDER_SOLID, 0,
+                    McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_PILLAR, 0, ""),
+                    McntDefs.MBLX_LIGHT_DAMPEN_WHEN_ACTIVE, damp4),
+                Identifier.parse("lb_test:active_pillar_4"), null, local);
+            checkAllStatesLight(activePillar4, false, 4, "i1232: active_pillar_4");
+
+            // 6. Existing MBX2_LIGHT_DAMPEN_FULL also applies to block bases (door and trapdoor).
+            Block mbx2Door = adapter.registerBlockDef(
+                lightBaseDef(575, "lb_test:mbx2_door", McntDefs.RENDER_TRANSLUCENT, 0,
+                    McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_DOOR, 0, ""), 0, 0),
+                Identifier.parse("lb_test:mbx2_door"), null, local);
+            checkAllStatesLight(mbx2Door, false, 15, "i1232: mbx2_door");
+
+            Block mbx2Trap = adapter.registerBlockDef(
+                lightBaseDef(576, "lb_test:mbx2_trapdoor", McntDefs.RENDER_TRANSLUCENT, 0,
+                    McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TRAPDOOR, 0, ""), 0, 0),
+                Identifier.parse("lb_test:mbx2_trapdoor"), null, local);
+            checkAllStatesLight(mbx2Trap, false, 15, "i1232: mbx2_trapdoor");
+
+            // 7. MarrowBlockBases.create with runtime == null still applies MBLX_HI_BLOCKS_LIGHT before initCache().
+            ResourceKey<Block> nullRtKey = ResourceKey.create(Registries.BLOCK, Identifier.parse("lb_test:null_rt_door"));
+            McntDefs.BlockDef nullRtDef = lightBaseDef(
+                577, "lb_test:null_rt_door", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                new McntDefs.BlockBase(McntDefs.BLOCK_BASE_DOOR, 0, ""), 0, McntDefs.MBLX_HI_BLOCKS_LIGHT);
+            Block nullRtDoor = MarrowBlockBases.create(
+                nullRtDef, BlockBehaviour.Properties.of().noOcclusion().setId(nullRtKey), null, null);
+            Registry.register(BuiltInRegistries.BLOCK, nullRtKey, nullRtDoor);
+            for (BlockState st : nullRtDoor.getStateDefinition().getPossibleStates()) {
+                st.initCache();
+            }
+            checkAllStatesLight(nullRtDoor, false, 15, "i1232: null_rt_door");
         } finally {
             rt.shutdown();
         }
