@@ -72,6 +72,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ServerPlayerGameMode;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.Unit;
 import net.minecraft.world.InteractionHand;
@@ -101,6 +102,7 @@ import net.minecraft.world.item.ItemUseAnimation;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.item.component.BlockTransformers;
+import net.minecraft.world.item.component.BlocksAttacks;
 import net.minecraft.world.item.component.BundleContents;
 import net.minecraft.world.item.component.Consumable;
 import net.minecraft.world.item.component.Consumables;
@@ -224,6 +226,7 @@ public final class Mc264ItemComponentsTest {
             testMitxItemProps(reloadable);
             testSkipImplicitLiquidBlockPairing();
             testKeepCraftRemainderComponents(worldLookup, reloadable);
+            testMit2BlocksAttacksMatchesVanillaShield(reloadable);
             testMarrowItemHandledUseSyncsInventory();
             testItemCraftedVanillaAndMarrow();
             return checks;
@@ -647,6 +650,132 @@ public final class Mc264ItemComponentsTest {
             check(eq != null && eq.slot() == EquipmentSlot.HEAD, "helmet slot HEAD");
             checkEq(EquipmentAssets.IRON, eq.assetId().orElse(null), "helmet assetId IRON");
             check(eq.equipSound().isPresent(), "helmet equipSound present");
+        }
+
+        private static void testMit2BlocksAttacksMatchesVanillaShield(HolderLookup.Provider reloadable)
+            throws Exception {
+            BlocksAttacks vanilla = Items.SHIELD.components().get(DataComponents.BLOCKS_ATTACKS);
+            check(vanilla != null, "vanilla Items.SHIELD has BLOCKS_ATTACKS");
+            checkEq(DamageTypeTags.BYPASSES_SHIELD,
+                vanilla.bypassedBy().flatMap(hs -> hs.unwrapKey()).orElse(null),
+                "vanilla Items.SHIELD bypassedBy is #minecraft:bypasses_shield");
+
+            unfreezeRegistry(BuiltInRegistries.ITEM);
+            Path tmp = Files.createTempDirectory("marrow-mc264-shield-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                String stdId = "shieldtest:vanilla_like";
+                String customId = "shieldtest:custom_buckler";
+                String plainId = "shieldtest:plain_item";
+                long stdHash = Xxh64.hash(stdId);
+                long customHash = Xxh64.hash(customId);
+                long plainHash = Xxh64.hash(plainId);
+
+                var stdExt = new McntExtDir.ItemExt2Def(
+                    stdHash, 0, McntExtDir.MIT2_FLAG_BLOCKS_ATTACKS, 0, 0,
+                    0.0f, 0.25f, 1.0f, 0.0f, "", "", "", 0.0f, 0.0f, 0, 0, 0.0f, 0.0f);
+                var customExt = new McntExtDir.ItemExt2Def(
+                    customHash, 0, McntExtDir.MIT2_FLAG_BLOCKS_ATTACKS, 0, 0,
+                    0.0f, 0.0f, 0.5f, 120.0f, "", "", "", 0.0f, 0.0f, 0, 0, 0.0f, 0.0f);
+                var plainExt = new McntExtDir.ItemExt2Def(
+                    plainHash, 0, 0, 0, 0,
+                    0.0f, 0.25f, 1.0f, 90.0f, "", "", "", 0.0f, 0.0f, 0, 0, 0.0f, 0.0f);
+                setField(rt, HostCoreRuntime.class, "itemExt2ByItemHash", Map.of(
+                    stdHash, stdExt,
+                    customHash, customExt,
+                    plainHash, plainExt));
+
+                // HolderSet.Named uses reference identity and VanillaRegistries' unbound tag lookup
+                // allocates a fresh NamedSet per getOrThrow call, so compare bypassedBy via unwrap()
+                // and full BlocksAttacks.CODEC NBT encoding alongside every record field.
+                RegistryOps<Tag> nbtOps = RegistryOps.create(NbtOps.INSTANCE, reloadable);
+                Tag vanillaNbt = BlocksAttacks.CODEC.encodeStart(nbtOps, vanilla).getOrThrow();
+
+                ItemDef88 stdDef = toolItemDef(0, stdId, 1, 336, ItemDef88.ITEM_PLAIN);
+                RecProps rp = new RecProps();
+                Mc264ItemProps.applyItemProperties(rp, stdDef, null, rt.diagnostics(), rt);
+                check(!rp.immediate.build().has(DataComponents.BLOCKS_ATTACKS),
+                    "BLOCKS_ATTACKS is attached via delayedComponent, not eagerly before tags bind");
+                BlocksAttacks delayed = rp.resolve(DataComponents.BLOCKS_ATTACKS, reloadable);
+                check(delayed != null, "delayed BLOCKS_ATTACKS resolves");
+                checkEq(vanillaNbt, BlocksAttacks.CODEC.encodeStart(nbtOps, delayed).getOrThrow(),
+                    "delayed BLOCKS_ATTACKS encodes identically to Items.SHIELD");
+
+                Item stdItem = Mc264ItemProps.registerModItem(
+                    stdDef, Identifier.parse(stdId), Map.of(), Map.of(), rt);
+                Item customItem = Mc264ItemProps.registerModItem(
+                    toolItemDef(1, customId, 1, 200, ItemDef88.ITEM_PLAIN),
+                    Identifier.parse(customId), Map.of(), Map.of(), rt);
+                Item plainItem = Mc264ItemProps.registerModItem(
+                    toolItemDef(2, plainId, 1, 200, ItemDef88.ITEM_PLAIN),
+                    Identifier.parse(plainId), Map.of(), Map.of(), rt);
+                for (DataComponentInitializers.PendingComponents<?> p
+                    : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) {
+                    p.apply();
+                }
+
+                vanilla = Items.SHIELD.components().get(DataComponents.BLOCKS_ATTACKS);
+                BlocksAttacks std = stdItem.components().get(DataComponents.BLOCKS_ATTACKS);
+                check(std != null, "registered mod shield has BLOCKS_ATTACKS");
+                checkEq(vanilla.blockDelaySeconds(), std.blockDelaySeconds(), "mod shield blockDelaySeconds");
+                checkEq(vanilla.disableCooldownScale(), std.disableCooldownScale(), "mod shield disableCooldownScale");
+                checkEq(vanilla.damageReductions(), std.damageReductions(), "mod shield damageReductions (0 -> 90 deg)");
+                checkEq(vanilla.itemDamage(), std.itemDamage(), "mod shield itemDamage matches Items.SHIELD");
+                checkEq(vanilla.bypassedBy().map(hs -> hs.unwrap()), std.bypassedBy().map(hs -> hs.unwrap()),
+                    "mod shield bypassedBy matches Items.SHIELD");
+                checkEq(DamageTypeTags.BYPASSES_SHIELD,
+                    std.bypassedBy().flatMap(hs -> hs.unwrapKey()).orElse(null),
+                    "mod shield bypassedBy key is DamageTypeTags.BYPASSES_SHIELD");
+                checkEq(vanilla.blockSound(), std.blockSound(), "mod shield blockSound matches Items.SHIELD");
+                checkEq(vanilla.disableSound(), std.disableSound(), "mod shield disableSound matches Items.SHIELD");
+                checkEq(vanillaNbt, BlocksAttacks.CODEC.encodeStart(nbtOps, std).getOrThrow(),
+                    "registered mod shield BLOCKS_ATTACKS NBT matches Items.SHIELD");
+                checkEq(std, new ItemStack(stdItem).get(DataComponents.BLOCKS_ATTACKS),
+                    "fresh mod shield ItemStack carries registered BLOCKS_ATTACKS");
+
+                BlocksAttacks.ItemDamageFunction wear = std.itemDamage();
+                checkEq(new BlocksAttacks.ItemDamageFunction(3.0f, 1.0f, 1.0f), wear,
+                    "mod shield itemDamage is (threshold=3, base=1, factor=1)");
+                check(!wear.equals(BlocksAttacks.ItemDamageFunction.DEFAULT),
+                    "mod shield itemDamage is not ItemDamageFunction.DEFAULT (1, 0, 1)");
+                checkEq(0, wear.apply(0.0f), "0.0 damage causes 0 shield wear");
+                checkEq(0, wear.apply(1.0f), "1.0 damage (below threshold) causes 0 shield wear");
+                checkEq(0, wear.apply(2.99f), "2.99 damage (just below threshold) causes 0 shield wear");
+                checkEq(4, wear.apply(3.0f), "3.0 damage (at threshold) causes 4 shield wear");
+                checkEq(5, wear.apply(4.5f), "4.5 damage (above threshold) causes 5 shield wear");
+                checkEq(11, wear.apply(10.0f), "10.0 damage (above threshold) causes 11 shield wear");
+                for (float dmg : new float[] { 0.0f, 1.0f, 2.99f, 3.0f, 4.5f, 10.0f }) {
+                    checkEq(vanilla.itemDamage().apply(dmg), wear.apply(dmg),
+                        "mod shield wear matches Items.SHIELD at damage " + dmg);
+                }
+
+                BlocksAttacks custom = customItem.components().get(DataComponents.BLOCKS_ATTACKS);
+                check(custom != null, "custom buckler has BLOCKS_ATTACKS");
+                checkEq(0.0f, custom.blockDelaySeconds(), "custom buckler preserves explicit 0.0s delay");
+                checkEq(1, custom.damageReductions().size(), "custom buckler has one DamageReduction");
+                BlocksAttacks.DamageReduction red = custom.damageReductions().get(0);
+                checkEq(120.0f, red.horizontalBlockingAngle(), "custom buckler preserves 120 deg angle");
+                checkEq(0.0f, red.base(), "custom buckler base reduction is 0.0");
+                checkEq(0.5f, red.factor(), "custom buckler preserves 0.5 factor");
+                check(red.type().isEmpty(), "custom buckler reduction type is empty");
+                checkEq(vanilla.disableCooldownScale(), custom.disableCooldownScale(), "custom buckler disableCooldownScale");
+                checkEq(vanilla.itemDamage(), custom.itemDamage(), "custom buckler itemDamage matches Items.SHIELD");
+                checkEq(vanilla.bypassedBy().map(hs -> hs.unwrap()), custom.bypassedBy().map(hs -> hs.unwrap()),
+                    "custom buckler bypassedBy matches Items.SHIELD");
+                checkEq(vanilla.blockSound(), custom.blockSound(), "custom buckler blockSound matches Items.SHIELD");
+                checkEq(vanilla.disableSound(), custom.disableSound(), "custom buckler disableSound matches Items.SHIELD");
+
+                check(plainItem.components().get(DataComponents.BLOCKS_ATTACKS) == null,
+                    "item without MIT2_FLAG_BLOCKS_ATTACKS has no BLOCKS_ATTACKS");
+            } finally {
+                rt.shutdown();
+                try (var walk = Files.walk(tmp)) {
+                    for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                        Files.deleteIfExists(p);
+                    }
+                }
+            }
         }
 
         private static void unfreezeRegistry(Object reg) throws Exception {

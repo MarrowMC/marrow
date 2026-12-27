@@ -23,7 +23,9 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -39,6 +41,7 @@ import net.minecraft.world.item.ItemUseAnimation;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.Rarity;
 import net.minecraft.world.item.ShearsItem;
+import net.minecraft.world.item.component.BlocksAttacks;
 import net.minecraft.world.item.component.Consumable;
 import net.minecraft.world.item.component.Consumables;
 import net.minecraft.world.item.component.CookingFuel;
@@ -72,7 +75,7 @@ import net.minecraft.world.level.storage.loot.providers.number.ints.ResolvableIn
  * {@link Item.Properties} data components.
  *
  * <p>Tag- and registry-dependent components ({@link DataComponents#TOOL},
- * {@link DataComponents#REPAIRABLE}, {@link DataComponents#USE_REMAINDER},
+ * {@link DataComponents#BLOCKS_ATTACKS}, {@link DataComponents#REPAIRABLE}, {@link DataComponents#USE_REMAINDER},
  * {@link DataComponents#CONSUMABLE} with effects, {@link DataComponents#SUSPICIOUS_STEW_EFFECTS},
  * and {@link DataComponents#EQUIPPABLE} with custom sounds) are attached through
  * {@link Item.Properties#delayedComponent} so lookups execute after all mod entries and tags bind,
@@ -767,17 +770,21 @@ public final class Mc264ItemProps {
                     props.component(DataComponents.WEAPON, new Weapon(dmgPerAtk, ext2.disableBlockingSecs()));
                 }
                 if (ext2.blocksAttacks()) {
-                    float angle = ext2.blockAngleDeg() > 0.0f ? ext2.blockAngleDeg() : 90.0f;
-                    props.component(DataComponents.BLOCKS_ATTACKS,
-                        new net.minecraft.world.item.component.BlocksAttacks(
-                            ext2.blockDelaySecs(),
+                    final float delay = ext2.blockDelaySecs();
+                    final float factor = ext2.blockDamageFactor();
+                    final float angle = ext2.blockAngleDeg() > 0.0f ? ext2.blockAngleDeg() : 90.0f;
+                    // Match vanilla Items.SHIELD's wear curve and #minecraft:bypasses_shield tag;
+                    // resolve the tag lazily because BlocksAttacks.bypassedBy holds a HolderSet in 26.4.1.
+                    props.delayedComponent(DataComponents.BLOCKS_ATTACKS, registries ->
+                        new BlocksAttacks(
+                            delay,
                             1.0f,
-                            List.of(new net.minecraft.world.item.component.BlocksAttacks.DamageReduction(
-                                angle, java.util.Optional.empty(), 0.0f, ext2.blockDamageFactor())),
-                            net.minecraft.world.item.component.BlocksAttacks.ItemDamageFunction.DEFAULT,
-                            java.util.Optional.empty(),
-                            java.util.Optional.of(net.minecraft.sounds.SoundEvents.SHIELD_BLOCK),
-                            java.util.Optional.of(net.minecraft.sounds.SoundEvents.SHIELD_BREAK)));
+                            List.of(new BlocksAttacks.DamageReduction(
+                                angle, Optional.empty(), 0.0f, factor)),
+                            new BlocksAttacks.ItemDamageFunction(3.0f, 1.0f, 1.0f),
+                            Optional.of(registries.getOrThrow(DamageTypeTags.BYPASSES_SHIELD)),
+                            Optional.of(SoundEvents.SHIELD_BLOCK),
+                            Optional.of(SoundEvents.SHIELD_BREAK)));
                 }
                 if (!ext2.blockTransformerId().isEmpty()) {
                     hasExplicitTransformer = true;

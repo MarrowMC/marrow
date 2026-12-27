@@ -31,6 +31,7 @@ pub const ITEM_BASE_SHEARS: u8 = 6u8
 pub const ITEM_BASE_MAX: u8 = 6u8
 
 /// `ItemExt2Def.flags` bit 0: attach `DataComponents.BLOCKS_ATTACKS` using `block_delay_secs`, `block_damage_factor`, `block_angle_deg`.
+/// Uses vanilla shield defaults for `bypassed_by` (`#minecraft:bypasses_shield`), `item_damage` (`3.0` threshold, `1.0` base, `1.0` factor), `disable_cooldown_scale` (`1.0`), and block/disable sounds.
 pub const MIT2_FLAG_BLOCKS_ATTACKS: u8 = 1u8 << 0u8
 /// `ItemExt2Def.flags` bit 1: allow firework rockets in `MarrowCrossbowItem.getSupportedHeldProjectiles`.
 pub const MIT2_FLAG_ALLOW_FIREWORKS: u8 = 1u8 << 1u8
