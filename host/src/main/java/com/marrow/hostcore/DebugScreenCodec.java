@@ -110,6 +110,16 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_SET_HEART_BLINK = 224;
     /** Fixed request byte length for {@link #SYNC_OP_SET_HEART_BLINK} ({@code owner_slot:u32, enabled:u8}). */
     public static final int HEART_BLINK_SYNC_BYTES = 5;
+    /** Client-only: set or clear one mod slot's {@code ChatComponent} line fade-in and indicator flags (12 B -> 1 B bool). */
+    public static final int SYNC_OP_SET_CHAT_LINE_STYLE = 225;
+    /** Fixed request byte length for {@link #SYNC_OP_SET_CHAT_LINE_STYLE} ({@code owner_slot:u32, fade_in_ms:u32, flags:u32}). */
+    public static final int CHAT_LINE_STYLE_SYNC_BYTES = 12;
+    /** Maximum fade-in duration in milliseconds accepted by {@code Ui.set_chat_line_style}. */
+    public static final int CHAT_LINE_FADE_IN_MAX_MS = 2_000;
+    /** {@code Ui.set_chat_line_style} flag: hide the {@code GuiMessageTag} colored indicator bar and icon. */
+    public static final int CHAT_LINE_HIDE_INDICATOR = 1;
+    /** Bitmask of all valid {@code Ui.set_chat_line_style} flags ({@code 0x01}). */
+    public static final int CHAT_LINE_FLAGS_MASK = CHAT_LINE_HIDE_INDICATOR;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 128;
@@ -132,7 +142,12 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_HEART_BLINK;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_CHAT_LINE_STYLE;
+    }
+
+    /** Returns {@code true} when {@code fadeInMs} is in {@code 0..=2000} and {@code flags} has only bits in {@link #CHAT_LINE_FLAGS_MASK}. */
+    public static boolean isValidChatLineStyle(int fadeInMs, int flags) {
+        return fadeInMs >= 0 && fadeInMs <= CHAT_LINE_FADE_IN_MAX_MS && (flags & ~CHAT_LINE_FLAGS_MASK) == 0;
     }
 
     /** Returns {@code true} when {@code flags} has only bits inside {@link #CHAT_KEEP_MASK}. */

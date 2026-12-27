@@ -1183,3 +1183,40 @@ test "issue_1653_audio_music_hold_and_disc_playing_sim_host" {
         assert !Audio.music_disc_playing()
     }
 }
+
+test "issue_1678_ui_set_chat_line_style_sim_host_parity" {
+    assert OP_UI_SET_CHAT_LINE_STYLE == 0x05A9u32
+    assert CHAT_LINE_FADE_IN_MAX_MS == 2000u32
+    assert CHAT_LINE_HIDE_INDICATOR == 1u32
+    assert CHAT_LINE_FLAGS_MASK == 1u32
+    assert CHAT_LINE_STYLE_REQ_BYTES == 8u64
+    assert CHAT_LINE_STYLE_SYNC_BYTES == 12u64
+    assert chat_line_style_valid(0u32, 0u32)
+    assert chat_line_style_valid(2000u32, CHAT_LINE_HIDE_INDICATOR)
+    assert !chat_line_style_valid(2001u32, 0u32)
+    assert !chat_line_style_valid(150u32, 2u32)
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    assert sim_chat_line_style(sim) == (0u32, 0u32)
+    provide { SimHost(sim) } {
+        assert Ui.set_chat_line_style(150u32, 0u32)
+        assert sim_chat_line_style(sim) == (150u32, 0u32)
+        // Invalid values return false without wiping prior value.
+        assert !Ui.set_chat_line_style(2001u32, 0u32)
+        assert !Ui.set_chat_line_style(0u32, 2u32)
+        assert sim_chat_line_style(sim) == (150u32, 0u32)
+    }
+    // Second slot: max fade_in_ms and OR flags.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(sim) } {
+        assert Ui.set_chat_line_style(300u32, CHAT_LINE_HIDE_INDICATOR)
+        assert sim_chat_line_style(sim) == (300u32, CHAT_LINE_HIDE_INDICATOR)
+        assert Ui.set_chat_line_style(0u32, 0u32)
+        assert sim_chat_line_style(sim) == (150u32, 0u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        sim_clear_chat_line_style_slot_locked(mut st, 0u32)
+    })
+    assert sim_chat_line_style(sim) == (0u32, 0u32)
+}

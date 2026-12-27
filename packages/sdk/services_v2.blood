@@ -2539,6 +2539,25 @@ pub shareable service Ui {
     /// dedicated servers, unregistered/disabled/quarantined slots, and remote server-pushed mods
     /// not also installed locally.
     fn set_chat_keep(flags: u8) -> bool
+    /// Configures fade-in timing and indicator-bar visibility for vanilla `ChatComponent` lines.
+    ///
+    /// - `fade_in_ms`: `0..=CHAT_LINE_FADE_IN_MAX_MS` (`2000`). Multiplies
+    ///   `clamp((now - added) / fade_in_ms, 0, 1)` with Minecraft's own line opacity for newly
+    ///   added messages only (tracked by `GuiMessage` identity from `logChatMessage`, so lines
+    ///   re-laid-out by `refreshTrimmedMessages` / `rescaleChat` on window resize or chat-width
+    ///   changes do not fade in again).
+    /// - `flags`: bitmask of `CHAT_LINE_HIDE_INDICATOR` (`1 << 0`, skips drawing the
+    ///   `GuiMessageTag` colored bar and icon while leaving message text, hover, clicks, and
+    ///   signed-message logging intact). Unknown bits outside `CHAT_LINE_FLAGS_MASK` (`0x01`) or
+    ///   `fade_in_ms > 2000` return `false` without wiping the slot's prior entry.
+    /// - Pass `(0, 0)` to clear the calling slot's entry. Across active slots, `fade_in_ms` takes
+    ///   the maximum and `flags` takes the bitwise OR.
+    ///
+    /// Cleared on slot disable, quarantine, unload, pack swap, client close, and adapter uninstall.
+    /// Client-only (`.Hud`), `.Init`-safe, suppressed outside live command mode, and strictly denied
+    /// with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, unregistered/disabled/quarantined
+    /// slots, and remote server-pushed mods not also installed locally.
+    fn set_chat_line_style(fade_in_ms: u32, flags: u32) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

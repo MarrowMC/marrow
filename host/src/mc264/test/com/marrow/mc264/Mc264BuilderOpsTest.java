@@ -468,7 +468,8 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT), "222 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP), "223 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_HEART_BLINK), "224 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(225), "225 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE), "225 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(226), "226 outside debug sync range");
         // #1657: Ui.set_heart_blink per-slot suppression, bounds, and lifecycle.
         Mc264HudPhases.resetHeartBlink();
         try {
@@ -867,6 +868,45 @@ public final class Mc264BuilderOpsTest {
         checkEq(100, bigDq.size(), "trimRecent shrinks to 100");
         check("line-150".equals(bigDq.peekFirst()) && "line-249".equals(bigDq.peekLast()), "trimRecent keeps newest 100");
         Mc264ChatPolicy.reset();
+        // #1678: Ui.set_chat_line_style (SYNC_OP_SET_CHAT_LINE_STYLE = 225) max fade_in_ms, OR flags, fade math, clear.
+        Mc264ChatPolicy.reset();
+        try {
+            check(!Mc264ChatPolicy.isLineStyleActive(), "i1678: inactive by default");
+            byte[] lsReq = new byte[DebugScreenCodec.CHAT_LINE_STYLE_SYNC_BYTES];
+            checkEq(-1, Mc264ChatPolicy.handleSetChatLineStyle(null, lsReq, 11, out, 1), "i1678: short req");
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(lsReq, 0, 1);
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(lsReq, 4, 200);
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(lsReq, 8, 0);
+            checkEq(1, Mc264ChatPolicy.handleSetChatLineStyle(null, lsReq, 12, out, 1), "i1678: set slot 1 rc");
+            checkEq(1, out[0], "i1678: set slot 1 ok");
+            check(Mc264ChatPolicy.isLineStyleActive() && Mc264ChatPolicy.fadeInMs() == 200 && Mc264ChatPolicy.lineFlags() == 0,
+                "i1678: slot 1 active");
+            // Invalid values rejected without wiping prior value.
+            check(!Mc264ChatPolicy.setChatLineStyle(1, 2001, 0), "i1678: >2000 rejected");
+            check(!Mc264ChatPolicy.setChatLineStyle(1, 100, 2), "i1678: unknown flag rejected");
+            checkEq(200, Mc264ChatPolicy.fadeInMs(), "i1678: prior preserved");
+            // Multi-slot: max fade_in_ms, OR flags.
+            check(Mc264ChatPolicy.setChatLineStyle(2, 100, DebugScreenCodec.CHAT_LINE_HIDE_INDICATOR), "i1678: slot 2 ok");
+            checkEq(200, Mc264ChatPolicy.fadeInMs(), "i1678: max fade 200");
+            checkEq(DebugScreenCodec.CHAT_LINE_HIDE_INDICATOR, Mc264ChatPolicy.lineFlags(), "i1678: OR flags");
+            // Fade math: newly added message fades 0 -> 0.5 -> 1.0 (multiplied by vanilla alpha 0.8);
+            // untracked (re-laid-out / old) message stays at 0.8.
+            Object msgNew = new Object();
+            Object msgOld = new Object();
+            long t0 = 1_000_000_000L;
+            Mc264ChatPolicy.recordArrivalAt(msgNew, t0);
+            check(Math.abs(Mc264ChatPolicy.computeFadeAlpha(0.8f, msgOld, t0) - 0.8f) < 1e-5f, "i1678: old msg no fade");
+            check(Mc264ChatPolicy.computeFadeAlpha(0.8f, msgNew, t0) == 0.0f, "i1678: t=0 alpha 0");
+            check(Math.abs(Mc264ChatPolicy.computeFadeAlpha(0.8f, msgNew, t0 + 100_000_000L) - 0.4f) < 1e-5f, "i1678: t=half alpha 0.4");
+            check(Math.abs(Mc264ChatPolicy.computeFadeAlpha(0.8f, msgNew, t0 + 200_000_000L) - 0.8f) < 1e-5f, "i1678: t=end alpha 0.8");
+            // Clear slot 1 -> falls back to slot 2 (100 ms, HIDE_INDICATOR); clear slot 2 -> inactive.
+            Mc264ChatPolicy.clearSlot(1);
+            checkEq(100, Mc264ChatPolicy.fadeInMs(), "i1678: slot 1 cleared -> 100");
+            check(Mc264ChatPolicy.setChatLineStyle(2, 0, 0), "i1678: slot 2 (0,0) clears");
+            check(!Mc264ChatPolicy.isLineStyleActive(), "i1678: inactive after clear");
+        } finally {
+            Mc264ChatPolicy.reset();
+        }
         // #1638: Ui.set_chat_keep (SYNC_OP_SET_CHAT_KEEP = 223) per-slot OR & disconnect clear matrix.
         Mc264ChatPolicy.reset();
         checkEq(223, DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP, "SYNC_OP_SET_CHAT_KEEP == 223");

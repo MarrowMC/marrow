@@ -268,6 +268,7 @@ public final class Mc264Hooks {
     public static final String CLS_CONTEXTUAL_BAR = "net/minecraft/client/gui/contextualbar/ContextualBar";
     public static final String CLS_OPTION_INSTANCE = "net/minecraft/client/OptionInstance";
     public static final String CLS_CHAT_COMPONENT = "net/minecraft/client/gui/components/ChatComponent";
+    public static final String CLS_CHAT_COMPONENT_LINE_CONSUMER = "net/minecraft/client/gui/components/ChatComponent$1";
     public static final String CLS_CHAT_LISTENER = "net/minecraft/client/multiplayer/chat/ChatListener";
     public static final String CLS_BOSS_HEALTH_OVERLAY = "net/minecraft/client/gui/components/BossHealthOverlay";
     public static final String CLS_PLAYER_TAB_OVERLAY = "net/minecraft/client/gui/components/PlayerTabOverlay";
@@ -5172,6 +5173,19 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;)V",
                 Arg.aload(1))
         )),
+        // Ui.set_chat_line_style (#1678): hide GuiMessageTag colored bar and icon when
+        // CHAT_LINE_HIDE_INDICATOR is set, leaving message text, hover, and clicks intact.
+        Map.entry(CLS_CHAT_COMPONENT_LINE_CONSUMER, List.of(
+            Hook.redirectInvoke(
+                "accept",
+                "(Lnet/minecraft/client/multiplayer/chat/GuiMessage$Line;IF)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/multiplayer/chat/GuiMessage$Line",
+                    "tag",
+                    "()Lnet/minecraft/client/multiplayer/chat/GuiMessageTag;"),
+                CHAT_POLICY, "filterLineTag",
+                "(Lnet/minecraft/client/multiplayer/chat/GuiMessage$Line;)Lnet/minecraft/client/multiplayer/chat/GuiMessageTag;")
+        )),
         // Audio.music_disc_playing (#1653): track active jukebox disc SoundInstances (not note blocks).
         Map.entry(CLS_LEVEL_EVENT_HANDLER, List.of(
             Hook.tail("playJukeboxSong",
@@ -6682,6 +6696,11 @@ public final class Mc264Hooks {
             if (lim != null) {
                 cur = lim;
                 patched = lim;
+            }
+            byte[] fade = patchChatComponentLineAlpha(cur, resolver);
+            if (fade != null) {
+                cur = fade;
+                patched = fade;
             }
             byte[] acc = ClassFileHooker.implementFieldAccessors(
                 cur,
@@ -8455,6 +8474,80 @@ public final class Mc264Hooks {
                     c -> c.aload(0).iload(1).putfield(cdSelf, "marrow$entityId", cdInt).return_());
             }
         });
+    }
+
+    /**
+     * Patches {@code ChatComponent.forEachLine} so the {@code float} returned by package-private
+     * {@code ChatComponent$AlphaCalculator.calculate(GuiMessage$Line)} is multiplied by
+     * {@code Mc264ChatPolicy.filterLineAlpha(float, GuiMessage$Line)} (#1678). Idempotent.
+     */
+    static byte[] patchChatComponentLineAlpha(byte[] classBytes, ClassHierarchyResolver resolver) {
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        java.lang.classfile.ClassModel model = cf.parse(classBytes);
+        String calcOwner = "net/minecraft/client/gui/components/ChatComponent$AlphaCalculator";
+        String calcDesc = "(Lnet/minecraft/client/multiplayer/chat/GuiMessage$Line;)F";
+        boolean found = false;
+        boolean already = false;
+        for (java.lang.classfile.MethodModel mm : model.methods()) {
+            if (!"forEachLine".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) {
+                continue;
+            }
+            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    if (calcOwner.equals(ii.owner().asInternalName())
+                        && "calculate".equals(ii.name().stringValue())
+                        && calcDesc.equals(ii.typeSymbol().descriptorString())) {
+                        found = true;
+                    } else if (CHAT_POLICY.equals(ii.owner().asInternalName())
+                        && "filterLineAlpha".equals(ii.name().stringValue())) {
+                        already = true;
+                    }
+                }
+            }
+        }
+        if (!found) {
+            throw new IllegalArgumentException("ChatComponent.forEachLine AlphaCalculator.calculate not found");
+        }
+        if (already) {
+            return null;
+        }
+        java.lang.constant.ClassDesc cdPolicy = java.lang.constant.ClassDesc.ofInternalName(CHAT_POLICY);
+        java.lang.constant.MethodTypeDesc mtd = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(FLnet/minecraft/client/multiplayer/chat/GuiMessage$Line;)F");
+        int[] patchedCount = new int[1];
+        byte[] out = cf.transformClass(model, java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "forEachLine".equals(mm.methodName().stringValue()),
+            new java.lang.classfile.CodeTransform() {
+                int lastAloadSlot = -1;
+                @Override
+                public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    cb.with(ce);
+                    if (ce instanceof java.lang.classfile.instruction.LoadInstruction li
+                        && li.typeKind() == java.lang.classfile.TypeKind.REFERENCE) {
+                        lastAloadSlot = li.slot();
+                    } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                        && calcOwner.equals(ii.owner().asInternalName())
+                        && "calculate".equals(ii.name().stringValue())
+                        && calcDesc.equals(ii.typeSymbol().descriptorString())) {
+                        if (lastAloadSlot < 0) {
+                            throw new IllegalArgumentException("Missing GuiMessage$Line aload before AlphaCalculator.calculate");
+                        }
+                        cb.aload(lastAloadSlot);
+                        cb.invokestatic(cdPolicy, "filterLineAlpha", mtd);
+                        patchedCount[0]++;
+                        lastAloadSlot = -1;
+                    } else if (ce instanceof java.lang.classfile.Instruction) {
+                        lastAloadSlot = -1;
+                    }
+                }
+            }
+        ));
+        if (patchedCount[0] != 1) {
+            throw new IllegalArgumentException("Expected 1 AlphaCalculator.calculate site in forEachLine, got " + patchedCount[0]);
+        }
+        return out;
     }
 
     /**

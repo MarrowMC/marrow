@@ -3788,6 +3788,8 @@ public final class HostCoreRuntimeTest {
                 "i1638: dedicated server denies SET_CHAT_KEEP");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_HEART_BLINK, new byte[5], 5, new byte[1], 1),
                 "i1657: dedicated server denies SET_HEART_BLINK");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE, new byte[12], 12, new byte[1], 1),
+                "i1678: dedicated server denies SET_CHAT_LINE_STYLE");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }

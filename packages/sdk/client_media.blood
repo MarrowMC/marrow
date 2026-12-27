@@ -645,6 +645,12 @@ pub struct SimClientMediaState {
     pub chat_keeps: Vec<SimChatKeep>
     /// Effective OR'd `Ui.set_chat_keep` bitmask in `SimHost` (`0` when unset).
     pub chat_keep_flags: u8
+    /// Active per-mod-slot `Ui.set_chat_line_style` entries in `SimHost`.
+    pub chat_line_styles: Vec<SimChatLineStyle>
+    /// Effective `Ui.set_chat_line_style` fade-in duration in ms (max across active slots, `0` when unset).
+    pub chat_line_fade_in_ms: u32
+    /// Effective OR'd `Ui.set_chat_line_style` flag mask in `SimHost` (`0` when unset).
+    pub chat_line_flags: u32
     /// Mod slots currently holding `Audio.music_hold(true)` in `SimHost`.
     pub music_hold_slots: Vec<u32>
     /// `true` when any mod slot holds `Audio.music_hold(true)` in `SimHost`.
@@ -691,6 +697,9 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         chat_history_limit: CHAT_HISTORY_LIMIT_DEFAULT,
         chat_keeps: Vec.new<SimChatKeep>(),
         chat_keep_flags: 0u8,
+        chat_line_styles: Vec.new<SimChatLineStyle>(),
+        chat_line_fade_in_ms: 0u32,
+        chat_line_flags: 0u32,
         music_hold_slots: Vec.new<u32>(),
         music_held: false,
         music_hold_stop_count: 0u64,
@@ -2165,6 +2174,101 @@ pub fn sim_clear_music_holds(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
 pub fn sim_set_music_disc_playing(s: std.sync.Shared<std.sync.Mutex<SimState>>, playing: bool) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_media.music_disc_playing = playing
+    })
+}
+
+/// Maximum fade-in duration in milliseconds accepted by `Ui.set_chat_line_style` (`2000`).
+pub const CHAT_LINE_FADE_IN_MAX_MS: u32 = 2000u32
+/// `Ui.set_chat_line_style` flag: hide the `GuiMessageTag` colored indicator bar and icon (`1 << 0`).
+pub const CHAT_LINE_HIDE_INDICATOR: u32 = 1u32
+/// Bitmask of all valid `Ui.set_chat_line_style` flags (`0x01`).
+pub const CHAT_LINE_FLAGS_MASK: u32 = CHAT_LINE_HIDE_INDICATOR
+/// Fixed wire byte length of an `OP_UI_SET_CHAT_LINE_STYLE` request (`fade_in_ms: u32`, `flags: u32`).
+pub const CHAT_LINE_STYLE_REQ_BYTES: u64 = 8u64
+/// Fixed wire byte length of a `SYNC_OP_SET_CHAT_LINE_STYLE` host sync request (`owner_slot: u32`, `fade_in_ms: u32`, `flags: u32`).
+pub const CHAT_LINE_STYLE_SYNC_BYTES: u64 = 12u64
+
+/// Simulated per-mod-slot `Ui.set_chat_line_style` entry stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimChatLineStyle {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Fade-in duration in milliseconds (`0..=CHAT_LINE_FADE_IN_MAX_MS`).
+    pub fade_in_ms: u32
+    /// Subset of `CHAT_LINE_FLAGS_MASK`.
+    pub flags: u32
+}
+
+/// Returns `true` when `fade_in_ms <= CHAT_LINE_FADE_IN_MAX_MS` (`2000`) and `flags` has only bits
+/// inside `CHAT_LINE_FLAGS_MASK` (`0x01`).
+@budget(max_heap_allocs: 0)
+pub fn chat_line_style_valid(fade_in_ms: u32, flags: u32) -> bool {
+    fade_in_ms <= CHAT_LINE_FADE_IN_MAX_MS && (flags & (~CHAT_LINE_FLAGS_MASK)) == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_chat_line_style_locked(mut st: SimState) {
+    let max_ms: u32 = 0u32
+    let acc: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.client_media.chat_line_styles.len() {
+        let e: SimChatLineStyle = st.client_media.chat_line_styles[i]
+        if e.fade_in_ms > max_ms { max_ms = e.fade_in_ms }
+        acc = acc | e.flags
+        i += 1u64
+    }
+    st.client_media.chat_line_fade_in_ms = max_ms
+    st.client_media.chat_line_flags = acc
+}
+
+/// Applies `Ui.set_chat_line_style(fade_in_ms, flags)` for `slot` on a locked `SimState`.
+/// `(0, 0)` clears `slot`; invalid arguments return `false` without wiping `slot`'s prior entry.
+/// Across active slots, `fade_in_ms` takes the maximum and `flags` takes the bitwise OR.
+pub fn sim_set_chat_line_style_locked(mut st: SimState, slot: u32, fade_in_ms: u32, flags: u32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot >= CHAT_POLICY_MAX_MOD_SLOTS
+        || !chat_line_style_valid(fade_in_ms, flags)
+    {
+        return false
+    }
+    if fade_in_ms == 0u32 && flags == 0u32 {
+        sim_clear_chat_line_style_slot_locked(mut st, slot)
+        return true
+    }
+    let i: u64 = 0u64
+    while i < st.client_media.chat_line_styles.len() {
+        if st.client_media.chat_line_styles[i].slot == slot {
+            st.client_media.chat_line_styles[i].fade_in_ms = fade_in_ms
+            st.client_media.chat_line_styles[i].flags = flags
+            sim_recompute_chat_line_style_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    st.client_media.chat_line_styles.push(SimChatLineStyle { slot, fade_in_ms, flags })
+    sim_recompute_chat_line_style_locked(mut st)
+    true
+}
+
+/// Removes `slot`'s simulated `Ui.set_chat_line_style` entry on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_chat_line_style_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_media.chat_line_styles.len() {
+        if st.client_media.chat_line_styles[i].slot == slot {
+            let _rm: SimChatLineStyle = st.client_media.chat_line_styles.swap_remove(i)
+                ?? SimChatLineStyle { slot: 0u32, fade_in_ms: 0u32, flags: 0u32 }
+            sim_recompute_chat_line_style_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the effective `(fade_in_ms, flags)` for `Ui.set_chat_line_style` on `SimHost` (`(0, 0)` when unset).
+pub fn sim_chat_line_style(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (u32, u32) {
+    std.sync.Shared.with_mutex<SimState, (u32, u32)>(s, |mut st: SimState| -> (u32, u32) {
+        (st.client_media.chat_line_fade_in_ms, st.client_media.chat_line_flags)
     })
 }
 

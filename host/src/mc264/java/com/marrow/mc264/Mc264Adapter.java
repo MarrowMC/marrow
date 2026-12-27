@@ -10262,6 +10262,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /** Head hook on {@code ChatComponent.logChatMessage}; fires only after chat settings, blocking, and visibility filters pass. */
     public static void onChatMessageDisplayed(net.minecraft.client.multiplayer.chat.GuiMessage message) {
+        Mc264ChatPolicy.onChatMessageAdded(message);
         Mc264Adapter ad = active;
         if (ad == null) {
             return;
@@ -10284,6 +10285,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /** Tail hook on {@code ChatComponent.clearMessages(boolean)}; drops hidden-chat tracking. */
     public static void onChatMessagesCleared() {
+        Mc264ChatPolicy.onChatMessagesCleared();
         Mc264Adapter ad = active;
         if (ad != null && ad.styledText != null) {
             Minecraft mc = ad.client != null ? ad.client : Minecraft.getInstance();

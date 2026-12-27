@@ -10176,13 +10176,15 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 315,
-            "expected 315 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 316,
+            "expected 316 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 316,
-            "expected 316 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 317,
+            "expected 317 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 317, "expected 317 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 318, "expected 318 client target classes, got " + clientTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER, false, false, false), "client targets ChatComponent$1");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER, true), "dedicated server skips ChatComponent$1");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -13770,11 +13772,25 @@ public final class Mc264HooksTest {
                         }
                         check(Mc264Hooks.patchChatComponentHistoryLimit(patched, resolver) == null,
                             "patchChatComponentHistoryLimit is idempotent");
+                        check(methodInvokes(patched, "forEachLine",
+                                "(Lnet/minecraft/client/gui/components/ChatComponent$AlphaCalculator;Lnet/minecraft/client/gui/components/ChatComponent$LineConsumer;)I")
+                                .contains(Mc264Hooks.CHAT_POLICY + ".filterLineAlpha"),
+                            "i1678: patched 26.4.1 ChatComponent.forEachLine calls filterLineAlpha");
+                        check(Mc264Hooks.patchChatComponentLineAlpha(patched, resolver) == null,
+                            "i1678: patchChatComponentLineAlpha is idempotent");
                         check(ClassFile.of().parse(patched).interfaces().stream()
                                 .anyMatch(ie -> Mc264Hooks.CHAT_COMPONENT_ACCESS.equals(ie.asInternalName())),
                             "patched 26.4.1 ChatComponent implements ChatComponentAccess");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ChatComponent");
+                    } else if (Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER.equals(internal)) {
+                        Set<String> accInv = methodInvokes(patched, "accept",
+                            "(Lnet/minecraft/client/multiplayer/chat/GuiMessage$Line;IF)V");
+                        check(accInv.contains(Mc264Hooks.CHAT_POLICY + ".filterLineTag")
+                                && !accInv.contains("net/minecraft/client/multiplayer/chat/GuiMessage$Line.tag"),
+                            "i1678: ChatComponent$1.accept redirects GuiMessage$Line.tag to filterLineTag: " + accInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "i1678: dedicated server skips patching ChatComponent$1");
                     } else if (Mc264Hooks.CLS_EQUIPMENT_LAYER_RENDERER.equals(internal)) {
                         String renderDesc = "(Lnet/minecraft/client/resources/model/EquipmentClientInfo$LayerType;"
                             + "Lnet/minecraft/resources/ResourceKey;"
