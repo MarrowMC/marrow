@@ -370,3 +370,150 @@ test "issue_1270_movement_set_held_codec_and_sim_host" {
     sim_clear_mod_held_movement(s)
     assert sim_mod_held_movement(s) == 0u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn use_block_codec_zero_alloc_check() -> bool {
+    let buf: [u8; 14] = [0xAAu8; 14]
+    if !encode_use_block_req(mut buf, -123i32, 64i32, 456i32, prim.FACE_WEST, HAND_OFF) {
+        return false
+    }
+    let .Some((x, y, z, face, hand)) = decode_use_block_req(buf) else { return false }
+    x == -123i32 && y == 64i32 && z == 456i32 && face == prim.FACE_WEST && hand == HAND_OFF
+}
+
+test "issue_1347_use_block_codec_and_sim_host" {
+    assert OP_INPUT_WRITE_USE_BLOCK == 0x0B13u32
+    assert USE_BLOCK_REQ_WIRE_BYTES == 14u64
+    assert use_block_codec_zero_alloc_check()
+
+    // Codec round-trip across all valid faces (0..=5) and hands (0..=1), plus strict rejection.
+    let short_buf: [u8; 13] = [0u8; 13]
+    assert !encode_use_block_req(mut short_buf, 0i32, 0i32, 0i32, 0u8, 0u8)
+    let buf: [u8; 14] = [0x55u8; 14]
+    assert !encode_use_block_req(mut buf, 1i32, 2i32, 3i32, 6u8, HAND_MAIN)
+    assert !encode_use_block_req(mut buf, 1i32, 2i32, 3i32, 255u8, HAND_MAIN)
+    assert !encode_use_block_req(mut buf, 1i32, 2i32, 3i32, prim.FACE_DOWN, 2u8)
+    assert !encode_use_block_req(mut buf, 1i32, 2i32, 3i32, prim.FACE_DOWN, 255u8)
+    assert buf[0u64] == 0x55u8 && buf[13u64] == 0x55u8
+
+    for f in [0u8, 1u8, 2u8, 3u8, 4u8, 5u8] {
+        for h in [HAND_MAIN, HAND_OFF] {
+            assert encode_use_block_req(mut buf, -29999999i32, -64i32, 29999999i32, f, h)
+            let .Some((dx, dy, dz, df, dh)) = decode_use_block_req(buf) else { assert false; return }
+            assert dx == -29999999i32 && dy == -64i32 && dz == 29999999i32 && df == f && dh == h
+        }
+    }
+    assert decode_use_block_req(short_buf).is_none()
+    let long_buf: [u8; 15] = [0u8; 15]
+    assert decode_use_block_req(long_buf).is_none()
+    for bad_f in [6u8, 7u8, 128u8, 255u8] {
+        buf[12u64] = bad_f
+        buf[13u64] = HAND_MAIN
+        assert decode_use_block_req(buf).is_none()
+    }
+    for bad_h in [2u8, 3u8, 128u8, 255u8] {
+        buf[12u64] = prim.FACE_UP
+        buf[13u64] = bad_h
+        assert decode_use_block_req(buf).is_none()
+    }
+
+    // SimHost parity without a registered local player: allows in-bounds, enforces 1-per-tick & screen/menu/pause.
+    let s = sim_new()
+    defer sim_close(move s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(s) } {
+        assert !InputWrite.use_block(10i32, 64i32, 20i32, 6u8, HAND_MAIN)
+        assert !InputWrite.use_block(10i32, 64i32, 20i32, prim.FACE_NORTH, 2u8)
+        assert !InputWrite.use_block(30000000i32, 64i32, 0i32, prim.FACE_NORTH, HAND_MAIN)
+        assert !InputWrite.use_block(0i32, 64i32, -30000001i32, prim.FACE_NORTH, HAND_MAIN)
+        assert InputWrite.use_block(10i32, 64i32, 20i32, prim.FACE_NORTH, HAND_MAIN)
+        // Second call in the same tick is rejected.
+        assert !InputWrite.use_block(10i32, 64i32, 20i32, prim.FACE_SOUTH, HAND_OFF)
+    }
+    let c0: Vec<SimClientUseBlock> = sim_use_block_calls(s)
+    assert c0.len() == 1u64
+    assert c0[0u64] == SimClientUseBlock {
+        owner_slot: 3u32, x: 10i32, y: 64i32, z: 20i32, face: prim.FACE_NORTH, hand: HAND_MAIN,
+    }
+
+    // Advancing the frame resets the once-per-tick gate.
+    sim_advance_frame(s)
+    // Open GUI screen, gui_screen_id, open menu, pause, and missing cap all reject without consuming the tick.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.gui_screen_open = true })
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 64i32, 1i32, prim.FACE_UP, HAND_MAIN) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gui_screen_open = false
+        st.gui_screen_id = 7u32
+    })
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 64i32, 1i32, prim.FACE_UP, HAND_MAIN) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.gui_screen_id = 0u32 })
+    let no_slots: [StackHandle; 0] = []
+    let no_data: [i32; 0] = []
+    sim_set_menu(s, 0x1234u64, 1i32, 0i32, 0u32, no_slots, stack_handle_empty(), no_data)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.gui_screen_open = false })
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 64i32, 1i32, prim.FACE_UP, HAND_MAIN) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.menu_info = .None
+        st.menu_screen_info = .None
+        st.client_media.paused = true
+    })
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 64i32, 1i32, prim.FACE_UP, HAND_MAIN) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.paused = false
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_INPUT_WRITE)
+    })
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 64i32, 1i32, prim.FACE_UP, HAND_MAIN) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_INPUT_WRITE
+    })
+
+    // With LOCAL_PLAYER_ID present: eye is at (0.5, 65.62, 0.5). Block (x, 65, 0) spans x..x+1, y 65..66, z 0..1.
+    // Distance from eye to block (4, 65, 0) is 3.5 (< 4.5); to (5, 65, 0) is 4.5 (NOT < 4.5, < 5.0 creative);
+    // to (6, 65, 0) is 5.5 (beyond creative too).
+    let eid: ai.EntityId = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    provide { SimHost(s) } {
+        assert !InputWrite.use_block(5i32, 65i32, 0i32, prim.FACE_WEST, HAND_MAIN)
+        assert InputWrite.use_block(4i32, 65i32, 0i32, prim.FACE_WEST, HAND_OFF)
+    }
+    sim_advance_frame(s)
+
+    let cr: PlayerVitals = player_vitals_empty()
+    cr.health = 20.0f32
+    cr.game_mode = GAME_MODE_CREATIVE
+    sim_set_player_vitals(s, LOCAL_PLAYER_ID, .Some(cr))
+    provide { SimHost(s) } {
+        assert !InputWrite.use_block(6i32, 65i32, 0i32, prim.FACE_WEST, HAND_MAIN)
+        assert InputWrite.use_block(5i32, 65i32, 0i32, prim.FACE_WEST, HAND_MAIN)
+    }
+    sim_advance_frame(s)
+
+    // Spectator, dead, zero HP, and removed entity are rejected.
+    let spec: PlayerVitals = player_vitals_empty()
+    spec.health = 20.0f32
+    spec.game_mode = GAME_MODE_SPECTATOR
+    sim_set_player_vitals(s, LOCAL_PLAYER_ID, .Some(spec))
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 65i32, 0i32, prim.FACE_WEST, HAND_MAIN) }
+
+    let dead: PlayerVitals = player_vitals_empty()
+    dead.health = 20.0f32
+    dead.game_mode = GAME_MODE_SURVIVAL
+    dead.flags = PLAYER_FLAG_DEAD
+    sim_set_player_vitals(s, LOCAL_PLAYER_ID, .Some(dead))
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 65i32, 0i32, prim.FACE_WEST, HAND_MAIN) }
+
+    let alive: PlayerVitals = player_vitals_empty()
+    alive.health = 20.0f32
+    alive.game_mode = GAME_MODE_SURVIVAL
+    sim_set_player_vitals(s, LOCAL_PLAYER_ID, .Some(alive))
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.players[0u64].hp = 0.0f32 })
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 65i32, 0i32, prim.FACE_WEST, HAND_MAIN) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 20.0f32
+        let _ok: bool = ai.EntityWorld.despawn(mut st.entities, eid)
+    })
+    provide { SimHost(s) } { assert !InputWrite.use_block(1i32, 65i32, 0i32, prim.FACE_WEST, HAND_MAIN) }
+
+    assert sim_use_block_calls(s).len() == 3u64
+    sim_clear_use_block_calls(s)
+    assert sim_use_block_calls(s).len() == 0u64
+}

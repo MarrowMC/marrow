@@ -56,6 +56,17 @@ public final class ClientMediaCodec {
     public static final int SPRITE_REQUIRE_RESP_BYTES = 48;
     /** {@link #SYNC_OP_SPRITE_REQUIRE} flag bit 0: caller is a remote server-pushed mod (cleared on disconnect). */
     public static final int SPRITE_REQUIRE_FLAG_REMOTE = 1;
+    /** Queue a deferred, reach-checked local-player block use click via {@code MultiPlayerGameMode.useItemOn}. */
+    public static final int SYNC_OP_LOCAL_PLAYER_USE_BLOCK = 614;
+    /**
+     * Fixed byte length of {@link #SYNC_OP_LOCAL_PLAYER_USE_BLOCK}
+     * ({@code mod_slot: u32 LE, x: i32 LE, y: i32 LE, z: i32 LE, face: u8, hand: u8}).
+     */
+    public static final int USE_BLOCK_REQ_BYTES = 18;
+    /** Maximum valid {@code face} ordinal for {@link #SYNC_OP_LOCAL_PLAYER_USE_BLOCK} ({@code 0..5}). */
+    public static final int USE_BLOCK_MAX_FACE = 5;
+    /** Maximum valid {@code hand} ordinal for {@link #SYNC_OP_LOCAL_PLAYER_USE_BLOCK} ({@code 0} main, {@code 1} offhand). */
+    public static final int USE_BLOCK_MAX_HAND = 1;
     /** {@code InputWrite.movement_set_held} bit 0: move forward. */
     public static final int MOVE_HELD_FORWARD = 1 << 0;
     /** {@code InputWrite.movement_set_held} bit 1: move backward. */
@@ -271,7 +282,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SPRITE_REQUIRE;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_LOCAL_PLAYER_USE_BLOCK;
     }
 
     /** Returns {@code true} when {@code op} is a common/server {@link ClientMediaCodec} sync op. */

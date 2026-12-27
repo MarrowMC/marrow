@@ -17918,7 +17918,12 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(612) && !ClientMediaCodec.isCommonSyncOp(612), "i1270: client-only 612");
         checkEq(613, ClientMediaCodec.SYNC_OP_SPRITE_REQUIRE, "i1292: SYNC_OP_SPRITE_REQUIRE == 613");
         check(ClientMediaCodec.isClientSyncOp(613) && !ClientMediaCodec.isCommonSyncOp(613), "i1292: client-only 613");
-        check(!ClientMediaCodec.isClientSyncOp(614) && !ClientMediaCodec.isCommonSyncOp(614), "i1292: 614 unassigned");
+        checkEq(614, ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_USE_BLOCK, "i1347: SYNC_OP_LOCAL_PLAYER_USE_BLOCK == 614");
+        checkEq(18, ClientMediaCodec.USE_BLOCK_REQ_BYTES, "i1347: USE_BLOCK_REQ_BYTES == 18");
+        checkEq(5, ClientMediaCodec.USE_BLOCK_MAX_FACE, "i1347: USE_BLOCK_MAX_FACE == 5");
+        checkEq(1, ClientMediaCodec.USE_BLOCK_MAX_HAND, "i1347: USE_BLOCK_MAX_HAND == 1");
+        check(ClientMediaCodec.isClientSyncOp(614) && !ClientMediaCodec.isCommonSyncOp(614), "i1347: client-only 614");
+        check(!ClientMediaCodec.isClientSyncOp(615) && !ClientMediaCodec.isCommonSyncOp(615), "i1347: 615 unassigned");
         checkEq(315, WearablesCodec.SYNC_OP_HELD_ITEM_TINT_SET, "i1077: SYNC_OP_HELD_ITEM_TINT_SET == 315");
         check(WearablesCodec.isClientSyncOp(315) && !WearablesCodec.isAttrSyncOp(315), "i1077: 315 is client-only wearables sync op");
         checkEq(316, WearablesCodec.SYNC_OP_ATTR_BASE_VALUE, "i1145: SYNC_OP_ATTR_BASE_VALUE == 316");
@@ -18158,7 +18163,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-812.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1380CC03E4A71BCBL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1356: prior 812-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 188, "i1356: at least 188 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-813.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x56CCED81A3F21484L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1347: prior 813-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 189, "i1347: at least 189 compatible ABI v4 hashes");
         checkEq(528, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, "i1356: SYNC_OP_ENTITY_SET_CUSTOM_NAME == 528");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "i1356: 528 in range");
         checkEq(0, CombatEntityCodec.ENTITY_NAME_FLAG_NONE, "i1356: NONE == 0");

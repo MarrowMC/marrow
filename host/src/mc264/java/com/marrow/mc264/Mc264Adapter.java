@@ -825,6 +825,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     boolean isMarrowScreenOpen() {
         return marrowScreenOpen && !suspendedForVanillaChild;
     }
+
+    /** Returns {@code true} when any {@code MarrowScreen} is active, pending, or suspended for a child screen. */
+    boolean isAnyMarrowScreenOpen() {
+        return marrowScreenOpen;
+    }
     private volatile int activeMarrowScreenId;
     private volatile boolean suspendedForVanillaChild;
     private volatile int pendingOpenScreenFlags;
@@ -9217,6 +9222,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ClientNotices.flushLoadFailures(mc, ad.runtime);
         }
         ad.applyModInput(mc);
+        Mc264ClientVoices.drainPendingUseBlock(ad, mc);
         Mc264Keybinds.drainActions(mc, ad.runtime, ad.marrowScreenOpen, ad.heldGlfwMouseButtons());
         Mc264ModMeta.syncPackOverlays(mc, ad.runtime);
         Mc264ScreenHooks.drainActions(mc, ad, true);

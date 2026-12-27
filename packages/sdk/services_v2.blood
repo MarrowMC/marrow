@@ -7771,6 +7771,33 @@ pub shareable service InputWrite {
     /// Returns `false` without mutating state when suppressed outside live command mode, or when
     /// setting a non-zero mask off the client thread or without an active client level and player.
     fn movement_set_held(mask: u32) -> bool
+    /// Queues one client-side use click on block `(x, y, z)` at the center of `face` (`0..=5`:
+    /// `0` down, `1` up, `2` north, `3` south, `4` west, `5` east) with `hand` (`HAND_MAIN = 0`
+    /// or `HAND_OFF = 1`), routed through vanilla `MultiPlayerGameMode.useItemOn` even when the
+    /// block is not under the crosshair (for example, clicking a chest behind an item frame or
+    /// wall sign). The server receives the normal block-use packet and stays authoritative; this
+    /// does not fall through to `useItem`.
+    ///
+    /// Execution is deferred onto the client thread right after the active native dispatch exits
+    /// (so hooks never re-enter). On `InteractionResult.Success` with `SwingSource.PREDICTED`, the
+    /// client swings the hand and notifies `LocalPlayer.itemUsed` just like `Minecraft.startUseItem`.
+    /// At most one request may be queued or executed per client tick across all mods; a pending
+    /// request is dropped if its owning mod slot is disabled, quarantined, reloaded, or unloaded,
+    /// or on disconnect, level change/drop, client close, or shutdown.
+    ///
+    /// Client-only and gated on `.InputWrite` (`CAP_SENSITIVE_MASK`). Denied with `SVC_ERR_DENIED`
+    /// on `.Server` hooks, dedicated servers, unregistered/disabled/quarantined slots, and remote
+    /// server-pushed mods not also installed locally. Rejects `face > 5` or `hand > 1` with
+    /// `SVC_ERR_BAD_ARG` / `false`.
+    ///
+    /// All gameplay checks run both when queuing and again right before execution: active client
+    /// thread, non-null level/player/game mode/connection, not paused, no screen, overlay, or
+    /// `MarrowScreen` open, player alive, not removed, not spectator, not destroying a block,
+    /// hands not busy, held item enabled, position in world bounds and world border, chunk already
+    /// loaded and non-empty (never loads chunks), and strictly within vanilla reach
+    /// (`isWithinBlockInteractionRange(pos, 0.0)`). Returns `true` when queued, or `false` when
+    /// any check fails, when already used or queued this client tick, or outside live command mode.
+    fn use_block(x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool
 }
 
 /// Service `12` (`abi_vtable.SVC_MENU_WRITE`, client-only, `.MenuWrite`): queued player-like

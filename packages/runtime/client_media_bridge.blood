@@ -34,6 +34,8 @@ pub const SYNC_OP_LOCAL_PLAYER_DROP_HELD: u32 = 611u32
 pub const SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD: u32 = 612u32
 /// Host sync opcode: register a `ResourceManager` PNG texture for `Ui.sprite`/`Ui.sprite_ex`/`Gpu.texture_from_sprite`.
 pub const SYNC_OP_SPRITE_REQUIRE: u32 = 613u32
+/// Host sync opcode: queue a deferred, reach-checked local-player block use click via `MultiPlayerGameMode.useItemOn`.
+pub const SYNC_OP_LOCAL_PLAYER_USE_BLOCK: u32 = 614u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -406,6 +408,59 @@ pub fn rt_input_write_movement_set_held(
         return true
     }
     false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_input_write_use_block_live(
+    mut b: HostBridge,
+    mod_slot: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hand: u8,
+) -> bool needs { sys.SysC } {
+    // Drain any queued slot clears first so a stale reload/unload clear cannot drop this request.
+    rt_client_media_flush_pending(mut b)
+    let req: [u8; 18] = [0u8; 18]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_i32_le(mut req, 4u64, x)
+    wire.put_i32_le(mut req, 8u64, y)
+    wire.put_i32_le(mut req, 12u64, z)
+    req[16u64] = face
+    req[17u64] = hand
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_LOCAL_PLAYER_USE_BLOCK, req, mut out)
+    if rc == 1i32 && out[0u64] == 1u8 {
+        cm_mark_slot_active(mut b.client_media, mod_slot)
+        return true
+    }
+    false
+}
+
+/// Queues `InputWrite.use_block` via `SYNC_OP_LOCAL_PLAYER_USE_BLOCK` (or offline `SimState`).
+pub fn rt_input_write_use_block(
+    mut b: HostBridge,
+    mod_slot: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+    hand: u8,
+) -> bool needs { sys.SysC } {
+    if mod_slot >= MAX_MOD_SLOTS || face > prim.FACE_EAST || hand > marrow.HAND_OFF {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        return false
+    }
+    if b.frame_addr == 0u64 && b.host_sync_call_fn == 0u64 {
+        return marrow.sim_local_player_use_block_locked(mut b.sim, mod_slot, x, y, z, face, hand)
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return false
+    }
+    rt_input_write_use_block_live(mut b, mod_slot, x, y, z, face, hand)
 }
 
 /// Returns `true` when `op` is a non-`UiContext` `SVC_UI` opcode handled by `svc_dispatch_ui_client_media`.

@@ -5908,6 +5908,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.keybinds.just_pressed = Set.new<u64>()
         st.prev_actions_down = sim_effective_actions(st)
         st.action_clicks = 0u32
+        st.client_media.use_block_used_this_tick = false
         st.pending_turn_yaw = 0.0f32
         st.pending_turn_pitch = 0.0f32
         st.ui_focused_id = 0u64

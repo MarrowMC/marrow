@@ -321,7 +321,8 @@ public final class Mc264PillarHPr3Test {
     private static void testSpriteRequireCompileOnly() throws Exception {
         check(com.marrow.hostcore.ClientMediaCodec.SYNC_OP_SPRITE_REQUIRE == 613, "SYNC_OP_SPRITE_REQUIRE == 613");
         check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(613), "613 is client sync op");
-        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(614), "614 unassigned");
+        check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(614), "614 is client sync op");
+        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(615), "615 unassigned");
         check(Mc264ClientVoices.handleSyncCall(null, 613, new byte[24], 24, new byte[48], 48) == -1,
             "null adapter rejected for 613");
         check(Mc264HostAssets.handleSyncSpriteRequire(null, null, new byte[24], 24, new byte[48], 48) == -1,

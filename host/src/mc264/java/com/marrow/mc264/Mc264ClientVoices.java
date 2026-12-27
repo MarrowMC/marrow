@@ -2,6 +2,7 @@ package com.marrow.mc264;
 
 import com.marrow.hostcore.ClientMediaCodec;
 import com.marrow.hostcore.HostAbi;
+import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.PlayerOpsCodec;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -12,16 +13,27 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientChunkCache;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.KeyboardInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.SoundManager;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
 
@@ -108,6 +120,18 @@ public final class Mc264ClientVoices {
     /** Cached OR of {@link #MOVEMENT_BY_SLOT}; read lock-free in {@link #onKeyboardInputTick}. */
     private static volatile int movementHeldMask;
 
+    /** One deferred {@code InputWrite.use_block} request queued for execution outside native dispatch. */
+    record PendingUseBlock(int ownerSlot, int x, int y, int z, int face, int hand, long generation) {}
+
+    /** At most one pending {@code InputWrite.use_block} request, guarded by {@link #LOCK}. */
+    private static PendingUseBlock pendingUseBlock;
+    /** Lock-free fast-path mirror of {@code pendingUseBlock != null}. */
+    private static volatile boolean hasPendingUseBlock;
+    /** Monotonic generation bumped on every enqueue, take, slot clear, and reset; guarded by {@link #LOCK}. */
+    private static long useBlockGeneration;
+    /** {@code true} once a {@code use_block} request was queued or run in the current client tick; guarded by {@link #LOCK}. */
+    private static boolean useBlockUsedThisTick;
+
     private Mc264ClientVoices() {}
 
     private static float clampFloat(float v, float lo, float hi) {
@@ -144,6 +168,7 @@ public final class Mc264ClientVoices {
             int slot = PlayerOpsCodec.le32(in, 0);
             clearSlot(slot);
             clearMovementSlot(slot);
+            clearUseBlockSlot(slot);
             Mc264CreativeVariants.clearSlot(slot);
             Mc264FrameReadback.clearSlot(slot);
             Mc264HeldCanvas.clearSlot(slot);
@@ -182,6 +207,8 @@ public final class Mc264ClientVoices {
                 syncLocalPlayerMovementSetHeld(ad.clientInstance(), in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_SPRITE_REQUIRE ->
                 Mc264HostAssets.handleSyncSpriteRequire(ad, ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_USE_BLOCK ->
+                syncLocalPlayerUseBlock(ad, ad.clientInstance(), in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -651,11 +678,368 @@ public final class Mc264ClientVoices {
         return computeMoveVector(merged);
     }
 
+    /** Returns {@code true} when a deferred {@code InputWrite.use_block} request is currently queued. */
+    static boolean hasPendingUseBlock() {
+        return hasPendingUseBlock;
+    }
+
+    /** Returns {@code true} when {@code InputWrite.use_block} has already been queued or used this client tick. */
+    static boolean isUseBlockUsedThisTick() {
+        synchronized (LOCK) {
+            return useBlockUsedThisTick;
+        }
+    }
+
+    /** Returns the current monotonic {@code InputWrite.use_block} generation counter (for tests). */
+    static long useBlockGeneration() {
+        synchronized (LOCK) {
+            return useBlockGeneration;
+        }
+    }
+
+    /**
+     * Advances the once-per-client-tick {@code InputWrite.use_block} gate at the start of
+     * {@link #onClientTick(Minecraft)}. Drops any pending request when {@code hasLevel} is
+     * {@code false}; otherwise keeps the tick gate closed if an undrained request is still waiting
+     * so at most one {@code useItemOn} executes per client tick.
+     */
+    static void beginUseBlockTick(boolean hasLevel) {
+        synchronized (LOCK) {
+            if (!hasLevel && pendingUseBlock != null) {
+                pendingUseBlock = null;
+                hasPendingUseBlock = false;
+                useBlockGeneration++;
+            }
+            useBlockUsedThisTick = pendingUseBlock != null;
+        }
+    }
+
+    /**
+     * Atomically reserves the single per-tick {@code InputWrite.use_block} slot and returns its
+     * non-zero generation, or {@code 0L} when arguments are invalid or a request was already queued
+     * or executed this client tick.
+     */
+    static long tryEnqueueUseBlock(int ownerSlot, int x, int y, int z, int face, int hand) {
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || face < 0 || face > ClientMediaCodec.USE_BLOCK_MAX_FACE
+            || hand < 0 || hand > ClientMediaCodec.USE_BLOCK_MAX_HAND) {
+            return 0L;
+        }
+        synchronized (LOCK) {
+            if (useBlockUsedThisTick || pendingUseBlock != null) {
+                return 0L;
+            }
+            long gen = ++useBlockGeneration;
+            if (gen == 0L) {
+                gen = ++useBlockGeneration;
+            }
+            pendingUseBlock = new PendingUseBlock(ownerSlot, x, y, z, face, hand, gen);
+            hasPendingUseBlock = true;
+            useBlockUsedThisTick = true;
+            return gen;
+        }
+    }
+
+    /**
+     * Atomically removes and returns the pending {@code InputWrite.use_block} request when
+     * {@code expectedGen == 0L} or matches the stored generation; otherwise returns {@code null}.
+     */
+    static PendingUseBlock takePendingUseBlock(long expectedGen) {
+        if (!hasPendingUseBlock) {
+            return null;
+        }
+        synchronized (LOCK) {
+            PendingUseBlock cur = pendingUseBlock;
+            if (cur == null || (expectedGen != 0L && cur.generation() != expectedGen)) {
+                return null;
+            }
+            pendingUseBlock = null;
+            hasPendingUseBlock = false;
+            useBlockGeneration++;
+            return cur;
+        }
+    }
+
+    /** Thread-safely drops a pending {@code InputWrite.use_block} request owned by {@code slot}. */
+    static void clearUseBlockSlot(int slot) {
+        if (!hasPendingUseBlock || slot < 0 || slot >= ClientMediaCodec.MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (LOCK) {
+            if (pendingUseBlock != null && pendingUseBlock.ownerSlot() == slot) {
+                pendingUseBlock = null;
+                hasPendingUseBlock = false;
+                useBlockGeneration++;
+            }
+        }
+    }
+
+    /** Thread-safely clears any pending {@code InputWrite.use_block} request and resets the tick gate. */
+    static void resetUseBlock() {
+        synchronized (LOCK) {
+            pendingUseBlock = null;
+            hasPendingUseBlock = false;
+            useBlockUsedThisTick = false;
+            useBlockGeneration++;
+        }
+    }
+
+    /** Pure gameplay and safety gate evaluated at both queue time and deferred execution time. */
+    static boolean canUseBlockState(
+        boolean sameThread,
+        boolean hasLevel,
+        boolean hasPlayer,
+        boolean hasGameMode,
+        boolean hasConnection,
+        boolean paused,
+        boolean hasGui,
+        boolean screenOpen,
+        boolean overlayOpen,
+        boolean marrowScreenOpen,
+        boolean playerDeadOrDying,
+        boolean playerRemoved,
+        boolean spectator,
+        boolean destroying,
+        boolean handsBusy,
+        boolean itemEnabled,
+        boolean inWorldBounds,
+        boolean chunkLoaded,
+        boolean inWorldBorder,
+        boolean withinReach
+    ) {
+        return sameThread
+            && hasLevel
+            && hasPlayer
+            && hasGameMode
+            && hasConnection
+            && !paused
+            && hasGui
+            && !screenOpen
+            && !overlayOpen
+            && !marrowScreenOpen
+            && !playerDeadOrDying
+            && !playerRemoved
+            && !spectator
+            && !destroying
+            && !handsBusy
+            && itemEnabled
+            && inWorldBounds
+            && chunkLoaded
+            && inWorldBorder
+            && withinReach;
+    }
+
+    /** Evaluates all client-thread, screen, player, chunk, border, and strict vanilla reach checks. */
+    static boolean isUseBlockAllowedNow(Mc264Adapter ad, Minecraft mc, int x, int y, int z, int face, int hand) {
+        if (ad == null || mc == null
+            || face < 0 || face > ClientMediaCodec.USE_BLOCK_MAX_FACE
+            || hand < 0 || hand > ClientMediaCodec.USE_BLOCK_MAX_HAND) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isDedicatedServer() || rt.isShutdown() || !mc.isSameThread()) {
+            return false;
+        }
+        ClientLevel level = mc.level;
+        LocalPlayer player = mc.player;
+        MultiPlayerGameMode gameMode = mc.gameMode;
+        boolean hasConnection = mc.getConnection() != null;
+        boolean hasGui = mc.gui != null;
+        boolean screenOpen = hasGui && mc.gui.screen() != null;
+        boolean overlayOpen = hasGui && mc.gui.overlay() != null;
+        boolean marrowScreenOpen = ad.isAnyMarrowScreenOpen();
+        if (level == null || player == null || gameMode == null) {
+            return false;
+        }
+        InteractionHand interactionHand = hand == 0 ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
+        ItemStack stack = player.getItemInHand(interactionHand);
+        boolean itemEnabled = stack != null && stack.isItemEnabled(level.enabledFeatures());
+        BlockPos pos = new BlockPos(x, y, z);
+        boolean inWorldBounds = level.isInWorldBounds(pos);
+        boolean chunkLoaded = false;
+        boolean inWorldBorder = false;
+        boolean withinReach = false;
+        if (inWorldBounds) {
+            ClientChunkCache chunkSource = level.getChunkSource();
+            LevelChunk chunk = chunkSource != null ? chunkSource.getChunkNow(x >> 4, z >> 4) : null;
+            chunkLoaded = chunk != null && !chunk.isEmpty();
+            WorldBorder border = level.getWorldBorder();
+            inWorldBorder = border != null && border.isWithinBounds(pos);
+            withinReach = player.isWithinBlockInteractionRange(pos, 0.0d);
+        }
+        return canUseBlockState(
+            true,
+            true,
+            true,
+            true,
+            hasConnection,
+            mc.isPaused(),
+            hasGui,
+            screenOpen,
+            overlayOpen,
+            marrowScreenOpen,
+            player.isDeadOrDying(),
+            player.isRemoved(),
+            player.isSpectator() || gameMode.isSpectator(),
+            gameMode.isDestroying(),
+            player.isHandsBusy(),
+            itemEnabled,
+            inWorldBounds,
+            chunkLoaded,
+            inWorldBorder,
+            withinReach
+        );
+    }
+
+    /** Builds a {@link BlockHitResult} centered on {@code face} ({@code 0..5}) of {@code (x, y, z)}. */
+    static BlockHitResult buildUseBlockHit(int x, int y, int z, int face) {
+        if (face < 0 || face > ClientMediaCodec.USE_BLOCK_MAX_FACE) {
+            return null;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        Direction dir = Direction.from3DDataValue(face);
+        Vec3 hitPos = Vec3.atCenterOf(pos).add(
+            dir.getStepX() * 0.5d,
+            dir.getStepY() * 0.5d,
+            dir.getStepZ() * 0.5d
+        );
+        return new BlockHitResult(hitPos, dir, pos, false);
+    }
+
+    /** Matches Minecraft {@code 26.4.1} {@code Minecraft.startUseItem()} client swing predicate. */
+    static boolean shouldSwingUseBlock(InteractionResult result) {
+        return result instanceof InteractionResult.Success success
+            && success.swingSource() == InteractionResult.SwingSource.PREDICTED;
+    }
+
+    /** Matches Minecraft {@code 26.4.1} {@code Minecraft.startUseItem()} {@code LocalPlayer.itemUsed} predicate. */
+    static boolean shouldNotifyItemUsed(boolean stackEmpty, int prevCount, int newCount, boolean infiniteMaterials) {
+        return !stackEmpty && (newCount != prevCount || infiniteMaterials);
+    }
+
+    /**
+     * Calls {@link MultiPlayerGameMode#useItemOn(LocalPlayer, InteractionHand, BlockHitResult)} and,
+     * on a {@link InteractionResult.Success} with {@link InteractionResult.SwingSource#PREDICTED},
+     * swings and notifies {@link LocalPlayer#itemUsed(InteractionHand)} matching
+     * {@code Minecraft.startUseItem()}.
+     */
+    static boolean executeUseBlock(
+        LocalPlayer player, MultiPlayerGameMode gameMode, int x, int y, int z, int face, int hand
+    ) {
+        if (player == null || gameMode == null || hand < 0 || hand > ClientMediaCodec.USE_BLOCK_MAX_HAND) {
+            return false;
+        }
+        BlockHitResult hit = buildUseBlockHit(x, y, z, face);
+        if (hit == null) {
+            return false;
+        }
+        InteractionHand interactionHand = hand == 0 ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
+        ItemStack stack = player.getItemInHand(interactionHand);
+        if (stack == null) {
+            return false;
+        }
+        SwingAnimation swingAnim = stack.getInteractAnimation();
+        int prevCount = stack.getCount();
+        InteractionResult result = gameMode.useItemOn(player, interactionHand, hit);
+        if (shouldSwingUseBlock(result)) {
+            player.swing(interactionHand, swingAnim, false);
+            if (shouldNotifyItemUsed(stack.isEmpty(), prevCount, stack.getCount(), player.hasInfiniteMaterials())) {
+                player.itemUsed(interactionHand);
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Handles {@link ClientMediaCodec#SYNC_OP_LOCAL_PLAYER_USE_BLOCK}
+     * ({@code 18 B}: {@code mod_slot, x, y, z, face, hand}). Validates all gates at queue time and
+     * defers {@code useItemOn} via {@link Minecraft#schedule(Runnable)} (plus post-dispatch drain in
+     * {@link Mc264Adapter#onClientTick(Minecraft)}) so native dispatch never re-enters.
+     */
+    static int syncLocalPlayerUseBlock(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientMediaCodec.USE_BLOCK_REQ_BYTES
+            || in.length < ClientMediaCodec.USE_BLOCK_REQ_BYTES
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int x = PlayerOpsCodec.le32(in, 4);
+        int y = PlayerOpsCodec.le32(in, 8);
+        int z = PlayerOpsCodec.le32(in, 12);
+        int face = in[16] & 0xFF;
+        int hand = in[17] & 0xFF;
+        if (slot < 0 || slot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || face > ClientMediaCodec.USE_BLOCK_MAX_FACE
+            || hand > ClientMediaCodec.USE_BLOCK_MAX_HAND) {
+            return -1;
+        }
+        out[0] = 0;
+        if (hasPendingUseBlock || isUseBlockUsedThisTick()) {
+            return 1;
+        }
+        if (!isUseBlockAllowedNow(ad, mc, x, y, z, face, hand)) {
+            return 1;
+        }
+        long gen = tryEnqueueUseBlock(slot, x, y, z, face, hand);
+        if (gen == 0L) {
+            return 1;
+        }
+        mc.schedule(() -> drainScheduledUseBlock(gen));
+        out[0] = 1;
+        return 1;
+    }
+
+    private static void drainScheduledUseBlock(long expectedGen) {
+        if (!hasPendingUseBlock) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            takePendingUseBlock(expectedGen);
+            return;
+        }
+        drainPendingUseBlock(ad, ad.clientInstance(), expectedGen);
+    }
+
+    /** Drains the queued {@code InputWrite.use_block} request on the client thread outside native dispatch. */
+    static boolean drainPendingUseBlock(Mc264Adapter ad, Minecraft mc) {
+        if (!hasPendingUseBlock) {
+            return false;
+        }
+        return drainPendingUseBlock(ad, mc, 0L);
+    }
+
+    static boolean drainPendingUseBlock(Mc264Adapter ad, Minecraft mc, long expectedGen) {
+        if (!hasPendingUseBlock || ad == null || mc == null) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isDedicatedServer()) {
+            return false;
+        }
+        if (rt.isShutdown()) {
+            takePendingUseBlock(expectedGen);
+            return false;
+        }
+        if (!mc.isSameThread() || rt.isInNativeDispatch() || rt.isInHostCall()) {
+            return false;
+        }
+        PendingUseBlock req = takePendingUseBlock(expectedGen);
+        if (req == null) {
+            return false;
+        }
+        if (!isUseBlockAllowedNow(ad, mc, req.x(), req.y(), req.z(), req.face(), req.hand())) {
+            return false;
+        }
+        return executeUseBlock(mc.player, mc.gameMode, req.x(), req.y(), req.z(), req.face(), req.hand());
+    }
+
     /** Called once per client tick on the render thread to refresh open creative-tab icons, drain deferred stops, and stop voices on pause. */
     static void onClientTick(Minecraft mc) {
         if (mc == null) {
             return;
         }
+        beginUseBlockTick(mc.level != null);
         Mc264FrameReadback.onClientTick(mc);
         Mc264HeldCanvas.onClientTick(mc);
         long curEpoch = Mc264CreativeVariants.overrideEpoch();
@@ -834,6 +1218,7 @@ public final class Mc264ClientVoices {
 
     static void reset() {
         resetMovementHeld();
+        resetUseBlock();
         resetNarrateRateLimit();
         Mc264FrameReadback.reset();
         Mc264HeldCanvas.reset();

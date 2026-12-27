@@ -110,7 +110,8 @@ public final class Mc264PillarNPr2Test {
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_CAPTURE_WORLD_POLL), "605 client sync");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SET_LOOK_SENSITIVITY), "606 client sync");
         check(ClientMediaCodec.isClientSyncOp(613), "613 client sync");
-        check(!ClientMediaCodec.isClientSyncOp(614), "614 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(614), "614 client sync");
+        check(!ClientMediaCodec.isClientSyncOp(615), "615 unassigned");
 
         check(ClientMediaCodec.isValidCaptureRequest(0, 0, 1, 1, 0), "min capture req");
         check(ClientMediaCodec.isValidCaptureRequest(0, 1, 1024, 1024, ClientMediaCodec.CAPTURE_FLAG_MASK), "max capture req");

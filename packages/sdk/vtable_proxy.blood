@@ -12212,6 +12212,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_mod_held_movement_locked(mut st, slot, mask)
         })
     }
+    fn use_block(x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool {
+        if face > prim.FACE_EAST || hand > HAND_OFF {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_local_player_use_block_locked(mut st, slot, x, y, z, face, hand)
+        })
+    }
     fn keybind_save() -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {

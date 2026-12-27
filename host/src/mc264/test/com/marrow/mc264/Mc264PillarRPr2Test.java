@@ -57,7 +57,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(610), "610 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(611), "611 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(613), "613 isClientSyncOp");
-        check(!ClientMediaCodec.isClientSyncOp(614), "614 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(614), "614 isClientSyncOp");
+        check(!ClientMediaCodec.isClientSyncOp(615), "615 unassigned");
         check(!ClientMediaCodec.isCommonSyncOp(610), "610 not common");
 
         // Narrate payload validation & rate limit helper (pure, no MC classes).
@@ -153,6 +154,43 @@ public final class Mc264PillarRPr2Test {
         root.put("minecraft:container_loot", loot);
         Mc264WorldTelemetry.redactContainerLootSeed(root);
         check(!loot.contains("seed") && loot.contains("loot_table"), "loot seed redacted");
+
+        // #1347: buildUseBlockHit centers on all 6 faces (including negative coords) & shouldSwingUseBlock.
+        double[][] expectedHits = {
+            { 10.5d, 64.0d, -4.5d }, // 0 DOWN
+            { 10.5d, 65.0d, -4.5d }, // 1 UP
+            { 10.5d, 64.5d, -5.0d }, // 2 NORTH
+            { 10.5d, 64.5d, -4.0d }, // 3 SOUTH
+            { 10.0d, 64.5d, -4.5d }, // 4 WEST
+            { 11.0d, 64.5d, -4.5d }, // 5 EAST
+        };
+        net.minecraft.core.Direction[] expectedDirs = {
+            net.minecraft.core.Direction.DOWN,
+            net.minecraft.core.Direction.UP,
+            net.minecraft.core.Direction.NORTH,
+            net.minecraft.core.Direction.SOUTH,
+            net.minecraft.core.Direction.WEST,
+            net.minecraft.core.Direction.EAST,
+        };
+        net.minecraft.core.BlockPos wantPos = new net.minecraft.core.BlockPos(10, 64, -5);
+        for (int face = 0; face < 6; face++) {
+            net.minecraft.world.phys.BlockHitResult hit = Mc264ClientVoices.buildUseBlockHit(10, 64, -5, face);
+            check(hit != null, "buildUseBlockHit non-null face=" + face);
+            check(hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK, "hit type BLOCK face=" + face);
+            check(wantPos.equals(hit.getBlockPos()), "hit pos face=" + face);
+            check(hit.getDirection() == expectedDirs[face], "hit dir face=" + face);
+            check(!hit.isInside(), "hit not inside face=" + face);
+            net.minecraft.world.phys.Vec3 loc = hit.getLocation();
+            check(loc.x == expectedHits[face][0] && loc.y == expectedHits[face][1] && loc.z == expectedHits[face][2],
+                "hit center face=" + face + " got " + loc);
+        }
+        check(Mc264ClientVoices.shouldSwingUseBlock(net.minecraft.world.InteractionResult.SUCCESS), "SUCCESS swings");
+        check(!Mc264ClientVoices.shouldSwingUseBlock(net.minecraft.world.InteractionResult.SUCCESS_SERVER), "SUCCESS_SERVER no client swing");
+        check(!Mc264ClientVoices.shouldSwingUseBlock(net.minecraft.world.InteractionResult.CONSUME), "CONSUME no client swing");
+        check(!Mc264ClientVoices.shouldSwingUseBlock(net.minecraft.world.InteractionResult.PASS), "PASS no swing");
+        check(!Mc264ClientVoices.shouldSwingUseBlock(net.minecraft.world.InteractionResult.FAIL), "FAIL no swing");
+        check(!Mc264ClientVoices.shouldSwingUseBlock(net.minecraft.world.InteractionResult.TRY_WITH_EMPTY_HAND), "TRY_WITH_EMPTY_HAND no swing");
+        check(!Mc264ClientVoices.shouldSwingUseBlock(null), "null result no swing");
     }
 
     private static java.util.Set<String> methodRefs(String resource, String methodName) {
@@ -208,7 +246,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(611), "611 isClientSyncOp");
         check(!ClientMediaCodec.isCommonSyncOp(611), "611 not common");
         check(ClientMediaCodec.isClientSyncOp(613), "613 isClientSyncOp");
-        check(!ClientMediaCodec.isClientSyncOp(614), "614 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(614), "614 isClientSyncOp");
+        check(!ClientMediaCodec.isClientSyncOp(615), "615 unassigned");
 
         // Pure player eligibility predicate.
         check(Mc264ClientVoices.canPlayerDropHeld(false, true, false, false), "eligible player can drop");
@@ -272,9 +311,248 @@ public final class Mc264PillarRPr2Test {
             "26.4.1 Inventory.getSelectedItem()ItemStack present");
     }
 
+    private static byte[] encodeUseBlockSyncReq(int slot, int x, int y, int z, int face, int hand) {
+        byte[] b = new byte[ClientMediaCodec.USE_BLOCK_REQ_BYTES];
+        int[] vals = { slot, x, y, z };
+        for (int i = 0; i < vals.length; i++) {
+            int v = vals[i];
+            int o = i * 4;
+            b[o] = (byte) v;
+            b[o + 1] = (byte) (v >>> 8);
+            b[o + 2] = (byte) (v >>> 16);
+            b[o + 3] = (byte) (v >>> 24);
+        }
+        b[16] = (byte) face;
+        b[17] = (byte) hand;
+        return b;
+    }
+
+    private static boolean evalUseBlockGate(int flipIdx) {
+        return Mc264ClientVoices.canUseBlockState(
+            flipIdx != 0,  // sameThread
+            flipIdx != 1,  // hasLevel
+            flipIdx != 2,  // hasPlayer
+            flipIdx != 3,  // hasGameMode
+            flipIdx != 4,  // hasConnection
+            flipIdx == 5,  // paused
+            flipIdx != 6,  // hasGui
+            flipIdx == 7,  // screenOpen
+            flipIdx == 8,  // overlayOpen
+            flipIdx == 9,  // marrowScreenOpen
+            flipIdx == 10, // playerDeadOrDying
+            flipIdx == 11, // playerRemoved
+            flipIdx == 12, // spectator
+            flipIdx == 13, // destroying
+            flipIdx == 14, // handsBusy
+            flipIdx != 15, // itemEnabled
+            flipIdx != 16, // inWorldBounds
+            flipIdx != 17, // chunkLoaded
+            flipIdx != 18, // inWorldBorder
+            flipIdx != 19  // withinReach
+        );
+    }
+
+    private static void testUseBlock() {
+        checkEq(614, ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_USE_BLOCK, "SYNC_OP_LOCAL_PLAYER_USE_BLOCK");
+        checkEq(18, ClientMediaCodec.USE_BLOCK_REQ_BYTES, "USE_BLOCK_REQ_BYTES");
+        checkEq(5, ClientMediaCodec.USE_BLOCK_MAX_FACE, "USE_BLOCK_MAX_FACE");
+        checkEq(1, ClientMediaCodec.USE_BLOCK_MAX_HAND, "USE_BLOCK_MAX_HAND");
+        check(ClientMediaCodec.isClientSyncOp(614), "614 isClientSyncOp");
+        check(!ClientMediaCodec.isCommonSyncOp(614), "614 not common");
+        check(!ClientMediaCodec.isClientSyncOp(615), "615 unassigned");
+
+        // All 20 safety flags are individually required.
+        check(evalUseBlockGate(-1), "all 20 use_block gates green");
+        for (int i = 0; i < 20; i++) {
+            check(!evalUseBlockGate(i), "use_block gate " + i + " rejects");
+        }
+
+        // Pure itemUsed predicate matching Minecraft.startUseItem().
+        check(Mc264ClientVoices.shouldNotifyItemUsed(false, 4, 3, false), "count decreased -> itemUsed");
+        check(Mc264ClientVoices.shouldNotifyItemUsed(false, 4, 4, true), "creative unchanged -> itemUsed");
+        check(!Mc264ClientVoices.shouldNotifyItemUsed(false, 4, 4, false), "survival unchanged -> no itemUsed");
+        check(!Mc264ClientVoices.shouldNotifyItemUsed(true, 1, 0, false), "now empty -> no itemUsed");
+        check(!Mc264ClientVoices.shouldNotifyItemUsed(true, 1, 0, true), "empty creative -> no itemUsed");
+
+        // Invalid faces return null without initializing BlockPos.
+        check(Mc264ClientVoices.buildUseBlockHit(0, 0, 0, -1) == null, "face -1 -> null");
+        check(Mc264ClientVoices.buildUseBlockHit(0, 0, 0, 6) == null, "face 6 -> null");
+        check(!Mc264ClientVoices.executeUseBlock(null, null, 0, 0, 0, 0, 0), "executeUseBlock null false");
+        check(!Mc264ClientVoices.isUseBlockAllowedNow(null, null, 0, 0, 0, 0, 0), "isUseBlockAllowedNow null false");
+        check(!Mc264ClientVoices.drainPendingUseBlock(null, null), "drainPendingUseBlock null false");
+
+        // Deferred single-slot queue, 1-per-tick gate, generation guard, slot clear (603), and reset.
+        Mc264ClientVoices.resetUseBlock();
+        try {
+            check(!Mc264ClientVoices.hasPendingUseBlock(), "initially empty");
+            check(!Mc264ClientVoices.isUseBlockUsedThisTick(), "initially unused");
+            checkEq(0L, Mc264ClientVoices.tryEnqueueUseBlock(-1, 0, 0, 0, 0, 0), "neg slot rejected");
+            checkEq(0L, Mc264ClientVoices.tryEnqueueUseBlock(ClientMediaCodec.MAX_MOD_SLOTS, 0, 0, 0, 0, 0), "oob slot rejected");
+            checkEq(0L, Mc264ClientVoices.tryEnqueueUseBlock(0, 0, 0, 0, 6, 0), "bad face rejected");
+            checkEq(0L, Mc264ClientVoices.tryEnqueueUseBlock(0, 0, 0, 0, 0, 2), "bad hand rejected");
+            check(!Mc264ClientVoices.isUseBlockUsedThisTick(), "invalid enqueue does not consume tick");
+
+            long g1 = Mc264ClientVoices.tryEnqueueUseBlock(7, -10, 64, 25, 3, 1);
+            check(g1 != 0L, "first enqueue succeeds");
+            check(Mc264ClientVoices.hasPendingUseBlock(), "pending after enqueue");
+            check(Mc264ClientVoices.isUseBlockUsedThisTick(), "tick consumed after enqueue");
+            checkEq(0L, Mc264ClientVoices.tryEnqueueUseBlock(8, 1, 2, 3, 0, 0), "second enqueue same tick rejected");
+
+            // Stale generation does not consume; clearing another slot does not drop slot 7.
+            check(Mc264ClientVoices.takePendingUseBlock(g1 + 99L) == null, "wrong gen ignored");
+            Mc264ClientVoices.clearUseBlockSlot(8);
+            check(Mc264ClientVoices.hasPendingUseBlock(), "other slot clear keeps pending");
+
+            // New tick while still undrained keeps tick gate closed (strictly <= 1 per tick).
+            Mc264ClientVoices.beginUseBlockTick(true);
+            check(Mc264ClientVoices.hasPendingUseBlock(), "undrained stays pending");
+            check(Mc264ClientVoices.isUseBlockUsedThisTick(), "undrained keeps tick gate closed");
+            checkEq(0L, Mc264ClientVoices.tryEnqueueUseBlock(7, 1, 2, 3, 0, 0), "cannot double-queue over undrained");
+
+            // Matching generation takes it; still used this tick until next beginUseBlockTick.
+            Mc264ClientVoices.PendingUseBlock taken = Mc264ClientVoices.takePendingUseBlock(g1);
+            check(taken != null && taken.ownerSlot() == 7 && taken.x() == -10 && taken.y() == 64
+                && taken.z() == 25 && taken.face() == 3 && taken.hand() == 1 && taken.generation() == g1,
+                "taken matches queued request");
+            check(!Mc264ClientVoices.hasPendingUseBlock(), "empty after take");
+            check(Mc264ClientVoices.takePendingUseBlock(g1) == null, "double take returns null");
+            checkEq(0L, Mc264ClientVoices.tryEnqueueUseBlock(7, 1, 2, 3, 0, 0), "still blocked after take in same tick");
+
+            // Next tick opens the gate again.
+            Mc264ClientVoices.beginUseBlockTick(true);
+            check(!Mc264ClientVoices.isUseBlockUsedThisTick(), "gate reopened on next tick");
+
+            // SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT (603) clears matching ownerSlot and bumps generation.
+            long g2 = Mc264ClientVoices.tryEnqueueUseBlock(4, 2, 3, 4, 1, 0);
+            check(g2 != 0L && g2 != g1, "second tick enqueue gets fresh gen");
+            long genBefore = Mc264ClientVoices.useBlockGeneration();
+            byte[] clrOut = new byte[1];
+            checkEq(1, Mc264ClientVoices.handleSyncCall(
+                null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, new byte[] { 4, 0, 0, 0 }, 4, clrOut, 1),
+                "603 clears slot 4");
+            check(!Mc264ClientVoices.hasPendingUseBlock(), "603 dropped slot 4 pending use_block");
+            check(Mc264ClientVoices.useBlockGeneration() > genBefore, "603 bumped generation");
+            check(Mc264ClientVoices.takePendingUseBlock(g2) == null, "stale g2 ignored after 603");
+            checkEq(0L, Mc264ClientVoices.tryEnqueueUseBlock(4, 2, 3, 4, 1, 0), "same tick stays closed after 603");
+
+            // Level drop in beginUseBlockTick(false) clears pending request.
+            Mc264ClientVoices.beginUseBlockTick(true);
+            long g3 = Mc264ClientVoices.tryEnqueueUseBlock(2, 0, 64, 0, 0, 0);
+            check(g3 != 0L, "enqueue g3");
+            Mc264ClientVoices.beginUseBlockTick(false);
+            check(!Mc264ClientVoices.hasPendingUseBlock(), "level drop clears pending");
+            check(!Mc264ClientVoices.isUseBlockUsedThisTick(), "level drop resets tick gate");
+
+            // reset() clears pending request and resets tick gate.
+            long g4 = Mc264ClientVoices.tryEnqueueUseBlock(2, 0, 64, 0, 0, 0);
+            check(g4 != 0L, "enqueue g4");
+            Mc264ClientVoices.reset();
+            check(!Mc264ClientVoices.hasPendingUseBlock(), "reset clears pending");
+            check(!Mc264ClientVoices.isUseBlockUsedThisTick(), "reset clears tick gate");
+            check(Mc264ClientVoices.takePendingUseBlock(g4) == null, "stale g4 ignored after reset");
+
+            // Wire validation and null-client / null-adapter guards.
+            byte[] valid = encodeUseBlockSyncReq(3, 10, 64, -5, 5, 1);
+            byte[] out = new byte[4];
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, null, 18, out, 1), "null in");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, valid, 17, out, 1), "short inLen");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, new byte[19], 19, out, 1), "long inLen");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, new byte[17], 18, out, 1), "short backing in");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, valid, 18, null, 1), "null out");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, valid, 18, out, 0), "zero outCap");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, valid, 18, new byte[0], 1), "empty out");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, encodeUseBlockSyncReq(-1, 0, 0, 0, 0, 0), 18, out, 1), "slot -1");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, encodeUseBlockSyncReq(1024, 0, 0, 0, 0, 0), 18, out, 1), "slot 1024");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, encodeUseBlockSyncReq(0, 0, 0, 0, 6, 0), 18, out, 1), "face 6");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, encodeUseBlockSyncReq(0, 0, 0, 0, 255, 0), 18, out, 1), "face 255");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, encodeUseBlockSyncReq(0, 0, 0, 0, 0, 2), 18, out, 1), "hand 2");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, encodeUseBlockSyncReq(0, 0, 0, 0, 0, 255), 18, out, 1), "hand 255");
+            out[0] = 9;
+            checkEq(1, Mc264ClientVoices.syncLocalPlayerUseBlock(null, null, valid, 18, out, 1), "null mc returns 1B");
+            checkEq(0, out[0], "null mc -> false");
+            check(!Mc264ClientVoices.hasPendingUseBlock(), "null mc did not enqueue");
+            checkEq(-1, Mc264ClientVoices.handleSyncCall(
+                null, ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_USE_BLOCK, valid, 18, out, 1),
+                "handleSyncCall rejects null adapter for 614");
+        } finally {
+            Mc264ClientVoices.resetUseBlock();
+        }
+
+        // Bytecode contract: strictly deferred, re-validated, zero reflection, exact 26.4.1 signatures.
+        String cv = "com/marrow/mc264/Mc264ClientVoices.class";
+        java.util.Set<String> dispatchRefs = methodRefs(cv, "handleSyncCall");
+        check(dispatchRefs.contains("syncLocalPlayerUseBlock"), "handleSyncCall routes use_block");
+        check(dispatchRefs.contains("clearUseBlockSlot"), "handleSyncCall 603 clears use_block slot");
+        check(methodRefs(cv, "reset").contains("resetUseBlock"), "reset clears use_block");
+        check(methodRefs(cv, "onClientTick").contains("beginUseBlockTick"), "onClientTick advances use_block tick");
+
+        java.util.Set<String> syncRefs = methodRefs(cv, "syncLocalPlayerUseBlock");
+        for (String req : new String[] { "isUseBlockAllowedNow", "tryEnqueueUseBlock", "schedule" }) {
+            check(syncRefs.contains(req), "syncLocalPlayerUseBlock calls " + req);
+        }
+        check(!syncRefs.contains("useItemOn") && !syncRefs.contains("executeUseBlock"),
+            "syncLocalPlayerUseBlock never runs useItemOn inline");
+
+        java.util.Set<String> drainRefs = methodRefs(cv, "drainPendingUseBlock");
+        for (String req : new String[] {
+            "isDedicatedServer", "isShutdown", "isSameThread", "isInNativeDispatch",
+            "isInHostCall", "takePendingUseBlock", "isUseBlockAllowedNow", "executeUseBlock",
+        }) {
+            check(drainRefs.contains(req), "drainPendingUseBlock checks " + req);
+        }
+
+        java.util.Set<String> allowRefs = methodRefs(cv, "isUseBlockAllowedNow");
+        for (String req : new String[] {
+            "isDedicatedServer", "isShutdown", "isSameThread", "getConnection", "screen", "overlay",
+            "isAnyMarrowScreenOpen", "isPaused", "isDeadOrDying", "isRemoved", "isSpectator",
+            "isDestroying", "isHandsBusy", "isItemEnabled", "isInWorldBounds", "getChunkNow",
+            "isEmpty", "getWorldBorder", "isWithinBounds", "isWithinBlockInteractionRange", "canUseBlockState",
+        }) {
+            check(allowRefs.contains(req), "isUseBlockAllowedNow checks " + req);
+        }
+
+        java.util.Set<String> execRefs = methodRefs(cv, "executeUseBlock");
+        for (String req : new String[] {
+            "buildUseBlockHit", "getItemInHand", "getInteractAnimation", "getCount", "useItemOn",
+            "shouldSwingUseBlock", "swing", "shouldNotifyItemUsed", "hasInfiniteMaterials", "itemUsed",
+        }) {
+            check(execRefs.contains(req), "executeUseBlock calls " + req);
+        }
+        check(!execRefs.contains("useItem"), "executeUseBlock does not fall through to useItem");
+
+        String ad = "com/marrow/mc264/Mc264Adapter.class";
+        check(methodRefs(ad, "onClientTick").contains("drainPendingUseBlock"), "Mc264Adapter.onClientTick drains use_block");
+        for (String m : new String[] { "uninstall", "onClientDisconnect", "onClientClose", "onClientLevelChanged" }) {
+            check(methodRefs(ad, m).contains("reset"), "Mc264Adapter." + m + " resets client voices");
+        }
+
+        check(hasMethod("net/minecraft/client/multiplayer/MultiPlayerGameMode.class", "useItemOn",
+            "(Lnet/minecraft/client/player/LocalPlayer;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;"),
+            "26.4.1 MultiPlayerGameMode.useItemOn present");
+        check(hasMethod("net/minecraft/world/entity/player/Player.class", "isWithinBlockInteractionRange",
+            "(Lnet/minecraft/core/BlockPos;D)Z"),
+            "26.4.1 Player.isWithinBlockInteractionRange present");
+        check(hasMethod("net/minecraft/client/player/LocalPlayer.class", "itemUsed",
+            "(Lnet/minecraft/world/InteractionHand;)V"),
+            "26.4.1 LocalPlayer.itemUsed present");
+        check(hasMethod("net/minecraft/world/entity/LivingEntity.class", "swing",
+            "(Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/item/component/SwingAnimation;Z)Z"),
+            "26.4.1 LivingEntity.swing present");
+        check(hasMethod("net/minecraft/client/gui/Gui.class", "screen",
+            "()Lnet/minecraft/client/gui/screens/Screen;"),
+            "26.4.1 Gui.screen present");
+        check(hasMethod("net/minecraft/client/gui/Gui.class", "overlay",
+            "()Lnet/minecraft/client/gui/screens/Overlay;"),
+            "26.4.1 Gui.overlay present");
+        check(hasMethod("net/minecraft/util/thread/BlockableEventLoop.class", "schedule",
+            "(Ljava/lang/Runnable;)V"),
+            "26.4.1 BlockableEventLoop.schedule present");
+    }
+
     public static void main(String[] args) {
         testConstantsAndValidation();
         testDropHeld();
+        testUseBlock();
         testBootstrapped();
         System.out.println("[Mc264PillarRPr2Test] PASS (" + checks + " checks)");
     }

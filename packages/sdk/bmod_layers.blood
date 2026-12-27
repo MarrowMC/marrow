@@ -13328,6 +13328,16 @@ pub layer BmodInputWriteLayer(ctx: VtableCallCtx): InputWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_MOVEMENT_SET_HELD, req)
     }
+    fn use_block(x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_INPUT_WRITE) {
+            return false
+        }
+        let req: [u8; 14] = [0u8; 14]
+        if !encode_use_block_req(mut req, x, y, z, face, hand) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_USE_BLOCK, req)
+    }
 }
 
 // ---------------------------------------------------------------------------
