@@ -1284,7 +1284,7 @@ pub struct SimEntityInspectState {
     pub owner_uuids: Map<u64, (u64, u64)>
     /// Simulated leash-holder entity IDs (`WorldRead.entity_leash_holder`) keyed by `EntityId.bits`.
     pub leash_holders: Map<u64, ai.EntityId>
-    /// Simulated remaining primed-TNT fuse ticks (`WorldRead.entity_fuse`) keyed by `EntityId.bits`.
+    /// Simulated remaining fuse ticks (`WorldRead.entity_fuse`) keyed by `EntityId.bits`.
     pub fuses: Map<u64, i32>
     /// Simulated local player entity handle (`WorldRead.local_player_entity`).
     pub local_player_entity: ai.EntityId

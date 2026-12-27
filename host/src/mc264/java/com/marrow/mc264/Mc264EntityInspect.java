@@ -92,7 +92,9 @@ import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.entity.monster.cubemob.SulfurCube;
 import net.minecraft.world.entity.monster.zombie.ZombieVillager;
+import net.minecraft.world.entity.vehicle.minecart.MinecartTNT;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.villager.VillagerData;
 import net.minecraft.world.entity.npc.villager.VillagerDataHolder;
@@ -1495,7 +1497,7 @@ public final class Mc264EntityInspect {
     /**
      * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_FUSE} ({@code WorldRead.entity_fuse}) on the
      * calling side only (8 B -> 4 B {@code fuse:i32} LE; {@code -1} when absent or not a live
-     * {@link PrimedTnt}).
+     * {@link PrimedTnt}, primed {@link SulfurCube}, or primed {@link MinecartTNT}).
      */
     static int syncEntityFuse(
         MinecraftServer srv,
@@ -1516,18 +1518,29 @@ public final class Mc264EntityInspect {
     }
 
     /**
-     * Encodes {@code Math.max(0, tnt.getFuse())} for a non-removed {@link PrimedTnt} into
-     * {@code out[0..4)}, or {@code -1} for null, removed, or non-{@link PrimedTnt} entities.
+     * Encodes {@code Math.max(0, getFuse())} for a non-removed {@link PrimedTnt}, primed
+     * {@link SulfurCube}, or primed {@link MinecartTNT} into {@code out[0..4)}, or {@code -1} for
+     * null, removed, unprimed, or other entities (including {@code Creeper}).
      */
     static int encodeEntityFuse(Entity e, byte[] out) {
-        if (!(e instanceof PrimedTnt tnt) || tnt.isRemoved()) {
+        if (e == null || e.isRemoved()) {
             PlayerOpsCodec.putLe32(out, 0, -1);
             return CombatEntityCodec.ENTITY_FUSE_RESP_BYTES;
         }
-        return encodeEntityFuseRaw(tnt.getFuse(), out);
+        if (e instanceof PrimedTnt tnt) {
+            return encodeEntityFuseRaw(tnt.getFuse(), out);
+        }
+        if (e instanceof SulfurCube cube && cube.isPrimed()) {
+            return encodeEntityFuseRaw(cube.getFuse(), out);
+        }
+        if (e instanceof MinecartTNT cart && cart.isPrimed()) {
+            return encodeEntityFuseRaw(cart.getFuse(), out);
+        }
+        PlayerOpsCodec.putLe32(out, 0, -1);
+        return CombatEntityCodec.ENTITY_FUSE_RESP_BYTES;
     }
 
-    /** Encodes a raw {@link PrimedTnt#getFuse()} value, clamping negative client-predicted ticks to {@code 0}. */
+    /** Encodes a raw {@code getFuse()} value, clamping negative client-predicted ticks to {@code 0}. */
     static int encodeEntityFuseRaw(int rawFuse, byte[] out) {
         PlayerOpsCodec.putLe32(out, 0, Math.max(0, rawFuse));
         return CombatEntityCodec.ENTITY_FUSE_RESP_BYTES;

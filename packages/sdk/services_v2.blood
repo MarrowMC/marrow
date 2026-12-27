@@ -5798,10 +5798,17 @@ pub shareable service WorldRead {
     /// when the holder is removed, unassigned, or not tracked on the calling side.
     /// In `SimHost`, reads `sim_set_entity_leash_holder` (cleared on `WorldWrite.entity_despawn`).
     fn entity_leash_holder(entity: ai.EntityId) -> ai.EntityId
-    /// Returns the remaining fuse ticks (`>= 0`, from synced `PrimedTnt.getFuse()`, clamped to
-    /// `0` when negative) for a live, non-removed primed TNT entity, read strictly on the calling
-    /// side (server reads the server entity; client reads `ClientLevel` even in singleplayer).
-    /// Returns `-1` for `ai.ENTITY_NULL`, unknown, removed, or non-`PrimedTnt` entities, or when
+    /// Returns the remaining fuse ticks (`>= 0`, clamped to `0` when negative) for a live,
+    /// non-removed `PrimedTnt`, primed `SulfurCube` (`isPrimed()`), or primed `MinecartTNT`
+    /// (`isPrimed()`), read strictly on the calling side (server reads the server entity; client
+    /// reads `ClientLevel` even in singleplayer). `Creeper` uses swelling rather than a fuse and
+    /// returns `-1`.
+    /// On the client in Minecraft 26.4.1, `PrimedTnt` syncs its fuse directly; `SulfurCube`
+    /// syncs `MAX_FUSE` (starting its local countdown from `MAX_FUSE` when the update arrives);
+    /// and `MinecartTNT` starts its local 80-tick countdown from entity event `70` rather than
+    /// synced entity data, so a client that begins tracking an already-primed `MinecartTNT` sees
+    /// `-1`.
+    /// Returns `-1` for `ai.ENTITY_NULL`, unknown, removed, unprimed, or other entities, or when
     /// called off-thread or outside a world.
     /// In `SimHost`, reads `sim_set_entity_fuse` (cleared on `WorldWrite.entity_despawn`).
     fn entity_fuse(entity: ai.EntityId) -> i32

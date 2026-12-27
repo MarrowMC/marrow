@@ -137,7 +137,7 @@ public final class CombatEntityCodec {
     public static final int LOCAL_PLAYER_ENTITY_REQ_BYTES = 0;
     /** Exact response byte length for {@link #SYNC_OP_LOCAL_PLAYER_ENTITY} ({@code entity: u64} LE; {@code 0} = null). */
     public static final int LOCAL_PLAYER_ENTITY_RESP_BYTES = 8;
-    /** Read a {@code PrimedTnt} entity's remaining fuse ticks on the calling side ({@code WorldRead.entity_fuse}, read-only). */
+    /** Read a {@code PrimedTnt}, primed {@code SulfurCube}, or primed {@code MinecartTNT} entity's remaining fuse ticks on the calling side ({@code WorldRead.entity_fuse}, read-only). */
     public static final int SYNC_OP_ENTITY_FUSE = 555;
     /** Exact request byte length for {@link #SYNC_OP_ENTITY_FUSE} ({@code entity: u64} LE). */
     public static final int ENTITY_FUSE_REQ_BYTES = 8;

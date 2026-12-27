@@ -1698,6 +1698,7 @@ public final class Mc264PillarOPr4Test {
             HeroGiftRuntimeChecks.run();
             EntityInvisibleRuntimeChecks.run();
             EntityUseItemShowRuntimeChecks.run();
+            EntityFuseRuntimeChecks.run();
         } else {
             System.out.println("[Mc264PillarOPr4Test] NOTE: skipped HeroGiftRuntimeChecks (compile-only MARROW_MC264_CP)");
         }
@@ -2844,6 +2845,125 @@ public final class Mc264PillarOPr4Test {
             check(Mc264EntityGlow.tryShowEntityUseItem(target, local, 0), "useitem rt: mainhand updated");
             check(target.stubUseItem == shield, "useitem rt: mainhand useItem == shield");
             checkEq(shieldDur, target.stubUseRemaining, "useitem rt: mainhand remaining == duration");
+        }
+    }
+
+    /** Isolated so compile-only 18-JAR {@code MARROW_MC264_CP} never triggers entity {@code <clinit>}. */
+    private static final class EntityFuseRuntimeChecks {
+        private static final class StubSulfurCube extends net.minecraft.world.entity.monster.cubemob.SulfurCube {
+            boolean primed;
+            int fuseVal;
+            StubSulfurCube() { super(null, null); }
+            @Override public boolean isPrimed() { return primed; }
+            @Override public int getFuse() { return fuseVal; }
+        }
+
+        private static final class StubMinecartTnt extends net.minecraft.world.entity.vehicle.minecart.MinecartTNT {
+            boolean primed;
+            int fuseVal;
+            StubMinecartTnt() { super(null, null); }
+            @Override public boolean isPrimed() { return primed; }
+            @Override public int getFuse() { return fuseVal; }
+        }
+
+        private static final class StubPrimedTnt extends net.minecraft.world.entity.item.PrimedTnt {
+            int fuseVal;
+            StubPrimedTnt() { super(null, null); }
+            @Override public int getFuse() { return fuseVal; }
+        }
+
+        private static final class StubCreeper extends net.minecraft.world.entity.monster.Creeper {
+            StubCreeper() { super(null, null); }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <T> T alloc(Object unsafe, java.lang.reflect.Method allocM, Class<T> cls) throws ReflectiveOperationException {
+            return (T) allocM.invoke(unsafe, cls);
+        }
+
+        static void run() {
+            try {
+                runInner();
+            } catch (ReflectiveOperationException ex) {
+                throw new AssertionError("i1897: EntityFuseRuntimeChecks failed", ex);
+            }
+        }
+
+        private static void runInner() throws ReflectiveOperationException {
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method allocM = uc.getMethod("allocateInstance", Class.class);
+            java.lang.reflect.Field remField = net.minecraft.world.entity.Entity.class.getDeclaredField("removalReason");
+            remField.setAccessible(true);
+            byte[] out = new byte[4];
+
+            // Real SulfurCube.isPrimed() / getFuse() via private fuse field + stub for negative clamp.
+            net.minecraft.world.entity.monster.cubemob.SulfurCube realCube =
+                alloc(unsafe, allocM, net.minecraft.world.entity.monster.cubemob.SulfurCube.class);
+            java.lang.reflect.Field cubeFuse =
+                net.minecraft.world.entity.monster.cubemob.SulfurCube.class.getDeclaredField("fuse");
+            cubeFuse.setAccessible(true);
+            cubeFuse.setInt(realCube, -1);
+            check(!realCube.isPrimed(), "i1897: real SulfurCube -1 unprimed");
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(realCube, out), "i1897: cube unprimed len");
+            checkEq(-1, PlayerOpsCodec.le32(out, 0), "i1897: cube unprimed -1");
+            cubeFuse.setInt(realCube, 0);
+            check(realCube.isPrimed(), "i1897: real SulfurCube 0 primed");
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(realCube, out), "i1897: cube 0 len");
+            checkEq(0, PlayerOpsCodec.le32(out, 0), "i1897: cube 0");
+            cubeFuse.setInt(realCube, 35);
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(realCube, out), "i1897: cube 35 len");
+            checkEq(35, PlayerOpsCodec.le32(out, 0), "i1897: cube 35");
+
+            StubSulfurCube stubCube = alloc(unsafe, allocM, StubSulfurCube.class);
+            stubCube.primed = true;
+            stubCube.fuseVal = -2;
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(stubCube, out), "i1897: cube neg clamp len");
+            checkEq(0, PlayerOpsCodec.le32(out, 0), "i1897: cube neg clamped to 0");
+            stubCube.fuseVal = 20;
+            remField.set(stubCube, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(stubCube, out), "i1897: cube removed len");
+            checkEq(-1, PlayerOpsCodec.le32(out, 0), "i1897: cube removed -1");
+
+            // Real MinecartTNT.isPrimed() / getFuse() via private fuse field + stub for removed.
+            net.minecraft.world.entity.vehicle.minecart.MinecartTNT realCart =
+                alloc(unsafe, allocM, net.minecraft.world.entity.vehicle.minecart.MinecartTNT.class);
+            java.lang.reflect.Field cartFuse =
+                net.minecraft.world.entity.vehicle.minecart.MinecartTNT.class.getDeclaredField("fuse");
+            cartFuse.setAccessible(true);
+            cartFuse.setInt(realCart, -1);
+            check(!realCart.isPrimed(), "i1897: real MinecartTNT -1 unprimed");
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(realCart, out), "i1897: cart unprimed len");
+            checkEq(-1, PlayerOpsCodec.le32(out, 0), "i1897: cart unprimed -1");
+            cartFuse.setInt(realCart, 0);
+            check(realCart.isPrimed(), "i1897: real MinecartTNT 0 primed");
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(realCart, out), "i1897: cart 0 len");
+            checkEq(0, PlayerOpsCodec.le32(out, 0), "i1897: cart 0");
+            cartFuse.setInt(realCart, 80);
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(realCart, out), "i1897: cart 80 len");
+            checkEq(80, PlayerOpsCodec.le32(out, 0), "i1897: cart 80");
+
+            StubMinecartTnt stubCart = alloc(unsafe, allocM, StubMinecartTnt.class);
+            stubCart.primed = true;
+            stubCart.fuseVal = 40;
+            remField.set(stubCart, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(stubCart, out), "i1897: cart removed len");
+            checkEq(-1, PlayerOpsCodec.le32(out, 0), "i1897: cart removed -1");
+
+            // PrimedTnt still works; Creeper remains excluded (-1).
+            StubPrimedTnt tnt = alloc(unsafe, allocM, StubPrimedTnt.class);
+            tnt.fuseVal = 60;
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(tnt, out), "i1897: tnt 60 len");
+            checkEq(60, PlayerOpsCodec.le32(out, 0), "i1897: tnt 60");
+            remField.set(tnt, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(tnt, out), "i1897: tnt removed len");
+            checkEq(-1, PlayerOpsCodec.le32(out, 0), "i1897: tnt removed -1");
+
+            StubCreeper creeper = alloc(unsafe, allocM, StubCreeper.class);
+            checkEq(4, Mc264EntityInspect.encodeEntityFuse(creeper, out), "i1897: creeper len");
+            checkEq(-1, PlayerOpsCodec.le32(out, 0), "i1897: creeper -1");
         }
     }
 
