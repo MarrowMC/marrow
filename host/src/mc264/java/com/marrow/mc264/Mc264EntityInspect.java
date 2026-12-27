@@ -1512,6 +1512,96 @@ public final class Mc264EntityInspect {
     }
 
     /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_FROZEN_TICKS}
+     * ({@code WorldRead.entity_frozen_ticks}) on the calling side only (8 B -> 4 B {@code i32} LE;
+     * {@code -1} when absent, removed, off-thread, or no world).
+     */
+    static int syncEntityFrozenTicks(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_FROZEN_TICKS_REQ_BYTES || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < CombatEntityCodec.ENTITY_FROZEN_TICKS_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_FROZEN_TICKS_RESP_BYTES) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        Entity e = resolveSideLocalEntity(srv, adapter, PlayerOpsCodec.le64(in, 0));
+        return encodeEntityFrozenTicks(e, out);
+    }
+
+    /** Encodes {@code Math.max(0, e.getTicksFrozen())} for a non-removed {@link Entity}, or {@code -1}. */
+    static int encodeEntityFrozenTicks(Entity e, byte[] out) {
+        int v = (e == null || e.isRemoved()) ? -1 : Math.max(0, e.getTicksFrozen());
+        PlayerOpsCodec.putLe32(out, 0, v);
+        return CombatEntityCodec.ENTITY_FROZEN_TICKS_RESP_BYTES;
+    }
+
+    /**
+     * Server-only, mutating handler for {@link CombatEntityCodec#SYNC_OP_ENTITY_SET_FROZEN_TICKS}
+     * ({@code WorldWrite.entity_set_frozen_ticks}, 12 B -> 1 B bool). Clamps {@code ticks} to
+     * {@code 0..=1200}; allows {@code 0} to thaw even when {@code !e.canFreeze()}.
+     */
+    static int syncEntitySetFrozenTicks(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_SET_FROZEN_TICKS_REQ_BYTES || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (srv == null || adapter == null || adapter.isServerStoppingOrStopped()
+            || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        int ticks = PlayerOpsCodec.le32(in, 8);
+        if (entityBits == 0L) {
+            return 1;
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (e == null || e.isRemoved() || !(e.level() instanceof ServerLevel sl)
+            || !sl.hasChunk(e.getBlockX() >> 4, e.getBlockZ() >> 4)) {
+            return 1;
+        }
+        out[0] = applyEntityFrozenTicks(e, ticks) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Clamps {@code ticks} to {@code 0..=1200} and applies it to {@code e} (including players). */
+    static boolean applyEntityFrozenTicks(Entity e, int ticks) {
+        if (e == null || e.isRemoved()) {
+            return false;
+        }
+        int clamped = Math.max(0, Math.min(CombatEntityCodec.ENTITY_FROZEN_TICKS_MAX, ticks));
+        if (clamped > 0) {
+            final boolean can;
+            try {
+                can = e.canFreeze();
+            } catch (IllegalStateException unboundTags) {
+                return false;
+            }
+            if (!can) {
+                return false;
+            }
+        }
+        e.setTicksFrozen(clamped);
+        return true;
+    }
+
+    /**
      * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_PARTS} ({@code WorldRead.entity_parts}) on
      * the calling side only (8 B -> {@code 4 + written * 48} B, capped at
      * {@link CombatEntityCodec#ENTITY_PARTS_MAX}).

@@ -320,6 +320,8 @@ pub struct SimBlockPolicyState {
     pub minecart_max_speeds: Vec<SimMinecartMaxSpeed>
     /// Simulated per-entity status-effect immunities for `WorldRead.entity_can_take_effect`.
     pub entity_effect_immunities: Vec<SimEntityEffectImmunity>
+    /// Simulated per-entity freeze state for `entity_frozen_ticks` / `entity_set_frozen_ticks`.
+    pub entity_freezes: Vec<SimEntityFreeze>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
@@ -669,6 +671,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         boat_frictions: Vec.new<SimBoatFriction>(),
         minecart_max_speeds: Vec.new<SimMinecartMaxSpeed>(),
         entity_effect_immunities: Vec.new<SimEntityEffectImmunity>(),
+        entity_freezes: Vec.new<SimEntityFreeze>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         map_scans_for: Vec.new<SimMapScanFor>(),
@@ -6049,5 +6052,161 @@ pub fn sim_entity_can_take_effect_locked(
         }
         i += 1u64
     }
+    true
+}
+
+/// Fixed request byte size for `WorldRead.entity_frozen_ticks` (`entity:u64` LE).
+pub const ENTITY_FROZEN_TICKS_REQ_BYTES: u64 = 8u64
+/// Fixed response byte size for `WorldRead.entity_frozen_ticks` (`ticks:i32` LE; `-1` when absent).
+pub const ENTITY_FROZEN_TICKS_RESP_BYTES: u64 = 4u64
+/// Fixed request byte size for `WorldWrite.entity_set_frozen_ticks` (`entity:u64, ticks:i32` LE).
+pub const ENTITY_SET_FROZEN_TICKS_REQ_BYTES: u64 = 12u64
+/// Upper clamp bound for `WorldWrite.entity_set_frozen_ticks`.
+pub const ENTITY_FROZEN_TICKS_MAX: i32 = 1200i32
+/// Vanilla `Entity.getTicksRequiredToFreeze()` threshold in Minecraft `26.4.1`.
+pub const ENTITY_FROZEN_TICKS_REQUIRED: i32 = 140i32
+
+/// Simulated per-entity freeze state for `entity_frozen_ticks` / `entity_set_frozen_ticks` in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimEntityFreeze {
+    /// Resolved entity handle bits.
+    pub entity_bits: u64
+    /// Current frozen ticks (`0..=ENTITY_FROZEN_TICKS_MAX`).
+    pub ticks: i32
+    /// Whether `Entity.canFreeze()` is `true` for this entity (`true` by default).
+    pub can_freeze: bool
+}
+
+/// Clamps `ticks` to `0..=ENTITY_FROZEN_TICKS_MAX` (`1200`).
+@budget(max_heap_allocs: 0)
+pub fn clamp_entity_frozen_ticks(ticks: i32) -> i32 {
+    if ticks < 0i32 { 0i32 } else if ticks > ENTITY_FROZEN_TICKS_MAX { ENTITY_FROZEN_TICKS_MAX } else { ticks }
+}
+
+/// Decodes a 4-byte `WorldRead.entity_frozen_ticks` response, returning `-1` when truncated or negative.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_frozen_ticks_resp(raw: [u8]) -> i32 {
+    if raw.len() < ENTITY_FROZEN_TICKS_RESP_BYTES { return -1i32 }
+    let v: i32 = wire.get_i32_le(raw, 0u64)
+    if v < 0i32 { -1i32 } else { v }
+}
+
+/// Encodes a 12-byte `WorldWrite.entity_set_frozen_ticks` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_set_frozen_ticks_req(mut out: [u8], entity: ai.EntityId, ticks: i32) -> bool {
+    if out.len() < ENTITY_SET_FROZEN_TICKS_REQ_BYTES || entity.bits == 0u64 { return false }
+    wire.put_u64_le(mut out, 0u64, entity.bits)
+    wire.put_i32_le(mut out, 8u64, clamp_entity_frozen_ticks(ticks))
+    true
+}
+
+/// Decodes and validates an exact 12-byte `WorldWrite.entity_set_frozen_ticks` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_set_frozen_ticks_req(raw: [u8]) -> Option<(ai.EntityId, i32)> {
+    if raw.len() != ENTITY_SET_FROZEN_TICKS_REQ_BYTES { return .None }
+    let bits: u64 = wire.get_u64_le(raw, 0u64)
+    if bits == 0u64 { return .None }
+    .Some((ai.EntityId { bits }, clamp_entity_frozen_ticks(wire.get_i32_le(raw, 8u64))))
+}
+
+/// Removes simulated freeze state for `entity_bits` (called on `entity_despawn`).
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_freeze_remove_entity_locked(mut st: SimBlockPolicyState, entity_bits: u64) {
+    let i: u64 = 0u64
+    while i < st.entity_freezes.len() {
+        if st.entity_freezes[i].entity_bits == entity_bits {
+            let cur: SimEntityFreeze = st.entity_freezes[i]
+            let _rm = st.entity_freezes.swap_remove(i) ?? cur
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Sets whether `entity` can freeze in `SimHost` (`true` by default for alive entities).
+pub fn sim_set_entity_can_freeze(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    can_freeze: bool,
+) {
+    if entity.bits == 0u64 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if resolved.bits == 0u64 { return }
+        let i: u64 = 0u64
+        while i < st.block_policy.entity_freezes.len() {
+            let cur: SimEntityFreeze = st.block_policy.entity_freezes[i]
+            if cur.entity_bits == resolved.bits {
+                st.block_policy.entity_freezes[i] = SimEntityFreeze { entity_bits: resolved.bits, ticks: cur.ticks, can_freeze }
+                return
+            }
+            i += 1u64
+        }
+        st.block_policy.entity_freezes.push(SimEntityFreeze { entity_bits: resolved.bits, ticks: 0i32, can_freeze })
+    })
+}
+
+/// Directly seeds `entity`'s frozen ticks (clamped to `0..=1200`) in `SimHost` for tests.
+pub fn sim_set_entity_frozen_ticks(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    ticks: i32,
+) {
+    if entity.bits == 0u64 { return }
+    let clamped: i32 = clamp_entity_frozen_ticks(ticks)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if resolved.bits == 0u64 { return }
+        let i: u64 = 0u64
+        while i < st.block_policy.entity_freezes.len() {
+            let cur: SimEntityFreeze = st.block_policy.entity_freezes[i]
+            if cur.entity_bits == resolved.bits {
+                st.block_policy.entity_freezes[i] = SimEntityFreeze { entity_bits: resolved.bits, ticks: clamped, can_freeze: cur.can_freeze }
+                return
+            }
+            i += 1u64
+        }
+        st.block_policy.entity_freezes.push(SimEntityFreeze { entity_bits: resolved.bits, ticks: clamped, can_freeze: true })
+    })
+}
+
+/// Locked `SimState` implementation of `WorldRead.entity_frozen_ticks` (`-1` when absent/dead).
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_frozen_ticks_locked(st: SimState, entity: ai.EntityId) -> i32 {
+    if entity.bits == 0u64 { return -1i32 }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 || !ai.EntityWorld.is_alive(st.entities, resolved) {
+        return -1i32
+    }
+    let i: u64 = 0u64
+    while i < st.block_policy.entity_freezes.len() {
+        let cur: SimEntityFreeze = st.block_policy.entity_freezes[i]
+        if cur.entity_bits == resolved.bits {
+            return if cur.ticks < 0i32 { 0i32 } else { cur.ticks }
+        }
+        i += 1u64
+    }
+    0i32
+}
+
+/// Locked `SimState` implementation of `WorldWrite.entity_set_frozen_ticks`.
+pub fn sim_entity_set_frozen_ticks_locked(mut st: SimState, entity: ai.EntityId, ticks: i32) -> bool {
+    if entity.bits == 0u64 { return false }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 || !ai.EntityWorld.is_alive(st.entities, resolved) {
+        return false
+    }
+    let clamped: i32 = clamp_entity_frozen_ticks(ticks)
+    let i: u64 = 0u64
+    while i < st.block_policy.entity_freezes.len() {
+        let cur: SimEntityFreeze = st.block_policy.entity_freezes[i]
+        if cur.entity_bits == resolved.bits {
+            if clamped > 0i32 && !cur.can_freeze { return false }
+            st.block_policy.entity_freezes[i] = SimEntityFreeze { entity_bits: resolved.bits, ticks: clamped, can_freeze: cur.can_freeze }
+            return true
+        }
+        i += 1u64
+    }
+    st.block_policy.entity_freezes.push(SimEntityFreeze { entity_bits: resolved.bits, ticks: clamped, can_freeze: true })
     true
 }

@@ -5735,6 +5735,11 @@ pub shareable service WorldRead {
     /// called off-thread or outside a world.
     /// In `SimHost`, reads `sim_set_entity_fuse` (cleared on `WorldWrite.entity_despawn`).
     fn entity_fuse(entity: ai.EntityId) -> i32
+    /// Returns `Entity.getTicksFrozen()` (clamped to `>= 0`) for a loaded, non-removed entity
+    /// (including players) on the calling side, or `-1` for `ENTITY_NULL`, unknown/removed entities,
+    /// off-thread calls, or no active world. Full freezing starts at `ENTITY_FROZEN_TICKS_REQUIRED`
+    /// (`140`). Minecraft subtracts `2` ticks per tick outside powder snow.
+    fn entity_frozen_ticks(entity: ai.EntityId) -> i32
     /// Returns the live generation-1 `ai.EntityId` (`(1 << 32) | mc.player.getId()`, matching
     /// `player_entity`, `entity_attr_value`, `entity_equip_mask`, `entity_leash_holder`,
     /// `entity_placement`, and `entity_max_health`) of the client's local player in both
@@ -9260,6 +9265,16 @@ pub shareable service WorldWrite {
     fn entity_set_melee(entity: ai.EntityId, damage: f32, speed: f32, priority: u8) -> bool
     /// Sets a live entity's air supply, clamped to `[0, entity.getMaxAirSupply()]`. Server-only.
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool
+    /// Sets `Entity.setTicksFrozen` on a loaded, non-removed entity (including players), clamped to
+    /// `0..=ENTITY_FROZEN_TICKS_MAX` (`1200`; full freezing starts at `ENTITY_FROZEN_TICKS_REQUIRED`
+    /// = `140`). Synced automatically to clients via `SynchedEntityData`. Returns `false` for
+    /// `ENTITY_NULL`, unknown/removed/unloaded entities, a stopping server, or when the clamped value
+    /// is `> 0` and `!Entity.canFreeze()` (spectators, freeze-immune wearables such as leather armor,
+    /// burning entities, and `EntityTypeTags.IMMUNE_TO_FREEZING`). Passing `<= 0` is always allowed
+    /// to thaw a loaded entity. Minecraft subtracts `2` ticks per tick outside powder snow, so a mod
+    /// holding a value should set it each tick. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn entity_set_frozen_ticks(entity: ai.EntityId, ticks: i32) -> bool
     /// Sets or removes a live, non-player entity's custom name (`Entity.setCustomName`).
     ///
     /// Passing `name == ""` (with either `ENTITY_NAME_FLAG_NONE` or `ENTITY_NAME_FLAG_JSON`) removes

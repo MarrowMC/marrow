@@ -636,6 +636,29 @@ public final class Mc264PillarPPr3Test {
         checkEq(1,
             Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT, ectReq, 20, out, 1), "i1843: null srv 1B");
         checkEq(0, out[0], "i1843: null srv -> false");
+        // --- #1849: entity_frozen_ticks & entity_set_frozen_ticks framing & null-server guards ---
+        checkEq(560, CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS, "i1849: get op id");
+        checkEq(561, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, "i1849: set op id");
+        checkEq(1200, CombatEntityCodec.ENTITY_FROZEN_TICKS_MAX, "i1849: max");
+        checkEq(140, CombatEntityCodec.ENTITY_FROZEN_TICKS_REQUIRED, "i1849: required");
+        byte[] ftGetReq = new byte[8];
+        byte[] ftGetOut = new byte[4];
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS, ftGetReq, 7, ftGetOut, 4), "i1849: get short");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS, ftGetReq, 8, ftGetOut, 3), "i1849: get small out");
+        checkEq(4,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS, ftGetReq, 8, ftGetOut, 4), "i1849: get null srv 4B");
+        checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(ftGetOut, 0), "i1849: get null srv -> -1");
+        byte[] ftSetReq = new byte[12];
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, ftSetReq, 11, out, 1), "i1849: set short");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, ftSetReq, 12, out, 0), "i1849: set small out");
+        out[0] = 9;
+        checkEq(1,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, ftSetReq, 12, out, 1), "i1849: set null srv 1B");
+        checkEq(0, out[0], "i1849: set null srv -> false");
         out[0] = 1;
         checkEq(1, Mc264EntityCombat.handleSyncCall(
             null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, cnClear, 16, out, 1),
@@ -841,6 +864,28 @@ public final class Mc264PillarPPr3Test {
                 check(!Mc264EntityInspect.canEntityTakeEffect(zombie, 0L, 0), "i1843: zero effect_hash");
                 check(!Mc264EntityInspect.canEntityTakeEffect(zombie, unknownEffH, 0), "i1843: unknown effect");
                 check(Mc264EntityInspect.canEntityTakeEffect(zombie, speedH, 1), "i1843: zombie takes speed");
+                // #1849: real 26.4.1 entity_frozen_ticks & entity_set_frozen_ticks (clamp, IMMUNE_TO_FREEZING, thaw=0, null).
+                byte[] ftBuf = new byte[4];
+                checkEq(4, Mc264EntityInspect.encodeEntityFrozenTicks(null, ftBuf), "i1849: null len");
+                checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(ftBuf, 0), "i1849: null -> -1");
+                checkEq(140, zombie.getTicksRequiredToFreeze(), "i1849: vanilla required == 140");
+                check(Mc264EntityInspect.applyEntityFrozenTicks(zombie, 5000), "i1849: clamp high ok");
+                Mc264EntityInspect.encodeEntityFrozenTicks(zombie, ftBuf);
+                checkEq(1200, com.marrow.hostcore.PlayerOpsCodec.le32(ftBuf, 0), "i1849: clamped to 1200");
+                var etRegF = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE;
+                etRegF.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                    net.minecraft.core.registries.Registries.ENTITY_TYPE,
+                    java.util.Map.of(net.minecraft.tags.EntityTypeTags.IMMUNE_TO_FREEZING,
+                        java.util.List.of(etRegF.wrapAsHolder(EntityTypes.ZOMBIE))))).apply();
+                try {
+                    check(!Mc264EntityInspect.applyEntityFrozenTicks(zombie, 100), "i1849: immune refuses >0");
+                    checkEq(1200, zombie.getTicksFrozen(), "i1849: immune keeps prior");
+                    check(Mc264EntityInspect.applyEntityFrozenTicks(zombie, -5), "i1849: immune allows thaw to 0");
+                    checkEq(0, zombie.getTicksFrozen(), "i1849: thawed to 0");
+                } finally {
+                    etRegF.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                        net.minecraft.core.registries.Registries.ENTITY_TYPE, java.util.Map.of())).apply();
+                }
                 var spider = new net.minecraft.world.entity.monster.spider.Spider(EntityTypes.SPIDER, mobLvl);
                 check(Mc264EntityInspect.canEntityTakeEffect(spider, speedH, 0), "i1843: spider takes speed");
                 var wither = alloc(net.minecraft.world.entity.boss.wither.WitherBoss.class);

@@ -9684,6 +9684,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_LEASH_HOLDER_RESP_WIRE_BYTES { return ai.ENTITY_NULL }
         decode_entity_leash_holder(resp)
     }
+    fn entity_frozen_ticks(entity: ai.EntityId) -> i32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return -1i32 }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 4] = [0u8; 4]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_FROZEN_TICKS, req, mut resp) else { return -1i32 }
+        if n < ENTITY_FROZEN_TICKS_RESP_BYTES { return -1i32 }
+        decode_entity_frozen_ticks_resp(resp)
+    }
     fn entity_fuse(entity: ai.EntityId) -> i32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return -1i32 }
         let req: [u8; 8] = [0u8; 8]
@@ -13719,6 +13728,12 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let req: [u8; 20] = [0u8; 20]
         if !encode_entity_set_melee_req(mut req, entity, damage, speed, priority) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_MELEE, req)
+    }
+    fn entity_set_frozen_ticks(entity: ai.EntityId, ticks: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || entity.bits == 0u64 { return false }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_entity_set_frozen_ticks_req(mut req, entity, ticks) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_FROZEN_TICKS, req)
     }
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || entity.bits == 0u64 { return false }

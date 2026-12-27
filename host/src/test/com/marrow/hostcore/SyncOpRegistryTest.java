@@ -403,6 +403,8 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER), "entity_leash_holder routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY), "local_player_entity routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_FUSE), "entity_fuse routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS), "entity_frozen_ticks routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS), "entity_set_frozen_ticks routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_SOUNDS), "entity_set_sounds routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "anvil_adjust routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_GRINDSTONE_SET_RESULT), "grindstone_set_result routed to combatEntity");
@@ -765,6 +767,8 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_ENTITY_LEASH_HOLDER"), "entity_leash_holder must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_LOCAL_PLAYER_ENTITY"), "local_player_entity must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_FUSE"), "entity_fuse must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_ENTITY_FROZEN_TICKS"), "entity_frozen_ticks must stay read-only");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_SET_FROZEN_TICKS"), "entity_set_frozen_ticks must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CHAT_MESSAGE_TEXT"), "chat_message_text must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_STRUCTURES_AT"), "structures_at must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_WORLD_SPAWN"), "world_spawn must stay read-only");

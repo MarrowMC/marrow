@@ -294,6 +294,10 @@ pub const SYNC_OP_ENTITY_LEASH_HOLDER: u32 = 553u32
 pub const SYNC_OP_LOCAL_PLAYER_ENTITY: u32 = 554u32
 /// `CFG_HOST_SYNC_CALL` opcode: read a `PrimedTnt` entity's remaining fuse ticks on the calling side (read-only).
 pub const SYNC_OP_ENTITY_FUSE: u32 = 555u32
+/// Host sync opcode: both-side, side-local, read-only `WorldRead.entity_frozen_ticks`.
+pub const SYNC_OP_ENTITY_FROZEN_TICKS: u32 = 560u32
+/// Host sync opcode: server-only, mutating `WorldWrite.entity_set_frozen_ticks`.
+pub const SYNC_OP_ENTITY_SET_FROZEN_TICKS: u32 = 561u32
 /// Synchronous host upcall opcode: read an entity's side-local interpolated placement (read-only, server and client).
 pub const SYNC_OP_ENTITY_PLACEMENT: u32 = 539u32
 /// Synchronous host upcall opcode: adjust vanilla anvil cost limit and pure-rename cost during `.AnvilEval` (mutating, server-only).
@@ -663,6 +667,25 @@ pub fn rtw_entity_set_melee(
         rt_block_policy_mark_slot(mut b, slot)
     }
     ok
+}
+
+/// Runtime implementation of server-only, mutating `WorldWrite.entity_set_frozen_ticks`.
+pub fn rtw_entity_set_frozen_ticks(mut b: HostBridge, entity: ai.EntityId, ticks: i32) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || entity.bits == 0u64 { return false }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_entity_set_frozen_ticks_locked(mut b.sim, entity, ticks)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    let req: [u8; 12] = [0u8; 12]
+    if !marrow.encode_entity_set_frozen_ticks_req(mut req, entity, ticks) { return false }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_ENTITY_SET_FROZEN_TICKS, req, mut out)
+    rc == 1i32 && out[0u64] == 1u8
 }
 
 /// Runtime implementation of `WorldWrite.entity_set_air_supply`.
@@ -1854,6 +1877,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_VILLAGER_SET_OFFERS
         || op == marrow.OP_WW_VILLAGER_RELEASE_POIS
         || op == marrow.OP_WW_ENTITY_SET_SOUNDS
+        || op == marrow.OP_WW_ENTITY_SET_FROZEN_TICKS
         || op == marrow.OP_WW_PROJECTILE_WATCH
         || op == marrow.OP_WW_FIREWORK_BURST
         || op == marrow.OP_WW_LOOT_ENTITIES
@@ -2129,6 +2153,29 @@ priv fn rt_dispatch_ww_entity_combat(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_entity_set_melee(mut b_sl[0u64], mod_slot, eid, damage, speed, priority)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_ENTITY_SET_FROZEN_TICKS {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let .Some((eid, ticks)) = marrow.decode_entity_set_frozen_ticks_req(in_bytes) else {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_entity_set_frozen_ticks(mut b_sl[0u64], eid, ticks)
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }

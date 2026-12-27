@@ -2636,7 +2636,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 144] = [
+        let read_ops: [u32; 145] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2745,6 +2745,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_ENTITY_LEASH_HOLDER,
             SYNC_OP_LOCAL_PLAYER_ENTITY,
             SYNC_OP_ENTITY_FUSE,
+            SYNC_OP_ENTITY_FROZEN_TICKS,
             HC_ANIMAL_CAN_BREED_WITH,
             HC_EXPLOSION_TARGETS,
             HC_BLOCK_ENTITIES,
@@ -2782,7 +2783,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAYER_HAS_ADVANCEMENT,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 264] = [
+        let mut_ops: [u32; 265] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2913,6 +2914,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_ENTITY_SET_FLAGS,
             SYNC_OP_ENTITY_SET_TARGET,
             SYNC_OP_ENTITY_SET_AIR_SUPPLY,
+            SYNC_OP_ENTITY_SET_FROZEN_TICKS,
             SYNC_OP_PLAYER_SET_BREAK_SPEED_MULT,
             SYNC_OP_ENTITY_SHEAR,
             SYNC_OP_ROLL_LOOT_TABLE,

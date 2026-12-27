@@ -189,6 +189,22 @@ pub fn rtw_entity_leash_holder(b: HostBridge, entity: ai.EntityId) -> ai.EntityI
     marrow.sim_entity_leash_holder_locked(b.sim, entity)
 }
 
+/// Runtime implementation of `WorldRead.entity_frozen_ticks` (server and client hooks, side-local).
+@budget(max_heap_allocs: 0)
+pub fn rtw_entity_frozen_ticks(b: HostBridge, entity: ai.EntityId) -> i32 needs { sys.SysC } {
+    if ai.EntityId.is_null(entity) { return -1i32 }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if b.host_sync_call_fn == 0u64 { return -1i32 }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 4] = [0u8; 4]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_FROZEN_TICKS, req, mut resp)
+        if rc != 4i32 { return -1i32 }
+        return marrow.decode_entity_frozen_ticks_resp(resp)
+    }
+    marrow.sim_entity_frozen_ticks_locked(b.sim, entity)
+}
+
 /// Runtime implementation of `WorldRead.entity_fuse` (server and client hooks, side-local).
 @budget(max_heap_allocs: 0)
 pub fn rtw_entity_fuse(b: HostBridge, entity: ai.EntityId) -> i32 needs { sys.SysC } {
@@ -1003,6 +1019,18 @@ priv fn svc_wr_entity_inspect(
         rt_box_put<HostBridge>(bh, move b_bx)
         let buf: [u8; 8] = [0u8; 8]
         wire.put_u64_le(mut buf, 0u64, if ai.EntityId.is_null(lp) { 0u64 } else { lp.bits })
+        svc_reply_bytes(out_ptr, out_cap, buf)
+    } else if op == marrow.OP_WR_ENTITY_FROZEN_TICKS {
+        if in_bytes.len() != marrow.ENTITY_FROZEN_TICKS_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.ENTITY_FROZEN_TICKS_RESP_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let ticks: i32 = rtw_entity_frozen_ticks(b_sl[0u64], eid)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let buf: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut buf, 0u64, if ticks < 0i32 { -1i32 } else { ticks })
         svc_reply_bytes(out_ptr, out_cap, buf)
     } else if op == marrow.OP_WR_ENTITY_FUSE {
         if in_bytes.len() != marrow.ENTITY_FUSE_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }

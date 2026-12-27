@@ -7182,6 +7182,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         rtw_entity_leash_holder(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity)
     }
+    fn entity_frozen_ticks(entity: ai.EntityId) -> i32 {
+        if h == 0u64 || entity.bits == 0u64 { return -1i32 }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_frozen_ticks(b_sl[0u64], entity)
+    }
     fn entity_fuse(entity: ai.EntityId) -> i32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
@@ -9784,6 +9791,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         let slot: u32 = b_sl[0u64].active_mod_slot
         rtw_entity_set_melee(mut b_sl[0u64], slot, entity, damage, speed, priority)
+    }
+    fn entity_set_frozen_ticks(entity: ai.EntityId, ticks: i32) -> bool {
+        if h == 0u64 || entity.bits == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_set_frozen_ticks(mut b_sl[0u64], entity, ticks)
     }
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool {
         if h == 0u64 { return false }

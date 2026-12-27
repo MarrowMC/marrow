@@ -6989,6 +6989,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_leash_holder_locked(st, entity)
         })
     }
+    fn entity_frozen_ticks(entity: ai.EntityId) -> i32 {
+        if entity.bits == 0u64 { return -1i32 }
+        std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return -1i32 }
+            sim_entity_frozen_ticks_locked(st, entity)
+        })
+    }
     fn entity_fuse(entity: ai.EntityId) -> i32 {
         std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return -1i32 }
@@ -13022,6 +13029,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_entity_set_melee_locked(mut st, slot, entity, damage, speed, priority)
+        })
+    }
+    fn entity_set_frozen_ticks(entity: ai.EntityId, ticks: i32) -> bool {
+        if entity.bits == 0u64 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_entity_set_frozen_ticks_locked(mut st, entity, ticks)
         })
     }
     fn entity_set_air_supply(entity: ai.EntityId, air_ticks: i32) -> bool {

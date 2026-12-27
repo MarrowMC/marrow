@@ -141,6 +141,20 @@ public final class CombatEntityCodec {
     public static final int ENTITY_FUSE_REQ_BYTES = 8;
     /** Exact response byte length for {@link #SYNC_OP_ENTITY_FUSE} ({@code fuse: i32} LE; {@code -1} = absent/non-TNT). */
     public static final int ENTITY_FUSE_RESP_BYTES = 4;
+    /** Both-side, side-local, read-only {@code WorldRead.entity_frozen_ticks} ({@code entity:u64 -> ticks:i32}, {@code -1} = absent). */
+    public static final int SYNC_OP_ENTITY_FROZEN_TICKS = 560;
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_FROZEN_TICKS}. */
+    public static final int ENTITY_FROZEN_TICKS_REQ_BYTES = 8;
+    /** Exact response byte length for {@link #SYNC_OP_ENTITY_FROZEN_TICKS}. */
+    public static final int ENTITY_FROZEN_TICKS_RESP_BYTES = 4;
+    /** Server-only, mutating {@code WorldWrite.entity_set_frozen_ticks} ({@code entity:u64@0, ticks:i32@8 -> ok:u8}). */
+    public static final int SYNC_OP_ENTITY_SET_FROZEN_TICKS = 561;
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_SET_FROZEN_TICKS}. */
+    public static final int ENTITY_SET_FROZEN_TICKS_REQ_BYTES = 12;
+    /** Upper clamp bound for {@link #SYNC_OP_ENTITY_SET_FROZEN_TICKS}. */
+    public static final int ENTITY_FROZEN_TICKS_MAX = 1200;
+    /** Vanilla {@code Entity.getTicksRequiredToFreeze()} threshold in {@code 26.4.1}. */
+    public static final int ENTITY_FROZEN_TICKS_REQUIRED = 140;
     /** Set or clear per-entity hurt/death sound overrides on a Marrow living entity ({@code WorldWrite.entity_set_sounds}, mutating, server-only). */
     public static final int SYNC_OP_ENTITY_SET_SOUNDS = 556;
     /** Exact request byte length for {@link #SYNC_OP_ENTITY_SET_SOUNDS} ({@code entity: u64, hurt_hash: u64, death_hash: u64} LE). */

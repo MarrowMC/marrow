@@ -1692,3 +1692,46 @@ test "issue_1843_entity_can_take_effect_codec_and_simhost" {
         assert st.block_policy.entity_effect_immunities.is_empty()
     })
 }
+
+test "issue_1849_entity_frozen_ticks_codec_and_simhost" {
+    assert ENTITY_FROZEN_TICKS_MAX == 1200i32
+    assert ENTITY_FROZEN_TICKS_REQUIRED == 140i32
+    let eid0: ai.EntityId = ai.EntityId { bits: 88u64 }
+    let buf: [u8; 12] = [0u8; 12]
+    assert !encode_entity_set_frozen_ticks_req(mut buf, ai.ENTITY_NULL, 10i32)
+    assert encode_entity_set_frozen_ticks_req(mut buf, eid0, 5000i32)
+    assert decode_entity_set_frozen_ticks_req(buf) == .Some((eid0, 1200i32))
+    assert decode_entity_set_frozen_ticks_req(buf[0u64..11u64]).is_none()
+    let rbuf: [u8; 4] = [0u8; 4]
+    wire.put_i32_le(mut rbuf, 0u64, -7i32)
+    assert decode_entity_frozen_ticks_resp(rbuf) == -1i32
+    wire.put_i32_le(mut rbuf, 0u64, 140i32)
+    assert decode_entity_frozen_ticks_resp(rbuf) == 140i32
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let mob: ai.EntityId = std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
+        ai.EntityWorld.spawn(mut st.entities, 1u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.6f32, 1.8f32, 20.0f32)
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.entity_frozen_ticks(ai.ENTITY_NULL) == -1i32
+        assert WorldRead.entity_frozen_ticks(ai.EntityId { bits: 0xDEADu64 }) == -1i32
+        assert WorldRead.entity_frozen_ticks(mob) == 0i32
+        assert !WorldWrite.entity_set_frozen_ticks(ai.ENTITY_NULL, 10i32)
+        assert WorldWrite.entity_set_frozen_ticks(mob, 9999i32)
+        assert WorldRead.entity_frozen_ticks(mob) == 1200i32
+    }
+    sim_set_entity_can_freeze(s, mob, false)
+    sim_set_entity_frozen_ticks(s, mob, 200i32)
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_set_frozen_ticks(mob, 50i32)
+        assert WorldRead.entity_frozen_ticks(mob) == 200i32
+        assert WorldWrite.entity_set_frozen_ticks(mob, -10i32)
+        assert WorldRead.entity_frozen_ticks(mob) == 0i32
+        assert WorldWrite.entity_despawn(mob)
+        assert WorldRead.entity_frozen_ticks(mob) == -1i32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.block_policy.entity_freezes.is_empty()
+    })
+}

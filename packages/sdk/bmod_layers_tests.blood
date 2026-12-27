@@ -1982,6 +1982,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x07E6u32 => {
+            if in_bytes.len() != ENTITY_FROZEN_TICKS_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < ENTITY_FROZEN_TICKS_RESP_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            wire.put_i32_le(mut out, 0u64, 140i32)
+            mock_finish(lm, ENTITY_FROZEN_TICKS_RESP_BYTES)
+        },
         0x07DDu32 => {
             if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -2335,6 +2341,11 @@ priv fn mock_dispatch(
         },
         0x08F7u32 => {
             if decode_death_event_set_text_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x08F8u32 => {
+            if decode_entity_set_frozen_ticks_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
@@ -14159,5 +14170,40 @@ test "issue_1819_bmod_post_pass_final_wire_and_gates" {
             assert Gpu.post_pass_final(0i32, 0u8, spv, [], []) == 0u32
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1849_bmod_entity_frozen_ticks_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_r: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_w: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let mob: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 77u64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_r) } {
+            assert WorldRead.entity_frozen_ticks(mob) == 140i32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_FROZEN_TICKS)
+            let before: u64 = mock_call_count(s)
+            assert WorldRead.entity_frozen_ticks(ai.ENTITY_NULL) == -1i32
+            assert mock_call_count(s) == before
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_w) } {
+            let before: u64 = mock_call_count(s)
+            assert WorldRead.entity_frozen_ticks(mob) == -1i32
+            assert mock_call_count(s) == before
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_w) } {
+            assert WorldWrite.entity_set_frozen_ticks(mob, 2000i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_FROZEN_TICKS)
+            assert decode_entity_set_frozen_ticks_req(mock_last_req(s).view_of()) == .Some((mob, 1200i32))
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.entity_set_frozen_ticks(ai.ENTITY_NULL, 10i32)
+            assert mock_call_count(s) == before
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_r) } {
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.entity_set_frozen_ticks(mob, 10i32)
+            assert mock_call_count(s) == before
+        }
     }
 }
