@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 288] = [
+    let ops: [u32; 292] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -486,6 +486,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_SET_MUSIC_DELAY,
         SYNC_OP_MUSIC_STATE,
         SYNC_OP_KEEP_BREAK_PROGRESS,
+        SYNC_OP_BLOCK_SCENE_COLLIDE,
         SYNC_OP_LECTERN_GET,
         SYNC_OP_LECTERN_SET,
         // 700..799: WorldGenCodec
@@ -509,6 +510,9 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_RECIPE_FILTER,
         SYNC_OP_SET_GAME_RULE,
         SYNC_OP_SET_GAME_RULE_DEFAULT,
+        SYNC_OP_BLOCK_COLLIDER_UPSERT,
+        SYNC_OP_BLOCK_COLLIDER_POSE,
+        SYNC_OP_BLOCK_COLLIDER_FREE,
         SYNC_OP_CHUNK_TICKET_TICKING,
         SYNC_OP_SET_RANDOM_TICK_RATE,
         SYNC_OP_RANDOM_TICK_WATCH,
@@ -594,6 +598,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_SHOW_TOAST == 616u32
     assert SYNC_OP_SET_MUSIC_DELAY == 618u32
     assert SYNC_OP_MUSIC_STATE == 619u32
+    assert SYNC_OP_BLOCK_SCENE_COLLIDE == 621u32
     assert SYNC_OP_KEEP_BREAK_PROGRESS == 620u32
     assert SYNC_OP_STRUCTURES_AT == 709u32
     assert SYNC_OP_WORLD_SPAWN == 710u32
@@ -608,6 +613,9 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_RECIPE_FILTER == 902u32
     assert SYNC_OP_SET_GAME_RULE == 908u32
     assert SYNC_OP_SET_GAME_RULE_DEFAULT == 909u32
+    assert SYNC_OP_BLOCK_COLLIDER_UPSERT == 910u32
+    assert SYNC_OP_BLOCK_COLLIDER_POSE == 911u32
+    assert SYNC_OP_BLOCK_COLLIDER_FREE == 912u32
     assert SYNC_OP_CHUNK_TICKET_TICKING == 904u32
     assert SYNC_OP_SET_RANDOM_TICK_RATE == 906u32
     assert SYNC_OP_RANDOM_TICK_WATCH == 907u32

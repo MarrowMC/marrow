@@ -150,6 +150,14 @@ public final class ClientMediaCodec {
     public static final int SYNC_OP_MUSIC_STATE = 619;
     /** Set or clear one local mod slot's {@code InputWrite.keep_break_progress} flag (5 B -> 1 B bool). */
     public static final int SYNC_OP_KEEP_BREAK_PROGRESS = 620;
+    /** Make retained {@code Mc264BlockScene}s solid for the local player ({@code InputWrite.block_scene_collide}). */
+    public static final int SYNC_OP_BLOCK_SCENE_COLLIDE = 621;
+    /** Fixed header byte length of {@link #SYNC_OP_BLOCK_SCENE_COLLIDE}. */
+    public static final int BLOCK_SCENE_COLLIDE_HDR_BYTES = 8;
+    /** Maximum {@code BlockScenePose} records carried in one {@link #SYNC_OP_BLOCK_SCENE_COLLIDE} chunk. */
+    public static final int BLOCK_SCENE_COLLIDE_CHUNK = 1024;
+    /** Fixed reply byte length of {@link #SYNC_OP_BLOCK_SCENE_COLLIDE}. */
+    public static final int BLOCK_SCENE_COLLIDE_RESP_BYTES = 4;
     /** Fixed byte length of {@link #SYNC_OP_KEEP_BREAK_PROGRESS} ({@code mod_slot: u32 LE, enabled: u8}). */
     public static final int KEEP_BREAK_PROGRESS_SYNC_BYTES = 5;
     /**
@@ -383,7 +391,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_KEEP_BREAK_PROGRESS;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_BLOCK_SCENE_COLLIDE;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

@@ -296,3 +296,107 @@ test "issue_1441_sim_block_scene_block_entity_and_be_nbt_client_view" {
         assert out[0u64] == 0x0Au8
     }
 }
+
+test "issue_1440_block_collider_codec_flags_and_simhost" {
+    // Bit-reservation coordination with #1441: bit 4 (1 << 4) stays unset in all masks.
+    assert SCENE_POSE_TELEPORT == (1u32 << 5u32)
+    assert SCENE_POSE_INTANGIBLE == (1u32 << 6u32)
+    assert COLLIDER_POSE_ANCHORED == SCENE_POSE_ANCHORED
+    assert COLLIDER_POSE_ANCHOR_TURN == SCENE_POSE_ANCHOR_TURN
+    assert COLLIDER_POSE_TELEPORT == SCENE_POSE_TELEPORT
+    assert COLLIDER_POSE_INTANGIBLE == SCENE_POSE_INTANGIBLE
+    assert (SCENE_POSE_FLAGS_MASK & SCENE_POSE_NO_BLOCK_ENTITIES) != 0u32
+    assert (SCENE_POSE_COLLIDE_FLAGS_MASK & (1u32 << 4u32)) == 0u32
+    assert (COLLIDER_POSE_FLAGS_MASK & (1u32 << 4u32)) == 0u32
+    assert (SCENE_POSE_FLAGS_MASK & (SCENE_POSE_TELEPORT | SCENE_POSE_INTANGIBLE)) == 0u32
+
+    // Upsert flag validation: SCENE_APPEND and SCENE_PATCH are mutually exclusive; render flags rejected.
+    assert block_collider_upsert_args_ok(1u32, 0u64, 0u32)
+    assert block_collider_upsert_args_ok(1u32, BLOCK_COLLIDER_MAX_BLOCKS, SCENE_APPEND)
+    assert block_collider_upsert_args_ok(1u32, 4u64, SCENE_PATCH)
+    assert !block_collider_upsert_args_ok(0u32, 1u64, 0u32)
+    assert !block_collider_upsert_args_ok(1u32, BLOCK_COLLIDER_MAX_BLOCKS + 1u64, 0u32)
+    assert !block_collider_upsert_args_ok(1u32, 1u64, SCENE_APPEND | SCENE_PATCH)
+    assert !block_collider_upsert_args_ok(1u32, 1u64, SCENE_CULL_NEIGHBORS)
+
+    // BlockColliderPose 76-byte round-trip and validation.
+    let p: BlockColliderPose = BlockColliderPose {
+        id: 42u32,
+        flags: COLLIDER_POSE_ANCHORED | COLLIDER_POSE_ANCHOR_TURN | COLLIDER_POSE_TELEPORT,
+        dim: -1i32,
+        pos: [12.5f64, 64.25f64, -30.75f64],
+        pivot: [0.5f32, 0.0f32, 0.5f32],
+        rot: [0.0f32, 0.70710677f32, 0.0f32, 0.70710677f32],
+        scale: 2.0f32,
+        anchor: ai.EntityId { bits: 0x0001_0000_0000_0007u64 },
+    }
+    assert block_collider_pose_valid(p)
+    let buf: [u8; 76] = [0u8; 76]
+    encode_block_collider_pose(mut buf, 0u64, p)
+    assert decode_block_collider_pose(buf, 0u64) == .Some(p)
+    assert decode_block_collider_pose(buf, 1u64) == .None
+
+    // Reject scale <= 0, scale > 256, non-unit quat, NaN, bit 4, ANCHOR_TURN without ANCHORED, null anchor.
+    let bad_s0: BlockColliderPose = block_collider_pose(1u32, 0i32, [0.0f64, 0.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    bad_s0.scale = 0.0f32
+    assert !block_collider_pose_valid(bad_s0)
+    bad_s0.scale = -1.0f32
+    assert !block_collider_pose_valid(bad_s0)
+    bad_s0.scale = 256.5f32
+    assert !block_collider_pose_valid(bad_s0)
+    bad_s0.scale = 1.0f32
+    bad_s0.rot = [0.0f32, 0.0f32, 0.0f32, 2.0f32]
+    assert !block_collider_pose_valid(bad_s0)
+    bad_s0.rot = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    bad_s0.flags = 1u32 << 4u32
+    assert !block_collider_pose_valid(bad_s0)
+    bad_s0.flags = COLLIDER_POSE_ANCHOR_TURN
+    assert !block_collider_pose_valid(bad_s0)
+    bad_s0.flags = COLLIDER_POSE_ANCHORED
+    assert !block_collider_pose_valid(bad_s0)
+    bad_s0.flags = 0u32
+    bad_s0.pos[1u64] = f64.from_bits(0x7FF8_0000_0000_0001u64)
+    assert !block_collider_pose_valid(bad_s0)
+
+    // draw_posed rejects collide-only bits; block_scene_collide accepts them and rejects draw-only bits & scale 0.
+    let sp: BlockScenePose = block_scene_pose(5u32, [1.0f64, 2.0f64, 3.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    sp.flags = SCENE_POSE_TELEPORT | SCENE_POSE_INTANGIBLE
+    assert !block_scene_pose_valid(sp)
+    assert block_scene_collide_pose_valid(sp)
+    let sbuf: [u8; 80] = [0u8; 80]
+    encode_block_scene_pose(mut sbuf, 0u64, sp)
+    assert decode_block_scene_collide_pose(sbuf, 0u64) == .Some(sp)
+    sp.flags = SCENE_POSE_NO_SHADOW
+    assert !block_scene_collide_pose_valid(sp)
+    sp.flags = 0u32
+    sp.scale = 0.0f32
+    assert !block_scene_collide_pose_valid(sp)
+
+    // SimHost parity: server upsert/append/patch/pose/free + slot isolation.
+    let bc: SimBlockColliderState = sim_block_collider_state_new()
+    let b0: [SceneBlock; 2] = [scene_block(0i16, 0i16, 0i16, 1u32), scene_block(1i16, 0i16, 0i16, 1u32)]
+    assert !sim_block_collider_upsert_locked(mut bc, 1u32, 9u32, b0, SCENE_PATCH)
+    assert sim_block_collider_upsert_locked(mut bc, 1u32, 9u32, b0, 0u32)
+    let bp: [SceneBlock; 2] = [scene_block(0i16, 0i16, 0i16, 0u32), scene_block(2i16, 0i16, 0i16, 2u32)]
+    assert sim_block_collider_upsert_locked(mut bc, 1u32, 9u32, bp, SCENE_PATCH)
+    assert sim_block_scene_get_block(bc.store, 1u32, 9u32, 0i16, 0i16, 0i16) == .None
+    assert sim_block_scene_get_block(bc.store, 1u32, 9u32, 2i16, 0i16, 0i16) is .Some(_)
+    let ok_cp: BlockColliderPose = block_collider_pose(9u32, 0i32, [0.0f64, 70.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    let miss_cp: BlockColliderPose = block_collider_pose(99u32, 0i32, [0.0f64, 70.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    assert sim_block_collider_pose_locked(mut bc, 1u32, [ok_cp, miss_cp, bad_s0]) == 1u32
+    assert sim_block_collider_pose_locked(mut bc, 2u32, [ok_cp]) == 0u32
+    assert sim_block_collider_get_pose(bc, 1u32, 9u32) == .Some(ok_cp)
+    assert !sim_block_collider_free_locked(mut bc, 2u32, 9u32)
+    assert sim_block_collider_free_locked(mut bc, 1u32, 9u32)
+    assert sim_block_collider_get_pose(bc, 1u32, 9u32) == .None
+    assert !sim_block_collider_free_locked(mut bc, 1u32, 0u32)
+
+    // SimHost parity: freeing a client scene frees its collider too.
+    let cs: SimBlockSceneState = sim_block_scene_state_new()
+    assert sim_block_scene_upsert_locked(mut cs, 3u32, 5u32, b0, 0u32)
+    let ok_sp: BlockScenePose = block_scene_pose(5u32, [4.0f64, 65.0f64, 4.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    assert sim_block_scene_collide_locked(mut cs, 3u32, [ok_sp]) == 1u32
+    assert cs.colliders.len() == 1u64
+    assert sim_block_scene_free_locked(mut cs, 3u32, 5u32)
+    assert cs.colliders.len() == 0u64
+}

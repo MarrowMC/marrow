@@ -281,6 +281,12 @@ public final class Mc264ServerPolicy {
                 Mc264GameRules.hcSetGameRule(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_GAME_RULE_DEFAULT ->
                 Mc264GameRules.hcSetGameRuleDefault(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_UPSERT ->
+                Mc264BlockCollider.hcUpsert(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_POSE ->
+                Mc264BlockCollider.hcPose(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_FREE ->
+                Mc264BlockCollider.hcFree(ad, in, inLen, out, outCap);
             default -> HostCallCodec.HC_ERR_BAD_ARG;
         };
     }
@@ -655,6 +661,7 @@ public final class Mc264ServerPolicy {
         if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
             return;
         }
+        Mc264BlockCollider.clearServerSlot(slot);
         synchronized (MOVE_LOCK) {
             boolean snapshotDirty = false;
             Iterator<Map.Entry<UUID, BitSet>> it = MOVE_DISABLED_BY_PLAYER.entrySet().iterator();
@@ -725,6 +732,7 @@ public final class Mc264ServerPolicy {
 
     /** Clears all server runtime policies (world load, server stop, uninstall). */
     public static void reset() {
+        Mc264BlockCollider.resetServer();
         synchronized (MOVE_LOCK) {
             MOVE_DISABLED_BY_PLAYER.clear();
             MOVE_AUDIT_LAST_NS.clear();

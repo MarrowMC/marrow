@@ -11973,6 +11973,27 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_set_movement_check_locked(mut st, slot, player_id, enabled)
         })
     }
+    fn block_collider_upsert(id: u32, blocks: [SceneBlock], flags: u32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_block_collider_upsert_locked(mut st.block_collider, slot, id, blocks, flags)
+        })
+    }
+    fn block_collider_pose(poses: [BlockColliderPose]) -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return 0u32 }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_block_collider_pose_locked(mut st.block_collider, slot, poses)
+        })
+    }
+    fn block_collider_free(id: u32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_block_collider_free_locked(mut st.block_collider, slot, id)
+        })
+    }
     fn set_map_scan(dim: i32, y: i32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
@@ -12936,6 +12957,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_mod_held_movement_locked(mut st, slot, mask)
+        })
+    }
+    fn block_scene_collide(poses: [BlockScenePose]) -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 { return 0u32 }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_block_scene_collide_locked(mut st.block_scene, slot, poses)
         })
     }
     fn use_block(x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool {

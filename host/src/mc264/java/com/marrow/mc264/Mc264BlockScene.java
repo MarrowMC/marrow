@@ -1203,6 +1203,7 @@ final class Mc264BlockScene {
         }
         if (wasRemoved) {
             Mc264PosedBlockScene.onSceneFreed(key);
+            Mc264ClientBlockCollider.onSceneFreed(key);
         }
         return replyBool(out, outCap, wasRemoved);
     }
@@ -1268,6 +1269,7 @@ final class Mc264BlockScene {
             UI_SCENES.removeIf(c -> c.slot() == slot);
         }
         Mc264PosedBlockScene.clearSlot(slot);
+        Mc264ClientBlockCollider.clearSlot(slot);
         return removed;
     }
 
@@ -1400,6 +1402,35 @@ final class Mc264BlockScene {
         false, 0L, 0, 0, null, null, null, null, null,
         false, 0, 0, 0, false, 0, 0, 0, 0, 0, 0, false, null);
 
+    /** Read-only snapshot of a scene's blocks for {@link Mc264ClientBlockCollider} (never drains {@code dirtySections}). */
+    record ColliderSnapshot(
+        boolean changed,
+        long revision,
+        int count,
+        short[] xs, short[] ys, short[] zs,
+        int[] stateIds
+    ) {}
+
+    private static final ColliderSnapshot UNCHANGED_COLLIDER_SNAPSHOT =
+        new ColliderSnapshot(false, 0L, 0, null, null, null, null);
+
+    /** Returns {@code null} if the scene does not exist, {@code UNCHANGED_COLLIDER_SNAPSHOT} if at {@code lastRevision}, or a block copy. */
+    static ColliderSnapshot snapshotForCollider(int slot, int sceneId, long lastRevision) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null) return null;
+            if (sc.revision == lastRevision) {
+                return UNCHANGED_COLLIDER_SNAPSHOT;
+            }
+            int n = sc.count;
+            return new ColliderSnapshot(
+                true, sc.revision, n,
+                Arrays.copyOf(sc.xs, n), Arrays.copyOf(sc.ys, n), Arrays.copyOf(sc.zs, n),
+                Arrays.copyOf(sc.stateIds, n)
+            );
+        }
+    }
+
     static boolean hasScene(int slot, int sceneId) {
         synchronized (LOCK) {
             return SCENES.containsKey(sceneKey(slot, sceneId));
@@ -1464,6 +1495,7 @@ final class Mc264BlockScene {
             warnedGrayscaleFail = false;
         }
         Mc264PosedBlockScene.reset();
+        Mc264ClientBlockCollider.reset();
         drainPendingClose();
     }
 

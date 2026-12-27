@@ -12650,6 +12650,51 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_MOVEMENT_CHECK, req)
     }
+    fn block_collider_upsert(id: u32, blocks: [SceneBlock], flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !block_collider_upsert_args_ok(id, blocks.len(), flags) {
+            return false
+        }
+        let total_b: u64 = BLOCK_SCENE_UPSERT_HDR_BYTES + blocks.len() * SCENE_BLOCK_BYTES
+        let buf: Vec<u8> = Vec.filled<u8>(total_b, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        wire.put_u32_le(mut bm, 0u64, id)
+        wire.put_u32_le(mut bm, 4u64, flags)
+        wire.put_u32_le(mut bm, 8u64, blocks.len().to_u32())
+        let i: u64 = 0u64
+        while i < blocks.len() {
+            if blocks[i].pad != 0u16 { return false }
+            encode_scene_block(mut bm, BLOCK_SCENE_UPSERT_HDR_BYTES + i * SCENE_BLOCK_BYTES, blocks[i])
+            i += 1u64
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BLOCK_COLLIDER_UPSERT, buf.view_of())
+    }
+    fn block_collider_pose(poses: [BlockColliderPose]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || poses.len() == 0u64 { return 0u32 }
+        let cap: u64 = if poses.len() < BLOCK_COLLIDER_MAX_POSES_PER_CALL { poses.len() } else { BLOCK_COLLIDER_MAX_POSES_PER_CALL }
+        let buf: Vec<u8> = Vec.filled<u8>(cap * BLOCK_COLLIDER_POSE_BYTES, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        let n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < poses.len() && n < cap {
+            let p: BlockColliderPose = poses[i]
+            if block_collider_pose_valid(p) {
+                encode_block_collider_pose(mut bm, n * BLOCK_COLLIDER_POSE_BYTES, p)
+                n += 1u64
+            }
+            i += 1u64
+        }
+        if n == 0u64 { return 0u32 }
+        let bv: [u8] = buf.view_of()
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BLOCK_COLLIDER_POSE, bv[0u64..(n * BLOCK_COLLIDER_POSE_BYTES)], mut out)
+        if rc < 4i32 { 0u32 } else { wire.get_u32_le(out, 0u64) }
+    }
+    fn block_collider_free(id: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, id)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BLOCK_COLLIDER_FREE, req)
+    }
     fn set_map_scan(dim: i32, y: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false
@@ -14057,6 +14102,27 @@ pub layer BmodInputWriteLayer(ctx: VtableCallCtx): InputWrite needs { VtableInvo
             return false
         }
         bmod_call_bool(ctx, abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_MOVEMENT_SET_HELD, req)
+    }
+    fn block_scene_collide(poses: [BlockScenePose]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_INPUT_WRITE) || poses.len() == 0u64 { return 0u32 }
+        let cap: u64 = if poses.len() < BLOCK_COLLIDER_MAX_POSES_PER_CALL { poses.len() } else { BLOCK_COLLIDER_MAX_POSES_PER_CALL }
+        let buf: Vec<u8> = Vec.filled<u8>(cap * BLOCK_SCENE_POSE_BYTES, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        let n: u64 = 0u64
+        let i: u64 = 0u64
+        while i < poses.len() && n < cap {
+            let p: BlockScenePose = poses[i]
+            if block_scene_collide_pose_valid(p) {
+                encode_block_scene_pose(mut bm, n * BLOCK_SCENE_POSE_BYTES, p)
+                n += 1u64
+            }
+            i += 1u64
+        }
+        if n == 0u64 { return 0u32 }
+        let bv: [u8] = buf.view_of()
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE, bv[0u64..(n * BLOCK_SCENE_POSE_BYTES)], mut out)
+        if rc < 4i32 { 0u32 } else { wire.get_u32_le(out, 0u64) }
     }
     fn use_block(x: i32, y: i32, z: i32, face: u8, hand: u8) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_INPUT_WRITE) {

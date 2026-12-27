@@ -136,6 +136,7 @@ public final class DedicatedServerTest {
         "Mc264WorldIdentityClient",
         "Mc264BlockScene",
         "Mc264PosedBlockScene",
+        "Mc264ClientBlockCollider",
         "Mc264WorldItemText",
         "Passes",
         "RenderpearlBuiltinPipelines",

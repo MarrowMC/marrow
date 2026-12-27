@@ -7904,6 +7904,36 @@ pub shareable service WorldWrite {
     /// adapter uninstall. Returns `false` for unknown dimensions, a full table, stopping servers,
     /// or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn set_map_scan(dim: i32, y: i32) -> bool
+    /// Creates or replaces a server-side solid moving block volume, appends with `SCENE_APPEND`, or
+    /// patches individual coordinates with `SCENE_PATCH` (`state_id == 0` removes a block).
+    ///
+    /// `id` is any non-zero caller-chosen handle scoped to the calling mod slot. `blocks` uses the
+    /// same `SceneBlock` entries as `Gpu.block_scene_upsert`; collision shapes come from each block
+    /// state's `getCollisionShape`. Combining `SCENE_APPEND | SCENE_PATCH` or passing any other flag
+    /// bit is rejected. Nothing collides with a volume until `block_collider_pose` places it.
+    /// Bounded to `BLOCK_COLLIDER_MAX_BLOCKS` (`100_000`) blocks per volume,
+    /// `BLOCK_COLLIDER_MAX_PER_SLOT` (`1_024`) volumes per slot, `BLOCK_COLLIDER_MAX_TOTAL_VOLUMES`
+    /// (`4_096`) volumes total, and `BLOCK_COLLIDER_MAX_TOTAL_BLOCKS` (`500_000`) blocks total.
+    /// Freed automatically on mod disable, reload, unload, quarantine, pack swap, world load, server
+    /// stop, and adapter uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn block_collider_upsert(id: u32, blocks: [SceneBlock], flags: u32) -> bool
+    /// Sets the end-of-tick world pose for one or more server-side moving block volumes.
+    ///
+    /// A volume that receives no new pose stays where it is. Unless `COLLIDER_POSE_TELEPORT` or
+    /// `COLLIDER_POSE_INTANGIBLE` is set, non-player entities standing on a moved volume are carried
+    /// and turned with it, and overlapping entities are pushed out (players are moved by their own
+    /// client via `InputWrite.block_scene_collide`, while the server honors volumes for
+    /// `Entity.collide` and `ServerGamePacketListenerImpl.noBlocksAround` anti-fly checks).
+    /// Skips entries with an unknown `id`, unknown `dim`, unknown or removed `anchor`, unknown flag
+    /// bits, `COLLIDER_POSE_ANCHOR_TURN` without `COLLIDER_POSE_ANCHORED`, non-finite numbers,
+    /// `scale <= 0.0` or `scale > 256.0`, or a non-unit quaternion. Returns the accepted count.
+    /// Known limits: projectiles and raycasts pass through, ladders are not climbable, footsteps
+    /// play no sound, squeezing deals no crush damage, and multi-player network testing is not yet
+    /// done. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn block_collider_pose(poses: [BlockColliderPose]) -> u32
+    /// Frees one server-side moving block volume owned by the calling mod slot, or all of them when
+    /// `id == 0`. Returns `true` if at least one volume existed. Server-only.
+    fn block_collider_free(id: u32) -> bool
     /// Sets, replaces, or removes this mod slot's dropped-item merge rule for `item_tag_hash`
     /// (`0` for all items, or `xxh64("ns:path", 0)` of an item tag with no leading `#`).
     ///
@@ -8697,6 +8727,19 @@ pub shareable service InputWrite {
     /// unregistered/disabled/quarantined mod slots; suppressed and returns `false` when
     /// `sim_cmd_mode != SIM_CMD_LIVE`.
     fn keep_break_progress(enabled: bool) -> bool
+    /// Makes retained `Gpu.block_scene_upsert` scenes solid for the local player at the end of this
+    /// client tick, reusing each scene's existing blocks and revision so blocks are sent once.
+    ///
+    /// Call from `on_client_tick`. Accepts `BlockScenePose` entries with `SCENE_POSE_ANCHORED`,
+    /// `SCENE_POSE_ANCHOR_TURN`, `SCENE_POSE_TELEPORT`, and `SCENE_POSE_INTANGIBLE` (same bit
+    /// positions as `COLLIDER_POSE_*`; bit `4` is reserved and draw-only bits are rejected).
+    /// A scene with no new pose stays where it is; freeing the scene frees its collider too.
+    /// Skips entries with an unknown `scene_id` or `anchor`, invalid flags, non-finite numbers,
+    /// `scale <= 0.0` or `scale > 256.0`, or a non-unit quaternion, and returns the accepted count.
+    /// Known limits: projectiles and raycasts pass through, ladders are not climbable, footsteps
+    /// play no sound, squeezing deals no crush damage, and multi-player network testing is not yet
+    /// done. Denied on `.Server` hooks, dedicated servers, and remote server-pushed mods. Client-only.
+    fn block_scene_collide(poses: [BlockScenePose]) -> u32
 }
 
 /// Service `12` (`abi_vtable.SVC_MENU_WRITE`, client-only, `.MenuWrite`): queued player-like

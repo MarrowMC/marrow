@@ -18146,7 +18146,9 @@ public final class HostCoreRuntimeTest {
         checkEq(620, ClientMediaCodec.SYNC_OP_KEEP_BREAK_PROGRESS, "i1494: SYNC_OP_KEEP_BREAK_PROGRESS == 620");
         checkEq(5, ClientMediaCodec.KEEP_BREAK_PROGRESS_SYNC_BYTES, "i1494: sync bytes 5");
         check(ClientMediaCodec.isClientSyncOp(620) && !ClientMediaCodec.isCommonSyncOp(620), "i1494: client-only 620");
-        check(!ClientMediaCodec.isClientSyncOp(621) && !ClientMediaCodec.isCommonSyncOp(621), "i1494: 621 unassigned");
+        checkEq(621, ClientMediaCodec.SYNC_OP_BLOCK_SCENE_COLLIDE, "i1440: SYNC_OP_BLOCK_SCENE_COLLIDE == 621");
+        check(ClientMediaCodec.isClientSyncOp(621) && !ClientMediaCodec.isCommonSyncOp(621), "i1440: client-only 621");
+        check(!ClientMediaCodec.isClientSyncOp(622) && !ClientMediaCodec.isCommonSyncOp(622), "i1440: 622 unassigned");
         check(VersionPolicy.checkClotCompat("prev-860.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD74F964DF7FEDE9BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1494: prior 860-op SDK_SCHEMA_HASH stays compatible");
@@ -18744,6 +18746,15 @@ public final class HostCoreRuntimeTest {
         checkEq(1024, ClientVfxCodec.ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL, "i1426: max global == 1024");
         checkEq(903, ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN, "i1401: SYNC_OP_SET_MAP_SCAN == 903");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN), "i1401: 903 in range");
+        checkEq(910, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_UPSERT, "i1440: SYNC_OP_BLOCK_COLLIDER_UPSERT == 910");
+        checkEq(911, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_POSE, "i1440: SYNC_OP_BLOCK_COLLIDER_POSE == 911");
+        checkEq(912, ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_FREE, "i1440: SYNC_OP_BLOCK_COLLIDER_FREE == 912");
+        checkEq(76, ServerPolicyCodec.BLOCK_COLLIDER_POSE_BYTES, "i1440: BLOCK_COLLIDER_POSE_BYTES == 76");
+        check((ServerPolicyCodec.COLLIDER_POSE_FLAGS_MASK & (1 << 4)) == 0, "i1440: bit 4 reserved for #1441");
+        check((ClientVfxCodec.SCENE_POSE_FLAGS_MASK & (ClientVfxCodec.SCENE_POSE_TELEPORT | ClientVfxCodec.SCENE_POSE_INTANGIBLE)) == 0, "i1440: draw_posed rejects collide-only bits");
+        check(ServerPolicyCodec.isValidColliderUpsertFlags(ClientVfxCodec.SCENE_APPEND), "i1440: append ok");
+        check(ServerPolicyCodec.isValidColliderUpsertFlags(ClientVfxCodec.SCENE_PATCH), "i1440: patch ok");
+        check(!ServerPolicyCodec.isValidColliderUpsertFlags(ClientVfxCodec.SCENE_APPEND | ClientVfxCodec.SCENE_PATCH), "i1440: append|patch rejected");
         checkEq(8, ServerPolicyCodec.MAP_SCAN_SDK_REQ_BYTES, "i1401: sdk req == 8");
         checkEq(12, ServerPolicyCodec.MAP_SCAN_HC_REQ_BYTES, "i1401: hc req == 12");
         checkEq(1, ServerPolicyCodec.MAP_SCAN_RESP_BYTES, "i1401: resp == 1");

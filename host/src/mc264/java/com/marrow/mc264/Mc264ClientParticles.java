@@ -240,6 +240,7 @@ public final class Mc264ClientParticles {
         Mc264BiomeClimate.clearRings();
         Mc264WeatherControl.onWorldSwap();
         Mc264PosedBlockScene.onWorldSwap();
+        Mc264ClientBlockCollider.reset();
         Mc264EntityGlow.reset();
         Mc264HiddenBlocks.onWorldSwap();
         Mc264EntityTextures.reset();
@@ -275,6 +276,7 @@ public final class Mc264ClientParticles {
         Mc264EntityGlow.resetEntityHitboxes();
         Mc264TooltipBridge.OffsetState.reset();
         Mc264PosedBlockScene.reset();
+        Mc264ClientBlockCollider.reset();
     }
 
     private static void clearFilterOnly(int slot) {

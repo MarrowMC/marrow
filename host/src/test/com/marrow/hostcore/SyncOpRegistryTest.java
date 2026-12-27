@@ -323,6 +323,7 @@ public final class SyncOpRegistryTest {
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SOUND_WATCH), "sound_watch routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SET_MUSIC_DELAY), "set_music_delay routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_MUSIC_STATE), "music_state routed to clientMedia");
+        check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_BLOCK_SCENE_COLLIDE), "block_scene_collide routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_KEEP_BREAK_PROGRESS), "keep_break_progress routed to clientMedia");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_EYE_HEIGHT), "entity_eye_height routed to playerOps");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURES_AT), "structures_at routed to worldGen");
@@ -400,6 +401,12 @@ public final class SyncOpRegistryTest {
             "set_game_rule_default routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE),
             "set_item_merge_rule routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_UPSERT),
+            "block_collider_upsert routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_POSE),
+            "block_collider_pose routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_COLLIDER_FREE),
+            "block_collider_free routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE),
             "set_random_tick_rate routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH),
@@ -523,6 +530,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_MUSIC_DELAY"), "set_music_delay must be mutating");
         check(mutatingOps.contains("SYNC_OP_KEEP_BREAK_PROGRESS"), "keep_break_progress must be mutating");
         check(readOnlyOps.contains("SYNC_OP_MUSIC_STATE"), "music_state must stay read-only");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_COLLIDE"), "block_scene_collide must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_USE_BLOCK"), "player_use_block must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SAVE"), "player_save must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");
@@ -561,6 +569,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_GAME_RULE"), "set_game_rule must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_GAME_RULE_DEFAULT"), "set_game_rule_default must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_ITEM_MERGE_RULE"), "set_item_merge_rule must be mutating");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_COLLIDER_UPSERT"), "block_collider_upsert must be mutating");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_COLLIDER_POSE"), "block_collider_pose must be mutating");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_COLLIDER_FREE"), "block_collider_free must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_RANDOM_TICK_RATE"), "set_random_tick_rate must be mutating");
         check(mutatingOps.contains("SYNC_OP_RANDOM_TICK_WATCH"), "random_tick_watch must be mutating");
         check(readOnlyOps.contains("HC_MATCH_CRAFTING"), "match_crafting must stay read-only");

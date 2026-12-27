@@ -1579,6 +1579,12 @@ pub const OP_WW_RANDOM_TICK_WATCH: u32 = 0x08D1u32
 pub const OP_WW_SET_GAME_RULE: u32 = 0x08D2u32
 /// Generated SDK vtable opcode for `OP_WW_SET_GAME_RULE_DEFAULT`.
 pub const OP_WW_SET_GAME_RULE_DEFAULT: u32 = 0x08D3u32
+/// Generated SDK vtable opcode for `OP_WW_BLOCK_COLLIDER_UPSERT`.
+pub const OP_WW_BLOCK_COLLIDER_UPSERT: u32 = 0x08D4u32
+/// Generated SDK vtable opcode for `OP_WW_BLOCK_COLLIDER_POSE`.
+pub const OP_WW_BLOCK_COLLIDER_POSE: u32 = 0x08D5u32
+/// Generated SDK vtable opcode for `OP_WW_BLOCK_COLLIDER_FREE`.
+pub const OP_WW_BLOCK_COLLIDER_FREE: u32 = 0x08D6u32
 /// Generated SDK vtable opcode for `OP_SAVE_SAVE_BLOB`.
 pub const OP_SAVE_SAVE_BLOB: u32 = 0x0901u32
 /// Generated SDK vtable opcode for `OP_SAVE_LOAD_BLOB`.
@@ -1669,6 +1675,8 @@ pub const OP_INPUT_WRITE_MOVEMENT_SET_HELD: u32 = 0x0B12u32
 pub const OP_INPUT_WRITE_USE_BLOCK: u32 = 0x0B13u32
 /// Generated SDK vtable opcode for `OP_INPUT_WRITE_KEEP_BREAK_PROGRESS`.
 pub const OP_INPUT_WRITE_KEEP_BREAK_PROGRESS: u32 = 0x0B14u32
+/// Generated SDK vtable opcode for `OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE`.
+pub const OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE: u32 = 0x0B15u32
 /// Generated SDK vtable opcode for `OP_MW_MENU_CLICK`.
 pub const OP_MW_MENU_CLICK: u32 = 0x0C01u32
 /// Generated SDK vtable opcode for `OP_MW_MENU_BUTTON`.
@@ -1751,17 +1759,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 870u32
+pub const SDK_OP_COUNT: u32 = 874u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0x362E1F003C880D6Du64
+pub const SDK_SCHEMA_HASH: u64 = 0x255A8A4D7F8487FFu64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,156,105,212,211,6,19,20,9,9,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,156,105,212,214,6,19,21,9,9,5,6,8]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0x255A8A4D7F8487FFu64 => true,
         0x362E1F003C880D6Du64 => true,
         0xD0961EB43BB7ED70u64 => true,
         0x2387FFBA1CC0BC61u64 => true,
@@ -2020,10 +2029,10 @@ pub fn op_count_for_service(svc_id: u32) -> u32 {
         5u32 => 156u32,
         6u32 => 105u32,
         7u32 => 212u32,
-        8u32 => 211u32,
+        8u32 => 214u32,
         9u32 => 6u32,
         10u32 => 19u32,
-        11u32 => 20u32,
+        11u32 => 21u32,
         12u32 => 9u32,
         13u32 => 9u32,
         14u32 => 5u32,

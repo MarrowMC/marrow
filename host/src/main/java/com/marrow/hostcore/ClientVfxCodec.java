@@ -575,12 +575,19 @@ public final class ClientVfxCodec {
     public static final int SCENE_POSE_ANCHORED = 1 << 1;
     public static final int SCENE_POSE_ANCHOR_TURN = 1 << 2;
     public static final int SCENE_POSE_NO_SHADOW = 1 << 3;
-    /** Skip drawing block entities for this {@code BlockScenePose} (bits 5..6 reserved). */
+    /** Skip drawing block entities for this {@code BlockScenePose} (bit 4). */
     public static final int SCENE_POSE_NO_BLOCK_ENTITIES = 1 << 4;
-    /** Bits 5..31 are reserved for follow-up moving-block features and rejected fail-closed. */
+    /** {@code InputWrite.block_scene_collide} flag: jump to the new pose without carrying or pushing entities (bit 5). */
+    public static final int SCENE_POSE_TELEPORT = 1 << 5;
+    /** {@code InputWrite.block_scene_collide} flag: keep the collider registered while letting entities pass through (bit 6). */
+    public static final int SCENE_POSE_INTANGIBLE = 1 << 6;
+    /** Valid flags for {@code Gpu.block_scene_draw_posed}; collide-only bits 5..6 and 7..31 are rejected fail-closed. */
     public static final int SCENE_POSE_FLAGS_MASK =
         SCENE_POSE_PREPARE | SCENE_POSE_ANCHORED | SCENE_POSE_ANCHOR_TURN | SCENE_POSE_NO_SHADOW
             | SCENE_POSE_NO_BLOCK_ENTITIES;
+    /** Valid flags for {@code InputWrite.block_scene_collide} (same bit positions as {@code COLLIDER_POSE_*}). */
+    public static final int SCENE_POSE_COLLIDE_FLAGS_MASK =
+        SCENE_POSE_ANCHORED | SCENE_POSE_ANCHOR_TURN | SCENE_POSE_TELEPORT | SCENE_POSE_INTANGIBLE;
     public static final int UI_BLOCK_SCENE_MAX_PER_FRAME = 16;
     public static final int UI_BLOCK_SCENE_MAX_DIM = 512;
     public static final float UI_BLOCK_SCENE_MIN_ZOOM = 0.05f;

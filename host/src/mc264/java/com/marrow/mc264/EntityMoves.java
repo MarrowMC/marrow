@@ -138,7 +138,8 @@ public final class EntityMoves {
         if (!ENABLED) {
             return null;
         }
-        return collideEnabled(entity, move);
+        Vec3 out = collideEnabled(entity, move);
+        return out != null ? Mc264BlockCollider.filterCollide(out, entity, move) : null;
     }
 
     private static Vec3 collideEnabled(Entity entity, Vec3 move) {

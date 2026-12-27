@@ -48,6 +48,8 @@ pub const SYNC_OP_SET_MUSIC_DELAY: u32 = 618u32
 pub const SYNC_OP_MUSIC_STATE: u32 = 619u32
 /// Host sync opcode: set or clear one local mod slot's `InputWrite.keep_break_progress` flag (mutating, client-only).
 pub const SYNC_OP_KEEP_BREAK_PROGRESS: u32 = 620u32
+/// Host sync opcode: make retained `block_scene`s solid for the local player (`InputWrite.block_scene_collide`).
+pub const SYNC_OP_BLOCK_SCENE_COLLIDE: u32 = 621u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -108,6 +110,7 @@ pub fn rt_client_media_clear_slot(mut b: HostBridge, slot: u32) {
         marrow.sim_client_media_clear_slot_locked(mut b.sim.client_media, slot)
         marrow.sim_frame_capture_clear_slot_locked(mut b.sim.frame_capture, slot)
         marrow.sim_media_extras_clear_slot_locked(mut b.sim.media_extras, slot)
+        marrow.sim_block_scene_collide_clear_slot_locked(mut b.sim.block_scene, slot)
     }
 }
 
@@ -487,6 +490,102 @@ pub fn rt_input_write_keep_break_progress(
         cm_mark_slot_active(mut b.client_media, mod_slot)
     }
     ok
+}
+
+priv const CM_COLLIDE_CHUNK: u64 = 1024u64
+priv const CM_COLLIDE_HDR: u64 = 8u64
+
+/// Raw-pointer dispatcher for client-only `InputWrite.block_scene_collide` (`OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE`).
+///
+/// Denies `.Server` hooks, dedicated servers, unregistered/disabled/quarantined slots, and remote
+/// server-pushed mods via `rt_client_session_slot_allowed`. Suppresses when `sim_cmd_mode != SIM_CMD_LIVE`.
+pub fn rt_dispatch_input_write_block_scene_collide_raw(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if out_cap > 0u32 && out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook
+        || svc_recipes_is_dedicated_server(b_sl[0u64])
+        || !rt_client_session_slot_allowed(b_sl[0u64], mod_slot)
+    {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let il: u64 = in_len.to_u64()
+    if il % marrow.BLOCK_SCENE_POSE_BYTES != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if il > 0u64 && in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let raw_count: u64 = il / marrow.BLOCK_SCENE_POSE_BYTES
+    let count: u64 = if raw_count < marrow.BLOCK_COLLIDER_MAX_POSES_PER_CALL { raw_count } else { marrow.BLOCK_COLLIDER_MAX_POSES_PER_CALL }
+    let zero_buf: [u8; 4] = [0u8; 4]
+    if count == 0u64 || mod_slot >= MAX_MOD_SLOTS {
+        sys.SysC.msys_mem_write(out_ptr, zero_buf)
+        return 4i32
+    }
+    if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+        sys.SysC.msys_mem_write(out_ptr, zero_buf)
+        return 4i32
+    }
+    if b_sl[0u64].host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            sys.SysC.msys_mem_write(out_ptr, zero_buf)
+            return 4i32
+        }
+        let dbytes: u64 = count * marrow.BLOCK_SCENE_POSE_BYTES
+        let raw: Vec<u8> = Vec.filled<u8>(dbytes, 0u8)
+        let rm: [u8] = raw.view_of_mut()
+        sys.SysC.msys_mem_copy(in_ptr, mut rm)
+        let rv: [u8] = raw.view_of()
+        let decoded: Vec<marrow.BlockScenePose> = Vec.with_capacity<marrow.BlockScenePose>(count)
+        let di: u64 = 0u64
+        while di < count {
+            if marrow.decode_block_scene_collide_pose(rv, di * marrow.BLOCK_SCENE_POSE_BYTES) is .Some(p) {
+                decoded.push(p)
+            }
+            di += 1u64
+        }
+        let accepted: u32 = marrow.sim_block_scene_collide_locked(
+            mut b_sl[0u64].sim.block_scene, mod_slot, decoded.view_of())
+        if accepted > 0u32 { cm_mark_slot_active(mut b_sl[0u64].client_media, mod_slot) }
+        let out_b: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut out_b, 0u64, accepted)
+        sys.SysC.msys_mem_write(out_ptr, out_b)
+        return 4i32
+    }
+    rt_client_media_flush_pending(mut b_sl[0u64])
+    let max_c: u64 = if count < CM_COLLIDE_CHUNK { count } else { CM_COLLIDE_CHUNK }
+    let sbuf: Vec<u8> = Vec.filled<u8>(CM_COLLIDE_HDR + max_c * marrow.BLOCK_SCENE_POSE_BYTES, 0u8)
+    let resp: [u8; 4] = [0u8; 4]
+    let total: u32 = 0u32
+    let sent: u64 = 0u64
+    while sent < count {
+        let rem: u64 = count - sent
+        let cn: u64 = if rem < CM_COLLIDE_CHUNK { rem } else { CM_COLLIDE_CHUNK }
+        let cbytes: u64 = cn * marrow.BLOCK_SCENE_POSE_BYTES
+        let sm: [u8] = sbuf.view_of_mut()
+        wire.put_u32_le(mut sm, 0u64, mod_slot)
+        wire.put_u32_le(mut sm, 4u64, cn.to_u32())
+        sys.SysC.msys_mem_copy(in_ptr + sent * marrow.BLOCK_SCENE_POSE_BYTES, mut sm[CM_COLLIDE_HDR..(CM_COLLIDE_HDR + cbytes)])
+        let sv: [u8] = sbuf.view_of()
+        let rc: i32 = rt_host_sync_call_mut(
+            b_sl[0u64], SYNC_OP_BLOCK_SCENE_COLLIDE, sv[0u64..(CM_COLLIDE_HDR + cbytes)], mut resp)
+        if rc < 4i32 { break }
+        total += wire.get_u32_le(resp, 0u64)
+        sent += cn
+    }
+    if total > 0u32 { cm_mark_slot_active(mut b_sl[0u64].client_media, mod_slot) }
+    let out_b: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut out_b, 0u64, total)
+    sys.SysC.msys_mem_write(out_ptr, out_b)
+    4i32
 }
 
 /// Queues `InputWrite.use_block` via `SYNC_OP_LOCAL_PLAYER_USE_BLOCK` (or offline `SimState`).

@@ -202,6 +202,86 @@ public final class ServerPolicyCodec {
         return true;
     }
 
+    /**
+     * {@code WorldWrite.block_collider_upsert(id, blocks, flags) -> bool}.
+     * Chunked host-call request:
+     * {@code owner_slot:u32@0, id:u32@4, flags:u32@8, total_count:u32@12, offset:u32@16, chunk_count:u32@20}
+     * (24 B) followed by {@code chunk_count * 16 B} {@code SceneBlock} entries.
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_BLOCK_COLLIDER_UPSERT = 910;
+
+    /**
+     * {@code WorldWrite.block_collider_pose(poses) -> u32}.
+     * Chunked host-call request: {@code owner_slot:u32@0, count:u32@4} (8 B) followed by
+     * {@code count * 76 B} {@code BlockColliderPose} entries.
+     * Response: {@code accepted:u32@0} (4 B).
+     */
+    public static final int SYNC_OP_BLOCK_COLLIDER_POSE = 911;
+
+    /**
+     * {@code WorldWrite.block_collider_free(id) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, id:u32@4} (8 B; {@code id == 0} frees all of the slot's volumes).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_BLOCK_COLLIDER_FREE = 912;
+
+    /** Maximum {@code SceneBlock} entries stored in one moving block collider volume. */
+    public static final int BLOCK_COLLIDER_MAX_BLOCKS = 100_000;
+    /** Maximum moving block collider volumes owned by one mod slot. */
+    public static final int BLOCK_COLLIDER_MAX_PER_SLOT = 1024;
+    /** Maximum moving block collider volumes across all mod slots combined. */
+    public static final int BLOCK_COLLIDER_MAX_TOTAL_VOLUMES = 4096;
+    /** Maximum total {@code SceneBlock} entries across all mod slots' moving block colliders. */
+    public static final int BLOCK_COLLIDER_MAX_TOTAL_BLOCKS = 500_000;
+    /** Maximum {@code BlockColliderPose} entries accepted in one {@code block_collider_pose} call. */
+    public static final int BLOCK_COLLIDER_MAX_POSES_PER_CALL = 4096;
+    /** Maximum {@code SceneBlock} entries carried in one {@link #SYNC_OP_BLOCK_COLLIDER_UPSERT} chunk. */
+    public static final int BLOCK_COLLIDER_UPSERT_CHUNK_BLOCKS = 16_384;
+    /** Maximum {@code BlockColliderPose} entries carried in one {@link #SYNC_OP_BLOCK_COLLIDER_POSE} chunk. */
+    public static final int BLOCK_COLLIDER_POSE_CHUNK = 1024;
+    /** Fixed header byte size for {@link #SYNC_OP_BLOCK_COLLIDER_UPSERT}. */
+    public static final int BLOCK_COLLIDER_UPSERT_HDR_BYTES = 24;
+    /** Fixed header byte size for {@link #SYNC_OP_BLOCK_COLLIDER_POSE}. */
+    public static final int BLOCK_COLLIDER_POSE_HDR_BYTES = 8;
+    /** Fixed wire byte size of one {@code BlockColliderPose} (76 B LE). */
+    public static final int BLOCK_COLLIDER_POSE_BYTES = 76;
+    /** Fixed request byte size for {@link #SYNC_OP_BLOCK_COLLIDER_FREE}. */
+    public static final int BLOCK_COLLIDER_FREE_REQ_BYTES = 8;
+    /** Maximum uniform scale accepted by {@code BlockColliderPose} and {@code InputWrite.block_scene_collide}. */
+    public static final float BLOCK_COLLIDER_MAX_SCALE = 256.0f;
+    /** Maximum allowed {@code |lenSq(rot) - 1.0|} for a collider pose unit quaternion. */
+    public static final double BLOCK_COLLIDER_QUAT_EPS = 0.01;
+    /** Valid {@code block_collider_upsert} flags ({@code SCENE_APPEND} and {@code SCENE_PATCH}, mutually exclusive). */
+    public static final int BLOCK_COLLIDER_UPSERT_FLAGS_MASK =
+        ClientVfxCodec.SCENE_APPEND | ClientVfxCodec.SCENE_PATCH;
+
+    /** {@code BlockColliderPose.flags}: treat {@code pos} as an offset from {@code anchor} (same bit as {@code SCENE_POSE_ANCHORED}). */
+    public static final int COLLIDER_POSE_ANCHORED = ClientVfxCodec.SCENE_POSE_ANCHORED;
+    /** {@code BlockColliderPose.flags}: rotate {@code pos} and {@code rot} by {@code anchor}'s body yaw (requires {@link #COLLIDER_POSE_ANCHORED}). */
+    public static final int COLLIDER_POSE_ANCHOR_TURN = ClientVfxCodec.SCENE_POSE_ANCHOR_TURN;
+    /** {@code BlockColliderPose.flags}: jump to the new pose without carrying or pushing entities (bit 5; bit 4 is reserved). */
+    public static final int COLLIDER_POSE_TELEPORT = ClientVfxCodec.SCENE_POSE_TELEPORT;
+    /** {@code BlockColliderPose.flags}: keep the volume registered while letting all entities pass through (bit 6). */
+    public static final int COLLIDER_POSE_INTANGIBLE = ClientVfxCodec.SCENE_POSE_INTANGIBLE;
+    /** Bitmask of all valid {@code COLLIDER_POSE_*} flags (bits 1, 2, 5, 6; bit 4 stays reserved). */
+    public static final int COLLIDER_POSE_FLAGS_MASK =
+        COLLIDER_POSE_ANCHORED | COLLIDER_POSE_ANCHOR_TURN | COLLIDER_POSE_TELEPORT | COLLIDER_POSE_INTANGIBLE;
+
+    /** Returns {@code true} when {@code flags} is a valid {@code block_collider_upsert} flag combination. */
+    public static boolean isValidColliderUpsertFlags(int flags) {
+        if ((flags & ~BLOCK_COLLIDER_UPSERT_FLAGS_MASK) != 0) return false;
+        return (flags & BLOCK_COLLIDER_UPSERT_FLAGS_MASK) != BLOCK_COLLIDER_UPSERT_FLAGS_MASK;
+    }
+
+    /** Returns {@code true} when {@code flags} and {@code anchorBits} form a valid {@code COLLIDER_POSE_*} combination. */
+    public static boolean isValidColliderPoseFlags(int flags, long anchorBits) {
+        if ((flags & ~COLLIDER_POSE_FLAGS_MASK) != 0) return false;
+        boolean anchored = (flags & COLLIDER_POSE_ANCHORED) != 0;
+        if ((flags & COLLIDER_POSE_ANCHOR_TURN) != 0 && !anchored) return false;
+        return !anchored || anchorBits != 0L;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

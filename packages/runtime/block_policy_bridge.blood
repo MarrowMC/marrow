@@ -48,6 +48,17 @@ pub const SYNC_OP_PLAYER_SET_MOVEMENT_CHECK: u32 = 900u32
 pub const SYNC_OP_SET_MAP_SCAN: u32 = 903u32
 /// Host sync opcode: acquire, extend, or release a per-slot non-persistent ticking chunk ticket.
 pub const SYNC_OP_CHUNK_TICKET_TICKING: u32 = 904u32
+/// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
+pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
+/// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
+pub const SYNC_OP_BLOCK_COLLIDER_POSE: u32 = 911u32
+/// Host sync opcode: free one (or all when `id == 0`) server-side moving block collider volume.
+pub const SYNC_OP_BLOCK_COLLIDER_FREE: u32 = 912u32
+
+priv const BC_UPSERT_CHUNK_BLOCKS: u64 = 16_384u64
+priv const BC_UPSERT_SYNC_HDR: u64 = 24u64
+priv const BC_POSE_CHUNK: u64 = 1024u64
+priv const BC_POSE_SYNC_HDR: u64 = 8u64
 /// Host sync opcode: set or remove a per-slot dropped-item merge radius rule.
 pub const SYNC_OP_SET_ITEM_MERGE_RULE: u32 = 901u32
 /// Host sync opcode: set or remove a per-slot block random-tick rate multiplier.
@@ -100,6 +111,7 @@ pub fn rt_block_policy_clear_slot(mut b: HostBridge, slot: u32) {
         b.block_policy.pending_clear[w] = b.block_policy.pending_clear[w] | bit
     }
     let _removed: u32 = marrow.sim_block_policy_clear_slot_locked(mut b.sim.block_policy, slot)
+    let _bc_removed: u32 = marrow.sim_block_collider_clear_slot_locked(mut b.sim.block_collider, slot)
     let _car_removed: u32 = marrow.sim_carrier_clear_slot_locked(mut b.sim.automation, slot)
     let _ench_removed: u32 = marrow.sim_enchant_allow_clear_slot_locked(mut b.sim.builder_ops, slot)
     let _dc_removed: u32 = marrow.sim_detached_container_clear_slot_locked(mut b.sim.detached_containers, slot)
@@ -451,6 +463,7 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     }
     b.sim.block_policy.movement_check_disables.clear()
     b.sim.block_policy.map_scans.clear()
+    marrow.sim_block_collider_clear_all_locked(mut b.sim.block_collider)
     b.sim.block_policy.item_merge_rules.clear()
     b.sim.block_policy.ticking_chunk_tickets.clear()
     b.sim.block_policy.random_tick_rates.clear()
@@ -578,6 +591,161 @@ pub fn rtw_set_map_scan(
     ok
 }
 
+priv fn bp_bc_reply_u32(out_ptr: u64, out_cap: u32, val: u32) -> i32 needs { sys.SysC } {
+    if out_cap < 4u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let buf: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut buf, 0u64, val)
+    sys.SysC.msys_mem_write(out_ptr, buf)
+    4i32
+}
+
+/// Applies `WorldWrite.block_collider_upsert` for `mod_slot` against `b`.
+pub fn rtw_block_collider_upsert(
+    mut b: HostBridge,
+    mod_slot: u32,
+    id: u32,
+    blocks: [marrow.SceneBlock],
+    flags: u32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+        return false
+    }
+    let count: u64 = blocks.len()
+    if !marrow.block_collider_upsert_args_ok(id, count, flags) { return false }
+    let vi: u64 = 0u64
+    while vi < count {
+        if blocks[vi].pad != 0u16 { return false }
+        vi += 1u64
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_block_collider_upsert_locked(mut b.sim.block_collider, mod_slot, id, blocks, flags)
+        if ok { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let resp: [u8; 1] = [0u8; 1]
+    if count == 0u64 {
+        let req0: [u8; 24] = [0u8; 24]
+        wire.put_u32_le(mut req0, 0u64, mod_slot)
+        wire.put_u32_le(mut req0, 4u64, id)
+        wire.put_u32_le(mut req0, 8u64, flags)
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BLOCK_COLLIDER_UPSERT, req0, mut resp)
+        let ok: bool = rc == 1i32 && resp[0u64] != 0u8
+        if ok { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    let max_c: u64 = if count < BC_UPSERT_CHUNK_BLOCKS { count } else { BC_UPSERT_CHUNK_BLOCKS }
+    let sbuf: Vec<u8> = Vec.filled<u8>(BC_UPSERT_SYNC_HDR + max_c * marrow.SCENE_BLOCK_BYTES, 0u8)
+    let sent: u64 = 0u64
+    while sent < count {
+        let rem: u64 = count - sent
+        let cn: u64 = if rem < BC_UPSERT_CHUNK_BLOCKS { rem } else { BC_UPSERT_CHUNK_BLOCKS }
+        let cbytes: u64 = cn * marrow.SCENE_BLOCK_BYTES
+        let sm: [u8] = sbuf.view_of_mut()
+        wire.put_u32_le(mut sm, 0u64, mod_slot)
+        wire.put_u32_le(mut sm, 4u64, id)
+        wire.put_u32_le(mut sm, 8u64, flags)
+        wire.put_u32_le(mut sm, 12u64, count.to_u32())
+        wire.put_u32_le(mut sm, 16u64, sent.to_u32())
+        wire.put_u32_le(mut sm, 20u64, cn.to_u32())
+        let ci: u64 = 0u64
+        while ci < cn {
+            marrow.encode_scene_block(mut sm, BC_UPSERT_SYNC_HDR + ci * marrow.SCENE_BLOCK_BYTES, blocks[sent + ci])
+            ci += 1u64
+        }
+        let sv: [u8] = sbuf.view_of()
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BLOCK_COLLIDER_UPSERT, sv[0u64..(BC_UPSERT_SYNC_HDR + cbytes)], mut resp)
+        if rc != 1i32 || resp[0u64] == 0u8 { return false }
+        sent += cn
+    }
+    rt_block_policy_mark_slot(mut b, mod_slot)
+    true
+}
+
+/// Applies `WorldWrite.block_collider_pose` for `mod_slot` against `b`.
+pub fn rtw_block_collider_pose(
+    mut b: HostBridge,
+    mod_slot: u32,
+    poses: [marrow.BlockColliderPose],
+) -> u32 needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+        return 0u32
+    }
+    if poses.len() == 0u64 { return 0u32 }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return 0u32 }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return 0u32
+        }
+        return marrow.sim_block_collider_pose_locked(mut b.sim.block_collider, mod_slot, poses)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return 0u32 }
+    rt_block_policy_flush_pending(mut b)
+    let cap: u64 = if poses.len() < marrow.BLOCK_COLLIDER_MAX_POSES_PER_CALL { poses.len() } else { marrow.BLOCK_COLLIDER_MAX_POSES_PER_CALL }
+    let max_c: u64 = if cap < BC_POSE_CHUNK { cap } else { BC_POSE_CHUNK }
+    let sbuf: Vec<u8> = Vec.filled<u8>(BC_POSE_SYNC_HDR + max_c * marrow.BLOCK_COLLIDER_POSE_BYTES, 0u8)
+    let resp: [u8; 4] = [0u8; 4]
+    let total: u32 = 0u32
+    let idx: u64 = 0u64
+    let encoded_total: u64 = 0u64
+    while idx < poses.len() && encoded_total < cap {
+        let sm: [u8] = sbuf.view_of_mut()
+        let cn: u64 = 0u64
+        while idx < poses.len() && encoded_total < cap && cn < BC_POSE_CHUNK {
+            let p: marrow.BlockColliderPose = poses[idx]
+            if marrow.block_collider_pose_valid(p) {
+                marrow.encode_block_collider_pose(mut sm, BC_POSE_SYNC_HDR + cn * marrow.BLOCK_COLLIDER_POSE_BYTES, p)
+                cn += 1u64
+                encoded_total += 1u64
+            }
+            idx += 1u64
+        }
+        if cn == 0u64 { break }
+        wire.put_u32_le(mut sm, 0u64, mod_slot)
+        wire.put_u32_le(mut sm, 4u64, cn.to_u32())
+        let cbytes: u64 = cn * marrow.BLOCK_COLLIDER_POSE_BYTES
+        let sv: [u8] = sbuf.view_of()
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BLOCK_COLLIDER_POSE, sv[0u64..(BC_POSE_SYNC_HDR + cbytes)], mut resp)
+        if rc < 4i32 { break }
+        total += wire.get_u32_le(resp, 0u64)
+    }
+    total
+}
+
+/// Applies `WorldWrite.block_collider_free` for `mod_slot` against `b`.
+pub fn rtw_block_collider_free(
+    mut b: HostBridge,
+    mod_slot: u32,
+    id: u32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_block_collider_free_locked(mut b.sim.block_collider, mod_slot, id)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let req: [u8; 8] = [0u8; 8]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u32_le(mut req, 4u64, id)
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_BLOCK_COLLIDER_FREE, req, mut resp)
+    rc == 1i32 && resp[0u64] != 0u8
+}
+
 /// Returns `true` when `op` is a `WorldWrite` block-policy, blast-resistance, or slot-owned world opcode.
 @budget(max_heap_allocs: 0)
 pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
@@ -593,6 +761,9 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_PAIR
         || op == marrow.OP_WW_PLAYER_SET_MOVEMENT_CHECK
         || op == marrow.OP_WW_SET_MAP_SCAN
+        || op == marrow.OP_WW_BLOCK_COLLIDER_UPSERT
+        || op == marrow.OP_WW_BLOCK_COLLIDER_POSE
+        || op == marrow.OP_WW_BLOCK_COLLIDER_FREE
         || op == marrow.OP_WW_SET_ITEM_MERGE_RULE
         || op == marrow.OP_WW_SET_RANDOM_TICK_RATE
         || op == marrow.OP_WW_RANDOM_TICK_WATCH
@@ -1314,6 +1485,165 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_player_set_movement_check(mut b_sl[0u64], mod_slot, player_id, enabled)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_BLOCK_COLLIDER_UPSERT {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il < marrow.BLOCK_SCENE_UPSERT_HDR_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let hdr: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_ptr, mut hdr)
+        let id: u32 = wire.get_u32_le(hdr, 0u64)
+        let flags: u32 = wire.get_u32_le(hdr, 4u64)
+        let count: u64 = wire.get_u32_le(hdr, 8u64).to_u64()
+        if !marrow.block_collider_upsert_args_ok(id, count, flags) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let dbytes: u64 = count * marrow.SCENE_BLOCK_BYTES
+        if il != marrow.BLOCK_SCENE_UPSERT_HDR_BYTES + dbytes {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) { return bp_reply_bool(out_ptr, out_cap, false) }
+            if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+                rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+                return bp_reply_bool(out_ptr, out_cap, false)
+            }
+            let decoded: Vec<marrow.SceneBlock> = Vec.with_capacity<marrow.SceneBlock>(count)
+            if count > 0u64 {
+                let raw: Vec<u8> = Vec.filled<u8>(dbytes, 0u8)
+                let rm: [u8] = raw.view_of_mut()
+                sys.SysC.msys_mem_copy(in_ptr + marrow.BLOCK_SCENE_UPSERT_HDR_BYTES, mut rm)
+                let rv: [u8] = raw.view_of()
+                let di: u64 = 0u64
+                while di < count {
+                    let .Some(sb) = marrow.decode_scene_block(rv, di * marrow.SCENE_BLOCK_BYTES) else {
+                        return bp_reply_bool(out_ptr, out_cap, false)
+                    }
+                    decoded.push(sb)
+                    di += 1u64
+                }
+            }
+            let ok: bool = marrow.sim_block_collider_upsert_locked(
+                mut b_sl[0u64].sim.block_collider, mod_slot, id, decoded.view_of(), flags)
+            if ok { rt_block_policy_mark_slot(mut b_sl[0u64], mod_slot) }
+            return bp_reply_bool(out_ptr, out_cap, ok)
+        }
+        if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_bool(out_ptr, out_cap, false) }
+        rt_block_policy_flush_pending(mut b_sl[0u64])
+        let resp: [u8; 1] = [0u8; 1]
+        if count == 0u64 {
+            let req0: [u8; 24] = [0u8; 24]
+            wire.put_u32_le(mut req0, 0u64, mod_slot)
+            wire.put_u32_le(mut req0, 4u64, id)
+            wire.put_u32_le(mut req0, 8u64, flags)
+            let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_BLOCK_COLLIDER_UPSERT, req0, mut resp)
+            let ok: bool = rc == 1i32 && resp[0u64] != 0u8
+            if ok { rt_block_policy_mark_slot(mut b_sl[0u64], mod_slot) }
+            return bp_reply_bool(out_ptr, out_cap, ok)
+        }
+        let max_c: u64 = if count < BC_UPSERT_CHUNK_BLOCKS { count } else { BC_UPSERT_CHUNK_BLOCKS }
+        let sbuf: Vec<u8> = Vec.filled<u8>(BC_UPSERT_SYNC_HDR + max_c * marrow.SCENE_BLOCK_BYTES, 0u8)
+        let data_ptr: u64 = in_ptr + marrow.BLOCK_SCENE_UPSERT_HDR_BYTES
+        let sent: u64 = 0u64
+        while sent < count {
+            let rem: u64 = count - sent
+            let cn: u64 = if rem < BC_UPSERT_CHUNK_BLOCKS { rem } else { BC_UPSERT_CHUNK_BLOCKS }
+            let cbytes: u64 = cn * marrow.SCENE_BLOCK_BYTES
+            let sm: [u8] = sbuf.view_of_mut()
+            wire.put_u32_le(mut sm, 0u64, mod_slot)
+            wire.put_u32_le(mut sm, 4u64, id)
+            wire.put_u32_le(mut sm, 8u64, flags)
+            wire.put_u32_le(mut sm, 12u64, count.to_u32())
+            wire.put_u32_le(mut sm, 16u64, sent.to_u32())
+            wire.put_u32_le(mut sm, 20u64, cn.to_u32())
+            sys.SysC.msys_mem_copy(data_ptr + sent * marrow.SCENE_BLOCK_BYTES, mut sm[BC_UPSERT_SYNC_HDR..(BC_UPSERT_SYNC_HDR + cbytes)])
+            let sv: [u8] = sbuf.view_of()
+            let rc: i32 = rt_host_sync_call_mut(
+                b_sl[0u64], SYNC_OP_BLOCK_COLLIDER_UPSERT, sv[0u64..(BC_UPSERT_SYNC_HDR + cbytes)], mut resp)
+            if rc != 1i32 || resp[0u64] == 0u8 {
+                return bp_reply_bool(out_ptr, out_cap, false)
+            }
+            sent += cn
+        }
+        rt_block_policy_mark_slot(mut b_sl[0u64], mod_slot)
+        return bp_reply_bool(out_ptr, out_cap, true)
+    }
+    if op == marrow.OP_WW_BLOCK_COLLIDER_POSE {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 4u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il % marrow.BLOCK_COLLIDER_POSE_BYTES != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if il > 0u64 && in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let raw_count: u64 = il / marrow.BLOCK_COLLIDER_POSE_BYTES
+        let count: u64 = if raw_count < marrow.BLOCK_COLLIDER_MAX_POSES_PER_CALL { raw_count } else { marrow.BLOCK_COLLIDER_MAX_POSES_PER_CALL }
+        if count == 0u64 { return bp_bc_reply_u32(out_ptr, out_cap, 0u32) }
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) { return bp_bc_reply_u32(out_ptr, out_cap, 0u32) }
+            if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+                rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+                return bp_bc_reply_u32(out_ptr, out_cap, 0u32)
+            }
+            let dbytes: u64 = count * marrow.BLOCK_COLLIDER_POSE_BYTES
+            let raw: Vec<u8> = Vec.filled<u8>(dbytes, 0u8)
+            let rm: [u8] = raw.view_of_mut()
+            sys.SysC.msys_mem_copy(in_ptr, mut rm)
+            let rv: [u8] = raw.view_of()
+            let decoded: Vec<marrow.BlockColliderPose> = Vec.with_capacity<marrow.BlockColliderPose>(count)
+            let di: u64 = 0u64
+            while di < count {
+                if marrow.decode_block_collider_pose(rv, di * marrow.BLOCK_COLLIDER_POSE_BYTES) is .Some(p) {
+                    decoded.push(p)
+                }
+                di += 1u64
+            }
+            let accepted: u32 = marrow.sim_block_collider_pose_locked(
+                mut b_sl[0u64].sim.block_collider, mod_slot, decoded.view_of())
+            return bp_bc_reply_u32(out_ptr, out_cap, accepted)
+        }
+        if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_bc_reply_u32(out_ptr, out_cap, 0u32) }
+        rt_block_policy_flush_pending(mut b_sl[0u64])
+        let max_c: u64 = if count < BC_POSE_CHUNK { count } else { BC_POSE_CHUNK }
+        let sbuf: Vec<u8> = Vec.filled<u8>(BC_POSE_SYNC_HDR + max_c * marrow.BLOCK_COLLIDER_POSE_BYTES, 0u8)
+        let resp: [u8; 4] = [0u8; 4]
+        let total: u32 = 0u32
+        let sent: u64 = 0u64
+        while sent < count {
+            let rem: u64 = count - sent
+            let cn: u64 = if rem < BC_POSE_CHUNK { rem } else { BC_POSE_CHUNK }
+            let cbytes: u64 = cn * marrow.BLOCK_COLLIDER_POSE_BYTES
+            let sm: [u8] = sbuf.view_of_mut()
+            wire.put_u32_le(mut sm, 0u64, mod_slot)
+            wire.put_u32_le(mut sm, 4u64, cn.to_u32())
+            sys.SysC.msys_mem_copy(in_ptr + sent * marrow.BLOCK_COLLIDER_POSE_BYTES, mut sm[BC_POSE_SYNC_HDR..(BC_POSE_SYNC_HDR + cbytes)])
+            let sv: [u8] = sbuf.view_of()
+            let rc: i32 = rt_host_sync_call_mut(
+                b_sl[0u64], SYNC_OP_BLOCK_COLLIDER_POSE, sv[0u64..(BC_POSE_SYNC_HDR + cbytes)], mut resp)
+            if rc < 4i32 { break }
+            total += wire.get_u32_le(resp, 0u64)
+            sent += cn
+        }
+        return bp_bc_reply_u32(out_ptr, out_cap, total)
+    }
+    if op == marrow.OP_WW_BLOCK_COLLIDER_FREE {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != 4u64 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let id: u32 = wire.get_u32_le(req, 0u64)
+        let ok: bool = rtw_block_collider_free(mut b_sl[0u64], mod_slot, id)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_MAP_SCAN {

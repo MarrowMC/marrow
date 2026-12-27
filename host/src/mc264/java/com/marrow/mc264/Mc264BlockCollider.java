@@ -1,0 +1,2209 @@
+package com.marrow.mc264;
+
+import com.marrow.hostcore.ClientVfxCodec;
+import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.ServerPolicyCodec;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2IntMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongIterator;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+
+/**
+ * Common, dedicated-server-safe moving and rotating block-volume collision engine (#1440).
+ *
+ * <p>Serves both {@code WorldWrite.block_collider_{upsert,pose,free}} ({@link ServerPolicyCodec}
+ * {@code 910..912}) on the server and, via the client-only {@code Mc264ClientBlockCollider}
+ * helper, {@code InputWrite.block_scene_collide} on the client. Contains zero
+ * {@code net.minecraft.client.*} references and zero reflection.
+ *
+ * <p>When no volumes are posed, every entity-movement hook performs a single {@code volatile}
+ * boolean read and returns immediately with zero allocation.
+ */
+public final class Mc264BlockCollider {
+    /** Collision epsilon matching vanilla {@code VoxelShape} / {@code Player.canFallAtLeast}. */
+    static final double EPS = 1.0e-7;
+    /** Maximum absolute world X/Z coordinate accepted for a posed volume (prevents bucket overflow). */
+    static final double MAX_WORLD_XZ = 30_000_000.0;
+    /** Maximum absolute world Y coordinate accepted for a posed volume. */
+    static final double MAX_WORLD_Y = 20_000_000.0;
+    /** Maximum single-tick carry displacement in blocks before treating a pose jump as a teleport. */
+    static final double MAX_CARRY_JUMP = 64.0;
+    /** Maximum single-tick overlap push-out distance in blocks. */
+    static final double MAX_PUSH_STEP = 16.0;
+    /** Downward probe thickness in blocks for detecting entities standing on a volume before it moves. */
+    static final double STAND_PROBE_DOWN = 0.08;
+    /** Upward probe overlap in blocks for detecting entities standing on a volume before it moves. */
+    static final double STAND_PROBE_UP = 0.02;
+    /** Broadphase XZ column shift ({@code 1 << 5 == 32} blocks per column). */
+    static final int COLUMN_SHIFT = 5;
+    /** Maximum {@code 32x32} XZ column cells a single volume may occupy before going in {@code oversized}. */
+    static final int MAX_BUCKET_CELLS = 64;
+    /** Maximum candidate step-up heights evaluated per volume collision. */
+    private static final int MAX_STEP_CANDIDATES = 32;
+    /** Maximum push-out iterations when resolving multi-block overlap. */
+    private static final int MAX_PUSH_ITERS = 4;
+
+    static final double[] EMPTY_BOXES = new double[0];
+    static final double[] FULL_BLOCK_BOXES = new double[] { 0.0, 0.0, 0.0, 1.0, 1.0, 1.0 };
+
+    /** Resolves a host {@code BlockState} ID into flat {@code [minX,minY,minZ,maxX,maxY,maxZ,...]} boxes. */
+    @FunctionalInterface
+    interface ShapeResolver {
+        double[] resolve(int stateId);
+    }
+
+    private static final Object FLAG_LOCK = new Object();
+    private static volatile boolean hasAnyVolumes;
+    private static volatile boolean hasServerVolumes;
+    private static volatile boolean hasClientVolumes;
+    private static volatile WeakReference<Entity> clientTargetRef;
+
+    private static final ConcurrentHashMap<ResourceKey<Level>, Integer> CUSTOM_DIMS = new ConcurrentHashMap<>();
+
+    static final ColliderWorld SERVER = new ColliderWorld(false);
+    static final ColliderWorld CLIENT = new ColliderWorld(true);
+
+    private static final ThreadLocal<MoveScratch> MOVE_SCRATCH = ThreadLocal.withInitial(MoveScratch::new);
+
+    private static final class MoveScratch {
+        Entity entity;
+        boolean wallBlocked;
+        boolean supportedByFloor;
+        double projVx;
+        double projVz;
+        final double[] stepCandidates = new double[MAX_STEP_CANDIDATES];
+        final double[] box = new double[6];
+        final double[] baseBox = new double[6];
+        final double[] tryBox = new double[6];
+        final double[] delta = new double[3];
+        final double[] orig = new double[3];
+        final double[] velLocal = new double[3];
+        final double[] tmp = new double[3];
+        final ArrayList<Volume> hits = new ArrayList<>(8);
+
+        void clearResult() {
+            entity = null;
+            wallBlocked = false;
+            supportedByFloor = false;
+            projVx = 0.0;
+            projVz = 0.0;
+        }
+    }
+
+    private Mc264BlockCollider() {}
+
+    /** Returns {@code true} when at least one server-side volume is currently posed and tangible. */
+    public static boolean hasServerVolumes() {
+        return hasServerVolumes;
+    }
+
+    /** Returns {@code true} when at least one client-side volume is currently posed and tangible. */
+    public static boolean hasClientVolumes() {
+        return hasClientVolumes;
+    }
+
+    /** Returns {@code true} when either side currently has a posed, tangible volume. */
+    public static boolean hasAnyVolumes() {
+        return hasAnyVolumes;
+    }
+
+    static void setClientTarget(Entity localPlayer) {
+        clientTargetRef = localPlayer != null ? new WeakReference<>(localPlayer) : null;
+    }
+
+    private static boolean isClientTarget(Entity entity) {
+        WeakReference<Entity> ref = clientTargetRef;
+        return ref != null && ref.get() == entity;
+    }
+
+    private static void publishSideFlag(boolean client, boolean active) {
+        synchronized (FLAG_LOCK) {
+            if (client) {
+                hasClientVolumes = active;
+            } else {
+                hasServerVolumes = active;
+            }
+            hasAnyVolumes = hasServerVolumes || hasClientVolumes;
+        }
+    }
+
+    static long volumeKey(int slot, int id) {
+        return (((long) slot) << 32) | (id & 0xFFFF_FFFFL);
+    }
+
+    /** Packs signed 16-bit volume-local block coordinates into a collision-free 48-bit key. */
+    static long packLocalPos(int x, int y, int z) {
+        return (((long) (x & 0xFFFF)) << 32) | (((long) (y & 0xFFFF)) << 16) | (z & 0xFFFFL);
+    }
+
+    static int unpackLocalX(long key) { return (short) (key >>> 32); }
+    static int unpackLocalY(long key) { return (short) (key >>> 16); }
+    static int unpackLocalZ(long key) { return (short) key; }
+
+    static long packColumnKey(int cx, int cz) {
+        return (((long) cx) << 32) | (cz & 0xFFFF_FFFFL);
+    }
+
+    static int fastDimId(Level level) {
+        ResourceKey<Level> key = level.dimension();
+        if (key == null || Level.OVERWORLD.equals(key)) return 0;
+        if (Level.NETHER.equals(key)) return -1;
+        if (Level.END.equals(key)) return 1;
+        Integer cached = CUSTOM_DIMS.get(key);
+        if (cached != null) return cached.intValue();
+        int id = Mc264WorldIdentity.dimensionId(key);
+        CUSTOM_DIMS.putIfAbsent(key, Integer.valueOf(id));
+        return id;
+    }
+
+    /**
+     * Rotates offset {@code pos3} and pre-multiplies quaternion {@code quat4} ({@code x,y,z,w}) by
+     * a Minecraft body yaw in degrees (clockwise around {@code +Y}, matching {@code Mc264PosedBlockScene}).
+     */
+    static void applyAnchorYaw(double[] pos3, double[] quat4, float yawDeg) {
+        double rad = Math.toRadians(-yawDeg);
+        double cos = Math.cos(rad);
+        double sin = Math.sin(rad);
+        double px = pos3[0];
+        double pz = pos3[2];
+        pos3[0] = px * cos + pz * sin;
+        pos3[2] = -px * sin + pz * cos;
+
+        double half = rad * 0.5;
+        double yq = Math.sin(half);
+        double wq = Math.cos(half);
+        double qx = quat4[0];
+        double qy = quat4[1];
+        double qz = quat4[2];
+        double qw = quat4[3];
+        quat4[0] = wq * qx + yq * qz;
+        quat4[1] = wq * qy + yq * qw;
+        quat4[2] = wq * qz - yq * qx;
+        quat4[3] = wq * qw - yq * qy;
+    }
+
+    static ShapeResolver adapterShapeResolver(Mc264Adapter ad) {
+        return stateId -> {
+            if (ad == null || stateId == 0 || stateId == -1) return EMPTY_BOXES;
+            BlockState st = ad.resolveBlockStateQuiet(stateId);
+            return extractCollisionBoxes(st);
+        };
+    }
+
+    static double[] extractCollisionBoxes(BlockState st) {
+        if (st == null || st.isAir()) return EMPTY_BOXES;
+        VoxelShape shape = st.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+        if (shape == null || shape.isEmpty()) return EMPTY_BOXES;
+        if (shape == Shapes.block()) return FULL_BLOCK_BOXES;
+        List<AABB> aabbs = shape.toAabbs();
+        int n = aabbs.size();
+        if (n == 0) return EMPTY_BOXES;
+        if (n == 1) {
+            AABB b = aabbs.get(0);
+            if (b.minX == 0.0 && b.minY == 0.0 && b.minZ == 0.0
+                && b.maxX == 1.0 && b.maxY == 1.0 && b.maxZ == 1.0) {
+                return FULL_BLOCK_BOXES;
+            }
+        }
+        double[] out = new double[n * 6];
+        for (int i = 0; i < n; i++) {
+            AABB b = aabbs.get(i);
+            int o = i * 6;
+            out[o] = b.minX;
+            out[o + 1] = b.minY;
+            out[o + 2] = b.minZ;
+            out[o + 3] = b.maxX;
+            out[o + 4] = b.maxY;
+            out[o + 5] = b.maxZ;
+        }
+        return out;
+    }
+
+    // ---- Bytecode hook entry points (Mc264Hooks) ----
+
+    /**
+     * {@code tailFilterReturn} on {@code Entity.collide(Vec3)} (and post-filter on non-null
+     * {@code EntityMoves.collide} returns). Shortens {@code vanillaResult} against active volumes.
+     */
+    public static Vec3 filterCollide(Vec3 vanillaResult, Entity entity, Vec3 requested) {
+        if (!hasAnyVolumes || entity == null || vanillaResult == null || requested == null) {
+            return vanillaResult;
+        }
+        if (entity.noPhysics || entity.isSpectator() || entity.isRemoved()) {
+            return vanillaResult;
+        }
+        Level level = entity.level();
+        if (level == null) {
+            return vanillaResult;
+        }
+        boolean client = level.isClientSide();
+        if (client) {
+            if (!hasClientVolumes || !isClientTarget(entity)) return vanillaResult;
+        } else {
+            if (!hasServerVolumes) return vanillaResult;
+        }
+        if (vanillaResult.lengthSqr() == 0.0 && requested.lengthSqr() == 0.0) {
+            return vanillaResult;
+        }
+        ColliderWorld world = client ? CLIENT : SERVER;
+        return world.collideEntity(entity, fastDimId(level), requested, vanillaResult);
+    }
+
+    /**
+     * {@code tail} hook on {@code Entity.move(MoverType, Vec3)}. Preserves tangential horizontal
+     * velocity along rotated volume walls and sets {@code onGround} / resets {@code fallDistance}
+     * when supported by a volume floor.
+     */
+    public static void onAfterMove(Entity entity) {
+        if (!hasAnyVolumes || entity == null) {
+            return;
+        }
+        MoveScratch s = MOVE_SCRATCH.get();
+        if (s.entity != entity) {
+            return;
+        }
+        boolean wall = s.wallBlocked;
+        boolean floor = s.supportedByFloor;
+        double pvx = s.projVx;
+        double pvz = s.projVz;
+        s.clearResult();
+        if (entity.noPhysics || entity.isSpectator() || entity.isRemoved()) {
+            return;
+        }
+        Vec3 cur = entity.getDeltaMovement();
+        if (wall) {
+            double ny = (floor && cur.y < 0.0) ? 0.0 : cur.y;
+            if (Double.isFinite(pvx) && Double.isFinite(pvz) && Double.isFinite(ny)) {
+                entity.setDeltaMovement(pvx, ny, pvz);
+            }
+        } else if (floor && cur.y < 0.0) {
+            entity.setDeltaMovement(cur.x, 0.0, cur.z);
+        }
+        if (floor) {
+            entity.verticalCollision = true;
+            entity.verticalCollisionBelow = true;
+            entity.setOnGround(true);
+            entity.resetFallDistance();
+        }
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code Player.canFallAtLeast(double, double, double)} so
+     * sneaking stops at the edge of a moving or rotated volume.
+     */
+    public static boolean filterCanFallAtLeast(
+        boolean vanillaCanFall,
+        Player player,
+        double dx,
+        double dz,
+        double depth
+    ) {
+        if (!vanillaCanFall || !hasAnyVolumes || player == null) {
+            return vanillaCanFall;
+        }
+        if (player.noPhysics || player.isSpectator() || player.isRemoved()) {
+            return vanillaCanFall;
+        }
+        Level level = player.level();
+        if (level == null) {
+            return vanillaCanFall;
+        }
+        boolean client = level.isClientSide();
+        if (client) {
+            if (!hasClientVolumes || !isClientTarget(player)) return vanillaCanFall;
+        } else {
+            if (!hasServerVolumes) return vanillaCanFall;
+        }
+        AABB bb = player.getBoundingBox();
+        double minX = bb.minX + EPS + dx;
+        double minY = bb.minY - depth - EPS;
+        double minZ = bb.minZ + EPS + dz;
+        double maxX = bb.maxX - EPS + dx;
+        double maxY = bb.minY;
+        double maxZ = bb.maxZ - EPS + dz;
+        if (!(minX < maxX && minY < maxY && minZ < maxZ)) {
+            return vanillaCanFall;
+        }
+        ColliderWorld world = client ? CLIENT : SERVER;
+        return !world.intersectsAny(player, fastDimId(level), minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code ServerGamePacketListenerImpl.noBlocksAround(Entity)} so
+     * players standing on a server-side volume are not kicked for flying.
+     */
+    public static boolean filterNoBlocksAround(boolean vanillaNoBlocks, Entity entity) {
+        if (!vanillaNoBlocks || !hasServerVolumes || entity == null) {
+            return vanillaNoBlocks;
+        }
+        if (entity.noPhysics || entity.isSpectator() || entity.isRemoved()) {
+            return vanillaNoBlocks;
+        }
+        Level level = entity.level();
+        if (level == null || level.isClientSide()) {
+            return vanillaNoBlocks;
+        }
+        AABB bb = entity.getBoundingBox();
+        double minX = bb.minX - 0.0625;
+        double minY = bb.minY - 0.0625 - 0.55;
+        double minZ = bb.minZ - 0.0625;
+        double maxX = bb.maxX + 0.0625;
+        double maxY = bb.maxY + 0.0625;
+        double maxZ = bb.maxZ + 0.0625;
+        return !SERVER.intersectsAny(entity, fastDimId(level), minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    // ---- Server sync-op handlers (ServerPolicyCodec 910..912) ----
+
+    static int hcUpsert(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < ServerPolicyCodec.BLOCK_COLLIDER_UPSERT_HDR_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        int id = HostCallCodec.getLe32(in, 4);
+        int flags = HostCallCodec.getLe32(in, 8);
+        int totalCount = HostCallCodec.getLe32(in, 12);
+        int offset = HostCallCodec.getLe32(in, 16);
+        int chunkCount = HostCallCodec.getLe32(in, 20);
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || id == 0
+            || !ServerPolicyCodec.isValidColliderUpsertFlags(flags)
+            || totalCount < 0 || totalCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS
+            || offset < 0 || chunkCount < 0
+            || chunkCount > ServerPolicyCodec.BLOCK_COLLIDER_UPSERT_CHUNK_BLOCKS
+            || offset > totalCount - chunkCount
+            || inLen != ServerPolicyCodec.BLOCK_COLLIDER_UPSERT_HDR_BYTES + chunkCount * ClientVfxCodec.SCENE_BLOCK_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return 1;
+        }
+        boolean ok = SERVER.upsertChunk(
+            slot, id, flags, totalCount, offset, chunkCount,
+            in, ServerPolicyCodec.BLOCK_COLLIDER_UPSERT_HDR_BYTES,
+            adapterShapeResolver(ad));
+        out[0] = (byte) (ok ? 1 : 0);
+        return 1;
+    }
+
+    static int hcPose(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < ServerPolicyCodec.BLOCK_COLLIDER_POSE_HDR_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 4 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        int count = HostCallCodec.getLe32(in, 4);
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || count < 0 || count > ServerPolicyCodec.BLOCK_COLLIDER_POSE_CHUNK
+            || inLen != ServerPolicyCodec.BLOCK_COLLIDER_POSE_HDR_BYTES + count * ServerPolicyCodec.BLOCK_COLLIDER_POSE_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        HostCallCodec.putLe32(out, 0, 0);
+        if (ad == null || ad.isServerStoppingOrStopped() || count == 0) {
+            return 4;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return 4;
+        }
+        int accepted = 0;
+        double[] pos3 = new double[3];
+        double[] quat4 = new double[4];
+        for (int i = 0; i < count; i++) {
+            int off = ServerPolicyCodec.BLOCK_COLLIDER_POSE_HDR_BYTES + i * ServerPolicyCodec.BLOCK_COLLIDER_POSE_BYTES;
+            int id = HostCallCodec.getLe32(in, off);
+            int flags = HostCallCodec.getLe32(in, off + 4);
+            int dim = HostCallCodec.getLe32(in, off + 8);
+            double px = Double.longBitsToDouble(HostCallCodec.getLe64(in, off + 12));
+            double py = Double.longBitsToDouble(HostCallCodec.getLe64(in, off + 20));
+            double pz = Double.longBitsToDouble(HostCallCodec.getLe64(in, off + 28));
+            float pivX = Float.intBitsToFloat(HostCallCodec.getLe32(in, off + 36));
+            float pivY = Float.intBitsToFloat(HostCallCodec.getLe32(in, off + 40));
+            float pivZ = Float.intBitsToFloat(HostCallCodec.getLe32(in, off + 44));
+            float qx = Float.intBitsToFloat(HostCallCodec.getLe32(in, off + 48));
+            float qy = Float.intBitsToFloat(HostCallCodec.getLe32(in, off + 52));
+            float qz = Float.intBitsToFloat(HostCallCodec.getLe32(in, off + 56));
+            float qw = Float.intBitsToFloat(HostCallCodec.getLe32(in, off + 60));
+            float scale = Float.intBitsToFloat(HostCallCodec.getLe32(in, off + 64));
+            long anchorBits = HostCallCodec.getLe64(in, off + 68);
+
+            if (!isValidRawPose(id, flags, px, py, pz, pivX, pivY, pivZ, qx, qy, qz, qw, scale, anchorBits)) {
+                continue;
+            }
+            if (!SERVER.hasVolume(slot, id)) {
+                continue;
+            }
+            ServerLevel level = ad.levelForDim(dim);
+            if (level == null) {
+                continue;
+            }
+            pos3[0] = px;
+            pos3[1] = py;
+            pos3[2] = pz;
+            quat4[0] = qx;
+            quat4[1] = qy;
+            quat4[2] = qz;
+            quat4[3] = qw;
+            Entity anchor = null;
+            if ((flags & ServerPolicyCodec.COLLIDER_POSE_ANCHORED) != 0) {
+                anchor = ad.resolveTargetEntity(srv, anchorBits, (int) anchorBits);
+                if (anchor == null || anchor.isRemoved() || anchor.level() != level) {
+                    continue;
+                }
+                if ((flags & ServerPolicyCodec.COLLIDER_POSE_ANCHOR_TURN) != 0) {
+                    applyAnchorYaw(pos3, quat4, anchor.getPreciseBodyRotation(1.0f));
+                }
+                pos3[0] += anchor.getX();
+                pos3[1] += anchor.getY();
+                pos3[2] += anchor.getZ();
+            }
+            Pose newPose = Pose.create(
+                dim, flags, pos3[0], pos3[1], pos3[2],
+                pivX, pivY, pivZ,
+                quat4[0], quat4[1], quat4[2], quat4[3],
+                scale, anchor);
+            if (newPose == null) {
+                continue;
+            }
+            PoseTransition tr = SERVER.applyPose(slot, id, newPose);
+            if (tr == null) {
+                continue;
+            }
+            accepted++;
+            if (tr.shouldCarry()) {
+                carryAndPushServer(level, tr);
+            }
+        }
+        HostCallCodec.putLe32(out, 0, accepted);
+        return 4;
+    }
+
+    static int hcFree(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.BLOCK_COLLIDER_FREE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        int id = HostCallCodec.getLe32(in, 4);
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return 1;
+        }
+        boolean ok = id == 0 ? (SERVER.clearSlot(slot) > 0) : SERVER.freeVolume(volumeKey(slot, id));
+        out[0] = (byte) (ok ? 1 : 0);
+        return 1;
+    }
+
+    /** Thread-safely clears all server-side volumes and staged uploads owned by {@code slot}. */
+    public static int clearServerSlot(int slot) {
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) return 0;
+        return SERVER.clearSlot(slot);
+    }
+
+    /** Thread-safely clears all server-side volumes, staged uploads, and cached dimension IDs. */
+    public static void resetServer() {
+        SERVER.reset();
+        CUSTOM_DIMS.clear();
+        MOVE_SCRATCH.get().clearResult();
+    }
+
+    /** Thread-safely clears all client-side volumes and clears the tracked local-player reference. */
+    static void resetClient() {
+        CLIENT.reset();
+        clientTargetRef = null;
+        MOVE_SCRATCH.get().clearResult();
+    }
+
+    static boolean isValidRawPose(
+        int id,
+        int flags,
+        double px, double py, double pz,
+        float pivX, float pivY, float pivZ,
+        float qx, float qy, float qz, float qw,
+        float scale,
+        long anchorBits
+    ) {
+        if (id == 0) return false;
+        if (!ServerPolicyCodec.isValidColliderPoseFlags(flags, anchorBits)) return false;
+        if (!Double.isFinite(px) || !Double.isFinite(py) || !Double.isFinite(pz)) return false;
+        if (!Float.isFinite(pivX) || !Float.isFinite(pivY) || !Float.isFinite(pivZ)) return false;
+        if (!Float.isFinite(scale) || scale <= 0.0f || scale > ServerPolicyCodec.BLOCK_COLLIDER_MAX_SCALE) {
+            return false;
+        }
+        return ClientVfxCodec.isValidUnitQuaternion(qx, qy, qz, qw);
+    }
+
+    // ---- Carrying and pushing ----
+
+    private static void carryAndPushServer(ServerLevel level, PoseTransition tr) {
+        AABB swept = tr.sweptWorldBox();
+        if (swept == null) return;
+        List<Entity> candidates = level.getEntities((Entity) null, swept, e ->
+            e != null
+                && !(e instanceof ServerPlayer)
+                && !e.isRemoved()
+                && !e.noPhysics
+                && !e.isSpectator()
+                && !e.isPassenger()
+                && !tr.newPose.isIgnoredEntity(e));
+        for (int i = 0; i < candidates.size(); i++) {
+            carryAndPushEntity(candidates.get(i), tr);
+        }
+    }
+
+    /**
+     * Carries {@code entity} if it stood on {@code tr.oldPose} and pushes it out of any overlap
+     * with {@code tr.newPose}. Used for non-player entities on the server and the local player on
+     * the client.
+     */
+    static void carryAndPushEntity(Entity entity, PoseTransition tr) {
+        if (entity == null || entity.isRemoved() || entity.noPhysics || entity.isSpectator() || entity.isPassenger()) {
+            return;
+        }
+        if (tr == null || !tr.shouldCarry() || tr.newPose.isIgnoredEntity(entity)) {
+            return;
+        }
+        VolumeGeometry geom = tr.geom;
+        Pose oldPose = tr.oldPose;
+        Pose newPose = tr.newPose;
+        AABB bb = entity.getBoundingBox();
+        Level level = entity.level();
+
+        // 1. Carry if standing on the volume at oldPose.
+        if (isStandingOn(geom, oldPose, bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ)) {
+            double[] tmp = new double[3];
+            double ex = entity.getX();
+            double ey = entity.getY();
+            double ez = entity.getZ();
+            oldPose.worldToLocal(ex, ey, ez, tmp);
+            newPose.localToWorld(tmp[0], tmp[1], tmp[2], tmp);
+            double dx = tmp[0] - ex;
+            double dy = tmp[1] - ey;
+            double dz = tmp[2] - ez;
+            if (Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
+                && dx * dx + dy * dy + dz * dz <= MAX_CARRY_JUMP * MAX_CARRY_JUMP) {
+                if (dx != 0.0 || dy != 0.0 || dz != 0.0) {
+                    Vec3 applied = collideAgainstWorld(entity, level, dx, dy, dz);
+                    entity.setPos(ex + applied.x, ey + applied.y, ez + applied.z);
+                    bb = entity.getBoundingBox();
+                }
+                float dYaw = computeCarryYawDelta(oldPose, newPose, entity.getYRot());
+                if (Float.isFinite(dYaw) && Math.abs(dYaw) > 1.0e-5f) {
+                    entity.setYRot(entity.getYRot() + dYaw);
+                    entity.setYHeadRot(entity.getYHeadRot() + dYaw);
+                }
+                entity.setOnGround(true);
+                entity.resetFallDistance();
+            }
+        }
+
+        // 2. Push out if overlapping the volume at newPose.
+        double[] pushWorld = computePushOutWorld(geom, newPose, bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ);
+        if (pushWorld != null) {
+            double px = pushWorld[0];
+            double py = pushWorld[1];
+            double pz = pushWorld[2];
+            Vec3 applied = collideAgainstWorld(entity, level, px, py, pz);
+            if (applied.lengthSqr() > 0.0) {
+                entity.setPos(entity.getX() + applied.x, entity.getY() + applied.y, entity.getZ() + applied.z);
+                if (pushWorld[3] > 0.0 && applied.y >= 0.0) {
+                    entity.setOnGround(true);
+                    entity.resetFallDistance();
+                }
+            }
+        }
+    }
+
+    private static Vec3 collideAgainstWorld(Entity entity, Level level, double dx, double dy, double dz) {
+        Vec3 delta = new Vec3(dx, dy, dz);
+        if (level == null) return delta;
+        return Entity.collideBoundingBox(entity, delta, entity.getBoundingBox(), level, List.of());
+    }
+
+    static boolean isStandingOn(
+        VolumeGeometry geom,
+        Pose pose,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ
+    ) {
+        if (geom == null || !geom.hasSolid || pose == null || pose.intangible) return false;
+        double inset = 1.0e-4;
+        double px0 = minX + inset;
+        double pz0 = minZ + inset;
+        double px1 = maxX - inset;
+        double pz1 = maxZ - inset;
+        if (px0 >= px1 || pz0 >= pz1) {
+            px0 = minX;
+            pz0 = minZ;
+            px1 = maxX;
+            pz1 = maxZ;
+        }
+        double[] lb = new double[6];
+        if (!pose.toLocalBox(px0, minY - STAND_PROBE_DOWN, pz0, px1, Math.min(maxY, minY + STAND_PROBE_UP), pz1, lb)) {
+            return false;
+        }
+        return geom.intersectsLocalBox(lb);
+    }
+
+    /** Computes the wrapped Minecraft yaw delta (degrees) induced by moving from {@code oldPose} to {@code newPose}. */
+    static float computeCarryYawDelta(Pose oldPose, Pose newPose, float currentYawDeg) {
+        double rad = Math.toRadians(currentYawDeg);
+        double fx = -Math.sin(rad);
+        double fz = Math.cos(rad);
+        // Rotate world horizontal forward into oldPose local space (R_old^T * f).
+        double lx = oldPose.r00 * fx + oldPose.r20 * fz;
+        double ly = oldPose.r01 * fx + oldPose.r21 * fz;
+        double lz = oldPose.r02 * fx + oldPose.r22 * fz;
+        // Rotate back into world space using newPose (R_new * l).
+        double nx = newPose.r00 * lx + newPose.r01 * ly + newPose.r02 * lz;
+        double nz = newPose.r20 * lx + newPose.r21 * ly + newPose.r22 * lz;
+        if (nx * nx + nz * nz < 1.0e-8) {
+            return 0.0f;
+        }
+        double newYaw = Math.toDegrees(Math.atan2(-nx, nz));
+        float d = (float) (newYaw - currentYawDeg) % 360.0f;
+        if (d >= 180.0f) d -= 360.0f;
+        if (d < -180.0f) d += 360.0f;
+        return d;
+    }
+
+    /**
+     * Computes a world-space minimum-translation push-out vector {@code [px, py, pz, pushedUpFlag]}
+     * if the world AABB overlaps any solid block of {@code geom} at {@code pose}, else {@code null}.
+     */
+    static double[] computePushOutWorld(
+        VolumeGeometry geom,
+        Pose pose,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ
+    ) {
+        if (geom == null || !geom.hasSolid || pose == null || pose.intangible) return null;
+        double[] lb = new double[6];
+        if (!pose.toLocalBox(minX, minY, minZ, maxX, maxY, maxZ, lb)) return null;
+        double[] totalLocal = new double[3];
+        double[] step = new double[3];
+        boolean moved = false;
+        boolean pushedUp = false;
+        for (int iter = 0; iter < MAX_PUSH_ITERS; iter++) {
+            if (!geom.computeMinPushLocal(lb, pose.upAxis, pose.upSign, step)) {
+                break;
+            }
+            lb[0] += step[0];
+            lb[1] += step[1];
+            lb[2] += step[2];
+            lb[3] += step[0];
+            lb[4] += step[1];
+            lb[5] += step[2];
+            totalLocal[0] += step[0];
+            totalLocal[1] += step[1];
+            totalLocal[2] += step[2];
+            if (step[pose.upAxis] * pose.upSign > 0.0) {
+                pushedUp = true;
+            }
+            moved = true;
+        }
+        if (!moved) return null;
+        double[] w = new double[4];
+        pose.localVecToWorld(totalLocal[0], totalLocal[1], totalLocal[2], w);
+        if (!Double.isFinite(w[0]) || !Double.isFinite(w[1]) || !Double.isFinite(w[2])) {
+            return null;
+        }
+        double lenSq = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        if (lenSq <= 0.0) return null;
+        if (lenSq > MAX_PUSH_STEP * MAX_PUSH_STEP) {
+            double k = MAX_PUSH_STEP / Math.sqrt(lenSq);
+            w[0] *= k;
+            w[1] *= k;
+            w[2] *= k;
+        }
+        w[3] = pushedUp ? 1.0 : 0.0;
+        return w;
+    }
+
+    // ---- Immutable Pose ----
+
+    static final class Pose {
+        final int dim;
+        final int flags;
+        final boolean teleport;
+        final boolean intangible;
+        final double posX, posY, posZ;
+        final double pivX, pivY, pivZ;
+        final double qx, qy, qz, qw;
+        final double scale;
+        final double invScale;
+        final double r00, r01, r02;
+        final double r10, r11, r12;
+        final double r20, r21, r22;
+        /** Dominant local axis aligned with world {@code +Y}: {@code 0=X, 1=Y, 2=Z}. */
+        final int upAxis;
+        /** {@code +1} if {@code +upAxis} faces world {@code +Y}, else {@code -1}. */
+        final int upSign;
+        final int hAxisA;
+        final int hAxisB;
+        final WeakReference<Entity> anchorRef;
+        final int anchorEntityId;
+
+        private Pose(
+            int dim, int flags,
+            double posX, double posY, double posZ,
+            double pivX, double pivY, double pivZ,
+            double qx, double qy, double qz, double qw,
+            double scale, double invScale,
+            Entity anchor
+        ) {
+            this.dim = dim;
+            this.flags = flags;
+            this.teleport = (flags & ServerPolicyCodec.COLLIDER_POSE_TELEPORT) != 0;
+            this.intangible = (flags & ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE) != 0;
+            this.posX = posX;
+            this.posY = posY;
+            this.posZ = posZ;
+            this.pivX = pivX;
+            this.pivY = pivY;
+            this.pivZ = pivZ;
+            this.qx = qx;
+            this.qy = qy;
+            this.qz = qz;
+            this.qw = qw;
+            this.scale = scale;
+            this.invScale = invScale;
+            this.r00 = 1.0 - 2.0 * (qy * qy + qz * qz);
+            this.r01 = 2.0 * (qx * qy - qz * qw);
+            this.r02 = 2.0 * (qx * qz + qy * qw);
+            this.r10 = 2.0 * (qx * qy + qz * qw);
+            this.r11 = 1.0 - 2.0 * (qx * qx + qz * qz);
+            this.r12 = 2.0 * (qy * qz - qx * qw);
+            this.r20 = 2.0 * (qx * qz - qy * qw);
+            this.r21 = 2.0 * (qy * qz + qx * qw);
+            this.r22 = 1.0 - 2.0 * (qx * qx + qy * qy);
+            // Local direction of world +Y is row 1 of R (R^T * (0, 1, 0)).
+            double ax = Math.abs(r10);
+            double ay = Math.abs(r11);
+            double az = Math.abs(r12);
+            if (ay >= ax && ay >= az) {
+                this.upAxis = 1;
+                this.upSign = r11 >= 0.0 ? 1 : -1;
+                this.hAxisA = 0;
+                this.hAxisB = 2;
+            } else if (ax >= az) {
+                this.upAxis = 0;
+                this.upSign = r10 >= 0.0 ? 1 : -1;
+                this.hAxisA = 1;
+                this.hAxisB = 2;
+            } else {
+                this.upAxis = 2;
+                this.upSign = r12 >= 0.0 ? 1 : -1;
+                this.hAxisA = 0;
+                this.hAxisB = 1;
+            }
+            this.anchorRef = anchor != null ? new WeakReference<>(anchor) : null;
+            this.anchorEntityId = anchor != null ? anchor.getId() : 0;
+        }
+
+        static Pose create(
+            int dim, int flags,
+            double posX, double posY, double posZ,
+            double pivX, double pivY, double pivZ,
+            double qx, double qy, double qz, double qw,
+            double scale,
+            Entity anchor
+        ) {
+            if (!Double.isFinite(posX) || !Double.isFinite(posY) || !Double.isFinite(posZ)) return null;
+            if (Math.abs(posX) > MAX_WORLD_XZ || Math.abs(posZ) > MAX_WORLD_XZ || Math.abs(posY) > MAX_WORLD_Y) {
+                return null;
+            }
+            if (!Double.isFinite(pivX) || !Double.isFinite(pivY) || !Double.isFinite(pivZ)) return null;
+            if (!Double.isFinite(scale) || scale <= 0.0 || scale > ServerPolicyCodec.BLOCK_COLLIDER_MAX_SCALE) {
+                return null;
+            }
+            double invScale = 1.0 / scale;
+            if (!Double.isFinite(invScale)) return null;
+            double lenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+            if (!Double.isFinite(lenSq) || lenSq <= 0.0) return null;
+            double invQ = 1.0 / Math.sqrt(lenSq);
+            return new Pose(
+                dim, flags, posX, posY, posZ, pivX, pivY, pivZ,
+                qx * invQ, qy * invQ, qz * invQ, qw * invQ,
+                scale, invScale, anchor);
+        }
+
+        boolean sameTransform(Pose o) {
+            return o != null
+                && dim == o.dim
+                && posX == o.posX && posY == o.posY && posZ == o.posZ
+                && pivX == o.pivX && pivY == o.pivY && pivZ == o.pivZ
+                && qx == o.qx && qy == o.qy && qz == o.qz && qw == o.qw
+                && scale == o.scale;
+        }
+
+        boolean isIgnoredEntity(Entity entity) {
+            if (entity == null || anchorRef == null) return false;
+            Entity anchor = anchorRef.get();
+            if (anchor == null) {
+                return entity.getId() == anchorEntityId;
+            }
+            return entity == anchor
+                || entity.getRootVehicle() == anchor.getRootVehicle()
+                || entity.isPassengerOfSameVehicle(anchor);
+        }
+
+        void worldToLocal(double wx, double wy, double wz, double[] out) {
+            double dx = wx - posX;
+            double dy = wy - posY;
+            double dz = wz - posZ;
+            out[0] = pivX + (r00 * dx + r10 * dy + r20 * dz) * invScale;
+            out[1] = pivY + (r01 * dx + r11 * dy + r21 * dz) * invScale;
+            out[2] = pivZ + (r02 * dx + r12 * dy + r22 * dz) * invScale;
+        }
+
+        void localToWorld(double lx, double ly, double lz, double[] out) {
+            double dx = (lx - pivX) * scale;
+            double dy = (ly - pivY) * scale;
+            double dz = (lz - pivZ) * scale;
+            out[0] = posX + r00 * dx + r01 * dy + r02 * dz;
+            out[1] = posY + r10 * dx + r11 * dy + r12 * dz;
+            out[2] = posZ + r20 * dx + r21 * dy + r22 * dz;
+        }
+
+        void worldVecToLocal(double vx, double vy, double vz, double[] out) {
+            out[0] = (r00 * vx + r10 * vy + r20 * vz) * invScale;
+            out[1] = (r01 * vx + r11 * vy + r21 * vz) * invScale;
+            out[2] = (r02 * vx + r12 * vy + r22 * vz) * invScale;
+        }
+
+        void localVecToWorld(double vx, double vy, double vz, double[] out) {
+            out[0] = (r00 * vx + r01 * vy + r02 * vz) * scale;
+            out[1] = (r10 * vx + r11 * vy + r12 * vz) * scale;
+            out[2] = (r20 * vx + r21 * vy + r22 * vz) * scale;
+        }
+
+        /**
+         * Maps a world-space entity/probe AABB into a volume-aligned local AABB anchored at the
+         * bottom center {@code (cx, minY, cz)} so floors stay flat, seams never catch, and
+         * sideways/rotated volumes remain walkable along their dominant {@code upAxis}.
+         */
+        boolean toLocalBox(
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double[] out6
+        ) {
+            double cx = 0.5 * (minX + maxX);
+            double cz = 0.5 * (minZ + maxZ);
+            double hw = 0.5 * Math.max(maxX - minX, maxZ - minZ) * invScale;
+            double h = (maxY - minY) * invScale;
+            double dx = cx - posX;
+            double dy = minY - posY;
+            double dz = cz - posZ;
+            double fx = pivX + (r00 * dx + r10 * dy + r20 * dz) * invScale;
+            double fy = pivY + (r01 * dx + r11 * dy + r21 * dz) * invScale;
+            double fz = pivZ + (r02 * dx + r12 * dy + r22 * dz) * invScale;
+            if (!Double.isFinite(fx) || !Double.isFinite(fy) || !Double.isFinite(fz)
+                || !Double.isFinite(hw) || !Double.isFinite(h)) {
+                return false;
+            }
+            if (upAxis == 1) {
+                out6[0] = fx - hw; out6[3] = fx + hw;
+                out6[2] = fz - hw; out6[5] = fz + hw;
+                if (upSign > 0) { out6[1] = fy; out6[4] = fy + h; }
+                else { out6[1] = fy - h; out6[4] = fy; }
+            } else if (upAxis == 0) {
+                out6[1] = fy - hw; out6[4] = fy + hw;
+                out6[2] = fz - hw; out6[5] = fz + hw;
+                if (upSign > 0) { out6[0] = fx; out6[3] = fx + h; }
+                else { out6[0] = fx - h; out6[3] = fx; }
+            } else {
+                out6[0] = fx - hw; out6[3] = fx + hw;
+                out6[1] = fy - hw; out6[4] = fy + hw;
+                if (upSign > 0) { out6[2] = fz; out6[5] = fz + h; }
+                else { out6[2] = fz - h; out6[5] = fz; }
+            }
+            return true;
+        }
+
+        /** Computes the tight world-space AABB enclosing {@code geom}'s local solid bounds. */
+        boolean computeWorldBounds(VolumeGeometry geom, double[] out6) {
+            double lcx = 0.5 * (geom.minX + geom.maxX) - pivX;
+            double lcy = 0.5 * (geom.minY + geom.maxY) - pivY;
+            double lcz = 0.5 * (geom.minZ + geom.maxZ) - pivZ;
+            double lhx = 0.5 * (geom.maxX - geom.minX) * scale;
+            double lhy = 0.5 * (geom.maxY - geom.minY) * scale;
+            double lhz = 0.5 * (geom.maxZ - geom.minZ) * scale;
+            double wcx = posX + (r00 * lcx + r01 * lcy + r02 * lcz) * scale;
+            double wcy = posY + (r10 * lcx + r11 * lcy + r12 * lcz) * scale;
+            double wcz = posZ + (r20 * lcx + r21 * lcy + r22 * lcz) * scale;
+            double whx = Math.abs(r00) * lhx + Math.abs(r01) * lhy + Math.abs(r02) * lhz;
+            double why = Math.abs(r10) * lhx + Math.abs(r11) * lhy + Math.abs(r12) * lhz;
+            double whz = Math.abs(r20) * lhx + Math.abs(r21) * lhy + Math.abs(r22) * lhz;
+            out6[0] = wcx - whx;
+            out6[1] = wcy - why;
+            out6[2] = wcz - whz;
+            out6[3] = wcx + whx;
+            out6[4] = wcy + why;
+            out6[5] = wcz + whz;
+            return Double.isFinite(out6[0]) && Double.isFinite(out6[1]) && Double.isFinite(out6[2])
+                && Double.isFinite(out6[3]) && Double.isFinite(out6[4]) && Double.isFinite(out6[5]);
+        }
+    }
+
+    /** Snapshot returned by {@link ColliderWorld#applyPose} for carrying/pushing outside the lock. */
+    static final class PoseTransition {
+        final VolumeGeometry geom;
+        final Pose oldPose;
+        final Pose newPose;
+        final double[] oldBounds;
+        final double[] newBounds;
+
+        PoseTransition(VolumeGeometry geom, Pose oldPose, Pose newPose, double[] oldBounds, double[] newBounds) {
+            this.geom = geom;
+            this.oldPose = oldPose;
+            this.newPose = newPose;
+            this.oldBounds = oldBounds;
+            this.newBounds = newBounds;
+        }
+
+        boolean shouldCarry() {
+            if (geom == null || !geom.hasSolid || oldPose == null || newPose == null) return false;
+            if (oldPose.intangible || newPose.intangible || newPose.teleport) return false;
+            if (oldPose.dim != newPose.dim || oldPose.sameTransform(newPose)) return false;
+            if (oldBounds == null || newBounds == null) return false;
+            double dx = newPose.posX - oldPose.posX;
+            double dy = newPose.posY - oldPose.posY;
+            double dz = newPose.posZ - oldPose.posZ;
+            return Double.isFinite(dx) && Double.isFinite(dy) && Double.isFinite(dz)
+                && dx * dx + dy * dy + dz * dz <= MAX_CARRY_JUMP * MAX_CARRY_JUMP;
+        }
+
+        AABB sweptWorldBox() {
+            if (oldBounds == null || newBounds == null) return null;
+            double pad = 0.5;
+            return new AABB(
+                Math.min(oldBounds[0], newBounds[0]) - pad,
+                Math.min(oldBounds[1], newBounds[1]) - pad,
+                Math.min(oldBounds[2], newBounds[2]) - pad,
+                Math.max(oldBounds[3], newBounds[3]) + pad,
+                Math.max(oldBounds[4], newBounds[4]) + pad,
+                Math.max(oldBounds[5], newBounds[5]) + pad
+            );
+        }
+    }
+
+    // ---- Immutable VolumeGeometry ----
+
+    static final class VolumeGeometry {
+        static final VolumeGeometry EMPTY = new VolumeGeometry(
+            new Long2IntOpenHashMap(0), new Int2ObjectOpenHashMap<>(0),
+            false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+        final Long2IntOpenHashMap solidBlocks;
+        final Int2ObjectOpenHashMap<double[]> shapes;
+        final boolean hasSolid;
+        final int bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ;
+        final double minX, minY, minZ, maxX, maxY, maxZ;
+
+        private VolumeGeometry(
+            Long2IntOpenHashMap solidBlocks,
+            Int2ObjectOpenHashMap<double[]> shapes,
+            boolean hasSolid,
+            int bMinX, int bMinY, int bMinZ, int bMaxX, int bMaxY, int bMaxZ,
+            double minX, double minY, double minZ, double maxX, double maxY, double maxZ
+        ) {
+            this.solidBlocks = solidBlocks;
+            this.shapes = shapes;
+            this.hasSolid = hasSolid;
+            this.bMinX = bMinX;
+            this.bMinY = bMinY;
+            this.bMinZ = bMinZ;
+            this.bMaxX = bMaxX;
+            this.bMaxY = bMaxY;
+            this.bMaxZ = bMaxZ;
+            this.minX = minX;
+            this.minY = minY;
+            this.minZ = minZ;
+            this.maxX = maxX;
+            this.maxY = maxY;
+            this.maxZ = maxZ;
+        }
+
+        static VolumeGeometry buildFromArrays(
+            int count, short[] xs, short[] ys, short[] zs, int[] stateIds, ShapeResolver resolver
+        ) {
+            if (count <= 0) return EMPTY;
+            Long2IntOpenHashMap posToState = new Long2IntOpenHashMap(Math.max(16, count));
+            posToState.defaultReturnValue(0);
+            for (int i = 0; i < count; i++) {
+                int sid = stateIds[i];
+                long key = packLocalPos(xs[i], ys[i], zs[i]);
+                if (sid == 0) {
+                    posToState.remove(key);
+                } else {
+                    posToState.put(key, sid);
+                }
+            }
+            return buildFromMap(posToState, resolver);
+        }
+
+        static VolumeGeometry buildFromMap(Long2IntOpenHashMap rawBlocks, ShapeResolver resolver) {
+            if (rawBlocks.isEmpty()) return EMPTY;
+            Int2ObjectOpenHashMap<double[]> shapes = new Int2ObjectOpenHashMap<>();
+            Long2IntOpenHashMap solid = new Long2IntOpenHashMap(rawBlocks.size());
+            solid.defaultReturnValue(0);
+            boolean any = false;
+            int bx0 = Integer.MAX_VALUE, by0 = Integer.MAX_VALUE, bz0 = Integer.MAX_VALUE;
+            int bx1 = Integer.MIN_VALUE, by1 = Integer.MIN_VALUE, bz1 = Integer.MIN_VALUE;
+            double x0 = Double.POSITIVE_INFINITY, y0 = Double.POSITIVE_INFINITY, z0 = Double.POSITIVE_INFINITY;
+            double x1 = Double.NEGATIVE_INFINITY, y1 = Double.NEGATIVE_INFINITY, z1 = Double.NEGATIVE_INFINITY;
+
+            ObjectIterator<Long2IntMap.Entry> it = rawBlocks.long2IntEntrySet().fastIterator();
+            while (it.hasNext()) {
+                Long2IntMap.Entry e = it.next();
+                int sid = e.getIntValue();
+                if (sid == 0) continue;
+                double[] boxes = shapes.get(sid);
+                if (boxes == null) {
+                    boxes = resolver != null ? resolver.resolve(sid) : EMPTY_BOXES;
+                    if (boxes == null) boxes = EMPTY_BOXES;
+                    shapes.put(sid, boxes);
+                }
+                if (boxes.length == 0) continue;
+                long key = e.getLongKey();
+                solid.put(key, sid);
+                int bx = unpackLocalX(key);
+                int by = unpackLocalY(key);
+                int bz = unpackLocalZ(key);
+                if (bx < bx0) bx0 = bx;
+                if (by < by0) by0 = by;
+                if (bz < bz0) bz0 = bz;
+                if (bx > bx1) bx1 = bx;
+                if (by > by1) by1 = by;
+                if (bz > bz1) bz1 = bz;
+                for (int o = 0; o < boxes.length; o += 6) {
+                    double sx0 = bx + boxes[o];
+                    double sy0 = by + boxes[o + 1];
+                    double sz0 = bz + boxes[o + 2];
+                    double sx1 = bx + boxes[o + 3];
+                    double sy1 = by + boxes[o + 4];
+                    double sz1 = bz + boxes[o + 5];
+                    if (sx0 < x0) x0 = sx0;
+                    if (sy0 < y0) y0 = sy0;
+                    if (sz0 < z0) z0 = sz0;
+                    if (sx1 > x1) x1 = sx1;
+                    if (sy1 > y1) y1 = sy1;
+                    if (sz1 > z1) z1 = sz1;
+                }
+                any = true;
+            }
+            if (!any) return EMPTY;
+            return new VolumeGeometry(solid, shapes, true, bx0, by0, bz0, bx1, by1, bz1, x0, y0, z0, x1, y1, z1);
+        }
+
+        private static int clampFloor(double v, int lo, int hi) {
+            if (v <= lo) return lo;
+            if (v >= hi + 1.0) return hi;
+            return (int) Math.floor(v);
+        }
+
+        boolean intersectsLocalBox(double[] b) {
+            if (!hasSolid) return false;
+            if (b[3] <= minX + EPS || b[0] >= maxX - EPS
+                || b[4] <= minY + EPS || b[1] >= maxY - EPS
+                || b[5] <= minZ + EPS || b[2] >= maxZ - EPS) {
+                return false;
+            }
+            int x0 = clampFloor(b[0] - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(b[1] - 1.0, bMinY, bMaxY); // -1 catches 1.5-tall fences/walls
+            int z0 = clampFloor(b[2] - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(b[3] + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(b[4] + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(b[5] + EPS, bMinZ, bMaxZ);
+            long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+            if (cells <= solidBlocks.size()) {
+                for (int x = x0; x <= x1; x++) {
+                    for (int y = y0; y <= y1; y++) {
+                        for (int z = z0; z <= z1; z++) {
+                            int sid = solidBlocks.get(packLocalPos(x, y, z));
+                            if (sid != 0 && boxesIntersect(b, x, y, z, shapes.get(sid))) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2IntMap.Entry> it = solidBlocks.long2IntEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2IntMap.Entry e = it.next();
+                    long k = e.getLongKey();
+                    int x = unpackLocalX(k);
+                    int y = unpackLocalY(k);
+                    int z = unpackLocalZ(k);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    if (boxesIntersect(b, x, y, z, shapes.get(e.getIntValue()))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static boolean boxesIntersect(double[] b, int bx, int by, int bz, double[] boxes) {
+            if (boxes == null) return false;
+            for (int o = 0; o < boxes.length; o += 6) {
+                if (b[3] > bx + boxes[o] + EPS && b[0] < bx + boxes[o + 3] - EPS
+                    && b[4] > by + boxes[o + 1] + EPS && b[1] < by + boxes[o + 4] - EPS
+                    && b[5] > bz + boxes[o + 2] + EPS && b[2] < bz + boxes[o + 5] - EPS) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        double collideAxis(int axis, double[] b, double delta) {
+            if (!hasSolid || Math.abs(delta) < EPS) return Math.abs(delta) < EPS ? 0.0 : delta;
+            double qx0 = b[0] + (axis == 0 && delta < 0.0 ? delta : 0.0);
+            double qy0 = b[1] + (axis == 1 && delta < 0.0 ? delta : 0.0);
+            double qz0 = b[2] + (axis == 2 && delta < 0.0 ? delta : 0.0);
+            double qx1 = b[3] + (axis == 0 && delta > 0.0 ? delta : 0.0);
+            double qy1 = b[4] + (axis == 1 && delta > 0.0 ? delta : 0.0);
+            double qz1 = b[5] + (axis == 2 && delta > 0.0 ? delta : 0.0);
+            if (qx1 <= minX + EPS || qx0 >= maxX - EPS
+                || qy1 <= minY + EPS || qy0 >= maxY - EPS
+                || qz1 <= minZ + EPS || qz0 >= maxZ - EPS) {
+                return delta;
+            }
+            int x0 = clampFloor(qx0 - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(qy0 - 1.0, bMinY, bMaxY);
+            int z0 = clampFloor(qz0 - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(qx1 + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(qy1 + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(qz1 + EPS, bMinZ, bMaxZ);
+            int u = (axis + 1) % 3;
+            int v = (axis + 2) % 3;
+            long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+            if (cells <= solidBlocks.size()) {
+                for (int x = x0; x <= x1; x++) {
+                    for (int y = y0; y <= y1; y++) {
+                        for (int z = z0; z <= z1; z++) {
+                            int sid = solidBlocks.get(packLocalPos(x, y, z));
+                            if (sid == 0) continue;
+                            delta = collideBoxesAxis(axis, u, v, b, x, y, z, shapes.get(sid), delta);
+                            if (Math.abs(delta) < EPS) return 0.0;
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2IntMap.Entry> it = solidBlocks.long2IntEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2IntMap.Entry e = it.next();
+                    long k = e.getLongKey();
+                    int x = unpackLocalX(k);
+                    int y = unpackLocalY(k);
+                    int z = unpackLocalZ(k);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    delta = collideBoxesAxis(axis, u, v, b, x, y, z, shapes.get(e.getIntValue()), delta);
+                    if (Math.abs(delta) < EPS) return 0.0;
+                }
+            }
+            return delta;
+        }
+
+        private static double collideBoxesAxis(
+            int axis, int u, int v, double[] b, int bx, int by, int bz, double[] boxes, double delta
+        ) {
+            if (boxes == null) return delta;
+            int oa = axis == 0 ? bx : (axis == 1 ? by : bz);
+            int ou = u == 0 ? bx : (u == 1 ? by : bz);
+            int ov = v == 0 ? bx : (v == 1 ? by : bz);
+            for (int o = 0; o < boxes.length; o += 6) {
+                if (b[3 + u] <= ou + boxes[o + u] + EPS || b[u] >= ou + boxes[o + 3 + u] - EPS) continue;
+                if (b[3 + v] <= ov + boxes[o + v] + EPS || b[v] >= ov + boxes[o + 3 + v] - EPS) continue;
+                double sMin = oa + boxes[o + axis];
+                double sMax = oa + boxes[o + 3 + axis];
+                if (delta > 0.0 && b[3 + axis] <= sMin + EPS) {
+                    double d = sMin - b[3 + axis];
+                    if (d < 0.0) d = 0.0;
+                    if (d < delta) delta = d;
+                } else if (delta < 0.0 && b[axis] >= sMax - EPS) {
+                    double d = sMax - b[axis];
+                    if (d > 0.0) d = 0.0;
+                    if (d > delta) delta = d;
+                }
+            }
+            return delta;
+        }
+
+        /** Collects sorted, deduplicated candidate step-up heights in {@code (0, maxStep]}. */
+        int collectStepHeights(double[] base, int upAxis, int upSign, int hA, int hB, double dA, double dB, double maxStep, double[] out) {
+            if (!hasSolid || maxStep <= 0.0) return 0;
+            double[] q = Arrays.copyOf(base, 6);
+            if (dA < 0.0) q[hA] += dA; else q[3 + hA] += dA;
+            if (dB < 0.0) q[hB] += dB; else q[3 + hB] += dB;
+            if (upSign > 0) q[3 + upAxis] += maxStep; else q[upAxis] -= maxStep;
+            int x0 = clampFloor(q[0] - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(q[1] - 1.0, bMinY, bMaxY);
+            int z0 = clampFloor(q[2] - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(q[3] + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(q[4] + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(q[5] + EPS, bMinZ, bMaxZ);
+            double foot = upSign > 0 ? base[upAxis] : base[3 + upAxis];
+            int n = 0;
+            long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+            if (cells <= solidBlocks.size()) {
+                for (int x = x0; x <= x1; x++) {
+                    for (int y = y0; y <= y1; y++) {
+                        for (int z = z0; z <= z1; z++) {
+                            int sid = solidBlocks.get(packLocalPos(x, y, z));
+                            if (sid == 0) continue;
+                            n = addStepHeights(shapes.get(sid), x, y, z, upAxis, upSign, foot, maxStep, out, n);
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2IntMap.Entry> it = solidBlocks.long2IntEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2IntMap.Entry e = it.next();
+                    long k = e.getLongKey();
+                    int x = unpackLocalX(k);
+                    int y = unpackLocalY(k);
+                    int z = unpackLocalZ(k);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    n = addStepHeights(shapes.get(e.getIntValue()), x, y, z, upAxis, upSign, foot, maxStep, out, n);
+                }
+            }
+            if (n > 1) {
+                Arrays.sort(out, 0, n);
+            }
+            return n;
+        }
+
+        private static int addStepHeights(
+            double[] boxes, int bx, int by, int bz,
+            int upAxis, int upSign, double foot, double maxStep,
+            double[] out, int n
+        ) {
+            if (boxes == null) return n;
+            int ou = upAxis == 0 ? bx : (upAxis == 1 ? by : bz);
+            for (int o = 0; o < boxes.length; o += 6) {
+                double top = upSign > 0 ? (ou + boxes[o + 3 + upAxis]) : (ou + boxes[o + upAxis]);
+                double h = (top - foot) * upSign;
+                if (h <= EPS || h > maxStep + EPS) continue;
+                boolean dup = false;
+                for (int i = 0; i < n; i++) {
+                    if (Math.abs(out[i] - h) <= 1.0e-5) { dup = true; break; }
+                }
+                if (!dup && n < out.length) {
+                    out[n++] = h;
+                }
+            }
+            return n;
+        }
+
+        /**
+         * Finds the smallest single-axis local push vector that separates {@code b} from the
+         * deepest overlapping solid block box. Returns {@code false} if {@code b} has no overlap.
+         */
+        boolean computeMinPushLocal(double[] b, int upAxis, int upSign, double[] outStep) {
+            if (!hasSolid) return false;
+            if (b[3] <= minX + EPS || b[0] >= maxX - EPS
+                || b[4] <= minY + EPS || b[1] >= maxY - EPS
+                || b[5] <= minZ + EPS || b[2] >= maxZ - EPS) {
+                return false;
+            }
+            int x0 = clampFloor(b[0] - EPS, bMinX, bMaxX);
+            int y0 = clampFloor(b[1] - 1.0, bMinY, bMaxY);
+            int z0 = clampFloor(b[2] - EPS, bMinZ, bMaxZ);
+            int x1 = clampFloor(b[3] + EPS, bMinX, bMaxX);
+            int y1 = clampFloor(b[4] + EPS, bMinY, bMaxY);
+            int z1 = clampFloor(b[5] + EPS, bMinZ, bMaxZ);
+            // Track the largest required separation among overlapping boxes (so one step clears the deepest one).
+            double bestMag = -1.0;
+            int bestAxis = -1;
+            double bestSigned = 0.0;
+            double[] candidate = new double[2];
+            long cells = (long) (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+            if (cells <= solidBlocks.size()) {
+                for (int x = x0; x <= x1; x++) {
+                    for (int y = y0; y <= y1; y++) {
+                        for (int z = z0; z <= z1; z++) {
+                            int sid = solidBlocks.get(packLocalPos(x, y, z));
+                            if (sid == 0) continue;
+                            double[] boxes = shapes.get(sid);
+                            if (boxes == null) continue;
+                            for (int o = 0; o < boxes.length; o += 6) {
+                                int ax = minSeparation(b, x, y, z, boxes, o, upAxis, upSign, candidate);
+                                if (ax >= 0 && candidate[0] > bestMag) {
+                                    bestMag = candidate[0];
+                                    bestAxis = ax;
+                                    bestSigned = candidate[1];
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2IntMap.Entry> it = solidBlocks.long2IntEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2IntMap.Entry e = it.next();
+                    long k = e.getLongKey();
+                    int x = unpackLocalX(k);
+                    int y = unpackLocalY(k);
+                    int z = unpackLocalZ(k);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    double[] boxes = shapes.get(e.getIntValue());
+                    if (boxes == null) continue;
+                    for (int o = 0; o < boxes.length; o += 6) {
+                        int ax = minSeparation(b, x, y, z, boxes, o, upAxis, upSign, candidate);
+                        if (ax >= 0 && candidate[0] > bestMag) {
+                            bestMag = candidate[0];
+                            bestAxis = ax;
+                            bestSigned = candidate[1];
+                        }
+                    }
+                }
+            }
+            if (bestAxis < 0) return false;
+            outStep[0] = 0.0;
+            outStep[1] = 0.0;
+            outStep[2] = 0.0;
+            outStep[bestAxis] = bestSigned + Math.copySign(1.0e-5, bestSigned);
+            return true;
+        }
+
+        private static int minSeparation(
+            double[] b, int bx, int by, int bz, double[] boxes, int o,
+            int upAxis, int upSign, double[] outMagSigned
+        ) {
+            double sx0 = bx + boxes[o];
+            double sy0 = by + boxes[o + 1];
+            double sz0 = bz + boxes[o + 2];
+            double sx1 = bx + boxes[o + 3];
+            double sy1 = by + boxes[o + 4];
+            double sz1 = bz + boxes[o + 5];
+            if (!(b[3] > sx0 + EPS && b[0] < sx1 - EPS
+                && b[4] > sy0 + EPS && b[1] < sy1 - EPS
+                && b[5] > sz0 + EPS && b[2] < sz1 - EPS)) {
+                return -1;
+            }
+            double[] s0 = { sx0, sy0, sz0 };
+            double[] s1 = { sx1, sy1, sz1 };
+            double best = Double.POSITIVE_INFINITY;
+            int bestAxis = -1;
+            double bestSigned = 0.0;
+            for (int a = 0; a < 3; a++) {
+                double pushPos = s1[a] - b[a];
+                double pushNeg = b[3 + a] - s0[a];
+                double posBias = (a == upAxis && upSign > 0) ? 1.0e-4 : 0.0;
+                double negBias = (a == upAxis && upSign < 0) ? 1.0e-4 : 0.0;
+                if (pushPos - posBias < best) {
+                    best = pushPos - posBias;
+                    bestAxis = a;
+                    bestSigned = pushPos;
+                }
+                if (pushNeg - negBias < best) {
+                    best = pushNeg - negBias;
+                    bestAxis = a;
+                    bestSigned = -pushNeg;
+                }
+            }
+            outMagSigned[0] = Math.abs(bestSigned);
+            outMagSigned[1] = bestSigned;
+            return bestAxis;
+        }
+    }
+
+    // ---- Volume, Broadphase, and ColliderWorld ----
+
+    static final class Volume {
+        final long key;
+        final int slot;
+        final int id;
+        long sourceRevision = -1L;
+        Long2IntOpenHashMap rawBlocks;
+        int blockCount;
+        VolumeGeometry geom = VolumeGeometry.EMPTY;
+        Pose pose;
+        boolean indexed;
+        boolean indexedOversized;
+        int indexedDim;
+        int cx0, cz0, cx1, cz1;
+        final double[] worldBounds = new double[6];
+        int lastStamp;
+
+        Volume(int slot, int id) {
+            this.key = volumeKey(slot, id);
+            this.slot = slot;
+            this.id = id;
+        }
+    }
+
+    private static final class StagingUpload {
+        final int flags;
+        final int totalCount;
+        int received;
+        final short[] xs;
+        final short[] ys;
+        final short[] zs;
+        final int[] stateIds;
+
+        StagingUpload(int flags, int totalCount) {
+            this.flags = flags;
+            this.totalCount = totalCount;
+            this.xs = new short[totalCount];
+            this.ys = new short[totalCount];
+            this.zs = new short[totalCount];
+            this.stateIds = new int[totalCount];
+        }
+    }
+
+    private static final class DimGrid {
+        final Long2ObjectOpenHashMap<ArrayList<Volume>> columns = new Long2ObjectOpenHashMap<>();
+        final ArrayList<Volume> oversized = new ArrayList<>();
+
+        void insert(Volume v, int cx0, int cz0, int cx1, int cz1) {
+            long cells = (long) (cx1 - cx0 + 1) * (cz1 - cz0 + 1);
+            if (cells > MAX_BUCKET_CELLS || cells <= 0L) {
+                oversized.add(v);
+                v.indexedOversized = true;
+            } else {
+                for (int cx = cx0; cx <= cx1; cx++) {
+                    for (int cz = cz0; cz <= cz1; cz++) {
+                        long ck = packColumnKey(cx, cz);
+                        ArrayList<Volume> list = columns.get(ck);
+                        if (list == null) {
+                            list = new ArrayList<>(2);
+                            columns.put(ck, list);
+                        }
+                        list.add(v);
+                    }
+                }
+                v.indexedOversized = false;
+            }
+            v.cx0 = cx0;
+            v.cz0 = cz0;
+            v.cx1 = cx1;
+            v.cz1 = cz1;
+            v.indexed = true;
+        }
+
+        void remove(Volume v) {
+            if (!v.indexed) return;
+            if (v.indexedOversized) {
+                oversized.remove(v);
+            } else {
+                for (int cx = v.cx0; cx <= v.cx1; cx++) {
+                    for (int cz = v.cz0; cz <= v.cz1; cz++) {
+                        long ck = packColumnKey(cx, cz);
+                        ArrayList<Volume> list = columns.get(ck);
+                        if (list != null) {
+                            list.remove(v);
+                            if (list.isEmpty()) {
+                                columns.remove(ck);
+                            }
+                        }
+                    }
+                }
+            }
+            v.indexed = false;
+            v.indexedOversized = false;
+        }
+
+        boolean isEmpty() {
+            return columns.isEmpty() && oversized.isEmpty();
+        }
+    }
+
+    static final class ColliderWorld {
+        private final boolean clientSide;
+        private final Object lock = new Object();
+        private final Long2ObjectOpenHashMap<Volume> volumes = new Long2ObjectOpenHashMap<>();
+        private final Long2ObjectOpenHashMap<StagingUpload> staging = new Long2ObjectOpenHashMap<>();
+        private final int[] slotCounts = new int[ServerPolicyCodec.MAX_MOD_SLOTS];
+        private final Int2ObjectOpenHashMap<DimGrid> grids = new Int2ObjectOpenHashMap<>();
+        private int totalBlocks;
+        private int indexedCount;
+        private int queryStamp;
+
+        ColliderWorld(boolean clientSide) {
+            this.clientSide = clientSide;
+        }
+
+        boolean hasVolume(int slot, int id) {
+            synchronized (lock) {
+                return volumes.containsKey(volumeKey(slot, id));
+            }
+        }
+
+        long sourceRevision(int slot, int id) {
+            synchronized (lock) {
+                Volume v = volumes.get(volumeKey(slot, id));
+                return v != null ? v.sourceRevision : -1L;
+            }
+        }
+
+        int volumeCount() {
+            synchronized (lock) {
+                return volumes.size();
+            }
+        }
+
+        int totalBlocks() {
+            synchronized (lock) {
+                return totalBlocks;
+            }
+        }
+
+        int indexedCount() {
+            synchronized (lock) {
+                return indexedCount;
+            }
+        }
+
+        /** Updates or inserts a client-side volume backed directly by a {@code Mc264BlockScene} snapshot. */
+        boolean syncFromScene(int slot, int sceneId, long revision, VolumeGeometry geom, int blockCount) {
+            if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || sceneId == 0) return false;
+            long key = volumeKey(slot, sceneId);
+            synchronized (lock) {
+                Volume v = volumes.get(key);
+                if (v == null) {
+                    if (slotCounts[slot] >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_PER_SLOT
+                        || volumes.size() >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_VOLUMES) {
+                        return false;
+                    }
+                    v = new Volume(slot, sceneId);
+                    volumes.put(key, v);
+                    slotCounts[slot]++;
+                }
+                totalBlocks = Math.max(0, totalBlocks - v.blockCount) + blockCount;
+                v.blockCount = blockCount;
+                v.sourceRevision = revision;
+                v.geom = geom != null ? geom : VolumeGeometry.EMPTY;
+                reindexLocked(v);
+                return true;
+            }
+        }
+
+        boolean upsertChunk(
+            int slot, int id, int flags,
+            int totalCount, int offset, int chunkCount,
+            byte[] buf, int dataOff,
+            ShapeResolver resolver
+        ) {
+            if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || id == 0) return false;
+            if (!ServerPolicyCodec.isValidColliderUpsertFlags(flags)) return false;
+            long key = volumeKey(slot, id);
+            synchronized (lock) {
+                if (totalCount == 0) {
+                    staging.remove(key);
+                    return commitUpsertLocked(slot, id, flags, 0, null, null, null, null, resolver);
+                }
+                StagingUpload st;
+                if (offset == 0) {
+                    st = new StagingUpload(flags, totalCount);
+                    if (chunkCount < totalCount) {
+                        staging.put(key, st);
+                    } else {
+                        staging.remove(key);
+                    }
+                } else {
+                    st = staging.get(key);
+                    if (st == null || st.flags != flags || st.totalCount != totalCount || st.received != offset) {
+                        staging.remove(key);
+                        return false;
+                    }
+                }
+                for (int i = 0; i < chunkCount; i++) {
+                    int o = dataOff + i * ClientVfxCodec.SCENE_BLOCK_BYTES;
+                    int pad = (buf[o + 6] & 0xFF) | ((buf[o + 7] & 0xFF) << 8);
+                    if (pad != 0) {
+                        staging.remove(key);
+                        return false;
+                    }
+                    int dst = offset + i;
+                    st.xs[dst] = (short) ((buf[o] & 0xFF) | ((buf[o + 1] & 0xFF) << 8));
+                    st.ys[dst] = (short) ((buf[o + 2] & 0xFF) | ((buf[o + 3] & 0xFF) << 8));
+                    st.zs[dst] = (short) ((buf[o + 4] & 0xFF) | ((buf[o + 5] & 0xFF) << 8));
+                    st.stateIds[dst] = HostCallCodec.getLe32(buf, o + 8);
+                }
+                st.received += chunkCount;
+                if (st.received < st.totalCount) {
+                    return true;
+                }
+                staging.remove(key);
+                return commitUpsertLocked(slot, id, flags, st.totalCount, st.xs, st.ys, st.zs, st.stateIds, resolver);
+            }
+        }
+
+        private boolean commitUpsertLocked(
+            int slot, int id, int flags,
+            int count, short[] xs, short[] ys, short[] zs, int[] stateIds,
+            ShapeResolver resolver
+        ) {
+            long key = volumeKey(slot, id);
+            boolean append = (flags & ClientVfxCodec.SCENE_APPEND) != 0;
+            boolean patch = (flags & ClientVfxCodec.SCENE_PATCH) != 0;
+            Volume existing = volumes.get(key);
+
+            if (patch) {
+                if (existing == null) return false;
+                if (count == 0) return true;
+                Long2IntOpenHashMap dedup = new Long2IntOpenHashMap(Math.max(16, count));
+                dedup.defaultReturnValue(0);
+                for (int i = 0; i < count; i++) {
+                    dedup.put(packLocalPos(xs[i], ys[i], zs[i]), stateIds[i]);
+                }
+                Long2IntOpenHashMap cur = existing.rawBlocks;
+                int delta = 0;
+                ObjectIterator<Long2IntMap.Entry> it = dedup.long2IntEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2IntMap.Entry e = it.next();
+                    boolean had = cur != null && cur.containsKey(e.getLongKey());
+                    boolean keep = e.getIntValue() != 0;
+                    if (!had && keep) delta++;
+                    else if (had && !keep) delta--;
+                }
+                int newCount = existing.blockCount + delta;
+                if (newCount < 0 || newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) return false;
+                if ((long) (totalBlocks - existing.blockCount) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
+                    return false;
+                }
+                if (cur == null) {
+                    cur = new Long2IntOpenHashMap(Math.max(16, newCount));
+                    cur.defaultReturnValue(0);
+                    existing.rawBlocks = cur;
+                }
+                ObjectIterator<Long2IntMap.Entry> it2 = dedup.long2IntEntrySet().fastIterator();
+                while (it2.hasNext()) {
+                    Long2IntMap.Entry e = it2.next();
+                    if (e.getIntValue() == 0) {
+                        cur.remove(e.getLongKey());
+                    } else {
+                        cur.put(e.getLongKey(), e.getIntValue());
+                    }
+                }
+                totalBlocks = (totalBlocks - existing.blockCount) + cur.size();
+                existing.blockCount = cur.size();
+                existing.geom = VolumeGeometry.buildFromMap(cur, resolver);
+                reindexLocked(existing);
+                return true;
+            }
+
+            if (append && existing != null) {
+                if (count == 0) return true;
+                Long2IntOpenHashMap cur = existing.rawBlocks;
+                Long2IntOpenHashMap next = cur != null ? cur.clone() : new Long2IntOpenHashMap(Math.max(16, count));
+                next.defaultReturnValue(0);
+                for (int i = 0; i < count; i++) {
+                    long pk = packLocalPos(xs[i], ys[i], zs[i]);
+                    if (stateIds[i] == 0) {
+                        next.remove(pk);
+                    } else {
+                        next.put(pk, stateIds[i]);
+                    }
+                }
+                int newCount = next.size();
+                if (newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) return false;
+                if ((long) (totalBlocks - existing.blockCount) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
+                    return false;
+                }
+                totalBlocks = (totalBlocks - existing.blockCount) + newCount;
+                existing.rawBlocks = next;
+                existing.blockCount = newCount;
+                existing.geom = VolumeGeometry.buildFromMap(next, resolver);
+                reindexLocked(existing);
+                return true;
+            }
+
+            // Create or replace.
+            int oldCount = existing != null ? existing.blockCount : 0;
+            if (existing == null) {
+                if (slotCounts[slot] >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_PER_SLOT
+                    || volumes.size() >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_VOLUMES) {
+                    return false;
+                }
+            }
+            Long2IntOpenHashMap map = new Long2IntOpenHashMap(Math.max(16, count));
+            map.defaultReturnValue(0);
+            for (int i = 0; i < count; i++) {
+                long pk = packLocalPos(xs[i], ys[i], zs[i]);
+                if (stateIds[i] == 0) {
+                    map.remove(pk);
+                } else {
+                    map.put(pk, stateIds[i]);
+                }
+            }
+            int newCount = map.size();
+            if (newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) return false;
+            if ((long) (totalBlocks - oldCount) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
+                return false;
+            }
+            Volume v = existing;
+            if (v == null) {
+                v = new Volume(slot, id);
+                volumes.put(key, v);
+                slotCounts[slot]++;
+            }
+            totalBlocks = (totalBlocks - oldCount) + newCount;
+            v.rawBlocks = map;
+            v.blockCount = newCount;
+            v.geom = VolumeGeometry.buildFromMap(map, resolver);
+            reindexLocked(v);
+            return true;
+        }
+
+        PoseTransition applyPose(int slot, int id, Pose newPose) {
+            if (newPose == null) return null;
+            long key = volumeKey(slot, id);
+            synchronized (lock) {
+                Volume v = volumes.get(key);
+                if (v == null) return null;
+                Pose oldPose = v.pose;
+                double[] oldBounds = v.indexed ? Arrays.copyOf(v.worldBounds, 6) : null;
+                v.pose = newPose;
+                reindexLocked(v);
+                double[] newBounds = v.indexed ? Arrays.copyOf(v.worldBounds, 6) : null;
+                return new PoseTransition(v.geom, oldPose, newPose, oldBounds, newBounds);
+            }
+        }
+
+        boolean freeVolume(long key) {
+            synchronized (lock) {
+                staging.remove(key);
+                Volume v = volumes.remove(key);
+                if (v == null) return false;
+                unindexLocked(v);
+                totalBlocks = Math.max(0, totalBlocks - v.blockCount);
+                if (v.slot >= 0 && v.slot < slotCounts.length && slotCounts[v.slot] > 0) {
+                    slotCounts[v.slot]--;
+                }
+                return true;
+            }
+        }
+
+        int clearSlot(int slot) {
+            if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) return 0;
+            synchronized (lock) {
+                LongIterator sit = staging.keySet().iterator();
+                while (sit.hasNext()) {
+                    if ((int) (sit.nextLong() >>> 32) == slot) {
+                        sit.remove();
+                    }
+                }
+                if (slotCounts[slot] == 0) return 0;
+                int removed = 0;
+                ObjectIterator<Volume> it = volumes.values().iterator();
+                while (it.hasNext()) {
+                    Volume v = it.next();
+                    if (v.slot == slot) {
+                        unindexLocked(v);
+                        totalBlocks = Math.max(0, totalBlocks - v.blockCount);
+                        it.remove();
+                        removed++;
+                    }
+                }
+                slotCounts[slot] = 0;
+                return removed;
+            }
+        }
+
+        void reset() {
+            synchronized (lock) {
+                volumes.clear();
+                staging.clear();
+                grids.clear();
+                Arrays.fill(slotCounts, 0);
+                totalBlocks = 0;
+                if (indexedCount != 0) {
+                    indexedCount = 0;
+                    publishSideFlag(clientSide, false);
+                }
+            }
+        }
+
+        private void unindexLocked(Volume v) {
+            if (!v.indexed) return;
+            DimGrid g = grids.get(v.indexedDim);
+            if (g != null) {
+                g.remove(v);
+                if (g.isEmpty()) {
+                    grids.remove(v.indexedDim);
+                }
+            } else {
+                v.indexed = false;
+                v.indexedOversized = false;
+            }
+            if (indexedCount > 0) {
+                indexedCount--;
+                if (indexedCount == 0) {
+                    publishSideFlag(clientSide, false);
+                }
+            }
+        }
+
+        private void reindexLocked(Volume v) {
+            Pose p = v.pose;
+            if (p == null || p.intangible || !v.geom.hasSolid || !p.computeWorldBounds(v.geom, v.worldBounds)) {
+                unindexLocked(v);
+                return;
+            }
+            int ncx0 = toColumn(v.worldBounds[0]);
+            int ncz0 = toColumn(v.worldBounds[2]);
+            int ncx1 = toColumn(v.worldBounds[3]);
+            int ncz1 = toColumn(v.worldBounds[5]);
+            if (v.indexed && v.indexedDim == p.dim
+                && v.cx0 == ncx0 && v.cz0 == ncz0 && v.cx1 == ncx1 && v.cz1 == ncz1) {
+                return;
+            }
+            boolean wasIndexed = v.indexed;
+            if (wasIndexed) {
+                DimGrid oldG = grids.get(v.indexedDim);
+                if (oldG != null) {
+                    oldG.remove(v);
+                    if (oldG.isEmpty() && v.indexedDim != p.dim) {
+                        grids.remove(v.indexedDim);
+                    }
+                }
+            }
+            DimGrid g = grids.get(p.dim);
+            if (g == null) {
+                g = new DimGrid();
+                grids.put(p.dim, g);
+            }
+            v.indexedDim = p.dim;
+            g.insert(v, ncx0, ncz0, ncx1, ncz1);
+            if (!wasIndexed) {
+                indexedCount++;
+                if (indexedCount == 1) {
+                    publishSideFlag(clientSide, true);
+                }
+            }
+        }
+
+        private static int toColumn(double coord) {
+            double clamped = Math.clamp(coord, -MAX_WORLD_XZ - 1024.0, MAX_WORLD_XZ + 1024.0);
+            return ((int) Math.floor(clamped)) >> COLUMN_SHIFT;
+        }
+
+        private void queryLocked(
+            int dim,
+            double qx0, double qy0, double qz0,
+            double qx1, double qy1, double qz1,
+            ArrayList<Volume> out
+        ) {
+            out.clear();
+            DimGrid g = grids.get(dim);
+            if (g == null) return;
+            int stamp = ++queryStamp;
+            if (stamp == 0) {
+                // Wrap-around safety: clear stamps once every 2^32 queries.
+                for (Volume v : volumes.values()) v.lastStamp = 0;
+                stamp = ++queryStamp;
+            }
+            int cx0 = toColumn(qx0);
+            int cz0 = toColumn(qz0);
+            int cx1 = toColumn(qx1);
+            int cz1 = toColumn(qz1);
+            long cells = (long) (cx1 - cx0 + 1) * (cz1 - cz0 + 1);
+            if (cells <= 256L && cells > 0L) {
+                for (int cx = cx0; cx <= cx1; cx++) {
+                    for (int cz = cz0; cz <= cz1; cz++) {
+                        ArrayList<Volume> list = g.columns.get(packColumnKey(cx, cz));
+                        if (list == null) continue;
+                        for (int i = 0; i < list.size(); i++) {
+                            Volume v = list.get(i);
+                            if (v.lastStamp == stamp) continue;
+                            v.lastStamp = stamp;
+                            if (overlaps(v.worldBounds, qx0, qy0, qz0, qx1, qy1, qz1)) {
+                                out.add(v);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (Volume v : volumes.values()) {
+                    if (!v.indexed || v.indexedDim != dim || v.lastStamp == stamp) continue;
+                    v.lastStamp = stamp;
+                    if (overlaps(v.worldBounds, qx0, qy0, qz0, qx1, qy1, qz1)) {
+                        out.add(v);
+                    }
+                }
+                return;
+            }
+            for (int i = 0; i < g.oversized.size(); i++) {
+                Volume v = g.oversized.get(i);
+                if (v.lastStamp == stamp) continue;
+                v.lastStamp = stamp;
+                if (overlaps(v.worldBounds, qx0, qy0, qz0, qx1, qy1, qz1)) {
+                    out.add(v);
+                }
+            }
+        }
+
+        private static boolean overlaps(
+            double[] wb, double qx0, double qy0, double qz0, double qx1, double qy1, double qz1
+        ) {
+            return wb[3] >= qx0 && wb[0] <= qx1
+                && wb[4] >= qy0 && wb[1] <= qy1
+                && wb[5] >= qz0 && wb[2] <= qz1;
+        }
+
+        boolean intersectsAny(
+            Entity entity, int dim,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ
+        ) {
+            MoveScratch s = MOVE_SCRATCH.get();
+            synchronized (lock) {
+                if (indexedCount == 0) return false;
+                queryLocked(dim, minX, minY, minZ, maxX, maxY, maxZ, s.hits);
+                for (int i = 0; i < s.hits.size(); i++) {
+                    Volume v = s.hits.get(i);
+                    Pose p = v.pose;
+                    if (p == null || p.intangible || p.isIgnoredEntity(entity)) continue;
+                    if (p.toLocalBox(minX, minY, minZ, maxX, maxY, maxZ, s.box)
+                        && v.geom.intersectsLocalBox(s.box)) {
+                        s.hits.clear();
+                        return true;
+                    }
+                }
+                s.hits.clear();
+                return false;
+            }
+        }
+
+        Vec3 collideEntity(Entity entity, int dim, Vec3 requested, Vec3 vanillaResult) {
+            AABB bb = entity.getBoundingBox();
+            Vec3 preVel = entity.getDeltaMovement();
+            double[] out = collideBox(
+                entity, dim,
+                bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ,
+                requested.x, requested.y, requested.z,
+                vanillaResult.x, vanillaResult.y, vanillaResult.z,
+                entity.onGround(), entity.maxUpStep(),
+                preVel.x, preVel.y, preVel.z);
+            if (out == null) {
+                return vanillaResult;
+            }
+            return new Vec3(out[0], out[1], out[2]);
+        }
+
+        /**
+         * Pure-math collision entry point (also exercised directly by {@code Mc264BlockSceneTest}).
+         * Returns {@code null} when no volume modified the displacement or supported the box;
+         * otherwise returns {@code [dx, dy, dz, wallBlocked, supportedByFloor, projVx, projVz]}.
+         */
+        double[] collideBox(
+            Entity entity, int dim,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double reqX, double reqY, double reqZ,
+            double curX, double curY, double curZ,
+            boolean onGround, float maxUpStep,
+            double preVx, double preVy, double preVz
+        ) {
+            MoveScratch s = MOVE_SCRATCH.get();
+            s.clearResult();
+            double stepPad = Math.max(0.0, maxUpStep);
+            double qx0 = minX + Math.min(0.0, curX) - 0.01;
+            double qy0 = minY + Math.min(0.0, curY) - 0.01;
+            double qz0 = minZ + Math.min(0.0, curZ) - 0.01;
+            double qx1 = maxX + Math.max(0.0, curX) + 0.01;
+            double qy1 = maxY + Math.max(0.0, curY) + stepPad + 0.01;
+            double qz1 = maxZ + Math.max(0.0, curZ) + 0.01;
+
+            boolean vanillaBlockedX = Math.abs(reqX - curX) >= 1.0e-5;
+            boolean vanillaBlockedZ = Math.abs(reqZ - curZ) >= 1.0e-5;
+            boolean changed = false;
+            boolean wallBlocked = false;
+            boolean supported = false;
+            double pvx = preVx;
+            double pvy = preVy;
+            double pvz = preVz;
+
+            synchronized (lock) {
+                if (indexedCount == 0) return null;
+                queryLocked(dim, qx0, qy0, qz0, qx1, qy1, qz1, s.hits);
+                if (s.hits.isEmpty()) return null;
+
+                for (int i = 0; i < s.hits.size(); i++) {
+                    Volume v = s.hits.get(i);
+                    Pose p = v.pose;
+                    VolumeGeometry geom = v.geom;
+                    if (p == null || p.intangible || !geom.hasSolid || p.isIgnoredEntity(entity)) {
+                        continue;
+                    }
+                    if (!p.toLocalBox(minX, minY, minZ, maxX, maxY, maxZ, s.box)) {
+                        continue;
+                    }
+                    p.worldVecToLocal(curX, curY, curZ, s.orig);
+                    if (!Double.isFinite(s.orig[0]) || !Double.isFinite(s.orig[1]) || !Double.isFinite(s.orig[2])) {
+                        continue;
+                    }
+                    int up = p.upAxis;
+                    int upSign = p.upSign;
+                    int hA = p.hAxisA;
+                    int hB = p.hAxisB;
+
+                    System.arraycopy(s.box, 0, s.tryBox, 0, 6);
+                    double rUp = geom.collideAxis(up, s.tryBox, s.orig[up]);
+                    s.tryBox[up] += rUp;
+                    s.tryBox[3 + up] += rUp;
+
+                    double rA;
+                    double rB;
+                    if (Math.abs(s.orig[hA]) < Math.abs(s.orig[hB])) {
+                        rB = geom.collideAxis(hB, s.tryBox, s.orig[hB]);
+                        s.tryBox[hB] += rB;
+                        s.tryBox[3 + hB] += rB;
+                        rA = geom.collideAxis(hA, s.tryBox, s.orig[hA]);
+                    } else {
+                        rA = geom.collideAxis(hA, s.tryBox, s.orig[hA]);
+                        s.tryBox[hA] += rA;
+                        s.tryBox[3 + hA] += rA;
+                        rB = geom.collideAxis(hB, s.tryBox, s.orig[hB]);
+                    }
+
+                    boolean blockedUp = Math.abs(rUp - s.orig[up]) > EPS;
+                    boolean hitFloor = blockedUp && (s.orig[up] * upSign < 0.0);
+                    boolean blockedA = Math.abs(rA - s.orig[hA]) > EPS;
+                    boolean blockedB = Math.abs(rB - s.orig[hB]) > EPS;
+                    boolean stepped = false;
+
+                    double localMaxStep = stepPad * p.invScale;
+                    if (localMaxStep > 0.0 && (hitFloor || onGround || supported) && (blockedA || blockedB)) {
+                        System.arraycopy(s.box, 0, s.baseBox, 0, 6);
+                        if (hitFloor) {
+                            s.baseBox[up] += rUp;
+                            s.baseBox[3 + up] += rUp;
+                        }
+                        int cn = geom.collectStepHeights(
+                            s.baseBox, up, upSign, hA, hB, s.orig[hA], s.orig[hB], localMaxStep, s.stepCandidates);
+                        double bestHorizSq = rA * rA + rB * rB;
+                        for (int ci = 0; ci < cn; ci++) {
+                            double sh = s.stepCandidates[ci];
+                            System.arraycopy(s.baseBox, 0, s.tryBox, 0, 6);
+                            double actualUp = geom.collideAxis(up, s.tryBox, upSign * sh);
+                            if (Math.abs(actualUp) < sh - 1.0e-6) {
+                                break;
+                            }
+                            s.tryBox[up] += actualUp;
+                            s.tryBox[3 + up] += actualUp;
+                            double sA;
+                            double sB;
+                            if (Math.abs(s.orig[hA]) < Math.abs(s.orig[hB])) {
+                                sB = geom.collideAxis(hB, s.tryBox, s.orig[hB]);
+                                s.tryBox[hB] += sB;
+                                s.tryBox[3 + hB] += sB;
+                                sA = geom.collideAxis(hA, s.tryBox, s.orig[hA]);
+                            } else {
+                                sA = geom.collideAxis(hA, s.tryBox, s.orig[hA]);
+                                s.tryBox[hA] += sA;
+                                s.tryBox[3 + hA] += sA;
+                                sB = geom.collideAxis(hB, s.tryBox, s.orig[hB]);
+                            }
+                            if (sA * sA + sB * sB > bestHorizSq + 1.0e-12) {
+                                rUp = (hitFloor ? rUp : 0.0) + actualUp;
+                                rA = sA;
+                                rB = sB;
+                                blockedA = Math.abs(rA - s.orig[hA]) > EPS;
+                                blockedB = Math.abs(rB - s.orig[hB]) > EPS;
+                                blockedUp = true;
+                                stepped = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (blockedUp || blockedA || blockedB || stepped) {
+                        s.delta[up] = rUp;
+                        s.delta[hA] = rA;
+                        s.delta[hB] = rB;
+                        p.localVecToWorld(s.delta[0], s.delta[1], s.delta[2], s.tmp);
+                        if (Double.isFinite(s.tmp[0]) && Double.isFinite(s.tmp[1]) && Double.isFinite(s.tmp[2])) {
+                            curX = s.tmp[0];
+                            curY = s.tmp[1];
+                            curZ = s.tmp[2];
+                            changed = true;
+                        }
+                        if (hitFloor || stepped) {
+                            supported = true;
+                        }
+                        if (blockedA || blockedB) {
+                            wallBlocked = true;
+                            p.worldVecToLocal(pvx, pvy, pvz, s.velLocal);
+                            if (blockedA) s.velLocal[hA] = 0.0;
+                            if (blockedB) s.velLocal[hB] = 0.0;
+                            if (hitFloor && s.velLocal[up] * upSign < 0.0) s.velLocal[up] = 0.0;
+                            p.localVecToWorld(s.velLocal[0], s.velLocal[1], s.velLocal[2], s.tmp);
+                            if (Double.isFinite(s.tmp[0]) && Double.isFinite(s.tmp[1]) && Double.isFinite(s.tmp[2])) {
+                                pvx = s.tmp[0];
+                                pvy = s.tmp[1];
+                                pvz = s.tmp[2];
+                            }
+                        }
+                    }
+                }
+                s.hits.clear();
+            }
+
+            if (!changed && !supported) {
+                return null;
+            }
+            if (wallBlocked) {
+                if (vanillaBlockedX) pvx = 0.0;
+                if (vanillaBlockedZ) pvz = 0.0;
+            }
+            if (entity != null && (wallBlocked || supported)) {
+                s.entity = entity;
+                s.wallBlocked = wallBlocked;
+                s.supportedByFloor = supported;
+                s.projVx = pvx;
+                s.projVz = pvz;
+            }
+            return new double[] {
+                curX, curY, curZ,
+                wallBlocked ? 1.0 : 0.0,
+                supported ? 1.0 : 0.0,
+                pvx, pvz
+            };
+        }
+    }
+}

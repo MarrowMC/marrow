@@ -223,6 +223,7 @@ public final class Mc264ClientVoices {
             clearToastsForSlot(slot);
             clearSoundWatchForSlot(slot);
             Mc264WorldOps.clearKeepBreakProgressForSlot(slot);
+            Mc264ClientBlockCollider.clearSlot(slot);
             out[0] = 1;
             return 1;
         }
@@ -270,6 +271,8 @@ public final class Mc264ClientVoices {
                 syncMusicState(ad.clientInstance(), in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_KEEP_BREAK_PROGRESS ->
                 syncKeepBreakProgress(in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_BLOCK_SCENE_COLLIDE ->
+                Mc264ClientBlockCollider.handleSyncCollide(ad, ad.clientInstance(), in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -1898,6 +1901,7 @@ public final class Mc264ClientVoices {
         Mc264FrameReadback.reset();
         Mc264HeldCanvas.reset();
         Mc264ItemDisplay.resetPotionColors();
+        Mc264ClientBlockCollider.reset();
         ArrayList<ModClientVoice> all = new ArrayList<>();
         synchronized (LOCK) {
             for (HashMap<Long, ModClientVoice> map : BY_SLOT.values()) {

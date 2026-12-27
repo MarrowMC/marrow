@@ -3860,7 +3860,11 @@ public final class Mc264HooksTest {
                     c.iconst_0().ireturn());
             cb.withMethodBody("collide", MethodTypeDesc.of(cdVec3, cdVec3), ClassFile.ACC_PRIVATE, c ->
                 c.aload(1).areturn());
+            cb.withMethodBody("move",
+                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V"), pub, c ->
+                    c.return_());
         }));
+        map.put("net.minecraft.world.entity.MoverType", cf.build(ClassDesc.of("net.minecraft.world.entity.MoverType"), cb -> cb.withFlags(pub)));
 
         map.put("net.minecraft.world.entity.PathfinderMob", cf.build(cdPathfinder, cb -> {
             cb.withFlags(pub);
@@ -11463,6 +11467,8 @@ public final class Mc264HooksTest {
                         Set<String> nbInv = methodInvokes(patched, "noBlocksAround", "(Lnet/minecraft/world/entity/Entity;)Z");
                         check(nbInv.contains(Mc264Hooks.ENTITY_CARRIER + ".isCarriedServer"),
                             "patched 26.4.1 SGPLI.noBlocksAround invokes isCarriedServer: " + nbInv);
+                        check(nbInv.contains(Mc264Hooks.BLOCK_COLLIDER + ".filterNoBlocksAround"),
+                            "i1440: patched 26.4.1 SGPLI.noBlocksAround invokes filterNoBlocksAround: " + nbInv);
                         // #1373: all 4 movement checks gated on Mc264ServerPolicy.shouldSkipMovementCheck,
                         // while containsInvalidValues, clampHorizontal/clampVertical, and collision checks stay intact.
                         String skipTarget = Mc264Hooks.SERVER_POLICY + ".shouldSkipMovementCheck";
@@ -11618,10 +11624,16 @@ public final class Mc264HooksTest {
                         check(inv.contains(Mc264Hooks.ADAPTER + ".canEntityAcceptServerRider")
                                 && !inv.contains(Mc264Hooks.CLS_ENTITY_TYPE + ".canSerialize"),
                             "patched 26.4.1 Entity.startRiding redirects EntityType.canSerialize");
-                        check(methodInvokes(patched, "collide",
-                                "(Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;")
-                                .contains(Mc264Hooks.ENTITY_MOVES + ".collide"),
+                        Set<String> colInv = methodInvokes(patched, "collide",
+                                "(Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;");
+                        check(colInv.contains(Mc264Hooks.ENTITY_MOVES + ".collide"),
                             "patched 26.4.1 Entity.collide asks EntityMoves first");
+                        check(colInv.contains(Mc264Hooks.BLOCK_COLLIDER + ".filterCollide"),
+                            "i1440: patched 26.4.1 Entity.collide filters via Mc264BlockCollider.filterCollide");
+                        check(methodInvokes(patched, "move",
+                                "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V")
+                                .contains(Mc264Hooks.BLOCK_COLLIDER + ".onAfterMove"),
+                            "i1440: patched 26.4.1 Entity.move calls Mc264BlockCollider.onAfterMove");
                         check(methodInvokes(patched, "getGravity", "()D")
                                 .contains(Mc264Hooks.ENTITY_CARRIER + ".isCarried"),
                             "patched 26.4.1 Entity.getGravity vetoes via Mc264EntityCarrier.isCarried");
@@ -12381,6 +12393,9 @@ public final class Mc264HooksTest {
                                 .contains(Mc264Hooks.ADAPTER + ".shouldSuppressDeathLoot"),
                             "patched 26.4.1 LivingEntity.dropAllDeathLoot calls shouldSuppressDeathLoot");
                     } else if (Mc264Hooks.CLS_PLAYER.equals(internal)) {
+                        check(methodInvokes(patched, "canFallAtLeast", "(DDD)Z")
+                                .contains(Mc264Hooks.BLOCK_COLLIDER + ".filterCanFallAtLeast"),
+                            "i1440: patched 26.4.1 Player.canFallAtLeast filters via Mc264BlockCollider.filterCanFallAtLeast");
                         Set<String> atkInv = methodInvokes(patched, "attack", "(Lnet/minecraft/world/entity/Entity;)V");
                         check(atkInv.contains(Mc264Hooks.ADAPTER + ".onPlayerAttackBegin")
                                 && atkInv.contains(Mc264Hooks.ADAPTER + ".onPlayerAttackEnd"),

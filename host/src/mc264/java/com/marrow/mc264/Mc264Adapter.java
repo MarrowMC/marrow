@@ -15394,6 +15394,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         Mc264DetachedContainers.onBeforeServerStop(ad, srv);
         Mc264ChunkTickets.onBeforeServerStop(ad, srv);
+        Mc264BlockCollider.resetServer();
         Mc264EntityCarrier.reset();
         ad.acts.stop(srv);
         ad.worldQuery.onServerStop();

@@ -2343,6 +2343,7 @@ public final class Mc264PackSyncClient {
         Mc264EntityTextures.reset();
         Mc264TooltipBridge.OffsetState.reset();
         Mc264PosedBlockScene.reset();
+        Mc264ClientBlockCollider.reset();
         Mc264ItemMarks.resetAll();
         Mc264DebugScreen.clearAllHiddenLines();
         Mc264HiddenBlocks.reset(adapter.clientInstance());

@@ -30,6 +30,7 @@ public final class Mc264BlockSceneTest {
             testPosedScenesHomeMathAndShaderRewrite();
             testBloodstreamPosedLooksAndShadowCache();
             testWorldBlockAndUiQueueValidation();
+            testMovingBlockColliders();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -782,5 +783,222 @@ public final class Mc264BlockSceneTest {
         check(Mc264BlockScene.hasPendingUiScenes(), "hasPendingUiScenes true");
         Mc264BlockScene.endFrame();
         check(!Mc264BlockScene.hasPendingUiScenes(), "endFrame clears ui scenes");
+    }
+
+    private static byte[] encodeSceneBlocks(int[][] entries) {
+        byte[] buf = new byte[entries.length * ClientVfxCodec.SCENE_BLOCK_BYTES];
+        for (int i = 0; i < entries.length; i++) {
+            int o = i * ClientVfxCodec.SCENE_BLOCK_BYTES;
+            int x = entries[i][0];
+            int y = entries[i][1];
+            int z = entries[i][2];
+            int sid = entries[i][3];
+            int pad = entries[i].length > 4 ? entries[i][4] : 0;
+            buf[o] = (byte) x; buf[o + 1] = (byte) (x >>> 8);
+            buf[o + 2] = (byte) y; buf[o + 3] = (byte) (y >>> 8);
+            buf[o + 4] = (byte) z; buf[o + 5] = (byte) (z >>> 8);
+            buf[o + 6] = (byte) pad; buf[o + 7] = (byte) (pad >>> 8);
+            HostCallCodec.putLe32(buf, o + 8, sid);
+            HostCallCodec.putLe32(buf, o + 12, 0xFFFF_FFFF);
+        }
+        return buf;
+    }
+
+    private static void testMovingBlockColliders() {
+        Mc264BlockCollider.resetServer();
+        Mc264ClientBlockCollider.reset();
+        Mc264BlockScene.reset();
+        try {
+            final double[] slab = { 0.0, 0.0, 0.0, 1.0, 0.5, 1.0 };
+            final double[] fence = { 0.375, 0.0, 0.375, 0.625, 1.5, 0.625 };
+            Mc264BlockCollider.ShapeResolver resolver = sid -> switch (sid) {
+                case 1 -> Mc264BlockCollider.FULL_BLOCK_BOXES;
+                case 2 -> slab;
+                case 3 -> fence;
+                default -> Mc264BlockCollider.EMPTY_BOXES;
+            };
+
+            // Fast-path flags start false.
+            check(!Mc264BlockCollider.hasAnyVolumes() && !Mc264BlockCollider.hasServerVolumes()
+                && !Mc264BlockCollider.hasClientVolumes(), "i1440: empty fast-path flags");
+
+            // Raw pose validation (including reserved bit 4, scale <= 0, scale > 256, non-unit quat, NaN).
+            check(Mc264BlockCollider.isValidRawPose(1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0f, 0L), "i1440: valid raw pose");
+            check(Mc264BlockCollider.isValidRawPose(1,
+                com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_TELEPORT
+                    | com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE,
+                0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0f, 0L), "i1440: teleport|intangible valid");
+            check(!Mc264BlockCollider.isValidRawPose(0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0f, 0L), "i1440: id 0 rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, 1 << 4, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0f, 0L), "i1440: bit 4 rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, ClientVfxCodec.SCENE_POSE_NO_SHADOW, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0f, 0L), "i1440: draw-only bit rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_ANCHOR_TURN, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0f, 7L), "i1440: anchor_turn without anchored rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_ANCHORED, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0f, 0L), "i1440: anchored null id rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 0.0f, 0L), "i1440: scale 0 rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, -1.0f, 0L), "i1440: scale <0 rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 256.1f, 0L), "i1440: scale >256 rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 1.2f, 1.0f, 0L), "i1440: non-unit quat rejected");
+            check(!Mc264BlockCollider.isValidRawPose(1, 0, Double.NaN, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0f, 0L), "i1440: NaN pos rejected");
+            check(Mc264BlockCollider.Pose.create(0, 0, 31_000_000.0, 64, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null) == null, "i1440: OOB world XZ rejected");
+
+            // Malformed wire / null-adapter safety.
+            byte[] out1 = new byte[1];
+            byte[] out4 = new byte[4];
+            check(Mc264BlockCollider.hcUpsert(null, new byte[4], 4, out1, 1) == HostCallCodec.HC_ERR_BAD_ARG, "i1440: hcUpsert short");
+            check(Mc264BlockCollider.hcPose(null, new byte[4], 4, out4, 4) == HostCallCodec.HC_ERR_BAD_ARG, "i1440: hcPose short");
+            check(Mc264BlockCollider.hcFree(null, new byte[4], 4, out1, 1) == HostCallCodec.HC_ERR_BAD_ARG, "i1440: hcFree short");
+            check(Mc264ClientBlockCollider.handleSyncCollide(null, null, new byte[4], 4, out4, 4) == -1, "i1440: client collide short");
+            byte[] validEmptyPose = new byte[8];
+            check(Mc264ClientBlockCollider.handleSyncCollide(null, null, validEmptyPose, 8, out4, 4) == 4
+                && HostCallCodec.getLe32(out4, 0) == 0, "i1440: client collide null mc returns 0");
+
+            // Chunked upsert, pad check, SCENE_APPEND, SCENE_PATCH.
+            Mc264BlockCollider.ColliderWorld srv = Mc264BlockCollider.SERVER;
+            byte[] badPad = encodeSceneBlocks(new int[][] { { 0, 0, 0, 1, 1 } });
+            check(!srv.upsertChunk(1, 10, 0, 1, 0, 1, badPad, 0, resolver), "i1440: non-zero pad rejected");
+            byte[] c0 = encodeSceneBlocks(new int[][] { { 0, 0, 0, 1 }, { 1, 0, 0, 1 } });
+            byte[] c1 = encodeSceneBlocks(new int[][] { { 2, 0, 0, 1 }, { 2, 1, 0, 2 } }); // slab step at (2,1,0)
+            check(!srv.upsertChunk(1, 10, 0, 4, 2, 2, c1, 0, resolver), "i1440: out-of-order chunk rejected");
+            check(srv.upsertChunk(1, 10, 0, 4, 0, 2, c0, 0, resolver), "i1440: chunk 0 staged");
+            check(!srv.hasVolume(1, 10), "i1440: not committed until final chunk");
+            check(srv.upsertChunk(1, 10, 0, 4, 2, 2, c1, 0, resolver), "i1440: chunk 1 committed");
+            check(srv.hasVolume(1, 10) && srv.totalBlocks() == 4, "i1440: 4 blocks committed");
+            check(!Mc264BlockCollider.hasServerVolumes(), "i1440: unposed volume is not indexed");
+
+            // SCENE_PATCH on unknown fails; append|patch fails; patch adds/removes atomically.
+            byte[] patch = encodeSceneBlocks(new int[][] { { 3, 0, 0, 1 }, { 3, 1, 0, 1 }, { 3, 1, 0, 0 } });
+            check(!srv.upsertChunk(1, 99, ClientVfxCodec.SCENE_PATCH, 3, 0, 3, patch, 0, resolver), "i1440: patch unknown fails");
+            check(!srv.upsertChunk(1, 10, ClientVfxCodec.SCENE_APPEND | ClientVfxCodec.SCENE_PATCH, 3, 0, 3, patch, 0, resolver), "i1440: append|patch fails");
+            check(srv.upsertChunk(1, 10, ClientVfxCodec.SCENE_PATCH, 3, 0, 3, patch, 0, resolver), "i1440: patch ok");
+            check(srv.totalBlocks() == 5, "i1440: patch last-write-wins removed (3,1,0)");
+
+            // Pose at (10, 64, 10): floor top is y = 65.0, slab at x=[12,13] top is y = 65.5.
+            Mc264BlockCollider.Pose p0 = Mc264BlockCollider.Pose.create(0, 0, 10, 64, 10, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            Mc264BlockCollider.PoseTransition tr0 = srv.applyPose(1, 10, p0);
+            check(tr0 != null && !tr0.shouldCarry(), "i1440: first pose does not carry");
+            check(Mc264BlockCollider.hasServerVolumes() && Mc264BlockCollider.hasAnyVolumes(), "i1440: fast-path flags active");
+
+            // Landing on floor + seamless walk across block seam x=10.5 -> 11.2.
+            double[] land = srv.collideBox(null, 0, 10.2, 65.1, 10.2, 10.8, 66.9, 10.8,
+                0.7, -0.5, 0.0, 0.7, -0.5, 0.0, false, 0.6f, 0.7, -0.5, 0.0);
+            check(land != null, "i1440: floor hit");
+            checkNear(0.7f, (float) land[0], 1e-5f, "i1440: seamless walk across x=11");
+            checkNear(-0.1f, (float) land[1], 1e-5f, "i1440: stopped at y=65.0");
+            check(land[4] == 1.0, "i1440: supportedByFloor set");
+
+            // Step-up onto 0.5-high slab at x=[12,13] with maxUpStep=0.6.
+            double[] step = srv.collideBox(null, 0, 11.3, 65.0, 10.2, 11.9, 66.8, 10.8,
+                0.4, -0.08, 0.0, 0.4, -0.08, 0.0, true, 0.6f, 0.4, -0.08, 0.0);
+            check(step != null, "i1440: slab step-up result");
+            checkNear(0.4f, (float) step[0], 1e-5f, "i1440: stepped onto slab horizontally");
+            checkNear(0.5f, (float) step[1], 1e-5f, "i1440: stepped up 0.5 blocks");
+
+            // Sneak-edge / anti-fly probe.
+            check(srv.intersectsAny(null, 0, 10.2, 64.4, 10.2, 10.8, 65.0, 10.8), "i1440: probe over floor hits");
+            check(!srv.intersectsAny(null, 0, 8.2, 64.4, 10.2, 8.8, 65.0, 10.8), "i1440: probe past edge misses");
+            check(!srv.intersectsAny(null, -1, 10.2, 64.4, 10.2, 10.8, 65.0, 10.8), "i1440: wrong dim misses");
+
+            // 1.5-tall fence blocks entity at y = 65.2 (0.2 above block y=64..65).
+            byte[] fenceBlk = encodeSceneBlocks(new int[][] { { 0, 0, 0, 3 } });
+            check(srv.upsertChunk(1, 11, 0, 1, 0, 1, fenceBlk, 0, resolver), "i1440: fence upsert");
+            srv.applyPose(1, 11, Mc264BlockCollider.Pose.create(0, 0, 50, 64, 50, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            check(srv.intersectsAny(null, 0, 50.2, 65.2, 50.2, 50.8, 67.0, 50.8), "i1440: 1.5-tall fence caught");
+
+            // 45-degree rotated wall preserves tangential velocity.
+            byte[] wallBlks = encodeSceneBlocks(new int[][] { { 0, 0, -1, 1 }, { 0, 0, 0, 1 }, { 0, 0, 1, 1 }, { 0, 1, -1, 1 }, { 0, 1, 0, 1 }, { 0, 1, 1, 1 } });
+            check(srv.upsertChunk(1, 12, 0, 6, 0, 6, wallBlks, 0, resolver), "i1440: wall upsert");
+            double half45 = Math.toRadians(45.0) * 0.5;
+            Mc264BlockCollider.Pose rot45 = Mc264BlockCollider.Pose.create(
+                0, 0, 100, 64, 100, 0, 0, 0, 0, Math.sin(half45), 0, Math.cos(half45), 1.0, null);
+            srv.applyPose(1, 12, rot45);
+            // Place entity just outside local x = 0 face (local x = -0.35, z = 0.0) and push along world +X (1, 0, 0).
+            double[] wp = new double[3];
+            rot45.localToWorld(-0.35, 0.0, 0.0, wp);
+            double[] slide = srv.collideBox(null, 0, wp[0] - 0.3, 64.0, wp[2] - 0.3, wp[0] + 0.3, 65.8, wp[2] + 0.3,
+                1.0, 0.0, 0.0, 1.0, 0.0, 0.0, true, 0.6f, 1.0, 0.0, 0.0);
+            check(slide != null && slide[3] == 1.0, "i1440: rotated wall blocked");
+            double tangSpeed = Math.hypot(slide[5], slide[6]);
+            checkNear((float) Math.sqrt(0.5), (float) tangSpeed, 1e-3f, "i1440: tangential speed preserved along 45-deg wall");
+
+            // Sideways volume (90 deg around +Z): local +X points to world +Y, so upAxis == 0, upSign == +1.
+            byte[] sideBlk = encodeSceneBlocks(new int[][] { { 0, 0, 0, 1 } });
+            check(srv.upsertChunk(1, 13, 0, 1, 0, 1, sideBlk, 0, resolver), "i1440: sideways upsert");
+            double half90 = Math.toRadians(90.0) * 0.5;
+            Mc264BlockCollider.Pose sidePose = Mc264BlockCollider.Pose.create(
+                0, 0, 200, 64, 200, 0, 0, 0, 0, 0, Math.sin(half90), Math.cos(half90), 1.0, null);
+            check(sidePose != null && sidePose.upAxis == 0 && sidePose.upSign == 1, "i1440: sideways upAxis=X, upSign=+1");
+            srv.applyPose(1, 13, sidePose);
+            // Local [0,1]x[0,1]x[0,1] rotated +90 deg around Z covers world x=[199,200], y=[64,65], z=[200,201].
+            double[] sideLand = srv.collideBox(null, 0, 199.2, 65.2, 200.2, 199.8, 67.0, 200.8,
+                0.0, -0.5, 0.0, 0.0, -0.5, 0.0, false, 0.6f, 0.0, -0.5, 0.0);
+            check(sideLand != null && sideLand[4] == 1.0, "i1440: landed on sideways volume");
+            checkNear(-0.2f, (float) sideLand[1], 1e-4f, "i1440: sideways floor top at y=65.0");
+
+            // Carry yaw delta (90 deg clockwise in MC = -90 deg right-handed around +Y).
+            Mc264BlockCollider.Pose turnPose = Mc264BlockCollider.Pose.create(
+                0, 0, 10, 64, 10, 0, 0, 0, 0, Math.sin(-half90), 0, Math.cos(-half90), 1.0, null);
+            checkNear(90.0f, Mc264BlockCollider.computeCarryYawDelta(p0, turnPose, 15.0f), 1e-3f, "i1440: carry yaw +90 deg");
+
+            // Push-out when overlapping a block.
+            Mc264BlockCollider.VolumeGeometry unitGeom = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
+                1, new short[] { 0 }, new short[] { 0 }, new short[] { 0 }, new int[] { 1 }, resolver);
+            double[] push = Mc264BlockCollider.computePushOutWorld(unitGeom, p0, 10.2, 64.9, 10.2, 10.8, 66.7, 10.8);
+            check(push != null && push[1] > 0.099 && push[1] < 0.101 && push[3] == 1.0, "i1440: push-out lifts 0.1 up");
+
+            // TELEPORT, INTANGIBLE, and >64-block jump suppress carry.
+            Mc264BlockCollider.Pose tpPose = Mc264BlockCollider.Pose.create(
+                0, com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_TELEPORT, 12, 64, 10, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            check(!srv.applyPose(1, 10, tpPose).shouldCarry(), "i1440: TELEPORT skips carry");
+            Mc264BlockCollider.Pose farPose = Mc264BlockCollider.Pose.create(
+                0, 0, 200, 64, 10, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            check(!srv.applyPose(1, 10, farPose).shouldCarry(), "i1440: >64-block jump skips carry");
+            Mc264BlockCollider.Pose intang = Mc264BlockCollider.Pose.create(
+                0, com.marrow.hostcore.ServerPolicyCodec.COLLIDER_POSE_INTANGIBLE, 10, 64, 10, 0, 0, 0, 0, 0, 0, 1, 1.0, null);
+            check(!srv.applyPose(1, 10, intang).shouldCarry(), "i1440: INTANGIBLE skips carry");
+            check(!srv.intersectsAny(null, 0, 10.2, 64.4, 10.2, 10.8, 65.0, 10.8), "i1440: INTANGIBLE not solid");
+
+            // 400-volume broadphase + oversized volume.
+            for (int i = 0; i < 400; i++) {
+                int vid = 1000 + i;
+                check(srv.upsertChunk(2, vid, 0, 1, 0, 1, sideBlk, 0, resolver), "i1440: bulk upsert " + i);
+                double vx = (i % 20) * 40.0;
+                double vz = (i / 20) * 40.0;
+                srv.applyPose(2, vid, Mc264BlockCollider.Pose.create(0, 0, vx, 100, vz, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            }
+            check(srv.intersectsAny(null, 0, 80.2, 100.2, 120.2, 80.8, 100.8, 120.8), "i1440: 400-vol broadphase hit");
+            check(!srv.intersectsAny(null, 0, 95.2, 100.2, 120.2, 95.8, 100.8, 120.8), "i1440: 400-vol broadphase miss");
+            check(srv.upsertChunk(2, 2000, 0, 1, 0, 1, sideBlk, 0, resolver), "i1440: oversized upsert");
+            srv.applyPose(2, 2000, Mc264BlockCollider.Pose.create(0, 0, 5000, 0, 5000, 0, 0, 0, 0, 0, 0, 1, 256.0, null));
+            check(srv.intersectsAny(null, 0, 5100, 100, 5100, 5101, 101, 5101), "i1440: oversized volume hit");
+
+            // Slot clear isolates slot 2 from slot 1, then clearing slot 1 drops fast-path flag.
+            check(Mc264BlockCollider.clearServerSlot(2) == 401, "i1440: clearSlot 2 removes 401");
+            check(Mc264BlockCollider.hasServerVolumes(), "i1440: slot 1 still active");
+            check(Mc264BlockCollider.clearServerSlot(1) == 4, "i1440: clearSlot 1 removes 4");
+            check(!Mc264BlockCollider.hasServerVolumes() && !Mc264BlockCollider.hasAnyVolumes(), "i1440: fast-path cleared");
+
+            // Client collider reuses Mc264BlockScene revision without draining dirtySections; freeing scene frees collider.
+            check(upsertChunk(4, 77, 0, 1, 0, 1, 1), "i1440: client scene 77 upsert");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(4, 77, resolver), "i1440: syncSceneGeometry ok");
+            long rev1 = Mc264BlockCollider.CLIENT.sourceRevision(4, 77);
+            check(rev1 >= 0L, "i1440: revision recorded");
+            Mc264BlockScene.ColliderSnapshot unchanged = Mc264BlockScene.snapshotForCollider(4, 77, rev1);
+            check(unchanged != null && !unchanged.changed(), "i1440: unchanged revision avoids copy");
+            // Render pollPosedDelta must still see allDirty (collider snapshot did not drain it).
+            Mc264BlockScene.PosedSyncDelta pd = Mc264BlockScene.pollPosedDelta(4, 77, -1L, false);
+            check(pd != null && pd.changed() && pd.allDirty(), "i1440: dirtySections preserved for renderer");
+            Mc264BlockCollider.CLIENT.applyPose(4, 77, p0);
+            check(Mc264BlockCollider.hasClientVolumes() && Mc264BlockCollider.hasAnyVolumes(), "i1440: client fast-path active");
+            byte[] freeReq = new byte[8];
+            HostCallCodec.putLe32(freeReq, 0, 4);
+            HostCallCodec.putLe32(freeReq, 4, 77);
+            check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_FREE, freeReq, 8, out1, 1) == 1
+                && out1[0] == 1, "i1440: free scene 77");
+            check(!Mc264BlockCollider.CLIENT.hasVolume(4, 77) && !Mc264BlockCollider.hasClientVolumes()
+                && !Mc264BlockCollider.hasAnyVolumes(), "i1440: freeing scene frees client collider");
+        } finally {
+            Mc264BlockCollider.resetServer();
+            Mc264ClientBlockCollider.reset();
+            Mc264BlockScene.reset();
+        }
     }
 }

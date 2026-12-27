@@ -64,7 +64,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(621), "621 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
         check(!ClientMediaCodec.isCommonSyncOp(610), "610 not common");
 
         // Narrate payload validation & rate limit helper (pure, no MC classes).
@@ -307,7 +308,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(621), "621 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
 
         // Pure player eligibility predicate.
         check(Mc264ClientVoices.canPlayerDropHeld(false, true, false, false), "eligible player can drop");
@@ -425,7 +427,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(618), "618 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(619), "619 isClientSyncOp");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(621), "621 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
 
         // All 20 safety flags are individually required.
         check(evalUseBlockGate(-1), "all 20 use_block gates green");
@@ -634,7 +637,8 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(618) && !ClientMediaCodec.isCommonSyncOp(618), "618 client-only");
         check(ClientMediaCodec.isClientSyncOp(619) && !ClientMediaCodec.isCommonSyncOp(619), "619 client-only");
         check(ClientMediaCodec.isClientSyncOp(620), "620 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(621), "621 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(622), "622 unassigned");
 
         // Issue #1494: InputWrite.keep_break_progress per-slot OR, framing guards, 603 clear, and reset().
         Mc264WorldOps.clearAllKeepBreakProgress();

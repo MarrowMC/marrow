@@ -152,12 +152,92 @@ pub const SCENE_POSE_ANCHOR_TURN: u32 = 1u32 << 2u32
 pub const SCENE_POSE_NO_SHADOW: u32 = 1u32 << 3u32
 /// `BlockScenePose.flags`: omit this scene's block entities when drawing the pose.
 pub const SCENE_POSE_NO_BLOCK_ENTITIES: u32 = 1u32 << 4u32
-/// Bitmask of all valid `SCENE_POSE_*` flags (bits `5..31` are reserved and rejected fail-closed).
+/// `BlockScenePose.flags` (for `InputWrite.block_scene_collide`): jump to the new pose without carrying or pushing entities.
+pub const SCENE_POSE_TELEPORT: u32 = 1u32 << 5u32
+/// `BlockScenePose.flags` (for `InputWrite.block_scene_collide`): keep the collider registered while letting entities pass through.
+pub const SCENE_POSE_INTANGIBLE: u32 = 1u32 << 6u32
+/// Bitmask of all valid `Gpu.block_scene_draw_posed` flags (collide-only bits `5..=6` and `7..=31` are rejected fail-closed).
 pub const SCENE_POSE_FLAGS_MASK: u32 = SCENE_POSE_PREPARE
     | SCENE_POSE_ANCHORED
     | SCENE_POSE_ANCHOR_TURN
     | SCENE_POSE_NO_SHADOW
     | SCENE_POSE_NO_BLOCK_ENTITIES
+/// Bitmask of all valid `InputWrite.block_scene_collide` flags (same bit positions as `COLLIDER_POSE_FLAGS_MASK`).
+pub const SCENE_POSE_COLLIDE_FLAGS_MASK: u32 = SCENE_POSE_ANCHORED
+    | SCENE_POSE_ANCHOR_TURN
+    | SCENE_POSE_TELEPORT
+    | SCENE_POSE_INTANGIBLE
+
+/// Maximum `SceneBlock` entries stored in a single server-side `WorldWrite.block_collider_upsert` volume.
+pub const BLOCK_COLLIDER_MAX_BLOCKS: u64 = 100_000u64
+/// Maximum moving block collider volumes owned by one mod slot.
+pub const BLOCK_COLLIDER_MAX_PER_SLOT: u64 = 1024u64
+/// Maximum moving block collider volumes across all mod slots combined.
+pub const BLOCK_COLLIDER_MAX_TOTAL_VOLUMES: u64 = 4096u64
+/// Maximum total `SceneBlock` entries stored across all mod slots' moving block colliders.
+pub const BLOCK_COLLIDER_MAX_TOTAL_BLOCKS: u64 = 500_000u64
+/// Maximum pose entries processed in one `WorldWrite.block_collider_pose` or `InputWrite.block_scene_collide` call.
+pub const BLOCK_COLLIDER_MAX_POSES_PER_CALL: u64 = 4096u64
+/// Fixed little-endian wire size of one `BlockColliderPose` (`76` bytes).
+pub const BLOCK_COLLIDER_POSE_BYTES: u64 = 76u64
+/// Maximum uniform scale accepted by `BlockColliderPose` and `InputWrite.block_scene_collide` (`scale` must be `> 0.0`).
+pub const BLOCK_COLLIDER_MAX_SCALE: f32 = 256.0f32
+/// Bitmask of valid `WorldWrite.block_collider_upsert` flags (`SCENE_APPEND` and `SCENE_PATCH` are mutually exclusive).
+pub const BLOCK_COLLIDER_UPSERT_FLAGS_MASK: u32 = SCENE_APPEND | SCENE_PATCH
+
+/// `BlockColliderPose.flags`: treat `pos` as an offset from `anchor` at the end of the tick.
+///
+/// The anchor entity and all of its riders pass through the volume so a vehicle can carry its own deck.
+pub const COLLIDER_POSE_ANCHORED: u32 = SCENE_POSE_ANCHORED
+/// `BlockColliderPose.flags`: also rotate `pos` and `rot` by `anchor`'s body yaw (requires `COLLIDER_POSE_ANCHORED`).
+pub const COLLIDER_POSE_ANCHOR_TURN: u32 = SCENE_POSE_ANCHOR_TURN
+/// `BlockColliderPose.flags`: jump to the new pose without carrying or pushing entities (bit `5`; bit `4` is reserved).
+pub const COLLIDER_POSE_TELEPORT: u32 = SCENE_POSE_TELEPORT
+/// `BlockColliderPose.flags`: keep the volume registered while letting all entities pass through (bit `6`).
+pub const COLLIDER_POSE_INTANGIBLE: u32 = SCENE_POSE_INTANGIBLE
+/// Bitmask of all valid `COLLIDER_POSE_*` flags (bits `1`, `2`, `5`, `6`; bit `4` is reserved).
+pub const COLLIDER_POSE_FLAGS_MASK: u32 = COLLIDER_POSE_ANCHORED
+    | COLLIDER_POSE_ANCHOR_TURN
+    | COLLIDER_POSE_TELEPORT
+    | COLLIDER_POSE_INTANGIBLE
+
+/// Where one server-side solid block volume is (`76` bytes on the wire).
+///
+/// A volume-local point `p` lands at `pos + rot * ((p - pivot) * scale)`.
+@derive(Copy, Eq)
+pub struct BlockColliderPose {
+    /// Mod-chosen volume ID from `WorldWrite.block_collider_upsert` (`!= 0`).
+    pub id: u32
+    /// `COLLIDER_POSE_*` flags.
+    pub flags: u32
+    /// Target dimension ID (`0` overworld, `-1` nether, `1` end, or custom dimension ID).
+    pub dim: i32
+    /// World-space position `[x, y, z]` of `pivot` in blocks (or offset from `anchor` when `COLLIDER_POSE_ANCHORED`).
+    pub pos: [f64; 3]
+    /// Volume-local point `[x, y, z]` that stays at `pos` while the volume turns and scales.
+    pub pivot: [f32; 3]
+    /// Unit quaternion `[x, y, z, w]` (`|len_sq - 1.0| <= BLOCK_SCENE_POSE_QUAT_EPS`).
+    pub rot: [f32; 4]
+    /// Strictly positive uniform scale (`0.0 < scale <= BLOCK_COLLIDER_MAX_SCALE`).
+    pub scale: f32
+    /// Target entity for `COLLIDER_POSE_ANCHORED`, otherwise `ai.EntityId.null()`.
+    pub anchor: ai.EntityId
+}
+
+/// Convenience constructor for a unit-scale, unanchored `BlockColliderPose`.
+@budget(max_heap_allocs: 0)
+pub fn block_collider_pose(id: u32, dim: i32, pos: [f64; 3], rot: [f32; 4]) -> BlockColliderPose {
+    BlockColliderPose {
+        id: id,
+        flags: 0u32,
+        dim: dim,
+        pos: pos,
+        pivot: [0.0f32, 0.0f32, 0.0f32],
+        rot: rot,
+        scale: 1.0f32,
+        anchor: ai.EntityId.null(),
+    }
+}
 
 /// One block scene placed freely in the world for `Gpu.block_scene_draw_posed` (`80` bytes on the wire).
 ///
@@ -315,6 +395,148 @@ pub fn block_scene_upsert_args_ok(scene_id: u32, count: u64, flags: u32) -> bool
         && count <= BLOCK_SCENE_MAX_BLOCKS
         && (flags & (~SCENE_UPSERT_FLAGS_MASK)) == 0u32
         && (flags & both_mode) != both_mode
+}
+
+/// Returns `true` when `WorldWrite.block_collider_upsert` arguments are valid.
+@budget(max_heap_allocs: 0)
+pub fn block_collider_upsert_args_ok(id: u32, count: u64, flags: u32) -> bool {
+    id != 0u32
+        && count <= BLOCK_COLLIDER_MAX_BLOCKS
+        && (flags & (~BLOCK_COLLIDER_UPSERT_FLAGS_MASK)) == 0u32
+        && (flags & BLOCK_COLLIDER_UPSERT_FLAGS_MASK) != BLOCK_COLLIDER_UPSERT_FLAGS_MASK
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bs_collider_pose_fields_ok(
+    id: u32,
+    flags: u32,
+    pos: [f64; 3],
+    pivot: [f32; 3],
+    rot: [f32; 4],
+    scale: f32,
+    anchor_bits: u64,
+) -> bool {
+    if id == 0u32 { return false }
+    if (flags & (~COLLIDER_POSE_FLAGS_MASK)) != 0u32 { return false }
+    let anchored: bool = (flags & COLLIDER_POSE_ANCHORED) != 0u32
+    if (flags & COLLIDER_POSE_ANCHOR_TURN) != 0u32 && !anchored { return false }
+    if anchored && anchor_bits == 0u64 { return false }
+    if !bs_f64_finite(pos[0u64]) || !bs_f64_finite(pos[1u64]) || !bs_f64_finite(pos[2u64]) {
+        return false
+    }
+    if !bs_f32_finite(pivot[0u64]) || !bs_f32_finite(pivot[1u64]) || !bs_f32_finite(pivot[2u64]) {
+        return false
+    }
+    if !bs_f32_finite(rot[0u64]) || !bs_f32_finite(rot[1u64])
+        || !bs_f32_finite(rot[2u64]) || !bs_f32_finite(rot[3u64]) {
+        return false
+    }
+    if !bs_f32_finite(scale) || scale <= 0.0f32 || scale > BLOCK_COLLIDER_MAX_SCALE {
+        return false
+    }
+    let qx: f64 = rot[0u64].to_f64()
+    let qy: f64 = rot[1u64].to_f64()
+    let qz: f64 = rot[2u64].to_f64()
+    let qw: f64 = rot[3u64].to_f64()
+    let len_sq: f64 = qx * qx + qy * qy + qz * qz + qw * qw
+    if !bs_f64_finite(len_sq) { return false }
+    let diff: f64 = if len_sq >= 1.0f64 { len_sq - 1.0f64 } else { 1.0f64 - len_sq }
+    diff <= BLOCK_SCENE_POSE_QUAT_EPS
+}
+
+/// Returns `true` when `pose` is a valid `BlockColliderPose` (non-zero `id`, valid `COLLIDER_POSE_*` flags, finite fields, `0 < scale <= 256`, unit quaternion).
+@budget(max_heap_allocs: 0)
+pub fn block_collider_pose_valid(pose: BlockColliderPose) -> bool {
+    bs_collider_pose_fields_ok(pose.id, pose.flags, pose.pos, pose.pivot, pose.rot, pose.scale, pose.anchor.bits)
+}
+
+/// Returns `true` when `pose` is valid for `InputWrite.block_scene_collide` (non-zero `scene_id`, valid `SCENE_POSE_COLLIDE_FLAGS_MASK` flags, finite fields, `0 < scale <= 256`, unit quaternion).
+@budget(max_heap_allocs: 0)
+pub fn block_scene_collide_pose_valid(pose: BlockScenePose) -> bool {
+    bs_collider_pose_fields_ok(pose.scene_id, pose.flags, pose.pos, pose.pivot, pose.rot, pose.scale, pose.anchor.bits)
+}
+
+/// Decodes and validates one `BlockScenePose` (80 bytes LE) for `InputWrite.block_scene_collide`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_scene_collide_pose(buf: [u8], off: u64) -> Option<BlockScenePose> {
+    if off > buf.len() || buf.len() - off < BLOCK_SCENE_POSE_BYTES { return .None }
+    let pose: BlockScenePose = BlockScenePose {
+        scene_id: wire.get_u32_le(buf, off),
+        flags: wire.get_u32_le(buf, off + 4u64),
+        pos: [
+            f64.from_bits(wire.get_u64_le(buf, off + 8u64)),
+            f64.from_bits(wire.get_u64_le(buf, off + 16u64)),
+            f64.from_bits(wire.get_u64_le(buf, off + 24u64)),
+        ],
+        pivot: [
+            f32.from_bits(wire.get_u32_le(buf, off + 32u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 36u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 40u64)),
+        ],
+        rot: [
+            f32.from_bits(wire.get_u32_le(buf, off + 44u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 48u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 52u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 56u64)),
+        ],
+        scale: f32.from_bits(wire.get_u32_le(buf, off + 60u64)),
+        tint_rgba: wire.get_u32_le(buf, off + 64u64),
+        instance: wire.get_u32_le(buf, off + 68u64),
+        anchor: ai.EntityId { bits: wire.get_u64_le(buf, off + 72u64) },
+    }
+    if !block_scene_collide_pose_valid(pose) { return .None }
+    .Some(pose)
+}
+
+/// Encodes one `BlockColliderPose` (76 bytes LE) at `out[off..off+76]`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_collider_pose(mut out: [u8], off: u64, pose: BlockColliderPose) {
+    wire.put_u32_le(mut out, off, pose.id)
+    wire.put_u32_le(mut out, off + 4u64, pose.flags)
+    wire.put_i32_le(mut out, off + 8u64, pose.dim)
+    wire.put_u64_le(mut out, off + 12u64, pose.pos[0u64].to_bits())
+    wire.put_u64_le(mut out, off + 20u64, pose.pos[1u64].to_bits())
+    wire.put_u64_le(mut out, off + 28u64, pose.pos[2u64].to_bits())
+    wire.put_u32_le(mut out, off + 36u64, pose.pivot[0u64].to_bits())
+    wire.put_u32_le(mut out, off + 40u64, pose.pivot[1u64].to_bits())
+    wire.put_u32_le(mut out, off + 44u64, pose.pivot[2u64].to_bits())
+    wire.put_u32_le(mut out, off + 48u64, pose.rot[0u64].to_bits())
+    wire.put_u32_le(mut out, off + 52u64, pose.rot[1u64].to_bits())
+    wire.put_u32_le(mut out, off + 56u64, pose.rot[2u64].to_bits())
+    wire.put_u32_le(mut out, off + 60u64, pose.rot[3u64].to_bits())
+    wire.put_u32_le(mut out, off + 64u64, pose.scale.to_bits())
+    wire.put_u64_le(mut out, off + 68u64, pose.anchor.bits)
+}
+
+/// Decodes and validates one `BlockColliderPose` (76 bytes LE) from `buf[off..off+76]`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_collider_pose(buf: [u8], off: u64) -> Option<BlockColliderPose> {
+    if off > buf.len() || buf.len() - off < BLOCK_COLLIDER_POSE_BYTES { return .None }
+    let pose: BlockColliderPose = BlockColliderPose {
+        id: wire.get_u32_le(buf, off),
+        flags: wire.get_u32_le(buf, off + 4u64),
+        dim: wire.get_i32_le(buf, off + 8u64),
+        pos: [
+            f64.from_bits(wire.get_u64_le(buf, off + 12u64)),
+            f64.from_bits(wire.get_u64_le(buf, off + 20u64)),
+            f64.from_bits(wire.get_u64_le(buf, off + 28u64)),
+        ],
+        pivot: [
+            f32.from_bits(wire.get_u32_le(buf, off + 36u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 40u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 44u64)),
+        ],
+        rot: [
+            f32.from_bits(wire.get_u32_le(buf, off + 48u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 52u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 56u64)),
+            f32.from_bits(wire.get_u32_le(buf, off + 60u64)),
+        ],
+        scale: f32.from_bits(wire.get_u32_le(buf, off + 64u64)),
+        anchor: ai.EntityId { bits: wire.get_u64_le(buf, off + 68u64) },
+    }
+    if !block_collider_pose_valid(pose) { return .None }
+    .Some(pose)
 }
 
 /// Returns `true` when `Gpu.block_scene_draw` arguments are valid.
@@ -682,6 +904,8 @@ pub struct SimBlockSceneState {
     pub posed_draws: Vec<SimBlockScenePoseDraw>
     /// In-GUI `Ui.block_scene` draws recorded since the last `sim_block_scene_clear_frame`.
     pub ui_draws: Vec<SimUiBlockSceneDraw>
+    /// Active client-side solid scene poses set via `InputWrite.block_scene_collide`, keyed by `(mod_slot, scene_id)`.
+    pub colliders: Vec<SimBlockScenePoseDraw>
     /// When `true`, `sim_block_scene_draw_posed_locked` returns `0` (simulates a custom `core/terrain.vsh` or active Look).
     pub posed_unavailable: bool
 }
@@ -698,6 +922,7 @@ pub fn sim_block_scene_state_new() -> SimBlockSceneState {
         scene_draws: Vec.new<SimBlockSceneDraw>(),
         posed_draws: Vec.new<SimBlockScenePoseDraw>(),
         ui_draws: Vec.new<SimUiBlockSceneDraw>(),
+        colliders: Vec.new<SimBlockScenePoseDraw>(),
         posed_unavailable: false,
     }
 }
@@ -1026,10 +1251,31 @@ pub fn sim_block_scene_free_locked(mut st: SimBlockSceneState, slot: u32, scene_
     let _ = st.scene_bes.swap_remove(idx) ?? Vec.new<SimSceneBlockEntity>()
     let rc: u64 = removed.block_count.to_u64()
     st.total_blocks = if st.total_blocks >= rc { st.total_blocks - rc } else { 0u64 }
+    let ci: u64 = 0u64
+    while ci < st.colliders.len() {
+        if st.colliders[ci].mod_slot == slot && st.colliders[ci].pose.scene_id == scene_id {
+            let _ = st.colliders.swap_remove(ci) ?? SimBlockScenePoseDraw { mod_slot: 0u32, pose: block_scene_pose(0u32, [0.0f64, 0.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32]) }
+        } else {
+            ci += 1u64
+        }
+    }
     true
 }
 
-/// Removes all retained scenes owned by `slot` (zero heap allocations). Returns removed count.
+/// Removes all client-side `InputWrite.block_scene_collide` poses owned by `slot` (zero heap allocations).
+@budget(max_heap_allocs: 0)
+pub fn sim_block_scene_collide_clear_slot_locked(mut st: SimBlockSceneState, slot: u32) {
+    let ci: u64 = 0u64
+    while ci < st.colliders.len() {
+        if st.colliders[ci].mod_slot == slot {
+            let _ = st.colliders.swap_remove(ci) ?? SimBlockScenePoseDraw { mod_slot: 0u32, pose: block_scene_pose(0u32, [0.0f64, 0.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32]) }
+        } else {
+            ci += 1u64
+        }
+    }
+}
+
+/// Removes all retained scenes and their client colliders owned by `slot` (zero heap allocations). Returns removed scene count.
 @budget(max_heap_allocs: 0)
 pub fn sim_block_scene_clear_slot_locked(mut st: SimBlockSceneState, slot: u32) -> u32 {
     let removed_n: u32 = 0u32
@@ -1046,7 +1292,164 @@ pub fn sim_block_scene_clear_slot_locked(mut st: SimBlockSceneState, slot: u32) 
             i += 1u64
         }
     }
+    sim_block_scene_collide_clear_slot_locked(mut st, slot)
     removed_n
+}
+
+/// Locked `SimState` implementation of `InputWrite.block_scene_collide`.
+pub fn sim_block_scene_collide_locked(
+    mut st: SimBlockSceneState,
+    slot: u32,
+    poses: [BlockScenePose],
+) -> u32 {
+    let accepted: u32 = 0u32
+    let cap: u64 = if poses.len() < BLOCK_COLLIDER_MAX_POSES_PER_CALL { poses.len() } else { BLOCK_COLLIDER_MAX_POSES_PER_CALL }
+    let i: u64 = 0u64
+    while i < cap {
+        let p: BlockScenePose = poses[i]
+        if block_scene_collide_pose_valid(p) && sim_bs_find(st, slot, p.scene_id) is .Some(_) {
+            let found: bool = false
+            let ci: u64 = 0u64
+            while ci < st.colliders.len() {
+                if st.colliders[ci].mod_slot == slot && st.colliders[ci].pose.scene_id == p.scene_id {
+                    st.colliders[ci].pose = p
+                    found = true
+                    break
+                }
+                ci += 1u64
+            }
+            if !found {
+                st.colliders.push(SimBlockScenePoseDraw { mod_slot: slot, pose: p })
+            }
+            accepted += 1u32
+        }
+        i += 1u64
+    }
+    accepted
+}
+
+/// One retained server-side moving block collider pose recorded in `SimBlockColliderState`.
+@derive(Copy, Eq)
+pub struct SimBlockColliderPoseEntry {
+    /// Owning mod slot.
+    pub mod_slot: u32
+    /// Latest accepted pose for `(mod_slot, pose.id)`.
+    pub pose: BlockColliderPose
+}
+
+/// Deterministic in-memory `SimHost` state for `WorldWrite.block_collider_{upsert,pose,free}`.
+pub struct SimBlockColliderState {
+    /// Retained volume block storage reusing `SimBlockSceneState` (same `100_000`/`1_024`/`4_096`/`500_000` caps and `SCENE_APPEND`/`SCENE_PATCH` rules).
+    pub store: SimBlockSceneState
+    /// Latest accepted `BlockColliderPose` per `(mod_slot, id)`.
+    pub poses: Vec<SimBlockColliderPoseEntry>
+}
+
+/// Returns an empty `SimBlockColliderState`.
+pub fn sim_block_collider_state_new() -> SimBlockColliderState {
+    SimBlockColliderState {
+        store: sim_block_scene_state_new(),
+        poses: Vec.new<SimBlockColliderPoseEntry>(),
+    }
+}
+
+/// Locked `SimState` implementation of `WorldWrite.block_collider_upsert`.
+pub fn sim_block_collider_upsert_locked(
+    mut st: SimBlockColliderState,
+    slot: u32,
+    id: u32,
+    blocks: [SceneBlock],
+    flags: u32,
+) -> bool {
+    if !block_collider_upsert_args_ok(id, blocks.len(), flags) { return false }
+    sim_block_scene_upsert_locked(mut st.store, slot, id, blocks, flags)
+}
+
+/// Locked `SimState` implementation of `WorldWrite.block_collider_pose`.
+pub fn sim_block_collider_pose_locked(
+    mut st: SimBlockColliderState,
+    slot: u32,
+    poses: [BlockColliderPose],
+) -> u32 {
+    let accepted: u32 = 0u32
+    let cap: u64 = if poses.len() < BLOCK_COLLIDER_MAX_POSES_PER_CALL { poses.len() } else { BLOCK_COLLIDER_MAX_POSES_PER_CALL }
+    let i: u64 = 0u64
+    while i < cap {
+        let p: BlockColliderPose = poses[i]
+        if block_collider_pose_valid(p) && sim_bs_find(st.store, slot, p.id) is .Some(_) {
+            let found: bool = false
+            let pi: u64 = 0u64
+            while pi < st.poses.len() {
+                if st.poses[pi].mod_slot == slot && st.poses[pi].pose.id == p.id {
+                    st.poses[pi].pose = p
+                    found = true
+                    break
+                }
+                pi += 1u64
+            }
+            if !found {
+                st.poses.push(SimBlockColliderPoseEntry { mod_slot: slot, pose: p })
+            }
+            accepted += 1u32
+        }
+        i += 1u64
+    }
+    accepted
+}
+
+/// Locked `SimState` implementation of `WorldWrite.block_collider_free` (`id == 0` frees all of `slot`'s volumes).
+@budget(max_heap_allocs: 0)
+pub fn sim_block_collider_free_locked(mut st: SimBlockColliderState, slot: u32, id: u32) -> bool {
+    if id == 0u32 {
+        return sim_block_collider_clear_slot_locked(mut st, slot) > 0u32
+    }
+    let ok: bool = sim_block_scene_free_locked(mut st.store, slot, id)
+    let pi: u64 = 0u64
+    while pi < st.poses.len() {
+        if st.poses[pi].mod_slot == slot && st.poses[pi].pose.id == id {
+            let _ = st.poses.swap_remove(pi) ?? SimBlockColliderPoseEntry { mod_slot: 0u32, pose: block_collider_pose(0u32, 0i32, [0.0f64, 0.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32]) }
+        } else {
+            pi += 1u64
+        }
+    }
+    ok
+}
+
+/// Removes all server-side moving block collider volumes and poses owned by `slot`. Returns removed volume count.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_collider_clear_slot_locked(mut st: SimBlockColliderState, slot: u32) -> u32 {
+    let pi: u64 = 0u64
+    while pi < st.poses.len() {
+        if st.poses[pi].mod_slot == slot {
+            let _ = st.poses.swap_remove(pi) ?? SimBlockColliderPoseEntry { mod_slot: 0u32, pose: block_collider_pose(0u32, 0i32, [0.0f64, 0.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32]) }
+        } else {
+            pi += 1u64
+        }
+    }
+    sim_block_scene_clear_slot_locked(mut st.store, slot)
+}
+
+/// Clears all server-side moving block collider volumes and poses across every mod slot.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_collider_clear_all_locked(mut st: SimBlockColliderState) {
+    st.store.scenes.clear()
+    st.store.scene_blocks.clear()
+    st.store.total_blocks = 0u64
+    st.store.colliders.clear()
+    st.poses.clear()
+}
+
+/// Returns the latest accepted `BlockColliderPose` for `(slot, id)` in `SimBlockColliderState`, if posed.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_collider_get_pose(st: SimBlockColliderState, slot: u32, id: u32) -> Option<BlockColliderPose> {
+    let i: u64 = 0u64
+    while i < st.poses.len() {
+        if st.poses[i].mod_slot == slot && st.poses[i].pose.id == id {
+            return .Some(st.poses[i].pose)
+        }
+        i += 1u64
+    }
+    .None
 }
 
 /// Locked `SimState` implementation of `Ui.block_scene`.

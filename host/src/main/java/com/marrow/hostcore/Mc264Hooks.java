@@ -51,6 +51,7 @@ public final class Mc264Hooks {
     public static final String VIRTUAL_REDSTONE = "com/marrow/mc264/Mc264VirtualRedstone";
     public static final String BLOCK_LIFECYCLE = "com/marrow/mc264/Mc264BlockLifecycle";
     public static final String ENTITY_CARRIER = "com/marrow/mc264/Mc264EntityCarrier";
+    public static final String BLOCK_COLLIDER = "com/marrow/mc264/Mc264BlockCollider";
     public static final String ENTITY_CARRIER_CLIENT = "com/marrow/mc264/Mc264EntityCarrierClient";
     public static final String CREAKING_HEART = "com/marrow/mc264/Mc264CreakingHeart";
     public static final String CONCENTRIC_RINGS_SOURCE = "com/marrow/mc264/MarrowConcentricRingsSource";
@@ -2143,6 +2144,20 @@ public final class Mc264Hooks {
                 ENTITY_MOVES, "collide",
                 "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;",
                 Arg.THIS, Arg.aload(1)),
+            // #1440: shorten displacement against moving/rotating block collider volumes (single volatile read when empty).
+            Hook.tailFilterReturn(
+                "collide",
+                "(Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;",
+                BLOCK_COLLIDER, "filterCollide",
+                "(Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;",
+                Arg.THIS, Arg.aload(1)),
+            // #1440: preserve tangential velocity along rotated volume walls and refresh onGround/fallDistance.
+            Hook.tail(
+                "move",
+                "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
+                BLOCK_COLLIDER, "onAfterMove",
+                "(Lnet/minecraft/world/entity/Entity;)V",
+                Arg.THIS),
             // Allow seated non-ENT_SAVEABLE MarrowEntity vehicles to accept riders on the server
             // while keeping EntityType.canSerialize() == false (builder.noSave()).
             Hook.redirectInvoke(
@@ -2633,7 +2648,14 @@ public final class Mc264Hooks {
                 "(ZZZ)Z",
                 InvokeMatch.first(CLS_ITEM_STACK, "is", "(Lnet/minecraft/tags/TagKey;)Z"),
                 PROJECTILES, "canItemSweep",
-                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/tags/TagKey;)Z")
+                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/tags/TagKey;)Z"),
+            // #1440: keep sneaking players from stepping off the edge of moving/rotating block volumes.
+            Hook.tailFilterReturn(
+                "canFallAtLeast",
+                "(DDD)Z",
+                BLOCK_COLLIDER, "filterCanFallAtLeast",
+                "(ZLnet/minecraft/world/entity/player/Player;DDD)Z",
+                Arg.THIS, Arg.dload(1), Arg.dload(3), Arg.dload(5))
         )),
         Map.entry(CLS_SIMPLE_CONTAINER, List.of(
             Hook.tail(
@@ -2743,6 +2765,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/Entity;)Z",
                 ENTITY_CARRIER, "isCarriedServer",
                 "(Lnet/minecraft/world/entity/Entity;)Z",
+                Arg.aload(1)),
+            // #1440: prevent spurious anti-fly kicks while standing on a server-side moving block volume.
+            Hook.tailFilterReturn(
+                "noBlocksAround",
+                "(Lnet/minecraft/world/entity/Entity;)Z",
+                BLOCK_COLLIDER, "filterNoBlocksAround",
+                "(ZLnet/minecraft/world/entity/Entity;)Z",
                 Arg.aload(1)),
             // Skip player "moved too quickly" when a mod disables movement checks for this player.
             Hook.headVeto(
