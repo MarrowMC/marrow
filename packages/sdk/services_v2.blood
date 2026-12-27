@@ -3900,6 +3900,28 @@ pub shareable service Gpu {
     /// Client-only, read-only (`.Render`; denied with `SVC_ERR_DENIED` on `.Server` hooks and
     /// dedicated servers).
     fn client_explosions(after_seq: u64, mut out: [ClientExplosion]) -> u32
+    /// Replaces the calling mod slot's watched block IDs and block tags for `Gpu.animated_blocks`.
+    ///
+    /// Accepts up to `ANIMATED_BLOCK_WATCH_MAX_PER_SLOT` (`64`) entries per slot and
+    /// `ANIMATED_BLOCK_WATCH_MAX_GLOBAL` (`512`) across all slots. Pass an empty slice to clear the
+    /// calling slot's watch list and buffer. Each entry holds `xxh64("ns:path", 0)` of a block ID
+    /// (`flags == 0`, or `animated_block_watch_id`) or a block tag
+    /// (`ANIMATED_BLOCK_WATCH_FLAG_TAG`, or `animated_block_watch_tag`), so IDs and tags never
+    /// collide. Safe to call during `.Init`; rules are owned per slot, lazily refreshed on tag
+    /// reload and block-registry growth, and cleared on slot clear/quarantine, pack swap, client
+    /// close, and uninstall (remote server-pushed mods also clear on disconnect). Client-only,
+    /// mutating (`.Render`; suppressed outside live command mode and denied on `.Server` hooks and
+    /// dedicated servers).
+    fn watch_animated_blocks(entries: [AnimatedBlockWatch]) -> bool
+    /// Copies up to `min(out.len(), ANIMATED_BLOCK_MAX_PER_TICK)` (`256`) watched blocks picked by
+    /// Minecraft's `ClientLevel.doAnimateTick` during the latest `animateTick` pass into `out`, and
+    /// returns the count written.
+    ///
+    /// Each entry is recorded once per sample per matching slot with zero Blood calls per block,
+    /// and the per-slot buffer is cleared at the start of each new `animateTick`, when the slot's
+    /// watch list changes, and on world change, disconnect, client close, and uninstall.
+    /// Client-only, read-only (`.Render`; denied on `.Server` hooks and dedicated servers).
+    fn animated_blocks(mut out: [AnimatedBlock]) -> u32
     /// Submits a batch of tightly packed 32-byte billboard particle instances bound to `tex_id`
     /// (`0` selects the built-in white texture, matching `particles_draw`). Uses the same
     /// `blend` values as `particles_draw` (`0` cutout, `1` alpha, `2` additive; matches

@@ -11042,8 +11042,8 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CHUNK_MAP, true), "server targets ChunkMap");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_LEVEL, false), "client targets ClientLevel");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_LEVEL, true), "dedicated server skips ClientLevel");
-        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, false, false, false).size() == 18,
-            "ClientLevel has 18 client hooks (incl. block-ack prediction, mimic particle, particle-filter, explosion-scope, weather, held-item tint prune, and sky-override hooks)");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, false, false, false).size() == 19,
+            "ClientLevel has 19 client hooks (incl. block-ack prediction, mimic particle, particle-filter, animated-block watch, explosion-scope, weather, held-item tint prune, and sky-override hooks)");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, true, false, false).isEmpty(),
             "dedicated server has 0 ClientLevel hooks");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_WEATHER_EFFECT_RENDERER, false, false, false).size() == 5,

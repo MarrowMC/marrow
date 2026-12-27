@@ -1506,6 +1506,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264ScreenshotClipboard.reset();
             Mc264ClientVoices.reset();
             Mc264ClientVoices.clearAllSoundWatches();
+            Mc264ClientParticles.clearAllAnimatedBlockWatches();
             Mc264ClientVoices.resetMusicDelays();
         }
         clientHadSession = false;
@@ -9312,6 +9313,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         ad.client = mc;
+        if (ad.runtime != null) {
+            Mc264ClientParticles.onPackEpoch(ad.runtime.packEpoch());
+        }
         Mc264ClientParticles.onClientTick();
         Mc264HeldItemTint.onClientTick(mc);
         Mc264SlotTint.onClientTick(mc);
@@ -10359,6 +10363,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264HostAssets.clearRemoteRequiredSprites();
         Mc264ItemMarks.clearRemote();
         Mc264ClientVoices.clearRemoteSoundWatches();
+        Mc264ClientParticles.clearRemoteAnimatedBlockWatches();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
@@ -10385,6 +10390,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     public static void onClientTagsUpdated() {
         Mc264CollisionPolicy.onTagsUpdated();
         Mc264ItemMarks.onTagsUpdated();
+        Mc264ClientParticles.onTagsUpdated();
         Mc264EmiMenu.invalidateSearchTreeSync();
         Mc264Adapter ad = active;
         if (ad != null) {
@@ -10982,6 +10988,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264HostAssets.clearRemoteRequiredSprites();
         Mc264ItemMarks.clearRemote();
         Mc264ClientVoices.clearRemoteSoundWatches();
+        Mc264ClientParticles.clearRemoteAnimatedBlockWatches();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
@@ -11207,6 +11214,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ClientParticles.reset();
         Mc264ClientVoices.reset();
         Mc264ClientVoices.clearAllSoundWatches();
+        Mc264ClientParticles.clearAllAnimatedBlockWatches();
         Mc264ClientVoices.resetMusicDelays();
         ad.clientHadSession = false;
         Mc264CreativeVariants.reset();

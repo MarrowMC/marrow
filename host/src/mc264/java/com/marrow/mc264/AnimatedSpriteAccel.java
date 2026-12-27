@@ -802,6 +802,9 @@ public final class AnimatedSpriteAccel {
 
         if (sec == null || sec.hasOnlyAir()) {
             animateTickAirSkips++;
+            if (Mc264ClientParticles.hasAnyWatchedAir()) {
+                Mc264ClientParticles.onAnimatedBlockSample(Blocks.AIR, Blocks.AIR.defaultBlockState(), bx, by, bz);
+            }
             if (markerTarget == Blocks.AIR) {
                 level.addParticle(
                     new BlockParticleOption(ParticleTypes.BLOCK_MARKER, Blocks.AIR.defaultBlockState()),
@@ -815,6 +818,9 @@ public final class AnimatedSpriteAccel {
         BlockState state = sec.getBlockState(bx & 15, by & 15, bz & 15);
         if (state.isAir()) {
             animateTickAirSkips++;
+            if (Mc264ClientParticles.hasAnyWatchedAir()) {
+                Mc264ClientParticles.onAnimatedBlockSample(state.getBlock(), state, bx, by, bz);
+            }
             if (markerTarget == state.getBlock()) {
                 level.addParticle(
                     new BlockParticleOption(ParticleTypes.BLOCK_MARKER, state),
@@ -826,6 +832,7 @@ public final class AnimatedSpriteAccel {
         }
 
         Block block = state.getBlock();
+        Mc264ClientParticles.onAnimatedBlockSample(block, state, bx, by, bz);
         block.animateTick(state, level, pos, random);
 
         FluidState fluid = state.getFluidState();

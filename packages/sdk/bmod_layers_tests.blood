@@ -469,6 +469,26 @@ priv fn mock_dispatch(
             let _ = encode_client_explosion(ev, mut out[4u64..52u64])
             mock_finish(lm, 52u64)
         },
+        0x066Bu32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() < 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            let cnt: u64 = wire.get_u32_le(in_bytes, 0u64).to_u64()
+            let pad: u32 = wire.get_u32_le(in_bytes, 4u64)
+            if pad != 0u32 || cnt > ANIMATED_BLOCK_WATCH_MAX_PER_SLOT || 8u64 + cnt * 16u64 != in_bytes.len() {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x066Cu32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 20u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            wire.put_u32_le(mut out, 0u64, 1u32)
+            let ev: AnimatedBlock = AnimatedBlock { x: -3i32, y: 70i32, z: 11i32, state_id: 123u32 }
+            let _ = encode_animated_block(ev, mut out[4u64..20u64])
+            mock_finish(lm, 20u64)
+        },
         0x0660u32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
 
         0x065Bu32 => {
@@ -12175,6 +12195,53 @@ test "issue_1493_bmod_client_explosions" {
         provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
             let out: [ClientExplosion; 2] = [client_explosion_empty(); 2]
             assert Gpu.client_explosions(0u64, mut out) == 0u32
+        }
+        assert mock_call_count(s) == before
+    }
+}
+
+test "issue_1599_bmod_animated_blocks" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx) } {
+            let w0: AnimatedBlockWatch = animated_block_watch_id(0xAAu64)
+            let w1: AnimatedBlockWatch = animated_block_watch_tag(0xBBu64)
+            assert Gpu.watch_animated_blocks([w0, w1])
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_WATCH_ANIMATED_BLOCKS)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 40u64
+            assert wire.get_u32_le(req.view_of(), 0u64) == 2u32 && wire.get_u32_le(req.view_of(), 4u64) == 0u32
+            assert wire.get_u64_le(req.view_of(), 8u64) == 0xAAu64 && wire.get_u32_le(req.view_of(), 16u64) == 0u32
+            assert wire.get_u64_le(req.view_of(), 24u64) == 0xBBu64 && wire.get_u32_le(req.view_of(), 32u64) == ANIMATED_BLOCK_WATCH_FLAG_TAG
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !Gpu.watch_animated_blocks([AnimatedBlockWatch { target_hash: 0u64, flags: 0u32 }])
+            assert !Gpu.watch_animated_blocks(Vec.filled<AnimatedBlockWatch>(65u64, w0).view_of())
+            let empty_out: [AnimatedBlock; 0] = []
+            assert Gpu.animated_blocks(mut empty_out) == 0u32
+            assert mock_call_count(s) == before_bad
+
+            let out: [AnimatedBlock; 4] = [animated_block_empty(); 4]
+            assert Gpu.animated_blocks(mut out) == 1u32
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_ANIMATED_BLOCKS)
+            assert out[0u64] == AnimatedBlock { x: -3i32, y: 70i32, z: 11i32, state_id: 123u32 }
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.Gpu = BmodGpuLayer(c_deny) } {
+            let clr: [AnimatedBlockWatch; 0] = []
+            assert !Gpu.watch_animated_blocks(clr)
+            let out: [AnimatedBlock; 2] = [animated_block_empty(); 2]
+            assert Gpu.animated_blocks(mut out) == 0u32
+        }
+        let before: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
+            let clr: [AnimatedBlockWatch; 0] = []
+            assert !Gpu.watch_animated_blocks(clr)
+            let out: [AnimatedBlock; 2] = [animated_block_empty(); 2]
+            assert Gpu.animated_blocks(mut out) == 0u32
         }
         assert mock_call_count(s) == before
     }

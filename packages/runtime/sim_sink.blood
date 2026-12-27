@@ -1447,6 +1447,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_CLIENT_ENTITY_EVENTS
         || op == SYNC_OP_CLIENT_SOUND_EVENTS
         || op == SYNC_OP_CLIENT_EXPLOSIONS
+        || op == SYNC_OP_ANIMATED_BLOCKS
         || op == SYNC_OP_HEIGHTMAP_Y
         || op == SYNC_OP_BIOME_CLIMATE_AT
         || op == SYNC_OP_ENTITY_VISUAL_META
@@ -1636,6 +1637,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_ENTITY_HITBOXES
         || op == SYNC_OP_TOOLTIP_SET_OFFSET
         || op == SYNC_OP_TOOLTIP_SET_MAX_WIDTH
+        || op == SYNC_OP_WATCH_ANIMATED_BLOCKS
         || op == SYNC_OP_BLOCK_SCENE_DRAW_POSED
         || op == SYNC_OP_BLOCK_SCENE_HOME
         || op == SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY

@@ -3964,6 +3964,19 @@ public final class Mc264Hooks {
                 Arg.dload(10), Arg.dload(12), Arg.dload(14)),
             Hook.head("animateTick", "(III)V", CLIENT_PARTICLES, "onEnterAnimateTick", "()V"),
             Hook.exit("animateTick", "(III)V", CLIENT_PARTICLES, "onExitAnimateTick", "()V"),
+            // Zero-tax per-mod watched animated-block sampling (single volatile boolean when unused).
+            Hook.redirectInvoke(
+                "doAnimateTick",
+                "(IIIILnet/minecraft/util/RandomSource;Lnet/minecraft/world/level/block/Block;"
+                    + "Lnet/minecraft/core/BlockPos$MutableBlockPos;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/block/Block",
+                    "animateTick",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;"
+                        + "Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V"),
+                CLIENT_PARTICLES, "onBlockAnimateTick",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/block/state/BlockState;"
+                    + "Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V"),
             Hook.head(
                 "tickNonPassenger", "(Lnet/minecraft/world/entity/Entity;)V",
                 CLIENT_PARTICLES, "onEnterEntityTick", "(Lnet/minecraft/world/entity/Entity;)V",

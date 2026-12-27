@@ -657,6 +657,9 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_CLIENT_EXPLOSIONS"), "client_explosions is a read-only ring read");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_EXPLOSIONS), "client_explosions routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_EXPLOSIONS), "client_explosions not common");
+        check(readOnlyOps.contains("SYNC_OP_ANIMATED_BLOCKS"), "animated_blocks is a read-only buffer read");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ANIMATED_BLOCKS), "animated_blocks routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ANIMATED_BLOCKS), "animated_blocks not common");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_OPEN_MENU"), "player_open_menu must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_EYE_HEIGHT"), "entity_eye_height must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_OWNER"), "entity_owner must stay read-only");
@@ -723,6 +726,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_TOOLTIP_SET_MAX_WIDTH"), "tooltip_set_max_width must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_MAX_WIDTH), "tooltip_set_max_width routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_TOOLTIP_SET_MAX_WIDTH), "tooltip_set_max_width not common");
+        check(mutatingOps.contains("SYNC_OP_WATCH_ANIMATED_BLOCKS"), "watch_animated_blocks must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_WATCH_ANIMATED_BLOCKS), "watch_animated_blocks routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_WATCH_ANIMATED_BLOCKS), "watch_animated_blocks not common");
         check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_DRAW_POSED"), "block_scene_draw_posed must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED), "block_scene_draw_posed routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED), "block_scene_draw_posed not common");

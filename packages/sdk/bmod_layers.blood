@@ -6405,6 +6405,50 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         }
         n.to_u32()
     }
+    fn watch_animated_blocks(entries: [AnimatedBlockWatch]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        if entries.len() > ANIMATED_BLOCK_WATCH_MAX_PER_SLOT { return false }
+        let cnt: u64 = entries.len()
+        let req: Vec<u8> = Vec.filled<u8>(8u64 + cnt * ANIMATED_BLOCK_WATCH_WIRE_BYTES, 0u8)
+        let rm: [u8] = req.view_of_mut()
+        wire.put_u32_le(mut rm, 0u64, cnt.to_u32())
+        wire.put_u32_le(mut rm, 4u64, 0u32)
+        let i: u64 = 0u64
+        while i < cnt {
+            let off: u64 = 8u64 + i * ANIMATED_BLOCK_WATCH_WIRE_BYTES
+            if !encode_animated_block_watch(entries[i], mut rm[off..(off + ANIMATED_BLOCK_WATCH_WIRE_BYTES)]) {
+                return false
+            }
+            i += 1u64
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_WATCH_ANIMATED_BLOCKS, req.view_of())
+    }
+    fn animated_blocks(mut out: [AnimatedBlock]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || out.is_empty() { return 0u32 }
+        let want: u64 = if out.len() < ANIMATED_BLOCK_MAX_PER_TICK { out.len() } else { ANIMATED_BLOCK_MAX_PER_TICK }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, want.to_u32())
+        let resp: Vec<u8> = Vec.filled<u8>(4u64 + want * ANIMATED_BLOCK_WIRE_BYTES, 0u8)
+        let rm: [u8] = resp.view_of_mut()
+        let .Some(nbytes) = bmod_call_fixed(ctx, abi_vtable.SVC_GPU, OP_GPU_ANIMATED_BLOCKS, req, mut rm) else {
+            return 0u32
+        }
+        if nbytes < 4u64 { return 0u32 }
+        let rv: [u8] = resp.view_of()
+        let cnt: u64 = wire.get_u32_le(rv, 0u64).to_u64()
+        let avail: u64 = (nbytes - 4u64) / ANIMATED_BLOCK_WIRE_BYTES
+        let n0: u64 = if cnt < avail { cnt } else { avail }
+        let n: u64 = if n0 < want { n0 } else { want }
+        let i: u64 = 0u64
+        while i < n {
+            let off: u64 = 4u64 + i * ANIMATED_BLOCK_WIRE_BYTES
+            if decode_animated_block(rv[off..(off + ANIMATED_BLOCK_WIRE_BYTES)]) is .Some(ev) {
+                out[i] = ev
+            }
+            i += 1u64
+        }
+        n.to_u32()
+    }
     fn poll_intercepted_particles(mut out: [InterceptedParticle]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || out.is_empty() { return 0u32 }
         let want: u64 = if out.len() < INTERCEPT_POLL_MAX { out.len() } else { INTERCEPT_POLL_MAX }

@@ -7,6 +7,8 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HudPhaseCodec;
 import com.marrow.hostcore.PlayerOpsCodec;
 import com.marrow.hostcore.Xxh64;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -14,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.Minecraft;
@@ -28,6 +31,7 @@ import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
 import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ColorParticleOption;
 import net.minecraft.core.particles.ItemParticleOption;
@@ -56,7 +60,9 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.FireworkExplosion;
 import net.minecraft.world.level.Level;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
@@ -133,6 +139,57 @@ public final class Mc264ClientParticles {
     private static Map<Long, ParticleType<?>> typeByHash;
     private static int cachedRegistrySize = -1;
     private static long cachedPackEpoch = -1L;
+
+    // ---- Per-slot watched animated blocks (Gpu.watch_animated_blocks / Gpu.animated_blocks) ----
+    private static final class SlotAnimWatch {
+        final boolean remote;
+        final long[] hashes;
+        final int[] flags;
+        final int[] buf = new int[ClientVfxCodec.ANIMATED_BLOCK_MAX_PER_TICK * 4];
+        int count;
+
+        SlotAnimWatch(boolean remote, long[] hashes, int[] flags) {
+            this.remote = remote;
+            this.hashes = hashes;
+            this.flags = flags;
+        }
+    }
+
+    private static final class AnimWatchSnapshot {
+        final long rulesGen;
+        final long tagGen;
+        final int blockRegSize;
+        final SlotAnimWatch[] slots;
+        final Reference2ObjectOpenHashMap<Block, int[]> byBlock;
+
+        AnimWatchSnapshot(
+            long rulesGen,
+            long tagGen,
+            int blockRegSize,
+            SlotAnimWatch[] slots,
+            Reference2ObjectOpenHashMap<Block, int[]> byBlock
+        ) {
+            this.rulesGen = rulesGen;
+            this.tagGen = tagGen;
+            this.blockRegSize = blockRegSize;
+            this.slots = slots;
+            this.byBlock = byBlock;
+        }
+    }
+
+    private static final SlotAnimWatch[] NO_ANIM_SLOTS = new SlotAnimWatch[0];
+    private static final AnimWatchSnapshot EMPTY_ANIM_SNAPSHOT =
+        new AnimWatchSnapshot(-1L, -1L, -1, NO_ANIM_SLOTS, new Reference2ObjectOpenHashMap<>(0));
+    private static final Object ANIM_WATCH_LOCK = new Object();
+    private static final HashMap<Integer, SlotAnimWatch> ANIM_WATCHES = new HashMap<>();
+    private static int animWatchTotal;
+    private static volatile long animWatchRulesGen;
+    private static volatile boolean animWatchDirty;
+    private static volatile boolean hasAnyWatchRule;
+    private static volatile boolean hasAnyWatchedBlock;
+    private static volatile boolean hasAnyWatchedAir;
+    private static volatile AnimWatchSnapshot animWatchSnapshot = EMPTY_ANIM_SNAPSHOT;
+    private static volatile long animWatchPackEpoch = -1L;
 
     private Mc264ClientParticles() {}
 
@@ -237,6 +294,7 @@ public final class Mc264ClientParticles {
                 sf.queue.clear();
             }
         }
+        clearAnimatedBlockBuffers();
         Mc264BiomeClimate.clearRings();
         Mc264WeatherControl.onWorldSwap();
         Mc264PosedBlockScene.onWorldSwap();
@@ -269,6 +327,7 @@ public final class Mc264ClientParticles {
         typeByHash = null;
         cachedRegistrySize = -1;
         cachedPackEpoch = -1L;
+        clearAnimatedBlockBuffers();
         Mc264BiomeClimate.clearRings();
         Mc264BiomeClimate.disarmClientEventRings();
         Mc264WeatherControl.reset();
@@ -292,6 +351,7 @@ public final class Mc264ClientParticles {
     /** Thread-safely removes one mod slot's particle filter, queued intercepts, and weather/tint/wind state. */
     static void clearSlot(int slot) {
         clearFilterOnly(slot);
+        clearAnimatedBlockWatchSlot(slot);
         Mc264WeatherControl.clearSlot(slot);
         Mc264BlockScene.clearSlot(slot);
         Mc264MimicModels.clearTintsBySlot(slot);
@@ -356,9 +416,425 @@ public final class Mc264ClientParticles {
 
     /** Head hook on {@code ClientLevel.animateTick(int, int, int)}. */
     public static void onEnterAnimateTick() {
-        if (hasAnyFilter || animateTickDepth > 0) {
+        boolean outer = animateTickDepth == 0;
+        if (hasAnyFilter || hasAnyWatchRule || animateTickDepth > 0) {
             animateTickDepth++;
         }
+        if (outer && hasAnyWatchRule) {
+            beginAnimatedBlockTick();
+        }
+    }
+
+    /**
+     * Redirect hook for {@code Block.animateTick} inside {@code ClientLevel.doAnimateTick}.
+     * Reduces to a single {@code volatile boolean} read when no mod watches any resolved block.
+     */
+    public static void onBlockAnimateTick(
+        Block block, BlockState state, Level level, BlockPos pos, RandomSource random
+    ) {
+        if (hasAnyWatchedBlock && block != null && state != null && pos != null) {
+            recordAnimatedBlock(block, state, pos.getX(), pos.getY(), pos.getZ());
+        }
+        block.animateTick(state, level, pos, random);
+    }
+
+    /** Fast-path callback invoked by {@link AnimatedSpriteAccel#doAnimateTick} when {@code fast_animate_tick} runs. */
+    static void onAnimatedBlockSample(Block block, BlockState state, int x, int y, int z) {
+        if (hasAnyWatchedBlock && block != null && state != null) {
+            recordAnimatedBlock(block, state, x, y, z);
+        }
+    }
+
+    /** Returns {@code true} when at least one resolved watch matches an air block (for air-skip fast paths). */
+    static boolean hasAnyWatchedAir() {
+        return hasAnyWatchedAir;
+    }
+
+    /** Returns {@code true} when at least one resolved block is currently watched (for tests). */
+    static boolean hasAnyWatchedBlock() {
+        return hasAnyWatchedBlock;
+    }
+
+    /** Marks the compiled animated-block watch snapshot dirty after a client tag reload. */
+    static void onTagsUpdated() {
+        if (hasAnyWatchRule) {
+            animWatchDirty = true;
+        }
+    }
+
+    /** Marks the compiled animated-block watch snapshot dirty when the active pack epoch changes. */
+    static void onPackEpoch(long epoch) {
+        if (epoch < 0L || epoch == animWatchPackEpoch) {
+            return;
+        }
+        animWatchPackEpoch = epoch;
+        if (hasAnyWatchRule) {
+            animWatchDirty = true;
+        }
+    }
+
+    /** Clears buffered {@code AnimatedBlock} samples across all slots while preserving watch rules. */
+    static void clearAnimatedBlockBuffers() {
+        if (!hasAnyWatchRule) {
+            return;
+        }
+        synchronized (ANIM_WATCH_LOCK) {
+            for (SlotAnimWatch sw : ANIM_WATCHES.values()) {
+                synchronized (sw) {
+                    sw.count = 0;
+                }
+            }
+        }
+    }
+
+    /** Removes one mod slot's animated-block watch rules and buffered samples. */
+    static void clearAnimatedBlockWatchSlot(int slot) {
+        synchronized (ANIM_WATCH_LOCK) {
+            SlotAnimWatch prev = ANIM_WATCHES.remove(Integer.valueOf(slot));
+            if (prev == null) {
+                return;
+            }
+            synchronized (prev) {
+                prev.count = 0;
+            }
+            animWatchTotal = Math.max(0, animWatchTotal - prev.hashes.length);
+            animWatchRulesGen++;
+            if (ANIM_WATCHES.isEmpty()) {
+                animWatchTotal = 0;
+                hasAnyWatchRule = false;
+                hasAnyWatchedBlock = false;
+                hasAnyWatchedAir = false;
+                animWatchSnapshot = EMPTY_ANIM_SNAPSHOT;
+                animWatchDirty = false;
+            } else {
+                animWatchDirty = true;
+            }
+        }
+    }
+
+    /** Clears animated-block watch rules owned by remote server-pushed mods (disconnect). */
+    static void clearRemoteAnimatedBlockWatches() {
+        if (!hasAnyWatchRule) {
+            return;
+        }
+        synchronized (ANIM_WATCH_LOCK) {
+            boolean removed = false;
+            var it = ANIM_WATCHES.entrySet().iterator();
+            while (it.hasNext()) {
+                SlotAnimWatch sw = it.next().getValue();
+                if (sw.remote) {
+                    synchronized (sw) {
+                        sw.count = 0;
+                    }
+                    animWatchTotal = Math.max(0, animWatchTotal - sw.hashes.length);
+                    it.remove();
+                    removed = true;
+                }
+            }
+            if (!removed) {
+                return;
+            }
+            animWatchRulesGen++;
+            if (ANIM_WATCHES.isEmpty()) {
+                animWatchTotal = 0;
+                hasAnyWatchRule = false;
+                hasAnyWatchedBlock = false;
+                hasAnyWatchedAir = false;
+                animWatchSnapshot = EMPTY_ANIM_SNAPSHOT;
+                animWatchDirty = false;
+            } else {
+                animWatchDirty = true;
+            }
+        }
+    }
+
+    /** Clears all animated-block watch rules and buffered samples (pack swap, client close, {@code uninstall()}). */
+    static void clearAllAnimatedBlockWatches() {
+        synchronized (ANIM_WATCH_LOCK) {
+            clearAllAnimatedBlockWatchesLocked();
+            animWatchPackEpoch = -1L;
+        }
+    }
+
+    private static void clearAllAnimatedBlockWatchesLocked() {
+        for (SlotAnimWatch sw : ANIM_WATCHES.values()) {
+            synchronized (sw) {
+                sw.count = 0;
+            }
+        }
+        ANIM_WATCHES.clear();
+        animWatchTotal = 0;
+        animWatchRulesGen++;
+        hasAnyWatchRule = false;
+        hasAnyWatchedBlock = false;
+        hasAnyWatchedAir = false;
+        animWatchSnapshot = EMPTY_ANIM_SNAPSHOT;
+        animWatchDirty = false;
+    }
+
+    /** Replaces or clears one mod slot's animated-block watch rules ({@code .Init}-safe, thread-safe). */
+    static boolean setAnimatedBlockWatch(int slot, boolean remote, long[] hashes, int[] flags) {
+        if (slot < 0 || slot >= MAX_MOD_SLOTS) {
+            return false;
+        }
+        int count = hashes == null ? 0 : hashes.length;
+        if (count == 0) {
+            clearAnimatedBlockWatchSlot(slot);
+            return true;
+        }
+        if (flags == null || flags.length != count || count > ClientVfxCodec.ANIMATED_BLOCK_WATCH_MAX_PER_SLOT) {
+            return false;
+        }
+        long[] hCopy = new long[count];
+        int[] fCopy = new int[count];
+        for (int i = 0; i < count; i++) {
+            if (hashes[i] == 0L || (flags[i] & ~ClientVfxCodec.ANIMATED_BLOCK_WATCH_FLAGS_MASK) != 0) {
+                return false;
+            }
+            hCopy[i] = hashes[i];
+            fCopy[i] = flags[i];
+        }
+        synchronized (ANIM_WATCH_LOCK) {
+            SlotAnimWatch prev = ANIM_WATCHES.get(Integer.valueOf(slot));
+            int prevLen = prev == null ? 0 : prev.hashes.length;
+            int otherTotal = Math.max(0, animWatchTotal - prevLen);
+            if (otherTotal + count > ClientVfxCodec.ANIMATED_BLOCK_WATCH_MAX_GLOBAL) {
+                return false;
+            }
+            if (prev != null) {
+                synchronized (prev) {
+                    prev.count = 0;
+                }
+            }
+            ANIM_WATCHES.put(Integer.valueOf(slot), new SlotAnimWatch(remote, hCopy, fCopy));
+            animWatchTotal = otherTotal + count;
+            animWatchRulesGen++;
+            hasAnyWatchRule = true;
+            animWatchDirty = true;
+        }
+        return true;
+    }
+
+    private static void beginAnimatedBlockTick() {
+        ensureAnimatedWatchSnapshot();
+        SlotAnimWatch[] slots = animWatchSnapshot.slots;
+        for (int i = 0; i < slots.length; i++) {
+            SlotAnimWatch sw = slots[i];
+            synchronized (sw) {
+                sw.count = 0;
+            }
+        }
+    }
+
+    private static void ensureAnimatedWatchSnapshot() {
+        long rg = animWatchRulesGen;
+        long tg = Mc264CollisionPolicy.tagGeneration();
+        int bs = BuiltInRegistries.BLOCK.size();
+        AnimWatchSnapshot cur = animWatchSnapshot;
+        if (!animWatchDirty && cur.rulesGen == rg && cur.tagGen == tg && cur.blockRegSize == bs) {
+            return;
+        }
+        SlotAnimWatch[] slots;
+        synchronized (ANIM_WATCH_LOCK) {
+            rg = animWatchRulesGen;
+            if (ANIM_WATCHES.isEmpty()) {
+                animWatchSnapshot = EMPTY_ANIM_SNAPSHOT;
+                hasAnyWatchedAir = false;
+                hasAnyWatchedBlock = false;
+                hasAnyWatchRule = false;
+                animWatchDirty = false;
+                return;
+            }
+            slots = ANIM_WATCHES.values().toArray(NO_ANIM_SLOTS);
+        }
+        boolean needIds = false;
+        boolean needTags = false;
+        for (SlotAnimWatch sw : slots) {
+            for (int f : sw.flags) {
+                if ((f & ClientVfxCodec.ANIMATED_BLOCK_WATCH_FLAG_TAG) != 0) {
+                    needTags = true;
+                } else {
+                    needIds = true;
+                }
+            }
+        }
+        HashMap<Long, Block> blockByHash = null;
+        if (needIds) {
+            blockByHash = new HashMap<>(Math.max(16, (bs * 4) / 3 + 1));
+            for (Map.Entry<ResourceKey<Block>, Block> e : BuiltInRegistries.BLOCK.entrySet()) {
+                Identifier id = e.getKey().identifier();
+                if (id != null && e.getValue() != null) {
+                    blockByHash.put(Long.valueOf(Xxh64.hash(id.toString())), e.getValue());
+                }
+            }
+        }
+        HashMap<Long, HolderSet.Named<Block>> tagByHash = null;
+        if (needTags) {
+            tagByHash = new HashMap<>();
+            try (Stream<HolderSet.Named<Block>> stream = BuiltInRegistries.BLOCK.getTags()) {
+                final HashMap<Long, HolderSet.Named<Block>> dst = tagByHash;
+                stream.forEach(named -> {
+                    Identifier id = named.key().location();
+                    if (id != null) {
+                        dst.put(Long.valueOf(Xxh64.hash(id.toString())), named);
+                    }
+                });
+            } catch (IllegalStateException ignored) {
+                // Tags not yet bound; onClientTagsUpdated() marks dirty once PendingTags.apply() runs.
+            }
+        }
+        Reference2ObjectOpenHashMap<Block, IntArrayList> acc = new Reference2ObjectOpenHashMap<>();
+        for (int si = 0; si < slots.length; si++) {
+            SlotAnimWatch sw = slots[si];
+            for (int ei = 0; ei < sw.hashes.length; ei++) {
+                Long key = Long.valueOf(sw.hashes[ei]);
+                if ((sw.flags[ei] & ClientVfxCodec.ANIMATED_BLOCK_WATCH_FLAG_TAG) == 0) {
+                    Block b = blockByHash != null ? blockByHash.get(key) : null;
+                    if (b != null) {
+                        addSlotIndex(acc, b, si);
+                    }
+                } else {
+                    HolderSet.Named<Block> named = tagByHash != null ? tagByHash.get(key) : null;
+                    if (named != null) {
+                        for (Holder<Block> h : named) {
+                            Block b = h.value();
+                            if (b != null) {
+                                addSlotIndex(acc, b, si);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Reference2ObjectOpenHashMap<Block, int[]> map = new Reference2ObjectOpenHashMap<>(acc.size());
+        for (var e : acc.reference2ObjectEntrySet()) {
+            map.put(e.getKey(), e.getValue().toIntArray());
+        }
+        boolean anyAir = map.containsKey(Blocks.AIR)
+            || map.containsKey(Blocks.CAVE_AIR)
+            || map.containsKey(Blocks.VOID_AIR);
+        AnimWatchSnapshot next = new AnimWatchSnapshot(rg, tg, bs, slots, map);
+        synchronized (ANIM_WATCH_LOCK) {
+            if (animWatchRulesGen == rg) {
+                animWatchSnapshot = next;
+                hasAnyWatchedAir = anyAir;
+                hasAnyWatchedBlock = !map.isEmpty();
+                animWatchDirty = false;
+            }
+        }
+    }
+
+    private static void addSlotIndex(Reference2ObjectOpenHashMap<Block, IntArrayList> acc, Block block, int slotIdx) {
+        IntArrayList list = acc.get(block);
+        if (list == null) {
+            list = new IntArrayList(2);
+            acc.put(block, list);
+            list.add(slotIdx);
+        } else if (list.getInt(list.size() - 1) != slotIdx) {
+            list.add(slotIdx);
+        }
+    }
+
+    private static void recordAnimatedBlock(Block block, BlockState state, int x, int y, int z) {
+        AnimWatchSnapshot snap = animWatchSnapshot;
+        int[] targets = snap.byBlock.get(block);
+        if (targets == null) {
+            return;
+        }
+        int stateId = Block.getId(state);
+        SlotAnimWatch[] slots = snap.slots;
+        for (int i = 0; i < targets.length; i++) {
+            SlotAnimWatch sw = slots[targets[i]];
+            synchronized (sw) {
+                int c = sw.count;
+                if (c < ClientVfxCodec.ANIMATED_BLOCK_MAX_PER_TICK) {
+                    int o = c << 2;
+                    sw.buf[o] = x;
+                    sw.buf[o + 1] = y;
+                    sw.buf[o + 2] = z;
+                    sw.buf[o + 3] = stateId;
+                    sw.count = c + 1;
+                }
+            }
+        }
+    }
+
+    /** Encodes up to {@code maxCount} buffered {@code AnimatedBlock} samples for {@code slot} into {@code out}. */
+    static int readAnimatedBlocks(int slot, int maxCount, byte[] out, int outCap) {
+        if (out == null || outCap < 4) {
+            return -1;
+        }
+        if (slot < 0 || slot >= MAX_MOD_SLOTS || maxCount <= 0 || !hasAnyWatchRule) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        SlotAnimWatch sw;
+        synchronized (ANIM_WATCH_LOCK) {
+            sw = ANIM_WATCHES.get(Integer.valueOf(slot));
+        }
+        if (sw == null) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        int fit = (outCap - 4) / ClientVfxCodec.ANIMATED_BLOCK_BYTES;
+        int cap = Math.min(Math.min(maxCount, ClientVfxCodec.ANIMATED_BLOCK_MAX_PER_TICK), fit);
+        synchronized (sw) {
+            int n = Math.min(sw.count, cap);
+            PlayerOpsCodec.putLe32(out, 0, n);
+            for (int i = 0; i < n; i++) {
+                int so = i << 2;
+                int doff = 4 + i * ClientVfxCodec.ANIMATED_BLOCK_BYTES;
+                PlayerOpsCodec.putLe32(out, doff, sw.buf[so]);
+                PlayerOpsCodec.putLe32(out, doff + 4, sw.buf[so + 1]);
+                PlayerOpsCodec.putLe32(out, doff + 8, sw.buf[so + 2]);
+                PlayerOpsCodec.putLe32(out, doff + 12, sw.buf[so + 3]);
+            }
+            return 4 + n * ClientVfxCodec.ANIMATED_BLOCK_BYTES;
+        }
+    }
+
+    private static int syncWatchAnimatedBlocks(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < ClientVfxCodec.ANIMATED_BLOCK_WATCH_HDR_BYTES || out == null || outCap < 1) {
+            return -1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int count = PlayerOpsCodec.le32(in, 4);
+        int reqFlags = PlayerOpsCodec.le32(in, 8);
+        int reserved = PlayerOpsCodec.le32(in, 12);
+        if (reserved != 0
+            || (reqFlags & ~ClientVfxCodec.ANIMATED_BLOCK_WATCH_REQ_FLAGS_MASK) != 0
+            || count < 0
+            || count > ClientVfxCodec.ANIMATED_BLOCK_WATCH_MAX_PER_SLOT
+            || ClientVfxCodec.ANIMATED_BLOCK_WATCH_HDR_BYTES + count * ClientVfxCodec.ANIMATED_BLOCK_WATCH_ENTRY_BYTES != inLen) {
+            out[0] = 0;
+            return 1;
+        }
+        long[] hashes = new long[count];
+        int[] flags = new int[count];
+        for (int i = 0; i < count; i++) {
+            int off = ClientVfxCodec.ANIMATED_BLOCK_WATCH_HDR_BYTES + i * ClientVfxCodec.ANIMATED_BLOCK_WATCH_ENTRY_BYTES;
+            hashes[i] = PlayerOpsCodec.le64(in, off);
+            flags[i] = PlayerOpsCodec.le32(in, off + 8);
+            if (PlayerOpsCodec.le32(in, off + 12) != 0) {
+                out[0] = 0;
+                return 1;
+            }
+        }
+        if (ad != null && ad.hostRuntime() != null) {
+            onPackEpoch(ad.hostRuntime().packEpoch());
+        }
+        boolean remote = (reqFlags & ClientVfxCodec.ANIMATED_BLOCK_WATCH_REQ_FLAG_REMOTE) != 0;
+        out[0] = (byte) (setAnimatedBlockWatch(slot, remote, hashes, flags) ? 1 : 0);
+        return 1;
+    }
+
+    private static int syncReadAnimatedBlocks(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientVfxCodec.ANIMATED_BLOCK_READ_REQ_BYTES || out == null || outCap < 4) {
+            return -1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int maxCount = PlayerOpsCodec.le32(in, 4);
+        return readAnimatedBlocks(slot, maxCount, out, outCap);
     }
 
     /** Exit/finally hook on {@code ClientLevel.animateTick(int, int, int)}. */
@@ -922,6 +1398,8 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_CLIENT_ENTITY_EVENTS -> syncReadEntityEvents(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS -> syncReadSoundEvents(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_CLIENT_EXPLOSIONS -> syncReadExplosions(in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_WATCH_ANIMATED_BLOCKS -> syncWatchAnimatedBlocks(ad, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_ANIMATED_BLOCKS -> syncReadAnimatedBlocks(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_WEATHER_SUPPRESS -> Mc264WeatherControl.syncSetWeatherSuppress(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_PARTICLE_TINT_RULE -> Mc264WeatherControl.syncSetParticleTintRule(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_CLIENT_PARTICLE_WIND -> Mc264WeatherControl.syncSetClientParticleWind(mc, in, inLen, out, outCap);

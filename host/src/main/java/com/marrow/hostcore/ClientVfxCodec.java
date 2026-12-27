@@ -134,6 +134,32 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_TOOLTIP_SET_MAX_WIDTH = 442;
     /** Read the retained {@code DamageSource.getSourcePosition()} for a {@code ClientDamageEvent} sequence number ({@code WorldRead.client_damage_source_pos}, client-only, read-only). */
     public static final int SYNC_OP_CLIENT_DAMAGE_SOURCE_POS = 443;
+    /** Client-only mutating: replace or clear one mod slot's watched animated block IDs/tags ({@code Gpu.watch_animated_blocks}). */
+    public static final int SYNC_OP_WATCH_ANIMATED_BLOCKS = 444;
+    /** Client-only read-only: read one mod slot's buffered animated blocks from the latest {@code animateTick} ({@code Gpu.animated_blocks}). */
+    public static final int SYNC_OP_ANIMATED_BLOCKS = 445;
+    /** Maximum {@code AnimatedBlockWatch} entries one mod slot may register. */
+    public static final int ANIMATED_BLOCK_WATCH_MAX_PER_SLOT = 64;
+    /** Maximum {@code AnimatedBlockWatch} entries across all mod slots. */
+    public static final int ANIMATED_BLOCK_WATCH_MAX_GLOBAL = 512;
+    /** Maximum {@code AnimatedBlock} samples buffered per mod slot per {@code ClientLevel.animateTick}. */
+    public static final int ANIMATED_BLOCK_MAX_PER_TICK = 256;
+    /** Fixed header byte size of a {@link #SYNC_OP_WATCH_ANIMATED_BLOCKS} request ({@code slot: u32, count: u32, flags: u32, reserved: u32}). */
+    public static final int ANIMATED_BLOCK_WATCH_HDR_BYTES = 16;
+    /** Wire byte size of one {@code AnimatedBlockWatch} entry ({@code target_hash: u64, flags: u32, reserved: u32}). */
+    public static final int ANIMATED_BLOCK_WATCH_ENTRY_BYTES = 16;
+    /** Wire byte size of one {@code AnimatedBlock} entry ({@code x: i32, y: i32, z: i32, state_id: u32}). */
+    public static final int ANIMATED_BLOCK_BYTES = 16;
+    /** Fixed byte size of a {@link #SYNC_OP_ANIMATED_BLOCKS} request ({@code slot: u32, max_count: u32}). */
+    public static final int ANIMATED_BLOCK_READ_REQ_BYTES = 8;
+    /** Entry flag: {@code target_hash} is {@code xxh64("ns:path", 0)} of a block tag instead of a block ID. */
+    public static final int ANIMATED_BLOCK_WATCH_FLAG_TAG = 1;
+    /** Bitmask of all valid {@code AnimatedBlockWatch} entry flags. */
+    public static final int ANIMATED_BLOCK_WATCH_FLAGS_MASK = ANIMATED_BLOCK_WATCH_FLAG_TAG;
+    /** Request header flag: calling mod slot is a remote server-pushed mod (cleared on disconnect). */
+    public static final int ANIMATED_BLOCK_WATCH_REQ_FLAG_REMOTE = 1;
+    /** Bitmask of all valid {@link #SYNC_OP_WATCH_ANIMATED_BLOCKS} request header flags. */
+    public static final int ANIMATED_BLOCK_WATCH_REQ_FLAGS_MASK = ANIMATED_BLOCK_WATCH_REQ_FLAG_REMOTE;
     /** Exact request byte size of {@link #SYNC_OP_CLIENT_DAMAGE_SOURCE_POS} ({@code seq: u64} LE). */
     public static final int CLIENT_DMG_SOURCE_POS_REQ_BYTES = 8;
     /** Exact present response byte size of {@link #SYNC_OP_CLIENT_DAMAGE_SOURCE_POS} ({@code present: u8, x/y/z: f64} LE). */
@@ -240,7 +266,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_CLIENT_DAMAGE_SOURCE_POS);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ANIMATED_BLOCKS);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

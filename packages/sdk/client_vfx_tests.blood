@@ -617,3 +617,109 @@ test "issue_1603_client_damage_source_pos_sim_host_and_codec" {
         assert WorldRead.client_damage_source_pos(s1) is .None
     }
 }
+
+test "issue_1599_animated_blocks_codec_and_simhost" {
+    let cobweb: u64 = 0x1111_2222_3333_4444u64
+    let leaves_tag: u64 = 0x1111_2222_3333_4444u64 // same hash as block ID to prove zero collision
+    let lantern: u64 = 0x5555_6666_7777_8888u64
+
+    // Codec round-trip and validation.
+    let wb: [u8; 16] = [0u8; 16]
+    let w_id: AnimatedBlockWatch = animated_block_watch_id(cobweb)
+    let w_tag: AnimatedBlockWatch = animated_block_watch_tag(leaves_tag)
+    assert encode_animated_block_watch(w_id, mut wb)
+    assert decode_animated_block_watch(wb) == .Some(w_id)
+    assert encode_animated_block_watch(w_tag, mut wb)
+    assert decode_animated_block_watch(wb) == .Some(w_tag)
+    wb[12u64] = 1u8
+    assert decode_animated_block_watch(wb).is_none()
+    assert !animated_block_watch_valid(AnimatedBlockWatch { target_hash: 0u64, flags: 0u32 })
+    assert !animated_block_watch_valid(AnimatedBlockWatch { target_hash: cobweb, flags: 2u32 })
+    assert !encode_animated_block_watch(AnimatedBlockWatch { target_hash: 0u64, flags: 0u32 }, mut wb)
+
+    let eb: [u8; 16] = [0u8; 16]
+    let ev0: AnimatedBlock = AnimatedBlock { x: -12i32, y: 64i32, z: 305i32, state_id: 42u32 }
+    assert encode_animated_block(ev0, mut eb)
+    assert decode_animated_block(eb) == .Some(ev0)
+    assert decode_animated_block(eb[0u64..15u64]).is_none()
+
+    let sim = sim_new()
+    defer std.sync.Shared.release_mutex(move sim)
+
+    // Slot 0 watches block ID `cobweb`; slot 1 watches tag with identical hash (no collision).
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(sim) } {
+        assert Gpu.watch_animated_blocks([w_id])
+        assert !Gpu.watch_animated_blocks([AnimatedBlockWatch { target_hash: 0u64, flags: 0u32 }])
+        assert !Gpu.watch_animated_blocks([AnimatedBlockWatch { target_hash: cobweb, flags: 4u32 }])
+        let over65: Vec<AnimatedBlockWatch> = Vec.filled<AnimatedBlockWatch>(65u64, w_id)
+        assert !Gpu.watch_animated_blocks(over65.view_of())
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(sim) } {
+        assert Gpu.watch_animated_blocks([w_tag, animated_block_watch_id(lantern)])
+    }
+
+    let no_tags: [u64; 0] = []
+    sim_push_animated_block(sim, cobweb, no_tags, ev0)
+    let ev1: AnimatedBlock = AnimatedBlock { x: 1i32, y: 2i32, z: 3i32, state_id: 99u32 }
+    // Matches both tag and ID on slot 1 -> delivered only once to slot 1, not to slot 0.
+    sim_push_animated_block(sim, lantern, [leaves_tag], ev1)
+
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(sim) } {
+        let empty: [AnimatedBlock; 0] = []
+        assert Gpu.animated_blocks(mut empty) == 0u32
+        let out: [AnimatedBlock; 4] = [animated_block_empty(); 4]
+        assert Gpu.animated_blocks(mut out) == 1u32 && out[0u64] == ev0
+        // Non-draining within the same tick.
+        assert Gpu.animated_blocks(mut out) == 1u32 && out[0u64] == ev0
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(sim) } {
+        let out: [AnimatedBlock; 4] = [animated_block_empty(); 4]
+        assert Gpu.animated_blocks(mut out) == 1u32 && out[0u64] == ev1
+    }
+
+    // New animateTick clears buffers, keeps watch rules; buffer caps at 256.
+    sim_begin_animate_tick(sim)
+    let k: i32 = 0i32
+    while k < 300i32 {
+        sim_push_animated_block(sim, cobweb, no_tags, AnimatedBlock { x: k, y: 64i32, z: 0i32, state_id: 7u32 })
+        k += 1i32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(sim) } {
+        let big: [AnimatedBlock; 270] = [animated_block_empty(); 270]
+        assert Gpu.animated_blocks(mut big) == 256u32
+        assert big[0u64].x == 0i32 && big[255u64].x == 255i32
+        // Empty slice clears calling slot.
+        let clr: [AnimatedBlockWatch; 0] = []
+        assert Gpu.watch_animated_blocks(clr)
+        assert Gpu.animated_blocks(mut big) == 0u32
+    }
+
+    // Global cap of 512 across slots (8 * 64 = 512, 9th slot rejected, replacing existing slot allowed).
+    sim_clear_animated_block_watches(sim)
+    let full64: Vec<AnimatedBlockWatch> = Vec.filled<AnimatedBlockWatch>(64u64, w_id)
+    let s_idx: u64 = 0u64
+    while s_idx < 8u64 {
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = s_idx.to_u16() })
+        provide { SimHost(sim) } { assert Gpu.watch_animated_blocks(full64.view_of()) }
+        s_idx += 1u64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 8u16 })
+    provide { SimHost(sim) } { assert !Gpu.watch_animated_blocks([w_id]) }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 7u16 })
+    provide { SimHost(sim) } { assert Gpu.watch_animated_blocks(full64.view_of()) }
+
+    // Missing .Render cap fails closed.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_BIT_WORLD_READ
+    })
+    provide { SimHost(sim) } {
+        assert !Gpu.watch_animated_blocks([w_id])
+        let out: [AnimatedBlock; 4] = [animated_block_empty(); 4]
+        assert Gpu.animated_blocks(mut out) == 0u32
+    }
+}

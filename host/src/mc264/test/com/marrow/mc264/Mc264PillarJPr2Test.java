@@ -468,6 +468,33 @@ public final class Mc264PillarJPr2Test {
         checkEq(-1, Mc264ClientParticles.handleSyncCall(null, ClientVfxCodec.SYNC_OP_CLIENT_EXPLOSIONS, new byte[12], 12, expOut, expOut.length),
             "i1493: null adapter rejected");
 
+        // Issue #1599: watch_animated_blocks / animated_blocks validation, caps, and null-adapter rejection.
+        Mc264ClientParticles.clearAllAnimatedBlockWatches();
+        check(!Mc264ClientParticles.hasAnyWatchedBlock(), "i1599: initially no watched blocks");
+        check(!Mc264ClientParticles.setAnimatedBlockWatch(-1, false, new long[] { 1L }, new int[] { 0 }), "i1599: neg slot rejected");
+        check(!Mc264ClientParticles.setAnimatedBlockWatch(1024, false, new long[] { 1L }, new int[] { 0 }), "i1599: oob slot rejected");
+        check(!Mc264ClientParticles.setAnimatedBlockWatch(0, false, new long[] { 0L }, new int[] { 0 }), "i1599: zero hash rejected");
+        check(!Mc264ClientParticles.setAnimatedBlockWatch(0, false, new long[] { 1L }, new int[] { 2 }), "i1599: bad flag rejected");
+        long[] over65 = new long[65];
+        int[] over65f = new int[65];
+        java.util.Arrays.fill(over65, 9L);
+        check(!Mc264ClientParticles.setAnimatedBlockWatch(0, false, over65, over65f), "i1599: >64 per slot rejected");
+        long[] full64 = new long[64];
+        int[] full64f = new int[64];
+        java.util.Arrays.fill(full64, 9L);
+        for (int s = 0; s < 8; s++) {
+            check(Mc264ClientParticles.setAnimatedBlockWatch(s, s == 7, full64, full64f), "i1599: slot " + s + " accepts 64");
+        }
+        check(!Mc264ClientParticles.setAnimatedBlockWatch(8, false, new long[] { 9L }, new int[] { 0 }), "i1599: >512 global rejected");
+        check(Mc264ClientParticles.setAnimatedBlockWatch(0, false, full64, full64f), "i1599: replacing full slot stays within 512");
+        Mc264ClientParticles.clearRemoteAnimatedBlockWatches();
+        check(Mc264ClientParticles.setAnimatedBlockWatch(8, false, new long[] { 9L }, new int[] { 0 }), "i1599: remote clear freed slot 7 budget");
+        checkEq(-1, Mc264ClientParticles.handleSyncCall(null, ClientVfxCodec.SYNC_OP_WATCH_ANIMATED_BLOCKS, new byte[16], 16, new byte[1], 1),
+            "i1599: watch null adapter rejected");
+        checkEq(-1, Mc264ClientParticles.handleSyncCall(null, ClientVfxCodec.SYNC_OP_ANIMATED_BLOCKS, new byte[8], 8, new byte[20], 20),
+            "i1599: read null adapter rejected");
+        Mc264ClientParticles.clearAllAnimatedBlockWatches();
+
         boolean booted = false;
         if (hasBootstrapDeps()) {
             BootstrapChecks.run();
@@ -933,6 +960,81 @@ public final class Mc264PillarJPr2Test {
         static void run() {
             net.minecraft.SharedConstants.tryDetectVersion();
             net.minecraft.server.Bootstrap.bootStrap();
+            // Issue #1599: real BuiltInRegistries.BLOCK resolution, ID-vs-tag non-collision, 256 cap, clear semantics.
+            {
+                Mc264ClientParticles.clearAllAnimatedBlockWatches();
+                long cobwebH = Xxh64.hash("minecraft:cobweb");
+                long lanternH = Xxh64.hash("minecraft:lantern");
+                long airH = Xxh64.hash("minecraft:air");
+                // Slot 0 watches cobweb by ID (twice, to check dedup); slot 1 watches cobwebH as TAG (no collision) + lantern by ID.
+                check(Mc264ClientParticles.setAnimatedBlockWatch(0, false,
+                    new long[] { cobwebH, cobwebH }, new int[] { 0, 0 }), "i1599: slot 0 watch cobweb");
+                check(Mc264ClientParticles.setAnimatedBlockWatch(1, true,
+                    new long[] { cobwebH, lanternH },
+                    new int[] { ClientVfxCodec.ANIMATED_BLOCK_WATCH_FLAG_TAG, 0 }), "i1599: slot 1 watch tag+lantern");
+                Mc264ClientParticles.onEnterAnimateTick();
+                check(Mc264ClientParticles.hasAnyWatchedBlock(), "i1599: snapshot compiled");
+                check(!Mc264ClientParticles.hasAnyWatchedAir(), "i1599: air not watched");
+                net.minecraft.world.level.block.state.BlockState cobwebState =
+                    net.minecraft.world.level.block.Blocks.COBWEB.defaultBlockState();
+                net.minecraft.world.level.block.state.BlockState lanternState =
+                    net.minecraft.world.level.block.Blocks.LANTERN.defaultBlockState();
+                net.minecraft.world.level.block.state.BlockState stoneState =
+                    net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+                Mc264ClientParticles.onAnimatedBlockSample(cobwebState.getBlock(), cobwebState, -4, 64, 9);
+                Mc264ClientParticles.onAnimatedBlockSample(stoneState.getBlock(), stoneState, 0, 64, 0);
+                Mc264ClientParticles.onAnimatedBlockSample(lanternState.getBlock(), lanternState, 7, 70, -2);
+                Mc264ClientParticles.onExitAnimateTick();
+
+                byte[] abOut = new byte[4 + 260 * ClientVfxCodec.ANIMATED_BLOCK_BYTES];
+                int n0 = Mc264ClientParticles.readAnimatedBlocks(0, 16, abOut, abOut.length);
+                checkEq(20, n0, "i1599: slot 0 1 entry (deduped)");
+                checkEq(1, PlayerOpsCodec.le32(abOut, 0), "i1599: slot 0 count 1");
+                checkEq(-4, PlayerOpsCodec.le32(abOut, 4), "i1599: slot 0 x");
+                checkEq(64, PlayerOpsCodec.le32(abOut, 8), "i1599: slot 0 y");
+                checkEq(9, PlayerOpsCodec.le32(abOut, 12), "i1599: slot 0 z");
+                checkEq(net.minecraft.world.level.block.Block.getId(cobwebState), PlayerOpsCodec.le32(abOut, 16), "i1599: slot 0 state_id");
+
+                int n1 = Mc264ClientParticles.readAnimatedBlocks(1, 16, abOut, abOut.length);
+                checkEq(20, n1, "i1599: slot 1 only lantern (tag hash did not collide with cobweb ID)");
+                checkEq(7, PlayerOpsCodec.le32(abOut, 4), "i1599: slot 1 x");
+                checkEq(net.minecraft.world.level.block.Block.getId(lanternState), PlayerOpsCodec.le32(abOut, 16), "i1599: slot 1 state_id");
+
+                // Next animateTick clears buffer and caps at 256.
+                Mc264ClientParticles.onEnterAnimateTick();
+                for (int i = 0; i < 270; i++) {
+                    Mc264ClientParticles.onAnimatedBlockSample(cobwebState.getBlock(), cobwebState, i, 64, 0);
+                }
+                Mc264ClientParticles.onExitAnimateTick();
+                Mc264ClientParticles.readAnimatedBlocks(0, 260, abOut, abOut.length);
+                checkEq(256, PlayerOpsCodec.le32(abOut, 0), "i1599: capped at 256");
+                checkEq(255, PlayerOpsCodec.le32(abOut, 4 + 255 * 16), "i1599: last retained is 255");
+
+                // World swap and reset clear buffers while keeping local watch rule; clearSlot(0) removes slot 0.
+                Mc264ClientParticles.onWorldSwap();
+                Mc264ClientParticles.readAnimatedBlocks(0, 16, abOut, abOut.length);
+                checkEq(0, PlayerOpsCodec.le32(abOut, 0), "i1599: world swap clears buffer");
+                Mc264ClientParticles.reset();
+                Mc264ClientParticles.clearRemoteAnimatedBlockWatches();
+                Mc264ClientParticles.onEnterAnimateTick();
+                Mc264ClientParticles.onAnimatedBlockSample(cobwebState.getBlock(), cobwebState, 1, 2, 3);
+                Mc264ClientParticles.onAnimatedBlockSample(lanternState.getBlock(), lanternState, 4, 5, 6);
+                Mc264ClientParticles.onExitAnimateTick();
+                Mc264ClientParticles.readAnimatedBlocks(0, 16, abOut, abOut.length);
+                checkEq(1, PlayerOpsCodec.le32(abOut, 0), "i1599: local watch survives disconnect reset");
+                Mc264ClientParticles.readAnimatedBlocks(1, 16, abOut, abOut.length);
+                checkEq(0, PlayerOpsCodec.le32(abOut, 0), "i1599: remote watch cleared on disconnect");
+
+                // Air watch flag + slot clear 403 + clearAll.
+                check(Mc264ClientParticles.setAnimatedBlockWatch(0, false, new long[] { airH }, new int[] { 0 }), "i1599: watch air");
+                Mc264ClientParticles.onEnterAnimateTick();
+                check(Mc264ClientParticles.hasAnyWatchedAir(), "i1599: air watched flag set");
+                Mc264ClientParticles.onExitAnimateTick();
+                Mc264ClientParticles.clearSlot(0);
+                check(!Mc264ClientParticles.hasAnyWatchedBlock(), "i1599: clearSlot clears watched flag");
+                check(!Mc264ClientParticles.hasAnyWatchedAir(), "i1599: clearSlot clears air flag");
+                Mc264ClientParticles.clearAllAnimatedBlockWatches();
+            }
             // Issue #1078: real SoundEvent Holder hashing (direct + registered) and finite-check rejection.
             net.minecraft.resources.Identifier shieldId =
                 net.minecraft.resources.Identifier.withDefaultNamespace("item.shield.break");

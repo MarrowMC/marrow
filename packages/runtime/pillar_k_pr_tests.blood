@@ -543,3 +543,100 @@ test "issue_1493_client_explosions_dispatch_and_gates" {
         assert rt_dispatch_gpu_client_vfx(bh, 1u32, marrow.OP_GPU_CLIENT_EXPLOSIONS, req, out_addr, 128u32) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1599_animated_blocks_dispatch_and_gates" {
+    assert rt_is_gpu_client_vfx_op(marrow.OP_GPU_WATCH_ANIMATED_BLOCKS)
+    assert rt_is_gpu_client_vfx_op(marrow.OP_GPU_ANIMATED_BLOCKS)
+    assert SYNC_OP_WATCH_ANIMATED_BLOCKS == 444u32
+    assert SYNC_OP_ANIMATED_BLOCKS == 445u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_WATCH_ANIMATED_BLOCKS)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_WATCH_ANIMATED_BLOCKS)
+    assert rt_host_sync_op_is_read_only(SYNC_OP_ANIMATED_BLOCKS)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_ANIMATED_BLOCKS)
+    provide { sys.SysC, RtC } {
+        let out_addr: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(out_addr)
+        let b: HostBridge = HostBridge.new()
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let wreq: [u8; 24] = [0u8; 24]
+        wire.put_u32_le(mut wreq, 0u64, 1u32)
+        assert marrow.encode_animated_block_watch(marrow.animated_block_watch_id(0xCAFEu64), mut wreq[8u64..24u64])
+        let rreq: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut rreq, 0u64, 4u32)
+
+        assert rt_dispatch_gpu_client_vfx(0u64, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, wreq, out_addr, 1u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_gpu_client_vfx(0u64, 2u32, marrow.OP_GPU_ANIMATED_BLOCKS, rreq, out_addr, 128u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, wreq[0u64..7u64], out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, wreq, out_addr, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_ANIMATED_BLOCKS, rreq[0u64..3u64], out_addr, 128u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_ANIMATED_BLOCKS, rreq, out_addr, 3u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, wreq, out_addr, 1u32) == 1i32
+        let okb: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_copy(out_addr, mut okb)
+        assert okb[0u64] == 1u8
+
+        // Non-zero header pad and invalid entry rejected.
+        let bad_pad: [u8; 24] = wreq
+        bad_pad[4u64] = 1u8
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, bad_pad, out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let bad_flag: [u8; 24] = wreq
+        bad_flag[16u64] = 2u8
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, bad_flag, out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Seed one buffered sample on slot 2 and read it back.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim.client_vfx.animated_block_samples.push(marrow.SimAnimatedBlockSample { slot: 2u32, ev: marrow.AnimatedBlock { x: 4i32, y: 65i32, z: -9i32, state_id: 77u32 } })
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_ANIMATED_BLOCKS, rreq, out_addr, 128u32) == 20i32
+        let ob: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert wire.get_u32_le(ob, 0u64) == 1u32
+        assert marrow.decode_animated_block(ob[4u64..20u64]) == .Some(marrow.AnimatedBlock { x: 4i32, y: 65i32, z: -9i32, state_id: 77u32 })
+
+        // Slot clear clears sim state and schedules SYNC_OP_PARTICLE_FILTER_CLEAR_SLOT (403).
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].client_vfx.active_animated_blocks[0u64] = 1u64 << 2u64
+            rt_client_vfx_clear_slot(mut sl[0u64], 2u32)
+            assert sl[0u64].client_vfx.active_animated_blocks[0u64] == 0u64
+            assert (sl[0u64].client_vfx.pending_clear_filters[0u64] & (1u64 << 2u64)) != 0u64
+            assert sl[0u64].sim.client_vfx.animated_block_watches.is_empty()
+            // Live non-SIM_CMD_LIVE suppresses watch_animated_blocks (returns false).
+            sl[0u64].is_headless_sim = false
+            sl[0u64].frame_addr = 0x1000u64
+            sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, wreq, out_addr, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut okb)
+        assert okb[0u64] == 0u8
+
+        // Live server hook -> SVC_ERR_DENIED.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, wreq, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_ANIMATED_BLOCKS, rreq, out_addr, 128u32) == abi_vtable.SVC_ERR_DENIED
+
+        // Dedicated server -> SVC_ERR_DENIED.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_WATCH_ANIMATED_BLOCKS, wreq, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+        assert rt_dispatch_gpu_client_vfx(bh, 2u32, marrow.OP_GPU_ANIMATED_BLOCKS, rreq, out_addr, 128u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}
