@@ -156,6 +156,10 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_TOOLTIP_SET_COLORS = 453;
     /** Set or clear one mod slot's view/hand/hurt bobbing multipliers ({@code Gpu.set_view_bobbing}). */
     public static final int SYNC_OP_SET_VIEW_BOBBING = 454;
+    /** Set or clear one mod slot's third-person own-name-tag flag ({@code Gpu.set_own_name_tag}). */
+    public static final int SYNC_OP_SET_OWN_NAME_TAG = 455;
+    /** Fixed byte size of a {@link #SYNC_OP_SET_OWN_NAME_TAG} request ({@code slot: u32, shown: u8, pad: u8[3]}). */
+    public static final int SET_OWN_NAME_TAG_SYNC_BYTES = 8;
     /** Fixed byte size of a {@link #SYNC_OP_SET_VIEW_BOBBING} request ({@code slot: u32, camera: f32, hand: f32, hurt: f32}). */
     public static final int SET_VIEW_BOBBING_SYNC_BYTES = 16;
     /** Minimum allowed {@code Gpu.set_view_bobbing} multiplier. */
@@ -383,7 +387,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_VIEW_BOBBING);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_OWN_NAME_TAG);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

@@ -5755,6 +5755,12 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if !encode_view_bobbing_req(mut req, camera, hand, hurt) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_VIEW_BOBBING, req)
     }
+    fn set_own_name_tag(shown: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        let req: [u8; 1] = [0u8; 1]
+        if !encode_own_name_tag_req(mut req, shown) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_OWN_NAME_TAG, req)
+    }
     fn entity_hitboxes(replace: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return false

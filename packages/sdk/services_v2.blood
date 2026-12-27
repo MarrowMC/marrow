@@ -4399,6 +4399,22 @@ pub shareable service Gpu {
     /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks, dedicated servers, and
     /// remote server-pushed mods).
     fn set_view_bobbing(camera: f32, hand: f32, hurt: f32) -> bool
+    /// Enables or clears showing the local player's own name tag in third-person view for the
+    /// calling mod slot (OR-combined across active mod slots).
+    ///
+    /// Only bypasses the `entity != mc.getCameraEntity()` check in
+    /// `LivingEntityRenderer.shouldShowName` when the camera entity is the local player itself
+    /// (`mc.player`) and the camera is not in first person. Never reveals any other player or
+    /// entity (including while spectating). Hidden HUD, sneaking distance, invisibility, team
+    /// visibility rules (`NEVER` and `HIDE_FOR_OWN_TEAM` still hide the tag),
+    /// `entity_name_tag_set_hidden`, and `entity_name_tag_set_suffix` all continue to apply, and
+    /// `ENTITY_FLAG_NAME_TAG_HIDDEN` is unaffected.
+    ///
+    /// Retained across same-session dimension swaps; cleared on mod disable, reload, unload,
+    /// quarantine, pack swap, disconnect, client close, and shutdown. Client-only and `.Init`-safe
+    /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks, dedicated servers, and
+    /// remote server-pushed mods).
+    fn set_own_name_tag(shown: bool) -> bool
     /// Returns `true` when Minecraft's F3+B entity hitboxes (`DebugScreenEntries.ENTITY_HITBOXES`)
     /// are currently enabled in the active client level, and sets whether the calling mod slot
     /// suppresses vanilla's `EntityHitboxDebugRenderer` so the mod can draw its own hitboxes.

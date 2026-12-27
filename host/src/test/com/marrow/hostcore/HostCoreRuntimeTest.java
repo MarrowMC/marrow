@@ -17862,7 +17862,7 @@ public final class HostCoreRuntimeTest {
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(4096, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1730: ENTITY_HIDDEN_MAX_PER_SLOT == 4096");
         checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "i1730: ENTITY_GLOW_MAX_PER_SLOT stays 256");
-        check(!ClientVfxCodec.isClientSyncOp(455) && !ClientVfxCodec.isCommonSyncOp(455), "i1070: 449 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(456) && !ClientVfxCodec.isCommonSyncOp(456), "i1070: 449 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -18249,7 +18249,7 @@ public final class HostCoreRuntimeTest {
         checkEq(425, ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS, "i1078: SYNC_OP_CLIENT_SOUND_EVENTS == 425");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 is client sync op");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 not common sync op");
-        check(!ClientVfxCodec.isClientSyncOp(455), "i1078: 449 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(456), "i1078: 449 unassigned");
         byte[] sndRec = new byte[ClientVfxCodec.CLIENT_SND_EVENT_BYTES];
         java.util.Arrays.fill(sndRec, (byte) 0x7F);
         long shieldHash = Xxh64.hash("minecraft:item.shield.break");
@@ -18921,7 +18921,7 @@ public final class HostCoreRuntimeTest {
         checkEq(512, ClientVfxCodec.ANIMATED_BLOCK_WATCH_MAX_GLOBAL, "i1599: max global 512");
         checkEq(256, ClientVfxCodec.ANIMATED_BLOCK_MAX_PER_TICK, "i1599: max per tick 256");
         checkEq(16, ClientVfxCodec.ANIMATED_BLOCK_BYTES, "i1599: entry bytes 16");
-        check(!ClientVfxCodec.isClientSyncOp(455) && !ClientVfxCodec.isCommonSyncOp(455), "i1599: 449 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(456) && !ClientVfxCodec.isCommonSyncOp(456), "i1599: 449 unassigned");
         checkEq(4, ClientVfxCodec.FILTER_SCOPE_EXPLOSION, "i1493: FILTER_SCOPE_EXPLOSION == 4");
         checkEq(7, ClientVfxCodec.FILTER_SCOPE_MASK, "i1493: FILTER_SCOPE_MASK == 7");
         checkEq(64, ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP, "i1493: ring cap 64");
@@ -20454,7 +20454,7 @@ public final class HostCoreRuntimeTest {
         check(ClientVfxCodec.isClientSyncOp(447) && !ClientVfxCodec.isCommonSyncOp(447), "i1634: client-only 447");
         checkEq(12, ClientVfxCodec.SET_FIRE_OVERLAY_SYNC_BYTES, "i1634: sync bytes == 12");
         check(ClientVfxCodec.isValidFireOverlay(-2.0f, 0.0f) && ClientVfxCodec.isValidFireOverlay(2.0f, 1.0f) && !ClientVfxCodec.isValidFireOverlay(Float.NaN, 1.0f), "i1634: bounds");
-        check(!ClientVfxCodec.isClientSyncOp(455) && !ClientVfxCodec.isCommonSyncOp(455), "i1634: 449 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(456) && !ClientVfxCodec.isCommonSyncOp(456), "i1634: 449 unassigned");
         check(VersionPolicy.checkClotCompat("prev-911.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA44720AA6992656BL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1634: prior 911-op SDK_SCHEMA_HASH stays compatible");
@@ -20502,7 +20502,7 @@ public final class HostCoreRuntimeTest {
         checkEq(449, ClientVfxCodec.SYNC_OP_SET_VOID_DARKNESS_SUPPRESS, "i1639: SYNC_OP_SET_VOID_DARKNESS_SUPPRESS == 449");
         check(ClientVfxCodec.isClientSyncOp(449) && !ClientVfxCodec.isCommonSyncOp(449), "i1639: client-only 449");
         checkEq(8, ClientVfxCodec.SET_VOID_DARKNESS_SUPPRESS_SYNC_BYTES, "i1639: sync bytes == 8");
-        check(!ClientVfxCodec.isClientSyncOp(455) && !ClientVfxCodec.isCommonSyncOp(455), "i1639: 454 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(456) && !ClientVfxCodec.isCommonSyncOp(456), "i1639: 454 unassigned");
         check(VersionPolicy.checkClotCompat("prev-918.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x3D5E992C3693B5FAL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1639: prior 918-op SDK_SCHEMA_HASH stays compatible");
@@ -20557,7 +20557,7 @@ public final class HostCoreRuntimeTest {
         checkEq(16, ClientVfxCodec.SET_VIEW_BOBBING_SYNC_BYTES, "i1712: sync bytes == 16");
         check(ClientVfxCodec.isValidViewBobbing(0.0f, 1.0f, 2.0f) && !ClientVfxCodec.isValidViewBobbing(-0.1f, 1.0f, 1.0f) && !ClientVfxCodec.isValidViewBobbing(Float.NaN, 1.0f, 1.0f), "i1712: bounds");
         check(ClientVfxCodec.isViewBobbingClear(1.0f, 1.0f, 1.0f) && !ClientVfxCodec.isViewBobbingClear(0.0f, 1.0f, 1.0f), "i1712: clear sentinel");
-        check(!ClientVfxCodec.isClientSyncOp(455) && !ClientVfxCodec.isCommonSyncOp(455), "i1712: 455 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(456) && !ClientVfxCodec.isCommonSyncOp(456), "i1712: 455 unassigned");
         check(VersionPolicy.checkClotCompat("prev-942.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x01EC2899B83F20CEL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1712: prior 942-op SDK_SCHEMA_HASH stays compatible");
@@ -20566,6 +20566,14 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x16A245EF12ABA779L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1733: prior 943-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 289, "i1733: at least 289 compatible ABI v4 hashes");
+        checkEq(455, ClientVfxCodec.SYNC_OP_SET_OWN_NAME_TAG, "i1714: SYNC_OP_SET_OWN_NAME_TAG == 455");
+        check(ClientVfxCodec.isClientSyncOp(455) && !ClientVfxCodec.isCommonSyncOp(455), "i1714: client-only 455");
+        checkEq(8, ClientVfxCodec.SET_OWN_NAME_TAG_SYNC_BYTES, "i1714: sync bytes == 8");
+        check(!ClientVfxCodec.isClientSyncOp(456) && !ClientVfxCodec.isCommonSyncOp(456), "i1714: 456 unassigned");
+        check(VersionPolicy.checkClotCompat("prev-944.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9438ECFFB45843EAL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1714: prior 944-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 290, "i1714: at least 290 compatible ABI v4 hashes");
         checkEq(554, CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY, "i1733: SYNC_OP_LOCAL_PLAYER_ENTITY == 554");
         checkEq(58, HostQueryCodec.OP_EFFECT_INFO, "i1718: HostQueryCodec.OP_EFFECT_INFO == 58");
         checkEq(553, CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER, "i1715: SYNC_OP_ENTITY_LEASH_HOLDER == 553");

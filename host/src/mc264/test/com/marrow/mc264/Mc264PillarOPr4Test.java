@@ -112,7 +112,7 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(455), "!isClientSyncOp 455");
+        check(!ClientVfxCodec.isClientSyncOp(456), "!isClientSyncOp 456");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "SYNC_OP_ENTITY_USE_ITEM_SHOW");
         check(ClientVfxCodec.isClientSyncOp(433), "isClientSyncOp 433");
@@ -1264,6 +1264,54 @@ public final class Mc264PillarOPr4Test {
             checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1A, 16, r, 1), "nt before worldSwap");
             Mc264ClientParticles.onWorldSwap();
             check(!Mc264EntityGlow.hasAnyNameTagHidden(), "nt cleared onWorldSwap");
+            // #1714: Gpu.set_own_name_tag (per-slot OR, strict fairness predicate, lifecycle).
+            Mc264EntityGlow.resetOwnNameTag();
+            check(!Mc264EntityGlow.isOwnNameTagShown(), "ont initially false");
+            check(Mc264EntityGlow.filterCameraEntityForNameTag(null) == null, "ont null mc");
+            byte[] ontReq = new byte[8];
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(ontReq, 0, 1);
+            ontReq[4] = 1;
+            checkEq(-1, Mc264EntityGlow.syncSetOwnNameTag(null, new byte[7], 7, r, 1), "ont short");
+            checkEq(-1, Mc264EntityGlow.syncSetOwnNameTag(null, new byte[9], 9, r, 1), "ont long");
+            checkEq(-1, Mc264EntityGlow.syncSetOwnNameTag(null, ontReq, 8, r, 0), "ont 0 outCap");
+            ontReq[4] = 2;
+            check(Mc264EntityGlow.syncSetOwnNameTag(null, ontReq, 8, r, 1) == 1 && r[0] == 0, "ont bad flag");
+            ontReq[4] = 1;
+            ontReq[6] = 1;
+            check(Mc264EntityGlow.syncSetOwnNameTag(null, ontReq, 8, r, 1) == 1 && r[0] == 0, "ont bad pad");
+            ontReq[6] = 0;
+            check(!Mc264EntityGlow.setOwnNameTag(-1, true), "ont neg slot");
+            check(!Mc264EntityGlow.setOwnNameTag(1024, true), "ont slot 1024");
+            check(Mc264EntityGlow.syncSetOwnNameTag(null, ontReq, 8, r, 1) == 1 && r[0] == 1, "ont slot 1 on");
+            check(Mc264EntityGlow.isOwnNameTagShown(), "ont active");
+            check(Mc264EntityGlow.setOwnNameTag(2, true), "ont slot 2 on");
+            // Strict fairness invariant: only local player, never first person, never other entity, respects team visibility.
+            check(!Mc264EntityGlow.shouldBypassOwnCameraEntity(false, true, false, null), "ont off -> false");
+            check(!Mc264EntityGlow.shouldBypassOwnCameraEntity(true, false, false, null), "ont other entity -> false");
+            check(!Mc264EntityGlow.shouldBypassOwnCameraEntity(true, true, true, null), "ont first person -> false");
+            check(Mc264EntityGlow.shouldBypassOwnCameraEntity(true, true, false, null), "ont 3p no team -> true");
+            try {
+                var tvAlways = net.minecraft.world.scores.Team.Visibility.ALWAYS;
+                var tvNever = net.minecraft.world.scores.Team.Visibility.NEVER;
+                var tvHideOwn = net.minecraft.world.scores.Team.Visibility.HIDE_FOR_OWN_TEAM;
+                var tvHideOther = net.minecraft.world.scores.Team.Visibility.HIDE_FOR_OTHER_TEAMS;
+                check(Mc264EntityGlow.shouldBypassOwnCameraEntity(true, true, false, tvAlways), "ont team ALWAYS");
+                check(Mc264EntityGlow.shouldBypassOwnCameraEntity(true, true, false, tvHideOther), "ont team HIDE_FOR_OTHER_TEAMS");
+                check(!Mc264EntityGlow.shouldBypassOwnCameraEntity(true, true, false, tvNever), "ont team NEVER");
+                check(!Mc264EntityGlow.shouldBypassOwnCameraEntity(true, true, false, tvHideOwn), "ont team HIDE_FOR_OWN_TEAM");
+            } catch (NoClassDefFoundError | ExceptionInInitializerError e) {
+                System.out.println("[Mc264PillarOPr4Test] SKIP Team.Visibility (compile-only CP): " + e);
+            }
+            // Survives same-session dimension swap; cleared on clearSlot (403), resetOwnNameTag (pack swap), and reset.
+            Mc264ClientParticles.onWorldSwap();
+            check(Mc264EntityGlow.isOwnNameTagShown(), "ont survives onWorldSwap");
+            Mc264ClientParticles.clearSlot(1);
+            check(Mc264EntityGlow.isOwnNameTagShown(), "ont OR keeps slot 2");
+            check(Mc264EntityGlow.setOwnNameTag(2, false), "ont slot 2 off");
+            check(!Mc264EntityGlow.isOwnNameTagShown(), "ont off when all cleared");
+            check(Mc264EntityGlow.setOwnNameTag(3, true), "ont slot 3 on");
+            Mc264ClientParticles.reset();
+            check(!Mc264EntityGlow.isOwnNameTagShown(), "ont cleared on reset");
             // #1646: Mc264EntityGlow name-tag suffix validation, ascending-slot ordering, caps, and lifecycle.
             check(!Mc264EntityGlow.hasAnyNameTagSuffix(), "nts initially inactive");
             check(" -2".equals(Mc264EntityGlow.decodeNameTagSuffix(" -2".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, 3)), "nts valid ascii");

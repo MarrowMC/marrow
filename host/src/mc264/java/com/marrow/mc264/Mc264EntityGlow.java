@@ -734,6 +734,7 @@ public final class Mc264EntityGlow {
             }
         }
         clearEntityHitboxesSlot(slot);
+        clearOwnNameTagSlot(slot);
     }
 
     /** Thread-safely clears all mod slots' glowing, hidden, and invisibility overrides (world swap, disconnect, shutdown). */
@@ -1019,5 +1020,131 @@ public final class Mc264EntityGlow {
                 net.minecraft.client.gui.components.debug.DebugScreenEntries.ENTITY_HITBOXES);
         out[0] = (byte) (shown ? 1 : 0);
         return 1;
+    }
+
+    // ---- Per-mod-slot third-person own name tag (Gpu.set_own_name_tag) ----
+
+    private static final HashSet<Integer> OWN_NAME_TAG_SLOTS = new HashSet<>();
+    private static volatile boolean ownNameTagShown;
+
+    /** Returns {@code true} when at least one active mod slot enables the local player's own name tag. */
+    static boolean isOwnNameTagShown() {
+        return ownNameTagShown;
+    }
+
+    /**
+     * Pure fairness predicate for {@link #filterCameraEntityForNameTag}: only bypasses the
+     * {@code entity != mc.getCameraEntity()} check when enabled, the camera entity is the local
+     * player itself, the camera is not in first person, and the local player's own team does not
+     * hide its tag ({@code NEVER} or {@code HIDE_FOR_OWN_TEAM}).
+     */
+    static boolean shouldBypassOwnCameraEntity(
+        boolean shown,
+        boolean camIsLocalPlayer,
+        boolean isFirstPerson,
+        net.minecraft.world.scores.Team.Visibility teamVisibility
+    ) {
+        if (!shown || !camIsLocalPlayer || isFirstPerson) {
+            return false;
+        }
+        if (teamVisibility == null) {
+            return true;
+        }
+        return teamVisibility != net.minecraft.world.scores.Team.Visibility.NEVER
+            && teamVisibility != net.minecraft.world.scores.Team.Visibility.HIDE_FOR_OWN_TEAM;
+    }
+
+    /**
+     * Redirects {@code Minecraft.getCameraEntity()} inside
+     * {@code LivingEntityRenderer.shouldShowName(LivingEntity, double)} (also called via
+     * {@code super.shouldShowName} from {@code AvatarRenderer.shouldShowName}). Single
+     * {@code volatile boolean} fast path when idle.
+     *
+     * <p>Returns {@code null} only when {@code cam == mc.player} in third person and the local
+     * player's own team allows showing its tag (since vanilla skips the team switch when
+     * {@code entity == mc.player}). For any other entity {@code e != mc.player}, {@code e == null}
+     * is identical to {@code e == mc.player} ({@code false}); when spectating another entity
+     * ({@code cam != mc.player}), {@code cam} is returned unchanged. Hidden HUD, sneaking distance,
+     * invisibility, {@code isVehicle()}, {@code entity_name_tag_set_hidden}, and
+     * {@code entity_name_tag_set_suffix} continue to apply normally, and
+     * {@code ENTITY_FLAG_NAME_TAG_HIDDEN} is unaffected.
+     */
+    public static Entity filterCameraEntityForNameTag(Minecraft mc) {
+        if (mc == null) {
+            return null;
+        }
+        Entity cam = mc.getCameraEntity();
+        if (!ownNameTagShown || cam == null || cam != mc.player) {
+            return cam;
+        }
+        boolean firstPerson = mc.options == null || mc.options.getCameraType().isFirstPerson();
+        if (firstPerson) {
+            return cam;
+        }
+        PlayerTeam team = mc.player.getTeam();
+        net.minecraft.world.scores.Team.Visibility vis = team != null ? team.getNameTagVisibility() : null;
+        return shouldBypassOwnCameraEntity(true, true, false, vis) ? null : cam;
+    }
+
+    /** Handles {@link ClientVfxCodec#SYNC_OP_SET_OWN_NAME_TAG} (8-byte LE request, 1-byte bool reply; {@code .Init}-safe). */
+    static int syncSetOwnNameTag(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        int reqLen = ClientVfxCodec.SET_OWN_NAME_TAG_SYNC_BYTES;
+        if (in == null || inLen != reqLen || in.length < reqLen
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        int flag = in[4] & 0xFF;
+        if (flag > 1 || in[5] != 0 || in[6] != 0 || in[7] != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = (byte) (setOwnNameTag(slot, flag == 1) ? 1 : 0);
+        return 1;
+    }
+
+    static boolean setOwnNameTag(int slot, boolean shown) {
+        if (slot < 0 || slot >= ClientVfxCodec.ENTITY_HITBOXES_MAX_MOD_SLOTS) {
+            return false;
+        }
+        if (!shown && !ownNameTagShown) {
+            return true;
+        }
+        Integer key = Integer.valueOf(slot);
+        synchronized (NAME_TAG_LOCK) {
+            if (shown) {
+                OWN_NAME_TAG_SLOTS.add(key);
+            } else {
+                OWN_NAME_TAG_SLOTS.remove(key);
+            }
+            ownNameTagShown = !OWN_NAME_TAG_SLOTS.isEmpty();
+        }
+        return true;
+    }
+
+    static void clearOwnNameTagSlot(int slot) {
+        if (!ownNameTagShown || slot < 0 || slot >= ClientVfxCodec.ENTITY_HITBOXES_MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            if (OWN_NAME_TAG_SLOTS.remove(Integer.valueOf(slot))) {
+                ownNameTagShown = !OWN_NAME_TAG_SLOTS.isEmpty();
+            }
+        }
+    }
+
+    /** Clears all own-name-tag flags (disconnect, pack swap, client close, uninstall). */
+    static void resetOwnNameTag() {
+        if (!ownNameTagShown) {
+            return;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            OWN_NAME_TAG_SLOTS.clear();
+            ownNameTagShown = false;
+        }
     }
 }

@@ -4623,6 +4623,16 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/world/entity/player/Player;)Z"),
                 ENTITY_GLOW, "isEntityInvisibleToForRender",
                 "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/player/Player;)Z"),
+            // Gpu.set_own_name_tag (#1714): bypass camera-entity check strictly for mc.player in third person.
+            Hook.redirectInvoke(
+                "shouldShowName",
+                "(Lnet/minecraft/world/entity/LivingEntity;D)Z",
+                InvokeMatch.first(
+                    "net/minecraft/client/Minecraft",
+                    "getCameraEntity",
+                    "()Lnet/minecraft/world/entity/Entity;"),
+                ENTITY_GLOW, "filterCameraEntityForNameTag",
+                "(Lnet/minecraft/client/Minecraft;)Lnet/minecraft/world/entity/Entity;"),
             Hook.tail(
                 "extractRenderState",
                 "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V",

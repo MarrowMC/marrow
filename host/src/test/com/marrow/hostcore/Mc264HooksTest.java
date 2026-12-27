@@ -14588,6 +14588,13 @@ public final class Mc264HooksTest {
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 EntityRenderer");
                     } else if (Mc264Hooks.CLS_LIVING_ENTITY_RENDERER.equals(internal)) {
+                        Set<String> ssnCamInv = methodInvokes(
+                            patched,
+                            "shouldShowName",
+                            "(Lnet/minecraft/world/entity/LivingEntity;D)Z");
+                        check(ssnCamInv.contains(Mc264Hooks.ENTITY_GLOW + ".filterCameraEntityForNameTag")
+                                && !ssnCamInv.contains("net/minecraft/client/Minecraft.getCameraEntity"),
+                            "i1714: patched 26.4.1 LivingEntityRenderer.shouldShowName redirects getCameraEntity: " + ssnCamInv);
                         Set<String> extInv = methodInvokes(
                             patched,
                             "extractRenderState",

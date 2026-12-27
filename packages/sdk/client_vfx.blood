@@ -1012,6 +1012,8 @@ pub struct SimClientVfxState {
     pub view_bobbing_entries: Vec<SimViewBobbing>
     /// Combined `(camera, hand, hurt)` view-bobbing multipliers (`0.0..=2.0`).
     pub view_bobbing: (f32, f32, f32)
+    /// Active mod slots showing the local player's own name tag in third person (`Gpu.set_own_name_tag`).
+    pub own_name_tag_slots: Vec<u32>
     /// Whether simulated F3+B entity hitboxes are currently enabled (`sim_set_entity_hitboxes_shown`).
     pub entity_hitboxes_shown: bool
     /// Mod slots currently requesting `Gpu.entity_hitboxes(true)` replacement.
@@ -1074,6 +1076,7 @@ pub fn sim_client_vfx_state_new() -> SimClientVfxState {
         void_darkness_slots: Vec.new<u32>(),
         view_bobbing_entries: Vec.new<SimViewBobbing>(),
         view_bobbing: (VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE),
+        own_name_tag_slots: Vec.new<u32>(),
         entity_hitboxes_shown: false,
         entity_hitboxes_replace_slots: Vec.new<u32>(),
         entity_hitboxes_replaced: false,

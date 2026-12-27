@@ -1494,3 +1494,79 @@ pub fn sim_clear_view_bobbing(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.client_vfx.view_bobbing = (VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE, VIEW_BOBBING_DEFAULT_SCALE)
     })
 }
+
+/// Exact wire size of `OP_GPU_SET_OWN_NAME_TAG` (`shown: u8`, `0` or `1`).
+pub const OWN_NAME_TAG_REQ_WIRE_BYTES: u64 = 1u64
+
+/// Encodes a 1-byte `OP_GPU_SET_OWN_NAME_TAG` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_own_name_tag_req(mut dst: [u8], shown: bool) -> bool {
+    if dst.len() < OWN_NAME_TAG_REQ_WIRE_BYTES {
+        return false
+    }
+    dst[0u64] = if shown { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 1-byte `OP_GPU_SET_OWN_NAME_TAG` request (`0` or `1`).
+@budget(max_heap_allocs: 0)
+pub fn decode_own_name_tag_req(src: [u8]) -> Option<bool> {
+    if src.len() != OWN_NAME_TAG_REQ_WIRE_BYTES {
+        return .None
+    }
+    if src[0u64] == 0u8 {
+        .Some(false)
+    } else if src[0u64] == 1u8 {
+        .Some(true)
+    } else {
+        .None
+    }
+}
+
+/// Applies `Gpu.set_own_name_tag(shown)` for `slot` on a locked `SimState` (per-slot OR).
+pub fn sim_set_own_name_tag_locked(mut st: SimState, slot: u32, shown: bool) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.client_vfx.own_name_tag_slots.len() {
+        if st.client_vfx.own_name_tag_slots[i] == slot {
+            if !shown {
+                let _rm: u32 = st.client_vfx.own_name_tag_slots.swap_remove(i) ?? 0u32
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if shown {
+        st.client_vfx.own_name_tag_slots.push(slot)
+    }
+    true
+}
+
+/// Removes one mod slot's simulated own-name-tag flag.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_own_name_tag_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_vfx.own_name_tag_slots.len() {
+        if st.client_vfx.own_name_tag_slots[i] == slot {
+            let _rm: u32 = st.client_vfx.own_name_tag_slots.swap_remove(i) ?? 0u32
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns `true` when at least one active mod slot shows the local player's own name tag in `SimHost`.
+pub fn sim_own_name_tag_shown(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        !st.client_vfx.own_name_tag_slots.is_empty()
+    })
+}
+
+/// Clears all simulated own-name-tag flags in `SimHost`.
+pub fn sim_clear_own_name_tag(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_vfx.own_name_tag_slots.clear()
+    })
+}
