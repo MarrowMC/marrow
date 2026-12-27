@@ -6885,6 +6885,18 @@ pub shareable service WorldWrite {
     /// synthetic players with `false` and zero mutation. Server-only (`SVC_ERR_DENIED` on client
     /// hooks and `remote_session`).
     fn player_give(player_id: u32, item_hash: u64, meta_id: u32, count: u32) -> bool
+    /// Pays stored smelting experience and unlocks used recipes from a loaded furnace, blast furnace,
+    /// or smoker (`AbstractFurnaceBlockEntity`) at `(dim, x, y, z)` to `player_id` via
+    /// `awardUsedRecipesAndPopExperience(ServerPlayer)`, then calls `setChanged()` so the cleared
+    /// `RecipesUsed` map persists to disk (vanilla does not call `setChanged()` there).
+    ///
+    /// Returns `true` for any valid loaded, non-removed furnace (including one with no stored
+    /// experience, which spawns zero orbs). Returns `false` without loading chunks for any other
+    /// block, out-of-bounds or unloaded positions, stopping servers, off-thread calls,
+    /// `player_id == 0`, players in a different dimension, or missing, dead, removed, disconnected,
+    /// spectator, or synthetic players. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn furnace_award_experience(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool
     /// Calls `BlockStateBase.spawnAfterBreak(level, pos, toolStack, drop_xp, null)` on a loaded chunk
     /// (for ore XP and infested-block spawns, honoring Silk Touch on `tool_meta_id`). Server-only.
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool

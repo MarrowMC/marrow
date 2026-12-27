@@ -12,6 +12,7 @@ namespace runtime
 //   - `WorldWrite.fluid_place_block` (`HC_FLUID_PLACE_BLOCK = 142`, mutating, Server)
 //   - `WorldWrite.player_inventory_transfer` (`HC_PLAYER_INVENTORY_TRANSFER = 192`, mutating, Server)
 //   - `WorldWrite.player_give` (`HC_PLAYER_GIVE = 193`, mutating, Server)
+//   - `WorldWrite.furnace_award_experience` (`HC_FURNACE_AWARD_EXPERIENCE = 196`, mutating, Server)
 
 /// Host sync opcode: arbitrary-stack `TOOL_CHECK_*` query.
 pub const HC_BLOCK_TOOL_CHECK_FOR: u32 = 134u32
@@ -35,6 +36,8 @@ pub const HC_FLUID_PLACE_BLOCK: u32 = 142u32
 pub const HC_PLAYER_INVENTORY_TRANSFER: u32 = 192u32
 /// Host sync opcode: server-side player inventory give with targeted overflow drops.
 pub const HC_PLAYER_GIVE: u32 = 193u32
+/// Host sync opcode: award a loaded furnace's stored smelting XP and used recipes to a player.
+pub const HC_FURNACE_AWARD_EXPERIENCE: u32 = 196u32
 
 /// Returns `true` when `op` is a PR 2 `WorldRead` automation opcode.
 @budget(max_heap_allocs: 0)
@@ -48,6 +51,7 @@ pub fn rt_is_ww_automation_op(op: u32) -> bool {
     (op >= marrow.OP_WW_SYNTHETIC_PLAYER_ACT && op <= marrow.OP_WW_FLUID_PLACE_BLOCK)
         || op == marrow.OP_WW_PLAYER_INVENTORY_TRANSFER
         || op == marrow.OP_WW_PLAYER_GIVE
+        || op == marrow.OP_WW_FURNACE_AWARD_EXPERIENCE
 }
 
 priv fn rtw_block_tool_check_for(b: HostBridge, item_hash: u64, meta_id: u32, state_id: u32) -> u32 needs { sys.SysC } {
@@ -242,6 +246,32 @@ priv fn rtw_player_give(
     }
     let out: [u8; 1] = [0u8; 1]
     rt_host_sync_call_mut(b, HC_PLAYER_GIVE, req, mut out) == 1i32 && out[0u64] == 1u8
+}
+
+priv fn rtw_furnace_award_experience(
+    mut b: HostBridge,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    player_id: u32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 { return false }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_furnace_award_experience_locked(mut b.sim, dim, x, y, z, player_id)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    let req: [u8; 20] = [0u8; 20]
+    if !marrow.encode_furnace_award_xp_req(mut req, dim, x, y, z, player_id) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, HC_FURNACE_AWARD_EXPERIENCE, req, mut out) == 1i32 && out[0u64] == 1u8
 }
 
 priv fn rtw_block_spawn_after_break(
@@ -513,6 +543,22 @@ pub fn rt_dispatch_ww_automation_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_player_give(mut b_sl[0u64], player_id, item_hash, meta_id, count)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_FURNACE_AWARD_EXPERIENCE {
+        if b_sl[0u64].mod_cfg.remote_session
+            || (b_sl[0u64].host_sync_call_fn != 0u64 && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 20u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let raw: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let .Some((dim, x, y, z, player_id)) = marrow.decode_furnace_award_xp_req(raw) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_furnace_award_experience(mut b_sl[0u64], dim, x, y, z, player_id)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_BLOCK_SPAWN_AFTER_BREAK {

@@ -127,6 +127,77 @@ pub const PLAYER_GIVE_MAX_STACKS: u32 = 100u32
 /// Hard upper bound on `WorldWrite.player_give` `count` (`PLAYER_INV_MAX_STACK_SIZE * PLAYER_GIVE_MAX_STACKS = 9900`).
 pub const PLAYER_GIVE_MAX_COUNT: u32 = 9_900u32
 
+/// Fixed little-endian request size for `WorldWrite.furnace_award_experience` (`20` bytes: `dim:i32, x:i32, y:i32, z:i32, player_id:u32`).
+pub const FURNACE_AWARD_XP_REQ_WIRE_BYTES: u64 = 20u64
+
+/// Simulated furnace (furnace, blast furnace, or smoker) stored-XP fixture in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimFurnaceXp {
+    /// Dimension identifier.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Stored experience points awaiting payout (`0` for an empty furnace).
+    pub xp: u32
+}
+
+/// Recorded `WorldWrite.furnace_award_experience` payout in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimFurnaceXpAward {
+    /// Dimension identifier.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Recipient player entity ID.
+    pub player_id: u32
+    /// Stored experience points cleared and paid by this call (`0` when the furnace had none stored).
+    pub xp: u32
+}
+
+/// Encodes a 20-byte little-endian `WorldWrite.furnace_award_experience` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_furnace_award_xp_req(
+    mut out: [u8],
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    player_id: u32,
+) -> bool {
+    if out.len() < FURNACE_AWARD_XP_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_i32_le(mut out, 4u64, x)
+    wire.put_i32_le(mut out, 8u64, y)
+    wire.put_i32_le(mut out, 12u64, z)
+    wire.put_u32_le(mut out, 16u64, player_id)
+    true
+}
+
+/// Decodes an exact 20-byte `WorldWrite.furnace_award_experience` request into `(dim, x, y, z, player_id)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_furnace_award_xp_req(raw: [u8]) -> Option<(i32, i32, i32, i32, u32)> {
+    if raw.len() != FURNACE_AWARD_XP_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some((
+        wire.get_i32_le(raw, 0u64),
+        wire.get_i32_le(raw, 4u64),
+        wire.get_i32_le(raw, 8u64),
+        wire.get_i32_le(raw, 12u64),
+        wire.get_u32_le(raw, 16u64),
+    ))
+}
+
 /// Decoded request payload for `WorldWrite.player_inventory_transfer`.
 @derive(Copy, Eq)
 pub struct PlayerInvTransferReq {
@@ -633,6 +704,10 @@ pub struct SimAutomationState {
     pub item_max_stacks: Vec<(u64, u32, u32)>
     /// Recorded overflow drops emitted by `WorldWrite.player_give`.
     pub player_give_drops: Vec<SimPlayerGiveDrop>
+    /// Programmed simulated furnace stored-XP fixtures for `WorldWrite.furnace_award_experience`.
+    pub furnace_xp: Vec<SimFurnaceXp>
+    /// Recorded `WorldWrite.furnace_award_experience` payouts.
+    pub furnace_xp_awards: Vec<SimFurnaceXpAward>
 }
 
 /// Returns an empty `SimAutomationState`.
@@ -650,6 +725,8 @@ pub fn sim_automation_state_new() -> SimAutomationState {
         carriers: Vec.new<SimEntityCarrier>(),
         item_max_stacks: Vec.new<(u64, u32, u32)>(),
         player_give_drops: Vec.new<SimPlayerGiveDrop>(),
+        furnace_xp: Vec.new<SimFurnaceXp>(),
+        furnace_xp_awards: Vec.new<SimFurnaceXpAward>(),
     }
 }
 
@@ -1180,6 +1257,98 @@ pub fn sim_player_give_locked(
         }
     }
     true
+}
+
+/// Registers (or updates) a simulated furnace at `(dim, x, y, z)` with `xp` stored experience in `SimHost`.
+/// Pass `xp = 0` to model a loaded furnace with no stored experience; call `sim_clear_furnace_xp` to remove it.
+pub fn sim_set_furnace_xp(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    xp: u32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.automation.furnace_xp.len() {
+            let cur: SimFurnaceXp = st.automation.furnace_xp[i]
+            if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z {
+                st.automation.furnace_xp[i].xp = xp
+                return
+            }
+            i += 1u64
+        }
+        st.automation.furnace_xp.push(SimFurnaceXp { dim, x, y, z, xp })
+    })
+}
+
+/// Removes any simulated furnace fixture at `(dim, x, y, z)` from `SimHost`.
+pub fn sim_clear_furnace_xp(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.automation.furnace_xp.len() {
+            let cur: SimFurnaceXp = st.automation.furnace_xp[i]
+            if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z {
+                let last: u64 = st.automation.furnace_xp.len() - 1u64
+                if i != last {
+                    st.automation.furnace_xp[i] = st.automation.furnace_xp[last]
+                }
+                let _: Option<SimFurnaceXp> = try { .Some(st.automation.furnace_xp.pop()?) } catch { std.NotFound { .. } => .None }
+                return
+            }
+            i += 1u64
+        }
+    })
+}
+
+/// Returns a copy of all `WorldWrite.furnace_award_experience` payouts recorded on `s`.
+pub fn sim_furnace_xp_awards(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimFurnaceXpAward> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimFurnaceXpAward>>(s, |mut st: SimState| -> Vec<SimFurnaceXpAward> {
+        let out: Vec<SimFurnaceXpAward> = Vec.with_capacity<SimFurnaceXpAward>(st.automation.furnace_xp_awards.len())
+        let i: u64 = 0u64
+        while i < st.automation.furnace_xp_awards.len() {
+            out.push(st.automation.furnace_xp_awards[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Executes `WorldWrite.furnace_award_experience` against `SimState`, clearing stored XP so repeat calls do not double-pay.
+pub fn sim_furnace_award_experience_locked(
+    mut st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    player_id: u32,
+) -> bool {
+    if player_id == 0u32 {
+        return false
+    }
+    let .Some(idx) = find_player_idx(st, player_id) else { return false }
+    if !sim_player_inv_eligible_locked(st, idx) || st.players[idx].dim != dim {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.automation.furnace_xp.len() {
+        let cur: SimFurnaceXp = st.automation.furnace_xp[i]
+        if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z {
+            let paid: u32 = cur.xp
+            st.automation.furnace_xp[i].xp = 0u32
+            st.automation.furnace_xp_awards.push(SimFurnaceXpAward { dim, x, y, z, player_id, xp: paid })
+            return true
+        }
+        i += 1u64
+    }
+    false
 }
 
 /// Evaluates `WorldRead.block_tool_check_for` against `SimAutomationState`.

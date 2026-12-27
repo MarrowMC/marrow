@@ -94,6 +94,7 @@ final class Mc264PortBeOps {
             case HostCallCodec.HC_REDSTONE_SIGNAL -> hcRedstoneSignal(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_COMPARATOR_SIGNAL -> Mc264VirtualRedstone.hcComparatorSignal(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_STORAGE_TRANSFER_EX -> hcStorageTransferEx(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE -> hcFurnaceAwardExperience(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_REDSTONE_SET_SIDED -> hcRedstoneSetSided(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_MOD_ITEM_PORT_MARK -> hcModItemPortMark(ad, in, inLen, out, outCap);
             default -> Mc264CraftBlockOps.handleHostCall(ad, op, in, inLen, out, outCap);
@@ -1521,6 +1522,73 @@ final class Mc264PortBeOps {
             }
         };
         return ContainerTransfer.applyDelta(view, slots, delta, keepPerSlot, simulate);
+    }
+
+    /**
+     * Resolves a loaded, non-removed {@link AbstractFurnaceBlockEntity} (furnace, blast furnace,
+     * or smoker) without loading chunks, creating missing block entities, or reading NBT.
+     */
+    static AbstractFurnaceBlockEntity resolveFurnace(ServerLevel sl, BlockPos pos) {
+        if (sl == null || pos == null || !sl.isInWorldBounds(pos)) {
+            return null;
+        }
+        LevelChunk chunk = sl.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+        if (chunk == null || chunk.isEmpty()) {
+            return null;
+        }
+        BlockState state = chunk.getBlockState(pos);
+        if (state == null || state.isAir() || !state.hasBlockEntity()) {
+            return null;
+        }
+        BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+        if (!(be instanceof AbstractFurnaceBlockEntity furnace) || furnace.isRemoved()) {
+            return null;
+        }
+        return furnace;
+    }
+
+    // in: dim:i32, x:i32, y:i32, z:i32, player_id:u32 (20 B) -> out: ok:u8 (1 B)
+    private static int hcFurnaceAwardExperience(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != HostCallCodec.FURNACE_AWARD_XP_REQ_WIRE_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        int x = HostCallCodec.getLe32(in, 4);
+        int y = HostCallCodec.getLe32(in, 8);
+        int z = HostCallCodec.getLe32(in, 12);
+        int playerId = HostCallCodec.getLe32(in, 16);
+        if (playerId == 0) {
+            return HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES;
+        }
+        ServerLevel sl = ad.levelForDim(dim);
+        if (sl == null) {
+            return HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!Mc264FakePlayer.isEligibleInventoryPlayer(sp) || sp.level() != sl) {
+            return HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES;
+        }
+        AbstractFurnaceBlockEntity furnace = resolveFurnace(sl, new BlockPos(x, y, z));
+        if (furnace == null) {
+            return HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES;
+        }
+        furnace.awardUsedRecipesAndPopExperience(sp);
+        // Vanilla awardUsedRecipesAndPopExperience clears recipesUsed without calling setChanged();
+        // mark the block entity dirty so cleared recipesUsed persists and cannot be duped on reload.
+        furnace.setChanged();
+        out[0] = 1;
+        return HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES;
     }
 
     // in: dim:i32, x:i32, y:i32, z:i32, weak[6]:u8@16, strong[6]:u8@22 [, owner_slot:u32@28] (28 or 32 B) -> out: ok:u8 (1 B)

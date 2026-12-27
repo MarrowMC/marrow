@@ -18049,7 +18049,14 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-804.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2BFEB1B66A5DF993L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1280: prior 804-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 180, "i1280: at least 180 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-805.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x34EDDD9F410BD980L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1305: prior 805-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 181, "i1305: at least 181 compatible ABI v4 hashes");
+        checkEq(196, HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE, "i1305: HC_FURNACE_AWARD_EXPERIENCE == 196");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE), "i1305: 196 in range");
+        checkEq(20, HostCallCodec.FURNACE_AWARD_XP_REQ_WIRE_BYTES, "i1305: req == 20");
+        checkEq(1, HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES, "i1305: resp == 1");
         checkEq(428, ClientVfxCodec.SYNC_OP_SET_SKY_OVERRIDE, "i1069: SYNC_OP_SET_SKY_OVERRIDE == 428");
         check(ClientVfxCodec.isClientSyncOp(428) && !ClientVfxCodec.isCommonSyncOp(428), "i1069: client-only 428");
         check(!ClientVfxCodec.isClientSyncOp(429), "i1069: 429 unassigned");

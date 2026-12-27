@@ -348,6 +348,7 @@ public final class Mc264WorldOpsTest {
         testBlockPropertiesPure();
         testClientPickInfoPure();
         testClientBlockRenderStackPure();
+        testFurnaceAwardXpPure();
         if (ranDigBoot) {
             testChunkBlockEntitiesBootstrapped();
             ContainerInUseBootstrapChecks.run();
@@ -364,6 +365,7 @@ public final class Mc264WorldOpsTest {
             ClientPickInfoBootstrapChecks.run();
             ClientBlockRenderStackBootstrapChecks.run();
             SignIsWaxedBootstrapChecks.run();
+            FurnaceAwardXpBootstrapChecks.run();
         }
 
         System.out.println("[Mc264WorldOpsTest] PASS (" + checks + " checks"
@@ -4780,6 +4782,325 @@ public final class Mc264WorldOpsTest {
             check(sawProgressAcc && sawTimeAcc, "CF encodeCampfireInfo uses MarrowCampfireAccess getters");
         } catch (java.io.IOException e) {
             throw new AssertionError("[Mc264WorldOpsTest] CF bytecode audit failed", e);
+        }
+    }
+
+    private static byte[] furnaceAwardReq(int dim, int x, int y, int z, int playerId) {
+        byte[] req = new byte[com.marrow.hostcore.HostCallCodec.FURNACE_AWARD_XP_REQ_WIRE_BYTES];
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 0, dim);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 4, x);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 8, y);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 12, z);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 16, playerId);
+        return req;
+    }
+
+    private static void testFurnaceAwardXpPure() {
+        final int op = com.marrow.hostcore.HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE;
+        checkEq(196, op, "i1305: HC_FURNACE_AWARD_EXPERIENCE == 196");
+        checkEq(20, com.marrow.hostcore.HostCallCodec.FURNACE_AWARD_XP_REQ_WIRE_BYTES, "i1305: req bytes");
+        checkEq(1, com.marrow.hostcore.HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES, "i1305: resp bytes");
+        byte[] req = furnaceAwardReq(0, 1, 64, 2, 7);
+        byte[] out = new byte[4];
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.handleHostCall(null, op, req, 20, out, 1), "i1305: null adapter via BlockOps");
+        out[0] = 1;
+        checkEq(1, Mc264PortBeOps.handleHostCall(null, op, req, 20, out, 1), "i1305: null adapter rc");
+        checkEq(0, out[0], "i1305: null adapter false");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, null, 20, out, 1), "i1305: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, req, 19, out, 1), "i1305: short inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, req, 21, out, 1), "i1305: long inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, new byte[8], 20, out, 1), "i1305: short in backing");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.handleHostCall(null, op, req, 20, null, 1), "i1305: null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.handleHostCall(null, op, req, 20, out, 0), "i1305: zero outCap");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.handleHostCall(null, op, req, 20, new byte[1], 4), "i1305: short out backing");
+
+        // Bytecode audit: non-blocking (getChunkNow + CHECK), reflection-free, NBT-free, client-free, calls setChanged.
+        try (java.io.InputStream is = Mc264PortBeOps.class.getResourceAsStream("Mc264PortBeOps.class")) {
+            check(is != null, "i1305: Mc264PortBeOps.class readable");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean sawGetChunkNow = false;
+            boolean sawAward = false;
+            boolean sawSetChanged = false;
+            int seen = 0;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"resolveFurnace".equals(mn) && !"hcFurnaceAwardExperience".equals(mn)) continue;
+                seen++;
+                for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        String name = ii.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/") && !owner.startsWith("java/lang/invoke/"),
+                            "i1305: no reflection in " + mn + ": " + owner);
+                        check(!owner.startsWith("net/minecraft/client/"),
+                            "i1305: no client ref in " + mn + ": " + owner);
+                        check(!"getChunk".equals(name) && !"getChunkAt".equals(name),
+                            "i1305: no blocking chunk load in " + mn + ": " + name);
+                        check(!name.startsWith("saveCustom") && !name.startsWith("saveWith") && !"getUpdateTag".equals(name),
+                            "i1305: no NBT in " + mn + ": " + name);
+                        if ("getChunkNow".equals(name)) sawGetChunkNow = true;
+                        if ("awardUsedRecipesAndPopExperience".equals(name)) sawAward = true;
+                        if ("setChanged".equals(name)) sawSetChanged = true;
+                    }
+                }
+            }
+            checkEq(2, seen, "i1305: inspected both methods");
+            check(sawGetChunkNow && sawAward && sawSetChanged,
+                "i1305: uses getChunkNow, awardUsedRecipesAndPopExperience, and setChanged");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("[Mc264WorldOpsTest] i1305 bytecode audit failed", e);
+        }
+    }
+
+    private static final class FurnaceAwardXpBootstrapChecks {
+        private FurnaceAwardXpBootstrapChecks() {}
+
+        private static final class TrackingFurnace
+            extends net.minecraft.world.level.block.entity.FurnaceBlockEntity {
+            final java.util.List<String> order = new java.util.ArrayList<>();
+            final java.util.List<Integer> seenRecipeCounts = new java.util.ArrayList<>();
+            final Map<?, ?> recipesUsedRef;
+            net.minecraft.server.level.ServerLevel lastLevel;
+            net.minecraft.world.phys.Vec3 lastPos;
+
+            TrackingFurnace(net.minecraft.core.BlockPos pos, BlockState state) throws Exception {
+                super(pos, state);
+                java.lang.reflect.Field f =
+                    net.minecraft.world.level.block.entity.AbstractFurnaceBlockEntity.class
+                        .getDeclaredField("recipesUsed");
+                f.setAccessible(true);
+                this.recipesUsedRef = (Map<?, ?>) f.get(this);
+            }
+
+            @Override
+            public java.util.List<net.minecraft.world.item.crafting.RecipeHolder<?>> getRecipesToAwardAndPopExperience(
+                net.minecraft.server.level.ServerLevel level, net.minecraft.world.phys.Vec3 pos
+            ) {
+                this.lastLevel = level;
+                this.lastPos = pos;
+                this.seenRecipeCounts.add(recipesUsedRef.size());
+                return java.util.List.of();
+            }
+
+            @Override
+            public void awardUsedRecipesAndPopExperience(net.minecraft.server.level.ServerPlayer player) {
+                order.add("award");
+                super.awardUsedRecipesAndPopExperience(player);
+            }
+
+            @Override
+            public void setChanged() {
+                order.add("setChanged");
+                super.setChanged();
+            }
+        }
+
+        private static boolean call(Mc264Adapter ad, int dim, int x, int y, int z, int pid) {
+            byte[] out = new byte[1];
+            int rc = Mc264BlockOps.handleHostCall(
+                ad, com.marrow.hostcore.HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE,
+                furnaceAwardReq(dim, x, y, z, pid), 20, out, 1);
+            checkEq(1, rc, "i1305: rc==1");
+            return out[0] == 1;
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] FurnaceAwardXpBootstrapChecks failed", e);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static void runChecked() throws Exception {
+            Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-i1305-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                com.marrow.hostcore.NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                CampfireInfoBootstrapChecks.StubServer srv =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubServer.class);
+                ContainerInUseBootstrapChecks.setField(
+                    srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+
+                CampfireInfoBootstrapChecks.StubChunk chunk =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubChunk.class);
+                chunk.states = new HashMap<>();
+                chunk.bes = new HashMap<>();
+                chunk.empty = false;
+
+                CampfireInfoBootstrapChecks.StubChunkCache cache =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubChunkCache.class);
+                cache.loaded = new HashMap<>();
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(0, 0), chunk);
+
+                CampfireInfoBootstrapChecks.StubLevel overworld =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubLevel.class);
+                overworld.cache = cache;
+                overworld.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+                ContainerInUseBootstrapChecks.setField(overworld, net.minecraft.world.level.Level.class, "isClientSide", false);
+                ContainerInUseBootstrapChecks.setField(overworld, net.minecraft.world.level.Level.class,
+                    "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+                CampfireInfoBootstrapChecks.StubLevel nether =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubLevel.class);
+                nether.cache = cache;
+                nether.dimKey = net.minecraft.world.level.Level.NETHER;
+                ContainerInUseBootstrapChecks.setField(nether, net.minecraft.world.level.Level.class, "isClientSide", false);
+                ContainerInUseBootstrapChecks.setField(nether, net.minecraft.world.level.Level.class,
+                    "dimension", net.minecraft.world.level.Level.NETHER);
+
+                Map<Object, Object> levels = new java.util.LinkedHashMap<>();
+                levels.put(net.minecraft.world.level.Level.OVERWORLD, overworld);
+                levels.put(net.minecraft.world.level.Level.NETHER, nether);
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class, "levels", levels);
+
+                net.minecraft.network.syncher.EntityDataAccessor<Float> hpKey =
+                    ContainerInUseBootstrapChecks.healthAccessor();
+                net.minecraft.server.level.ServerPlayer sp =
+                    ContainerInUseBootstrapChecks.newTestPlayer(unsafe, overworld, 51, hpKey);
+                net.minecraft.world.phys.Vec3 spPos = new net.minecraft.world.phys.Vec3(1.5, 64.0, 2.5);
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class, "position", spPos);
+                final int[] awardRecipesCalls = { 0 };
+                net.minecraft.stats.ServerRecipeBook rb = new net.minecraft.stats.ServerRecipeBook((k, c) -> {}) {
+                    @Override
+                    public int addRecipes(
+                        java.util.Collection<net.minecraft.world.item.crafting.RecipeHolder<?>> recipes,
+                        net.minecraft.server.level.ServerPlayer player
+                    ) {
+                        awardRecipesCalls[0]++;
+                        return 0;
+                    }
+                };
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "recipeBook", rb);
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+                ContainerInUseBootstrapChecks.setField(sp.gameMode, net.minecraft.server.level.ServerPlayerGameMode.class,
+                    "gameModeForPlayer", net.minecraft.world.level.GameType.SURVIVAL);
+
+                net.minecraft.server.dedicated.DedicatedPlayerList pl =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.server.dedicated.DedicatedPlayerList.class);
+                ContainerInUseBootstrapChecks.setField(pl, net.minecraft.server.players.PlayerList.class,
+                    "players", java.util.List.of(sp));
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class, "playerList", pl);
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "server", srv);
+
+                // Populate furnace (with 1 stored recipe), blast furnace, smoker, removed furnace, chest, stone.
+                net.minecraft.core.BlockPos pFurn = new net.minecraft.core.BlockPos(1, 64, 1);
+                net.minecraft.core.BlockPos pBlast = new net.minecraft.core.BlockPos(2, 64, 1);
+                net.minecraft.core.BlockPos pSmoker = new net.minecraft.core.BlockPos(3, 64, 1);
+                net.minecraft.core.BlockPos pRemoved = new net.minecraft.core.BlockPos(4, 64, 1);
+                net.minecraft.core.BlockPos pChest = new net.minecraft.core.BlockPos(5, 64, 1);
+                net.minecraft.core.BlockPos pStone = new net.minecraft.core.BlockPos(6, 64, 1);
+
+                TrackingFurnace furn = new TrackingFurnace(pFurn, Blocks.FURNACE.defaultBlockState());
+                furn.setLevel(overworld);
+                net.minecraft.resources.ResourceKey<net.minecraft.world.item.crafting.Recipe<?>> rk =
+                    net.minecraft.resources.ResourceKey.create(
+                        net.minecraft.core.registries.Registries.RECIPE,
+                        Identifier.withDefaultNamespace("iron_ingot_from_smelting_raw_iron"));
+                ((it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap<
+                    net.minecraft.resources.ResourceKey<net.minecraft.world.item.crafting.Recipe<?>>>) furn.recipesUsedRef)
+                    .put(rk, 3);
+                chunk.states.put(pFurn, Blocks.FURNACE.defaultBlockState());
+                chunk.bes.put(pFurn, furn);
+
+                net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity blast =
+                    new net.minecraft.world.level.block.entity.BlastFurnaceBlockEntity(pBlast, Blocks.BLAST_FURNACE.defaultBlockState());
+                blast.setLevel(overworld);
+                chunk.states.put(pBlast, Blocks.BLAST_FURNACE.defaultBlockState());
+                chunk.bes.put(pBlast, blast);
+
+                net.minecraft.world.level.block.entity.SmokerBlockEntity smoker =
+                    new net.minecraft.world.level.block.entity.SmokerBlockEntity(pSmoker, Blocks.SMOKER.defaultBlockState());
+                smoker.setLevel(overworld);
+                chunk.states.put(pSmoker, Blocks.SMOKER.defaultBlockState());
+                chunk.bes.put(pSmoker, smoker);
+
+                net.minecraft.world.level.block.entity.FurnaceBlockEntity rem =
+                    new net.minecraft.world.level.block.entity.FurnaceBlockEntity(pRemoved, Blocks.FURNACE.defaultBlockState());
+                rem.setRemoved();
+                chunk.states.put(pRemoved, Blocks.FURNACE.defaultBlockState());
+                chunk.bes.put(pRemoved, rem);
+
+                chunk.states.put(pChest, Blocks.CHEST.defaultBlockState());
+                chunk.bes.put(pChest, new net.minecraft.world.level.block.entity.ChestBlockEntity(pChest, Blocks.CHEST.defaultBlockState()));
+                chunk.states.put(pStone, Blocks.STONE.defaultBlockState());
+
+                // 1. Furnace: awards recipes, clears recipesUsed, calls setChanged() AFTER award, no double-pay on repeat.
+                check(call(ad, 0, 1, 64, 1, 51), "i1305: furnace returns true");
+                check(furn.order.equals(java.util.List.of("award", "setChanged")), "i1305: award then setChanged: " + furn.order);
+                check(furn.seenRecipeCounts.equals(java.util.List.of(1)), "i1305: saw 1 stored recipe");
+                check(furn.recipesUsedRef.isEmpty(), "i1305: recipesUsed cleared");
+                check(furn.lastLevel == overworld && spPos.equals(furn.lastPos), "i1305: passed player level/pos");
+                checkEq(1, awardRecipesCalls[0], "i1305: awardRecipes called");
+                checkEq(1, overworld.blockEntityChangedCalls, "i1305: blockEntityChanged called for persistence");
+                check(call(ad, 0, 1, 64, 1, 51), "i1305: empty furnace still returns true");
+                check(furn.seenRecipeCounts.equals(java.util.List.of(1, 0)), "i1305: repeat sees 0 recipes (no double-pay)");
+
+                // 2. Blast furnace and smoker both succeed and mark dirty.
+                int bc = overworld.blockEntityChangedCalls;
+                check(call(ad, 0, 2, 64, 1, 51), "i1305: blast furnace returns true");
+                check(call(ad, 0, 3, 64, 1, 51), "i1305: smoker returns true");
+                checkEq(bc + 2, overworld.blockEntityChangedCalls, "i1305: blast+smoker marked dirty");
+
+                // 3. Rejections: removed BE, chest, stone, air, unloaded chunk (no getChunk!), OOB Y, wrong dim, pid=0, missing pid.
+                check(!call(ad, 0, 4, 64, 1, 51), "i1305: removed furnace false");
+                check(!call(ad, 0, 5, 64, 1, 51), "i1305: chest false");
+                check(!call(ad, 0, 6, 64, 1, 51), "i1305: stone false");
+                check(!call(ad, 0, 7, 64, 1, 51), "i1305: air false");
+                check(!call(ad, 0, 160, 64, 160, 51), "i1305: unloaded chunk false");
+                check(!call(ad, 0, 1, -100, 1, 51), "i1305: OOB Y false");
+                check(!call(ad, -1, 1, 64, 1, 51), "i1305: wrong dim false");
+                check(!call(ad, 0, 1, 64, 1, 0), "i1305: pid=0 false");
+                check(!call(ad, 0, 1, 64, 1, 999), "i1305: missing pid false");
+
+                // 4. Ineligible player states, off-thread, and stopping server.
+                final boolean[] offOk = { false };
+                Thread t = new Thread(() -> offOk[0] = !call(ad, 0, 1, 64, 1, 51), "i1305-off");
+                t.start();
+                t.join();
+                check(offOk[0], "i1305: off-thread false");
+
+                ContainerInUseBootstrapChecks.setField(sp.gameMode, net.minecraft.server.level.ServerPlayerGameMode.class,
+                    "gameModeForPlayer", net.minecraft.world.level.GameType.SPECTATOR);
+                check(!call(ad, 0, 1, 64, 1, 51), "i1305: spectator false");
+                ContainerInUseBootstrapChecks.setField(sp.gameMode, net.minecraft.server.level.ServerPlayerGameMode.class,
+                    "gameModeForPlayer", net.minecraft.world.level.GameType.SURVIVAL);
+
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", true);
+                check(!call(ad, 0, 1, 64, 1, 51), "i1305: disconnected false");
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class, "removalReason",
+                    net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                check(!call(ad, 0, 1, 64, 1, 51), "i1305: removed player false");
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+                sp.getEntityData().set(hpKey, 0.0f);
+                check(!call(ad, 0, 1, 64, 1, 51), "i1305: dead player false");
+                sp.getEntityData().set(hpKey, 20.0f);
+
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopping", true);
+                check(!call(ad, 0, 1, 64, 1, 51), "i1305: serverStopping false");
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopping", false);
+            } finally {
+                rt.shutdown();
+                try (java.util.stream.Stream<java.nio.file.Path> w = java.nio.file.Files.walk(tmp)) {
+                    w.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
+                        try { java.nio.file.Files.deleteIfExists(path); } catch (java.io.IOException ignored) {}
+                    });
+                }
+            }
         }
     }
 

@@ -411,3 +411,71 @@ test "issue_1239_player_inventory_transfer_and_give_codecs_and_simhost" {
     }
     assert sim_player_give_drops(s).len() == 3u64
 }
+
+test "issue_1305_furnace_award_experience_codec_and_simhost" {
+    let buf: [u8; 20] = [0u8; 20]
+    let short_b: [u8; 19] = [0u8; 19]
+    assert !encode_furnace_award_xp_req(mut short_b, -1i32, 10i32, 64i32, -5i32, 7u32)
+    assert encode_furnace_award_xp_req(mut buf, -1i32, 10i32, 64i32, -5i32, 7u32)
+    let .Some((d, x, y, z, pid)) = decode_furnace_award_xp_req(buf) else { assert false; return }
+    assert d == -1i32 && x == 10i32 && y == 64i32 && z == -5i32 && pid == 7u32
+    assert decode_furnace_award_xp_req(buf[0u64..19u64]) is .None
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pos: Vec3d = Vec3d { x: 10.5f64, y: 64.0f64, z: -4.5f64 }
+    let _p1: ai.EntityId = sim_add_player(s, 7u32, -1i32, pos)
+    let _p2: ai.EntityId = sim_add_player(s, 8u32, 0i32, pos)
+    sim_set_furnace_xp(s, -1i32, 10i32, 64i32, -5i32, 25u32)
+
+    provide { SimHost(s) } {
+        // Rejections leave stored XP untouched.
+        assert !WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 0u32)
+        assert !WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 999u32)
+        assert !WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 8u32) // wrong dim
+        assert !WorldWrite.furnace_award_experience(-1i32, 11i32, 64i32, -5i32, 7u32) // non-furnace
+    }
+    // Spectator and dead players fail closed without clearing stored XP.
+    let spec: PlayerVitals = player_vitals_empty()
+    spec.game_mode = GAME_MODE_SPECTATOR
+    sim_set_player_vitals(s, 7u32, .Some(spec))
+    provide { SimHost(s) } {
+        assert !WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 7u32)
+    }
+    sim_set_player_vitals(s, 7u32, .None)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 0.0f32
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 7u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 20.0f32
+    })
+    assert sim_furnace_xp_awards(s).len() == 0u64
+
+    // First award pays 25 and clears stored XP; second call returns true with 0 (no double-pay).
+    provide { SimHost(s) } {
+        assert WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 7u32)
+        assert WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 7u32)
+    }
+    let awards: Vec<SimFurnaceXpAward> = sim_furnace_xp_awards(s)
+    assert awards.len() == 2u64
+    assert awards[0u64] == SimFurnaceXpAward { dim: -1i32, x: 10i32, y: 64i32, z: -5i32, player_id: 7u32, xp: 25u32 }
+    assert awards[1u64] == SimFurnaceXpAward { dim: -1i32, x: 10i32, y: 64i32, z: -5i32, player_id: 7u32, xp: 0u32 }
+
+    // Missing WorldWrite cap and cleared fixture both return false.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 7u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_WORLD_WRITE
+    })
+    sim_clear_furnace_xp(s, -1i32, 10i32, 64i32, -5i32)
+    provide { SimHost(s) } {
+        assert !WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 7u32)
+    }
+}
