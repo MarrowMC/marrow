@@ -128,6 +128,7 @@ public final class HostCoreRuntimeTest {
             testIssue1059BlockAnimParticleCfgGating(tmp);
             testIssue1091BlockInteractCommittedDispatch(tmp);
             testIssue1290ItemPickupTakenDispatch(tmp);
+            testIssue1340ClientEntityInteractDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -18933,6 +18934,139 @@ public final class HostCoreRuntimeTest {
             checkEq(0, sCalls.get(), "i1059: dedicated server never calls get_bool");
         } finally {
             sRt.shutdown();
+        }
+    }
+
+    private static void testIssue1340ClientEntityInteractDispatch(Path tmp) throws Exception {
+        checkEq(22, HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT, "i1340: ext hook id 22");
+        checkEq(1L << 21, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT), "i1340: extHookBit(22)");
+        checkEq(0x3145_434D, HostCoreRuntime.CLIENT_ENTITY_INTERACT_MAGIC, "i1340: MCE1 magic");
+        checkEq(1, HostCoreRuntime.CLIENT_ENTITY_INTERACT_VERSION, "i1340: MCE1 version");
+        checkEq(8, HostCoreRuntime.CLIENT_ENTITY_INTERACT_HEADER_BYTES, "i1340: MCE1 header bytes");
+        checkEq(80, HostCoreRuntime.CLIENT_ENTITY_INTERACT_BYTES, "i1340: MCE1 bytes");
+        final long cliWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT;
+        final long targetId = (1L << 32) | 42L;
+        final long cowHash = Xxh64.hash("minecraft:cow");
+        final long bucketHash = Xxh64.hash("minecraft:bucket");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1340-rt")), HostAbi.MC_26_4_1, true, false, false
+        );
+        try {
+            check(rt.init(0L), "i1340: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+
+            // 1. Unsubscribed and unrelated ext hook both skip without crossing into backend.
+            checkEq(0, rt.dispatchClientEntityInteract(
+                ServerEventCodec.ENTITY_INTERACT_EV_INTERACT_ON, 0, 0, 0, 7, targetId, cowHash, bucketHash, 0, 1, 0, 0, 0),
+                "i1340: unsubscribed returns 0");
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH));
+            rt.syncHooksMask();
+            check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT), "i1340: unrelated hook leaves CEI inactive");
+            checkEq(0, rt.dispatchClientEntityInteract(
+                ServerEventCodec.ENTITY_INTERACT_EV_INTERACT_ON, 0, 0, 0, 7, targetId, cowHash, bucketHash, 0, 1, 0, 0, 0),
+                "i1340: unrelated ext hook skips");
+            checkEq(before, be.dispatchedHooks.size(), "i1340: zero dispatches while unsubscribed");
+
+            // 2. Subscribe .ClientEntityInteract and verify invalid arguments fail closed.
+            rt.extHooksMaskRegion().storeLongRelease(0L,
+                HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT));
+            rt.syncHooksMask();
+            check(rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT), "i1340: CEI active");
+            checkEq(0, rt.dispatchClientEntityInteract(0, 0, 0, 0, 7, targetId, cowHash, bucketHash, 0, 1, 0, 0, 0), "i1340: kind 0");
+            checkEq(0, rt.dispatchClientEntityInteract(3, 0, 0, 0, 7, targetId, cowHash, bucketHash, 0, 1, 0, 0, 0), "i1340: kind 3");
+            checkEq(0, rt.dispatchClientEntityInteract(1, 0, 0, 0, 7, 0L, cowHash, bucketHash, 0, 1, 0, 0, 0), "i1340: null target");
+            checkEq(0, rt.dispatchClientEntityInteract(1, 0, 0, 0, 7, 42L, cowHash, bucketHash, 0, 1, 0, 0, 0), "i1340: gen-0 target");
+            checkEq(0, rt.dispatchClientEntityInteract(1, 0, 0, 0, 7, targetId, cowHash, bucketHash, ComponentInternBridge.META_ID_INVALID, 1, 0, 0, 0), "i1340: invalid meta");
+            checkEq(0, rt.dispatchClientEntityInteract(1, 0, 0, 0, 7, targetId, cowHash, bucketHash, 0, -1, 0, 0, 0), "i1340: negative count");
+            checkEq(before, be.dispatchedHooks.size(), "i1340: invalid args skipped");
+
+            // 3. Exact 80-byte MCE1 payload matches ServerEventCodec.encodeEntityInteractEvent at +8..+80,
+            //    returns OUT_CANCEL_EVENT, skips re-entrancy, and restores all 80 bytes without touching +80.
+            for (int i = 0; i < 11; i++) {
+                frame.putLong(base + i * 8L, 0x5500_0000_0000_0000L | i);
+            }
+            byte[] expectedBody = new byte[ServerEventCodec.ENTITY_INTERACT_EVENT_BYTES];
+            int wantFlags = ServerEventCodec.ENTITY_INTERACT_FLAG_SNEAKING
+                | ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_LIVING
+                | ServerEventCodec.ENTITY_INTERACT_FLAG_HAS_HIT_POS;
+            checkEq(72, ServerEventCodec.encodeEntityInteractEvent(
+                expectedBody, 0,
+                ServerEventCodec.ENTITY_INTERACT_EV_INTERACT_ON, 1, wantFlags,
+                -1, 7, targetId, cowHash, bucketHash, 19, 3,
+                0.25, 0.5, -0.75
+            ), "i1340: encode expected body");
+            AtomicInteger seen = new AtomicInteger();
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb != cliWord) {
+                    return 0L;
+                }
+                int n = seen.incrementAndGet();
+                checkEq(HostCoreRuntime.CLIENT_ENTITY_INTERACT_MAGIC, frame.getInt(base), "i1340: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1340: version");
+                checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1340: reserved");
+                checkEq(0x5500_0000_0000_000AL, frame.getLong(base + 80L), "i1340: +80 untouched");
+                if (n == 1) {
+                    byte[] actualBody = new byte[ServerEventCodec.ENTITY_INTERACT_EVENT_BYTES];
+                    frame.getBytes(base + 8L, actualBody, 0, actualBody.length);
+                    check(java.util.Arrays.equals(expectedBody, actualBody), "i1340: body matches ServerEventCodec");
+                    // Re-entrant call during native dispatch is skipped.
+                    checkEq(0, rt.dispatchClientEntityInteract(
+                        1, 0, 0, 0, 7, targetId, cowHash, 0L, 0, 0, 0, 0, 0), "i1340: re-entry returns 0");
+                    return HostAbi.OUT_CANCEL_EVENT;
+                }
+                // Second call: empty hand, normalized hand=0, non-finite hit coords sanitized to 0.0, allow.
+                checkEq(0, frame.getByte(base + 9L) & 0xFF, "i1340: hand normalized");
+                checkEq(0L, frame.getLong(base + 40L), "i1340: empty itemHash");
+                checkEq(0, frame.getInt(base + 52L), "i1340: empty itemCount");
+                checkEq(0L, frame.getLong(base + 56L), "i1340: NaN hitX -> 0");
+                checkEq(0L, frame.getLong(base + 64L), "i1340: +Inf hitY -> 0");
+                checkEq(0L, frame.getLong(base + 72L), "i1340: -Inf hitZ -> 0");
+                return 0L;
+            };
+            int rc1 = rt.dispatchClientEntityInteract(
+                ServerEventCodec.ENTITY_INTERACT_EV_INTERACT_ON, 1, wantFlags | 0xFFFF_0000,
+                -1, 7, targetId, cowHash, bucketHash, 19, 3, 0.25, 0.5, -0.75);
+            checkEq(HostAbi.OUT_CANCEL_EVENT, rc1 & HostAbi.OUT_CANCEL_EVENT, "i1340: cancel propagated");
+            int rc2 = rt.dispatchClientEntityInteract(
+                ServerEventCodec.ENTITY_INTERACT_EV_INTERACT_ON, 99, 0,
+                0, 7, targetId, cowHash, 0L, 0, 0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY);
+            checkEq(0, rc2, "i1340: allow returns 0");
+            checkEq(2, seen.get(), "i1340: dispatched twice (re-entry skipped)");
+            for (int i = 0; i < 11; i++) {
+                checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1340: mailbox restored " + i);
+            }
+        } finally {
+            rt.shutdown();
+        }
+
+        // 4. Dedicated server always skips dispatchClientEntityInteract.
+        MockBackend dbe = new MockBackend();
+        HostCoreRuntime drt = new HostCoreRuntime(
+            dbe, Files.createDirectories(tmp.resolve("i1340-ded")), HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            check(drt.init(0L), "i1340/ded: init");
+            dbe.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            drt.extHooksMaskRegion().storeLongRelease(0L,
+                HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT));
+            drt.syncHooksMask();
+            AtomicInteger dc = new AtomicInteger();
+            dbe.onDispatchHook = (fa, hb) -> {
+                if (hb == cliWord) dc.incrementAndGet();
+                return HostAbi.OUT_CANCEL_EVENT;
+            };
+            checkEq(0, drt.dispatchClientEntityInteract(
+                1, 0, 0, 0, 7, targetId, cowHash, bucketHash, 0, 1, 0, 0, 0), "i1340/ded: returns 0");
+            checkEq(0, dc.get(), "i1340/ded: skipped");
+        } finally {
+            drt.shutdown();
         }
     }
 

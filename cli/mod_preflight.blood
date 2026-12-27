@@ -1539,6 +1539,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_cip_ok, ".WorldRead, .Hud", ".ClientItemPickup", "namespace demo\npub fn on_client_item_pickup(_ev: marrow.ItemPickupTakenEvent) needs { marrow.Core, marrow.Ui } {}\n")
         assert check_mod_dir_manifest_hooks(d_cip_ok) is .Ok
 
+        // 9f4. .ClientEntityInteract (client) requires .WorldRead, 1-arg EntityInteractEvent signature, and client-scoped services.
+        let d_cei_nc: str = pjoin(base, "cei-nocap")
+        mpf_write_case(d_cei_nc, ".Hud", ".ClientEntityInteract", "namespace demo\npub fn on_client_entity_interact(_ev: marrow.EntityInteractEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_cei_nc) is .Err
+        let d_cei_ar: str = pjoin(base, "cei-arity")
+        mpf_write_case(d_cei_ar, ".WorldRead", ".ClientEntityInteract", "namespace demo\npub fn on_client_entity_interact() {}\n")
+        assert check_mod_dir_manifest_hooks(d_cei_ar) is .Err
+        let d_cei_ww: str = pjoin(base, "cei-ww")
+        mpf_write_case(d_cei_ww, ".WorldRead, .WorldWrite", ".ClientEntityInteract", "namespace demo\npub fn on_client_entity_interact(_ev: marrow.EntityInteractEvent) needs { marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_cei_ww) is .Err
+        let d_cei_ok: str = pjoin(base, "cei-ok")
+        mpf_write_case(d_cei_ok, ".WorldRead, .Hud", ".ClientEntityInteract", "namespace demo\npub fn on_client_entity_interact(_ev: marrow.EntityInteractEvent) needs { marrow.Core, marrow.WorldRead, marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_cei_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

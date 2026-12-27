@@ -403,3 +403,170 @@ test "issue_1290_item_pickup_taken_mpt1_codec_and_sim_host_parity" {
     }
     assert !sim_event_cancelled(sim)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1340_ei_eq(a: EntityInteractEvent, b: EntityInteractEvent) -> bool {
+    a.kind == b.kind
+        && a.hand == b.hand
+        && a.flags == b.flags
+        && a.dim == b.dim
+        && a.player_id == b.player_id
+        && a.target_id.bits == b.target_id.bits
+        && a.target_type_hash == b.target_type_hash
+        && a.item_hash == b.item_hash
+        && a.item_meta_id == b.item_meta_id
+        && a.item_count == b.item_count
+        && a.hit_pos.x == b.hit_pos.x
+        && a.hit_pos.y == b.hit_pos.y
+        && a.hit_pos.z == b.hit_pos.z
+}
+
+@budget(max_heap_allocs: 0)
+priv fn i1340_mce1_zero_alloc_probe() -> bool {
+    let ev: EntityInteractEvent = EntityInteractEvent {
+        kind: ENTITY_INTERACT_EV_INTERACT_ON,
+        hand: 1u8,
+        flags: ENTITY_INTERACT_FLAG_SNEAKING
+            | ENTITY_INTERACT_FLAG_CREATIVE
+            | ENTITY_INTERACT_FLAG_TARGET_LIVING
+            | ENTITY_INTERACT_FLAG_TARGET_TAMED
+            | ENTITY_INTERACT_FLAG_HAS_HIT_POS,
+        dim: -1i32,
+        player_id: 17u32,
+        target_id: ai.EntityId.from_parts(42u32, LIVE_ENTITY_GEN),
+        target_type_hash: 0x1122_3344_5566_7788u64,
+        item_hash: 0x8877_6655_4433_2211u64,
+        item_meta_id: 9u32,
+        item_count: 3i32,
+        hit_pos: Vec3d { x: 0.25f64, y: 0.75f64, z: -0.5f64 },
+    }
+    let buf: [u8; 80] = [0xCCu8; 80]
+    if !encode_client_entity_interact_event(mut buf, ev) { return false }
+    let .Some(dec) = decode_client_entity_interact_event(buf) else { return false }
+    if !i1340_ei_eq(dec, ev) { return false }
+    let ctx: EventContext = client_entity_interact_event_context(ev)
+    ctx.hook_id == HOOK_ID_CLIENT_ENTITY_INTERACT
+        && ctx.hand == 1u8
+        && ctx.dim == -1i32
+        && ctx.player_id == 17u32
+        && ctx.item_hash == ev.item_hash
+        && ctx.meta_id == 9u32
+        && ctx.block_hash == ev.target_id.bits
+        && ctx.flags == (1u32 | 2u32 | EV_FLAG_CREATIVE | EV_FLAG_ITEM_META | EV_FLAG_ENTITY_INTERACT)
+        && event_item_meta_id(ctx) == 9u32
+}
+
+test "issue_1340_client_entity_interact_mce1_codec_and_sim_host_parity" {
+    assert HOOK_ID_CLIENT_ENTITY_INTERACT == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT.to_u16()
+    assert HOOK_ID_CLIENT_ENTITY_INTERACT == 1022u16
+    assert wire.CLIENT_ENTITY_INTERACT_HEADER_BYTES + ENTITY_INTERACT_EVENT_WIRE_BYTES == wire.CLIENT_ENTITY_INTERACT_BYTES
+    assert i1340_mce1_zero_alloc_probe()
+
+    let base: EntityInteractEvent = EntityInteractEvent {
+        kind: ENTITY_INTERACT_EV_INTERACT_ON,
+        hand: 0u8,
+        flags: ENTITY_INTERACT_FLAG_TARGET_LIVING | ENTITY_INTERACT_FLAG_HAS_HIT_POS,
+        dim: 0i32,
+        player_id: 7u32,
+        target_id: ai.EntityId.from_parts(99u32, LIVE_ENTITY_GEN),
+        target_type_hash: std.hash.xxh64("minecraft:cow", 0u64),
+        item_hash: std.hash.xxh64("minecraft:bucket", 0u64),
+        item_meta_id: 0u32,
+        item_count: 1i32,
+        hit_pos: Vec3d { x: 0.125f64, y: 0.5f64, z: -0.25f64 },
+    }
+    let buf: [u8; 80] = [0u8; 80]
+    assert encode_client_entity_interact_event(mut buf, base)
+    assert wire.get_u32_le(buf, 0u64) == wire.CLIENT_ENTITY_INTERACT_MAGIC
+    assert wire.get_u16_le(buf, 4u64) == wire.CLIENT_ENTITY_INTERACT_VERSION
+    assert wire.get_u16_le(buf, 6u64) == 0u16
+    let .Some(dec_base) = decode_client_entity_interact_event(buf) else { assert false; return }
+    assert i1340_ei_eq(dec_base, base)
+
+    // Empty-hand interaction is valid (item_hash == 0, item_meta_id == 0, item_count == 0).
+    let empty_ev: EntityInteractEvent = EntityInteractEvent {
+        item_hash: 0u64,
+        item_meta_id: 0u32,
+        item_count: 0i32,
+        flags: ENTITY_INTERACT_FLAG_TARGET_LIVING,
+        hit_pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
+        ..base
+    }
+    let ebuf: [u8; 80] = [0u8; 80]
+    assert encode_client_entity_interact_event(mut ebuf, empty_ev)
+    let .Some(dec_empty) = decode_client_entity_interact_event(ebuf) else { assert false; return }
+    assert i1340_ei_eq(dec_empty, empty_ev)
+    let ectx: EventContext = client_entity_interact_event_context(empty_ev)
+    assert ectx.flags == EV_FLAG_ENTITY_INTERACT
+    assert (ectx.flags & EV_FLAG_COMMITTED) == 0u32
+    assert event_target_entity(ectx).bits == empty_ev.target_id.bits
+    assert event_item_meta_id(ectx) == 0u32
+
+    // Encode rejections: short buffer, bad kind, bad hand, unknown flags, null/gen-0 target, META_ID_INVALID, negative count.
+    let short_buf: [u8; 79] = [0u8; 79]
+    assert !encode_client_entity_interact_event(mut short_buf, base)
+    assert !encode_client_entity_interact_event(mut ebuf, EntityInteractEvent { kind: 0u8, ..base })
+    assert !encode_client_entity_interact_event(mut ebuf, EntityInteractEvent { kind: 3u8, ..base })
+    assert !encode_client_entity_interact_event(mut ebuf, EntityInteractEvent { hand: 2u8, ..base })
+    assert !encode_client_entity_interact_event(mut ebuf, EntityInteractEvent { flags: 1u32 << 6u32, ..base })
+    assert !encode_client_entity_interact_event(mut ebuf, EntityInteractEvent { target_id: ai.ENTITY_NULL, ..base })
+    assert !encode_client_entity_interact_event(mut ebuf, EntityInteractEvent { target_id: ai.EntityId { bits: 99u64 }, ..base })
+    assert !encode_client_entity_interact_event(mut ebuf, EntityInteractEvent { item_meta_id: META_ID_INVALID, ..base })
+    assert !encode_client_entity_interact_event(mut ebuf, EntityInteractEvent { item_count: -1i32, ..base })
+
+    // Decode rejections.
+    assert decode_client_entity_interact_event(buf[0u64..79u64]) is .None
+    let b: [u8; 80] = buf
+    wire.put_u32_le(mut b, 0u64, 0x3154_504Du32)
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; wire.put_u16_le(mut b, 4u64, 2u16)
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; wire.put_u16_le(mut b, 6u64, 1u16)
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; b[8u64] = 0u8
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; b[8u64] = 3u8
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; b[9u64] = 2u8
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; wire.put_u16_le(mut b, 10u64, 1u16)
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; wire.put_u32_le(mut b, 12u64, 1u32 << 6u32)
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; wire.put_u64_le(mut b, 24u64, 0u64)
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; wire.put_u64_le(mut b, 24u64, 99u64)
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; wire.put_u32_le(mut b, 48u64, META_ID_INVALID)
+    assert decode_client_entity_interact_event(b) is .None
+    b = buf; wire.put_i32_le(mut b, 52u64, -1i32)
+    assert decode_client_entity_interact_event(b) is .None
+
+    // Non-finite hit_pos components (NaN, +Inf, -Inf) are sanitized to 0.0 on decode.
+    b = buf
+    wire.put_u64_le(mut b, 56u64, 0x7FF8_0000_0000_0000u64)
+    wire.put_u64_le(mut b, 64u64, 0x7FF0_0000_0000_0000u64)
+    wire.put_u64_le(mut b, 72u64, 0xFFF0_0000_0000_0000u64)
+    let .Some(dec_nf) = decode_client_entity_interact_event(b) else { assert false; return }
+    assert dec_nf.hit_pos.x == 0.0f64 && dec_nf.hit_pos.y == 0.0f64 && dec_nf.hit_pos.z == 0.0f64
+
+    // SimHost helper installs EventContext, clears stale cancellation, and honors Core.cancel_event().
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    sim_set_event_cancelled(sim, true)
+    sim_raise_client_entity_interact(sim, base)
+    assert !sim_event_cancelled(sim)
+    provide { SimHost(sim) } {
+        assert Core.event_context() == client_entity_interact_event_context(base)
+        Core.cancel_event()
+    }
+    assert sim_event_cancelled(sim)
+
+    // Subsequent raise without cancel clears event_cancelled again.
+    sim_raise_client_entity_interact(sim, empty_ev)
+    assert !sim_event_cancelled(sim)
+    provide { SimHost(sim) } {
+        assert Core.event_context() == client_entity_interact_event_context(empty_ev)
+    }
+    assert !sim_event_cancelled(sim)
+}

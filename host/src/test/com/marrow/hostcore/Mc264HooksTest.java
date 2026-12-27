@@ -12295,6 +12295,37 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "continueDestroyBlock", "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z")
                                 .contains(Mc264Hooks.BLOCK_OPS_CLIENT + ".filterCreativeInstabuild"),
                             "patched 26.4.1 MultiPlayerGameMode.continueDestroyBlock filters instabuild");
+                        // #1340: 26.4.1 unifies entity interaction into MultiPlayerGameMode.interact and sends
+                        // ServerboundInteractPacket before calling Player.interactOn (where .ClientEntityInteract runs).
+                        java.util.List<String> interactOrder = new java.util.ArrayList<>();
+                        boolean hasInteractAt = false;
+                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                            String mn = mm.methodName().stringValue();
+                            if ("interactAt".equals(mn)) {
+                                hasInteractAt = true;
+                            } else if ("interact".equals(mn)
+                                && "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/EntityHitResult;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;"
+                                    .equals(mm.methodType().stringValue())
+                                && mm.code().isPresent()) {
+                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                        interactOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                                    }
+                                }
+                            }
+                        }
+                        check(!hasInteractAt, "26.4.1 MultiPlayerGameMode has no separate interactAt method");
+                        int pktIdx = interactOrder.indexOf("net/minecraft/network/protocol/game/ServerboundInteractPacket.<init>");
+                        int sendIdx = interactOrder.indexOf("net/minecraft/client/multiplayer/ClientPacketListener.send");
+                        int onIdx = interactOrder.indexOf("net/minecraft/world/entity/player/Player.interactOn");
+                        check(pktIdx >= 0 && sendIdx > pktIdx && onIdx > sendIdx,
+                            "26.4.1 MultiPlayerGameMode.interact sends ServerboundInteractPacket before Player.interactOn: " + interactOrder);
+                        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, false).stream().anyMatch(hook ->
+                            hook.methodName().equals("interactOn")
+                                && hook.point() == ClassFileHooker.Point.HEAD_OVERRIDE_REF
+                                && hook.targetOwner().equals(Mc264Hooks.ENTITY_INSPECT)
+                                && hook.targetName().equals("onPlayerInteractOn")),
+                            "client hooks Player.interactOn with HEAD_OVERRIDE_REF onPlayerInteractOn");
                     } else if (Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE.equals(internal)) {
                         check(methodInvokes(patched, "handleBlockBreakAction",
                                 "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket$Action;Lnet/minecraft/core/Direction;II)V")

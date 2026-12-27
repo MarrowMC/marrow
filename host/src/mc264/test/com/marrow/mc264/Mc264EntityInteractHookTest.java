@@ -4085,6 +4085,325 @@ public final class Mc264EntityInteractHookTest {
             } finally {
                 rt.shutdown();
             }
+
+            testClientEntityInteract(real, tmp, worldLookup);
+        }
+
+        private static void testClientEntityInteract(NativeBackend real, Path tmp, HolderLookup.Provider worldLookup) throws Exception {
+            // Verify InteractionResult.CONSUME is Success(SwingSource.NONE) so 26.4.1 Minecraft.startUseItem
+            // returns from the ENTITY branch without swinging or falling through to useItem / OFF_HAND.
+            InteractionResult consumeRes = InteractionResult.CONSUME;
+            InteractionResult failRes = InteractionResult.FAIL;
+            check(consumeRes instanceof InteractionResult.Success,
+                "i1340: CONSUME is InteractionResult.Success");
+            checkEq(InteractionResult.SwingSource.NONE, InteractionResult.CONSUME.swingSource(),
+                "i1340: CONSUME has SwingSource.NONE (no predicted arm swing)");
+            check(InteractionResult.CONSUME.swingSource() != InteractionResult.SwingSource.PREDICTED,
+                "i1340: CONSUME is not PREDICTED");
+            check(!(failRes instanceof InteractionResult.Success),
+                "i1340: FAIL is not Success (would fall through in 26.4.1 startUseItem ENTITY branch)");
+
+            // Verify 26.4.1 Minecraft.startUseItem bytecode between MultiPlayerGameMode.interact and useItemOn
+            // checks instanceof InteractionResult$Success and SwingSource.PREDICTED, and NOT InteractionResult$Fail.
+            try (java.io.InputStream in = Mc264EntityInteractHookTest.class.getClassLoader()
+                .getResourceAsStream("net/minecraft/client/Minecraft.class")) {
+                check(in != null, "i1340: Minecraft.class present");
+                byte[] mcBytes = in.readAllBytes();
+                boolean inEntityBranch = false;
+                boolean sawSuccessCheck = false;
+                boolean sawFailCheck = false;
+                boolean sawPredicted = false;
+                for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(mcBytes).methods()) {
+                    if ("startUseItem".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {
+                        for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                String sig = inv.owner().asInternalName() + "." + inv.name().stringValue();
+                                if ("net/minecraft/client/multiplayer/MultiPlayerGameMode.interact".equals(sig)) {
+                                    inEntityBranch = true;
+                                } else if ("net/minecraft/client/multiplayer/MultiPlayerGameMode.useItemOn".equals(sig)) {
+                                    inEntityBranch = false;
+                                }
+                            } else if (inEntityBranch && ce instanceof java.lang.classfile.instruction.TypeCheckInstruction tc
+                                && tc.opcode() == java.lang.classfile.Opcode.INSTANCEOF) {
+                                String tn = tc.type().asInternalName();
+                                if ("net/minecraft/world/InteractionResult$Success".equals(tn)) sawSuccessCheck = true;
+                                if ("net/minecraft/world/InteractionResult$Fail".equals(tn)) sawFailCheck = true;
+                            } else if (inEntityBranch && ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && "net/minecraft/world/InteractionResult$SwingSource".equals(fi.owner().asInternalName())
+                                && "PREDICTED".equals(fi.name().stringValue())) {
+                                sawPredicted = true;
+                            }
+                        }
+                    }
+                }
+                check(sawSuccessCheck && sawPredicted && !sawFailCheck,
+                    "i1340: 26.4.1 startUseItem ENTITY branch checks Success+PREDICTED and not Fail");
+            }
+
+            final long cliWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT;
+            final long ceiBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT);
+            final int[] cliCount = new int[1];
+            final int[] srvCount = new int[1];
+            final boolean[] cancelCli = { true };
+            final boolean[] cancelSrv = { true };
+            final boolean[] tryReenter = { false };
+            final byte[] lastMce = new byte[HostCoreRuntime.CLIENT_ENTITY_INTERACT_BYTES];
+            final HostCoreRuntime[] rtRef = new HostCoreRuntime[1];
+            final Runnable[] reenterAction = new Runnable[1];
+
+            NativeBackend backend = (NativeBackend) Proxy.newProxyInstance(
+                Mc264EntityInteractHookTest.class.getClassLoader(),
+                new Class<?>[] { NativeBackend.class },
+                (p, m, a) -> {
+                    String mn = m.getName();
+                    if ("isBound".equals(mn) || "bind".equals(mn)) return true;
+                    if ("abiVersion".equals(mn)) return HostAbi.ABI_VERSION;
+                    if ("init".equals(mn) || "setConfig".equals(mn) || "pollControl".equals(mn)
+                        || "reloadMod".equals(mn) || "threadEnter".equals(mn) || "lastTrap".equals(mn)) return 0;
+                    if ("shutdown".equals(mn) || "onResize".equals(mn) || "threadLeave".equals(mn)) return null;
+                    if ("mmapClot".equals(mn)) return 0L;
+                    if ("query".equals(mn)) {
+                        long kind = (Long) a[0];
+                        long outAddr = (Long) a[2];
+                        long outCap = (Long) a[3];
+                        if (kind == HostCoreRuntime.QUERY_ABI_SCHEMA_HASH && outAddr != 0L && outCap >= 8L) {
+                            real.storeLongRelease(outAddr, HostAbi.ABI_SCHEMA_HASH);
+                            return 8L;
+                        }
+                        return -1L;
+                    }
+                    if ("dispatch".equals(mn)) {
+                        long hb = (Long) a[1];
+                        if (hb == cliWord) {
+                            cliCount[0]++;
+                            rtRef[0].hostFrame().getBytes(HostAbi.HF_COMBAT_LOOT_MAILBOX, lastMce, 0, lastMce.length);
+                            if (tryReenter[0] && reenterAction[0] != null) {
+                                reenterAction[0].run();
+                            }
+                            return cancelCli[0] ? HostAbi.OUT_CANCEL_EVENT : 0;
+                        }
+                        if (hb == HostAbi.HOOK_ENTITY_INTERACT) {
+                            srvCount[0]++;
+                            return cancelSrv[0] ? HostAbi.OUT_CANCEL_EVENT : 0;
+                        }
+                        return 0;
+                    }
+                    try {
+                        return m.invoke(real, a);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                }
+            );
+
+            Mc264BlockOps.ClientLookup prevLookup = Mc264BlockOps.clientLookup();
+            Field activeField = Mc264Adapter.class.getDeclaredField("active");
+            activeField.setAccessible(true);
+            Object prevActive = activeField.get(null);
+
+            HostCoreRuntime crt = new HostCoreRuntime(
+                backend, Files.createDirectories(tmp.resolve("i1340-cli")), HostAbi.MC_26_4_1, true, false, false
+            );
+            rtRef[0] = crt;
+            try {
+                check(crt.init(0L), "i1340: crt.init");
+                Mc264Adapter cad = new Mc264Adapter(crt);
+                cad.install();
+                OffHeapRegion cframe = crt.hostFrame();
+                OffHeapRegion cext = crt.extHooksMaskRegion();
+                check(cext != null, "i1340: extHooksMaskRegion present");
+
+                TestClientLevel clientLevel = alloc(TestClientLevel.class);
+                setField(clientLevel, Level.class, "isClientSide", true);
+                setField(clientLevel, Level.class, "random", RandomSource.create(7L));
+                setField(clientLevel, Level.class, "dimension", Level.OVERWORLD);
+                setField(clientLevel, Level.class, "registryAccess", toRegistryAccess(worldLookup));
+
+                RemotePlayer localPlayer = makeClientPlayer(clientLevel, 7, "Local", GameType.SURVIVAL, 0, 64, 0);
+                Abilities ab = new Abilities();
+                setField(localPlayer, Player.class, "abilities", ab);
+                net.minecraft.world.entity.player.PlayerEquipment eq =
+                    new net.minecraft.world.entity.player.PlayerEquipment(localPlayer);
+                Inventory inv = new Inventory(localPlayer, eq);
+                inv.setSelectedSlot(0);
+                inv.setItem(0, new ItemStack(Items.BUCKET));
+                inv.setItem(Inventory.SLOT_OFFHAND, new ItemStack(Items.BREAD, 4));
+                setField(localPlayer, LivingEntity.class, "equipment", eq);
+                setField(localPlayer, Player.class, "inventory", inv);
+                net.minecraft.world.item.ItemCooldowns cds = new net.minecraft.world.item.ItemCooldowns();
+                setField(localPlayer, Player.class, "cooldowns", cds);
+
+                setField(localPlayer, Entity.class, "type", EntityTypes.PLAYER);
+                RemotePlayer otherPlayer = makeClientPlayer(clientLevel, 8, "Other", GameType.SURVIVAL, 1, 64, 0);
+                setField(otherPlayer, Entity.class, "type", EntityTypes.PLAYER);
+                setField(otherPlayer, Player.class, "abilities", new Abilities());
+
+                Cow cow = new Cow(EntityTypes.COW, clientLevel);
+                cow.setId(55);
+                Wolf wolf = new Wolf(EntityTypes.WOLF, clientLevel);
+                wolf.setId(56);
+                wolf.setTame(true, false);
+
+                final boolean[] onClientThread = { true };
+                final Player[] activeLocal = { localPlayer };
+                Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
+                    @Override public Level levelForDim(int dim) { return dim == 0 ? clientLevel : null; }
+                    @Override public Player localPlayer() { return activeLocal[0]; }
+                    @Override public boolean isClientThread() { return onClientThread[0]; }
+                });
+
+                // 1. Only server HOOK_ENTITY_INTERACT active: client click does NOT fire .EntityInteract or .ClientEntityInteract.
+                cframe.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostAbi.HOOK_ENTITY_INTERACT);
+                cext.storeLongRelease(0L, 0L);
+                crt.syncHooksMask();
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: HOOK_ENTITY_INTERACT alone does not fire on client");
+                checkEq(0, cliCount[0], "i1340: no client dispatch without CEI");
+                checkEq(0, srvCount[0], "i1340: no server dispatch on client player");
+
+                // 2. Unrelated ext hook (.PlayerDeath) active: still skipped.
+                long bothMask = HostAbi.HOOK_ENTITY_INTERACT | HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+                cframe.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, bothMask);
+                cext.storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH));
+                crt.syncHooksMask();
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: unrelated ext hook skips client interact");
+                checkEq(0, cliCount[0], "i1340: 0 dispatches on unrelated ext hook");
+
+                // 3. Subscribe .ClientEntityInteract and cancel cow + bucket: returns CONSUME, exact MCE1 payload, bucket untouched.
+                cext.storeLongRelease(0L, ceiBit);
+                crt.syncHooksMask();
+                Vec3 hit = new Vec3(0.25, 0.75, -0.5);
+                tryReenter[0] = true;
+                reenterAction[0] = () -> checkEq(null,
+                    Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, hit),
+                    "i1340: re-entrant client interact skipped");
+                InteractionResult refused = Mc264EntityInspect.onPlayerInteractOn(
+                    localPlayer, cow, InteractionHand.MAIN_HAND, hit);
+                tryReenter[0] = false;
+                checkEq(InteractionResult.CONSUME, refused, "i1340: cancelled client interact returns CONSUME");
+                checkEq(1, cliCount[0], "i1340: dispatched once (re-entry skipped)");
+                checkEq(0, srvCount[0], "i1340: server hook did not fire for client click");
+                check(localPlayer.getItemInHand(InteractionHand.MAIN_HAND).is(Items.BUCKET),
+                    "i1340: bucket stays empty bucket when refused");
+                checkEq(HostCoreRuntime.CLIENT_ENTITY_INTERACT_MAGIC, HostCallCodec.getLe32(lastMce, 0), "i1340: MCE1 magic");
+                checkEq(1, HostCallCodec.getLe16(lastMce, 4), "i1340: MCE1 version");
+                checkEq(0, HostCallCodec.getLe16(lastMce, 6), "i1340: MCE1 reserved");
+                checkEq(ServerEventCodec.ENTITY_INTERACT_EV_INTERACT_ON, lastMce[8] & 0xFF, "i1340: kind");
+                checkEq(0, lastMce[9] & 0xFF, "i1340: main hand");
+                checkEq(ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_LIVING | ServerEventCodec.ENTITY_INTERACT_FLAG_HAS_HIT_POS,
+                    HostCallCodec.getLe32(lastMce, 12), "i1340: cow flags");
+                checkEq(0, HostCallCodec.getLe32(lastMce, 16), "i1340: dim");
+                checkEq(7, HostCallCodec.getLe32(lastMce, 20), "i1340: playerId");
+                checkEq(Mc264Adapter.liveEntityId(55), HostCallCodec.getLe64(lastMce, 24), "i1340: targetId");
+                checkEq(Xxh64.hash("minecraft:cow"), HostCallCodec.getLe64(lastMce, 32), "i1340: targetTypeHash");
+                checkEq(Xxh64.hash("minecraft:bucket"), HostCallCodec.getLe64(lastMce, 40), "i1340: itemHash");
+                checkEq(0, HostCallCodec.getLe32(lastMce, 48), "i1340: itemMetaId");
+                checkEq(1, HostCallCodec.getLe32(lastMce, 52), "i1340: itemCount");
+                checkEq(Double.doubleToRawLongBits(0.25), HostCallCodec.getLe64(lastMce, 56), "i1340: hitX");
+                checkEq(Double.doubleToRawLongBits(0.75), HostCallCodec.getLe64(lastMce, 64), "i1340: hitY");
+                checkEq(Double.doubleToRawLongBits(-0.5), HostCallCodec.getLe64(lastMce, 72), "i1340: hitZ");
+
+                // 4. Allowed click returns null so vanilla runs; offhand + sneaking + creative + tamed wolf + null hitPos.
+                cancelCli[0] = false;
+                localPlayer.setShiftKeyDown(true);
+                ab.instabuild = true;
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, wolf, InteractionHand.OFF_HAND, null),
+                    "i1340: allowed client interact returns null");
+                checkEq(2, cliCount[0], "i1340: second dispatch");
+                checkEq(1, lastMce[9] & 0xFF, "i1340: offhand");
+                int wantWolfFlags = ServerEventCodec.ENTITY_INTERACT_FLAG_SNEAKING
+                    | ServerEventCodec.ENTITY_INTERACT_FLAG_CREATIVE
+                    | ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_LIVING
+                    | ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_TAMED;
+                checkEq(wantWolfFlags, HostCallCodec.getLe32(lastMce, 12), "i1340: tamed wolf flags without HAS_HIT_POS");
+                checkEq(Xxh64.hash("minecraft:wolf"), HostCallCodec.getLe64(lastMce, 32), "i1340: wolf type hash");
+                checkEq(Xxh64.hash("minecraft:bread"), HostCallCodec.getLe64(lastMce, 40), "i1340: bread hash");
+                checkEq(4, HostCallCodec.getLe32(lastMce, 52), "i1340: bread count");
+                localPlayer.setShiftKeyDown(false);
+                ab.instabuild = false;
+                cancelCli[0] = true;
+
+                // 5. Empty hand and player target flags.
+                inv.setItem(0, ItemStack.EMPTY);
+                checkEq(InteractionResult.CONSUME,
+                    Mc264EntityInspect.onPlayerInteractOn(localPlayer, otherPlayer, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: empty-hand click can be cancelled");
+                checkEq(3, cliCount[0], "i1340: empty-hand dispatched");
+                checkEq(0L, HostCallCodec.getLe64(lastMce, 40), "i1340: empty-hand itemHash 0");
+                checkEq(0, HostCallCodec.getLe32(lastMce, 52), "i1340: empty-hand count 0");
+                check((HostCallCodec.getLe32(lastMce, 12) & ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_PLAYER) != 0,
+                    "i1340: TARGET_PLAYER flag set");
+                checkEq(Xxh64.hash("minecraft:player"), HostCallCodec.getLe64(lastMce, 32), "i1340: player type hash");
+                inv.setItem(0, new ItemStack(Items.BUCKET));
+
+                // 6. Skip guards: non-local player, off client thread, null lookup, spectator, cooldown, null target.
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(otherPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: non-local player skipped");
+                onClientThread[0] = false;
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: off client thread skipped");
+                onClientThread[0] = true;
+                Mc264BlockOps.ClientLookup saved = Mc264BlockOps.clientLookup();
+                Mc264BlockOps.setClientLookup(null);
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: null ClientLookup skipped");
+                Mc264BlockOps.setClientLookup(saved);
+                setClientPlayerMode(localPlayer, GameType.SPECTATOR);
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: spectator skipped");
+                setClientPlayerMode(localPlayer, GameType.SURVIVAL);
+                cds.addCooldown(inv.getItem(0), 20);
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: item on cooldown skipped");
+                cds.removeCooldown(cds.getCooldownGroup(inv.getItem(0)));
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, null, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: null target skipped");
+                checkEq(null, Mc264EntityInspect.onPlayerInteractOn(null, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: null player skipped");
+                checkEq(3, cliCount[0], "i1340: all guard cases skipped without dispatching");
+
+                // 7. Integrated singleplayer: ServerPlayer triggers HOOK_ENTITY_INTERACT (SUCCESS_SERVER), not CEI.
+                TestServerLevel sl = alloc(TestServerLevel.class);
+                sl.entitiesById = new HashMap<>();
+                setField(sl, Level.class, "isClientSide", false);
+                setField(sl, Level.class, "dimension", Level.OVERWORLD);
+                Zombie smob = makeZombie(false);
+                ServerPlayer sp = makePlayer(sl, smob);
+                tick = 500L;
+                checkEq(InteractionResult.SUCCESS_SERVER,
+                    Mc264EntityInspect.onPlayerInteractOn(sp, smob, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: server player still triggers HOOK_ENTITY_INTERACT -> SUCCESS_SERVER");
+                checkEq(1, srvCount[0], "i1340: server hook fired once");
+                checkEq(3, cliCount[0], "i1340: client hook did not fire for server player");
+                checkEq(InteractionResult.CONSUME,
+                    Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                    "i1340: client player still triggers CEI -> CONSUME after server click");
+                checkEq(4, cliCount[0], "i1340: client hook fired cleanly after server click");
+                checkEq(1, srvCount[0], "i1340: server hook count unchanged");
+
+                // 8. Dedicated server runtime skips client-side player even if mask bit were set.
+                HostCoreRuntime drt = new HostCoreRuntime(
+                    backend, Files.createDirectories(tmp.resolve("i1340-ded")), HostAbi.MC_26_4_1, true, false, true
+                );
+                try {
+                    check(drt.init(0L), "i1340: drt.init");
+                    Mc264Adapter dad = new Mc264Adapter(drt);
+                    dad.install();
+                    drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                    drt.extHooksMaskRegion().storeLongRelease(0L, ceiBit);
+                    drt.syncHooksMask();
+                    checkEq(null, Mc264EntityInspect.onPlayerInteractOn(localPlayer, cow, InteractionHand.MAIN_HAND, Vec3.ZERO),
+                        "i1340: dedicated server skips client player");
+                    checkEq(4, cliCount[0], "i1340: dedicated server did not dispatch");
+                } finally {
+                    drt.shutdown();
+                }
+            } finally {
+                Mc264BlockOps.setClientLookup(prevLookup);
+                activeField.set(null, prevActive);
+                crt.shutdown();
+            }
         }
 
         private static RemotePlayer makeClientPlayer(

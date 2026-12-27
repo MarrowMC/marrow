@@ -738,6 +738,16 @@ public final class HostCoreRuntime {
     /** {@code MPT1} flag bit 0: on {@code .ClientItemPickup}, the collector is the local client player. */
     public static final int ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER = 1 << 0;
     private static final int ITEM_PICKUP_TAKEN_FLAG_MASK = ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER;
+    /** 1-based extended hook ID for client-side {@code .ClientEntityInteract} ({@code on_client_entity_interact}). */
+    public static final int EXT_HOOK_ID_CLIENT_ENTITY_INTERACT = 22;
+    /** Little-endian {@code "MCE1"} magic for {@code .ClientEntityInteract} mailbox payloads (80 B). */
+    public static final int CLIENT_ENTITY_INTERACT_MAGIC = 0x3145_434D;
+    /** Wire format version for {@code MCE1} mailbox payloads. */
+    public static final int CLIENT_ENTITY_INTERACT_VERSION = 1;
+    /** Fixed header byte size of one {@code MCE1} mailbox payload ({@code 8} bytes). */
+    public static final int CLIENT_ENTITY_INTERACT_HEADER_BYTES = 8;
+    /** Fixed byte size of one {@code MCE1} mailbox payload ({@code 8} B header + {@code 72} B {@code EntityInteractEvent}). */
+    public static final int CLIENT_ENTITY_INTERACT_BYTES = 80;
     private static final int BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META = 1 << 4;
     private static final int BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT = 8;
     /** Result returned by {@link #dispatchEffectApply}. */
@@ -10325,6 +10335,91 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 24L, s3);
                 frame.putLong(base + 32L, s4);
                 frame.putLong(base + 40L, s5);
+            }
+        }
+    }
+
+    /**
+     * Dispatches the cancellable client-side {@code .ClientEntityInteract} extended hook
+     * ({@link #EXT_HOOK_ID_CLIENT_ENTITY_INTERACT}, {@code MCE1}, 80 B) at the head of
+     * {@code Player.interactOn} for the local player, after {@code MultiPlayerGameMode.interact}
+     * has already sent {@code ServerboundInteractPacket}. Returns the raw native {@code OUT_*}
+     * bitmask (check {@link HostAbi#OUT_CANCEL_EVENT} to skip client-side prediction).
+     * No-op on dedicated servers or when no active mod subscribes to {@code .ClientEntityInteract}.
+     */
+    public int dispatchClientEntityInteract(
+        int kind,
+        int hand,
+        int flags,
+        int dim,
+        int playerId,
+        long targetId,
+        long targetTypeHash,
+        long itemHash,
+        int itemMetaId,
+        int itemCount,
+        double hitX,
+        double hitY,
+        double hitZ
+    ) {
+        if (dedicatedServer || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_ENTITY_INTERACT)
+            || kind < ServerEventCodec.ENTITY_INTERACT_EV_INTERACT_ON
+            || kind > ServerEventCodec.ENTITY_INTERACT_EV_ITEM_LIVING
+            || (targetId >>> 32) == 0L
+            || itemMetaId == ComponentInternBridge.META_ID_INVALID
+            || itemCount < 0) {
+            return 0;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_CLIENT_ENTITY_INTERACT", EXT_HOOK_ACTIVE_BIT)) {
+            return 0;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_ENTITY_INTERACT)) {
+                return 0;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            long s5 = frame.getLong(base + 40L);
+            long s6 = frame.getLong(base + 48L);
+            long s7 = frame.getLong(base + 56L);
+            long s8 = frame.getLong(base + 64L);
+            long s9 = frame.getLong(base + 72L);
+            try {
+                // 8-byte MCE1 v1 header followed by the exact 72-byte EntityInteractEvent layout.
+                frame.putInt(base, CLIENT_ENTITY_INTERACT_MAGIC);
+                frame.putShort(base + 4L, (short) CLIENT_ENTITY_INTERACT_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                int kindHandPad = (kind & 0xFF) | ((hand == 1 ? 1 : 0) << 8);
+                frame.putInt(base + 8L, kindHandPad);
+                frame.putInt(base + 12L, flags & ServerEventCodec.ENTITY_INTERACT_FLAG_MASK);
+                frame.putInt(base + 16L, dim);
+                frame.putInt(base + 20L, playerId);
+                frame.putLong(base + 24L, targetId);
+                frame.putLong(base + 32L, targetTypeHash);
+                frame.putLong(base + 40L, itemHash);
+                frame.putInt(base + 48L, itemMetaId);
+                frame.putInt(base + 52L, itemCount);
+                frame.putLong(base + 56L, Double.doubleToRawLongBits(Double.isFinite(hitX) ? hitX : 0.0));
+                frame.putLong(base + 64L, Double.doubleToRawLongBits(Double.isFinite(hitY) ? hitY : 0.0));
+                frame.putLong(base + 72L, Double.doubleToRawLongBits(Double.isFinite(hitZ) ? hitZ : 0.0));
+                return dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CLIENT_ENTITY_INTERACT));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+                frame.putLong(base + 48L, s6);
+                frame.putLong(base + 56L, s7);
+                frame.putLong(base + 64L, s8);
+                frame.putLong(base + 72L, s9);
             }
         }
     }

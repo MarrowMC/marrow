@@ -601,31 +601,10 @@ public final class Mc264EntityInspect {
             metaId = ad.internItemStackMeta(held);
             count = held.getCount();
         }
-        int flags = 0;
-        if (sp.isShiftKeyDown()) {
-            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_SNEAKING;
-        }
-        if (sp.getAbilities().instabuild) {
-            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_CREATIVE;
-        }
-        if (target instanceof Player) {
-            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_PLAYER;
-        }
-        if (target instanceof LivingEntity) {
-            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_LIVING;
-        }
-        if (isEntityTamed(target)) {
-            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_TAMED;
-        }
-        double hx = 0.0;
-        double hy = 0.0;
-        double hz = 0.0;
-        if (hitPos != null) {
-            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_HAS_HIT_POS;
-            hx = hitPos.x;
-            hy = hitPos.y;
-            hz = hitPos.z;
-        }
+        int flags = computeEntityInteractFlags(sp, target, hitPos);
+        double hx = hitPos != null ? hitPos.x : 0.0;
+        double hy = hitPos != null ? hitPos.y : 0.0;
+        double hz = hitPos != null ? hitPos.z : 0.0;
         int dim = Mc264Adapter.dimensionId(sp.level());
         int len = ServerEventCodec.encodeEntityInteractEvent(
             interactScratch, 0,
@@ -664,12 +643,117 @@ public final class Mc264EntityInspect {
         return InteractionResult.SUCCESS_SERVER;
     }
 
+    private static int computeEntityInteractFlags(Player player, Entity target, Vec3 hitPos) {
+        int flags = 0;
+        if (player.isShiftKeyDown()) {
+            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_SNEAKING;
+        }
+        if (player.getAbilities().instabuild) {
+            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_CREATIVE;
+        }
+        if (target instanceof Player) {
+            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_PLAYER;
+        }
+        if (target instanceof LivingEntity) {
+            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_LIVING;
+        }
+        if (isEntityTamed(target)) {
+            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_TARGET_TAMED;
+        }
+        if (hitPos != null) {
+            flags |= ServerEventCodec.ENTITY_INTERACT_FLAG_HAS_HIT_POS;
+        }
+        return flags;
+    }
+
+    /**
+     * Client-side branch of {@link #onPlayerInteractOn}. Uses {@link Mc264BlockOps#clientLookup()}
+     * (installed only on non-dedicated hosts by {@code Mc264BlockOpsClient}) so this class keeps
+     * zero {@code net.minecraft.client.*} references.
+     *
+     * <p>In Minecraft {@code 26.4.1}, {@code MultiPlayerGameMode.interact} sends
+     * {@code ServerboundInteractPacket} before calling {@code Player.interactOn}, and
+     * {@code Minecraft.startUseItem}'s {@code ENTITY} branch only stops on
+     * {@code InteractionResult.Success} (it does not check {@code InteractionResult.Fail}, so
+     * {@code FAIL} and {@code PASS} both fall through to {@code useItem} and {@code OFF_HAND}).
+     * Returning {@link InteractionResult#CONSUME} ({@code Success(SwingSource.NONE)}) skips
+     * {@code entity.interact} / {@code mobInteract}, skips the client arm swing, and stops
+     * fallthrough while leaving the server authoritative.
+     */
+    private static InteractionResult onClientPlayerInteractOn(
+        Player player,
+        Entity target,
+        InteractionHand hand,
+        Vec3 hitPos
+    ) {
+        if (player.level() == null || !player.level().isClientSide()) {
+            return null;
+        }
+        Mc264Adapter ad = Mc264Adapter.active();
+        if (ad == null) {
+            return null;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || rt.isDedicatedServer()
+            || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT)
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
+            return null;
+        }
+        Mc264BlockOps.ClientLookup cl = Mc264BlockOps.clientLookup();
+        if (cl == null || !cl.isClientThread() || cl.localPlayer() != player) {
+            return null;
+        }
+        InteractionHand useHand = hand != null ? hand : InteractionHand.MAIN_HAND;
+        ItemStack held = player.getItemInHand(useHand);
+        if (held != null && !held.isEmpty() && player.getCooldowns() != null
+            && player.getCooldowns().isOnCooldown(held)) {
+            return null;
+        }
+        long itemHash = 0L;
+        int metaId = ComponentInternBridge.META_ID_EMPTY;
+        int count = 0;
+        if (held != null && !held.isEmpty()) {
+            itemHash = ad.itemHash(held.getItem());
+            metaId = held.getComponentsPatch().isEmpty()
+                ? ComponentInternBridge.META_ID_EMPTY
+                : ad.internItemStackMeta(held);
+            if (metaId == ComponentInternBridge.META_ID_INVALID) {
+                return null;
+            }
+            count = held.getCount();
+        }
+        int flags = computeEntityInteractFlags(player, target, hitPos);
+        double hx = hitPos != null ? hitPos.x : 0.0;
+        double hy = hitPos != null ? hitPos.y : 0.0;
+        double hz = hitPos != null ? hitPos.z : 0.0;
+        int out = rt.dispatchClientEntityInteract(
+            ServerEventCodec.ENTITY_INTERACT_EV_INTERACT_ON,
+            useHand == InteractionHand.OFF_HAND ? 1 : 0,
+            flags,
+            Mc264Adapter.dimensionId(player.level()),
+            player.getId(),
+            Mc264Adapter.liveEntityId(target.getId()),
+            ad.entityTypeHash(target.getType()),
+            itemHash,
+            metaId,
+            count,
+            hx,
+            hy,
+            hz
+        );
+        return (out & HostAbi.OUT_CANCEL_EVENT) != 0 ? InteractionResult.CONSUME : null;
+    }
+
     /**
      * {@code HEAD_OVERRIDE_REF} hook on {@code Player.interactOn(Entity, InteractionHand, Vec3)}.
-     * Suppresses same-tick offhand fallthrough with {@link InteractionResult#PASS} before
-     * {@code Mob.interact} runs (even when {@link HostAbi#HOOK_ENTITY_INTERACT} is inactive),
-     * returns {@link InteractionResult#SUCCESS_SERVER} when handled by a mod, or returns
-     * {@code null} to run vanilla.
+     * On the server, suppresses same-tick offhand fallthrough with {@link InteractionResult#PASS}
+     * before {@code Mob.interact} runs (even when {@link HostAbi#HOOK_ENTITY_INTERACT} is
+     * inactive), and returns {@link InteractionResult#SUCCESS_SERVER} when handled by a mod.
+     * On the client (local player on the client thread, non-dedicated, only when a mod subscribes
+     * to {@code .ClientEntityInteract}), dispatches {@code .ClientEntityInteract} and returns
+     * {@link InteractionResult#CONSUME} when cancelled to skip local prediction without swinging
+     * or falling through to {@code useItem}/{@code OFF_HAND}, after
+     * {@code ServerboundInteractPacket} has already been sent. Returns {@code null} to run vanilla.
      */
     public static InteractionResult onPlayerInteractOn(
         Player player,
@@ -677,8 +761,11 @@ public final class Mc264EntityInspect {
         InteractionHand hand,
         Vec3 hitPos
     ) {
-        if (!(player instanceof ServerPlayer sp) || target == null || sp.isSpectator()) {
+        if (player == null || target == null || player.isSpectator()) {
             return null;
+        }
+        if (!(player instanceof ServerPlayer sp)) {
+            return onClientPlayerInteractOn(player, target, hand, hitPos);
         }
         Mc264Adapter ad = Mc264Adapter.active();
         if (ad == null) {

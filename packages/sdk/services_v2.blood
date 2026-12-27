@@ -458,6 +458,13 @@ pub const HOOK_ID_ITEM_PICKUP_TAKEN: u16 = 1020u16
 /// Extended hook identifier of `.ClientItemPickup` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP`) stored in `EventContext.hook_id`.
 /// Fires on the client in `ClientPacketListener.handleTakeItemEntity` before the `ItemEntity` shrinks or is removed; `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_CLIENT_ITEM_PICKUP: u16 = 1021u16
+/// Extended hook identifier of `.ClientEntityInteract` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT`) stored in `EventContext.hook_id`.
+/// Fires on the client thread at the head of `Player.interactOn` for the local player after
+/// `MultiPlayerGameMode.interact` has already sent `ServerboundInteractPacket`. Calling
+/// `Core.cancel_event()` returns `InteractionResult.CONSUME` (`SwingSource.NONE`) so the client
+/// skips local interaction prediction, arm swing, and `useItem`/offhand fallthrough while the
+/// server still receives the packet and decides.
+pub const HOOK_ID_CLIENT_ENTITY_INTERACT: u16 = 1022u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).

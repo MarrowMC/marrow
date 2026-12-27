@@ -989,3 +989,317 @@ test "rt_ext_hooks_mask_region_publishes_and_gates_per_hook" {
         assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == 0u64
     }
 }
+
+@derive(Copy)
+priv struct CeiSeen {
+    pub slot: u32
+    pub ext_id: u64
+    pub decoded: Option<marrow.EntityInteractEvent>
+    pub ctx: marrow.EventContext
+    pub is_server_hook: bool
+    pub remote_session: bool
+    pub has_ui_cap: bool
+    pub has_wr_cap: bool
+    pub has_ww_cap: bool
+}
+
+priv struct CeiDynState {
+    pub srv_only_slot: u32
+    pub both_slot: u32
+    pub cancel: bool
+    pub trap_slot: u32
+    pub seen: Vec<CeiSeen>
+}
+
+priv layer CeiDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: CeiDynState = std.hot.box_take<CeiDynState>(sh)
+        let both_s: u32 = st0.both_slot
+        let do_cancel: bool = st0.cancel
+        let trap_s: u32 = st0.trap_slot
+        std.hot.box_put<CeiDynState>(sh, move st0)
+
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == both_s { wire.EXT_HOOK_CLIENT_ENTITY_INTERACT } else { 0u64 }
+            if a0 == 4u64 {
+                return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
+            }
+            if a0 == 5u64 {
+                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+            }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK {
+            return 0i64
+        }
+        if slot == trap_s {
+            mock_write_trap(mut trap_out, "cei_boom")
+            return -1i64
+        }
+        let raw: [u8; 80] = [0u8; 80]
+        sys.SysC.msys_mem_copy(a0, mut raw)
+        let dec: Option<marrow.EntityInteractEvent> = marrow.decode_client_entity_interact_event(raw)
+        let vctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000_0000u64,
+            host_ctx: 0u64,
+            mod_slot: slot,
+            granted_caps: abi_vtable.SVC_ALL_MASK,
+        }
+        let in_s: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_s: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(in_s)
+        defer RtC.mrt_free(out_s)
+        let ctx: marrow.EventContext = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.BmodCoreLayer(vctx) } {
+                let e: marrow.EventContext = marrow.Core.event_context()
+                if do_cancel {
+                    marrow.Core.cancel_event()
+                }
+                e
+            }
+        }
+        let caps: u64 = RtC.mrt_slot_caps_get(slot)
+        let bh: u64 = bridge_handle()
+        let b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let is_srv: bool = b.is_server_hook
+        let is_rem: bool = b.mod_cfg.remote_session
+        rt_slot_put<HostBridge>(bh, move b)
+
+        let st1: CeiDynState = std.hot.box_take<CeiDynState>(sh)
+        st1.seen.push(CeiSeen {
+            slot,
+            ext_id: a1 & wire.EXT_HOOK_ID_MASK,
+            decoded: dec,
+            ctx,
+            is_server_hook: is_srv,
+            remote_session: is_rem,
+            has_ui_cap: (caps & abi_vtable.SVC_BIT_UI) != 0u64,
+            has_wr_cap: (caps & abi_vtable.SVC_BIT_WORLD_READ) != 0u64,
+            has_ww_cap: (caps & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64,
+        })
+        std.hot.box_put<CeiDynState>(sh, move st1)
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "rt_client_entity_interact_dispatch_cancel_and_gates" {
+    assert marrow.HOOK_ID_CLIENT_ENTITY_INTERACT == 1022u16
+    assert wire.ABI_SCHEMA_HASH == wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+    let cli_word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT.to_u64()
+    assert !rt_is_server_hook(cli_word)
+    assert !rt_is_server_domain_hook(cli_word)
+    assert rt_hook_domain(cli_word) == MRT_DOMAIN_EXCLUSIVE
+
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == 0u64
+
+        let srv_s: u32 = BUILTIN_MOD_COUNT
+        let both_s: u32 = BUILTIN_MOD_COUNT + 1u32
+        let sh: u64 = std.hot.box_new<CeiDynState>(CeiDynState {
+            srv_only_slot: srv_s,
+            both_slot: both_s,
+            cancel: false,
+            trap_slot: 0xFFFF_FFFFu32,
+            seen: Vec.new<CeiSeen>(),
+        })
+
+        // Load-time validation requires .WorldRead.
+        let ok_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "milky", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: wire.HOOK_ENTITY_INTERACT },
+        ]
+        let bad_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "bad", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 },
+        ]
+        let srv_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "legacy", caps_mask: manifest.CAP_WORLD_READ | manifest.CAP_WORLD_WRITE, hooks_mask: wire.HOOK_ENTITY_INTERACT },
+        ]
+        provide { CeiDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(both_s, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(both_s, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+            // Unsubscribed dispatch returns 0.
+            assert rt_dispatch_inner(f_addr, cli_word) == 0u32
+        }
+
+        RtC.mrt_slot_caps_set(srv_s, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(both_s, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(srv_s, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(both_s, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (both_s + 1u32).to_u64())
+        c0.mod_count = both_s + 1u32
+        test_mount_module(mut c0, srv_s, wire.HOOK_ENTITY_INTERACT)
+        test_mount_module(mut c0, both_s, wire.HOOK_ENTITY_INTERACT)
+        provide { CeiDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, srv_s, 1u32, srv_s, srv_sib)
+            apply_slot_run_job_features(mut c0.loader, both_s, 1u32, both_s, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[srv_s.to_u64()] = true
+        c0.agent.mod_enabled[both_s.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        c0.active_caps_mask = wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE
+        write_core_active_masks(c0, f_addr)
+        assert (c0.active_hooks_mask & wire.EXT_HOOK_ACTIVE_BIT) != 0u64
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == wire.EXT_HOOK_CLIENT_ENTITY_INTERACT
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        let ev: marrow.EntityInteractEvent = marrow.EntityInteractEvent {
+            kind: marrow.ENTITY_INTERACT_EV_INTERACT_ON,
+            hand: 1u8,
+            flags: marrow.ENTITY_INTERACT_FLAG_SNEAKING
+                | marrow.ENTITY_INTERACT_FLAG_TARGET_LIVING
+                | marrow.ENTITY_INTERACT_FLAG_HAS_HIT_POS,
+            dim: -1i32,
+            player_id: 7u32,
+            target_id: ai.EntityId.from_parts(42u32, 1u32),
+            target_type_hash: std.hash.xxh64("minecraft:cow", 0u64),
+            item_hash: std.hash.xxh64("minecraft:bucket", 0u64),
+            item_meta_id: 11u32,
+            item_count: 1i32,
+            hit_pos: marrow.Vec3d { x: 0.25f64, y: 0.5f64, z: -0.75f64 },
+        }
+        let mce: [u8; 80] = [0u8; 80]
+        assert marrow.encode_client_entity_interact_event(mut mce, ev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mce)
+
+        // 1. Allow path: returns no OUT_CANCEL_EVENT.
+        provide { CeiDyn(sh) } {
+            let rc_allow: u32 = rt_dispatch_inner(f_addr, cli_word)
+            assert (rc_allow & wire.OUT_CANCEL_EVENT) == 0u32
+        }
+
+        // 2. Cancel path via Core.cancel_event(): propagates OUT_CANCEL_EVENT.
+        let st_c: CeiDynState = std.hot.box_take<CeiDynState>(sh)
+        st_c.cancel = true
+        std.hot.box_put<CeiDynState>(sh, move st_c)
+        provide { CeiDyn(sh) } {
+            let rc_cancel: u32 = rt_dispatch_inner(f_addr, cli_word)
+            assert (rc_cancel & wire.OUT_CANCEL_EVENT) != 0u32
+        }
+
+        // 3. remote_session = true still dispatches and cancels cleanly; subsequent allow does not leak cancel.
+        let br: HostBridge = rt_slot_take<HostBridge>(bh)
+        br.mod_cfg.remote_session = true
+        rt_slot_put<HostBridge>(bh, move br)
+        provide { CeiDyn(sh) } {
+            let rc_rem: u32 = rt_dispatch_inner(f_addr, cli_word)
+            assert (rc_rem & wire.OUT_CANCEL_EVENT) != 0u32
+        }
+        let st_a: CeiDynState = std.hot.box_take<CeiDynState>(sh)
+        st_a.cancel = false
+        std.hot.box_put<CeiDynState>(sh, move st_a)
+        let br2: HostBridge = rt_slot_take<HostBridge>(bh)
+        br2.mod_cfg.remote_session = false
+        rt_slot_put<HostBridge>(bh, move br2)
+        provide { CeiDyn(sh) } {
+            let rc_after: u32 = rt_dispatch_inner(f_addr, cli_word)
+            assert (rc_after & wire.OUT_CANCEL_EVENT) == 0u32
+        }
+
+        // 4. Malformed MCE1 payloads are dropped without calling any handler.
+        let bad: [u8; 80] = mce
+        wire.put_u32_le(mut bad, 0u64, 0u32)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { CeiDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+        bad = mce; wire.put_u16_le(mut bad, 4u64, 2u16)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { CeiDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+        bad = mce; wire.put_u16_le(mut bad, 6u64, 1u16)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { CeiDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+        bad = mce; bad[8u64] = 0u8
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { CeiDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+        bad = mce; wire.put_u64_le(mut bad, 24u64, 42u64)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { CeiDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+        bad = mce; wire.put_u32_le(mut bad, 48u64, marrow.META_ID_INVALID)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { CeiDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+
+        // 5. Dedicated server (HOST_FLAG_SERVER) strips mask bit and suppresses dispatch.
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mce)
+        let cs: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        cs.host_flags = cs.host_flags | wire.HOST_FLAG_SERVER
+        write_core_active_masks(cs, f_addr)
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == 0u64
+        rt_slot_put<RuntimeCore>(ch, move cs)
+        provide { CeiDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+        let cc_back: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        cc_back.host_flags = cc_back.host_flags & (~wire.HOST_FLAG_SERVER)
+        write_core_active_masks(cc_back, f_addr)
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == wire.EXT_HOOK_CLIENT_ENTITY_INTERACT
+        rt_slot_put<RuntimeCore>(ch, move cc_back)
+
+        // Verify recorded calls: only both_s fired (never srv_s), client-scoped caps, exact payload.
+        let st_chk: CeiDynState = std.hot.box_take<CeiDynState>(sh)
+        assert st_chk.seen.len() == 4u64
+        let want_ctx: marrow.EventContext = marrow.client_entity_interact_event_context(ev)
+        let idx: u64 = 0u64
+        while idx < 4u64 {
+            let s: CeiSeen = st_chk.seen[idx]
+            assert s.slot == both_s && s.ext_id == 22u64
+            assert s.ctx == want_ctx
+            assert !s.is_server_hook && s.has_ui_cap && s.has_wr_cap && !s.has_ww_cap
+            assert s.remote_session == (idx == 2u64)
+            let .Some(d) = s.decoded else { assert false; return }
+            assert d.kind == ev.kind && d.hand == ev.hand && d.flags == ev.flags
+            assert d.dim == ev.dim && d.player_id == ev.player_id && d.target_id.bits == ev.target_id.bits
+            assert d.target_type_hash == ev.target_type_hash && d.item_hash == ev.item_hash
+            assert d.item_meta_id == ev.item_meta_id && d.item_count == ev.item_count
+            assert d.hit_pos.x == 0.25f64 && d.hit_pos.y == 0.5f64 && d.hit_pos.z == -0.75f64
+            idx += 1u64
+        }
+        // 6. 3-in-60 trap isolation quarantines both_s and clears EXT_HOOK_CLIENT_ENTITY_INTERACT.
+        st_chk.trap_slot = both_s
+        std.hot.box_put<CeiDynState>(sh, move st_chk)
+        provide { CeiDyn(sh) } {
+            let _t0: u32 = rt_dispatch_inner(f_addr, cli_word)
+            let _t1: u32 = rt_dispatch_inner(f_addr, cli_word)
+            let _t2: u32 = rt_dispatch_inner(f_addr, cli_word)
+        }
+        let cq: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        assert cq.loader.slots[both_s.to_u64()].quarantined
+        assert !cq.loader.slots[srv_s.to_u64()].quarantined
+        assert cq.loader.active_ext_hooks_mask == 0u64
+        assert (cq.active_hooks_mask & wire.EXT_HOOK_ACTIVE_BIT) == 0u64
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == 0u64
+        rt_slot_put<RuntimeCore>(ch, move cq)
+    }
+}

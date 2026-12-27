@@ -8406,7 +8406,9 @@ priv fn rt_dispatch_ext_hook_with_core(
     if (core.loader.active_ext_hooks_mask & ext_bit) == 0u64 {
         return 0u32
     }
-    if ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP && (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+    if (ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP || ext_id == wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT)
+        && (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32
+    {
         return 0u32
     }
     if ext_id == wire.EXT_HOOK_ID_ENTITY_EVENT {
@@ -8525,6 +8527,12 @@ priv fn rt_dispatch_ext_hook_with_core(
     } else if ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP {
         match marrow.decode_item_pickup_taken_event(mbox) {
             .Some(ev) => .Some(marrow.client_item_pickup_event_context(ev)),
+            .None => .None,
+        }
+    } else if ext_id == wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT {
+        let cmbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.CLIENT_ENTITY_INTERACT_BYTES)]
+        match marrow.decode_client_entity_interact_event(cmbox) {
+            .Some(ev) => .Some(marrow.client_entity_interact_event_context(ev)),
             .None => .None,
         }
     } else {

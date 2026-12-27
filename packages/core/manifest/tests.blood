@@ -2515,8 +2515,8 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert !has_unknown_ext_hooks(EXT_HOOK_EFFECT_APPLY)
     assert ext_hook_from_name("EffectApply") == .Some(EXT_HOOK_EFFECT_APPLY)
     assert !has_unknown_ext_hooks(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
-    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP)
-    assert has_unknown_ext_hooks(1u64 << 21u64)
+    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT)
+    assert has_unknown_ext_hooks(1u64 << 22u64)
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_ENTITY_EVENT) & SVC_BIT_WORLD_WRITE) != 0u64
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_ENTITY_EVENT) & SVC_BIT_UI) == 0u64
     assert unwired_host_ext_hooks(EXT_HOOK_ENTITY_EVENT, wire.MC_26_4_1) == 0u64
@@ -2551,7 +2551,7 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert ext_hook_from_name(".WorldSpawn") == .Some(EXT_HOOK_WORLD_SPAWN)
     assert ext_hook_fn_name(16u32) == "on_world_spawn" && ext_hook_required_caps(16u32) == (CAP_WORLD_WRITE | CAP_GEN)
     assert ext_hook_fn_name(17u32) == "on_effect_apply" && ext_hook_param_sig(17u32) == "ev: marrow.EffectApplyEvent" && ext_hook_required_caps(17u32) == CAP_WORLD_WRITE
-    assert format_hooks_all(0u64, 1u64 << 21u64) == "[]"
+    assert format_hooks_all(0u64, 1u64 << 22u64) == "[]"
     assert ext_hook_from_name(".RedstoneWire") == .Some(EXT_HOOK_REDSTONE_WIRE)
     assert ext_hook_fn_name(9u32) == "on_redstone_wire" && ext_hook_param_sig(9u32) == "" && ext_hook_required_caps(9u32) == CAP_WORLD_WRITE
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_REDSTONE_WIRE) & SVC_BIT_WORLD_WRITE) != 0u64
@@ -2600,7 +2600,7 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert !fused.contains("BmodUiLayer")
 
     let unk: ModManifest = make_mod("unk", CAP_WORLD_WRITE, 0u64, [])
-    unk.ext_hooks_mask = 1u64 << 21u64
+    unk.ext_hooks_mask = 1u64 << 22u64
     assert topo_err_of([unk], true) == .Some(ManifestError.Syntax { line: 0u32 })
 }
 
@@ -2734,6 +2734,65 @@ test "ItemPickupTaken and ClientItemPickup parse, gate WorldRead and side, and w
     assert fused_cli.contains("let _ = pickup_hud_ww.on_client_item_pickup(ev)")
     assert fused_cli.contains("BmodUiLayer")
     assert !fused_cli.contains("BmodWorldWriteLayer")
+}
+
+test "ClientEntityInteract parses, gates WorldRead and client side, and wires BMOD_OP_EXT_HOOK" {
+    assert ext_hook_from_name("ClientEntityInteract") == .Some(EXT_HOOK_CLIENT_ENTITY_INTERACT)
+    assert ext_hook_from_name(".ClientEntityInteract") == .Some(EXT_HOOK_CLIENT_ENTITY_INTERACT)
+    assert ext_hook_from_name("..ClientEntityInteract") == .None
+    assert hook_from_name(".ClientEntityInteract") == .None
+    assert ext_hook_name(21u32) == "ClientEntityInteract"
+    assert ext_hook_fn_name(21u32) == "on_client_entity_interact"
+    assert ext_hook_param_sig(21u32) == "ev: marrow.EntityInteractEvent"
+    assert ext_hook_required_caps(21u32) == CAP_WORLD_READ
+    assert (EXT_HOOK_CLIENT_MASK & EXT_HOOK_CLIENT_ENTITY_INTERACT) != 0u64
+    assert (EXT_HOOK_SERVER_MASK & EXT_HOOK_CLIENT_ENTITY_INTERACT) == 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_CLIENT_ENTITY_INTERACT) & SVC_BIT_UI) != 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_CLIENT_ENTITY_INTERACT) & SVC_BIT_WORLD_READ) != 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_CLIENT_ENTITY_INTERACT) & SVC_BIT_WORLD_WRITE) == 0u64
+    assert unwired_host_ext_hooks(EXT_HOOK_CLIENT_ENTITY_INTERACT, wire.MC_26_4_1) == 0u64
+    assert unwired_host_ext_hooks(EXT_HOOK_CLIENT_ENTITY_INTERACT, wire.MC_1_21_1) == EXT_HOOK_CLIENT_ENTITY_INTERACT
+    assert format_hooks_all(0u64, EXT_HOOK_CLIENT_ENTITY_INTERACT) == "[.ClientEntityInteract]"
+    let err_msg: str = explain_of("Mod { id: \"x\", version: \"1.0.0\", hooks: [.Bogus] }")
+    assert err_msg.contains(".ClientEntityInteract")
+
+    let nocap: ModManifest = parse_manifest(
+        "Mod { id: \"cei_nc\", version: \"1.0.0\", side: .Client, caps: [.Hud], hooks: [.ClientEntityInteract] }",
+    )?
+    assert check_hook_caps(nocap) is .Err
+    assert emit_fused_bmod_shim_checked("fp", "fp", [nocap], [0u32], ["cei_nc"]) is .Err
+
+    let cli: ModManifest = parse_manifest(
+        "Mod { id: \"milky_cli\", version: \"1.0.0\", side: .Client, caps: [.WorldRead, .Hud], hooks: [.ClientEntityInteract] }",
+    )?
+    assert check_hook_caps(cli) is .Ok
+    let rt_cli: ModManifest = parse_manifest(format_manifest(cli))?
+    assert rt_cli.ext_hooks_mask == EXT_HOOK_CLIENT_ENTITY_INTERACT && rt_cli.hooks_mask == 0u64
+
+    let both_only_cli: ModManifest = parse_manifest(
+        "Mod { id: \"milky_both_cli\", version: \"1.0.0\", side: .Both, caps: [.WorldRead, .WorldWrite, .Hud], hooks: [.ClientEntityInteract] }",
+    )?
+    assert check_hook_caps(both_only_cli) is .Ok
+    let fused_cli: str = emit_fused_bmod_shim("fp", "fp", [both_only_cli], [0u32], ["milky_both_cli"])
+    assert fused_cli.contains("0u64 => 0x0000000000200000u64,")
+    assert fused_cli.contains("if ext_id == 22u64 {")
+    assert fused_cli.contains("let raw: [u8; 80] = [0u8; 80]")
+    assert fused_cli.contains("marrow.decode_client_entity_interact_event(raw)")
+    assert fused_cli.contains("let _ = milky_both_cli.on_client_entity_interact(ev)")
+    assert fused_cli.contains("BmodUiLayer")
+    assert !fused_cli.contains("BmodWorldWriteLayer")
+
+    let srv_only: ModManifest = parse_manifest(
+        "Mod { id: \"legacy_ei\", version: \"1.0.0\", side: .Both, caps: [.WorldRead, .WorldWrite], hooks: [.EntityInteract] }",
+    )?
+    let both_pair: ModManifest = parse_manifest(
+        "Mod { id: \"milky_way\", version: \"1.0.0\", side: .Both, caps: [.WorldRead, .WorldWrite], hooks: [.EntityInteract, .ClientEntityInteract] }",
+    )?
+    assert check_hook_caps(srv_only) is .Ok && check_hook_caps(both_pair) is .Ok
+    let fused_pair: str = emit_fused_bmod_shim("fp", "fp", [srv_only, both_pair], [0u32, 1u32], ["legacy_ei", "milky_way"])
+    assert fused_pair.contains("1u64 => 0x0000000000200000u64,")
+    assert fused_pair.contains("let _ = milky_way.on_client_entity_interact(ev)")
+    assert !fused_pair.contains("legacy_ei.on_client_entity_interact(")
 }
 
 @budget(max_heap_allocs: 0)
@@ -3703,8 +3762,8 @@ test "PlayerDeath and PlayerRespawn parse, round-trip, gate .WorldRead, and wire
     assert !has_unknown_ext_hooks(EXT_HOOK_EFFECT_APPLY)
     assert ext_hook_from_name("EffectApply") == .Some(EXT_HOOK_EFFECT_APPLY)
     assert !has_unknown_ext_hooks(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
-    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP)
-    assert has_unknown_ext_hooks(1u64 << 21u64)
+    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT)
+    assert has_unknown_ext_hooks(1u64 << 22u64)
     assert has_unknown_hooks(1u64 << HOOK_COUNT.to_u64())
 
     let graves: ModManifest = parse_manifest(
@@ -3743,7 +3802,7 @@ test "PlayerDeath and PlayerRespawn parse, round-trip, gate .WorldRead, and wire
 
     // Unknown ext_hooks_mask rejected by solve_pack.
     let bad_ext: ModManifest = clone_manifest(graves)
-    bad_ext.ext_hooks_mask = 1u64 << 21u64
+    bad_ext.ext_hooks_mask = 1u64 << 22u64
     assert (try solve_topo_with_allow_caps([bad_ext], 0u64)).is_err()
 
     // Namespace collision catches ext-hook-only mods.

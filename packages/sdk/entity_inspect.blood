@@ -41,7 +41,7 @@ pub const LIVING_DEATH_FLAG_MASK: u32 = 0x03FFu32
 /// Fixed little-endian wire size of one `LivingDeathEvent` (`88` bytes).
 pub const LIVING_DEATH_EVENT_WIRE_BYTES: u64 = 88u64
 
-/// `EntityInteractEvent.kind`: `Player.interactOn` (cancel to return `InteractionResult.SUCCESS`).
+/// `EntityInteractEvent.kind`: `Player.interactOn` (cancel on `.EntityInteract` returns `InteractionResult.SUCCESS_SERVER`; cancel on `.ClientEntityInteract` returns `InteractionResult.CONSUME`).
 pub const ENTITY_INTERACT_EV_INTERACT_ON: u8 = 1u8
 /// `EntityInteractEvent.kind`: `MarrowItem.interactLivingEntity` (cancel to return `InteractionResult.SUCCESS`).
 pub const ENTITY_INTERACT_EV_ITEM_LIVING: u8 = 2u8
@@ -277,7 +277,9 @@ pub struct LivingDeathEvent {
     pub pos: Vec3d
 }
 
-/// Active `HOOK_ENTITY_INTERACT` event payload returned by `WorldRead.entity_interact_event`.
+/// Entity interaction payload returned by `WorldRead.entity_interact_event` during server-side
+/// `HOOK_ENTITY_INTERACT` and passed directly to `on_client_entity_interact(ev: marrow.EntityInteractEvent)`
+/// during client-side `.ClientEntityInteract`.
 @derive(Copy)
 pub struct EntityInteractEvent {
     /// Sub-event discriminant (`ENTITY_INTERACT_EV_*`).
@@ -288,7 +290,7 @@ pub struct EntityInteractEvent {
     pub flags: u32
     /// Dimension ID.
     pub dim: i32
-    /// Interacting `ServerPlayer` entity ID.
+    /// Interacting player entity ID (`ServerPlayer` on `.EntityInteract`, local client `Player` on `.ClientEntityInteract`).
     pub player_id: u32
     /// Target entity ID.
     pub target_id: ai.EntityId
@@ -641,6 +643,72 @@ pub fn decode_entity_interact_event(src: [u8]) -> Option<EntityInteractEvent> {
             z: ei_safe_f64(wire.get_f64_le(src, 64u64)),
         },
     })
+}
+
+/// Encodes an `EntityInteractEvent` into an 80-byte little-endian `MCE1` v1 payload for
+/// `.ClientEntityInteract` (`8` B header + `72` B `EntityInteractEvent`).
+/// Rejects short buffers, `kind` outside `ENTITY_INTERACT_EV_*`, `hand > 1`, unknown `flags`,
+/// null `target_id`, `item_meta_id == META_ID_INVALID`, or negative `item_count`.
+@budget(max_heap_allocs: 0)
+pub fn encode_client_entity_interact_event(mut dst: [u8], ev: EntityInteractEvent) -> bool {
+    if dst.len() < wire.CLIENT_ENTITY_INTERACT_BYTES
+        || ev.kind < ENTITY_INTERACT_EV_INTERACT_ON
+        || ev.kind > ENTITY_INTERACT_EV_ITEM_LIVING
+        || ev.hand > 1u8
+        || (ev.flags & (~ENTITY_INTERACT_FLAG_MASK)) != 0u32
+        || ai.EntityId.is_null(ev.target_id)
+        || ev.item_meta_id == META_ID_INVALID
+        || ev.item_count < 0i32
+    {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, wire.CLIENT_ENTITY_INTERACT_MAGIC)
+    wire.put_u16_le(mut dst, 4u64, wire.CLIENT_ENTITY_INTERACT_VERSION)
+    wire.put_u16_le(mut dst, 6u64, 0u16)
+    encode_entity_interact_event(ev, mut dst[wire.CLIENT_ENTITY_INTERACT_HEADER_BYTES..wire.CLIENT_ENTITY_INTERACT_BYTES])
+}
+
+/// Decodes and validates an 80-byte little-endian `MCE1` v1 `EntityInteractEvent` payload for
+/// `.ClientEntityInteract`. Non-finite `hit_pos` components are sanitized to `0.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_entity_interact_event(src: [u8]) -> Option<EntityInteractEvent> {
+    if src.len() < wire.CLIENT_ENTITY_INTERACT_BYTES
+        || wire.get_u32_le(src, 0u64) != wire.CLIENT_ENTITY_INTERACT_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.CLIENT_ENTITY_INTERACT_VERSION
+        || wire.get_u16_le(src, 6u64) != 0u16
+    {
+        return .None
+    }
+    let body: [u8] = src[wire.CLIENT_ENTITY_INTERACT_HEADER_BYTES..wire.CLIENT_ENTITY_INTERACT_BYTES]
+    if body[1u64] > 1u8
+        || wire.get_u16_le(body, 2u64) != 0u16
+        || (wire.get_u32_le(body, 4u64) & (~ENTITY_INTERACT_FLAG_MASK)) != 0u32
+        || ai.EntityId.is_null(ai.EntityId { bits: wire.get_u64_le(body, 16u64) })
+        || wire.get_u32_le(body, 40u64) == META_ID_INVALID
+        || wire.get_i32_le(body, 44u64) < 0i32
+    {
+        return .None
+    }
+    decode_entity_interact_event(body)
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_client_entity_interact` runs.
+@budget(max_heap_allocs: 0)
+pub fn client_entity_interact_event_context(ev: EntityInteractEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_CLIENT_ENTITY_INTERACT
+    ctx.hand = if ev.hand == 1u8 { 1u8 } else { 0u8 }
+    let sneak_flag: u32 = if (ev.flags & ENTITY_INTERACT_FLAG_SNEAKING) != 0u32 { 1u32 } else { 0u32 }
+    let offhand_flag: u32 = if ctx.hand == 1u8 { 2u32 } else { 0u32 }
+    let creative_flag: u32 = if (ev.flags & ENTITY_INTERACT_FLAG_CREATIVE) != 0u32 { EV_FLAG_CREATIVE } else { 0u32 }
+    let meta_flag: u32 = if ev.item_meta_id != 0u32 && ev.item_meta_id != META_ID_INVALID { EV_FLAG_ITEM_META } else { 0u32 }
+    ctx.flags = sneak_flag | offhand_flag | creative_flag | meta_flag | EV_FLAG_ENTITY_INTERACT
+    ctx.dim = ev.dim
+    ctx.player_id = ev.player_id
+    ctx.meta_id = if ev.item_meta_id == META_ID_INVALID { 0u32 } else { ev.item_meta_id }
+    ctx.block_hash = ev.target_id.bits
+    ctx.item_hash = ev.item_hash
+    ctx
 }
 
 /// Encodes `d` into `dst[0..72]` in little-endian order.
@@ -1592,6 +1660,20 @@ pub fn sim_set_living_death_event(s: std.sync.Shared<std.sync.Mutex<SimState>>, 
 /// Sets or clears the active simulated `HOOK_ENTITY_INTERACT` event on `s`.
 pub fn sim_set_entity_interact_event(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: Option<EntityInteractEvent>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.ei.current_interact_event = ev })
+}
+
+/// Installs a simulated `.ClientEntityInteract` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// Call `Core.cancel_event()` inside `on_client_entity_interact` to refuse client-side prediction,
+/// then inspect `sim_event_cancelled(s)`.
+pub fn sim_raise_client_entity_interact(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: EntityInteractEvent,
+) {
+    let next_ev: EventContext = client_entity_interact_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
 }
 
 /// Sets or clears simulated `EntityDetails` for `entity` on `s`.
