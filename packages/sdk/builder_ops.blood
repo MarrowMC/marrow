@@ -15,6 +15,12 @@ pub const BE_NBT_INCLUDE_COMPONENTS: u32 = 1u32 << 0u32
 /// `block_entity_nbt` / `set_block_entity_nbt` flag: permit operator-only `BlockEntity` types (`onlyOpCanSetNbt()`); requires `.Host` (`Admin`).
 pub const BE_NBT_ALLOW_OPERATOR: u32 = 1u32 << 1u32
 /// Bitmask of all valid `BE_NBT_*` flags.
+/// `WorldRead.block_entity_nbt` flag (must be used alone): returns only what Minecraft sends to
+/// every nearby client (`BlockEntity.getUpdateTag`), such as sign text or banner patterns, never
+/// container contents or command-block commands. Works without `.Host` or `BE_NBT_ALLOW_OPERATOR`.
+/// Returns `0` when the update tag is empty. Rejected by `WorldWrite.set_block_entity_nbt`.
+pub const BE_NBT_CLIENT_VIEW: u32 = 1u32 << 2u32
+/// Bitmask of valid `BE_NBT_*` flags for `WorldWrite.set_block_entity_nbt` and full-save reads.
 pub const BE_NBT_FLAGS_MASK: u32 = BE_NBT_INCLUDE_COMPONENTS | BE_NBT_ALLOW_OPERATOR
 
 /// Return code from `block_entity_nbt` / `Ui.get_clipboard`: missing, unloaded, denied, or unavailable.
@@ -113,6 +119,13 @@ pub fn block_check_water_evaporates(mask: u32) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn be_nbt_flags_valid(flags: u32) -> bool {
     (flags & (~BE_NBT_FLAGS_MASK)) == 0u32
+}
+
+/// Returns `true` when `flags` is valid for `WorldRead.block_entity_nbt` (`BE_NBT_CLIENT_VIEW` alone,
+/// or any subset of `BE_NBT_FLAGS_MASK`).
+@budget(max_heap_allocs: 0)
+pub fn be_nbt_read_flags_valid(flags: u32) -> bool {
+    flags == BE_NBT_CLIENT_VIEW || (flags & (~BE_NBT_FLAGS_MASK)) == 0u32
 }
 
 /// Returns `true` when `(rotation, mirror)` are valid `BLOCK_ROT_*` / `BLOCK_MIRROR_*` values.
@@ -299,6 +312,8 @@ pub struct SimEnchantAllowPair {
 pub struct SimBuilderOpsState {
     /// Simulated `BlockEntity` NBT blobs.
     pub be_nbt: Vec<SimBeNbtEntry>
+    /// Simulated `BE_NBT_CLIENT_VIEW` (`BlockEntity.getUpdateTag`) entries (never leaks `be_nbt`).
+    pub be_nbt_client_view: Vec<SimBeNbtEntry>
     /// Simulated `block_can_survive` overrides.
     pub block_checks: Vec<SimBlockCheckEntry>
     /// Simulated `block_state_transform` overrides (default returns `state_id` unchanged).
@@ -321,6 +336,7 @@ pub struct SimBuilderOpsState {
 pub fn sim_builder_ops_state_new() -> SimBuilderOpsState {
     SimBuilderOpsState {
         be_nbt: Vec.new<SimBeNbtEntry>(),
+        be_nbt_client_view: Vec.new<SimBeNbtEntry>(),
         block_checks: Vec.new<SimBlockCheckEntry>(),
         transforms: Vec.new<SimStateTransformEntry>(),
         shape_updates: Map.new<u32, u32>(),
@@ -391,10 +407,61 @@ pub fn sim_set_clipboard_read_allowed(s: std.sync.Shared<std.sync.Mutex<SimState
     })
 }
 
+/// Sets or replaces the simulated `BE_NBT_CLIENT_VIEW` (`BlockEntity.getUpdateTag`) bytes at
+/// `(dim, x, y, z)` on `s`. Pass an empty slice to simulate a block entity with an empty update tag.
+pub fn sim_set_block_entity_client_view_nbt(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    bytes: [u8],
+) {
+    let key: u64 = rwe_pack_pos(x, y, z)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.builder_ops.be_nbt_client_view.len() {
+            if st.builder_ops.be_nbt_client_view[i].dim == dim && st.builder_ops.be_nbt_client_view[i].pos64 == key {
+                st.builder_ops.be_nbt_client_view[i].bytes.clear()
+                let k: u64 = 0u64
+                while k < bytes.len() { st.builder_ops.be_nbt_client_view[i].bytes.push(bytes[k]); k += 1u64 }
+                return
+            }
+            i += 1u64
+        }
+        let cp: Vec<u8> = Vec.with_capacity<u8>(bytes.len())
+        let k: u64 = 0u64
+        while k < bytes.len() { cp.push(bytes[k]); k += 1u64 }
+        st.builder_ops.be_nbt_client_view.push(SimBeNbtEntry { dim: dim, pos64: key, op_only: false, bytes: move cp })
+    })
+}
 /// Locked `SimHost` implementation of `WorldRead.block_entity_nbt`.
 pub fn sim_be_nbt_get_locked(st: SimBuilderOpsState, dim: i32, x: i32, y: i32, z: i32, flags: u32, allow_op: bool, cap: u64) -> (i64, Vec<u8>) {
-    if !be_nbt_flags_valid(flags) { return (BE_NBT_ERR_UNAVAILABLE, Vec.new<u8>()) }
+    if !be_nbt_read_flags_valid(flags) { return (BE_NBT_ERR_UNAVAILABLE, Vec.new<u8>()) }
     let key: u64 = rwe_pack_pos(x, y, z)
+    if flags == BE_NBT_CLIENT_VIEW {
+        let ci: u64 = 0u64
+        while ci < st.be_nbt_client_view.len() {
+            if st.be_nbt_client_view[ci].dim == dim && st.be_nbt_client_view[ci].pos64 == key {
+                let total: u64 = st.be_nbt_client_view[ci].bytes.len()
+                if total > BE_NBT_MAX_BYTES { return (BE_NBT_ERR_TOO_LARGE, Vec.new<u8>()) }
+                let n: u64 = if cap < total { cap } else { total }
+                let out: Vec<u8> = Vec.with_capacity<u8>(n)
+                let k: u64 = 0u64
+                while k < n { out.push(st.be_nbt_client_view[ci].bytes[k]); k += 1u64 }
+                return (total.to_i64(), move out)
+            }
+            ci += 1u64
+        }
+        let bi: u64 = 0u64
+        while bi < st.be_nbt.len() {
+            if st.be_nbt[bi].dim == dim && st.be_nbt[bi].pos64 == key {
+                return (0i64, Vec.new<u8>())
+            }
+            bi += 1u64
+        }
+        return (BE_NBT_ERR_UNAVAILABLE, Vec.new<u8>())
+    }
     let i: u64 = 0u64
     while i < st.be_nbt.len() {
         if st.be_nbt[i].dim == dim && st.be_nbt[i].pos64 == key {

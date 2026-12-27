@@ -33,6 +33,9 @@ import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -81,9 +84,20 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.core.HolderGetter;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.storage.TagValueInput;
+import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.FluidState;
@@ -218,6 +232,8 @@ final class Mc264BlockScene {
         int homeZ;
         private Long2IntOpenHashMap posIndex;
         private boolean hasDuplicateCoords;
+        Long2ObjectOpenHashMap<SceneBeEntry> blockEntities;
+        boolean beIndexBuilt;
         BlockStateModelSet bakedModelSet;
         FluidStateModelSet bakedFluidSet;
         ClientLevel bakedLevel;
@@ -239,6 +255,7 @@ final class Mc264BlockScene {
             this.tints = tints;
             this.posIndex = null;
             this.hasDuplicateCoords = false;
+            this.beIndexBuilt = false;
             this.dirtySections.clear();
             this.allSectionsDirty = true;
             this.revision++;
@@ -417,6 +434,10 @@ final class Mc264BlockScene {
         if (op == ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED) {
             return Mc264PosedBlockScene.syncDrawPosed(mc, in, inLen, out, outCap);
         }
+        if (op == ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY) {
+            HolderGetter.Provider regs = mc.level != null ? mc.level.registryAccess() : null;
+            return syncBlockSceneBlockEntity(regs, in, inLen, out, outCap);
+        }
         return handleSyncCallUncheckedThread(op, in, inLen, out, outCap);
     }
 
@@ -430,8 +451,317 @@ final class Mc264BlockScene {
             case ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE -> syncUiBlockScene(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED -> Mc264PosedBlockScene.syncDrawPosed(null, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME -> syncBlockSceneHome(in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY -> syncBlockSceneBlockEntity(null, in, inLen, out, outCap);
             default -> -1;
         };
+    }
+
+    /** One non-ticking block entity entry inside a {@link RetainedScene}. */
+    static final class SceneBeEntry {
+        final short x;
+        final short y;
+        final short z;
+        int stateId;
+        BlockState state;
+        BlockEntityType<?> type;
+        CompoundTag nbt;
+        BlockEntity cachedBe;
+        HolderGetter.Provider cachedRegs;
+
+        SceneBeEntry(short x, short y, short z, int stateId, BlockState state, BlockEntityType<?> type, BlockEntity be) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.stateId = stateId;
+            this.state = state;
+            this.type = type;
+            this.cachedBe = be;
+        }
+    }
+
+    /** Immutable per-frame snapshot item for rendering one scene block entity. */
+    record SceneBeItem(short x, short y, short z, BlockEntityType<?> type, BlockEntity be) {}
+
+    /** Immutable per-frame snapshot of a scene's block entities and baking home. */
+    record SceneBeSnapshot(boolean hasHome, int homeX, int homeY, int homeZ, SceneBeItem[] entries) {}
+
+    /**
+     * Strictly parses uncompressed named-root binary NBT ({@code 1..=65_536} bytes) with a bounded
+     * {@link NbtAccounter} (256 KiB heap budget, max depth {@code 64}), rejecting malformed payloads
+     * and any trailing bytes.
+     */
+    static CompoundTag parseSceneBeNbt(byte[] in, int off, int len) {
+        if (in == null || off < 0 || len <= 0 || len > ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES
+            || off > in.length - len) {
+            return null;
+        }
+        ByteArrayInputStream bais = new ByteArrayInputStream(in, off, len);
+        try (DataInputStream dis = new DataInputStream(bais)) {
+            CompoundTag tag = NbtIo.read(
+                dis,
+                new NbtAccounter(
+                    (long) ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES * 4L,
+                    ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_DEPTH));
+            if (tag == null || bais.available() != 0) {
+                return null;
+            }
+            return tag;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static BlockEntity createFreshSceneBe(int x, int y, int z, BlockState state) {
+        if (state == null || state.isAir() || !(state.getBlock() instanceof EntityBlock eb)) {
+            return null;
+        }
+        try {
+            return eb.newBlockEntity(new BlockPos(x, y, z), state);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void reconcileSceneBeAtLocked(RetainedScene sc, long posKey, short x, short y, short z, int newStateId) {
+        if (sc.blockEntities == null) {
+            sc.beIndexBuilt = false;
+            return;
+        }
+        SceneBeEntry prev = sc.blockEntities.get(posKey);
+        if (newStateId <= 0) {
+            if (prev != null) {
+                sc.blockEntities.remove(posKey);
+            }
+            return;
+        }
+        if (prev != null && prev.stateId == newStateId) {
+            return;
+        }
+        BlockState state = Block.stateById(newStateId);
+        BlockEntity fresh = createFreshSceneBe(x, y, z, state);
+        if (fresh == null) {
+            if (prev != null) {
+                sc.blockEntities.remove(posKey);
+            }
+            return;
+        }
+        if (prev != null && prev.type == fresh.getType()) {
+            // Same BlockEntityType: preserve stored NBT and refresh block state lazily on next snapshot.
+            prev.stateId = newStateId;
+            prev.state = state;
+            if (prev.nbt == null) {
+                prev.cachedBe = fresh;
+                prev.cachedRegs = null;
+            } else {
+                prev.cachedBe = null;
+                prev.cachedRegs = null;
+            }
+        } else {
+            sc.blockEntities.put(posKey, new SceneBeEntry(x, y, z, newStateId, state, fresh.getType(), fresh));
+        }
+    }
+
+    private static void ensureBlockEntitiesBuiltLocked(RetainedScene sc) {
+        if (sc.beIndexBuilt) {
+            return;
+        }
+        Long2ObjectOpenHashMap<SceneBeEntry> prev = sc.blockEntities;
+        Long2ObjectOpenHashMap<SceneBeEntry> next = null;
+        Long2IntOpenHashMap idx = sc.ensurePosIndex();
+        ObjectIterator<Long2IntMap.Entry> it = idx.long2IntEntrySet().fastIterator();
+        while (it.hasNext()) {
+            Long2IntMap.Entry e = it.next();
+            int i = e.getIntValue();
+            int sid = sc.stateIds[i];
+            if (sid <= 0) continue;
+            long pk = e.getLongKey();
+            SceneBeEntry old = prev != null ? prev.get(pk) : null;
+            if (old != null && old.stateId == sid) {
+                if (next == null) next = new Long2ObjectOpenHashMap<>();
+                next.put(pk, old);
+                continue;
+            }
+            BlockState state = Block.stateById(sid);
+            if (state == null || state.isAir() || !(state.getBlock() instanceof EntityBlock)) {
+                continue;
+            }
+            short x = sc.xs[i];
+            short y = sc.ys[i];
+            short z = sc.zs[i];
+            BlockEntity fresh = createFreshSceneBe(x, y, z, state);
+            if (fresh == null) continue;
+            if (next == null) next = new Long2ObjectOpenHashMap<>();
+            if (old != null && old.type == fresh.getType()) {
+                old.stateId = sid;
+                old.state = state;
+                old.cachedBe = old.nbt == null ? fresh : null;
+                old.cachedRegs = null;
+                next.put(pk, old);
+            } else {
+                next.put(pk, new SceneBeEntry(x, y, z, sid, state, fresh.getType(), fresh));
+            }
+        }
+        sc.blockEntities = next;
+        sc.beIndexBuilt = true;
+    }
+
+    /** Returns {@code true} when {@code (slot, sceneId)} currently contains at least one block entity block. */
+    static boolean sceneHasBlockEntities(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null || sc.count == 0) return false;
+            ensureBlockEntitiesBuiltLocked(sc);
+            return sc.blockEntities != null && !sc.blockEntities.isEmpty();
+        }
+    }
+
+    /** Returns the cached non-ticking {@link BlockEntity} at scene-local {@code (x, y, z)}, or {@code null}. */
+    static BlockEntity sceneBlockEntityAt(int slot, int sceneId, int x, int y, int z) {
+        if (x < Short.MIN_VALUE || x > Short.MAX_VALUE
+            || y < Short.MIN_VALUE || y > Short.MAX_VALUE
+            || z < Short.MIN_VALUE || z > Short.MAX_VALUE) {
+            return null;
+        }
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null || sc.blockEntities == null) return null;
+            SceneBeEntry e = sc.blockEntities.get(packLocalPos(x, y, z));
+            return e != null ? e.cachedBe : null;
+        }
+    }
+
+    /** Returns {@code true} when {@code (slot, sceneId)} has explicit custom NBT stored at {@code (x, y, z)}. */
+    static boolean sceneHasCustomBeNbt(int slot, int sceneId, int x, int y, int z) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null || sc.blockEntities == null) return false;
+            SceneBeEntry e = sc.blockEntities.get(packLocalPos(x, y, z));
+            return e != null && e.nbt != null;
+        }
+    }
+
+    /** Returns a snapshot of {@code (slot, sceneId)}'s non-ticking block entities for rendering, or {@code null}. */
+    static SceneBeSnapshot snapshotBlockEntities(int slot, int sceneId, HolderGetter.Provider registries) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null || sc.count == 0) return null;
+            ensureBlockEntitiesBuiltLocked(sc);
+            if (sc.blockEntities == null || sc.blockEntities.isEmpty()) {
+                return null;
+            }
+            SceneBeItem[] out = new SceneBeItem[sc.blockEntities.size()];
+            int n = 0;
+            for (SceneBeEntry e : sc.blockEntities.values()) {
+                BlockEntity be = e.cachedBe;
+                if (be == null || (e.nbt != null && registries != null && e.cachedRegs != registries)) {
+                    BlockEntity fresh = createFreshSceneBe(e.x, e.y, e.z, e.state);
+                    if (fresh == null) continue;
+                    if (e.nbt != null && registries != null) {
+                        try {
+                            ValueInput vi = TagValueInput.create(ProblemReporter.DISCARDING, registries, e.nbt);
+                            fresh.loadWithComponents(vi);
+                        } catch (RuntimeException ignored) {
+                            // Keep freshly placed default if a registry-dependent tag fails to decode.
+                        }
+                        e.cachedRegs = registries;
+                    }
+                    e.cachedBe = fresh;
+                    be = fresh;
+                }
+                out[n++] = new SceneBeItem(e.x, e.y, e.z, e.type, be);
+            }
+            if (n == 0) return null;
+            return new SceneBeSnapshot(sc.hasHome, sc.homeX, sc.homeY, sc.homeZ,
+                n == out.length ? out : Arrays.copyOf(out, n));
+        }
+    }
+
+    /** Clears all stored scene block-entity data and cached instances (for example on pack swap). */
+    static void clearAllBlockEntityData() {
+        synchronized (LOCK) {
+            for (RetainedScene sc : SCENES.values()) {
+                sc.blockEntities = null;
+                sc.beIndexBuilt = false;
+            }
+        }
+    }
+
+    // in: slot:u32@0, scene_id:u32@4, x:i32@8, y:i32@12, z:i32@16, nbt:u8[0..=65536]@20
+    static int syncBlockSceneBlockEntity(
+        HolderGetter.Provider registries,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        final int hdr = ClientVfxCodec.BLOCK_SCENE_BE_SYNC_HEADER_BYTES;
+        if (in == null || inLen < hdr || in.length < inLen || out == null || outCap < 1) {
+            return -1;
+        }
+        int nbtLen = inLen - hdr;
+        if (nbtLen > ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES) {
+            return replyBool(out, outCap, false);
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        int sceneId = HostCallCodec.getLe32(in, 4);
+        int x = HostCallCodec.getLe32(in, 8);
+        int y = HostCallCodec.getLe32(in, 12);
+        int z = HostCallCodec.getLe32(in, 16);
+        if (slot < 0 || sceneId == 0
+            || x < Short.MIN_VALUE || x > Short.MAX_VALUE
+            || y < Short.MIN_VALUE || y > Short.MAX_VALUE
+            || z < Short.MIN_VALUE || z > Short.MAX_VALUE) {
+            return replyBool(out, outCap, false);
+        }
+        CompoundTag parsed = null;
+        if (nbtLen > 0) {
+            parsed = parseSceneBeNbt(in, hdr, nbtLen);
+            if (parsed == null) {
+                return replyBool(out, outCap, false);
+            }
+        }
+        long posKey = packLocalPos(x, y, z);
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null) return replyBool(out, outCap, false);
+            int idx = sc.ensurePosIndex().get(posKey);
+            if (idx < 0) return replyBool(out, outCap, false);
+            int sid = sc.stateIds[idx];
+            if (sid <= 0) return replyBool(out, outCap, false);
+            BlockState state = Block.stateById(sid);
+            BlockEntity fresh = createFreshSceneBe(x, y, z, state);
+            if (fresh == null) return replyBool(out, outCap, false);
+            if (parsed != null) {
+                Optional<String> idOpt = parsed.getString("id");
+                if (idOpt.isPresent() && !idOpt.get().isEmpty()) {
+                    Identifier expected = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(fresh.getType());
+                    Identifier got = Identifier.tryParse(idOpt.get());
+                    if (expected == null || got == null || !expected.equals(got)) {
+                        return replyBool(out, outCap, false);
+                    }
+                }
+                parsed.remove("id");
+                parsed.remove("x");
+                parsed.remove("y");
+                parsed.remove("z");
+                if (registries != null) {
+                    try {
+                        ValueInput vi = TagValueInput.create(ProblemReporter.DISCARDING, registries, parsed);
+                        fresh.loadWithComponents(vi);
+                    } catch (RuntimeException e) {
+                        return replyBool(out, outCap, false);
+                    }
+                }
+            }
+            if (sc.blockEntities == null) {
+                sc.blockEntities = new Long2ObjectOpenHashMap<>();
+            }
+            SceneBeEntry entry = new SceneBeEntry((short) x, (short) y, (short) z, sid, state, fresh.getType(), fresh);
+            entry.nbt = parsed;
+            entry.cachedRegs = parsed != null ? registries : null;
+            sc.blockEntities.put(posKey, entry);
+            return replyBool(out, outCap, true);
+        }
     }
 
     // in: slot:u32@0, scene_id:u32@4, x:i32@8, y:i32@12, z:i32@16 (20 B)
@@ -660,6 +990,7 @@ final class Mc264BlockScene {
             sc.count = nc;
             sc.posIndex = null;
             sc.hasDuplicateCoords = false;
+            sc.beIndexBuilt = false;
             sc.recomputeBounds();
             sc.enqueueGpuClose();
             sc.dirty = true;
@@ -711,6 +1042,7 @@ final class Mc264BlockScene {
                 }
                 index.remove(posKey);
                 sc.count = last;
+                reconcileSceneBeAtLocked(sc, posKey, x, y, z, 0);
                 changed = true;
                 sc.markSectionDirtyForBlock(x, y, z);
             } else if (idx >= 0) {
@@ -724,6 +1056,7 @@ final class Mc264BlockScene {
                 }
                 sc.stateIds[idx] = newState;
                 sc.tints[idx] = newTint;
+                reconcileSceneBeAtLocked(sc, posKey, x, y, z, newState);
                 changed = true;
                 sc.markSectionDirtyForBlock(x, y, z);
             } else {
@@ -736,6 +1069,7 @@ final class Mc264BlockScene {
                 sc.tints[dst] = newTint;
                 index.put(posKey, dst);
                 sc.count = dst + 1;
+                reconcileSceneBeAtLocked(sc, posKey, x, y, z, newState);
                 if ((newTint & 0xFF) != 0 && !needRecomputeBounds) {
                     sc.expandBounds(x, y, z);
                 }
@@ -802,6 +1136,8 @@ final class Mc264BlockScene {
                 sc.homeX = 0;
                 sc.homeY = 0;
                 sc.homeZ = 0;
+                sc.blockEntities = null;
+                sc.beIndexBuilt = false;
             }
             sc.setData(keepFlags, count, xs, ys, zs, stateIds, tints);
             totalBlocks = totalBlocks - oldCount + count;

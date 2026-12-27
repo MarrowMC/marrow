@@ -1354,6 +1354,140 @@ public final class Mc264EntityInteractHookTest {
                     }
                 }
 
+                // #1441: BE_NBT_CLIENT_VIEW (Sign/Chest/CommandBlock) + Gpu.block_scene_block_entity
+                // strict NBT parsing, persistence across same-type SCENE_PATCH, and reset.
+                {
+                    var regs = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                        net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+                    // Chest with an item: getUpdateTag is empty -> extractClientViewTag returns null (0 B, no contents leak).
+                    net.minecraft.world.level.block.entity.ChestBlockEntity chest =
+                        new net.minecraft.world.level.block.entity.ChestBlockEntity(
+                            new net.minecraft.core.BlockPos(0, 64, 0),
+                            net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState());
+                    chest.setItem(0, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 64));
+                    check(Mc264BlockEntityNbt.extractClientViewTag(chest, regs) == null, "i1441: chest client view empty (no items leaked)");
+
+                    // CommandBlockEntity: always refused (null -> 0 B).
+                    net.minecraft.world.level.block.entity.CommandBlockEntity cmdBe =
+                        new net.minecraft.world.level.block.entity.CommandBlockEntity(
+                            new net.minecraft.core.BlockPos(0, 64, 1),
+                            net.minecraft.world.level.block.Blocks.COMMAND_BLOCK.defaultBlockState());
+                    cmdBe.getCommandBlock().setCommand("say secret");
+                    check(Mc264BlockEntityNbt.extractClientViewTag(cmdBe, regs) == null, "i1441: command block client view refused");
+
+                    // SignBlockEntity: returns non-empty update tag with sign text (no op rights needed).
+                    net.minecraft.world.level.block.entity.SignBlockEntity sign =
+                        new net.minecraft.world.level.block.entity.SignBlockEntity(
+                            new net.minecraft.core.BlockPos(0, 64, 2),
+                            net.minecraft.world.level.block.Blocks.OAK_SIGN.defaultBlockState());
+                    java.util.List<net.minecraft.network.chat.Component> signLines = java.util.List.of(net.minecraft.network.chat.Component.literal("Ahoy"), net.minecraft.network.chat.Component.empty(), net.minecraft.network.chat.Component.empty(), net.minecraft.network.chat.Component.empty());
+                    setField(sign, net.minecraft.world.level.block.entity.SignBlockEntity.class, "frontText", new net.minecraft.world.level.block.entity.SignText(signLines, signLines, net.minecraft.world.item.DyeColor.BLACK, false));
+                    net.minecraft.nbt.CompoundTag signTag = Mc264BlockEntityNbt.extractClientViewTag(sign, regs);
+                    check(signTag != null && !signTag.isEmpty(), "i1441: sign client view present");
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                    try (java.io.DataOutputStream dos = new java.io.DataOutputStream(baos)) {
+                        net.minecraft.nbt.NbtIo.write(signTag, dos);
+                    }
+                    byte[] signBytes = baos.toByteArray();
+
+                    // Strict NBT parsing: valid ok, trailing byte rejected, malformed rejected, depth > 64 rejected.
+                    check(Mc264BlockScene.parseSceneBeNbt(signBytes, 0, signBytes.length) != null, "i1441: valid sign NBT parsed");
+                    byte[] trailing = java.util.Arrays.copyOf(signBytes, signBytes.length + 1);
+                    check(Mc264BlockScene.parseSceneBeNbt(trailing, 0, trailing.length) == null, "i1441: trailing byte rejected");
+                    check(Mc264BlockScene.parseSceneBeNbt(new byte[] { 0x0A, 0x00 }, 0, 2) == null, "i1441: truncated NBT rejected");
+                    check(Mc264BlockScene.parseSceneBeNbt(new byte[65_537], 0, 65_537) == null, "i1441: oversized NBT rejected");
+                    java.io.ByteArrayOutputStream deep = new java.io.ByteArrayOutputStream();
+                    for (int d = 0; d < 70; d++) { deep.write(0x0A); deep.write(0); deep.write(0); }
+                    for (int d = 0; d < 70; d++) { deep.write(0x00); }
+                    byte[] deepBytes = deep.toByteArray();
+                    check(Mc264BlockScene.parseSceneBeNbt(deepBytes, 0, deepBytes.length) == null, "i1441: depth > 64 rejected");
+
+                    // Scene BE upsert, load, preserve on same BlockEntityType patch, clear on type change, reset on empty.
+                    Mc264BlockScene.reset();
+                    try {
+                        int oakSignId = net.minecraft.world.level.block.Block.getId(net.minecraft.world.level.block.Blocks.OAK_SIGN.defaultBlockState());
+                        int birchSignId = net.minecraft.world.level.block.Block.getId(net.minecraft.world.level.block.Blocks.BIRCH_SIGN.defaultBlockState());
+                        int chestId = net.minecraft.world.level.block.Block.getId(net.minecraft.world.level.block.Blocks.CHEST.defaultBlockState());
+                        int stoneId = net.minecraft.world.level.block.Block.getId(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
+
+                        byte[] up = new byte[24 + 2 * 16];
+                        byte[] out1 = new byte[1];
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 0, 1);
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 4, 9);
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 8, 0);
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 12, 2);
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 16, 0);
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 20, 2);
+                        // (0,0,0) = oak_sign, (1,0,0) = stone
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 24 + 8, oakSignId);
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 24 + 12, 0xFFFFFFFF);
+                        up[40] = 1;
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 40 + 8, stoneId);
+                        com.marrow.hostcore.HostCallCodec.putLe32(up, 40 + 12, 0xFFFFFFFF);
+                        checkEq(1, Mc264BlockScene.handleSyncCallUncheckedThread(
+                            com.marrow.hostcore.ClientVfxCodec.SYNC_OP_BLOCK_SCENE_UPSERT, up, up.length, out1, 1), "i1441: upsert rc");
+                        checkEq((byte) 1, out1[0], "i1441: upsert ok");
+
+                        byte[] beReq = new byte[20 + signBytes.length];
+                        com.marrow.hostcore.HostCallCodec.putLe32(beReq, 0, 1);
+                        com.marrow.hostcore.HostCallCodec.putLe32(beReq, 4, 9);
+                        System.arraycopy(signBytes, 0, beReq, 20, signBytes.length);
+                        checkEq(1, Mc264BlockScene.syncBlockSceneBlockEntity(regs, beReq, beReq.length, out1, 1), "i1441: set sign rc");
+                        checkEq((byte) 1, out1[0], "i1441: set sign ok");
+                        check(Mc264BlockScene.sceneHasCustomBeNbt(1, 9, 0, 0, 0), "i1441: custom NBT stored");
+                        net.minecraft.world.level.block.entity.BlockEntity stored = Mc264BlockScene.sceneBlockEntityAt(1, 9, 0, 0, 0);
+                        check(stored instanceof net.minecraft.world.level.block.entity.SignBlockEntity sbe
+                            && "Ahoy".equals(sbe.getText(net.minecraft.world.level.block.entity.SignTextSlot.FRONT).getMessages(false).get(0).getString()),
+                            "i1441: sign text loaded into scene BE");
+
+                        // Stone rejected; malformed NBT keeps prior valid sign NBT.
+                        com.marrow.hostcore.HostCallCodec.putLe32(beReq, 8, 1);
+                        Mc264BlockScene.syncBlockSceneBlockEntity(regs, beReq, beReq.length, out1, 1);
+                        checkEq((byte) 0, out1[0], "i1441: stone rejected");
+                        byte[] badReq = new byte[22];
+                        com.marrow.hostcore.HostCallCodec.putLe32(badReq, 0, 1);
+                        com.marrow.hostcore.HostCallCodec.putLe32(badReq, 4, 9);
+                        badReq[20] = 0x0A;
+                        Mc264BlockScene.syncBlockSceneBlockEntity(regs, badReq, badReq.length, out1, 1);
+                        checkEq((byte) 0, out1[0], "i1441: bad NBT rejected");
+                        check(Mc264BlockScene.sceneHasCustomBeNbt(1, 9, 0, 0, 0), "i1441: prior valid NBT preserved");
+
+                        // Patch oak_sign -> birch_sign (same BlockEntityType.SIGN) keeps NBT!
+                        byte[] patch = new byte[24 + 16];
+                        com.marrow.hostcore.HostCallCodec.putLe32(patch, 0, 1);
+                        com.marrow.hostcore.HostCallCodec.putLe32(patch, 4, 9);
+                        com.marrow.hostcore.HostCallCodec.putLe32(patch, 8, com.marrow.hostcore.ClientVfxCodec.SCENE_PATCH);
+                        com.marrow.hostcore.HostCallCodec.putLe32(patch, 12, 1);
+                        com.marrow.hostcore.HostCallCodec.putLe32(patch, 20, 1);
+                        com.marrow.hostcore.HostCallCodec.putLe32(patch, 24 + 8, birchSignId);
+                        com.marrow.hostcore.HostCallCodec.putLe32(patch, 24 + 12, 0xFFFFFFFF);
+                        Mc264BlockScene.handleSyncCallUncheckedThread(
+                            com.marrow.hostcore.ClientVfxCodec.SYNC_OP_BLOCK_SCENE_UPSERT, patch, patch.length, out1, 1);
+                        check(Mc264BlockScene.sceneHasCustomBeNbt(1, 9, 0, 0, 0), "i1441: same BE type keeps NBT");
+                        var snap = Mc264BlockScene.snapshotBlockEntities(1, 9, regs);
+                        check(snap != null && snap.entries().length == 1
+                            && snap.entries()[0].be() instanceof net.minecraft.world.level.block.entity.SignBlockEntity sbe2
+                            && "Ahoy".equals(sbe2.getText(net.minecraft.world.level.block.entity.SignTextSlot.FRONT).getMessages(false).get(0).getString()),
+                            "i1441: birch sign kept Ahoy text");
+
+                        // Patch birch_sign -> chest (different BlockEntityType) clears custom NBT.
+                        com.marrow.hostcore.HostCallCodec.putLe32(patch, 24 + 8, chestId);
+                        Mc264BlockScene.handleSyncCallUncheckedThread(
+                            com.marrow.hostcore.ClientVfxCodec.SYNC_OP_BLOCK_SCENE_UPSERT, patch, patch.length, out1, 1);
+                        check(!Mc264BlockScene.sceneHasCustomBeNbt(1, 9, 0, 0, 0), "i1441: different BE type clears NBT");
+                        check(Mc264BlockScene.sceneHasBlockEntities(1, 9), "i1441: chest still tracked as default BE");
+
+                        // Empty NBT resets to default.
+                        byte[] rst = new byte[20];
+                        com.marrow.hostcore.HostCallCodec.putLe32(rst, 0, 1);
+                        com.marrow.hostcore.HostCallCodec.putLe32(rst, 4, 9);
+                        Mc264BlockScene.syncBlockSceneBlockEntity(regs, rst, rst.length, out1, 1);
+                        checkEq((byte) 1, out1[0], "i1441: empty NBT reset ok");
+                    } finally {
+                        Mc264BlockScene.reset();
+                    }
+                }
+
                 // #1051: client-only ENTITY_FLAG_INVISIBLE_TO_LOCAL, ENTITY_FLAG_NAME_TAG_HIDDEN,
                 // and HUD_BAR_FLAG_BELOW_NAME (DisplaySlot.BELOW_NAME).
                 int clientOnlyMask = Mc264EntityInspect.ENTITY_FLAG_INVISIBLE_TO_LOCAL

@@ -3874,6 +3874,17 @@ pub shareable service Gpu {
     /// `Gpu.block_scene_draw_posed` are sampled from that origin. Marks the scene's posed sections
     /// dirty when the rounded origin changes. Returns `false` for an unknown scene. Client-only.
     fn block_scene_home(scene_id: u32, x: i32, y: i32, z: i32) -> bool
+    /// Sets or resets the block-entity NBT at scene-local `(x, y, z)` inside `scene_id`.
+    ///
+    /// `nbt` is uncompressed binary NBT with a named root, at most `BLOCK_SCENE_BE_NBT_MAX_BYTES`
+    /// (`65,536`) bytes and depth `64`, as returned by `WorldRead.block_entity_nbt` with
+    /// `BE_NBT_CLIENT_VIEW`. An empty slice resets the block entity to a freshly placed default.
+    /// Data persists while the block at `(x, y, z)` keeps the same `BlockEntityType`, and is
+    /// cleared on `SCENE_PATCH` removal or type change, full-scene replace, scene free, slot clear,
+    /// pack swap, client close, and uninstall. Scene block entities never tick. Returns `false` for
+    /// an unknown scene, a position without a block entity, or oversized/malformed NBT (without
+    /// dropping prior valid data). Client-only.
+    fn block_scene_block_entity(scene_id: u32, x: i32, y: i32, z: i32, nbt: [u8]) -> bool
     /// Frees one retained `block_scene` owned by the calling mod slot (or all scenes owned by this mod
     /// slot when `scene_id == 0`). Returns `true` if at least one scene was removed. Client-only.
     fn block_scene_free(scene_id: u32) -> bool
@@ -5240,7 +5251,9 @@ pub shareable service WorldRead {
     /// (`NbtIo.write`, capped at `BE_NBT_MAX_BYTES = 2 MiB`) into `out`, returning total byte length
     /// (pass an empty `out` to probe). `BE_NBT_INCLUDE_COMPONENTS` uses `saveWithoutMetadata`;
     /// otherwise `saveCustomOnly`. Server-only; fails closed on `onlyOpCanSetNbt()` unless
-    /// `BE_NBT_ALLOW_OPERATOR` is set and the caller holds `.Host`. Returns `-1` (missing/unloaded/denied),
+    /// `BE_NBT_ALLOW_OPERATOR` is set and the caller holds `.Host`. Pass `BE_NBT_CLIENT_VIEW` alone to
+    /// read only `BlockEntity.getUpdateTag` (sign text, banner patterns, never container contents or
+    /// command-block commands) without `.Host`; returns `0` when empty. Returns `-1` (missing/unloaded/denied),
     /// `-2` (oversized), or `-3` (changed mid-chunk).
     fn block_entity_nbt(dim: i32, x: i32, y: i32, z: i32, flags: u32, mut out: [u8]) -> i64
     /// Checks `state.canSurvive(level, pos)` and `EnvironmentAttributes.WATER_EVAPORATES` at

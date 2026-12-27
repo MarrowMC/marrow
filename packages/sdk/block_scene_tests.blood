@@ -161,7 +161,7 @@ test "block_scene_pose_codec_home_and_sim_host" {
     assert BLOCK_SCENE_MAX_TOTAL_SCENES == 4096u64
     assert BLOCK_SCENE_MAX_POSED_PER_FRAME == 4096u64
     assert BLOCK_SCENE_POSE_BYTES == 80u64
-    assert SCENE_POSE_FLAGS_MASK == 0x0Fu32
+    assert SCENE_POSE_FLAGS_MASK == 0x1Fu32
 
     assert block_scene_floor_home(0i32) == 0i32
     assert block_scene_floor_home(15i32) == 0i32
@@ -188,7 +188,8 @@ test "block_scene_pose_codec_home_and_sim_host" {
     assert decode_block_scene_pose(buf, 0u64) == .Some(p)
 
     // Invalid poses: unknown bit, ANCHOR_TURN without ANCHORED, null anchor, non-unit quat, bad scale, NaN.
-    let b1: BlockScenePose = p; b1.flags = 1u32 << 4u32; assert !block_scene_pose_valid(b1)
+    let b1_ok: BlockScenePose = p; b1_ok.flags = SCENE_POSE_NO_BLOCK_ENTITIES; assert block_scene_pose_valid(b1_ok)
+    let b1: BlockScenePose = p; b1.flags = 1u32 << 5u32; assert !block_scene_pose_valid(b1)
     let b2: BlockScenePose = p; b2.flags = SCENE_POSE_ANCHOR_TURN; assert !block_scene_pose_valid(b2)
     let b3: BlockScenePose = p; b3.anchor = ai.EntityId.null(); assert !block_scene_pose_valid(b3)
     let b4: BlockScenePose = p; b4.rot = [0.0f32, 0.0f32, 0.0f32, 1.02f32]; assert !block_scene_pose_valid(b4)
@@ -229,4 +230,69 @@ test "block_scene_pose_codec_home_and_sim_host" {
     assert st.scenes[0u64].has_home
     assert sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 2u64, 0u32)
     assert !st.scenes[0u64].has_home
+}
+test "issue_1441_sim_block_scene_block_entity_and_be_nbt_client_view" {
+    assert BE_NBT_CLIENT_VIEW == (1u32 << 2u32)
+    assert be_nbt_read_flags_valid(0u32)
+    assert be_nbt_read_flags_valid(BE_NBT_INCLUDE_COMPONENTS | BE_NBT_ALLOW_OPERATOR)
+    assert be_nbt_read_flags_valid(BE_NBT_CLIENT_VIEW)
+    assert !be_nbt_read_flags_valid(BE_NBT_CLIENT_VIEW | BE_NBT_INCLUDE_COMPONENTS)
+    assert !be_nbt_read_flags_valid(BE_NBT_CLIENT_VIEW | BE_NBT_ALLOW_OPERATOR)
+    assert !be_nbt_read_flags_valid(8u32)
+    assert !be_nbt_flags_valid(BE_NBT_CLIENT_VIEW)
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let tag: [u8; 4] = [0x0Au8, 0x00u8, 0x00u8, 0x00u8]
+    let bad_tag: [u8; 4] = [0x01u8, 0x00u8, 0x00u8, 0x00u8]
+    let empty: [u8; 0] = []
+
+    // Register state 10 & 11 as same BE type (sign), 20 as different BE type (chest), 30 as non-BE.
+    sim_block_scene_register_be_state(s, 10u32, 1u32)
+    sim_block_scene_register_be_state(s, 11u32, 1u32)
+    sim_block_scene_register_be_state(s, 20u32, 2u32)
+
+    provide { SimHost(s) } {
+        assert !Gpu.block_scene_block_entity(1u32, 0i32, 0i32, 0i32, tag)
+        let b0: [SceneBlock; 2] = [
+            SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 10u32, tint_rgba: 0xFFFF_FFFFu32 },
+            SceneBlock { x: 1i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 30u32, tint_rgba: 0xFFFF_FFFFu32 },
+        ]
+        assert Gpu.block_scene_upsert(1u32, b0, 0u32)
+        // Non-BE block rejected; missing coord rejected.
+        assert !Gpu.block_scene_block_entity(1u32, 1i32, 0i32, 0i32, tag)
+        assert !Gpu.block_scene_block_entity(1u32, 5i32, 0i32, 0i32, tag)
+        // Valid NBT stored; malformed/oversized rejected without dropping prior valid data.
+        assert Gpu.block_scene_block_entity(1u32, 0i32, 0i32, 0i32, tag)
+        assert !Gpu.block_scene_block_entity(1u32, 0i32, 0i32, 0i32, bad_tag)
+        let big: Vec<u8> = Vec.filled<u8>(BLOCK_SCENE_BE_NBT_MAX_BYTES + 1u64, 0u8)
+        assert !Gpu.block_scene_block_entity(1u32, 0i32, 0i32, 0i32, big.view_of())
+        assert sim_block_scene_block_entity_get(s, 0u32, 1u32, 0i16, 0i16, 0i16) is .Some(_)
+
+        // SCENE_PATCH to same BE type (10 -> 11) keeps NBT; to different BE type (11 -> 20) clears it.
+        let p_same: [SceneBlock; 1] = [SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 11u32, tint_rgba: 0xFFFF_FFFFu32 }]
+        assert Gpu.block_scene_upsert(1u32, p_same, SCENE_PATCH)
+        assert sim_block_scene_block_entity_get(s, 0u32, 1u32, 0i16, 0i16, 0i16) is .Some(_)
+        let p_diff: [SceneBlock; 1] = [SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 20u32, tint_rgba: 0xFFFF_FFFFu32 }]
+        assert Gpu.block_scene_upsert(1u32, p_diff, SCENE_PATCH)
+        assert sim_block_scene_block_entity_get(s, 0u32, 1u32, 0i16, 0i16, 0i16) is .None
+
+        // Empty slice resets stored NBT.
+        assert Gpu.block_scene_block_entity(1u32, 0i32, 0i32, 0i32, tag)
+        assert Gpu.block_scene_block_entity(1u32, 0i32, 0i32, 0i32, empty)
+        assert sim_block_scene_block_entity_get(s, 0u32, 1u32, 0i16, 0i16, 0i16) is .None
+
+        // BE_NBT_CLIENT_VIEW in SimHost: never leaks full saved NBT; rejects combined flags & writes.
+        assert WorldWrite.set_block_entity_nbt(0i32, 2i32, 64i32, 2i32, 0u32, tag)
+        assert !WorldWrite.set_block_entity_nbt(0i32, 2i32, 64i32, 2i32, BE_NBT_CLIENT_VIEW, tag)
+        let out: [u8; 16] = [0u8; 16]
+        assert WorldRead.block_entity_nbt(0i32, 2i32, 64i32, 2i32, BE_NBT_CLIENT_VIEW, mut out) == 0i64
+        assert WorldRead.block_entity_nbt(0i32, 2i32, 64i32, 2i32, BE_NBT_CLIENT_VIEW | BE_NBT_ALLOW_OPERATOR, mut out) == BE_NBT_ERR_UNAVAILABLE
+    }
+    sim_set_block_entity_client_view_nbt(s, 0i32, 2i32, 64i32, 2i32, tag)
+    provide { SimHost(s) } {
+        let out: [u8; 16] = [0u8; 16]
+        assert WorldRead.block_entity_nbt(0i32, 2i32, 64i32, 2i32, BE_NBT_CLIENT_VIEW, mut out) == 4i64
+        assert out[0u64] == 0x0Au8
+    }
 }

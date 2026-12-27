@@ -42,7 +42,7 @@ public final class Mc264BlockSceneTest {
             check(!ClientVfxCodec.isCommonSyncOp(op), "!isCommonSyncOp " + op);
         }
         check(!ClientVfxCodec.isClientSyncOp(413), "!isClientSyncOp 413");
-        check(!ClientVfxCodec.isClientSyncOp(441), "!isClientSyncOp 441");
+        check(!ClientVfxCodec.isClientSyncOp(442), "!isClientSyncOp 442");
         check(ClientVfxCodec.isValidWorldBlockFlags(
             ClientVfxCodec.WORLD_BLOCK_FULLBRIGHT | ClientVfxCodec.WORLD_BLOCK_CLIP_UV_ADJUST | ClientVfxCodec.WORLD_BLOCK_GRAYSCALE),
             "valid world block flags");
@@ -407,7 +407,16 @@ public final class Mc264BlockSceneTest {
                 ClientVfxCodec.SCENE_POSE_PREPARE | ClientVfxCodec.SCENE_POSE_NO_SHADOW, 0L), "prepare|no_shadow ok");
             check(ClientVfxCodec.isValidScenePoseFlags(
                 ClientVfxCodec.SCENE_POSE_ANCHORED | ClientVfxCodec.SCENE_POSE_ANCHOR_TURN, (1L << 32) | 5L), "anchored+turn ok");
-            check(!ClientVfxCodec.isValidScenePoseFlags(1 << 4, 0L), "reserved bit 4 rejected");
+            check(ClientVfxCodec.isValidScenePoseFlags(ClientVfxCodec.SCENE_POSE_NO_BLOCK_ENTITIES, 0L), "no_block_entities bit 4 ok");
+            check(!ClientVfxCodec.isValidScenePoseFlags(1 << 5, 0L), "reserved bit 5 rejected");
+            check(!ClientVfxCodec.isValidScenePoseFlags(1 << 6, 0L), "reserved bit 6 rejected");
+            check(ClientVfxCodec.isClientSyncOp(441) && !ClientVfxCodec.isCommonSyncOp(441), "441 client sync op");
+            check(Mc264BlockScene.syncBlockSceneBlockEntity(null, new byte[19], 19, new byte[1], 1) == -1, "scene BE short hdr");
+            byte[] beOut = new byte[1];
+            byte[] beUnknown = new byte[20];
+            HostCallCodec.putLe32(beUnknown, 0, 1);
+            HostCallCodec.putLe32(beUnknown, 4, 999);
+            check(Mc264BlockScene.syncBlockSceneBlockEntity(null, beUnknown, 20, beOut, 1) == 1 && beOut[0] == 0, "scene BE unknown scene");
             check(!ClientVfxCodec.isValidScenePoseFlags(ClientVfxCodec.SCENE_POSE_ANCHOR_TURN, (1L << 32) | 5L),
                 "anchor_turn without anchored rejected");
             check(!ClientVfxCodec.isValidScenePoseFlags(ClientVfxCodec.SCENE_POSE_ANCHORED, 0L),

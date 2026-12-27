@@ -2126,6 +2126,13 @@ priv fn mock_dispatch(
             wire.put_u32_le(mut out, 0u64, cnt)
             mock_finish(lm, 4u64)
         },
+        0x0669u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() < BLOCK_SCENE_BE_REQ_HDR_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let sid: u32 = wire.get_u32_le(in_bytes, 0u64)
+            out[0u64] = if sid == 7u32 { 1u8 } else { 0u8 }
+            mock_finish(lm, 1u64)
+        },
         0x08BCu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -11984,4 +11991,38 @@ test "issue_1492_bmod_game_rules_codec_and_sim_host" {
     }
     assert sim_game_rule_defaults(sh).len() == 1u64
     assert sim_eval_game_rule_default(sh, keep_inv) == .Some("true")
+}
+
+test "issue_1441_bmod_block_scene_block_entity_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_gpu: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let tag: [u8; 4] = [0x0Au8, 0x00u8, 0x00u8, 0x00u8]
+    let empty: [u8; 0] = []
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx_gpu) } {
+            assert Gpu.block_scene_block_entity(7u32, -2i32, 3i32, 4i32, tag)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_BLOCK_ENTITY)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 20u64
+            assert wire.get_u32_le(req.view_of(), 0u64) == 7u32
+            assert wire.get_i32_le(req.view_of(), 4u64) == -2i32
+            assert req[16u64] == 0x0Au8
+            assert Gpu.block_scene_block_entity(7u32, 0i32, 0i32, 0i32, empty)
+            assert mock_last_req(s).len() == 16u64
+            assert !Gpu.block_scene_block_entity(8u32, 0i32, 0i32, 0i32, tag)
+
+            let b0: u64 = mock_call_count(s)
+            assert !Gpu.block_scene_block_entity(0u32, 0i32, 0i32, 0i32, tag)
+            let big: Vec<u8> = Vec.filled<u8>(BLOCK_SCENE_BE_NBT_MAX_BYTES + 1u64, 0u8)
+            assert !Gpu.block_scene_block_entity(7u32, 0i32, 0i32, 0i32, big.view_of())
+            assert mock_call_count(s) == b0
+        }
+        let b1: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_wr) } {
+            assert !Gpu.block_scene_block_entity(7u32, 0i32, 0i32, 0i32, tag)
+        }
+        assert mock_call_count(s) == b1
+    }
 }

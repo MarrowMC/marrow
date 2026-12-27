@@ -1769,7 +1769,7 @@ public final class Mc264PosedBlockScene {
 
         drainCompletedBuilds(device, encoder);
 
-        if (!hasActivePoses || !isAvailable(mc) || arenaBuffer == null) return;
+        if (!hasActivePoses || !isAvailable(mc)) return;
         CameraRenderState cam = levelRenderState != null ? levelRenderState.cameraRenderState : null;
         if (cam == null || cam.pos == null) return;
         Vec3 camPos = cam.pos;
@@ -1809,7 +1809,13 @@ public final class Mc264PosedBlockScene {
 
                 long key = Mc264BlockScene.sceneKey(cmd.slot(), cmd.sceneId());
                 PosedSceneState st = SCENE_STATES.get(key);
-                if (st == null || st.readySections.isEmpty() || st.snapshot == null || !st.snapshot.hasBounds) {
+                if (st == null || st.snapshot == null || !st.snapshot.hasBounds) {
+                    continue;
+                }
+                boolean hasTerrain = arenaBuffer != null && !st.readySections.isEmpty();
+                boolean hasBe = (cmd.flags() & ClientVfxCodec.SCENE_POSE_NO_BLOCK_ENTITIES) == 0
+                    && Mc264BlockScene.sceneHasBlockEntities(cmd.slot(), cmd.sceneId());
+                if (!hasTerrain && !hasBe) {
                     continue;
                 }
 
@@ -1889,6 +1895,9 @@ public final class Mc264PosedBlockScene {
                     ));
                 }
 
+                if (!hasTerrain) {
+                    continue;
+                }
                 boolean fading = tintAlpha < 255;
                 double secRadius = SECTION_BOUND_RADIUS * sc;
                 double secMaxD = maxRenderDist + secRadius;
@@ -2509,6 +2518,182 @@ public final class Mc264PosedBlockScene {
         return Collections.unmodifiableList(RESOLVED_POSES);
     }
 
+    private static boolean warnedBeRenderFail;
+
+    /**
+     * Submits block entities for every active, frustum-visible posed scene in
+     * {@link #currentFramePoses()} (skipping {@link ClientVfxCodec#SCENE_POSE_NO_BLOCK_ENTITIES}
+     * and {@link ClientVfxCodec#SCENE_POSE_PREPARE}). Called from
+     * {@link Mc264Adapter#onSubmitEntities} inside {@code LevelRenderer.submitFeatures} before
+     * features are prepared.
+     *
+     * <p>When the same mod slot hid the real block at {@code home + (x, y, z)} via
+     * {@link Mc264HiddenBlocks#isHiddenBySlot} and its {@code BlockEntityType} matches, the live
+     * {@link ClientLevel} block entity is rendered in place of the scene's non-ticking copy so
+     * animations such as opening chest lids continue while moving.
+     */
+    static void submitBlockEntities(
+        Minecraft mc,
+        LevelRenderState levelState,
+        net.minecraft.client.renderer.SubmitNodeCollector collector
+    ) {
+        if (!hasActivePoses || mc == null || levelState == null || collector == null) {
+            return;
+        }
+        // submitFeatures runs before prepareChunkRenders in LevelRenderer.renderLevel;
+        // prepareFrame is idempotent per frame and populates currentFramePoses().
+        prepareFrame(levelState);
+        List<ResolvedPose> poses = currentFramePoses();
+        if (poses.isEmpty()) {
+            return;
+        }
+        ClientLevel level = mc.level;
+        net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher disp = mc.getBlockEntityRenderDispatcher();
+        CameraRenderState cam = levelState.cameraRenderState;
+        if (level == null || disp == null || cam == null || cam.pos == null) {
+            return;
+        }
+        Vec3 camPos = cam.pos;
+        Frustum frustum = cam.cullFrustum;
+        int dim = Mc264Adapter.dimensionId(level);
+        float partialTick = mc.getDeltaTracker() != null
+            ? mc.getDeltaTracker().getGameTimeDeltaPartialTick(false)
+            : 0.0f;
+        boolean anyHidden = Mc264HiddenBlocks.hasAnyHidden();
+        com.mojang.blaze3d.vertex.PoseStack poseStack = null;
+        BlockPos.MutableBlockPos mpos = null;
+        org.joml.Quaternionf quat = null;
+        int drawn = 0;
+        final int cap = ClientVfxCodec.BLOCK_SCENE_BE_MAX_PER_FRAME;
+
+        for (int pi = 0; pi < poses.size() && drawn < cap; pi++) {
+            ResolvedPose pose = poses.get(pi);
+            if ((pose.flags() & (ClientVfxCodec.SCENE_POSE_NO_BLOCK_ENTITIES | ClientVfxCodec.SCENE_POSE_PREPARE)) != 0) {
+                continue;
+            }
+            float scale = pose.scale();
+            if (scale <= 0.0f || (pose.tintRgba() & 0xFF) == 0) {
+                continue;
+            }
+            Mc264BlockScene.SceneBeSnapshot snap =
+                Mc264BlockScene.snapshotBlockEntities(pose.slot(), pose.sceneId(), level.registryAccess());
+            if (snap == null || snap.entries().length == 0) {
+                continue;
+            }
+            if (poseStack == null) {
+                poseStack = new com.mojang.blaze3d.vertex.PoseStack();
+                mpos = new BlockPos.MutableBlockPos();
+                quat = new org.joml.Quaternionf();
+            }
+            double qx = pose.qx(), qy = pose.qy(), qz = pose.qz(), qw = pose.qw();
+            quat.set((float) qx, (float) qy, (float) qz, (float) qw);
+            double r00 = 1.0 - 2.0 * (qy * qy + qz * qz);
+            double r01 = 2.0 * (qx * qy - qz * qw);
+            double r02 = 2.0 * (qx * qz + qy * qw);
+            double r10 = 2.0 * (qx * qy + qz * qw);
+            double r11 = 1.0 - 2.0 * (qx * qx + qz * qz);
+            double r12 = 2.0 * (qy * qz - qx * qw);
+            double r20 = 2.0 * (qx * qz - qy * qw);
+            double r21 = 2.0 * (qy * qz + qx * qw);
+            double r22 = 1.0 - 2.0 * (qx * qx + qy * qy);
+            boolean canReuseLive = anyHidden && snap.hasHome();
+            double sc = scale;
+            double rad = 1.75 * sc;
+            double scaleDist = Math.max(1.0, sc);
+
+            for (Mc264BlockScene.SceneBeItem item : snap.entries()) {
+                if (drawn >= cap) break;
+                double ox = item.x() - pose.pivotX();
+                double oy = item.y() - pose.pivotY();
+                double oz = item.z() - pose.pivotZ();
+                double cx = ox + 0.5;
+                double cy = oy + 0.5;
+                double cz = oz + 0.5;
+                double wcx = pose.worldX() + (r00 * cx + r01 * cy + r02 * cz) * sc;
+                double wcy = pose.worldY() + (r10 * cx + r11 * cy + r12 * cz) * sc;
+                double wcz = pose.worldZ() + (r20 * cx + r21 * cy + r22 * cz) * sc;
+
+                BlockEntity be = item.be();
+                if (canReuseLive) {
+                    int hx = snap.homeX() + item.x();
+                    int hy = snap.homeY() + item.y();
+                    int hz = snap.homeZ() + item.z();
+                    if (Mc264HiddenBlocks.isHiddenBySlot(pose.slot(), dim, hx, hy, hz)) {
+                        BlockEntity live = level.getBlockEntity(mpos.set(hx, hy, hz));
+                        if (live != null && !live.isRemoved() && live.getType() == item.type()) {
+                            be = live;
+                        }
+                    }
+                }
+                if (be == null) continue;
+                var renderer = disp.getRenderer(be);
+                if (renderer == null) continue;
+                if (!renderer.shouldRenderOffScreen()) {
+                    double vd = renderer.getViewDistance() * scaleDist;
+                    double dx = wcx - camPos.x;
+                    double dy = wcy - camPos.y;
+                    double dz = wcz - camPos.z;
+                    if (dx * dx + dy * dy + dz * dz > vd * vd) continue;
+                    if (frustum != null && !frustum.isVisible(new AABB(
+                        wcx - rad, wcy - rad, wcz - rad, wcx + rad, wcy + rad, wcz + rad))) {
+                        continue;
+                    }
+                }
+                int light = net.minecraft.util.LightCoordsUtil.getLightCoords(
+                    level, mpos.set(Mth.floor(wcx), Mth.floor(wcy), Mth.floor(wcz)));
+                double wox = pose.worldX() + (r00 * ox + r01 * oy + r02 * oz) * sc;
+                double woy = pose.worldY() + (r10 * ox + r11 * oy + r12 * oz) * sc;
+                double woz = pose.worldZ() + (r20 * ox + r21 * oy + r22 * oz) * sc;
+                if (submitSingleSceneBe(renderer, be, partialTick, camPos, light,
+                    wox - camPos.x, woy - camPos.y, woz - camPos.z, quat, scale,
+                    poseStack, collector, cam)) {
+                    drawn++;
+                }
+            }
+        }
+    }
+
+    private static <E extends BlockEntity, S extends net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState>
+    boolean submitSingleSceneBe(
+        net.minecraft.client.renderer.blockentity.BlockEntityRenderer<E, S> renderer,
+        E be,
+        float partialTick,
+        Vec3 camPos,
+        int lightCoords,
+        double tx, double ty, double tz,
+        org.joml.Quaternionf quat,
+        float scale,
+        com.mojang.blaze3d.vertex.PoseStack poseStack,
+        net.minecraft.client.renderer.SubmitNodeCollector collector,
+        CameraRenderState cam
+    ) {
+        try {
+            S rs = renderer.createRenderState();
+            renderer.extractRenderState(be, rs, partialTick, camPos, null);
+            rs.lightCoords = lightCoords;
+            poseStack.pushPose();
+            try {
+                poseStack.translate(tx, ty, tz);
+                poseStack.rotate(quat);
+                if (scale != 1.0f) {
+                    poseStack.scale(scale, scale, scale);
+                }
+                // Call renderer.submit directly so Mc264BlockEntityPose's hidden-block guard does
+                // not suppress a reused live BlockEntity at home + (x, y, z).
+                renderer.submit(rs, poseStack, collector, cam);
+            } finally {
+                poseStack.popPose();
+            }
+            return true;
+        } catch (RuntimeException ex) {
+            if (!warnedBeRenderFail) {
+                warnedBeRenderFail = true;
+                System.err.println("[Marrow] WARN: SCENE_BE_RENDER_FAIL: " + ex);
+            }
+            return false;
+        }
+    }
+
     /** Returns an unmodifiable view of this frame's shadow-eligible posed sections (populated when a native Look is active). */
     public static List<ShadowSection> currentShadowSections() {
         return Collections.unmodifiableList(SHADOW_SECTIONS);
@@ -2618,6 +2803,7 @@ public final class Mc264PosedBlockScene {
             warnedCompileFail = false;
             warnedArenaFull = false;
             warnedBakeFail = false;
+            warnedBeRenderFail = false;
             pipelineCompileFailed = false;
             lastFrameNanos = 0L;
         }

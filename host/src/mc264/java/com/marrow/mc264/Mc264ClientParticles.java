@@ -939,7 +939,8 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES -> Mc264EntityGlow.syncEntityHitboxes(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET -> Mc264TooltipBridge.OffsetState.syncSet(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED,
-                 ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);
+                 ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME,
+                 ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);
             default -> -1;
         };
     }

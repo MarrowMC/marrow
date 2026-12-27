@@ -657,6 +657,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_HOME"), "block_scene_home must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME), "block_scene_home routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME), "block_scene_home not common");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY"), "block_scene_block_entity must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY), "block_scene_block_entity routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY), "block_scene_block_entity not common");
         check(!typedCalls.isEmpty(), "expected typed rt_host_sync_call_{read,mut} call sites");
         for (TypedSyncCall tc : typedCalls) {
             if ("read".equals(tc.kind())) {

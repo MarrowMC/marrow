@@ -128,6 +128,16 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_ENTITY_TEXTURE_SET = 439;
     /** Set or clear one mod slot's client-side extra model layers on a living entity ({@code Gpu.entity_layers_set}). */
     public static final int SYNC_OP_ENTITY_LAYERS_SET = 440;
+    /** Set or reset one block entity's NBT inside a retained block scene ({@code Gpu.block_scene_block_entity}). */
+    public static final int SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY = 441;
+    /** Fixed header byte size of a {@link #SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY} request ({@code slot: u32, scene_id: u32, x/y/z: i32}). */
+    public static final int BLOCK_SCENE_BE_SYNC_HEADER_BYTES = 20;
+    /** Maximum uncompressed binary NBT payload size for {@link #SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY}. */
+    public static final int BLOCK_SCENE_BE_NBT_MAX_BYTES = 65_536;
+    /** Maximum NBT nesting depth for {@link #SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY}. */
+    public static final int BLOCK_SCENE_BE_NBT_MAX_DEPTH = 64;
+    /** Maximum posed-scene block entities submitted per rendered frame across all scenes. */
+    public static final int BLOCK_SCENE_BE_MAX_PER_FRAME = 4096;
     /** Header byte size of {@link #SYNC_OP_ENTITY_TEXTURE_SET} ({@code entity: u64, slot: u32, tex_len: u16, reserved: u16}). */
     public static final int ENTITY_TEXTURE_SET_SYNC_HDR_BYTES = 16;
     /** Header byte size of {@link #SYNC_OP_ENTITY_LAYERS_SET} ({@code entity: u64, slot: u32, count: u8, reserved: u8[3]}). */
@@ -211,7 +221,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_LAYERS_SET);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */
@@ -565,9 +575,12 @@ public final class ClientVfxCodec {
     public static final int SCENE_POSE_ANCHORED = 1 << 1;
     public static final int SCENE_POSE_ANCHOR_TURN = 1 << 2;
     public static final int SCENE_POSE_NO_SHADOW = 1 << 3;
-    /** Bits 4..31 are reserved for follow-up moving-block features and rejected fail-closed. */
+    /** Skip drawing block entities for this {@code BlockScenePose} (bits 5..6 reserved). */
+    public static final int SCENE_POSE_NO_BLOCK_ENTITIES = 1 << 4;
+    /** Bits 5..31 are reserved for follow-up moving-block features and rejected fail-closed. */
     public static final int SCENE_POSE_FLAGS_MASK =
-        SCENE_POSE_PREPARE | SCENE_POSE_ANCHORED | SCENE_POSE_ANCHOR_TURN | SCENE_POSE_NO_SHADOW;
+        SCENE_POSE_PREPARE | SCENE_POSE_ANCHORED | SCENE_POSE_ANCHOR_TURN | SCENE_POSE_NO_SHADOW
+            | SCENE_POSE_NO_BLOCK_ENTITIES;
     public static final int UI_BLOCK_SCENE_MAX_PER_FRAME = 16;
     public static final int UI_BLOCK_SCENE_MAX_DIM = 512;
     public static final float UI_BLOCK_SCENE_MIN_ZOOM = 0.05f;

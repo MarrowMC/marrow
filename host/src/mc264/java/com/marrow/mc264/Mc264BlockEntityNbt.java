@@ -247,6 +247,22 @@ public final class Mc264BlockEntityNbt {
         return 16;
     }
 
+    /**
+     * Returns {@code be.getUpdateTag(registries)} for {@link HostCallCodec#BE_NBT_CLIENT_VIEW},
+     * or {@code null} when empty or when {@code be} is a {@code CommandBlockEntity} / carries a
+     * {@code Command} tag so operator-only command text is never exposed.
+     */
+    static CompoundTag extractClientViewTag(BlockEntity be, net.minecraft.core.HolderGetter.Provider registries) {
+        if (be == null || be instanceof net.minecraft.world.level.block.entity.CommandBlockEntity) {
+            return null;
+        }
+        CompoundTag tag = be.getUpdateTag(registries);
+        if (tag == null || tag.isEmpty() || tag.contains("Command")) {
+            return null;
+        }
+        return tag;
+    }
+
     // in: dim:i32@0, x:i32@4, y:i32@8, z:i32@12, flags:u32@16, offset:u32@20, want:u32@24, pad:u32@28, gen:u64@32 (40 B)
     private static int hcBeNbtGet(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
         if (inLen != 40) return HostCallCodec.HC_ERR_BAD_ARG;
@@ -265,7 +281,7 @@ public final class Mc264BlockEntityNbt {
         int offset = HostCallCodec.getLe32(in, 20);
         int want = HostCallCodec.getLe32(in, 24);
         long reqGen = HostCallCodec.getLe64(in, 32);
-        if ((flags & ~HostCallCodec.BE_NBT_FLAGS_MASK) != 0 || offset < 0 || want < 0) {
+        if (!HostCallCodec.isValidBeNbtReadFlags(flags) || offset < 0 || want < 0) {
             return HostCallCodec.HC_ERR_BAD_ARG;
         }
         int maxCopy = Math.min(Math.min(want, SYNC_CHUNK_MAX), outCap - 16);
@@ -284,14 +300,22 @@ public final class Mc264BlockEntityNbt {
             }
             BlockEntity be = Mc264StagedChunkGen.getOrCreateBlockEntity(ca, pos);
             if (be == null) return replyNbtHdr(out, HostCallCodec.BE_NBT_ERR_UNAVAILABLE, 0L);
-            if (be.getType().onlyOpCanSetNbt() && (flags & HostCallCodec.BE_NBT_ALLOW_OPERATOR) == 0) {
+            boolean clientView = flags == HostCallCodec.BE_NBT_CLIENT_VIEW;
+            if (!clientView && be.getType().onlyOpCanSetNbt() && (flags & HostCallCodec.BE_NBT_ALLOW_OPERATOR) == 0) {
                 return replyNbtHdr(out, HostCallCodec.BE_NBT_ERR_UNAVAILABLE, 0L);
             }
             CompoundTag tag;
             try {
-                tag = (flags & HostCallCodec.BE_NBT_INCLUDE_COMPONENTS) != 0
-                    ? be.saveWithoutMetadata(lvl.registryAccess())
-                    : be.saveCustomOnly(lvl.registryAccess());
+                if (clientView) {
+                    tag = extractClientViewTag(be, lvl.registryAccess());
+                    if (tag == null) {
+                        return replyNbtHdr(out, 0L, 0L);
+                    }
+                } else {
+                    tag = (flags & HostCallCodec.BE_NBT_INCLUDE_COMPONENTS) != 0
+                        ? be.saveWithoutMetadata(lvl.registryAccess())
+                        : be.saveCustomOnly(lvl.registryAccess());
+                }
             } catch (RuntimeException e) {
                 return replyNbtHdr(out, HostCallCodec.BE_NBT_ERR_UNAVAILABLE, 0L);
             }

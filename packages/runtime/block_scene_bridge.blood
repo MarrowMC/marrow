@@ -27,6 +27,8 @@ pub const SYNC_OP_UI_BLOCK_SCENE: u32 = 418u32
 pub const SYNC_OP_BLOCK_SCENE_DRAW_POSED: u32 = 435u32
 /// Client-only host sync opcode: set a retained scene's world-space baking home (`Gpu.block_scene_home`).
 pub const SYNC_OP_BLOCK_SCENE_HOME: u32 = 436u32
+/// Client-only host sync opcode: set or reset a retained scene block entity's NBT (`Gpu.block_scene_block_entity`).
+pub const SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY: u32 = 441u32
 
 /// Max `WorldBlockInstance` entries per `SYNC_OP_WORLD_BLOCK_DRAW` upcall (`2048 * 60 = 122,880 B`).
 priv const BS_WORLD_BLOCK_CHUNK: u64 = 2048u64
@@ -52,6 +54,7 @@ pub fn rt_is_gpu_block_scene_op(op: u32) -> bool {
         || op == marrow.OP_GPU_BLOCK_SCENE_FREE
         || op == marrow.OP_GPU_BLOCK_SCENE_DRAW_POSED
         || op == marrow.OP_GPU_BLOCK_SCENE_HOME
+        || op == marrow.OP_GPU_BLOCK_SCENE_BLOCK_ENTITY
 }
 
 @budget(max_heap_allocs: 0)
@@ -344,6 +347,52 @@ pub fn rt_dispatch_gpu_block_scene_raw(
         return bs_reply_bool(out_ptr, out_cap, rc >= 1i32 && resp[0u64] != 0u8)
     }
 
+    if op == marrow.OP_GPU_BLOCK_SCENE_BLOCK_ENTITY {
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let il: u64 = in_len.to_u64()
+        if il < marrow.BLOCK_SCENE_BE_REQ_HDR_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let nbt_len: u64 = il - marrow.BLOCK_SCENE_BE_REQ_HDR_BYTES
+        if nbt_len > marrow.BLOCK_SCENE_BE_NBT_MAX_BYTES {
+            return bs_reply_bool(out_ptr, out_cap, false)
+        }
+        let raw: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let scene_id: u32 = wire.get_u32_le(raw, 0u64)
+        if scene_id == 0u32 { return bs_reply_bool(out_ptr, out_cap, false) }
+        let x: i32 = bs_u32_to_i32(wire.get_u32_le(raw, 4u64))
+        let y: i32 = bs_u32_to_i32(wire.get_u32_le(raw, 8u64))
+        let z: i32 = bs_u32_to_i32(wire.get_u32_le(raw, 12u64))
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) {
+                return bs_reply_bool(out_ptr, out_cap, false)
+            }
+            let nbt: Vec<u8> = Vec.filled<u8>(nbt_len, 0u8)
+            if nbt_len > 0u64 {
+                let nm: [u8] = nbt.view_of_mut()
+                sys.SysC.msys_mem_copy(in_ptr + marrow.BLOCK_SCENE_BE_REQ_HDR_BYTES, mut nm)
+            }
+            let ok: bool = marrow.sim_block_scene_block_entity_locked(
+                mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, x, y, z, nbt.view_of())
+            return bs_reply_bool(out_ptr, out_cap, ok)
+        }
+        if !rt_host_sync_mut_allowed(b_sl[0u64]) {
+            return bs_reply_bool(out_ptr, out_cap, false)
+        }
+        let total: u64 = marrow.BLOCK_SCENE_BE_SYNC_HDR_BYTES + nbt_len
+        let req: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let rm: [u8] = req.view_of_mut()
+        wire.put_u32_le(mut rm, 0u64, mod_slot)
+        let i: u64 = 0u64
+        while i < 16u64 { rm[4u64 + i] = raw[i]; i += 1u64 }
+        if nbt_len > 0u64 {
+            sys.SysC.msys_mem_copy(in_ptr + marrow.BLOCK_SCENE_BE_REQ_HDR_BYTES, mut rm[20u64..total])
+        }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY, req.view_of(), mut resp)
+        return bs_reply_bool(out_ptr, out_cap, rc >= 1i32 && resp[0u64] != 0u8)
+    }
     if op == marrow.OP_GPU_BLOCK_SCENE_FREE {
         if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
         if in_len != 4u32 { return abi_vtable.SVC_ERR_BAD_ARG }

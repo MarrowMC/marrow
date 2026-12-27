@@ -5717,6 +5717,23 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         encode_block_scene_home_req(mut req, scene_id, x, y, z)
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_HOME, req)
     }
+    fn block_scene_block_entity(scene_id: u32, x: i32, y: i32, z: i32, nbt: [u8]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || scene_id == 0u32 || nbt.len() > BLOCK_SCENE_BE_NBT_MAX_BYTES {
+            return false
+        }
+        let buf: Vec<u8> = Vec.filled<u8>(BLOCK_SCENE_BE_REQ_HDR_BYTES + nbt.len(), 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        wire.put_u32_le(mut bm, 0u64, scene_id)
+        wire.put_i32_le(mut bm, 4u64, x)
+        wire.put_i32_le(mut bm, 8u64, y)
+        wire.put_i32_le(mut bm, 12u64, z)
+        let i: u64 = 0u64
+        while i < nbt.len() {
+            bm[BLOCK_SCENE_BE_REQ_HDR_BYTES + i] = nbt[i]
+            i += 1u64
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_BLOCK_ENTITY, buf.view_of())
+    }
     fn block_scene_free(scene_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
         let req: [u8; 4] = [0u8; 4]
@@ -9089,7 +9106,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         total
     }
     fn block_entity_nbt(dim: i32, x: i32, y: i32, z: i32, flags: u32, mut out: [u8]) -> i64 {
-        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !be_nbt_flags_valid(flags) {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !be_nbt_read_flags_valid(flags) {
             return BE_NBT_ERR_UNAVAILABLE
         }
         let want: u64 = if out.len() < BE_NBT_MAX_BYTES { out.len() } else { BE_NBT_MAX_BYTES }

@@ -63,6 +63,14 @@ pub const BLOCK_SCENE_MAX_DRAWS_PER_FRAME: u64 = 256u64
 pub const BLOCK_SCENE_MAX_POSED_PER_FRAME: u64 = 4096u64
 /// Fixed little-endian wire size of one `BlockScenePose` (`80` bytes).
 pub const BLOCK_SCENE_POSE_BYTES: u64 = 80u64
+/// Fixed header byte length of an `OP_GPU_BLOCK_SCENE_BLOCK_ENTITY` request (`scene_id, x, y, z`).
+pub const BLOCK_SCENE_BE_REQ_HDR_BYTES: u64 = 16u64
+/// Fixed header byte length of a `SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY` request (`slot, scene_id, x, y, z`).
+pub const BLOCK_SCENE_BE_SYNC_HDR_BYTES: u64 = 20u64
+/// Maximum uncompressed binary NBT payload length for `Gpu.block_scene_block_entity` (`65,536` bytes).
+pub const BLOCK_SCENE_BE_NBT_MAX_BYTES: u64 = 65_536u64
+/// Maximum posed-scene block entities rendered per frame across all scenes.
+pub const BLOCK_SCENE_BE_MAX_PER_FRAME: u64 = 4096u64
 /// Fixed little-endian request size of `OP_GPU_BLOCK_SCENE_HOME` (`16` bytes: `scene_id, x, y, z`).
 pub const BLOCK_SCENE_HOME_REQ_BYTES: u64 = 16u64
 /// Maximum allowed `|len_sq(rot) - 1.0|` for a `BlockScenePose` unit quaternion.
@@ -142,11 +150,14 @@ pub const SCENE_POSE_ANCHORED: u32 = 1u32 << 1u32
 pub const SCENE_POSE_ANCHOR_TURN: u32 = 1u32 << 2u32
 /// `BlockScenePose.flags`: keep this posed scene out of Look shadow maps.
 pub const SCENE_POSE_NO_SHADOW: u32 = 1u32 << 3u32
-/// Bitmask of all valid `SCENE_POSE_*` flags (bits `4..31` are reserved and rejected fail-closed).
+/// `BlockScenePose.flags`: omit this scene's block entities when drawing the pose.
+pub const SCENE_POSE_NO_BLOCK_ENTITIES: u32 = 1u32 << 4u32
+/// Bitmask of all valid `SCENE_POSE_*` flags (bits `5..31` are reserved and rejected fail-closed).
 pub const SCENE_POSE_FLAGS_MASK: u32 = SCENE_POSE_PREPARE
     | SCENE_POSE_ANCHORED
     | SCENE_POSE_ANCHOR_TURN
     | SCENE_POSE_NO_SHADOW
+    | SCENE_POSE_NO_BLOCK_ENTITIES
 
 /// One block scene placed freely in the world for `Gpu.block_scene_draw_posed` (`80` bytes on the wire).
 ///
@@ -657,6 +668,10 @@ pub struct SimBlockSceneState {
     pub scenes: Vec<SimBlockSceneEntry>
     /// Retained `SceneBlock` payloads aligned 1:1 with `scenes` (empty for count-only upserts).
     pub scene_blocks: Vec<Vec<SceneBlock>>
+    /// Stored `Gpu.block_scene_block_entity` NBT entries aligned 1:1 with `scenes`.
+    pub scene_bes: Vec<Vec<SimSceneBlockEntity>>
+    /// Optional `state_id -> be_type` table used by `SimHost` to validate `block_scene_block_entity`.
+    pub be_state_ids: Map<u32, u32>
     /// Total blocks across `scenes`.
     pub total_blocks: u64
     /// Immediate `WorldBlockInstance` entries recorded since the last `sim_block_scene_clear_frame`.
@@ -676,6 +691,8 @@ pub fn sim_block_scene_state_new() -> SimBlockSceneState {
     SimBlockSceneState {
         scenes: Vec.new<SimBlockSceneEntry>(),
         scene_blocks: Vec.new<Vec<SceneBlock>>(),
+        scene_bes: Vec.new<Vec<SimSceneBlockEntity>>(),
+        be_state_ids: Map.new<u32, u32>(),
         total_blocks: 0u64,
         world_blocks: Vec.new<WorldBlockInstance>(),
         scene_draws: Vec.new<SimBlockSceneDraw>(),
@@ -752,6 +769,7 @@ pub fn sim_block_scene_upsert_count_locked(
         }
         if !append && !patch {
             st.scene_blocks[idx].clear()
+            st.scene_bes[idx].clear()
             st.scenes[idx].has_home = false
             st.scenes[idx].home = [0i32, 0i32, 0i32]
         }
@@ -779,6 +797,7 @@ pub fn sim_block_scene_upsert_count_locked(
         home: [0i32, 0i32, 0i32],
     })
     st.scene_blocks.push(Vec.new<SceneBlock>())
+    st.scene_bes.push(Vec.new<SimSceneBlockEntity>())
     st.total_blocks += count
     true
 }
@@ -850,9 +869,37 @@ pub fn sim_block_scene_upsert_locked(
         }
         let ai: u64 = 0u64
         while ai < order.len() {
-            let bi: u64 = dedup.get(order[ai]) ?? count
-            if bi < count && blocks[bi].state_id != 0u32 {
-                next.push(blocks[bi])
+            let pk: u64 = order[ai]
+            let bi: u64 = dedup.get(pk) ?? count
+            if bi < count {
+                let nsid: u32 = blocks[bi].state_id
+                if nsid != 0u32 {
+                    next.push(blocks[bi])
+                    let ei: u64 = 0u64
+                    while ei < st.scene_bes[idx].len() {
+                        if st.scene_bes[idx][ei].pos_key == pk {
+                            let osid: u32 = st.scene_bes[idx][ei].state_id
+                            let same_type: bool = if osid == nsid {
+                                true
+                            } else if !st.be_state_ids.is_empty() {
+                                let ot: Option<u32> = st.be_state_ids.lookup(osid)
+                                let nt: Option<u32> = st.be_state_ids.lookup(nsid)
+                                ot.is_some() && ot == nt
+                            } else {
+                                false
+                            }
+                            if same_type {
+                                st.scene_bes[idx][ei].state_id = nsid
+                            } else {
+                                let _ = st.scene_bes[idx].swap_remove(ei) ?? SimSceneBlockEntity { pos_key: 0u64, state_id: 0u32, nbt: Vec.new<u8>() }
+                            }
+                            break
+                        }
+                        ei += 1u64
+                    }
+                } else {
+                    sim_bs_remove_be_at(mut st.scene_bes[idx], pk)
+                }
             }
             ai += 1u64
         }
@@ -976,6 +1023,7 @@ pub fn sim_block_scene_free_locked(mut st: SimBlockSceneState, slot: u32, scene_
     let .Some(idx) = sim_bs_find(st, slot, scene_id) else { return false }
     let removed: SimBlockSceneEntry = st.scenes.swap_remove(idx) ?? SimBlockSceneEntry { mod_slot: 0u32, scene_id: 0u32, block_count: 0u32, flags: 0u32, has_home: false, home: [0i32, 0i32, 0i32] }
     let _ = st.scene_blocks.swap_remove(idx) ?? Vec.new<SceneBlock>()
+    let _ = st.scene_bes.swap_remove(idx) ?? Vec.new<SimSceneBlockEntity>()
     let rc: u64 = removed.block_count.to_u64()
     st.total_blocks = if st.total_blocks >= rc { st.total_blocks - rc } else { 0u64 }
     true
@@ -990,6 +1038,7 @@ pub fn sim_block_scene_clear_slot_locked(mut st: SimBlockSceneState, slot: u32) 
         if st.scenes[i].mod_slot == slot {
             let removed: SimBlockSceneEntry = st.scenes.swap_remove(i) ?? SimBlockSceneEntry { mod_slot: 0u32, scene_id: 0u32, block_count: 0u32, flags: 0u32, has_home: false, home: [0i32, 0i32, 0i32] }
             let _ = st.scene_blocks.swap_remove(i) ?? Vec.new<SceneBlock>()
+            let _ = st.scene_bes.swap_remove(i) ?? Vec.new<SimSceneBlockEntity>()
             let rc: u64 = removed.block_count.to_u64()
             st.total_blocks = if st.total_blocks >= rc { st.total_blocks - rc } else { 0u64 }
             removed_n += 1u32
@@ -1030,4 +1079,136 @@ pub fn sim_ui_block_scene_locked(
         flags: flags,
     })
     true
+}
+/// One stored block-entity NBT entry inside a `SimHost` block scene.
+pub struct SimSceneBlockEntity {
+    /// Packed 48-bit scene-local `(x, y, z)` key (`bs_pack_local`).
+    pub pos_key: u64
+    /// `state_id` of the block when the NBT was stored.
+    pub state_id: u32
+    /// Raw uncompressed named-root binary NBT bytes (`1..=BLOCK_SCENE_BE_NBT_MAX_BYTES`).
+    pub nbt: Vec<u8>
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_bs_remove_be_at(mut list: Vec<SimSceneBlockEntity>, pos_key: u64) {
+    let i: u64 = 0u64
+    while i < list.len() {
+        if list[i].pos_key == pos_key {
+            let _ = list.swap_remove(i) ?? SimSceneBlockEntity { pos_key: 0u64, state_id: 0u32, nbt: Vec.new<u8>() }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Minimal check that `raw` is a non-empty uncompressed named-root `TAG_Compound` (`0x0A`)
+/// starting with a valid 2-byte big-endian root name length and ending with `TAG_End` (`0x00`).
+@budget(max_heap_allocs: 0)
+priv fn sim_bs_looks_like_named_compound(raw: [u8]) -> bool {
+    if raw.len() < 4u64 || raw[0u64] != 0x0Au8 { return false }
+    let name_len: u64 = (raw[1u64].to_u64() << 8u64) | raw[2u64].to_u64()
+    if 3u64 + name_len + 1u64 > raw.len() { return false }
+    raw[raw.len() - 1u64] == 0x00u8
+}
+
+/// Locked `SimState` implementation of `Gpu.block_scene_block_entity`.
+///
+/// Requires an existing scene owned by `slot` and a non-air `SceneBlock` at `(x, y, z)` (in
+/// `i16` range). When `st.be_state_ids` is non-empty, only `state_id`s registered via
+/// `sim_block_scene_register_be_state` are accepted as block-entity blocks; otherwise any
+/// non-zero `state_id` at `(x, y, z)` is accepted in `SimHost`.
+pub fn sim_block_scene_block_entity_locked(
+    mut st: SimBlockSceneState,
+    slot: u32,
+    scene_id: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    nbt: [u8],
+) -> bool {
+    if scene_id == 0u32 || nbt.len() > BLOCK_SCENE_BE_NBT_MAX_BYTES { return false }
+    if x < -32_768i32 || x > 32_767i32 || y < -32_768i32 || y > 32_767i32 || z < -32_768i32 || z > 32_767i32 {
+        return false
+    }
+    if !nbt.is_empty() && !sim_bs_looks_like_named_compound(nbt) {
+        return false
+    }
+    let .Some(idx) = sim_bs_find(st, slot, scene_id) else { return false }
+    let sx: i16 = x.to_i16()
+    let sy: i16 = y.to_i16()
+    let sz: i16 = z.to_i16()
+    let found_sid: u32 = 0u32
+    let bi: u64 = 0u64
+    let bn: u64 = st.scene_blocks[idx].len()
+    while bi < bn {
+        let b: SceneBlock = st.scene_blocks[idx][bi]
+        if b.x == sx && b.y == sy && b.z == sz {
+            found_sid = b.state_id
+        }
+        bi += 1u64
+    }
+    if found_sid == 0u32 { return false }
+    if !st.be_state_ids.is_empty() && !st.be_state_ids.contains(found_sid) {
+        return false
+    }
+    let pk: u64 = bs_pack_local(sx, sy, sz)
+    if nbt.is_empty() {
+        sim_bs_remove_be_at(mut st.scene_bes[idx], pk)
+        return true
+    }
+    let copy: Vec<u8> = Vec.with_capacity<u8>(nbt.len())
+    let k: u64 = 0u64
+    while k < nbt.len() { copy.push(nbt[k]); k += 1u64 }
+    let ei: u64 = 0u64
+    while ei < st.scene_bes[idx].len() {
+        if st.scene_bes[idx][ei].pos_key == pk {
+            st.scene_bes[idx][ei].state_id = found_sid
+            st.scene_bes[idx][ei].nbt = move copy
+            return true
+        }
+        ei += 1u64
+    }
+    st.scene_bes[idx].push(SimSceneBlockEntity { pos_key: pk, state_id: found_sid, nbt: move copy })
+    true
+}
+
+/// Registers `state_id` as having a `BlockEntity` in `SimHost` (with optional `be_type` tag for
+/// preserving NBT across same-type `SCENE_PATCH` updates).
+pub fn sim_block_scene_register_be_state(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    state_id: u32,
+    be_type: u32,
+) {
+    if state_id == 0u32 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_scene.be_state_ids.insert(state_id, be_type)
+    })
+}
+
+/// Returns a copy of the custom NBT stored by `Gpu.block_scene_block_entity` in `SimHost`, or `.None`.
+pub fn sim_block_scene_block_entity_get(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    slot: u32,
+    scene_id: u32,
+    x: i16,
+    y: i16,
+    z: i16,
+) -> Option<Vec<u8>> {
+    let pk: u64 = bs_pack_local(x, y, z)
+    std.sync.Shared.with_mutex<SimState, Option<Vec<u8>>>(s, |mut st: SimState| -> Option<Vec<u8>> {
+        let .Some(idx) = sim_bs_find(st.block_scene, slot, scene_id) else { return .None }
+        let i: u64 = 0u64
+        while i < st.block_scene.scene_bes[idx].len() {
+            if st.block_scene.scene_bes[idx][i].pos_key == pk {
+                let src: [u8] = st.block_scene.scene_bes[idx][i].nbt.view_of()
+                let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+                let k: u64 = 0u64
+                while k < src.len() { out.push(src[k]); k += 1u64 }
+                return .Some(move out)
+            }
+            i += 1u64
+        }
+        .None
+    })
 }

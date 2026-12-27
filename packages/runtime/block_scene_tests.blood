@@ -7,6 +7,7 @@ test "block_scene_bridge_caps_dispatch_and_slot_cleanup" {
     assert rt_is_gpu_block_scene_op(marrow.OP_GPU_BLOCK_SCENE_FREE)
     assert rt_is_gpu_block_scene_op(marrow.OP_GPU_BLOCK_SCENE_DRAW_POSED)
     assert rt_is_gpu_block_scene_op(marrow.OP_GPU_BLOCK_SCENE_HOME)
+    assert rt_is_gpu_block_scene_op(marrow.OP_GPU_BLOCK_SCENE_BLOCK_ENTITY)
     assert !rt_is_gpu_block_scene_op(marrow.OP_GPU_WORLD_ITEM_DRAW)
 
     let b: HostBridge = HostBridge.new()

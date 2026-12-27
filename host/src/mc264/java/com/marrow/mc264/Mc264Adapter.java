@@ -11683,6 +11683,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (wit != null) {
             wit.submitEntityPhaseItems(ad.client, ad.runtime, levelState.cameraRenderState, collector);
         }
+        if (ad != null && ad.client != null) {
+            Mc264PosedBlockScene.submitBlockEntities(ad.client, levelState, collector);
+        }
     }
 
     /** The world is drawn and its depth is still there: mods draw into it now. */
