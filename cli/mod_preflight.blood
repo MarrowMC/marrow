@@ -48,12 +48,11 @@ priv fn mpf_skip_balanced(src: str, mut pos: u64, open_c: u8, close_c: u8) -> bo
         if pos >= n {
             return false
         }
+        if fuse_cex_skip_literal(src, mut pos) {
+            continue
+        }
         let c: u8 = src.byte(pos)
-        if c == '"' {
-            fuse_cex_skip_str_or_block(src, mut pos)
-        } else if c == '\'' {
-            fuse_cex_skip_char_lit(src, mut pos)
-        } else if c == open_c {
+        if c == open_c {
             depth += 1u32
             pos += 1u64
         } else if c == close_c {
@@ -63,10 +62,7 @@ priv fn mpf_skip_balanced(src: str, mut pos: u64, open_c: u8, close_c: u8) -> bo
             }
             depth -= 1u32
         } else if fuse_cex_is_ident_start(c) {
-            let tok: str = pkg_read_ident(src, mut pos)
-            if tok == "r" && pos < n && (src.byte(pos) == '"' || src.byte(pos) == '#') {
-                let _ = fuse_cex_skip_raw_str(src, mut pos)
-            }
+            let _ = pkg_read_ident(src, mut pos)
         } else {
             pos += 1u64
         }
@@ -88,6 +84,9 @@ priv fn mpf_skip_until_clause(src: str, mut pos: u64, stop_on_where: bool) -> bo
         if pos >= n {
             return false
         }
+        if fuse_cex_skip_literal(src, mut pos) {
+            continue
+        }
         let c: u8 = src.byte(pos)
         let at_top: bool = paren_d == 0u32 && brack_d == 0u32 && angle_d == 0u32
         if c == '{' && at_top {
@@ -98,10 +97,6 @@ priv fn mpf_skip_until_clause(src: str, mut pos: u64, stop_on_where: bool) -> bo
         }
         if c == '-' && pos + 1u64 < n && src.byte(pos + 1u64) == '>' {
             pos += 2u64
-        } else if c == '"' {
-            fuse_cex_skip_str_or_block(src, mut pos)
-        } else if c == '\'' {
-            fuse_cex_skip_char_lit(src, mut pos)
         } else if c == '(' {
             paren_d += 1u32
             pos += 1u64
@@ -123,9 +118,7 @@ priv fn mpf_skip_until_clause(src: str, mut pos: u64, stop_on_where: bool) -> bo
         } else if fuse_cex_is_ident_start(c) {
             let saved: u64 = pos
             let tok: str = pkg_read_ident(src, mut pos)
-            if tok == "r" && pos < n && (src.byte(pos) == '"' || src.byte(pos) == '#') {
-                let _ = fuse_cex_skip_raw_str(src, mut pos)
-            } else if at_top && mpf_is_clause_kw(tok) && (stop_on_where || tok != "where") {
+            if at_top && mpf_is_clause_kw(tok) && (stop_on_where || tok != "where") {
                 pos = saved
                 return true
             }
@@ -228,6 +221,10 @@ priv fn mpf_count_params(src: str, open_pos: u64) -> u32 {
         if pos >= n {
             return count
         }
+        if fuse_cex_skip_literal(src, mut pos) {
+            saw_tok = true
+            continue
+        }
         let c: u8 = src.byte(pos)
         if c == ')' && depth == 0u32 {
             if saw_tok { count += 1u32 }
@@ -239,12 +236,6 @@ priv fn mpf_count_params(src: str, open_pos: u64) -> u32 {
                 saw_tok = false
             }
             pos += 1u64
-        } else if c == '"' {
-            saw_tok = true
-            fuse_cex_skip_str_or_block(src, mut pos)
-        } else if c == '\'' {
-            saw_tok = true
-            fuse_cex_skip_char_lit(src, mut pos)
         } else if c == '(' || c == '[' || c == '<' || c == '{' {
             saw_tok = true
             depth += 1u32
@@ -357,12 +348,11 @@ priv fn mpf_scan_source(
         if pos >= n {
             break
         }
+        if fuse_cex_skip_literal(clean, mut pos) {
+            continue
+        }
         let c: u8 = clean.byte(pos)
-        if c == '"' {
-            fuse_cex_skip_str_or_block(clean, mut pos)
-        } else if c == '\'' {
-            fuse_cex_skip_char_lit(clean, mut pos)
-        } else if c == '{' {
+        if c == '{' {
             depth += 1u32
             pos += 1u64
         } else if c == '}' {
@@ -373,9 +363,7 @@ priv fn mpf_scan_source(
         } else if fuse_cex_is_ident_start(c) {
             let tok_start: u64 = pos
             let tok: str = pkg_read_ident(clean, mut pos)
-            if tok == "r" && pos < n && (clean.byte(pos) == '"' || clean.byte(pos) == '#') {
-                let _ = fuse_cex_skip_raw_str(clean, mut pos)
-            } else if depth == 0u32 && tok == "namespace" {
+            if depth == 0u32 && tok == "namespace" {
                 let parsed_ns: str = fuse_cex_read_dotted_ns(clean, pos)
                 if parsed_ns.len() > 0u64 {
                     file_ns = move parsed_ns
@@ -469,12 +457,11 @@ priv fn mpf_scan_source_for_fn(
         if pos >= n {
             break
         }
+        if fuse_cex_skip_literal(clean, mut pos) {
+            continue
+        }
         let c: u8 = clean.byte(pos)
-        if c == '"' {
-            fuse_cex_skip_str_or_block(clean, mut pos)
-        } else if c == '\'' {
-            fuse_cex_skip_char_lit(clean, mut pos)
-        } else if c == '{' {
+        if c == '{' {
             depth += 1u32
             pos += 1u64
         } else if c == '}' {
@@ -485,9 +472,7 @@ priv fn mpf_scan_source_for_fn(
         } else if fuse_cex_is_ident_start(c) {
             let tok_start: u64 = pos
             let tok: str = pkg_read_ident(clean, mut pos)
-            if tok == "r" && pos < n && (clean.byte(pos) == '"' || clean.byte(pos) == '#') {
-                let _ = fuse_cex_skip_raw_str(clean, mut pos)
-            } else if depth == 0u32 && tok == "namespace" {
+            if depth == 0u32 && tok == "namespace" {
                 let parsed_ns: str = fuse_cex_read_dotted_ns(clean, pos)
                 if parsed_ns.len() > 0u64 {
                     file_ns = move parsed_ns
@@ -2040,6 +2025,12 @@ test "cli_mod_preflight_missing_hook_namespace_and_priv_hints" {
         // 2. Same mod passes once namespace matches the package name (even though id differs).
         assert fs_write_text(pjoin(d_rocks, "hooks.blood"), "namespace thisrocks\n\npub fn on_init() needs { marrow.Core } {}\n")
         assert check_mod_dir_manifest_hooks(d_rocks) is .Ok { .. }
+
+        // Braces in a string nested in an interpolation or in a byte string do not hide the hook below.
+        for odd in [r#""${same("{")}""#, r#"b"${""#] {
+            assert fs_write_text(pjoin(d_rocks, "hooks.blood"), "namespace thisrocks\n\nfn odd() { let _ = ${odd} }\n\npub fn on_init() needs { marrow.Core } {}\n")
+            assert check_mod_dir_manifest_hooks(d_rocks) is .Ok { .. }
+        }
 
         // 3. Multiple matching files in wrong namespaces are reported in deterministic sorted order.
         let d_multi: str = pjoin(base, "multi")
