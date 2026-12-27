@@ -13784,6 +13784,10 @@ public final class Mc264HooksTest {
                         check(ClassFile.of().parse(patched).interfaces().stream()
                                 .anyMatch(ie -> Mc264Hooks.CHAT_COMPONENT_ACCESS.equals(ie.asInternalName())),
                             "patched 26.4.1 ChatComponent implements ChatComponentAccess");
+                        check(ClassFile.of().parse(patched).methods().stream()
+                                .anyMatch(mm -> "marrow$getChatScrollbarPos".equals(mm.methodName().stringValue())
+                                    && "()I".equals(mm.methodType().stringValue())),
+                            "i1679: patched 26.4.1 ChatComponent exposes marrow$getChatScrollbarPos()I");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ChatComponent");
                     } else if (Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER.equals(internal)) {

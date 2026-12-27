@@ -2896,6 +2896,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_ITEM_LOST
                 && (hid != HOOK_ID_CHAT_MESSAGE || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64)
                 && hid != HOOK_ID_SCREENSHOT_SAVED
+                && hid != HOOK_ID_CHAT_LINE_ADDED
             {
                 st.event_cancelled = true
             }

@@ -2177,6 +2177,80 @@ pub fn sim_set_music_disc_playing(s: std.sync.Shared<std.sync.Mutex<SimState>>, 
     })
 }
 
+/// Fixed little-endian byte size of an `MCL1` `.ChatLineAdded` mailbox payload (`24` bytes).
+pub const CHAT_LINE_ADDED_BYTES: u64 = wire.CHAT_LINE_ADDED_BYTES
+
+/// Client-only, non-cancellable event passed to `on_chat_line_added(ev: marrow.ChatLineAddedEvent)`
+/// once for each newly added visible `ChatComponent` message (never on `refreshTrimmedMessages` or
+/// `rescaleChat` re-layout). Pair `ev.seq` with `Ui.client_message_next(ev.seq - 1, ...)` to read
+/// the message text in the same frame without polling every frame.
+@derive(Copy, Eq)
+pub struct ChatLineAddedEvent {
+    /// Non-zero monotonic sequence number matching `Ui.client_message_next`.
+    pub seq: u64
+    /// Message kind matching `Ui.client_message_next` (`MSG_KIND_CHAT = 0`, `MSG_KIND_SYSTEM = 1`).
+    pub kind: u8
+    /// Lines scrolled up in `ChatComponent` (`chatScrollbarPos`, `0` when at the bottom).
+    pub scroll_lines: u32
+}
+
+/// Encodes `ev` into a 24-byte little-endian `MCL1` mailbox record.
+/// Returns `false` when `out.len() < CHAT_LINE_ADDED_BYTES`, `ev.seq == 0`, or `ev.kind >= MSG_KIND_COUNT`.
+@budget(max_heap_allocs: 0)
+pub fn encode_chat_line_added_event(mut out: [u8], ev: ChatLineAddedEvent) -> bool {
+    if out.len() < CHAT_LINE_ADDED_BYTES || ev.seq == 0u64 || ev.kind >= MSG_KIND_COUNT {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.CHAT_LINE_ADDED_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.CHAT_LINE_ADDED_VERSION)
+    out[6u64] = ev.kind
+    out[7u64] = 0u8
+    wire.put_u64_le(mut out, 8u64, ev.seq)
+    wire.put_u32_le(mut out, 16u64, ev.scroll_lines)
+    wire.put_u32_le(mut out, 20u64, 0u32)
+    true
+}
+
+/// Decodes a 24-byte little-endian `MCL1` `.ChatLineAdded` mailbox record.
+/// Returns `.None` on short buffers, wrong magic/version, `seq == 0`, or `kind >= MSG_KIND_COUNT`.
+@budget(max_heap_allocs: 0)
+pub fn decode_chat_line_added_event(src: [u8]) -> Option<ChatLineAddedEvent> {
+    if src.len() < CHAT_LINE_ADDED_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.CHAT_LINE_ADDED_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.CHAT_LINE_ADDED_VERSION
+    {
+        return .None
+    }
+    let kind: u8 = src[6u64]
+    let seq: u64 = wire.get_u64_le(src, 8u64)
+    let scroll_lines: u32 = wire.get_u32_le(src, 16u64)
+    if seq == 0u64 || kind >= MSG_KIND_COUNT {
+        return .None
+    }
+    .Some(ChatLineAddedEvent { seq, kind, scroll_lines })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` during `.ChatLineAdded` (`HOOK_ID_CHAT_LINE_ADDED = 1038`).
+@budget(max_heap_allocs: 0)
+pub fn chat_line_added_event_context(ev: ChatLineAddedEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_CHAT_LINE_ADDED
+    ctx.flags = ev.kind.to_u32()
+    ctx.x = if ev.scroll_lines > 0x7FFF_FFFFu32 { 0x7FFF_FFFFi32 } else { ev.scroll_lines.to_i32() }
+    ctx
+}
+
+/// Stages a simulated `.ChatLineAdded` `EventContext` on `SimHost` and resets `event_cancelled` to `false`.
+pub fn sim_raise_chat_line_added(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: ChatLineAddedEvent) {
+    let next_ev: EventContext = chat_line_added_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
+
 /// Maximum fade-in duration in milliseconds accepted by `Ui.set_chat_line_style` (`2000`).
 pub const CHAT_LINE_FADE_IN_MAX_MS: u32 = 2000u32
 /// `Ui.set_chat_line_style` flag: hide the `GuiMessageTag` colored indicator bar and icon (`1 << 0`).

@@ -9,4 +9,7 @@ import net.minecraft.client.CommandHistory;
 public interface ChatComponentAccess {
     /** Reads private {@code ChatComponent.commandHistory}. */
     CommandHistory marrow$getCommandHistory();
+
+    /** Reads private {@code ChatComponent.chatScrollbarPos} (lines scrolled up; {@code 0} at bottom). */
+    int marrow$getChatScrollbarPos();
 }

@@ -8533,7 +8533,8 @@ priv fn rt_dispatch_ext_hook_with_core(
     if (ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP
         || ext_id == wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT
         || ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND
-        || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED)
+        || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
+        || ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED)
         && (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32
     {
         return 0u32
@@ -8730,6 +8731,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.grindstone_eval_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED {
+        match marrow.decode_chat_line_added_event(mbox) {
+            .Some(ev) => .Some(marrow.chat_line_added_event_context(ev)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED {
         let smbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.SCREENSHOT_SAVED_BYTES)]
         match marrow.decode_screenshot_saved_event(smbox) {
@@ -8761,6 +8767,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST
         || ext_id == wire.EXT_HOOK_ID_HIT_BLOCKED
         || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
+        || ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {

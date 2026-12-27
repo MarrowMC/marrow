@@ -136,6 +136,7 @@ public final class HostCoreRuntimeTest {
             testIssue1519AnimalBreedDispatch(tmp);
             testIssue1448BlockRandomTickDispatch(tmp);
             testIssue1488ScreenshotSavedDispatch(tmp);
+            testIssue1679ChatLineAddedDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -20709,6 +20710,83 @@ public final class HostCoreRuntimeTest {
             } finally {
                 rt.shutdown();
             }
+        }
+    }
+
+    private static void testIssue1679ChatLineAddedDispatch(Path tmp) throws Exception {
+        checkEq(38, HostCoreRuntime.EXT_HOOK_ID_CHAT_LINE_ADDED, "i1679: ext hook id 38");
+        checkEq(0x314C_434D, HostCoreRuntime.CHAT_LINE_ADDED_MAGIC, "i1679: MCL1 magic");
+        checkEq(1, HostCoreRuntime.CHAT_LINE_ADDED_VERSION, "i1679: MCL1 version");
+        checkEq(24, HostCoreRuntime.CHAT_LINE_ADDED_BYTES, "i1679: MCL1 bytes");
+        check(HostCoreRuntime.CHAT_LINE_ADDED_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "i1679: fits mailbox");
+        checkEq(1L << 37, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CHAT_LINE_ADDED), "i1679: bit 37");
+
+        // Dedicated server never dispatches.
+        MockBackend dbe = new MockBackend();
+        HostCoreRuntime drt = new HostCoreRuntime(dbe, Files.createDirectories(tmp.resolve("i1679-ded")),
+            HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(drt.init(0L), "i1679: ded init");
+            dbe.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            drt.extHooksMaskRegion().storeLongRelease(0L, 1L << 37);
+            drt.syncHooksMask();
+            int before = dbe.dispatchedHooks.size();
+            checkEq(0, drt.dispatchChatLineAdded(1L, HudBridgeCodec.MSG_KIND_CHAT, 0), "i1679: ded returns 0");
+            checkEq(before, dbe.dispatchedHooks.size(), "i1679: ded skipped");
+        } finally {
+            drt.shutdown();
+        }
+
+        // Client: unsub skip, invalid args skip, MCL1 layout, re-entry skip, cancel stripped, mailbox restored.
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("i1679-cli")),
+            HostAbi.MC_26_4_1, true, false, false);
+        try {
+            check(rt.init(0L), "i1679: cli init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            checkEq(0, rt.dispatchChatLineAdded(1L, HudBridgeCodec.MSG_KIND_CHAT, 3), "i1679: unsub skip");
+            checkEq(before, be.dispatchedHooks.size(), "i1679: unsub no call");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 37);
+            rt.syncHooksMask();
+            checkEq(0, rt.dispatchChatLineAdded(0L, HudBridgeCodec.MSG_KIND_CHAT, 0), "i1679: seq 0 skip");
+            checkEq(0, rt.dispatchChatLineAdded(1L, -1, 0), "i1679: neg kind skip");
+            checkEq(0, rt.dispatchChatLineAdded(1L, HudBridgeCodec.MSG_KIND_COUNT, 0), "i1679: bad kind skip");
+
+            for (int i = 0; i < 4; i++) {
+                frame.putLong(base + (long) i * 8L, 0x6600_0000_0000_0000L | i);
+            }
+            final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 38L;
+            final boolean[] saw = { false };
+            be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last != word) return;
+                saw[0] = true;
+                checkEq(HostCoreRuntime.CHAT_LINE_ADDED_MAGIC, frame.getInt(base), "i1679: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1679: ver");
+                checkEq(HudBridgeCodec.MSG_KIND_SYSTEM, frame.getByte(base + 6L) & 0xFF, "i1679: kind");
+                checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1679: rsv0");
+                checkEq(42L, frame.getLong(base + 8L), "i1679: seq");
+                checkEq(15, frame.getInt(base + 16L), "i1679: scroll_lines");
+                checkEq(0, frame.getInt(base + 20L), "i1679: rsv1");
+                checkEq(0x6600_0000_0000_0003L, frame.getLong(base + 24L), "i1679: past 24 B untouched");
+                checkEq(0, rt.dispatchChatLineAdded(43L, HudBridgeCodec.MSG_KIND_CHAT, 0), "i1679: re-entry skipped");
+            };
+            int out = rt.dispatchChatLineAdded(42L, HudBridgeCodec.MSG_KIND_SYSTEM, 15);
+            be.nextDispatchRc = 0;
+            check(saw[0], "i1679: dispatched");
+            checkEq(0, out & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT), "i1679: cancel stripped");
+            for (int i = 0; i < 4; i++) {
+                checkEq(0x6600_0000_0000_0000L | i, frame.getLong(base + (long) i * 8L), "i1679: restored " + i);
+            }
+        } finally {
+            rt.shutdown();
         }
     }
 

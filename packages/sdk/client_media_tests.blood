@@ -1220,3 +1220,33 @@ test "issue_1678_ui_set_chat_line_style_sim_host_parity" {
     })
     assert sim_chat_line_style(sim) == (0u32, 0u32)
 }
+
+test "issue_1679_chat_line_added_codec_and_sim_host" {
+    assert HOOK_ID_CHAT_LINE_ADDED == 1038u16
+    assert CHAT_LINE_ADDED_BYTES == 24u64
+    let ev: ChatLineAddedEvent = ChatLineAddedEvent { seq: 42u64, kind: MSG_KIND_SYSTEM, scroll_lines: 7u32 }
+    let buf: [u8; 24] = [0u8; 24]
+    assert encode_chat_line_added_event(mut buf, ev)
+    assert decode_chat_line_added_event(buf) == .Some(ev)
+    assert decode_chat_line_added_event(buf[0u64..23u64]) is .None
+    assert !encode_chat_line_added_event(mut buf, ChatLineAddedEvent { seq: 0u64, kind: MSG_KIND_CHAT, scroll_lines: 0u32 })
+    assert !encode_chat_line_added_event(mut buf, ChatLineAddedEvent { seq: 1u64, kind: MSG_KIND_COUNT, scroll_lines: 0u32 })
+    let bad: [u8; 24] = buf
+    bad[6u64] = MSG_KIND_COUNT
+    assert decode_chat_line_added_event(bad) is .None
+    let bad_seq: [u8; 24] = buf
+    wire.put_u64_le(mut bad_seq, 8u64, 0u64)
+    assert decode_chat_line_added_event(bad_seq) is .None
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    sim_raise_chat_line_added(sim, ev)
+    provide { SimHost(sim) } {
+        let ctx: EventContext = Core.event_context()
+        assert ctx.hook_id == HOOK_ID_CHAT_LINE_ADDED
+        assert ctx.flags == MSG_KIND_SYSTEM.to_u32()
+        assert ctx.x == 7i32
+        Core.cancel_event()
+    }
+    assert !sim_event_cancelled(sim)
+}

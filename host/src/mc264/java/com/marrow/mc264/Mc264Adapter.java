@@ -10280,7 +10280,18 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             : com.marrow.hostcore.HudBridgeCodec.MSG_KIND_SYSTEM;
         long sh = (isPlayer && sender != null) ? sender.getMostSignificantBits() : 0L;
         long sl = (isPlayer && sender != null) ? sender.getLeastSignificantBits() : 0L;
-        ad.recordClientMessage(kind, sh, sl, message.content(), message);
+        long seq = ad.recordClientMessage(kind, sh, sl, message.content(), message);
+        if (seq != 0L && ad.runtime.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CHAT_LINE_ADDED)) {
+            Minecraft mc = ad.client != null ? ad.client : Minecraft.getInstance();
+            if (mc != null && mc.isSameThread()) {
+                int scroll = 0;
+                if (mc.gui != null && mc.gui.hud != null
+                    && mc.gui.hud.getChat() instanceof ChatComponentAccess acc) {
+                    scroll = Math.max(0, acc.marrow$getChatScrollbarPos());
+                }
+                ad.runtime.dispatchChatLineAdded(seq, kind, scroll);
+            }
+        }
     }
 
     /** Tail hook on {@code ChatComponent.clearMessages(boolean)}; drops hidden-chat tracking. */
@@ -10328,7 +10339,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_SUBTITLE, 0L, 0L, subtitle, null);
     }
 
-    private void recordClientMessage(
+    private long recordClientMessage(
         int kind,
         long senderHi,
         long senderLo,
@@ -10339,6 +10350,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (seq != 0L && styledText != null && text != null) {
             styledText.retainMessage(seq, text, chat);
         }
+        return seq;
     }
 
     /** Tail hook on {@code Hud.onDisconnected()}; runs after delayed chat flush and clears mirrored HUD state. */

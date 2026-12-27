@@ -3488,3 +3488,150 @@ test "issue_1642_mob_grief_watch_dispatch_and_gates" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_WRITE, ww_cap, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WW_MOB_GRIEF_WATCH, in_addr, 9u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+priv struct ClaDynState {
+    priv slot_a: u32
+    priv calls: u32
+    priv last_seq: u64
+    priv last_kind: u8
+    priv last_scroll: u32
+    priv last_hook_id: u16
+}
+
+priv layer ClaDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: ClaDynState = std.hot.box_take<ClaDynState>(sh)
+        let sa: u32 = st0.slot_a
+        std.hot.box_put<ClaDynState>(sh, move st0)
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == sa { wire.EXT_HOOK_CHAT_LINE_ADDED } else { 0u64 }
+            if a0 == 4u64 { return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64() }
+            if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { mask & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { mask >> 32u64 } else { 0u64 })).to_i64() }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK { return 0i64 }
+        let ext_id: u64 = a1 & wire.EXT_HOOK_ID_MASK
+        if ext_id != wire.EXT_HOOK_ID_CHAT_LINE_ADDED.to_u64() { return 0i64 }
+        let raw: [u8; 24] = [0u8; 24]
+        sys.SysC.msys_mem_copy(a0, mut raw)
+        let .Some(ev) = marrow.decode_chat_line_added_event(raw) else { return -3i64 }
+        let _crc: i32 = svc_dispatch_with_handles(
+            abi_vtable.SVC_CORE, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI,
+            BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_CORE_CANCEL_EVENT,
+            0u64, 0u32, 0u64, 0u32, 0u64, bridge_handle(),
+        )
+        let bh: u64 = bridge_handle()
+        let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let bsl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+        let hid: u16 = bsl[0u64].current_event.hook_id
+        rt_box_put<HostBridge>(bh, move bx)
+        let st1: ClaDynState = std.hot.box_take<ClaDynState>(sh)
+        st1.calls += 1u32
+        st1.last_seq = ev.seq
+        st1.last_kind = ev.kind
+        st1.last_scroll = ev.scroll_lines
+        st1.last_hook_id = hid
+        std.hot.box_put<ClaDynState>(sh, move st1)
+        (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT).to_i64()
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "issue_1679_rt_chat_line_added_dispatch_and_non_cancellable" {
+    assert marrow.HOOK_ID_CHAT_LINE_ADDED == 1038u16
+    assert wire.ABI_SCHEMA_HASH == wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        let sh: u64 = std.hot.box_new<ClaDynState>(ClaDynState {
+            slot_a: sa, calls: 0u32, last_seq: 0u64, last_kind: 255u8, last_scroll: 0u32, last_hook_id: 0u16,
+        })
+        defer { let _d: ClaDynState = std.hot.box_take<ClaDynState>(sh) }
+
+        let ok_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "chat_anim", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 }]
+        let bad_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "chat_bad", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 }]
+        provide { ClaDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(sa, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(sa, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+        }
+
+        RtC.mrt_slot_caps_set(sa, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(sa, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (sa + 1u32).to_u64())
+        c0.mod_count = sa + 1u32
+        b0.mods[sa.to_u64()].id = "chat_anim"
+        test_mount_module(mut c0, sa, 0u64)
+        provide { ClaDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, sa, 1u32, sa, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[sa.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        write_core_active_masks(c0, f_addr)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        assert (sys.SysC.msys_atomic_load_u64_acq(m_addr) & wire.EXT_HOOK_CHAT_LINE_ADDED) != 0u64
+
+        let ev: marrow.ChatLineAddedEvent = marrow.ChatLineAddedEvent { seq: 99u64, kind: marrow.MSG_KIND_CHAT, scroll_lines: 12u32 }
+        let mcl: [u8; 24] = [0u8; 24]
+        assert marrow.encode_chat_line_added_event(mut mcl, ev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mcl)
+        let word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_CHAT_LINE_ADDED.to_u64()
+        let out_fl: u32 = provide { ClaDyn(sh) } { rt_dispatch_inner(f_addr, word) }
+        assert (out_fl & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)) == 0u32
+
+        let st_done: ClaDynState = std.hot.box_take<ClaDynState>(sh)
+        assert st_done.calls == 1u32
+        assert st_done.last_seq == 99u64
+        assert st_done.last_kind == marrow.MSG_KIND_CHAT
+        assert st_done.last_scroll == 12u32
+        assert st_done.last_hook_id == marrow.HOOK_ID_CHAT_LINE_ADDED
+        std.hot.box_put<ClaDynState>(sh, move st_done)
+
+        // Dedicated server masks off EXT_HOOK_CHAT_LINE_ADDED and skips dispatch.
+        let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        c1.host_flags = c1.host_flags | wire.HOST_FLAG_SERVER
+        assert (compute_active_ext_hooks(c1) & wire.EXT_HOOK_CHAT_LINE_ADDED) == 0u64
+        rt_slot_put<RuntimeCore>(ch, move c1)
+        let _srv_out: u32 = provide { ClaDyn(sh) } { rt_dispatch_inner(f_addr, word) }
+        let st_srv: ClaDynState = std.hot.box_take<ClaDynState>(sh)
+        assert st_srv.calls == 1u32
+        std.hot.box_put<ClaDynState>(sh, move st_srv)
+    }
+}

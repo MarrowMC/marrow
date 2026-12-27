@@ -520,6 +520,9 @@ pub const HOOK_ID_HIT_BLOCKED: u16 = 1035u16
 /// Extended hook identifier of `.MobGrief` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_MOB_GRIEF`) stored in `EventContext.hook_id`.
 /// Fires on the server thread before watched mobs change blocks (`EndermanTakeBlockGoal`, `EndermanLeaveBlockGoal`, `BreakDoorGoal`, `RemoveBlockGoal`, and `WitherBoss.customServerAiStep`). Call `Core.cancel_event()` to skip the block change.
 pub const HOOK_ID_MOB_GRIEF: u16 = 1037u16
+/// Extended hook identifier of `.ChatLineAdded` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CHAT_LINE_ADDED`) stored in `EventContext.hook_id`.
+/// Fires once on the client render thread when `ChatComponent` adds a new visible message (never during `refreshTrimmedMessages` / `rescaleChat` re-layout); `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_CHAT_LINE_ADDED: u16 = 1038u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16

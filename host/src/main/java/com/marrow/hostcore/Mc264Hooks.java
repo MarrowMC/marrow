@@ -6714,9 +6714,13 @@ public final class Mc264Hooks {
             byte[] acc = ClassFileHooker.implementFieldAccessors(
                 cur,
                 CHAT_COMPONENT_ACCESS,
-                List.of(new ClassFileHooker.FieldAccessor(
-                    "commandHistory", "Lnet/minecraft/client/CommandHistory;",
-                    "marrow$getCommandHistory", null)),
+                List.of(
+                    new ClassFileHooker.FieldAccessor(
+                        "commandHistory", "Lnet/minecraft/client/CommandHistory;",
+                        "marrow$getCommandHistory", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "chatScrollbarPos", "I",
+                        "marrow$getChatScrollbarPos", null)),
                 List.of(),
                 resolver);
             return acc != null ? acc : patched;

@@ -878,6 +878,14 @@ public final class HostCoreRuntime {
     public static final int SCREENSHOT_NAME_MAX_BYTES = 128;
     /** Fixed byte size of one {@code MSS1} mailbox payload ({@code 24 + 128 = 152} bytes). */
     public static final int SCREENSHOT_SAVED_BYTES = 152;
+    /** 1-based extended hook ID for client-side non-cancellable {@code .ChatLineAdded} ({@code on_chat_line_added}). */
+    public static final int EXT_HOOK_ID_CHAT_LINE_ADDED = 38;
+    /** Little-endian {@code "MCL1"} magic for {@code .ChatLineAdded} mailbox payloads (24 B). */
+    public static final int CHAT_LINE_ADDED_MAGIC = 0x314C_434D;
+    /** Wire format version for {@code MCL1} mailbox payloads. */
+    public static final int CHAT_LINE_ADDED_VERSION = 1;
+    /** Fixed byte size of one {@code MCL1} mailbox payload ({@code 24} bytes). */
+    public static final int CHAT_LINE_ADDED_BYTES = 24;
     /** Little-endian {@code "MVP1"} magic for {@code .TradePrices} mailbox payloads (32 B). */
     public static final int TRADE_PRICES_MAGIC = 0x3150_564D;
     /** Wire format version for {@code MVP1} mailbox payloads. */
@@ -11480,6 +11488,50 @@ public final class HostCoreRuntime {
                 for (int i = 0; i < words; i++) {
                     frame.putLong(base + (long) i * 8L, saved[i]);
                 }
+            }
+        }
+    }
+
+    /**
+     * Dispatches the non-cancellable client-side {@code .ChatLineAdded} extended hook
+     * ({@link #EXT_HOOK_ID_CHAT_LINE_ADDED}, {@code MCL1}, 24 B) on the client render thread once
+     * per newly added visible {@code ChatComponent} message (never during {@code refreshTrimmedMessages}
+     * re-layout). Saves and restores the 24-byte mailbox slice via 3 {@code long} locals with zero
+     * allocation, skips re-entrant native dispatches, and strips cancel bits.
+     */
+    public int dispatchChatLineAdded(long seq, int kind, int scrollLines) {
+        if (dedicatedServer || shutdownDone || !initialized
+            || seq == 0L || !HudBridgeCodec.isValidMsgKind(kind)
+            || !hasActiveExtHook(EXT_HOOK_ID_CHAT_LINE_ADDED)) {
+            return 0;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_CHAT_LINE_ADDED", EXT_HOOK_ACTIVE_BIT)) {
+            return 0;
+        }
+        final int clampedScroll = Math.max(0, scrollLines);
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CHAT_LINE_ADDED)) {
+                return 0;
+            }
+            final long s0 = frame.getLong(base);
+            final long s1 = frame.getLong(base + 8L);
+            final long s2 = frame.getLong(base + 16L);
+            try {
+                frame.putInt(base, CHAT_LINE_ADDED_MAGIC);
+                frame.putShort(base + 4L, (short) CHAT_LINE_ADDED_VERSION);
+                frame.putByte(base + 6L, (byte) kind);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putLong(base + 8L, seq);
+                frame.putInt(base + 16L, clampedScroll);
+                frame.putInt(base + 20L, 0);
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CHAT_LINE_ADDED));
+                return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
             }
         }
     }

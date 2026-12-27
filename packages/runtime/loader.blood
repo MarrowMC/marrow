@@ -4912,6 +4912,7 @@ priv fn svc_dispatch_core(
             || cur_hid == marrow.HOOK_ID_BLOCK_BREAK_COMMITTED
             || cur_hid == marrow.HOOK_ID_ITEM_LOST
             || cur_hid == marrow.HOOK_ID_SCREENSHOT_SAVED
+            || cur_hid == marrow.HOOK_ID_CHAT_LINE_ADDED
             || cur_hid == RT_HOOK_ID_CHUNK_SURFACE
             || cur_hid == RT_HOOK_ID_CHUNK_CARVE
         {
