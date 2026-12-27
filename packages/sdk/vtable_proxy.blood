@@ -12641,6 +12641,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_set_exhaustion_scale_locked(mut st, slot, player_id, scale)
         })
     }
+    fn set_player_display_name(player_id: u32, text_json: str) -> bool {
+        if !player_display_name_args_ok(player_id, text_json) { return false }
+        let owned: str = text_json.clone()
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_player_display_name_locked(mut st, slot, player_id, owned)
+        })
+    }
     fn player_set_sprint_blocked(player_id: u32, blocked: bool) -> bool {
         if player_id == 0u32 { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

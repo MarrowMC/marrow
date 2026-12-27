@@ -11331,6 +11331,22 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_player_exhaustion_scale_req(mut req, player_id, scale) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_EXHAUSTION_SCALE, req)
     }
+    fn set_player_display_name(player_id: u32, text_json: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !player_display_name_args_ok(player_id, text_json) {
+            return false
+        }
+        let raw: [u8] = text_json
+        let n: u64 = raw.len()
+        let need: u64 = PLAYER_DISPLAY_NAME_REQ_HDR_BYTES + n
+        if n <= 256u64 {
+            let sreq: [u8; 264] = [0u8; 264]
+            if !encode_set_player_display_name_req(mut sreq[0u64..need], player_id, text_json) { return false }
+            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_PLAYER_DISPLAY_NAME, sreq[0u64..need])
+        }
+        let vreq: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        if !encode_set_player_display_name_req(mut vreq.view_of_mut(), player_id, text_json) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_PLAYER_DISPLAY_NAME, vreq.view_of())
+    }
     fn player_set_sprint_blocked(player_id: u32, blocked: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 { return false }
         let req: [u8; 5] = [0u8; 5]

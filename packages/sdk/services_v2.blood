@@ -7885,6 +7885,18 @@ pub shareable service WorldWrite {
     /// world load, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and
     /// `remote_session`).
     fn player_set_sprint_blocked(player_id: u32, blocked: bool) -> bool
+    /// Shows `text_json` in place of `player_id`'s name in chat, the player tab list, and server
+    /// messages (`Player.getDisplayName()` on `ServerPlayer` and `ServerPlayer.getTabListDisplayName()`).
+    /// Pass `""` to clear this mod slot's override (restoring the next-highest active slot's override,
+    /// or the real name). Commands, `getScoreboardName()`, `getGameProfile()`, and saved data keep the
+    /// real name. Non-empty `text_json` must be strict UTF-8 `<= PLAYER_DISPLAY_NAME_JSON_MAX_BYTES`
+    /// (`2048` B) with no `click_event` or raw/escaped NUL and rendered plain text `<= 512` B; invalid
+    /// input returns `false` without wiping a prior override. Highest active mod slot wins (capped at
+    /// `4096` entries), keyed by `UUID` (survives respawn), broadcasts `UPDATE_DISPLAY_NAME` whenever
+    /// the effective name changes, and clears on player leave, slot clear/disable/unload, pack swap,
+    /// server stop, and uninstall. Returns `false` for `player_id == 0`, offline/removed/synthetic
+    /// players, or stopping server. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn set_player_display_name(player_id: u32, text_json: str) -> bool
     /// Plays a one-shot sound that only `player_id` hears (works on vanilla clients, no Marrow
     /// client needed). `sound_hash` is `xxh64("ns:path", 0)` of a registered vanilla or mod
     /// `SoundEvent` (`false` if unknown). `flags` uses `encode_client_sound_flags(source, relative)`

@@ -2553,6 +2553,12 @@ public final class Mc264Hooks {
                 ADAPTER, "onServerPlayerInitMenu",
                 "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/inventory/AbstractContainerMenu;)V",
                 Arg.THIS, Arg.aload(1)),
+            // #1821: WorldWrite.set_player_display_name for the player tab list.
+            Hook.tailFilterReturn(
+                "getTabListDisplayName", "()Lnet/minecraft/network/chat/Component;",
+                SERVER_POLICY, "filterTabListDisplayName",
+                "(Lnet/minecraft/network/chat/Component;Lnet/minecraft/server/level/ServerPlayer;)Lnet/minecraft/network/chat/Component;",
+                Arg.THIS),
             Hook.head(
                 "doCloseContainer",
                 "()V",
@@ -2897,6 +2903,12 @@ public final class Mc264Hooks {
                 Arg.aload(1))
         )),
         Map.entry(CLS_PLAYER, List.of(
+            // #1821: WorldWrite.set_player_display_name (server-side ServerPlayer only).
+            Hook.tailFilterReturn(
+                "getDisplayName", "()Lnet/minecraft/network/chat/Component;",
+                SERVER_POLICY, "filterPlayerDisplayName",
+                "(Lnet/minecraft/network/chat/Component;Lnet/minecraft/world/entity/player/Player;)Lnet/minecraft/network/chat/Component;",
+                Arg.THIS),
             Hook.redirectInvoke(
                 "canEat", "(Z)Z",
                 InvokeMatch.first(CLS_FOOD_DATA, "needsFood", "()Z"),

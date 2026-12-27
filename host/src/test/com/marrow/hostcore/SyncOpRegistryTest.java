@@ -439,6 +439,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER), "play_sound_to_player routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER), "set_weather routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT), "death_event_set_text routed");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME), "set_player_display_name routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR), "anvil_adjust_wear routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR), "enchantment_deny_pair routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY), "enchantment_deny routed");
@@ -647,6 +648,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_PLAY_SOUND_TO_PLAYER"), "play_sound_to_player must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_WORLD_WEATHER"), "set_weather must be mutating");
         check(mutatingOps.contains("SYNC_OP_DEATH_EVENT_SET_TEXT"), "death_event_set_text must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_PLAYER_DISPLAY_NAME"), "set_player_display_name must be mutating");
         check(mutatingOps.contains("SYNC_OP_ANVIL_ADJUST_WEAR"), "anvil_adjust_wear must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENCHANTMENT_DENY_PAIR"), "enchantment_deny_pair must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENCHANTMENT_DENY"), "enchantment_deny must be mutating");

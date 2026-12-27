@@ -320,6 +320,8 @@ pub struct SimBlockPolicyState {
     pub minecart_max_speeds: Vec<SimMinecartMaxSpeed>
     /// Simulated per-entity status-effect immunities for `WorldRead.entity_can_take_effect`.
     pub entity_effect_immunities: Vec<SimEntityEffectImmunity>
+    /// Active per-slot `WorldWrite.set_player_display_name` overrides.
+    pub player_display_names: Vec<SimPlayerDisplayName>
     /// Simulated per-entity freeze state for `entity_frozen_ticks` / `entity_set_frozen_ticks`.
     pub entity_freezes: Vec<SimEntityFreeze>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
@@ -671,6 +673,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         boat_frictions: Vec.new<SimBoatFriction>(),
         minecart_max_speeds: Vec.new<SimMinecartMaxSpeed>(),
         entity_effect_immunities: Vec.new<SimEntityEffectImmunity>(),
+        player_display_names: Vec.new<SimPlayerDisplayName>(),
         entity_freezes: Vec.new<SimEntityFreeze>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
@@ -1187,6 +1190,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.minecart_max_speeds.len() {
         if st.minecart_max_speeds[i].owner_slot == slot {
             let _rm = st.minecart_max_speeds.swap_remove(i) ?? SimMinecartMaxSpeed { owner_slot: 0u32, entity_bits: 0u64, speed: 0.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.player_display_names.len() {
+        if st.player_display_names[i].owner_slot == slot {
+            let _rm = st.player_display_names.swap_remove(i) ?? SimPlayerDisplayName { owner_slot: 0u32, player_id: 0u32, text_json: "" }
             removed += 1u32
         } else {
             i += 1u64
@@ -6209,4 +6221,136 @@ pub fn sim_entity_set_frozen_ticks_locked(mut st: SimState, entity: ai.EntityId,
     }
     st.block_policy.entity_freezes.push(SimEntityFreeze { entity_bits: resolved.bits, ticks: clamped, can_freeze: true })
     true
+}
+
+/// Fixed SDK request header size for `WorldWrite.set_player_display_name` (`player_id:u32, len:u16, pad:u16=0`).
+pub const PLAYER_DISPLAY_NAME_REQ_HDR_BYTES: u64 = 8u64
+/// Maximum UTF-8 JSON bytes accepted by `WorldWrite.set_player_display_name` (matches `ENTITY_NAME_JSON_MAX_BYTES`).
+pub const PLAYER_DISPLAY_NAME_JSON_MAX_BYTES: u64 = ENTITY_NAME_JSON_MAX_BYTES
+/// Maximum active `(player, mod slot)` `WorldWrite.set_player_display_name` overrides across all slots.
+pub const PLAYER_DISPLAY_NAME_MAX_RULES: u64 = 4096u64
+
+/// Recorded per-slot `WorldWrite.set_player_display_name` override in `SimHost`.
+pub struct SimPlayerDisplayName {
+    /// Owning mod slot index (highest active slot wins).
+    pub owner_slot: u32
+    /// Target online player ID.
+    pub player_id: u32
+    /// Validated non-empty JSON text component.
+    pub text_json: str
+}
+
+/// Returns `true` when `(player_id, text_json)` satisfies `WorldWrite.set_player_display_name` bounds
+/// (`player_id != 0`, and `text_json` is either `""` to clear or a valid `1..=2048` B JSON component
+/// without `click_event` or raw/escaped NUL, matching `entity_name_json_valid`).
+pub fn player_display_name_args_ok(player_id: u32, text_json: str) -> bool {
+    if player_id == 0u32 { return false }
+    let raw: [u8] = text_json
+    if raw.is_empty() { return true }
+    if raw.len() > PLAYER_DISPLAY_NAME_JSON_MAX_BYTES { return false }
+    entity_name_json_valid(text_json)
+}
+
+/// Encodes a `WorldWrite.set_player_display_name` request (`8 + raw.len()` bytes) into `out`.
+pub fn encode_set_player_display_name_req(mut out: [u8], player_id: u32, text_json: str) -> bool {
+    let raw: [u8] = text_json
+    let need: u64 = PLAYER_DISPLAY_NAME_REQ_HDR_BYTES + raw.len()
+    if out.len() < need || !player_display_name_args_ok(player_id, text_json) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u16_le(mut out, 4u64, raw.len().to_u16())
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    let i: u64 = 0u64
+    while i < raw.len() {
+        out[8u64 + i] = raw[i]
+        i += 1u64
+    }
+    true
+}
+
+/// Decodes and validates a `WorldWrite.set_player_display_name` request header and JSON payload,
+/// returning `(player_id, text_len)` when `buf` is an exact `8 + text_len` valid request.
+pub fn decode_set_player_display_name_req(buf: [u8]) -> Option<(u32, u64)> {
+    if buf.len() < PLAYER_DISPLAY_NAME_REQ_HDR_BYTES { return .None }
+    if wire.get_u16_le(buf, 6u64) != 0u16 { return .None }
+    let player_id: u32 = wire.get_u32_le(buf, 0u64)
+    let n: u64 = wire.get_u16_le(buf, 4u64).to_u64()
+    if player_id == 0u32 || n > PLAYER_DISPLAY_NAME_JSON_MAX_BYTES || buf.len() != PLAYER_DISPLAY_NAME_REQ_HDR_BYTES + n {
+        return .None
+    }
+    if n > 0u64 {
+        let .Ok(txt) = try std.text.from_utf8_slice(buf[8u64..(8u64 + n)]) else { return .None }
+        if !entity_name_json_valid(txt) { return .None }
+    }
+    .Some((player_id, n))
+}
+
+/// Applies `WorldWrite.set_player_display_name` on a locked `SimState` (`""` clears `owner_slot`'s entry).
+pub fn sim_set_player_display_name_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    player_id: u32,
+    text_json: str,
+) -> bool {
+    if owner_slot >= CHUNK_TICKET_MAX_SLOTS || !player_display_name_args_ok(player_id, text_json) {
+        return false
+    }
+    if find_player_idx(st, player_id).is_none() { return false }
+    let raw: [u8] = text_json
+    let i: u64 = 0u64
+    while i < st.block_policy.player_display_names.len() {
+        if st.block_policy.player_display_names[i].owner_slot == owner_slot
+            && st.block_policy.player_display_names[i].player_id == player_id
+        {
+            if raw.is_empty() {
+                let _rm = st.block_policy.player_display_names.swap_remove(i) ?? SimPlayerDisplayName { owner_slot: 0u32, player_id: 0u32, text_json: "" }
+            } else {
+                st.block_policy.player_display_names[i] = SimPlayerDisplayName {
+                    owner_slot,
+                    player_id,
+                    text_json: text_json.clone(),
+                }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if raw.is_empty() { return true }
+    if st.block_policy.player_display_names.len() >= PLAYER_DISPLAY_NAME_MAX_RULES {
+        return false
+    }
+    st.block_policy.player_display_names.push(SimPlayerDisplayName {
+        owner_slot,
+        player_id,
+        text_json: text_json.clone(),
+    })
+    true
+}
+
+/// Returns the effective JSON display-name override for `player_id` (highest active slot wins), or `.None`.
+pub fn sim_player_display_name_locked(st: SimBlockPolicyState, player_id: u32) -> Option<str> {
+    if player_id == 0u32 { return .None }
+    let found: bool = false
+    let best_slot: u32 = 0u32
+    let best_idx: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.player_display_names.len() {
+        let e_pid: u32 = st.player_display_names[i].player_id
+        let e_slot: u32 = st.player_display_names[i].owner_slot
+        if e_pid == player_id && (!found || e_slot > best_slot) {
+            found = true
+            best_slot = e_slot
+            best_idx = i
+        }
+        i += 1u64
+    }
+    if found { .Some(st.player_display_names[best_idx].text_json.clone()) } else { .None }
+}
+
+/// Returns the effective JSON display-name override for `player_id` in `SimHost` (highest active slot wins), or `.None`.
+pub fn sim_player_display_name(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> Option<str> {
+    std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
+        sim_player_display_name_locked(st.block_policy, player_id)
+    })
 }

@@ -2783,7 +2783,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAYER_HAS_ADVANCEMENT,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 265] = [
+        let mut_ops: [u32; 266] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -3034,6 +3034,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAY_SOUND_TO_PLAYER,
             SYNC_OP_SET_WORLD_WEATHER,
             SYNC_OP_DEATH_EVENT_SET_TEXT,
+            SYNC_OP_SET_PLAYER_DISPLAY_NAME,
             SYNC_OP_ANVIL_ADJUST_WEAR,
             SYNC_OP_ENCHANTMENT_DENY_PAIR,
             SYNC_OP_ENCHANTMENT_DENY,

@@ -735,6 +735,8 @@ public final class Mc264ServerPolicy {
                 hcSetWeather(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
                 Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME ->
+                hcSetPlayerDisplayName(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
@@ -3068,6 +3070,302 @@ public final class Mc264ServerPolicy {
     }
 
     // =========================================================================
+    // #1821: per-(player UUID, ownerSlot) server display-name overrides
+    // =========================================================================
+
+    private static final Object DISPLAY_NAME_LOCK = new Object();
+    private static final HashMap<UUID, java.util.TreeMap<Integer, net.minecraft.network.chat.Component>> DISPLAY_NAMES_BY_PLAYER =
+        new HashMap<>();
+    private static int displayNameEntryCount;
+    private static volatile Map<UUID, net.minecraft.network.chat.Component> displayNameSnapshot = Map.of();
+    private static volatile boolean hasAnyPlayerDisplayName;
+
+    static boolean hasAnyPlayerDisplayName() {
+        return hasAnyPlayerDisplayName;
+    }
+
+    static net.minecraft.network.chat.Component getPlayerDisplayNameOverride(UUID uuid) {
+        if (!hasAnyPlayerDisplayName || uuid == null) {
+            return null;
+        }
+        return displayNameSnapshot.get(uuid);
+    }
+
+    private static void publishDisplayNameSnapshotLocked() {
+        if (DISPLAY_NAMES_BY_PLAYER.isEmpty()) {
+            displayNameSnapshot = Map.of();
+            hasAnyPlayerDisplayName = false;
+            return;
+        }
+        HashMap<UUID, net.minecraft.network.chat.Component> next = new HashMap<>(DISPLAY_NAMES_BY_PLAYER.size() * 2);
+        for (var e : DISPLAY_NAMES_BY_PLAYER.entrySet()) {
+            var last = e.getValue().lastEntry();
+            if (last != null) {
+                next.put(e.getKey(), last.getValue());
+            }
+        }
+        displayNameSnapshot = next.isEmpty() ? Map.of() : Map.copyOf(next);
+        hasAnyPlayerDisplayName = !displayNameSnapshot.isEmpty();
+    }
+
+    private static void broadcastDisplayNameUpdate(MinecraftServer srv, ServerPlayer sp) {
+        if (srv == null || sp == null || sp.isRemoved() || sp.hasDisconnected()) {
+            return;
+        }
+        net.minecraft.server.players.PlayerList pl = srv.getPlayerList();
+        if (pl == null) {
+            return;
+        }
+        pl.broadcastAll(new net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket(
+            net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME, sp));
+    }
+
+    private static void broadcastDisplayNameUpdates(Mc264Adapter ad, java.util.Collection<UUID> uuids) {
+        if (uuids == null || uuids.isEmpty() || ad == null || ad.isServerStoppingOrStopped()) {
+            return;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isRunning() || srv.isStopped() || srv.getPlayerList() == null) {
+            return;
+        }
+        Runnable task = () -> {
+            if (ad.isServerStoppingOrStopped() || !srv.isRunning() || srv.isStopped()) {
+                return;
+            }
+            net.minecraft.server.players.PlayerList pl = srv.getPlayerList();
+            if (pl == null) {
+                return;
+            }
+            for (UUID uuid : uuids) {
+                ServerPlayer sp = pl.getPlayer(uuid);
+                if (isEligibleMovementCheckPlayer(sp)) {
+                    broadcastDisplayNameUpdate(srv, sp);
+                }
+            }
+        };
+        if (srv.isSameThread()) {
+            task.run();
+        } else {
+            srv.execute(task);
+        }
+    }
+
+    /**
+     * Handles {@link ServerPolicyCodec#SYNC_OP_SET_PLAYER_DISPLAY_NAME}
+     * ({@code slot:u32@0, player_id:u32@4, len:u16@8, pad:u16=0@10, utf8[len]@12 -> ok:u8}).
+     */
+    private static int hcSetPlayerDisplayName(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < ServerPolicyCodec.PLAYER_DISPLAY_NAME_HC_HDR_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        int len = (in[8] & 0xFF) | ((in[9] & 0xFF) << 8);
+        int pad = (in[10] & 0xFF) | ((in[11] & 0xFF) << 8);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || pad != 0
+            || inLen != ServerPolicyCodec.PLAYER_DISPLAY_NAME_HC_HDR_BYTES + len) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (playerId == 0 || len > ServerPolicyCodec.PLAYER_DISPLAY_NAME_JSON_MAX_BYTES
+            || ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped() || srv.getPlayerList() == null) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleMovementCheckPlayer(sp)) {
+            return 1;
+        }
+        final net.minecraft.network.chat.Component comp;
+        if (len == 0) {
+            comp = null;
+        } else {
+            com.marrow.hostcore.HostDiagRing diag = ad.runtime() != null ? ad.runtime().diagnostics() : null;
+            comp = parsePlayerDisplayNameJson(srv, diag, in, ServerPolicyCodec.PLAYER_DISPLAY_NAME_HC_HDR_BYTES, len);
+            if (comp == null) {
+                return 1;
+            }
+        }
+        UUID uuid = sp.getUUID();
+        net.minecraft.network.chat.Component prevEff = getPlayerDisplayNameOverride(uuid);
+        if (!setPlayerDisplayNameForUuid(uuid, ownerSlot, comp)) {
+            return 1;
+        }
+        net.minecraft.network.chat.Component nextEff = getPlayerDisplayNameOverride(uuid);
+        if (!java.util.Objects.equals(prevEff, nextEff)) {
+            broadcastDisplayNameUpdate(srv, sp);
+        }
+        out[0] = 1;
+        return 1;
+    }
+
+    /**
+     * Strictly decodes and validates a non-empty JSON display name component ({@code <= 2048} B,
+     * no NUL, no {@code click_event}, rendered plain text {@code <= 512} B).
+     */
+    static net.minecraft.network.chat.Component parsePlayerDisplayNameJson(
+        MinecraftServer srv,
+        com.marrow.hostcore.HostDiagRing diag,
+        byte[] raw,
+        int off,
+        int len
+    ) {
+        if (len <= 0 || len > ServerPolicyCodec.PLAYER_DISPLAY_NAME_JSON_MAX_BYTES
+            || raw == null || off < 0 || raw.length - off < len) {
+            return null;
+        }
+        String text = com.marrow.hostcore.HudBridgeCodec.decodeStrictUtf8(raw, off, len);
+        if (text == null || text.isEmpty() || text.indexOf('\0') >= 0) {
+            return null;
+        }
+        com.mojang.serialization.DynamicOps<com.google.gson.JsonElement> ops = srv != null
+            ? net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, srv.registryAccess())
+            : com.mojang.serialization.JsonOps.INSTANCE;
+        net.minecraft.network.chat.Component comp = Mc264PlayerOps.parseJsonComponent(
+            ops, text, false, diag, "PLAYER_DISPLAY_NAME_JSON_REJECTED", "PLAYER_DISPLAY_NAME_JSON_BAD"
+        );
+        if (comp == null) {
+            return null;
+        }
+        int maxPlain = com.marrow.hostcore.CombatEntityCodec.ENTITY_NAME_MAX_BYTES;
+        String plain = comp.getString(maxPlain + 1);
+        if (plain != null && (plain.indexOf('\0') >= 0
+            || plain.length() > maxPlain
+            || plain.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > maxPlain)) {
+            return null;
+        }
+        return comp;
+    }
+
+    /**
+     * Sets ({@code comp != null}) or clears ({@code comp == null}) {@code ownerSlot}'s display-name
+     * override for {@code uuid}. Highest active slot wins.
+     */
+    static boolean setPlayerDisplayNameForUuid(
+        UUID uuid, int ownerSlot, net.minecraft.network.chat.Component comp
+    ) {
+        if (uuid == null || ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return false;
+        }
+        Integer slotKey = Integer.valueOf(ownerSlot);
+        synchronized (DISPLAY_NAME_LOCK) {
+            java.util.TreeMap<Integer, net.minecraft.network.chat.Component> slots = DISPLAY_NAMES_BY_PLAYER.get(uuid);
+            if (comp == null) {
+                if (slots != null && slots.remove(slotKey) != null) {
+                    displayNameEntryCount--;
+                    if (slots.isEmpty()) {
+                        DISPLAY_NAMES_BY_PLAYER.remove(uuid);
+                    }
+                    publishDisplayNameSnapshotLocked();
+                }
+                return true;
+            }
+            boolean exists = slots != null && slots.containsKey(slotKey);
+            if (!exists && displayNameEntryCount >= ServerPolicyCodec.PLAYER_DISPLAY_NAME_MAX_RULES) {
+                return false;
+            }
+            if (slots == null) {
+                slots = new java.util.TreeMap<>();
+                DISPLAY_NAMES_BY_PLAYER.put(uuid, slots);
+            }
+            slots.put(slotKey, comp);
+            if (!exists) {
+                displayNameEntryCount++;
+            }
+            publishDisplayNameSnapshotLocked();
+            return true;
+        }
+    }
+
+    private static java.util.List<UUID> clearPlayerDisplayNamesForSlot(int slot) {
+        if (!hasAnyPlayerDisplayName) {
+            return java.util.List.of();
+        }
+        Integer slotKey = Integer.valueOf(slot);
+        java.util.ArrayList<UUID> changed = null;
+        synchronized (DISPLAY_NAME_LOCK) {
+            boolean dirty = false;
+            var it = DISPLAY_NAMES_BY_PLAYER.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                var slots = e.getValue();
+                if (!slots.containsKey(slotKey)) {
+                    continue;
+                }
+                var prevLast = slots.lastEntry();
+                net.minecraft.network.chat.Component prevEff = prevLast != null ? prevLast.getValue() : null;
+                slots.remove(slotKey);
+                displayNameEntryCount--;
+                dirty = true;
+                net.minecraft.network.chat.Component nextEff;
+                if (slots.isEmpty()) {
+                    it.remove();
+                    nextEff = null;
+                } else {
+                    nextEff = slots.lastEntry().getValue();
+                }
+                if (!java.util.Objects.equals(prevEff, nextEff)) {
+                    if (changed == null) changed = new java.util.ArrayList<>();
+                    changed.add(e.getKey());
+                }
+            }
+            if (dirty) {
+                publishDisplayNameSnapshotLocked();
+            }
+        }
+        return changed != null ? changed : java.util.List.of();
+    }
+
+    private static Set<UUID> clearAllPlayerDisplayNames() {
+        if (!hasAnyPlayerDisplayName) {
+            return Set.of();
+        }
+        synchronized (DISPLAY_NAME_LOCK) {
+            Set<UUID> had = displayNameSnapshot.keySet();
+            DISPLAY_NAMES_BY_PLAYER.clear();
+            displayNameEntryCount = 0;
+            displayNameSnapshot = Map.of();
+            hasAnyPlayerDisplayName = false;
+            return had;
+        }
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code Player.getDisplayName()}. Applies only to server-side
+     * {@link ServerPlayer} instances; single {@code volatile boolean} read when idle.
+     */
+    public static net.minecraft.network.chat.Component filterPlayerDisplayName(
+        net.minecraft.network.chat.Component orig, net.minecraft.world.entity.player.Player player
+    ) {
+        if (!hasAnyPlayerDisplayName || !(player instanceof ServerPlayer sp)) {
+            return orig;
+        }
+        net.minecraft.network.chat.Component ov = displayNameSnapshot.get(sp.getUUID());
+        return ov != null ? ov.copy() : orig;
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code ServerPlayer.getTabListDisplayName()}. Single
+     * {@code volatile boolean} read when idle.
+     */
+    public static net.minecraft.network.chat.Component filterTabListDisplayName(
+        net.minecraft.network.chat.Component orig, ServerPlayer player
+    ) {
+        if (!hasAnyPlayerDisplayName || player == null) {
+            return orig;
+        }
+        net.minecraft.network.chat.Component ov = displayNameSnapshot.get(player.getUUID());
+        return ov != null ? ov.copy() : orig;
+    }
+
+    // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
 
@@ -3729,6 +4027,7 @@ public final class Mc264ServerPolicy {
         clearAllWearScales();
         clearServerBoatFriction();
         clearAllMinecartMaxSpeeds();
+        clearAllPlayerDisplayNames();
         Set<UUID> hadSprintBlocked;
         synchronized (SPRINT_LOCK) {
             hadSprintBlocked = sprintBlockedSnapshot;
@@ -3843,6 +4142,10 @@ public final class Mc264ServerPolicy {
             }
         }
         GE_RINGS.remove(Integer.valueOf(slot));
+        java.util.List<UUID> dnChanged = clearPlayerDisplayNamesForSlot(slot);
+        if (!dnChanged.isEmpty()) {
+            broadcastDisplayNameUpdates(ad, dnChanged);
+        }
         if (hasAnyMinecartMaxSpeed) {
             Integer mcSlot = Integer.valueOf(slot);
             synchronized (MINECART_LOCK) {
@@ -4041,6 +4344,15 @@ public final class Mc264ServerPolicy {
         if (uuid == null) {
             return;
         }
+        if (hasAnyPlayerDisplayName) {
+            synchronized (DISPLAY_NAME_LOCK) {
+                var removedDn = DISPLAY_NAMES_BY_PLAYER.remove(uuid);
+                if (removedDn != null) {
+                    displayNameEntryCount -= removedDn.size();
+                    publishDisplayNameSnapshotLocked();
+                }
+            }
+        }
         synchronized (MOVE_LOCK) {
             boolean removed = MOVE_DISABLED_BY_PLAYER.remove(uuid) != null;
             MOVE_AUDIT_LAST_NS.keySet().removeIf(k -> uuid.equals(k.playerUuid()));
@@ -4114,6 +4426,10 @@ public final class Mc264ServerPolicy {
         clearServerBoatFriction();
         clearRemoteBoatFriction();
         clearAllMinecartMaxSpeeds();
+        Set<UUID> hadDisplayNames = clearAllPlayerDisplayNames();
+        if (!hadDisplayNames.isEmpty()) {
+            broadcastDisplayNameUpdates(Mc264Adapter.activeAdapter(), hadDisplayNames);
+        }
         resetPlayerSoundBudget();
         synchronized (SPRINT_LOCK) {
             SPRINT_BLOCKED_BY_PLAYER.clear();

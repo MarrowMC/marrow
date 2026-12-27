@@ -18938,6 +18938,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 310, "i1849: at least 310 compatible ABI v4 hashes");
         checkEq(560, CombatEntityCodec.SYNC_OP_ENTITY_FROZEN_TICKS, "i1849: get sync op");
         checkEq(561, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, "i1849: set sync op");
+        checkEq(941, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, "i1821: sync op");
         checkEq(940, ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, "i1809: sync op");
         checkEq(557, CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED, "i1789: sync op");
         checkEq(718, WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENTRY_ENABLED, "i1793: 718");

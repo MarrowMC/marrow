@@ -100,6 +100,8 @@ pub const SYNC_OP_PLAYER_HAS_ADVANCEMENT: u32 = 938u32
 pub const SYNC_OP_SET_WORLD_WEATHER: u32 = 939u32
 /// Host sync opcode: replace or hide the active `.PlayerDeath` message (mutating).
 pub const SYNC_OP_DEATH_EVENT_SET_TEXT: u32 = 940u32
+/// Host sync opcode: set or clear a per-slot player display-name override (mutating).
+pub const SYNC_OP_SET_PLAYER_DISPLAY_NAME: u32 = 941u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -582,6 +584,7 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     b.sim.block_policy.wear_scales.clear()
     b.sim.block_policy.boat_frictions.clear()
     b.sim.block_policy.minecart_max_speeds.clear()
+    b.sim.block_policy.player_display_names.clear()
     b.sim.block_policy.random_tick_rates.clear()
     b.sim.block_policy.random_tick_watches.clear()
     b.sim.block_policy.mob_grief_watches.clear()
@@ -1524,6 +1527,51 @@ pub fn rtw_death_event_set_text(
     rc == 1i32 && out[0u64] == 1u8
 }
 
+/// Applies `WorldWrite.set_player_display_name` for `mod_slot` against `b`.
+pub fn rtw_set_player_display_name(
+    mut b: HostBridge,
+    mod_slot: u32,
+    player_id: u32,
+    text_json: str,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.player_display_name_args_ok(player_id, text_json)
+    {
+        return false
+    }
+    let raw: [u8] = text_json
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_set_player_display_name_locked(mut b.sim, mod_slot, player_id, text_json)
+        if ok && !raw.is_empty() { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let n: u64 = raw.len()
+    let need: u64 = 4u64 + marrow.PLAYER_DISPLAY_NAME_REQ_HDR_BYTES + n
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = if n <= 256u64 {
+        let sreq: [u8; 268] = [0u8; 268]
+        wire.put_u32_le(mut sreq, 0u64, mod_slot)
+        if !marrow.encode_set_player_display_name_req(mut sreq[4u64..need], player_id, text_json) { return false }
+        rt_host_sync_call_mut(b, SYNC_OP_SET_PLAYER_DISPLAY_NAME, sreq[0u64..need], mut out)
+    } else {
+        let vreq: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let vm: [u8] = vreq.view_of_mut()
+        wire.put_u32_le(mut vm, 0u64, mod_slot)
+        if !marrow.encode_set_player_display_name_req(mut vm[4u64..need], player_id, text_json) { return false }
+        rt_host_sync_call_mut(b, SYNC_OP_SET_PLAYER_DISPLAY_NAME, vreq.view_of(), mut out)
+    }
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && !raw.is_empty() { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
 /// Applies `WorldWrite.boss_bar_set` for `mod_slot` against `b`.
 pub fn rtw_boss_bar_set(
     mut b: HostBridge,
@@ -1809,6 +1857,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAY_SOUND_TO_PLAYER
         || op == marrow.OP_WW_SET_WORLD_WEATHER
         || op == marrow.OP_WW_DEATH_EVENT_SET_TEXT
+        || op == marrow.OP_WW_SET_PLAYER_DISPLAY_NAME
         || op == marrow.OP_WW_ANVIL_ADJUST_WEAR
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
@@ -2761,6 +2810,23 @@ pub fn rt_dispatch_ww_block_policy_raw(
         sys.SysC.msys_mem_copy(in_ptr, mut req)
         let .Some((player_id, max)) = marrow.decode_player_food_max_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
         let ok: bool = rtw_player_set_food_max(mut b_sl[0u64], mod_slot, player_id, max)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_PLAYER_DISPLAY_NAME {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let max_in: u32 = (marrow.PLAYER_DISPLAY_NAME_REQ_HDR_BYTES + marrow.PLAYER_DISPLAY_NAME_JSON_MAX_BYTES).to_u32()
+        if in_len < 8u32 || in_len > max_in || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let buf: Vec<u8> = Vec.filled<u8>(in_len.to_u64(), 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut buf.view_of_mut())
+        let bs: [u8] = buf.view_of()
+        let .Some((pid, tlen)) = marrow.decode_set_player_display_name_req(bs) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let .Ok(txt) = try std.text.from_utf8_slice(bs[8u64..(8u64 + tlen)]) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_set_player_display_name(mut b_sl[0u64], mod_slot, pid, txt)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_DEATH_EVENT_SET_TEXT {

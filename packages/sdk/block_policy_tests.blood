@@ -1735,3 +1735,47 @@ test "issue_1849_entity_frozen_ticks_codec_and_simhost" {
         assert st.block_policy.entity_freezes.is_empty()
     })
 }
+
+test "issue_1821_set_player_display_name_codec_and_simhost" {
+    let j1: str = "{\"text\":\"Nick1\"}"
+    let j5: str = "{\"text\":\"Nick5\",\"color\":\"gold\"}"
+    let jclick: str = "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op a\"}}"
+    let buf: [u8; 64] = [0u8; 64]
+    assert !encode_set_player_display_name_req(mut buf, 0u32, j1)
+    assert !encode_set_player_display_name_req(mut buf, 7u32, "{bad")
+    assert !encode_set_player_display_name_req(mut buf, 7u32, jclick)
+    assert encode_set_player_display_name_req(mut buf, 7u32, j1)
+    assert decode_set_player_display_name_req(buf[0u64..24u64]) == .Some((7u32, 16u64))
+    buf[6u64] = 1u8
+    assert decode_set_player_display_name_req(buf[0u64..24u64]).is_none()
+    assert encode_set_player_display_name_req(mut buf, 7u32, "")
+    assert decode_set_player_display_name_req(buf[0u64..8u64]) == .Some((7u32, 0u64))
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let pid: u32 = 7u32
+    let _pe: ai.EntityId = sim_add_player(s, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    assert sim_player_display_name(s, pid).is_none()
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_player_display_name(0u32, j1)
+        assert !WorldWrite.set_player_display_name(999u32, j1)
+        assert WorldWrite.set_player_display_name(pid, j1)
+        assert !WorldWrite.set_player_display_name(pid, jclick)
+    }
+    assert (sim_player_display_name(s, pid) ?? "") == j1
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 5u16 })
+    provide { SimHost(s) } { assert WorldWrite.set_player_display_name(pid, j5) }
+    assert (sim_player_display_name(s, pid) ?? "") == j5
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 5u32) == 1u32
+    })
+    assert (sim_player_display_name(s, pid) ?? "") == j1
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } { assert WorldWrite.set_player_display_name(pid, "") }
+    assert sim_player_display_name(s, pid).is_none()
+}

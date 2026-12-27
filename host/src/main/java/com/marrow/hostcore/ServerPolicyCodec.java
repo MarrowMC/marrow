@@ -751,6 +751,15 @@ public final class ServerPolicyCodec {
         return true;
     }
 
+    /** {@code WorldWrite.set_player_display_name}: {@code slot:u32@0, player_id:u32@4, len:u16@8, pad:u16=0@10, utf8[len]@12 -> ok:u8}. */
+    public static final int SYNC_OP_SET_PLAYER_DISPLAY_NAME = 941;
+    /** Fixed host-call header byte size for {@link #SYNC_OP_SET_PLAYER_DISPLAY_NAME}. */
+    public static final int PLAYER_DISPLAY_NAME_HC_HDR_BYTES = 12;
+    /** Maximum UTF-8 JSON bytes accepted by {@link #SYNC_OP_SET_PLAYER_DISPLAY_NAME} (matches {@link CombatEntityCodec#ENTITY_NAME_JSON_MAX_BYTES}). */
+    public static final int PLAYER_DISPLAY_NAME_JSON_MAX_BYTES = CombatEntityCodec.ENTITY_NAME_JSON_MAX_BYTES;
+    /** Maximum active {@code (player UUID, mod slot)} display-name overrides across all slots. */
+    public static final int PLAYER_DISPLAY_NAME_MAX_RULES = 4096;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

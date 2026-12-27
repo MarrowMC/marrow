@@ -3919,6 +3919,9 @@ public final class Mc264HooksTest {
             cb.withMethodBody("doCloseContainer",
                 MethodTypeDesc.of(ConstantDescs.CD_void),
                 pub, c -> c.return_());
+            cb.withMethodBody("getTabListDisplayName",
+                MethodTypeDesc.ofDescriptor("()Lnet/minecraft/network/chat/Component;"),
+                pub, c -> c.aconst_null().areturn());
             cb.withMethodBody("startSleepInBed",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;"),
                 pub, c -> { c.aconst_null(); c.areturn(); });
@@ -4011,6 +4014,9 @@ public final class Mc264HooksTest {
     }
 
     private static void patchNonSaveableMountStubs(Map<String, byte[]> map, boolean dedicatedServer) {
+        map.putIfAbsent("net.minecraft.network.chat.Component", ClassFile.of().build(
+            ClassDesc.of("net.minecraft.network.chat.Component"),
+            cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT)));
         ClassHierarchyResolver resolver = resolverForByteMap(map);
         for (String internal : List.of(Mc264Hooks.CLS_ENTITY, Mc264Hooks.CLS_SERVER_PLAYER, Mc264Hooks.CLS_ENTITY_STORAGE)) {
             String name = internal.replace('/', '.');
@@ -10630,6 +10636,10 @@ public final class Mc264HooksTest {
             "i1485: FoodData.needsFood hooks filterNeedsFood");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FOOD_DATA, true).stream().anyMatch(h -> "allowNaturalHungerHeal".equals(h.targetName())),
             "i1485: FoodData.tick hooks allowNaturalHungerHeal");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, true).stream().anyMatch(h -> "filterPlayerDisplayName".equals(h.targetName())),
+            "i1821: Player.getDisplayName hooks filterPlayerDisplayName");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_PLAYER, true).stream().anyMatch(h -> "filterTabListDisplayName".equals(h.targetName())),
+            "i1821: ServerPlayer.getTabListDisplayName hooks filterTabListDisplayName");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, true).stream().anyMatch(h -> "playerNeedsFood".equals(h.targetName())),
             "i1485: Player.canEat hooks playerNeedsFood");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, true).stream().anyMatch(h -> "addScaledExhaustion".equals(h.targetName())),
@@ -12815,6 +12825,10 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "doCloseContainer", "()V")
                                 .contains(Mc264Hooks.ADAPTER + ".onServerPlayerCloseContainer"),
                             "patched 26.4.1 ServerPlayer.doCloseContainer calls onServerPlayerCloseContainer");
+                        check(methodInvokes(patched, "getTabListDisplayName",
+                                "()Lnet/minecraft/network/chat/Component;")
+                                .contains(Mc264Hooks.SERVER_POLICY + ".filterTabListDisplayName"),
+                            "i1821: patched 26.4.1 ServerPlayer.getTabListDisplayName calls filterTabListDisplayName");
                         String sleepDesc = "(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;";
                         Set<String> sleepInv = methodInvokes(patched, "startSleepInBed", sleepDesc);
                         check(sleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onStartSleepInBed"),

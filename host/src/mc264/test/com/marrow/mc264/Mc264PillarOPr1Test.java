@@ -1161,6 +1161,95 @@ public final class Mc264PillarOPr1Test {
         return b;
     }
 
+    private static void testIssue1821PlayerDisplayName() {
+        Mc264ServerPolicy.reset();
+        try {
+            byte[] req = new byte[12];
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, req, 11, out, 1),
+                "i1821: short hdr");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, req, 12, out, 0),
+                "i1821: small out");
+            HostCallCodec.putLe32(req, 0, ServerPolicyCodec.MAX_MOD_SLOTS);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, req, 12, out, 1),
+                "i1821: bad slot");
+            HostCallCodec.putLe32(req, 0, 1);
+            HostCallCodec.putLe32(req, 4, 7);
+            req[10] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, req, 12, out, 1),
+                "i1821: nonzero pad");
+            req[10] = 0;
+            req[8] = 3;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, req, 12, out, 1),
+                "i1821: len mismatch");
+            req[8] = 0;
+            out[0] = 9;
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME, req, 12, out, 1),
+                "i1821: null adapter ok=0");
+            checkEq(0, out[0], "i1821: null adapter out=0");
+
+            // JSON validation rejects bad UTF-8, NUL, oversized, malformed, and click_event.
+            check(Mc264ServerPolicy.parsePlayerDisplayNameJson(null, null, new byte[] { (byte) 0xFF }, 0, 1) == null, "i1821: bad utf8");
+            check(Mc264ServerPolicy.parsePlayerDisplayNameJson(null, null, new byte[2049], 0, 2049) == null, "i1821: >2048");
+            byte[] badJson = "{nope".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(Mc264ServerPolicy.parsePlayerDisplayNameJson(null, null, badJson, 0, badJson.length) == null, "i1821: bad json");
+            byte[] clickJson = "{\"text\":\"Bob\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op a\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(Mc264ServerPolicy.parsePlayerDisplayNameJson(null, null, clickJson, 0, clickJson.length) == null, "i1821: click_event rejected");
+            byte[] nulJson = "{\"text\":\"a\0b\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(Mc264ServerPolicy.parsePlayerDisplayNameJson(null, null, nulJson, 0, nulJson.length) == null, "i1821: raw nul rejected");
+
+            boolean hasCodec = false;
+            try {
+                Class.forName("io.netty.handler.codec.DecoderException", false, Mc264PillarOPr1Test.class.getClassLoader());
+                Class.forName("org.slf4j.LoggerFactory", false, Mc264PillarOPr1Test.class.getClassLoader());
+                hasCodec = true;
+            } catch (ClassNotFoundException ignored) {}
+            if (hasCodec) {
+                net.minecraft.SharedConstants.tryDetectVersion();
+                net.minecraft.server.Bootstrap.bootStrap();
+                byte[] okJson = "{\"text\":\"[VIP] Shadow\",\"color\":\"aqua\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                net.minecraft.network.chat.Component parsed =
+                    Mc264ServerPolicy.parsePlayerDisplayNameJson(null, null, okJson, 0, okJson.length);
+                check(parsed != null && "[VIP] Shadow".equals(parsed.getString()), "i1821: valid json parsed");
+                byte[] escNul = "{\"text\":\"a\\u0000b\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                check(Mc264ServerPolicy.parsePlayerDisplayNameJson(null, null, escNul, 0, escNul.length) == null, "i1821: escaped nul rejected");
+            }
+
+            // Highest active slot wins, clearSlot restores lower slot, onPlayerLeave & stop clear.
+            java.util.UUID u1 = java.util.UUID.fromString("18211821-0000-4000-8000-000000000001");
+            java.util.UUID u2 = java.util.UUID.fromString("18211821-0000-4000-8000-000000000002");
+            check(!Mc264ServerPolicy.hasAnyPlayerDisplayName(), "i1821: idle false");
+            net.minecraft.network.chat.Component c1 = net.minecraft.network.chat.Component.literal("Nick1");
+            net.minecraft.network.chat.Component c5 = net.minecraft.network.chat.Component.literal("Nick5");
+            net.minecraft.network.chat.Component c3 = net.minecraft.network.chat.Component.literal("Nick3");
+            check(Mc264ServerPolicy.setPlayerDisplayNameForUuid(u1, 1, c1), "i1821: slot1");
+            check(Mc264ServerPolicy.setPlayerDisplayNameForUuid(u1, 5, c5), "i1821: slot5");
+            check(Mc264ServerPolicy.setPlayerDisplayNameForUuid(u1, 3, c3), "i1821: slot3");
+            check(Mc264ServerPolicy.hasAnyPlayerDisplayName(), "i1821: active true");
+            check("Nick5".equals(Mc264ServerPolicy.getPlayerDisplayNameOverride(u1).getString()), "i1821: highest slot5 wins");
+            check(Mc264ServerPolicy.getPlayerDisplayNameOverride(u2) == null, "i1821: other player untouched");
+            Mc264ServerPolicy.clearSlot(5);
+            check("Nick3".equals(Mc264ServerPolicy.getPlayerDisplayNameOverride(u1).getString()), "i1821: clearSlot 5 -> slot3");
+            check(Mc264ServerPolicy.setPlayerDisplayNameForUuid(u1, 3, null), "i1821: clear slot3");
+            check("Nick1".equals(Mc264ServerPolicy.getPlayerDisplayNameOverride(u1).getString()), "i1821: slot1 restored");
+            check(Mc264ServerPolicy.filterPlayerDisplayName(c1, null) == c1, "i1821: null player passthrough");
+            check(Mc264ServerPolicy.filterTabListDisplayName(null, null) == null, "i1821: null sp passthrough");
+            Mc264ServerPolicy.onPlayerLeave(u1);
+            check(!Mc264ServerPolicy.hasAnyPlayerDisplayName(), "i1821: leave clears");
+            check(Mc264ServerPolicy.setPlayerDisplayNameForUuid(u2, 2, c1), "i1821: u2 slot2");
+            Mc264ServerPolicy.onBeforeServerStop(null, null);
+            check(!Mc264ServerPolicy.hasAnyPlayerDisplayName(), "i1821: stop clears");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1789MinecartMaxSpeed() {
         Mc264ServerPolicy.reset();
         try {
@@ -4236,6 +4325,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1701PlayerSprintBlocked();
         testIssue1740PlaySoundToPlayer();
         testIssue1789MinecartMaxSpeed();
+        testIssue1821PlayerDisplayName();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");
