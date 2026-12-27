@@ -1600,6 +1600,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Projectiles.resetWatches();
         Mc264DetachedContainers.reset();
         Mc264PickupAnvil.reset();
+        Mc264EntityTraits.resetCritState();
         Mc264ExplosionAnimalOps.resetPanics();
         Mc264WorldOps.resetAll();
         warnedNonMarrowRedstoneSet = false;
@@ -12462,6 +12463,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Projectiles.resetWatches();
         Mc264DetachedContainers.reset();
         Mc264PickupAnvil.reset();
+        Mc264EntityTraits.resetCritState();
         Mc264ExplosionAnimalOps.resetPanics();
         ad.commandResults.resetAndOpen();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);
@@ -15786,6 +15788,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Projectiles.resetWatches();
             Mc264DetachedContainers.reset();
             Mc264PickupAnvil.reset();
+        Mc264EntityTraits.resetCritState();
             Mc264ExplosionAnimalOps.resetPanics();
             Mc264WorldOps.resetAll();
             ad.warnedNonMarrowRedstoneSet = false;
@@ -16305,6 +16308,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /** Exit hook for {@code Player.attack(Entity)} clearing the captured attack strength. */
     public static void onPlayerAttackEnd() {
+        Mc264EntityTraits.clearPendingCrit();
         AttackStrengthScope scope = ATTACK_STRENGTH_SCOPE.get();
         if (scope.depth > 0) {
             scope.depth--;

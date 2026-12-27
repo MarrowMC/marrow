@@ -227,6 +227,14 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_SET) {
             return Mc264PlayerOps.syncChatMessageSet(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_CRIT_SET) {
+            if (srv != null && !srv.isSameThread()) {
+                if (out == null || outCap < 1 || out.length < 1) return -1;
+                out[0] = 0;
+                return 1;
+            }
+            return Mc264EntityTraits.syncCritSet(in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_GRINDSTONE_SET_RESULT) {
             if (srv != null && !srv.isSameThread()) {
                 if (out == null || outCap < 1 || out.length < 1) return -1;

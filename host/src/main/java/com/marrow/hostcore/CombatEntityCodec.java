@@ -219,6 +219,25 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_ENTITY_SET_MELEE = 540;
     /** {@code WorldWrite.set_minecart_max_speed}: {@code slot:u32@0, entity:u64@4, speed:f32@12 -> ok:u8}. */
     public static final int SYNC_OP_SET_MINECART_MAX_SPEED = 557;
+    /** Server-only, mutating: override critical-hit flag/factor during {@code .PlayerCrit} (8 B -> 1 B bool; 1 B internal commit/rollback). */
+    public static final int SYNC_OP_CRIT_SET = 558;
+    /** Exact mod-facing request byte length for {@link #SYNC_OP_CRIT_SET}. */
+    public static final int CRIT_SET_REQ_BYTES = 8;
+    /** Internal 1-byte control command committing the current slot's staged {@code .PlayerCrit} override. */
+    public static final byte CRIT_SET_COMMIT = 1;
+    /** Internal 1-byte control command rolling back a trapped slot's staged {@code .PlayerCrit} override. */
+    public static final byte CRIT_SET_ROLLBACK = 2;
+    /** Sentinel {@code factor} keeping the current (or vanilla {@code 1.5f}) critical-hit multiplier. */
+    public static final float CRIT_FACTOR_KEEP = -1.0f;
+    /** Vanilla Minecraft {@code 26.4.1} critical-hit base-damage multiplier ({@code 1.5f}). */
+    public static final float CRIT_FACTOR_VANILLA = 1.5f;
+    /** Maximum inclusive critical-hit multiplier accepted by {@link #SYNC_OP_CRIT_SET}. */
+    public static final float CRIT_FACTOR_MAX = 16.0f;
+
+    /** Returns {@code true} when {@code factor} is {@link #CRIT_FACTOR_KEEP} or finite in {@code [0.0f, 16.0f]}. */
+    public static boolean isValidCritFactor(float factor) {
+        return Float.isFinite(factor) && (factor == CRIT_FACTOR_KEEP || (factor >= 0.0f && factor <= CRIT_FACTOR_MAX));
+    }
     /** Exact host-call request byte length for {@link #SYNC_OP_SET_MINECART_MAX_SPEED}. */
     public static final int MINECART_MAX_SPEED_HC_REQ_BYTES = 16;
     /** Maximum minecart top speed in blocks/tick accepted by {@link #SYNC_OP_SET_MINECART_MAX_SPEED} (vanilla is {@code 0.4f}). */

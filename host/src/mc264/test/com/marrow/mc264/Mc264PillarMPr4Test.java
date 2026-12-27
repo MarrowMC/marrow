@@ -206,12 +206,93 @@ public final class Mc264PillarMPr4Test {
         // 14. Issue #1597: SYNC_OP_GRINDSTONE_SET_RESULT wire validation and lifecycle guards.
         testIssue1597GrindstoneSyncOp();
 
+        // 15. Issue #1831: SYNC_OP_CRIT_SET wire validation, commit/rollback, and lifecycle guards.
+        testIssue1831PlayerCritSyncOp();
+
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarMPr4Test] PASS (" + checks + " checks, including bootstrap)");
         } else {
             System.out.println("[Mc264PillarMPr4Test] PASS (" + checks + " checks; bootstrap skipped on compile-only CP)");
         }
+    }
+
+    private static byte[] critSetReq(boolean critical, float factor) {
+        byte[] b = new byte[CombatEntityCodec.CRIT_SET_REQ_BYTES];
+        b[0] = (byte) (critical ? 1 : 0);
+        Mc264PickupAnvil.putLe32(b, 4, Float.floatToRawIntBits(factor));
+        return b;
+    }
+
+    private static void testIssue1831PlayerCritSyncOp() {
+        check(CombatEntityCodec.SYNC_OP_CRIT_SET == 558, "i1831: sync op 558");
+        check(CombatEntityCodec.CRIT_SET_REQ_BYTES == 8, "i1831: req 8 B");
+        check(CombatEntityCodec.isValidCritFactor(-1.0f), "i1831: -1 keep valid");
+        check(CombatEntityCodec.isValidCritFactor(0.0f), "i1831: 0 valid");
+        check(CombatEntityCodec.isValidCritFactor(16.0f), "i1831: 16 valid");
+        check(!CombatEntityCodec.isValidCritFactor(Float.NaN), "i1831: NaN invalid");
+        check(!CombatEntityCodec.isValidCritFactor(Float.POSITIVE_INFINITY), "i1831: +Inf invalid");
+        check(!CombatEntityCodec.isValidCritFactor(-0.5f), "i1831: -0.5 invalid");
+        check(!CombatEntityCodec.isValidCritFactor(16.01f), "i1831: 16.01 invalid");
+
+        byte[] out = new byte[1];
+        byte[] req = critSetReq(true, 2.5f);
+        // Outside scope: rejected cleanly without throwing.
+        check(Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_CRIT_SET, req, 8, out, 1) == 1
+            && out[0] == 0, "i1831: rejected outside scope");
+        check(Mc264EntityTraits.syncCritSet(req, 7, out, 1) == -1, "i1831: short req");
+        check(Mc264EntityTraits.syncCritSet(req, 8, out, 0) == -1, "i1831: short out");
+        byte[] badPad = critSetReq(true, 2.0f);
+        badPad[2] = 1;
+        check(Mc264EntityTraits.syncCritSet(badPad, 8, out, 1) == -1, "i1831: nonzero pad");
+        check(!Mc264EntityTraits.onPlayerCrit(null, null, 5.0f, 1.0f, false), "i1831: null player false");
+        check(Mc264EntityTraits.onPlayerCrit(null, null, 5.0f, 1.0f, true), "i1831: null player true");
+
+        // Inside scope: commit, invalid does not wipe, -1 keeps prior, rollback restores committed.
+        boolean res = Mc264EntityTraits.runWithCritScope(false, () -> {
+            check(Mc264EntityTraits.syncCritSet(critSetReq(true, 2.5f), 8, out, 1) == 1 && out[0] == 1, "i1831: set 2.5");
+            check(Mc264EntityTraits.syncCritSet(critSetReq(false, Float.NaN), 8, out, 1) == 1 && out[0] == 0, "i1831: NaN rejected");
+            check(Mc264EntityTraits.syncCritSet(critSetReq(false, 17.0f), 8, out, 1) == 1 && out[0] == 0, "i1831: >16 rejected");
+            check(Mc264EntityTraits.syncCritSet(new byte[] { CombatEntityCodec.CRIT_SET_COMMIT }, 1, out, 1) == 1 && out[0] == 1, "i1831: commit");
+            // Trapping second slot stages false/0.0 then rolls back.
+            check(Mc264EntityTraits.syncCritSet(critSetReq(false, 0.0f), 8, out, 1) == 1 && out[0] == 1, "i1831: stage trap");
+            check(Mc264EntityTraits.syncCritSet(new byte[] { CombatEntityCodec.CRIT_SET_ROLLBACK }, 1, out, 1) == 1 && out[0] == 1, "i1831: rollback");
+            // Third slot keeps factor with -1.0.
+            check(Mc264EntityTraits.syncCritSet(critSetReq(true, -1.0f), 8, out, 1) == 1 && out[0] == 1, "i1831: keep -1");
+            check(Mc264EntityTraits.syncCritSet(new byte[] { CombatEntityCodec.CRIT_SET_COMMIT }, 1, out, 1) == 1 && out[0] == 1, "i1831: commit 3");
+        });
+        check(res, "i1831: forced crit true");
+        check(Mc264EntityTraits.scaleCriticalFactor(1.5f, null) == 2.5f, "i1831: consumes 2.5f");
+        check(Mc264EntityTraits.scaleCriticalFactor(1.5f, null) == 1.5f, "i1831: consumed once");
+
+        // Suppressing a vanilla crit leaves no pending factor.
+        boolean sup = Mc264EntityTraits.runWithCritScope(true, () -> {
+            Mc264EntityTraits.syncCritSet(critSetReq(false, 3.0f), 8, out, 1);
+        });
+        check(!sup, "i1831: suppressed crit false");
+        check(Mc264EntityTraits.scaleCriticalFactor(1.5f, null) == 1.5f, "i1831: no pending factor when false");
+
+        // Exception inside dispatch clears active scope and pending factor.
+        boolean threw = false;
+        try {
+            Mc264EntityTraits.runWithCritScope(false, () -> {
+                Mc264EntityTraits.syncCritSet(critSetReq(true, 4.0f), 8, out, 1);
+                throw new IllegalStateException("boom");
+            });
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        check(threw, "i1831: exception propagated");
+        check(Mc264EntityTraits.syncCritSet(req, 8, out, 1) == 1 && out[0] == 0, "i1831: scope cleared after throw");
+        check(Mc264EntityTraits.scaleCriticalFactor(1.5f, null) == 1.5f, "i1831: pending cleared after throw");
+
+        // clearPendingCrit and resetCritState clear staged factor.
+        Mc264EntityTraits.runWithCritScope(false, () -> Mc264EntityTraits.syncCritSet(critSetReq(true, 5.0f), 8, out, 1));
+        Mc264EntityTraits.clearPendingCrit();
+        check(Mc264EntityTraits.scaleCriticalFactor(1.5f, null) == 1.5f, "i1831: clearPendingCrit");
+        Mc264EntityTraits.runWithCritScope(false, () -> Mc264EntityTraits.syncCritSet(critSetReq(true, 5.0f), 8, out, 1));
+        Mc264EntityTraits.resetCritState();
+        check(Mc264EntityTraits.scaleCriticalFactor(1.5f, null) == 1.5f, "i1831: resetCritState");
     }
 
     private static byte[] grindstoneReq(

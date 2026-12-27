@@ -1340,3 +1340,68 @@ test "issue_1780_rt_entity_set_sounds_vtable_and_gates" {
         assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 24u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1831_crit_set_runtime_dispatch_gates_and_rollback" {
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+        b.is_headless_sim = true
+        b.is_server_hook = true
+        b.sim_cmd_mode = SIM_CMD_LIVE
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer { let _: bool = rt_slot_try_drop<HostBridge>(bh) }
+
+        let in_addr: u64 = RtC.mrt_alloc_zero(8u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(1u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_cap: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let op: u32 = marrow.OP_WW_CRIT_SET
+
+        let req: [u8; 8] = [0u8; 8]
+        assert marrow.encode_crit_set_req(mut req, true, 2.0f32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        let resp: [u8; 1] = [0u8; 1]
+
+        // Outside .PlayerCrit -> returns 0 (false).
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert resp[0u64] == 0u8
+
+        // Inside .PlayerCrit -> returns 1 (true), checks length/out_cap/bad factor.
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        b1.current_event.hook_id = marrow.HOOK_ID_PLAYER_CRIT
+        rt_slot_put<HostBridge>(bh, move b1)
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 7u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert resp[0u64] == 1u8
+
+        // Suppressed outside SIM_CMD_LIVE.
+        let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b2.sim.entity_combat.last_crit == .Some(marrow.SimCritDecision { critical: true, factor: 2.0f32 })
+        b2.sim_cmd_mode = SIM_CMD_FORECAST
+        rt_slot_put<HostBridge>(bh, move b2)
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        assert resp[0u64] == 0u8
+
+        // Denied on remote_session and on live client hook.
+        let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+        b3.sim_cmd_mode = SIM_CMD_LIVE
+        b3.mod_cfg.remote_session = true
+        rt_slot_put<HostBridge>(bh, move b3)
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let b4: HostBridge = rt_slot_take<HostBridge>(bh)
+        b4.mod_cfg.remote_session = false
+        b4.is_headless_sim = false
+        b4.is_server_hook = false
+        b4.host_sync_call_fn = 0x1000u64
+        rt_slot_put<HostBridge>(bh, move b4)
+        assert svc_dispatch_with_handles(ww, ww_cap, fl, 0u64, 1u32, op, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

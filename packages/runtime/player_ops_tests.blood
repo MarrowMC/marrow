@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 385] = [
+    let ops: [u32; 386] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -448,6 +448,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_ANVIL_ADJUST,
         SYNC_OP_ENTITY_SET_MELEE,
         SYNC_OP_SET_MINECART_MAX_SPEED,
+        SYNC_OP_CRIT_SET,
         SYNC_OP_CHAT_MESSAGE_TEXT,
         SYNC_OP_CHAT_MESSAGE_SET,
         SYNC_OP_GRINDSTONE_SET_RESULT,
@@ -719,6 +720,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_ANVIL_ADJUST == 535u32
     assert SYNC_OP_ENTITY_SET_MELEE == 540u32
     assert SYNC_OP_SET_MINECART_MAX_SPEED == 557u32
+    assert SYNC_OP_CRIT_SET == 558u32
     assert SYNC_OP_CHAT_MESSAGE_TEXT == 543u32
     assert SYNC_OP_CHAT_MESSAGE_SET == 544u32
     assert SYNC_OP_GRINDSTONE_SET_RESULT == 548u32

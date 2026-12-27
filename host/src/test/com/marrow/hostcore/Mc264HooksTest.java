@@ -12789,6 +12789,8 @@ public final class Mc264HooksTest {
                         check(atkInv.contains(Mc264Hooks.ADAPTER + ".onPlayerAttackBegin")
                                 && atkInv.contains(Mc264Hooks.ADAPTER + ".onPlayerAttackEnd"),
                             "patched 26.4.1 Player.attack brackets attack strength capture");
+                        check(atkInv.contains(Mc264Hooks.ENTITY_TRAITS + ".onPlayerCrit"),
+                            "i1831: patched 26.4.1 Player.attack calls onPlayerCrit");
                         check(atkInv.contains(Mc264Hooks.ENTITY_TRAITS + ".scaleCriticalFactor"),
                             "patched 26.4.1 Player.attack calls scaleCriticalFactor");
                         check(methodInvokes(patched, "getDestroySpeed",

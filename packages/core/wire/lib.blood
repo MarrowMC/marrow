@@ -1830,7 +1830,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 41u64
+pub const EXT_HOOK_COUNT: u64 = 42u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1953,6 +1953,9 @@ pub const EXT_HOOK_ID_ENTITY_TELEPORT: u32 = 40u32
 /// 1-based extended hook ID for server-side non-cancellable `.PlayerWake` (`on_player_wake`).
 pub const EXT_HOOK_ID_PLAYER_WAKE: u32 = 41u32
 
+/// 1-based extended hook ID for server-side `.PlayerCrit` (`on_player_crit`).
+pub const EXT_HOOK_ID_PLAYER_CRIT: u32 = 42u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -2073,6 +2076,9 @@ pub const EXT_HOOK_ADVANCEMENT: u64 = 1u64 << 38u64
 pub const EXT_HOOK_ENTITY_TELEPORT: u64 = 1u64 << 39u64
 /// Extended hook subscription bit (`40`, `BMH1` word 1 bit `8`) for server-side non-cancellable `.PlayerWake` (`on_player_wake`).
 pub const EXT_HOOK_PLAYER_WAKE: u64 = 1u64 << 40u64
+
+/// Extended hook subscription bit (`41`, `BMH1` word 1 bit `9`) for server-side `.PlayerCrit` (`on_player_crit`).
+pub const EXT_HOOK_PLAYER_CRIT: u64 = 1u64 << 41u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2362,6 +2368,12 @@ pub const ENTITY_TELEPORT_MAGIC: u32 = 0x5054_454Du32
 pub const ENTITY_TELEPORT_VERSION: u16 = 1u16
 /// Fixed byte size of one `METP` `.EntityTeleport` mailbox payload (`72` bytes).
 pub const ENTITY_TELEPORT_BYTES: u64 = 72u64
+/// Little-endian FourCC magic (`"MPCR"`) for `.PlayerCrit` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
+pub const PLAYER_CRIT_MAGIC: u32 = 0x5243_504Du32
+/// Wire format version for `MPCR` `.PlayerCrit` mailbox payloads.
+pub const PLAYER_CRIT_VERSION: u16 = 1u16
+/// Fixed byte size of one `MPCR` `.PlayerCrit` mailbox payload (`32` bytes).
+pub const PLAYER_CRIT_BYTES: u64 = 32u64
 
 /// Little-endian FourCC magic (`"MCL1"`) for `.ChatLineAdded` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const CHAT_LINE_ADDED_MAGIC: u32 = 0x314C_434Du32

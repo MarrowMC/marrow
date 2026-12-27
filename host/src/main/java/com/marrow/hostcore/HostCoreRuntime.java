@@ -920,6 +920,14 @@ public final class HostCoreRuntime {
     public static final int TELEPORT_CAUSE_MOD = 4;
     /** {@code EntityTeleportEvent.cause}: other server-side teleport. */
     public static final int TELEPORT_CAUSE_OTHER = 5;
+    /** 1-based extended hook ID for server-side {@code .PlayerCrit} ({@code on_player_crit}). */
+    public static final int EXT_HOOK_ID_PLAYER_CRIT = 42;
+    /** Little-endian {@code "MPCR"} magic for {@code .PlayerCrit} mailbox payloads (32 B). */
+    public static final int PLAYER_CRIT_MAGIC = 0x5243_504D;
+    /** Wire format version for {@code MPCR} mailbox payloads. */
+    public static final int PLAYER_CRIT_VERSION = 1;
+    /** Fixed byte size of one {@code MPCR} mailbox payload ({@code 32} bytes). */
+    public static final int PLAYER_CRIT_BYTES = 32;
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -8476,7 +8484,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_GRINDSTONE_EVAL
             || id == EXT_HOOK_ID_MOB_GRIEF
             || id == EXT_HOOK_ID_ENTITY_TELEPORT
-            || id == EXT_HOOK_ID_PLAYER_WAKE;
+            || id == EXT_HOOK_ID_PLAYER_WAKE
+            || id == EXT_HOOK_ID_PLAYER_CRIT;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11237,6 +11246,61 @@ public final class HostCoreRuntime {
         }
         drainServerCommandsForActor(0L);
         return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
+    }
+
+    /**
+     * Dispatches the server-side {@code .PlayerCrit} extended hook
+     * ({@link #EXT_HOOK_ID_PLAYER_CRIT}, {@code MPCR}, 32 B) right after vanilla computes
+     * {@code vanillaCrit} inside {@code Player.attack(Entity)} and before the {@code 1.5f}
+     * base-damage multiplier. Subscribed mods call {@code WorldWrite.crit_set} to override the
+     * decision and/or multiplier. Returns {@code true} when dispatched.
+     */
+    public boolean dispatchPlayerCrit(
+        int playerId, long targetBits, float baseDamage, float attackCharge,
+        boolean vanillaCrit, int hand
+    ) {
+        if (playerId == 0 || targetBits == 0L || hand < 0 || hand > 1
+            || !Float.isFinite(baseDamage) || baseDamage < 0.0f
+            || !Float.isFinite(attackCharge) || attackCharge < 0.0f || attackCharge > 1.0f
+            || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_CRIT)) {
+            return false;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_PLAYER_CRIT", EXT_HOOK_ACTIVE_BIT)) {
+            return false;
+        }
+        final float bd = baseDamage == 0.0f ? 0.0f : baseDamage;
+        final float ac = attackCharge == 0.0f ? 0.0f : attackCharge;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_CRIT)) {
+                return false;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            try {
+                frame.putInt(base, PLAYER_CRIT_MAGIC);
+                frame.putShort(base + 4L, (short) PLAYER_CRIT_VERSION);
+                frame.putByte(base + 6L, (byte) (vanillaCrit ? 1 : 0));
+                frame.putByte(base + 7L, (byte) hand);
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, 0);
+                frame.putLong(base + 16L, targetBits);
+                frame.putInt(base + 24L, Float.floatToRawIntBits(bd));
+                frame.putInt(base + 28L, Float.floatToRawIntBits(ac));
+                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PLAYER_CRIT));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+            }
+        }
+        drainServerCommandsForActor(0L);
+        return true;
     }
 
     /**

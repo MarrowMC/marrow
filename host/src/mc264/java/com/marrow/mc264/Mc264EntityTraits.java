@@ -321,6 +321,7 @@ public final class Mc264EntityTraits {
     static void resetServer() {
         SCALARS.clear();
         activeScalarCount = 0;
+        resetCritState();
     }
 
     static void resetRemoteClient() {
@@ -1052,11 +1053,215 @@ public final class Mc264EntityTraits {
         return damage * (1.0f - clamped / 25.0f);
     }
 
-    /** Scales vanilla's {@code 1.5f} critical-hit multiplier in {@code Player.attack} ({@code TRAIT_STAT_CRITICAL_DAMAGE_MULT}). */
+    private static final class CritScope {
+        boolean committedCrit;
+        float committedFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+        boolean committedOverridden;
+        boolean committedFactorSet;
+        boolean stagedCrit;
+        float stagedFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+        boolean stagedOverridden;
+        boolean stagedFactorSet;
+        boolean hasStaged;
+
+        CritScope(boolean vanillaCrit) {
+            this.committedCrit = vanillaCrit;
+            this.stagedCrit = vanillaCrit;
+        }
+
+        void commit() {
+            if (!hasStaged) return;
+            committedCrit = stagedCrit;
+            committedFactor = stagedFactor;
+            committedOverridden = stagedOverridden;
+            committedFactorSet = stagedFactorSet;
+            hasStaged = false;
+        }
+
+        void rollback() {
+            stagedCrit = committedCrit;
+            stagedFactor = committedFactor;
+            stagedOverridden = committedOverridden;
+            stagedFactorSet = committedFactorSet;
+            hasStaged = false;
+        }
+    }
+
+    private static final class CritThreadState {
+        CritScope active;
+        boolean hasPendingFactor;
+        float pendingFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+        long epoch;
+    }
+
+    private static final ThreadLocal<CritThreadState> CRIT_STATE = ThreadLocal.withInitial(CritThreadState::new);
+    private static volatile boolean critStateUsed;
+    private static volatile long critEpoch;
+
+    /** Clears any unconsumed {@code .PlayerCrit} factor on the calling thread (called on {@code Player.attack} exit). */
+    static void clearPendingCrit() {
+        if (!critStateUsed) return;
+        CritThreadState ts = CRIT_STATE.get();
+        ts.hasPendingFactor = false;
+        ts.pendingFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+    }
+
+    /** Clears staged/pending {@code .PlayerCrit} state across resets and uninstall. */
+    static void resetCritState() {
+        critEpoch++;
+        if (!critStateUsed) return;
+        CritThreadState ts = CRIT_STATE.get();
+        ts.active = null;
+        ts.hasPendingFactor = false;
+        ts.pendingFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+        ts.epoch = critEpoch;
+    }
+
+    /**
+     * Dispatches server-only {@code .PlayerCrit} for non-synthetic {@link ServerPlayer} melee hits
+     * in {@code Player.attack(Entity)} right after vanilla computes {@code vanillaCrit} and before
+     * the {@code 1.5f} multiplier. Returns the effective {@code isCritical} boolean and, when
+     * {@code true} with an explicit factor override, stages that factor for the immediately
+     * following {@link #scaleCriticalFactor(float, Player)} call.
+     */
+    public static boolean onPlayerCrit(
+        Player player, Entity target, float baseDamage, float attackCharge, boolean vanillaCrit
+    ) {
+        if (critStateUsed) {
+            CritThreadState ts = CRIT_STATE.get();
+            ts.hasPendingFactor = false;
+            ts.pendingFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+        }
+        if (!(player instanceof ServerPlayer sp) || target == null || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return vanillaCrit;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) return vanillaCrit;
+        HostCoreRuntime rt = ad.runtimeInstance();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PLAYER_CRIT)) {
+            return vanillaCrit;
+        }
+        if (!(sp.level() instanceof ServerLevel sl)) return vanillaCrit;
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread() || srv.isStopped()) return vanillaCrit;
+        int playerId = sp.getId();
+        int targetId = target.getId();
+        if (playerId == 0 || targetId == 0 || !Float.isFinite(baseDamage) || !Float.isFinite(attackCharge)) {
+            return vanillaCrit;
+        }
+        float bd = Math.max(0.0f, baseDamage);
+        float ac = Math.clamp(attackCharge, 0.0f, 1.0f);
+        long targetBits = (1L << 32) | Integer.toUnsignedLong(targetId);
+        return runWithCritScope(vanillaCrit, () ->
+            rt.dispatchPlayerCrit(playerId, targetBits, bd, ac, vanillaCrit, 0));
+    }
+
+    /** Package-private scope runner shared by {@link #onPlayerCrit} and unit tests. */
+    static boolean runWithCritScope(boolean vanillaCrit, Runnable dispatch) {
+        critStateUsed = true;
+        long ep = critEpoch;
+        CritThreadState ts = CRIT_STATE.get();
+        CritScope prev = ts.active;
+        CritScope scope = new CritScope(vanillaCrit);
+        ts.active = scope;
+        ts.hasPendingFactor = false;
+        ts.pendingFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+        boolean ok = false;
+        try {
+            dispatch.run();
+            ok = true;
+        } finally {
+            ts.active = prev;
+            if (!ok || critEpoch != ep) {
+                ts.hasPendingFactor = false;
+                ts.pendingFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+            }
+        }
+        if (critEpoch != ep) {
+            return vanillaCrit;
+        }
+        // Commit any unstaged-by-control write on normal return (dynamic slots commit/rollback explicitly).
+        scope.commit();
+        if (!scope.committedOverridden) {
+            return vanillaCrit;
+        }
+        if (scope.committedCrit && scope.committedFactorSet) {
+            ts.hasPendingFactor = true;
+            ts.pendingFactor = scope.committedFactor;
+            ts.epoch = ep;
+        }
+        return scope.committedCrit;
+    }
+
+    /**
+     * Handles {@link com.marrow.hostcore.CombatEntityCodec#SYNC_OP_CRIT_SET}
+     * ({@code 8 B} request -> {@code 1 B} bool, or {@code 1 B} internal commit/rollback control).
+     */
+    static int syncCritSet(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null || outCap < 1 || out.length < 1 || inLen < 0 || in.length < inLen) {
+            return -1;
+        }
+        CritScope scope = critStateUsed ? CRIT_STATE.get().active : null;
+        if (inLen == 1) {
+            byte cmd = in[0];
+            if (cmd != com.marrow.hostcore.CombatEntityCodec.CRIT_SET_COMMIT
+                && cmd != com.marrow.hostcore.CombatEntityCodec.CRIT_SET_ROLLBACK) {
+                return -1;
+            }
+            if (scope == null) {
+                out[0] = 0;
+                return 1;
+            }
+            if (cmd == com.marrow.hostcore.CombatEntityCodec.CRIT_SET_COMMIT) {
+                scope.commit();
+            } else {
+                scope.rollback();
+            }
+            out[0] = 1;
+            return 1;
+        }
+        if (inLen != com.marrow.hostcore.CombatEntityCodec.CRIT_SET_REQ_BYTES) {
+            return -1;
+        }
+        int cb = in[0] & 0xFF;
+        if (cb > 1 || in[1] != 0 || in[2] != 0 || in[3] != 0) {
+            return -1;
+        }
+        float factor = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 4));
+        if (!com.marrow.hostcore.CombatEntityCodec.isValidCritFactor(factor) || scope == null) {
+            out[0] = 0;
+            return 1;
+        }
+        scope.stagedCrit = (cb == 1);
+        scope.stagedOverridden = true;
+        if (factor != com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_KEEP) {
+            scope.stagedFactor = factor == 0.0f ? 0.0f : factor;
+            scope.stagedFactorSet = true;
+        }
+        scope.hasStaged = true;
+        out[0] = 1;
+        return 1;
+    }
+
+    /**
+     * Applies any staged {@code .PlayerCrit} override factor (consuming it immediately) and then
+     * scales by {@code TRAIT_STAT_CRITICAL_DAMAGE_MULT} in {@code Player.attack}.
+     */
     public static float scaleCriticalFactor(float baseFactor, Player player) {
-        if (activeScalarCount == 0 || player == null) return baseFactor;
+        float eff = baseFactor;
+        if (critStateUsed) {
+            CritThreadState ts = CRIT_STATE.get();
+            if (ts.hasPendingFactor) {
+                if (ts.epoch == critEpoch) {
+                    eff = ts.pendingFactor;
+                }
+                ts.hasPendingFactor = false;
+                ts.pendingFactor = com.marrow.hostcore.CombatEntityCodec.CRIT_FACTOR_VANILLA;
+            }
+        }
+        if (activeScalarCount == 0 || player == null) return eff;
         MergedScalars sc = scalarsOf(player);
-        return sc != null ? baseFactor * sc.criticalDamageMult() : baseFactor;
+        return sc != null ? eff * sc.criticalDamageMult() : eff;
     }
 
     /** Scales incoming knockback strength in {@code LivingEntity.knockback} ({@code TRAIT_STAT_KNOCKBACK_MULT}). */

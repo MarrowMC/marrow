@@ -14273,3 +14273,30 @@ test "issue_1833_bmod_set_raid_waves_wire_and_gates" {
         assert mock_call_count(s) == before_no
     }
 }
+
+test "issue_1831_bmod_crit_set_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_ww: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let nan: f32 = f32.from_bits(0x7FC0_0000u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_ww) } {
+            let _ok: bool = WorldWrite.crit_set(true, 2.0f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_CRIT_SET)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 8u64
+            assert decode_crit_set_req(req.view_of()) == .Some((true, 2.0f32))
+            let b0: u64 = mock_call_count(s)
+            assert !WorldWrite.crit_set(true, nan)
+            assert !WorldWrite.crit_set(true, -0.5f32)
+            assert !WorldWrite.crit_set(true, 17.0f32)
+            assert mock_call_count(s) == b0
+        }
+        let b1: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_wr) } {
+            assert !WorldWrite.crit_set(true, 1.5f32)
+        }
+        assert mock_call_count(s) == b1
+    }
+}

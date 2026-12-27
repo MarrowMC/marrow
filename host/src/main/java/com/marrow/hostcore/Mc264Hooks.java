@@ -11113,48 +11113,97 @@ public final class Mc264Hooks {
     }
 
     /**
-     * Idempotently scales vanilla's {@code 1.5f} critical-hit multiplier immediately after
-     * {@code canCriticalAttack} inside {@code Player.attack(Entity)} via
-     * {@code Mc264EntityTraits.scaleCriticalFactor}.
+     * Idempotently hooks {@code Player.attack(Entity)}'s critical-hit decision and multiplier:
+     * <ol>
+     *   <li>Immediately after the {@code istore} following {@code canCriticalAttack(Entity)Z}
+     *       (so {@code attackCharge <= 0.9f} hits are also observed), invokes
+     *       {@code Mc264EntityTraits.onPlayerCrit(player, target, baseDamage, attackCharge, vanillaCrit)}
+     *       and stores the returned boolean back into the {@code isCritical} local.</li>
+     *   <li>Immediately after the {@code 1.5f} constant load, invokes
+     *       {@code Mc264EntityTraits.scaleCriticalFactor(factor, player)} to apply any
+     *       {@code .PlayerCrit} override factor and {@code TRAIT_STAT_CRITICAL_DAMAGE_MULT}.</li>
+     * </ol>
      */
     private static byte[] patchPlayerCritDamage(byte[] classBytes, ClassHierarchyResolver resolver) {
         String atkDesc = "(Lnet/minecraft/world/entity/Entity;)V";
-        if (methodCalls(classBytes, "attack", atkDesc, ENTITY_TRAITS, "scaleCriticalFactor")) {
+        boolean hasDecision = methodCalls(classBytes, "attack", atkDesc, ENTITY_TRAITS, "onPlayerCrit");
+        boolean hasScale = methodCalls(classBytes, "attack", atkDesc, ENTITY_TRAITS, "scaleCriticalFactor");
+        if (hasDecision && hasScale) {
             return null;
         }
         var cdTraits = java.lang.constant.ClassDesc.ofInternalName(ENTITY_TRAITS);
+        var mtdOnCrit = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;FFZ)Z");
         var mtdCrit = java.lang.constant.MethodTypeDesc.ofDescriptor(
             "(FLnet/minecraft/world/entity/player/Player;)F");
         ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
         var cf = java.lang.classfile.ClassFile.of(
             java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
         var model = cf.parse(classBytes);
-        boolean[] matched = { false };
+        boolean[] matchedDecision = { hasDecision };
+        boolean[] matchedScale = { hasScale };
         byte[] out = cf.transformClass(model, (cb, ce) -> {
             if (ce instanceof java.lang.classfile.MethodModel mm && mm.code().isPresent()
                 && "attack".equals(mm.methodName().stringValue())
                 && atkDesc.equals(mm.methodType().stringValue())) {
                 cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode(
                     new java.lang.classfile.CodeTransform() {
+                        private boolean wantChargeStore;
+                        private int chargeSlot = -1;
+                        private boolean wantBaseDmgStore;
+                        private int baseDmgSlot = -1;
                         private boolean sawCritCheck;
-                        private boolean done;
+                        private boolean doneDecision = hasDecision;
+                        private boolean doneScale = hasScale;
 
                         @Override
                         public void accept(java.lang.classfile.CodeBuilder code, java.lang.classfile.CodeElement el) {
                             code.with(el);
-                            if (done) return;
-                            if (!sawCritCheck && el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            if (doneDecision && doneScale) return;
+                            if (chargeSlot < 0 && el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                && "getAttackStrengthScale".equals(inv.name().stringValue())
+                                && "(F)F".equals(inv.type().stringValue())) {
+                                wantChargeStore = true;
+                            } else if (wantChargeStore
+                                && el instanceof java.lang.classfile.instruction.StoreInstruction st
+                                && st.typeKind() == java.lang.classfile.TypeKind.FLOAT) {
+                                chargeSlot = st.slot();
+                                wantChargeStore = false;
+                            } else if (!sawCritCheck && el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                && "getAttackDamageBonus".equals(inv.name().stringValue())) {
+                                wantBaseDmgStore = true;
+                            } else if (wantBaseDmgStore
+                                && el instanceof java.lang.classfile.instruction.StoreInstruction st
+                                && st.typeKind() == java.lang.classfile.TypeKind.FLOAT) {
+                                baseDmgSlot = st.slot();
+                                wantBaseDmgStore = false;
+                            } else if (!sawCritCheck && el instanceof java.lang.classfile.instruction.InvokeInstruction inv
                                 && "canCriticalAttack".equals(inv.name().stringValue())
                                 && "(Lnet/minecraft/world/entity/Entity;)Z".equals(inv.type().stringValue())) {
                                 sawCritCheck = true;
-                            } else if (sawCritCheck
+                            } else if (sawCritCheck && !doneDecision
+                                && el instanceof java.lang.classfile.instruction.StoreInstruction st
+                                && st.typeKind() == java.lang.classfile.TypeKind.INT) {
+                                if (baseDmgSlot >= 0 && chargeSlot >= 0) {
+                                    int critSlot = st.slot();
+                                    code.aload(0);
+                                    code.aload(1);
+                                    code.fload(baseDmgSlot);
+                                    code.fload(chargeSlot);
+                                    code.iload(critSlot);
+                                    code.invokestatic(cdTraits, "onPlayerCrit", mtdOnCrit);
+                                    code.istore(critSlot);
+                                    doneDecision = true;
+                                    matchedDecision[0] = true;
+                                }
+                            } else if (sawCritCheck && !doneScale
                                 && el instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction ldc
                                 && ldc.constantValue() instanceof Float fv
                                 && fv.floatValue() == 1.5f) {
                                 code.aload(0);
                                 code.invokestatic(cdTraits, "scaleCriticalFactor", mtdCrit);
-                                done = true;
-                                matched[0] = true;
+                                doneScale = true;
+                                matchedScale[0] = true;
                             }
                         }
                     }));
@@ -11162,8 +11211,9 @@ public final class Mc264Hooks {
             }
             cb.with(ce);
         });
-        if (!matched[0]) {
-            throw new IllegalStateException("Mc264Hooks: missing canCriticalAttack/1.5f anchor in " + CLS_PLAYER);
+        if (!matchedDecision[0] || !matchedScale[0]) {
+            throw new IllegalStateException("Mc264Hooks: missing canCriticalAttack/1.5f anchor in " + CLS_PLAYER
+                + " (decision=" + matchedDecision[0] + ", scale=" + matchedScale[0] + ")");
         }
         return out;
     }

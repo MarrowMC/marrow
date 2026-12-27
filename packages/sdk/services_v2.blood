@@ -558,6 +558,9 @@ pub const HOOK_ID_ENTITY_TELEPORT: u16 = 1040u16
 /// Extended hook identifier of `.PlayerWake` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PLAYER_WAKE`) stored in `EventContext.hook_id`.
 /// Fires on the server thread when a sleeping, non-synthetic `ServerPlayer` finishes `stopSleepInBed`; `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_PLAYER_WAKE: u16 = 1041u16
+/// Extended hook identifier of `.PlayerCrit` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PLAYER_CRIT`) stored in `EventContext.hook_id`.
+/// Fires on the server thread for non-synthetic `ServerPlayer` melee hits in `Player.attack(Entity)` right after vanilla computes `vanilla_crit` and before the `1.5` multiplier, sweep check, and crit sound/particles. Call `WorldWrite.crit_set` to override the result.
+pub const HOOK_ID_PLAYER_CRIT: u16 = 1042u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16
@@ -8889,6 +8892,15 @@ pub shareable service WorldWrite {
     /// `.GrindstoneEval`, on invalid arguments, or when timeline simulation is non-live; denied
     /// with `SVC_ERR_DENIED` on client hooks and remote sessions.
     fn grindstone_set_result(result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle) -> bool
+    /// Overrides whether the active `.PlayerCrit` (`on_player_crit`) melee hit is critical and,
+    /// when `critical` is `true`, replaces vanilla's `1.5` base-damage multiplier with `factor`
+    /// (finite in `0.0..=CRIT_FACTOR_MAX` (`16.0`), or `CRIT_FACTOR_KEEP` (`-1.0`) to keep the
+    /// current/vanilla `1.5` multiplier). Last writer wins; invalid `factor` values (NaN, Inf, other
+    /// negatives, or `> 16.0`) return `false` without wiping an earlier decision. When `critical` is
+    /// `false`, vanilla skips the crit multiplier, sound, and particles (and allows sweep attacks).
+    /// A trapping mod slot's override is rolled back. Returns `false` outside `.PlayerCrit` or when
+    /// timeline simulation suppresses mutations. Server-only (`SVC_ERR_DENIED` on client / `remote_session`).
+    fn crit_set(critical: bool, factor: f32) -> bool
     /// Sets `MerchantOffer.specialPriceDiff` for offer `index` during the active `.TradePrices`
     /// (`on_trade_prices`) dispatch, clamped via `clamp_trade_price_diff` so the modified cost
     /// stays within `1..=max_stack_size` without 32-bit overflow.

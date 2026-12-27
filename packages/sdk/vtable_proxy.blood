@@ -12434,6 +12434,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_set_sounds_locked(mut st, entity, hurt_hash, death_hash)
         })
     }
+    fn crit_set(critical: bool, factor: f32) -> bool {
+        if !crit_factor_valid(factor) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_crit_set_locked(mut st, critical, factor)
+        })
+    }
     fn grindstone_set_result(result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle) -> bool {
         if !grindstone_result_args_valid(result, xp, rem_top, rem_bottom) {
             return false

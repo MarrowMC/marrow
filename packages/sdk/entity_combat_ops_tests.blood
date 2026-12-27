@@ -1260,3 +1260,118 @@ test "issue_1751_anvil_adjust_wear_codec_and_simhost" {
     }
     assert sim_last_anvil_adjust_wear(s).is_none()
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1831_codecs_zero_alloc() -> bool {
+    let nan: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = f32.from_bits(0x7F80_0000u32)
+    let ninf: f32 = f32.from_bits(0xFF80_0000u32)
+    let nz: f32 = f32.from_bits(0x8000_0000u32)
+    let ev: PlayerCritEvent = PlayerCritEvent {
+        player_id: 7u32,
+        target: ai.EntityId { bits: (1u64 << 32u64) | 99u64 },
+        base_damage: 6.5f32,
+        attack_charge: 0.95f32,
+        vanilla_crit: true,
+        hand: HAND_MAIN,
+    }
+    let buf: [u8; 32] = [0u8; 32]
+    if encode_player_crit_event(mut buf[0u64..31u64], ev) { return false }
+    if !encode_player_crit_event(mut buf, ev) { return false }
+    if decode_player_crit_event(buf) != .Some(ev) { return false }
+    if decode_player_crit_event(buf[0u64..31u64]).is_some() { return false }
+    // Bad vanilla_crit, hand, reserved, magic, version, NaN, out-of-range charge.
+    let bad: [u8; 32] = buf
+    bad[6u64] = 2u8
+    if decode_player_crit_event(bad).is_some() { return false }
+    bad = buf; bad[7u64] = 2u8
+    if decode_player_crit_event(bad).is_some() { return false }
+    bad = buf; bad[12u64] = 1u8
+    if decode_player_crit_event(bad).is_some() { return false }
+    bad = buf; bad[0u64] = 0u8
+    if decode_player_crit_event(bad).is_some() { return false }
+    bad = buf; bad[4u64] = 2u8
+    if decode_player_crit_event(bad).is_some() { return false }
+    let ev_nz: PlayerCritEvent = ev
+    ev_nz.base_damage = nz
+    ev_nz.attack_charge = nz
+    if !encode_player_crit_event(mut bad, ev_nz) { return false }
+    let .Some(dec_nz) = decode_player_crit_event(bad) else { return false }
+    if dec_nz.base_damage.to_bits() != 0u32 || dec_nz.attack_charge.to_bits() != 0u32 { return false }
+
+    // crit_set request codec.
+    let req: [u8; 8] = [0u8; 8]
+    if !encode_crit_set_req(mut req, true, 2.25f32) { return false }
+    if decode_crit_set_req(req) != .Some((true, 2.25f32)) { return false }
+    if !encode_crit_set_req(mut req, false, CRIT_FACTOR_KEEP) { return false }
+    if decode_crit_set_req(req) != .Some((false, CRIT_FACTOR_KEEP)) { return false }
+    if !encode_crit_set_req(mut req, true, nz) { return false }
+    let .Some((_, f0)) = decode_crit_set_req(req) else { return false }
+    if f0.to_bits() != 0u32 { return false }
+    if !encode_crit_set_req(mut req, true, CRIT_FACTOR_MAX) { return false }
+    if encode_crit_set_req(mut req, true, nan) { return false }
+    if encode_crit_set_req(mut req, true, inf) { return false }
+    if encode_crit_set_req(mut req, true, ninf) { return false }
+    if encode_crit_set_req(mut req, true, -0.5f32) { return false }
+    if encode_crit_set_req(mut req, true, -1.5f32) { return false }
+    if encode_crit_set_req(mut req, true, 16.01f32) { return false }
+    if decode_crit_set_req(req[0u64..7u64]).is_some() { return false }
+    req[1u64] = 1u8
+    if decode_crit_set_req(req).is_some() { return false }
+    req[1u64] = 0u8; req[0u64] = 2u8
+    if decode_crit_set_req(req).is_some() { return false }
+    true
+}
+
+test "issue_1831_player_crit_codec_and_simhost" {
+    assert HOOK_ID_PLAYER_CRIT == 1042u16
+    assert OP_WW_CRIT_SET == 0x08FBu32
+    assert PLAYER_CRIT_EVENT_BYTES == 32u64
+    assert CRIT_SET_REQ_BYTES == 8u64
+    assert i1831_codecs_zero_alloc()
+
+    let s = sim_new()
+    defer sim_close(move s)
+    let ev: PlayerCritEvent = PlayerCritEvent {
+        player_id: 5u32,
+        target: ai.EntityId { bits: (1u64 << 32u64) | 12u64 },
+        base_damage: 8.0f32,
+        attack_charge: 1.0f32,
+        vanilla_crit: false,
+        hand: HAND_MAIN,
+    }
+    let nan: f32 = f32.from_bits(0x7FC0_0000u32)
+    provide { SimHost(s) } {
+        // Rejected outside .PlayerCrit.
+        assert !WorldWrite.crit_set(true, 2.0f32)
+        assert sim_last_crit(s) is .None
+
+        sim_raise_player_crit(s, ev)
+        assert Core.event_context().hook_id == HOOK_ID_PLAYER_CRIT
+        assert Core.event_context().player_id == 5u32
+        assert sim_last_crit(s) is .None
+
+        // -1.0 keeps vanilla 1.5 when no prior decision exists.
+        assert WorldWrite.crit_set(true, CRIT_FACTOR_KEEP)
+        assert sim_last_crit(s) == .Some(SimCritDecision { critical: true, factor: 1.5f32 })
+
+        // Last writer wins; invalid calls return false without wiping prior decision.
+        assert WorldWrite.crit_set(true, 2.5f32)
+        assert !WorldWrite.crit_set(false, nan)
+        assert !WorldWrite.crit_set(false, -0.25f32)
+        assert !WorldWrite.crit_set(false, 16.5f32)
+        assert sim_last_crit(s) == .Some(SimCritDecision { critical: true, factor: 2.5f32 })
+
+        // -1.0 preserves the prior 2.5 factor while toggling critical.
+        assert WorldWrite.crit_set(false, CRIT_FACTOR_KEEP)
+        assert sim_last_crit(s) == .Some(SimCritDecision { critical: false, factor: 2.5f32 })
+
+        // Boundary 0.0 and 16.0 accepted; re-raising clears prior decision.
+        assert WorldWrite.crit_set(true, 0.0f32)
+        assert sim_last_crit(s) == .Some(SimCritDecision { critical: true, factor: 0.0f32 })
+        assert WorldWrite.crit_set(true, CRIT_FACTOR_MAX)
+        assert sim_last_crit(s) == .Some(SimCritDecision { critical: true, factor: 16.0f32 })
+        sim_raise_player_crit(s, ev)
+        assert sim_last_crit(s) is .None
+    }
+}

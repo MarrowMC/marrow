@@ -13118,6 +13118,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_entity_set_sounds_req(mut req, entity, hurt_hash, death_hash) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_SET_SOUNDS, req)
     }
+    fn crit_set(critical: bool, factor: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !crit_factor_valid(factor) {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_crit_set_req(mut req, critical, factor) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_CRIT_SET, req)
+    }
     fn grindstone_set_result(result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !grindstone_result_args_valid(result, xp, rem_top, rem_bottom) {
             return false

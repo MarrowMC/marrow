@@ -314,6 +314,10 @@ pub const SYNC_OP_CHAT_MESSAGE_SET: u32 = 544u32
 pub const SYNC_OP_GRINDSTONE_SET_RESULT: u32 = 548u32
 priv const GRINDSTONE_SET_COMMIT: u8 = 1u8
 priv const GRINDSTONE_SET_ROLLBACK: u8 = 2u8
+/// Synchronous host upcall opcode: override critical-hit flag/factor for the active `.PlayerCrit` dispatch (mutating, server-only).
+pub const SYNC_OP_CRIT_SET: u32 = 558u32
+priv const CRIT_SET_COMMIT: u8 = 1u8
+priv const CRIT_SET_ROLLBACK: u8 = 2u8
 priv const CHAT_MSG_SET_STAGE: u8 = 0u8
 priv const CHAT_MSG_SET_COMMIT: u8 = 1u8
 priv const CHAT_MSG_SET_ROLLBACK: u8 = 2u8
@@ -361,6 +365,38 @@ priv fn rt_grindstone_finish_slot(
             let _rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_GRINDSTONE_SET_RESULT, cmd, mut out)
         } else if trapped {
             b_sl[0u64].sim.entity_combat.last_grindstone_result = prev_ov
+        }
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+}
+
+priv fn rt_player_crit_begin_slot() -> (u32, Option<marrow.SimCritDecision>) needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 { return (0u32, .None) }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let prev_seq: u32 = b_sl[0u64].sim.entity_combat.crit_seq
+    let prev_ov: Option<marrow.SimCritDecision> = b_sl[0u64].sim.entity_combat.last_crit
+    rt_box_put<HostBridge>(bh, move b_bx)
+    (prev_seq, prev_ov)
+}
+
+priv fn rt_player_crit_finish_slot(
+    trapped: bool,
+    prev_seq: u32,
+    prev_ov: Option<marrow.SimCritDecision>,
+) needs { sys.SysC, RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 { return }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].sim.entity_combat.crit_seq != prev_seq {
+        if b_sl[0u64].host_sync_call_fn != 0u64 {
+            let cmd: [u8; 1] = [if trapped { CRIT_SET_ROLLBACK } else { CRIT_SET_COMMIT }]
+            let out: [u8; 1] = [0u8; 1]
+            let _rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_CRIT_SET, cmd, mut out)
+        } else if trapped {
+            b_sl[0u64].sim.entity_combat.last_crit = prev_ov
         }
     }
     rt_box_put<HostBridge>(bh, move b_bx)
@@ -1484,6 +1520,35 @@ pub fn rtw_grindstone_set_result(
     marrow.sim_grindstone_set_result_locked(mut b.sim, result, xp, rem_top, rem_bottom)
 }
 
+/// Runtime implementation of `WorldWrite.crit_set` (server-only, active `.PlayerCrit`).
+@budget(max_heap_allocs: 0)
+pub fn rtw_crit_set(mut b: HostBridge, critical: bool, factor: f32) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session
+        || b.current_event.hook_id != marrow.HOOK_ID_PLAYER_CRIT
+        || b.sim_cmd_mode != SIM_CMD_LIVE
+        || !marrow.crit_factor_valid(factor)
+    {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !marrow.encode_crit_set_req(mut req, critical, factor) {
+            return false
+        }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_CRIT_SET, req, mut resp)
+        let ok: bool = rc == 1i32 && resp[0u64] == 1u8
+        if ok {
+            b.sim.entity_combat.crit_seq = std.u32.wrapping_add(b.sim.entity_combat.crit_seq, 1u32)
+        }
+        return ok
+    }
+    marrow.sim_crit_set_unchecked_locked(mut b.sim, critical, factor)
+}
+
 /// Runtime implementation of `WorldWrite.anvil_adjust` (server-only, active `.AnvilEval`).
 @budget(max_heap_allocs: 0)
 pub fn rtw_anvil_adjust(mut b: HostBridge, limit: i32, rename_cost: i32) -> bool needs { sys.SysC } {
@@ -1883,6 +1948,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_LOOT_ENTITIES
         || op == marrow.OP_WW_ANVIL_ADJUST
         || op == marrow.OP_WW_GRINDSTONE_SET_RESULT
+        || op == marrow.OP_WW_CRIT_SET
         || op == marrow.OP_WW_ENTITY_SET_MELEE
         || op == marrow.OP_WW_CHAT_MESSAGE_SET
 }
@@ -2649,6 +2715,29 @@ priv fn rt_dispatch_ww_entity_combat(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_anvil_adjust(mut b_sl[0u64], limit, rename_cost)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_CRIT_SET {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let .Some((crit, factor)) = marrow.decode_crit_set_req(in_bytes) else {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_crit_set(mut b_sl[0u64], crit, factor)
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }
