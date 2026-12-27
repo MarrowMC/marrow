@@ -80,6 +80,20 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_TRADE_PRICE_OFFERS = 532;
     /** Server-only, mutating: set clamped {@code MerchantOffer.specialPriceDiff} during {@code .TradePrices} (8 B -> 1 B bool). */
     public static final int SYNC_OP_TRADE_SET_PRICE_DIFF = 533;
+    /** Server-only, mutating: roll a villager profession's offers for level {@code 1..=5} into SNBT without mutating the villager (16 B -> 8 + copy B). */
+    public static final int SYNC_OP_VILLAGER_ROLL_OFFERS = 537;
+    /** Server-only, mutating: synchronously replace an {@code AbstractVillager}'s offers from bounded SNBT (12 + len B -> 1 B bool). */
+    public static final int SYNC_OP_VILLAGER_SET_OFFERS = 538;
+
+    // --- WorldWrite.villager_roll_offers / villager_set_offers wire bounds ---
+    public static final int VILLAGER_LEVEL_MIN = 1;
+    public static final int VILLAGER_LEVEL_MAX = 5;
+    public static final int VILLAGER_OFFERS_MAX_COUNT = 64;
+    public static final int VILLAGER_OFFERS_SNBT_MAX_BYTES = 65_536;
+    public static final int VILLAGER_ROLL_OFFERS_REQ_BYTES = 16;
+    public static final int VILLAGER_SET_OFFERS_HDR_BYTES = 12;
+    public static final int VILLAGER_SET_OFFERS_MAX_REQ_BYTES =
+        VILLAGER_SET_OFFERS_HDR_BYTES + VILLAGER_OFFERS_SNBT_MAX_BYTES;
 
     // --- .TradePrices offer read/write wire bounds ---
     public static final int TRADE_PRICE_MAX_OFFERS = 64;

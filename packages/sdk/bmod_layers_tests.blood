@@ -2030,6 +2030,31 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, dim != 999i32)
             mock_finish(lm, 1u64)
         },
+        0x08C5u32 => {
+            if in_bytes.len() != VILLAGER_ROLL_OFFERS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if in_bytes[9u64] != 0u8 || in_bytes[10u64] != 0u8 || in_bytes[11u64] != 0u8 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
+            let lvl: u8 = in_bytes[8u64]
+            let want: u64 = wire.get_u32_le(in_bytes, 12u64).to_u64()
+            if lvl != 2u8 {
+                wire.put_i64_le(mut out, 0u64, -1i64)
+                return mock_finish(lm, 8u64)
+            }
+            let sample: [u8] = "{Recipes:[]}"
+            wire.put_i64_le(mut out, 0u64, sample.len().to_i64())
+            let n: u64 = if sample.len() < want { sample.len() } else { want }
+            let i: u64 = 0u64
+            while i < n { out[8u64 + i] = sample[i]; i += 1u64 }
+            mock_finish(lm, 8u64 + n)
+        },
+        0x08C6u32 => {
+            if in_bytes.len() < VILLAGER_SET_OFFERS_HDR_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let slen: u64 = wire.get_u32_le(in_bytes, 8u64).to_u64()
+            if slen > VILLAGER_OFFERS_SNBT_MAX_BYTES || 12u64 + slen != in_bytes.len() { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
+            let _ = encode_bool_resp(mut out, slen >= 2u64 && in_bytes[12u64] == 0x7Bu8)
+            mock_finish(lm, 1u64)
+        },
         0x08BEu32 => {
             if in_bytes.len() != TRADE_SET_PRICE_DIFF_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
@@ -11236,6 +11261,72 @@ test "issue_1401_bmod_set_map_scan_wire_and_gates" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.set_map_scan(-1i32, 64i32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1394_bmod_villager_offers_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_ww: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let eid: ai.EntityId = ai.EntityId.from_parts(42u32, 3u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_ww) } {
+            let buf: [u8; 32] = [0u8; 32]
+            assert WorldWrite.villager_roll_offers(eid, 2u8, mut buf) == 12i64
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_ROLL_OFFERS)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 16u64
+            assert wire.get_u64_le(req.view_of(), 0u64) == eid.bits
+            assert req[8u64] == 2u8 && req[9u64] == 0u8 && req[10u64] == 0u8 && req[11u64] == 0u8
+            assert wire.get_u32_le(req.view_of(), 12u64) == 32u32
+            assert std.bytes.eq(buf[0u64..12u64], "{Recipes:[]}")
+
+            // Truncated output still returns total byte length.
+            let small: [u8; 4] = [0u8; 4]
+            assert WorldWrite.villager_roll_offers(eid, 2u8, mut small) == 12i64
+            assert std.bytes.eq(small, "{Rec")
+
+            // Heap-spill path (> 4096 B).
+            let big: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+            let bm: [u8] = big.view_of_mut()
+            assert WorldWrite.villager_roll_offers(eid, 2u8, mut bm) == 12i64
+            assert std.bytes.eq(bm[0u64..12u64], "{Recipes:[]}")
+
+            // Set offers stack + heap-spill path.
+            assert WorldWrite.villager_set_offers(eid, "{Recipes:[]}")
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_SET_OFFERS)
+            let sreq: Vec<u8> = mock_last_req(s)
+            assert sreq.len() == 24u64
+            assert wire.get_u64_le(sreq.view_of(), 0u64) == eid.bits
+            assert wire.get_u32_le(sreq.view_of(), 8u64) == 12u32
+            assert std.bytes.eq(sreq.view_of()[12u64..24u64], "{Recipes:[]}")
+
+            // Client-side validation rejects without invoking vtable.
+            let before: u64 = mock_call_count(s)
+            assert WorldWrite.villager_roll_offers(ai.ENTITY_NULL, 1u8, mut buf) == -1i64
+            assert WorldWrite.villager_roll_offers(eid, 0u8, mut buf) == -1i64
+            assert WorldWrite.villager_roll_offers(eid, 6u8, mut buf) == -1i64
+            assert !WorldWrite.villager_set_offers(ai.ENTITY_NULL, "{}")
+            assert !WorldWrite.villager_set_offers(eid, "")
+            assert !WorldWrite.villager_set_offers(eid, "   ")
+            assert !WorldWrite.villager_set_offers(eid, "[]")
+            assert !WorldWrite.villager_set_offers(eid, "{unclosed")
+            assert mock_call_count(s) == before
+        }
+        let denied: VtableCallCtx = VtableCallCtx { vtable_addr: ctx_ww.vtable_addr, host_ctx: 0u64, mod_slot: 321u32, granted_caps: abi_vtable.SVC_BIT_WORLD_WRITE }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(denied) } {
+            let buf: [u8; 16] = [0u8; 16]
+            assert WorldWrite.villager_roll_offers(eid, 2u8, mut buf) == -1i64
+            assert !WorldWrite.villager_set_offers(eid, "{}")
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            let buf: [u8; 16] = [0u8; 16]
+            assert WorldWrite.villager_roll_offers(eid, 2u8, mut buf) == -1i64
+            assert !WorldWrite.villager_set_offers(eid, "{}")
         }
         assert mock_call_count(s) == before_no
     }

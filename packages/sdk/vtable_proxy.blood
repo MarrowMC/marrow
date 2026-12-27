@@ -11417,6 +11417,33 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_trade_set_price_diff_locked(mut st, index, diff)
         })
     }
+    fn villager_roll_offers(entity: ai.EntityId, level: u8, mut out: [u8]) -> i64 {
+        let want: u64 = if out.len() < VILLAGER_OFFERS_SNBT_MAX_BYTES { out.len() } else { VILLAGER_OFFERS_SNBT_MAX_BYTES }
+        let res: (i64, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (i64, Vec<u8>)>(
+            s, |mut st: SimState| -> (i64, Vec<u8>) {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                    return (-1i64, Vec.new<u8>())
+                }
+                let tmp: Vec<u8> = Vec.filled<u8>(want, 0u8)
+                let tm: [u8] = tmp.view_of_mut()
+                let total: i64 = sim_villager_roll_offers_locked(st, entity, level, mut tm)
+                (total, move tmp)
+            })
+        if res.0 < 0i64 { return -1i64 }
+        let tot: u64 = res.0.to_u64()
+        let n: u64 = if tot < want { tot } else { want }
+        let i: u64 = 0u64
+        while i < n { out[i] = res.1[i]; i += 1u64 }
+        res.0
+    }
+    fn villager_set_offers(entity: ai.EntityId, snbt: str) -> bool {
+        if !villager_set_offers_args_ok(entity, snbt) { return false }
+        let copy: str = snbt.clone()
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_villager_set_offers_locked(mut st, entity, copy)
+        })
+    }
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool {
         if ai.EntityId.is_null(entity) || size < CUBE_MOB_MIN_SIZE || size > CUBE_MOB_MAX_SIZE {
             return false

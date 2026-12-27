@@ -9,21 +9,33 @@ import com.marrow.hostcore.PlayerOpsCodec;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import com.mojang.serialization.DataResult;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import net.minecraft.core.Holder;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.HolderSet;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.world.entity.ai.village.poi.PoiType;
 import net.minecraft.world.entity.ai.village.poi.PoiTypes;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.npc.villager.AbstractVillager;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.villager.VillagerData;
 import net.minecraft.world.entity.npc.villager.VillagerProfession;
@@ -31,17 +43,25 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.util.RandomSource;
+import net.minecraft.util.Unit;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.trading.MerchantOffer;
 import net.minecraft.world.item.trading.MerchantOffers;
+import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.item.trading.TradeSet;
+import net.minecraft.world.item.trading.VillagerTrade;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.storage.loot.LootContext;
+import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.level.storage.loot.LootTable;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 
 /**
  * Dedicated-server-safe pre-freeze registration for {@code MEXT}/{@code MPOI} ({@link PoiType})
@@ -439,5 +459,312 @@ public final class Mc264VillagerPoi {
         offer.setSpecialPriceDiff(clamped);
         out[0] = 1;
         return 1;
+    }
+
+    private static int replyRollI64(byte[] out, long value) {
+        PlayerOpsCodec.putLe64(out, 0, value);
+        return 8;
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_VILLAGER_ROLL_OFFERS}
+     * ({@code 16 B: entity:u64, level:u8, pad:[u8;3], want:u32 -> 8 B total:i64 + UTF-8 SNBT}).
+     * Rolls the villager's profession {@link TradeSet} for {@code level} ({@code 1..=5}) into a
+     * scratch {@link MerchantOffers} using a fresh {@link RandomSource} and {@link Optional#empty()}
+     * random sequence so neither the villager's offers nor its RNG / world random sequence changes.
+     */
+    static int syncVillagerRollOffers(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || out == null || inLen != CombatEntityCodec.VILLAGER_ROLL_OFFERS_REQ_BYTES
+            || in.length < CombatEntityCodec.VILLAGER_ROLL_OFFERS_REQ_BYTES
+            || outCap < 8 || out.length < 8) {
+            return -2;
+        }
+        if (in[9] != 0 || in[10] != 0 || in[11] != 0) {
+            return -2;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        int level = in[8] & 0xFF;
+        int want = PlayerOpsCodec.le32(in, 12);
+        if (entityBits == 0L
+            || level < CombatEntityCodec.VILLAGER_LEVEL_MIN
+            || level > CombatEntityCodec.VILLAGER_LEVEL_MAX
+            || want < 0) {
+            return replyRollI64(out, -1L);
+        }
+        if (srv == null || adapter == null || !srv.isSameThread()) {
+            return replyRollI64(out, -1L);
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (!(e instanceof Villager villager) || !villager.isAlive() || villager.isRemoved()
+            || !(villager.level() instanceof ServerLevel sl)) {
+            return replyRollI64(out, -1L);
+        }
+        byte[] utf8 = rollVillagerOffersSnbt(sl, villager, level);
+        if (utf8 == null) {
+            return replyRollI64(out, -1L);
+        }
+        PlayerOpsCodec.putLe64(out, 0, utf8.length);
+        int cap = Math.min(want, Math.min(outCap, out.length) - 8);
+        int copy = Math.min(utf8.length, Math.max(0, cap));
+        if (copy > 0) {
+            System.arraycopy(utf8, 0, out, 8, copy);
+        }
+        return 8 + copy;
+    }
+
+    /**
+     * Rolls a {@link Villager}'s profession trades at {@code level} ({@code 1..=5}) without
+     * mutating the villager or any world random sequence, returning encoded UTF-8 SNBT or
+     * {@code null} on error/missing trade set/oversized output.
+     */
+    static byte[] rollVillagerOffersSnbt(ServerLevel sl, Villager villager, int level) {
+        if (sl == null || villager == null
+            || level < CombatEntityCodec.VILLAGER_LEVEL_MIN
+            || level > CombatEntityCodec.VILLAGER_LEVEL_MAX) {
+            return null;
+        }
+        try {
+            VillagerData data = villager.getVillagerData();
+            if (data == null || data.profession() == null) {
+                return null;
+            }
+            VillagerProfession prof = data.profession().value();
+            if (prof == null) {
+                return null;
+            }
+            MerchantOffers scratch = new MerchantOffers();
+            ResourceKey<TradeSet> key = prof.getTrades(level);
+            if (key != null) {
+                Optional<Registry<TradeSet>> regOpt = sl.registryAccess().lookup(Registries.TRADE_SET);
+                if (regOpt.isEmpty()) {
+                    return null;
+                }
+                Optional<TradeSet> tsOpt = regOpt.get().getOptional(key);
+                if (tsOpt.isEmpty()) {
+                    return null;
+                }
+                LootParams params = new LootParams.Builder(sl)
+                    .withParameter(LootContextParams.ORIGIN, villager.position())
+                    .withParameter(LootContextParams.THIS_ENTITY, villager)
+                    .withParameter(LootContextParams.ADDITIONAL_COST_COMPONENT_ALLOWED, Unit.INSTANCE)
+                    .create(LootContextParamSets.VILLAGER_TRADE);
+                LootContext ctx = new LootContext.Builder(params)
+                    .withOptionalRandomSource(RandomSource.create())
+                    .create(Optional.empty());
+                if (!rollOffersFromTradeSet(tsOpt.get(), ctx, scratch)) {
+                    return null;
+                }
+            }
+            return encodeOffersSnbt(sl.registryAccess(), scratch);
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Mirrors {@code AbstractVillager.addOffersFromItemListings*} into {@code scratch} using
+     * {@code ctx.getRandom()}. Returns {@code false} when the trade set requests more than
+     * {@link CombatEntityCodec#VILLAGER_OFFERS_MAX_COUNT} offers.
+     */
+    static boolean rollOffersFromTradeSet(TradeSet tradeSet, LootContext ctx, MerchantOffers scratch) {
+        if (tradeSet == null || ctx == null || scratch == null) {
+            return false;
+        }
+        int count = tradeSet.calculateNumberOfTrades(ctx);
+        if (count <= 0) {
+            return true;
+        }
+        if (count > CombatEntityCodec.VILLAGER_OFFERS_MAX_COUNT) {
+            return false;
+        }
+        HolderSet<VillagerTrade> trades = tradeSet.trades();
+        if (trades == null || trades.size() == 0) {
+            return true;
+        }
+        ArrayList<Holder<VillagerTrade>> pool = new ArrayList<>(trades.size());
+        for (Holder<VillagerTrade> h : trades) {
+            pool.add(h);
+        }
+        boolean allowDup = tradeSet.allowDuplicates();
+        RandomSource rng = ctx.getRandom();
+        int added = 0;
+        while (added < count && !pool.isEmpty()) {
+            int idx = rng.nextInt(pool.size());
+            Holder<VillagerTrade> holder = allowDup ? pool.get(idx) : pool.remove(idx);
+            MerchantOffer offer = holder == null ? null : holder.value().getOffer(ctx);
+            if (offer == null) {
+                if (allowDup) {
+                    pool.remove(idx);
+                }
+                continue;
+            }
+            scratch.add(offer);
+            added++;
+        }
+        return true;
+    }
+
+    /**
+     * Encodes {@code offers} with {@link MerchantOffers#CODEC} and {@link RegistryOps} to UTF-8
+     * SNBT, returning {@code null} on codec error or when the result exceeds
+     * {@link CombatEntityCodec#VILLAGER_OFFERS_SNBT_MAX_BYTES}.
+     */
+    static byte[] encodeOffersSnbt(HolderLookup.Provider registries, MerchantOffers offers) {
+        if (registries == null || offers == null
+            || offers.size() > CombatEntityCodec.VILLAGER_OFFERS_MAX_COUNT) {
+            return null;
+        }
+        try {
+            RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, registries);
+            DataResult<Tag> res = MerchantOffers.CODEC.encodeStart(ops, offers);
+            if (res.isError()) {
+                return null;
+            }
+            Optional<Tag> tagOpt = res.result();
+            if (tagOpt.isEmpty()) {
+                return null;
+            }
+            byte[] utf8 = tagOpt.get().toString().getBytes(StandardCharsets.UTF_8);
+            if (utf8.length > CombatEntityCodec.VILLAGER_OFFERS_SNBT_MAX_BYTES) {
+                return null;
+            }
+            return utf8;
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Strictly parses and decodes a non-empty, NUL-free, bounded compound SNBT ({@code {}} or
+     * {@code {Recipes:[...]}}) into {@link MerchantOffers} using {@link Mc264WorldOps#parseBoundedEntitySnbt}
+     * and {@link MerchantOffers#CODEC}. Rejects unknown top-level keys, partial/error codec
+     * results, and lists with more than {@link CombatEntityCodec#VILLAGER_OFFERS_MAX_COUNT} offers.
+     */
+    static MerchantOffers decodeOffersSnbt(
+        HolderLookup.Provider registries, byte[] buf, int off, int len
+    ) {
+        if (registries == null || buf == null || off < 0
+            || len < 1 || len > CombatEntityCodec.VILLAGER_OFFERS_SNBT_MAX_BYTES
+            || off > buf.length - len) {
+            return null;
+        }
+        boolean hasNonWs = false;
+        for (int i = 0; i < len; i++) {
+            byte b = buf[off + i];
+            if (b == 0) {
+                return null;
+            }
+            if (b != ' ' && b != '\t' && b != '\r' && b != '\n') {
+                hasNonWs = true;
+            }
+        }
+        if (!hasNonWs) {
+            return null;
+        }
+        CompoundTag tag = Mc264WorldOps.parseBoundedEntitySnbt(buf, off, len);
+        if (tag == null) {
+            return null;
+        }
+        for (String key : tag.keySet()) {
+            if (!"Recipes".equals(key)) {
+                return null;
+            }
+        }
+        Tag recipes = tag.get("Recipes");
+        if (recipes != null) {
+            if (!(recipes instanceof ListTag list)
+                || list.size() > CombatEntityCodec.VILLAGER_OFFERS_MAX_COUNT) {
+                return null;
+            }
+        }
+        try {
+            RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, registries);
+            DataResult<MerchantOffers> res = MerchantOffers.CODEC.parse(ops, tag);
+            if (res.isError()) {
+                return null;
+            }
+            MerchantOffers decoded = res.result().orElse(null);
+            if (decoded == null || decoded.size() > CombatEntityCodec.VILLAGER_OFFERS_MAX_COUNT) {
+                return null;
+            }
+            return decoded;
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_VILLAGER_SET_OFFERS}
+     * ({@code 12 + len B: entity:u64, snbt_len:u32, snbt -> 1 B bool}).
+     * Applies synchronously on the server thread via {@link AbstractVillagerOffersAccess#marrow$setRawOffers}
+     * (covering both {@link Villager} and {@code WanderingTrader} without triggering lazy
+     * {@code getOffers()}), and refreshes an already-open {@link MerchantMenu} if a
+     * {@link ServerPlayer} is currently trading with the merchant.
+     */
+    static int syncVillagerSetOffers(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || out == null
+            || inLen < CombatEntityCodec.VILLAGER_SET_OFFERS_HDR_BYTES
+            || inLen > CombatEntityCodec.VILLAGER_SET_OFFERS_MAX_REQ_BYTES
+            || in.length < inLen || outCap < 1 || out.length < 1) {
+            return -2;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        int snbtLen = PlayerOpsCodec.le32(in, 8);
+        if (snbtLen < 0 || snbtLen > CombatEntityCodec.VILLAGER_OFFERS_SNBT_MAX_BYTES
+            || CombatEntityCodec.VILLAGER_SET_OFFERS_HDR_BYTES + snbtLen != inLen) {
+            return -2;
+        }
+        if (entityBits == 0L || snbtLen == 0 || srv == null || adapter == null || !srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (!(e instanceof AbstractVillager av) || !av.isAlive() || av.isRemoved()
+            || !(av.level() instanceof ServerLevel sl)
+            || !(av instanceof AbstractVillagerOffersAccess)) {
+            out[0] = 0;
+            return 1;
+        }
+        MerchantOffers decoded = decodeOffersSnbt(
+            sl.registryAccess(), in, CombatEntityCodec.VILLAGER_SET_OFFERS_HDR_BYTES, snbtLen);
+        if (decoded == null) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = applyVillagerOffers(av, decoded) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Replaces {@code av}'s raw {@code offers} field without invoking {@code getOffers()}, and
+     * syncs an already-open {@link MerchantMenu} when a live {@link ServerPlayer} is trading with
+     * {@code av}. Package-private for tests.
+     */
+    static boolean applyVillagerOffers(AbstractVillager av, MerchantOffers offers) {
+        if (av == null || offers == null || !(av instanceof AbstractVillagerOffersAccess oAcc)) {
+            return false;
+        }
+        oAcc.marrow$setRawOffers(offers);
+        if (av.getTradingPlayer() instanceof ServerPlayer sp
+            && !sp.isRemoved()
+            && sp.containerMenu instanceof MerchantMenu mm) {
+            mm.updateSellItem();
+            int level = (av instanceof Villager v && v.getVillagerData() != null)
+                ? v.getVillagerData().level()
+                : 1;
+            sp.sendMerchantOffers(
+                mm.containerId,
+                offers,
+                level,
+                av.getVillagerXp(),
+                av.showProgressBar(),
+                av.canRestock()
+            );
+        }
+        return true;
     }
 }

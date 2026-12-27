@@ -5499,7 +5499,7 @@ public final class Mc264Hooks {
                 classBytes,
                 ABSTRACT_VILLAGER_OFFERS_ACCESS,
                 List.of(new ClassFileHooker.FieldAccessor(
-                    "offers", "Lnet/minecraft/world/item/trading/MerchantOffers;", "marrow$getRawOffers", null)),
+                    "offers", "Lnet/minecraft/world/item/trading/MerchantOffers;", "marrow$getRawOffers", "marrow$setRawOffers")),
                 resolver
             );
         }

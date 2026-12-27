@@ -18571,7 +18571,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-837.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2707C4C0571BC7D2L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1397: prior 837-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 209, "i1397: at least 209 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-839.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x132F6466B73E7A5EL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1394: prior 839-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 211, "i1394: at least 211 compatible ABI v4 hashes");
         checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "i1397: SYNC_OP_ENTITY_USE_ITEM_SHOW == 433");
         check(ClientVfxCodec.isClientSyncOp(433) && !ClientVfxCodec.isCommonSyncOp(433), "i1397: client-only 433");
         checkEq(16, ClientVfxCodec.ENTITY_USE_ITEM_SHOW_REQ_BYTES, "i1397: ENTITY_USE_ITEM_SHOW_REQ_BYTES == 16");

@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 262] = [
+    let ops: [u32; 264] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -381,6 +381,8 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_ENTITY_NAVIGATION,
         SYNC_OP_TRADE_PRICE_OFFERS,
         SYNC_OP_TRADE_SET_PRICE_DIFF,
+        SYNC_OP_VILLAGER_ROLL_OFFERS,
+        SYNC_OP_VILLAGER_SET_OFFERS,
         SYNC_OP_FIREWORK_BURST,
         SYNC_OP_PLAYER_ADD_XP_EX,
         SYNC_OP_ENTITY_OWNER,
@@ -540,6 +542,8 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_ENTITY_MERGE_NBT == 534u32
     assert SYNC_OP_TRADE_PRICE_OFFERS == 532u32
     assert SYNC_OP_TRADE_SET_PRICE_DIFF == 533u32
+    assert SYNC_OP_VILLAGER_ROLL_OFFERS == 537u32
+    assert SYNC_OP_VILLAGER_SET_OFFERS == 538u32
     assert SYNC_OP_FIREWORK_BURST == 530u32
     assert SYNC_OP_PLAYER_ADD_XP_EX == 536u32
     assert SYNC_OP_ENTITY_OWNER == 531u32

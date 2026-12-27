@@ -12060,6 +12060,62 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_i32_le(mut req, 4u64, diff)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_TRADE_SET_PRICE_DIFF, req)
     }
+    fn villager_roll_offers(entity: ai.EntityId, level: u8, mut out: [u8]) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !villager_roll_offers_args_ok(entity, level) {
+            return -1i64
+        }
+        let want: u64 = if out.len() < VILLAGER_OFFERS_SNBT_MAX_BYTES { out.len() } else { VILLAGER_OFFERS_SNBT_MAX_BYTES }
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        req[8u64] = level
+        wire.put_u32_le(mut req, 12u64, want.to_u32())
+        if want <= 4096u64 {
+            let resp: [u8; 4104] = [0u8; 4104]
+            let rcap: u64 = 8u64 + want
+            let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_ROLL_OFFERS, req, mut resp[0u64..rcap])
+            if rc < 8i32 { return -1i64 }
+            let total: i64 = wire.get_i64_le(resp, 0u64)
+            if total < 0i64 { return -1i64 }
+            let avail: u64 = rc.to_u64() - 8u64
+            let n: u64 = if avail < want { avail } else { want }
+            let i: u64 = 0u64
+            while i < n { out[i] = resp[8u64 + i]; i += 1u64 }
+            return total
+        }
+        let rv: Vec<u8> = Vec.filled<u8>(8u64 + want, 0u8)
+        let rm: [u8] = rv.view_of_mut()
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_ROLL_OFFERS, req, mut rm)
+        if rc < 8i32 { return -1i64 }
+        let total: i64 = wire.get_i64_le(rm, 0u64)
+        if total < 0i64 { return -1i64 }
+        let avail: u64 = rc.to_u64() - 8u64
+        let n: u64 = if avail < want { avail } else { want }
+        let i: u64 = 0u64
+        while i < n { out[i] = rm[8u64 + i]; i += 1u64 }
+        total
+    }
+    fn villager_set_offers(entity: ai.EntityId, snbt: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !villager_set_offers_args_ok(entity, snbt) {
+            return false
+        }
+        let sb: [u8] = snbt
+        let total: u64 = VILLAGER_SET_OFFERS_HDR_WIRE_BYTES + sb.len()
+        if sb.len() <= 4096u64 {
+            let req: [u8; 4108] = [0u8; 4108]
+            wire.put_u64_le(mut req, 0u64, entity.bits)
+            wire.put_u32_le(mut req, 8u64, sb.len().to_u32())
+            let i: u64 = 0u64
+            while i < sb.len() { req[12u64 + i] = sb[i]; i += 1u64 }
+            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_SET_OFFERS, req[0u64..total])
+        }
+        let rv: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let rm: [u8] = rv.view_of_mut()
+        wire.put_u64_le(mut rm, 0u64, entity.bits)
+        wire.put_u32_le(mut rm, 8u64, sb.len().to_u32())
+        let i: u64 = 0u64
+        while i < sb.len() { rm[12u64 + i] = sb[i]; i += 1u64 }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_SET_OFFERS, rv.view_of())
+    }
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || ai.EntityId.is_null(entity)
             || size < CUBE_MOB_MIN_SIZE || size > CUBE_MOB_MAX_SIZE

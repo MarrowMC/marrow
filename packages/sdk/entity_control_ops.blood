@@ -460,6 +460,10 @@ pub struct SimEntityControlState {
     pub air_supply: Map<u64, i32>
     /// Active per-`(owner_slot, player_id)` per-position break-speed multipliers.
     pub break_speeds: Vec<SimBreakSpeedOverride>
+    /// Seeded SNBT payloads returned by `WorldWrite.villager_roll_offers` in `SimHost`.
+    pub villager_roll_offers: Vec<SimVillagerRollOffer>
+    /// Stored merchant-offer SNBT payloads written by `WorldWrite.villager_set_offers`, keyed by `entity.bits`.
+    pub villager_offers: Map<u64, str>
 }
 
 /// Constructs an empty `SimEntityControlState`.
@@ -473,6 +477,8 @@ pub fn SimEntityControlState.new() -> SimEntityControlState {
         target_ignores: Vec.new<SimEntityTargetIgnore>(),
         air_supply: Map.new<u64, i32>(),
         break_speeds: Vec.new<SimBreakSpeedOverride>(),
+        villager_roll_offers: Vec.new<SimVillagerRollOffer>(),
+        villager_offers: Map.new<u64, str>(),
     }
 }
 
@@ -1159,4 +1165,167 @@ pub fn sim_entity_control_clear_slot_locked(mut st: SimState, slot: u32) -> u32 
         }
     }
     removed
+}
+
+/// Minimum valid villager profession level for `WorldWrite.villager_roll_offers` (`1`, Novice).
+pub const VILLAGER_LEVEL_MIN: u8 = 1u8
+/// Maximum valid villager profession level for `WorldWrite.villager_roll_offers` (`5`, Master).
+pub const VILLAGER_LEVEL_MAX: u8 = 5u8
+/// Maximum number of `MerchantOffer` entries accepted by `WorldWrite.villager_set_offers` or rolled by `WorldWrite.villager_roll_offers` (`64`).
+pub const VILLAGER_OFFERS_MAX_COUNT: u32 = 64u32
+/// Maximum UTF-8 SNBT byte length for `WorldWrite.villager_roll_offers` and `WorldWrite.villager_set_offers` (`65536`, matching `spawn_entity_nbt`).
+pub const VILLAGER_OFFERS_SNBT_MAX_BYTES: u64 = ENTITY_SAVE_SNBT_MAX_BYTES
+/// Fixed request wire size in bytes for `OP_WW_VILLAGER_ROLL_OFFERS` (`entity:u64, level:u8, pad:[u8;3], want:u32`).
+pub const VILLAGER_ROLL_OFFERS_REQ_WIRE_BYTES: u64 = 16u64
+/// Fixed request header wire size in bytes for `OP_WW_VILLAGER_SET_OFFERS` (`entity:u64, snbt_len:u32`).
+pub const VILLAGER_SET_OFFERS_HDR_WIRE_BYTES: u64 = 12u64
+
+/// One seeded `SimHost` entry for `WorldWrite.villager_roll_offers`.
+pub struct SimVillagerRollOffer {
+    /// Resolved entity ID bits.
+    pub entity_bits: u64
+    /// Profession level (`1..=5`).
+    pub level: u8
+    /// Encoded `MerchantOffers` compound SNBT (`{}` or `{Recipes:[...]}`).
+    pub snbt: str
+}
+
+/// Validates `WorldWrite.villager_roll_offers` arguments (`entity` non-null, `level` in `1..=5`).
+@budget(max_heap_allocs: 0)
+pub fn villager_roll_offers_args_ok(entity: ai.EntityId, level: u8) -> bool {
+    !ai.EntityId.is_null(entity) && level >= VILLAGER_LEVEL_MIN && level <= VILLAGER_LEVEL_MAX
+}
+
+/// Validates `WorldWrite.villager_set_offers` arguments (`entity` non-null, non-empty trimmed, NUL-free,
+/// compound `{...}` SNBT within `VILLAGER_OFFERS_SNBT_MAX_BYTES` and `SNBT_MAX_DEPTH`).
+@budget(max_heap_allocs: 0)
+pub fn villager_set_offers_args_ok(entity: ai.EntityId, snbt: str) -> bool {
+    if ai.EntityId.is_null(entity) {
+        return false
+    }
+    let raw: [u8] = snbt
+    if raw.len() == 0u64 || raw.len() > VILLAGER_OFFERS_SNBT_MAX_BYTES {
+        return false
+    }
+    let has_non_ws: bool = false
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c == 0u8 {
+            return false
+        }
+        if c != 0x20u8 && c != 0x09u8 && c != 0x0Du8 && c != 0x0Au8 {
+            has_non_ws = true
+        }
+        i += 1u64
+    }
+    if !has_non_ws {
+        return false
+    }
+    entity_snbt_lexical_bounds_ok(snbt)
+}
+
+/// Seeds or clears (when `snbt` is empty) the simulated SNBT returned by
+/// `WorldWrite.villager_roll_offers(entity, level, mut out)` in `SimHost`.
+pub fn sim_set_villager_roll_offers(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    level: u8,
+    snbt: str,
+) {
+    if !villager_roll_offers_args_ok(entity, level) { return }
+    let copy: str = snbt.clone()
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let bits: u64 = sim_resolve_entity_locked(st, entity).bits
+        if bits == 0u64 { return }
+        let i: u64 = 0u64
+        while i < st.world_ops.entity_ctrl.villager_roll_offers.len() {
+            let cur: SimVillagerRollOffer = st.world_ops.entity_ctrl.villager_roll_offers[i]
+            if cur.entity_bits == bits && cur.level == level {
+                if copy.len() == 0u64 {
+                    let _ = try st.world_ops.entity_ctrl.villager_roll_offers.remove(i)
+                } else {
+                    st.world_ops.entity_ctrl.villager_roll_offers[i].snbt = copy.clone()
+                }
+                return
+            }
+            i += 1u64
+        }
+        if copy.len() > 0u64 {
+            st.world_ops.entity_ctrl.villager_roll_offers.push(SimVillagerRollOffer {
+                entity_bits: bits,
+                level,
+                snbt: copy.clone(),
+            })
+        }
+    })
+}
+
+/// Returns the SNBT last stored by `WorldWrite.villager_set_offers` for `entity` in `SimHost`.
+pub fn sim_villager_offers(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+) -> Option<str> {
+    if ai.EntityId.is_null(entity) { return .None }
+    std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
+        let bits: u64 = sim_resolve_entity_locked(st, entity).bits
+        if bits == 0u64 { return .None }
+        match st.world_ops.entity_ctrl.villager_offers.lookup(bits) {
+            .Some(v) => .Some(v.clone()),
+            .None => .None,
+        }
+    })
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.villager_roll_offers`.
+pub fn sim_villager_roll_offers_locked(
+    st: SimState,
+    entity: ai.EntityId,
+    level: u8,
+    mut out: [u8],
+) -> i64 {
+    if !villager_roll_offers_args_ok(entity, level) {
+        return -1i64
+    }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 { return -1i64 }
+    let .Some(idx) = ai.EntityWorld.index_of(st.entities, resolved) else { return -1i64 }
+    if sim_ei_is_player(st, resolved) || (st.entities.flags[idx.to_u64()] & ENTITY_FLAG_PLAYER) != 0u32 { return -1i64 }
+    let bits: u64 = resolved.bits
+    let i: u64 = 0u64
+    while i < st.world_ops.entity_ctrl.villager_roll_offers.len() {
+        let cur: SimVillagerRollOffer = st.world_ops.entity_ctrl.villager_roll_offers[i]
+        if cur.entity_bits == bits && cur.level == level {
+            let raw: [u8] = cur.snbt
+            if raw.len() > VILLAGER_OFFERS_SNBT_MAX_BYTES {
+                return -1i64
+            }
+            let n: u64 = if raw.len() < out.len() { raw.len() } else { out.len() }
+            let j: u64 = 0u64
+            while j < n {
+                out[j] = raw[j]
+                j += 1u64
+            }
+            return raw.len().to_i64()
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.villager_set_offers`.
+pub fn sim_villager_set_offers_locked(
+    mut st: SimState,
+    entity: ai.EntityId,
+    snbt: str,
+) -> bool {
+    if !villager_set_offers_args_ok(entity, snbt) {
+        return false
+    }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 { return false }
+    let .Some(idx) = ai.EntityWorld.index_of(st.entities, resolved) else { return false }
+    if sim_ei_is_player(st, resolved) || (st.entities.flags[idx.to_u64()] & ENTITY_FLAG_PLAYER) != 0u32 { return false }
+    let _ = st.world_ops.entity_ctrl.villager_offers.insert(resolved.bits, snbt.clone())
+    true
 }

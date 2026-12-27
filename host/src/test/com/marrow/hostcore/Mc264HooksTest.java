@@ -12524,6 +12524,20 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "marrow$getRawOffers",
                                 "()Lnet/minecraft/world/item/trading/MerchantOffers;").isEmpty(),
                             "patched 26.4.1 AbstractVillager.marrow$getRawOffers invokes no methods (never getOffers)");
+                        check(avModel.methods().stream()
+                                .anyMatch(mm -> "marrow$setRawOffers".equals(mm.methodName().stringValue())
+                                    && "(Lnet/minecraft/world/item/trading/MerchantOffers;)V".equals(mm.methodType().stringValue())
+                                    && mm.code().isPresent()
+                                    && mm.code().get().elementStream().anyMatch(ce ->
+                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                            && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                            && Mc264Hooks.CLS_ABSTRACT_VILLAGER.equals(fi.owner().asInternalName())
+                                            && "offers".equals(fi.name().stringValue())
+                                            && "Lnet/minecraft/world/item/trading/MerchantOffers;".equals(fi.type().stringValue()))),
+                            "patched 26.4.1 AbstractVillager exposes marrow$setRawOffers via PUTFIELD");
+                        check(methodInvokes(patched, "marrow$setRawOffers",
+                                "(Lnet/minecraft/world/item/trading/MerchantOffers;)V").isEmpty(),
+                            "patched 26.4.1 AbstractVillager.marrow$setRawOffers invokes no methods (never getOffers)");
                         check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
                             "AbstractVillagerOffersAccess accessor injection is idempotent");
                         byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);

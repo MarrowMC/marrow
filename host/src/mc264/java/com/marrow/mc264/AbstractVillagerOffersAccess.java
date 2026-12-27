@@ -11,4 +11,7 @@ import net.minecraft.world.item.trading.MerchantOffers;
 public interface AbstractVillagerOffersAccess {
     /** Reads protected {@code AbstractVillager.offers}, returning {@code null} when uninitialized. */
     MerchantOffers marrow$getRawOffers();
+
+    /** Writes protected {@code AbstractVillager.offers} directly without triggering {@code getOffers()}. */
+    void marrow$setRawOffers(MerchantOffers offers);
 }

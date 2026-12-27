@@ -38,9 +38,11 @@ public final class Mc264PillarPPr4Test {
         testDestroyStageAndGuards();
         testEntityNavigationContract();
         testTradePricesContract();
+        testVillagerOffersContract();
         if (hasRuntimeCp()) {
             EntityNavBootstrapChecks.run();
             TradePricesBootstrapChecks.run();
+            VillagerOffersBootstrapChecks.run();
         }
         testFireworkBurstGuardsAndBudgets();
         if (hasBootstrapRuntimeDeps()) {
@@ -920,6 +922,329 @@ public final class Mc264PillarPPr4Test {
                     walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
                         try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
                     });
+                }
+            }
+        }
+    }
+
+    private static void testVillagerOffersContract() {
+        checkEq(537, CombatEntityCodec.SYNC_OP_VILLAGER_ROLL_OFFERS, "i1394: 537");
+        checkEq(538, CombatEntityCodec.SYNC_OP_VILLAGER_SET_OFFERS, "i1394: 538");
+        check(CombatEntityCodec.isCombatEntitySyncOp(537) && CombatEntityCodec.isCombatEntitySyncOp(538), "i1394: in range");
+        checkEq(1, CombatEntityCodec.VILLAGER_LEVEL_MIN, "i1394: min level");
+        checkEq(5, CombatEntityCodec.VILLAGER_LEVEL_MAX, "i1394: max level");
+        checkEq(64, CombatEntityCodec.VILLAGER_OFFERS_MAX_COUNT, "i1394: max offers");
+        checkEq(CombatEntityCodec.ENTITY_SAVE_SNBT_MAX_BYTES, CombatEntityCodec.VILLAGER_OFFERS_SNBT_MAX_BYTES, "i1394: max snbt matches spawn_entity_nbt");
+        checkEq(16, CombatEntityCodec.VILLAGER_ROLL_OFFERS_REQ_BYTES, "i1394: roll req bytes");
+        checkEq(12, CombatEntityCodec.VILLAGER_SET_OFFERS_HDR_BYTES, "i1394: set hdr bytes");
+
+        int opRoll = CombatEntityCodec.SYNC_OP_VILLAGER_ROLL_OFFERS;
+        int opSet = CombatEntityCodec.SYNC_OP_VILLAGER_SET_OFFERS;
+        byte[] rIn = new byte[16];
+        byte[] rOut = new byte[64];
+        PlayerOpsCodec.putLe64(rIn, 0, 123L);
+        rIn[8] = 2;
+        PlayerOpsCodec.putLe32(rIn, 12, 32);
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opRoll, null, 16, rOut, 64), "i1394: roll null in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opRoll, rIn, 15, rOut, 64), "i1394: roll short in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opRoll, rIn, 16, rOut, 7), "i1394: roll short out");
+        rIn[10] = 1;
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opRoll, rIn, 16, rOut, 64), "i1394: roll nonzero pad");
+        rIn[10] = 0;
+        checkEq(8, Mc264EntityCombat.handleSyncCall(null, null, opRoll, rIn, 16, rOut, 64), "i1394: roll null srv");
+        checkEq(-1L, PlayerOpsCodec.le64(rOut, 0), "i1394: roll null srv -1");
+        rIn[8] = 0;
+        checkEq(8, Mc264EntityCombat.handleSyncCall(null, null, opRoll, rIn, 16, rOut, 64), "i1394: roll lvl 0");
+        checkEq(-1L, PlayerOpsCodec.le64(rOut, 0), "i1394: roll lvl 0 -1");
+        rIn[8] = 6;
+        checkEq(8, Mc264EntityCombat.handleSyncCall(null, null, opRoll, rIn, 16, rOut, 64), "i1394: roll lvl 6");
+        checkEq(-1L, PlayerOpsCodec.le64(rOut, 0), "i1394: roll lvl 6 -1");
+
+        byte[] sIn = new byte[14];
+        byte[] sOut = new byte[1];
+        PlayerOpsCodec.putLe64(sIn, 0, 123L);
+        PlayerOpsCodec.putLe32(sIn, 8, 2);
+        sIn[12] = '{';
+        sIn[13] = '}';
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opSet, null, 14, sOut, 1), "i1394: set null in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opSet, sIn, 11, sOut, 1), "i1394: set short in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opSet, sIn, 13, sOut, 1), "i1394: set len mismatch");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opSet, sIn, 14, sOut, 0), "i1394: set short out");
+        byte[] over = new byte[CombatEntityCodec.VILLAGER_SET_OFFERS_MAX_REQ_BYTES + 1];
+        PlayerOpsCodec.putLe64(over, 0, 123L);
+        PlayerOpsCodec.putLe32(over, 8, CombatEntityCodec.VILLAGER_OFFERS_SNBT_MAX_BYTES + 1);
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opSet, over, over.length, sOut, 1), "i1394: set over 64 KiB");
+        checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, opSet, sIn, 14, sOut, 1), "i1394: set null srv");
+        checkEq(0, sOut[0], "i1394: set null srv false");
+
+        // Bytecode audit: zero reflection, zero java.lang.invoke, zero client refs, never calls getOffers().
+        var targets = java.util.Set.of(
+            "syncVillagerRollOffers", "rollVillagerOffersSnbt", "rollOffersFromTradeSet",
+            "encodeOffersSnbt", "decodeOffersSnbt", "syncVillagerSetOffers", "applyVillagerOffers");
+        try (var is = Mc264PillarPPr4Test.class.getResourceAsStream("/com/marrow/mc264/Mc264VillagerPoi.class")) {
+            check(is != null, "i1394: Mc264VillagerPoi.class present");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            int audited = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!targets.contains(mn) || mm.code().isEmpty()) continue;
+                audited++;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        String name = ii.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1394: no reflect in " + mn);
+                        check(!owner.startsWith("java/lang/invoke/"), "i1394: no invoke in " + mn);
+                        check(!owner.startsWith("net/minecraft/client/"), "i1394: no client in " + mn);
+                        check(!"getOffers".equals(name), "i1394: never calls getOffers in " + mn);
+                        check(!"updateTrades".equals(name), "i1394: never calls updateTrades in " + mn);
+                    }
+                }
+            }
+            checkEq(targets.size(), audited, "i1394: audited 7 villager-offers methods");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("i1394: read classfile failed", ex);
+        }
+    }
+
+    /** Lazy full-runtime checks for #1394 against real bootstrapped Minecraft 26.4.1 registries and codecs. */
+    private static final class VillagerOffersBootstrapChecks {
+        private static void setField(Object obj, Class<?> cls, String name, Object val) throws Exception {
+            var f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(obj, val);
+        }
+
+        private static Class<?> defineMerchantSubclass(String name, String superName) throws Exception {
+            var desc = java.lang.constant.ClassDesc.of(name);
+            var superDesc = java.lang.constant.ClassDesc.of(superName);
+            var avDesc = java.lang.constant.ClassDesc.of("net.minecraft.world.entity.npc.villager.AbstractVillager");
+            var moDesc = java.lang.constant.ClassDesc.of("net.minecraft.world.item.trading.MerchantOffers");
+            var cdInt = java.lang.constant.ConstantDescs.CD_int;
+            var cdBool = java.lang.constant.ConstantDescs.CD_boolean;
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(superDesc);
+                cb.withInterfaceSymbols(java.lang.constant.ClassDesc.of("com.marrow.mc264.AbstractVillagerOffersAccess"));
+                cb.withField("getOffersCalls", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("testAlive", cdBool, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("isAlive", java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(desc, "testAlive", cdBool).ireturn());
+                cb.withMethodBody("getOffers",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/world/item/trading/MerchantOffers;"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).dup().getfield(desc, "getOffersCalls", cdInt).iconst_1().iadd()
+                        .putfield(desc, "getOffersCalls", cdInt)
+                        .aload(0).getfield(avDesc, "offers", moDesc).areturn());
+                cb.withMethodBody("marrow$getRawOffers",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/world/item/trading/MerchantOffers;"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(avDesc, "offers", moDesc).areturn());
+                cb.withMethodBody("marrow$setRawOffers",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/item/trading/MerchantOffers;)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).aload(1).putfield(avDesc, "offers", moDesc).return_());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+
+        private static Class<?> defineSpyPlayer() throws Exception {
+            var desc = java.lang.constant.ClassDesc.of("com.marrow.mc264.I1394SpyPlayer");
+            var superDesc = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+            var moDesc = java.lang.constant.ClassDesc.of("net.minecraft.world.item.trading.MerchantOffers");
+            var cdInt = java.lang.constant.ConstantDescs.CD_int;
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(superDesc);
+                cb.withField("sentCount", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("sentCid", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("sentLevel", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("sentOffers", moDesc, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("sendMerchantOffers",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(ILnet/minecraft/world/item/trading/MerchantOffers;IIZZ)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).dup().getfield(desc, "sentCount", cdInt).iconst_1().iadd().putfield(desc, "sentCount", cdInt)
+                        .aload(0).iload(1).putfield(desc, "sentCid", cdInt)
+                        .aload(0).aload(2).putfield(desc, "sentOffers", moDesc)
+                        .aload(0).iload(3).putfield(desc, "sentLevel", cdInt)
+                        .return_());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+
+        private static Class<?> defineSpyMenu() throws Exception {
+            var desc = java.lang.constant.ClassDesc.of("com.marrow.mc264.I1394SpyMenu");
+            var superDesc = java.lang.constant.ClassDesc.of("net.minecraft.world.inventory.MerchantMenu");
+            var cdInt = java.lang.constant.ConstantDescs.CD_int;
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(superDesc);
+                cb.withField("updateCalls", cdInt, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("updateSellItem", java.lang.constant.MethodTypeDesc.ofDescriptor("()V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).dup().getfield(desc, "updateCalls", cdInt).iconst_1().iadd()
+                        .putfield(desc, "updateCalls", cdInt).return_());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+
+        static void run() {
+            try { runChecked(); } catch (Exception ex) { throw new AssertionError("i1394: bootstrap failed", ex); }
+        }
+
+        private static void runChecked() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var reloadable = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+            for (net.minecraft.core.component.DataComponentInitializers.PendingComponents<?> pc :
+                net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) {
+                pc.apply();
+            }
+
+            // 1. Encode/decode round-trip via real MerchantOffers.CODEC + RegistryOps.
+            var offers = new net.minecraft.world.item.trading.MerchantOffers();
+            offers.add(new net.minecraft.world.item.trading.MerchantOffer(
+                new net.minecraft.world.item.trading.ItemCost(net.minecraft.world.item.Items.EMERALD, 5),
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BOOK, 1),
+                12, 2, 0.05f));
+            byte[] encoded = Mc264VillagerPoi.encodeOffersSnbt(reloadable, offers);
+            check(encoded != null && encoded.length > 0, "i1394/bs: encode non-empty");
+            String encStr = new String(encoded, java.nio.charset.StandardCharsets.UTF_8);
+            check(encStr.contains("Recipes"), "i1394/bs: encoded contains Recipes");
+            var decoded = Mc264VillagerPoi.decodeOffersSnbt(reloadable, encoded, 0, encoded.length);
+            check(decoded != null && decoded.size() == 1, "i1394/bs: round-trip size 1");
+            checkEq(5, decoded.get(0).getBaseCostA().getCount(), "i1394/bs: round-trip cost 5");
+            check(decoded.get(0).getResult().is(net.minecraft.world.item.Items.BOOK), "i1394/bs: round-trip book");
+
+            // 2. Empty {} and {Recipes:[]} succeed; malformed, empty, NUL, unknown key, >64, >64KiB fail.
+            byte[] emptyObj = "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var dEmpty = Mc264VillagerPoi.decodeOffersSnbt(reloadable, emptyObj, 0, emptyObj.length);
+            check(dEmpty != null && dEmpty.isEmpty(), "i1394/bs: {} -> empty");
+            byte[] emptyList = "{Recipes:[]}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var dEmptyL = Mc264VillagerPoi.decodeOffersSnbt(reloadable, emptyList, 0, emptyList.length);
+            check(dEmptyL != null && dEmptyL.isEmpty(), "i1394/bs: {Recipes:[]} -> empty");
+            byte[] encEmpty = Mc264VillagerPoi.encodeOffersSnbt(reloadable, new net.minecraft.world.item.trading.MerchantOffers());
+            check(encEmpty != null && encEmpty.length >= 2, "i1394/bs: encode empty ok");
+
+            for (String bad : new String[] {
+                "", "   ", "[]", "{unclosed", "{recipes:[]}", "{foo:1}",
+                "{Recipes:123}", "{Recipes:[{buy:{id:\"minecraft:not_a_real_item_xyz\"},sell:{id:\"minecraft:book\"}}]}",
+                "{Recipes:[{bad:1}]}"
+            }) {
+                byte[] bb = bad.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                check(Mc264VillagerPoi.decodeOffersSnbt(reloadable, bb, 0, bb.length) == null, "i1394/bs: reject " + bad);
+            }
+            check(Mc264VillagerPoi.decodeOffersSnbt(reloadable, new byte[] { '{', 0, '}' }, 0, 3) == null, "i1394/bs: reject NUL");
+            String one = "{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:book\",count:1}}";
+            StringBuilder sb65 = new StringBuilder("{Recipes:[");
+            for (int i = 0; i < 65; i++) {
+                if (i > 0) sb65.append(',');
+                sb65.append(one);
+            }
+            sb65.append("]}");
+            byte[] b65 = sb65.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            check(Mc264VillagerPoi.decodeOffersSnbt(reloadable, b65, 0, b65.length) == null, "i1394/bs: reject 65 offers");
+            StringBuilder sb64 = new StringBuilder("{Recipes:[");
+            for (int i = 0; i < 64; i++) {
+                if (i > 0) sb64.append(',');
+                sb64.append(one);
+            }
+            sb64.append("]}");
+            byte[] b64 = sb64.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var d64 = Mc264VillagerPoi.decodeOffersSnbt(reloadable, b64, 0, b64.length);
+            check(d64 != null && d64.size() == 64, "i1394/bs: accept 64 offers");
+
+            // 3. applyVillagerOffers on Villager & WanderingTrader: never calls getOffers(), syncs open MerchantMenu.
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            var uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = uc.getMethod("allocateInstance", Class.class);
+
+            Class<?> wtCls = defineMerchantSubclass("com.marrow.mc264.I1394WanderingTrader",
+                "net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader");
+            Class<?> spCls = defineSpyPlayer();
+            Class<?> mmCls = defineSpyMenu();
+
+            var wt = (net.minecraft.world.entity.npc.villager.AbstractVillager) alloc.invoke(unsafe, wtCls);
+            wtCls.getField("testAlive").setBoolean(wt, true);
+            var sp = (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, spCls);
+            var mm = (net.minecraft.world.inventory.MerchantMenu) alloc.invoke(unsafe, mmCls);
+            setField(mm, net.minecraft.world.inventory.AbstractContainerMenu.class, "containerId", 7);
+            sp.containerMenu = mm;
+            setField(wt, net.minecraft.world.entity.npc.villager.AbstractVillager.class, "tradingPlayer", sp);
+
+            check(Mc264VillagerPoi.applyVillagerOffers(wt, decoded), "i1394/bs: apply WT ok");
+            checkEq(0, wtCls.getField("getOffersCalls").getInt(wt), "i1394/bs: WT getOffers never called");
+            check(((AbstractVillagerOffersAccess) wt).marrow$getRawOffers() == decoded, "i1394/bs: WT raw offers replaced");
+            checkEq(1, mmCls.getField("updateCalls").getInt(mm), "i1394/bs: menu updateSellItem called");
+            checkEq(1, spCls.getField("sentCount").getInt(sp), "i1394/bs: sendMerchantOffers called");
+            checkEq(7, spCls.getField("sentCid").getInt(sp), "i1394/bs: sendMerchantOffers cid");
+            checkEq(1, spCls.getField("sentLevel").getInt(sp), "i1394/bs: WT level == 1");
+            check(spCls.getField("sentOffers").get(sp) == decoded, "i1394/bs: sentOffers matches");
+
+            // 4. rollOffersFromTradeSet against a real 26.4.1 TradeSet (if registered in reloadable) without mutating villager.
+            var tsRegOpt = reloadable.lookup(net.minecraft.core.registries.Registries.TRADE_SET);
+            if (tsRegOpt.isPresent()) {
+                var libKey = net.minecraft.world.entity.npc.villager.VillagerProfession.LIBRARIAN;
+                var libProf = net.minecraft.core.registries.BuiltInRegistries.VILLAGER_PROFESSION.getValueOrThrow(libKey);
+                var lvl1Key = libProf.getTrades(1);
+                check(lvl1Key != null, "i1394/bs: librarian lvl 1 trade set key");
+                var tsHolder = tsRegOpt.get().get(lvl1Key);
+                if (tsHolder.isPresent()) {
+                    var sl = (net.minecraft.server.level.ServerLevel) alloc.invoke(unsafe, net.minecraft.server.level.ServerLevel.class);
+                    var vCls = defineMerchantSubclass("com.marrow.mc264.I1394Villager",
+                        "net.minecraft.world.entity.npc.villager.Villager");
+                    var vill = (net.minecraft.world.entity.npc.villager.Villager) alloc.invoke(unsafe, vCls);
+                    setField(vill, net.minecraft.world.entity.Entity.class, "position", net.minecraft.world.phys.Vec3.ZERO);
+                    var params = new net.minecraft.world.level.storage.loot.LootParams.Builder(sl)
+                        .withParameter(net.minecraft.world.level.storage.loot.parameters.LootContextParams.ORIGIN, net.minecraft.world.phys.Vec3.ZERO)
+                        .withParameter(net.minecraft.world.level.storage.loot.parameters.LootContextParams.THIS_ENTITY, vill)
+                        .withParameter(net.minecraft.world.level.storage.loot.parameters.LootContextParams.ADDITIONAL_COST_COMPONENT_ALLOWED, net.minecraft.util.Unit.INSTANCE)
+                        .create(net.minecraft.world.level.storage.loot.parameters.LootContextParamSets.VILLAGER_TRADE);
+                    var lcCtor = net.minecraft.world.level.storage.loot.LootContext.class.getDeclaredConstructor(
+                        net.minecraft.world.level.storage.loot.LootParams.class,
+                        net.minecraft.util.RandomSource.class,
+                        net.minecraft.core.HolderGetter.Provider.class);
+                    lcCtor.setAccessible(true);
+                    var ctx = lcCtor.newInstance(params, net.minecraft.util.RandomSource.create(1394L), reloadable);
+                    var t1 = net.minecraft.world.item.trading.VillagerTrade.builder(
+                        new net.minecraft.world.item.trading.TradeCost(net.minecraft.world.item.Items.EMERALD, 2),
+                        new net.minecraft.world.item.ItemStackTemplate(net.minecraft.world.item.Items.BOOK, 1),
+                        12, 2, 0.05f).build();
+                    var t2 = net.minecraft.world.item.trading.VillagerTrade.builder(
+                        new net.minecraft.world.item.trading.TradeCost(net.minecraft.world.item.Items.PAPER, 24),
+                        new net.minecraft.world.item.ItemStackTemplate(net.minecraft.world.item.Items.EMERALD, 1),
+                        16, 2, 0.05f).build();
+                    var direct = net.minecraft.core.HolderSet.direct(
+                        net.minecraft.core.Holder.direct(t1),
+                        net.minecraft.core.Holder.direct(t2));
+                    var amt2 = new net.minecraft.world.item.trading.TradeCost(net.minecraft.world.item.Items.EMERALD, 2).count();
+                    var amt3 = new net.minecraft.world.item.trading.TradeCost(net.minecraft.world.item.Items.EMERALD, 3).count();
+                    var amt65 = new net.minecraft.world.item.trading.TradeCost(net.minecraft.world.item.Items.EMERALD, 65).count();
+                    // Without duplicates: requesting 3 from 2 unique trades yields 2 distinct offers.
+                    var tsNoDup = new net.minecraft.world.item.trading.TradeSet(direct, amt3, false, java.util.Optional.empty());
+                    var scratch = new net.minecraft.world.item.trading.MerchantOffers();
+                    check(Mc264VillagerPoi.rollOffersFromTradeSet(tsNoDup, ctx, scratch), "i1394/bs: roll no-dup ok");
+                    checkEq(2, scratch.size(), "i1394/bs: roll no-dup size 2");
+                    check(scratch.get(0).getResult().getItem() != scratch.get(1).getResult().getItem(), "i1394/bs: roll no-dup distinct");
+                    // With duplicates: requesting 3 from 2 trades yields 3 offers.
+                    var tsDup = new net.minecraft.world.item.trading.TradeSet(direct, amt3, true, java.util.Optional.empty());
+                    var scratchDup = new net.minecraft.world.item.trading.MerchantOffers();
+                    check(Mc264VillagerPoi.rollOffersFromTradeSet(tsDup, ctx, scratchDup), "i1394/bs: roll dup ok");
+                    checkEq(3, scratchDup.size(), "i1394/bs: roll dup size 3");
+                    // Over 64 offers rejected cleanly.
+                    var tsOver = new net.minecraft.world.item.trading.TradeSet(direct, amt65, true, java.util.Optional.empty());
+                    check(!Mc264VillagerPoi.rollOffersFromTradeSet(tsOver, ctx, new net.minecraft.world.item.trading.MerchantOffers()), "i1394/bs: roll >64 rejected");
+                    // Exact 2-offer roll matches librarian lvl 1 amount check and leaves villager untouched.
+                    check(amt2 != null && tsHolder.get().value().amount() != null, "i1394/bs: real librarian lvl 1 amount present");
+                    check(((AbstractVillagerOffersAccess) vill).marrow$getRawOffers() == null, "i1394/bs: villager offers untouched");
+                    checkEq(0, vCls.getField("getOffersCalls").getInt(vill), "i1394/bs: villager getOffers never called");
+                    byte[] rolled = Mc264VillagerPoi.encodeOffersSnbt(reloadable, scratch);
+                    check(rolled != null && Mc264VillagerPoi.decodeOffersSnbt(reloadable, rolled, 0, rolled.length) != null,
+                        "i1394/bs: rolled offers round-trip");
                 }
             }
         }

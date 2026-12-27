@@ -7396,6 +7396,39 @@ pub shareable service WorldWrite {
     /// Returns `false` outside `.TradePrices`, when `index >= offer_count`, or when timeline
     /// simulation suppresses mutations. Server-only (`SVC_ERR_DENIED` on client / `remote_session`).
     fn trade_set_price_diff(index: u32, diff: i32) -> bool
+    /// Rolls the trades that a live `Villager`'s current profession would add at `level` (`1..=5`)
+    /// into a scratch `MerchantOffers` using a fresh RNG, and writes the `MerchantOffers.CODEC`
+    /// compound SNBT (`{Recipes:[...]}`, or `{}` when the profession has no trades at `level`,
+    /// matching the `Offers` tag in `WorldRead.entity_save_nbt`) into `out`.
+    ///
+    /// Does not mutate the villager's own offers, its RNG, or the world's random sequence, and
+    /// never loads chunks. Copies `min(total, out.len())` UTF-8 bytes and returns `total`
+    /// (`<= VILLAGER_OFFERS_SNBT_MAX_BYTES = 65536`), or `-1` when `entity` is not a live
+    /// non-removed `Villager`, `level` is outside `1..=5`, the trade set is missing or rolls
+    /// more than `VILLAGER_OFFERS_MAX_COUNT` (`64`) offers, the encoded SNBT exceeds 64 KiB,
+    /// or timeline simulation suppresses mutations. Because each call rolls with a fresh RNG,
+    /// pass a buffer large enough for the result (for example 4 KiB to 64 KiB) rather than probing
+    /// with an empty slice. Server-only (`SVC_ERR_DENIED` on client / `remote_session`).
+    fn villager_roll_offers(entity: ai.EntityId, level: u8, mut out: [u8]) -> i64
+    /// Synchronously replaces the offers of a live, non-removed `Villager` or `WanderingTrader`
+    /// (`AbstractVillager`) from bounded `MerchantOffers.CODEC` compound SNBT (`{}` or
+    /// `{Recipes:[...]}`, matching `villager_roll_offers` and the `Offers` tag in
+    /// `WorldRead.entity_save_nbt`).
+    ///
+    /// Enforces the same SNBT limits as `spawn_entity_nbt` (`1..=65536` UTF-8 bytes, NUL-free,
+    /// non-empty, max depth `32`, max `8192` NBT nodes), rejects unknown top-level keys,
+    /// malformed/partial codec results, and lists with more than `VILLAGER_OFFERS_MAX_COUNT`
+    /// (`64`) offers without mutating the entity.
+    ///
+    /// **Visibility:** runs synchronously on the server thread over `CFG_HOST_SYNC_CALL` and
+    /// writes `AbstractVillager.offers` directly without triggering lazy `getOffers()`. Calling
+    /// it from `on_entity_interact` (which fires at the head of `Player.interactOn`, before
+    /// `Villager.mobInteract` / `WanderingTrader.mobInteract`) takes effect before Minecraft
+    /// checks `getOffers().isEmpty()` and opens the trade screen (and before `.TradePrices`
+    /// runs on a `Villager`). If a `ServerPlayer` already has this merchant's `MerchantMenu`
+    /// open, the host immediately calls `updateSellItem()` and `sendMerchantOffers(...)` so the
+    /// open screen updates at once. Server-only (`SVC_ERR_DENIED` on client / `remote_session`).
+    fn villager_set_offers(entity: ai.EntityId, snbt: str) -> bool
     /// Sets the size (`1..=127`) of a live `AbstractCubeMob` (vanilla slime/magma cube or `ENT_BASE_SLIME`),
     /// optionally resetting health to the new size's max health. Server-only.
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool

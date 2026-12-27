@@ -227,6 +227,11 @@ public final class Mc264EntityInteractHookTest {
             }
 
             @Override
+            public void marrow$setRawOffers(net.minecraft.world.item.trading.MerchantOffers offers) {
+                this.offers = offers;
+            }
+
+            @Override
             public int marrow$getNumberOfRestocksToday() {
                 return this.restocksToday;
             }

@@ -622,3 +622,76 @@ test "issue_1418_entity_merge_nbt_sim_and_codec" {
         assert !WorldWrite.entity_merge_nbt(stand2, "{ShowArms:1b}")
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1394_validators_zero_alloc() -> bool {
+    let eid: ai.EntityId = ai.EntityId.from_parts(5u32, 1u32)
+    if !villager_roll_offers_args_ok(eid, 1u8) { return false }
+    if !villager_roll_offers_args_ok(eid, 5u8) { return false }
+    if villager_roll_offers_args_ok(eid, 0u8) { return false }
+    if villager_roll_offers_args_ok(eid, 6u8) { return false }
+    if villager_roll_offers_args_ok(ai.ENTITY_NULL, 1u8) { return false }
+    if !villager_set_offers_args_ok(eid, "{}") { return false }
+    if !villager_set_offers_args_ok(eid, "  {Recipes:[]}  ") { return false }
+    if villager_set_offers_args_ok(eid, "") { return false }
+    if villager_set_offers_args_ok(eid, " \t\r\n ") { return false }
+    if villager_set_offers_args_ok(eid, "[1,2]") { return false }
+    if villager_set_offers_args_ok(ai.ENTITY_NULL, "{}") { return false }
+    true
+}
+
+test "issue_1394_villager_offers_validators_and_simhost" {
+    assert i1394_validators_zero_alloc()
+    assert VILLAGER_LEVEL_MIN == 1u8 && VILLAGER_LEVEL_MAX == 5u8
+    assert VILLAGER_OFFERS_MAX_COUNT == 64u32
+    assert VILLAGER_OFFERS_SNBT_MAX_BYTES == 65_536u64
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let vill: ai.EntityId = sim_add_entity(s, "minecraft:villager", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    let trader: ai.EntityId = sim_add_entity(s, "minecraft:wandering_trader", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    let missing: ai.EntityId = ai.EntityId { bits: (99u64 << 32u64) | 777u64 }
+
+    let nul_bytes: [u8; 3] = ['{', 0u8, '}']
+    let nul_str: str = match try std.text.from_utf8_slice(nul_bytes) {
+        .Ok(v) => v,
+        .Err(_) => "",
+    }
+    assert !villager_set_offers_args_ok(vill, nul_str)
+
+    let sample: str = "{Recipes:[{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:book\",count:1}}]}"
+    sim_set_villager_roll_offers(s, vill, 2u8, sample)
+
+    provide { SimHost(s) } {
+        let probe: [u8; 0] = []
+        assert WorldWrite.villager_roll_offers(vill, 2u8, mut probe) == sample.len().to_i64()
+        let out: [u8; 128] = [0u8; 128]
+        let n: i64 = WorldWrite.villager_roll_offers(vill, 2u8, mut out)
+        assert n == sample.len().to_i64()
+        assert std.bytes.eq(out[0u64..n.to_u64()], sample)
+        assert WorldWrite.villager_roll_offers(vill, 3u8, mut out) == -1i64
+        assert WorldWrite.villager_roll_offers(vill, 0u8, mut out) == -1i64
+        assert WorldWrite.villager_roll_offers(missing, 2u8, mut out) == -1i64
+
+        assert WorldWrite.villager_set_offers(vill, sample)
+        assert WorldWrite.villager_set_offers(trader, "{}")
+        assert !WorldWrite.villager_set_offers(missing, "{}")
+        assert !WorldWrite.villager_set_offers(vill, "")
+        assert !WorldWrite.villager_set_offers(vill, nul_str)
+    }
+    assert sim_villager_offers(s, vill) == .Some(sample)
+    assert sim_villager_offers(s, trader) == .Some("{}")
+    assert sim_villager_offers(s, missing) is .None
+
+    // Clear seeded roll offer and verify cap gate.
+    sim_set_villager_roll_offers(s, vill, 2u8, "")
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        let out: [u8; 32] = [0u8; 32]
+        assert WorldWrite.villager_roll_offers(vill, 2u8, mut out) == -1i64
+        assert !WorldWrite.villager_set_offers(vill, "{}")
+    }
+}
