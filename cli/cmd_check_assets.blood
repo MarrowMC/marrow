@@ -204,6 +204,8 @@ priv struct CarCtx {
     pub mcnt_base_blocks: Map<str, bool>
     pub mcnt_drops_self_blocks: Vec<str>
     pub mcnt_drops_self_seen: Map<str, bool>
+    pub mcnt_untinted_dust_blocks: Vec<str>
+    pub mcnt_untinted_dust_seen: Map<str, bool>
     pub mcnt_block_models: Vec<CarBlockModel>
     pub mcnt_block_model_seen: Map<str, bool>
     pub mcnt_item_models: Vec<CarBlockModel>
@@ -246,6 +248,8 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         mcnt_base_blocks: Map.new<str, bool>()
         mcnt_drops_self_blocks: Vec.new<str>()
         mcnt_drops_self_seen: Map.new<str, bool>()
+        mcnt_untinted_dust_blocks: Vec.new<str>()
+        mcnt_untinted_dust_seen: Map.new<str, bool>()
         mcnt_block_models: Vec.new<CarBlockModel>()
         mcnt_block_model_seen: Map.new<str, bool>()
         mcnt_item_models: Vec.new<CarBlockModel>()
@@ -671,6 +675,40 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
             }
         }
         i += 1u32
+    }
+    let n_ap: u32 = view.block_anim_particle_count()
+    if n_ap > 0u32 {
+        let dust_h: u64 = std.hash.xxh64("minecraft:dust", 0u64)
+        let tint_flags: u32 = content.BLOCK_ANIM_PARTICLE_HAS_TINT | content.BLOCK_ANIM_PARTICLE_TINT_LEAF
+        let ai: u32 = 0u32
+        while ai < n_ap {
+            if view.block_anim_particle_at(mcnt_bytes, ai) is .Some(ap) {
+                if ap.particle_hash == dust_h
+                    && (ap.flags & tint_flags) == 0u32
+                    && ap.color_rgba == content.BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA
+                {
+                    let label: str = "minecraft:dust"
+                    let bi: u32 = 0u32
+                    while bi < n_blk {
+                        if content.block_at(mcnt_bytes, bi) is .Some(bd) {
+                            if bd.id_hash == ap.block_hash {
+                                let nb: [u8] = view.read_str(mcnt_bytes, bd.name_off, bd.name_len)
+                                if nb.len() > 0u64 {
+                                    label = std.text.from_utf8_lossy(nb)
+                                }
+                                break
+                            }
+                        }
+                        bi += 1u32
+                    }
+                    if !ctx.mcnt_untinted_dust_seen.contains(label) {
+                        ctx.mcnt_untinted_dust_seen.insert(label.clone(), true)
+                        ctx.mcnt_untinted_dust_blocks.push(move label)
+                    }
+                }
+            }
+            ai += 1u32
+        }
     }
     let all_ids: Map<str, bool> = fuse_collect_mcnt_ids(mcnt_bytes)
     let all_keys: [str] = all_ids.keys_view()
@@ -3451,6 +3489,22 @@ priv fn car_seed_and_check_synthesized_models(
             }
         }
         dsi += 1u64
+    }
+    // 3c. Warn when minecraft:dust is bound without an explicit color (#1885).
+    let udi: u64 = 0u64
+    while udi < ctx.mcnt_untinted_dust_blocks.len() {
+        let bid: str = ctx.mcnt_untinted_dust_blocks[udi].clone()
+        let prefix: str = ctx.path_prefix.clone()
+        car_push_item(
+            mut report,
+            prefix,
+            false,
+            "untinted_dust_particle",
+            "content.mcnt",
+            bid,
+            "block '${bid}' binds minecraft:dust without an explicit color (defaults to white); use add_block_anim_particle_tinted to set color_rgba and scale",
+        )
+        udi += 1u64
     }
     // 4. Validate active MBMD parent templates and concrete texture references.
     bmi = 0u64

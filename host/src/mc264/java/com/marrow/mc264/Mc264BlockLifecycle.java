@@ -1666,10 +1666,10 @@ public final class Mc264BlockLifecycle {
                 } else {
                     int argb = level.getClientLeafTintColor(pos);
                     int rgba = ((argb & 0x00FF_FFFF) << 8) | ((argb >>> 24) & 0xFF);
-                    opts = Mc264Adapter.toParticleOptions(type, rgba);
+                    opts = Mc264Adapter.toParticleOptions(type, rgba, Float.floatToRawIntBits(def.scale()));
                 }
             } else {
-                opts = Mc264Adapter.toParticleOptions(type, 0xFFFF_FFFF);
+                opts = Mc264Adapter.toParticleOptions(type, def.colorRgba(), Float.floatToRawIntBits(def.scale()));
             }
             if (opts == null) continue;
             boolean fullBox = def.isFullBox();

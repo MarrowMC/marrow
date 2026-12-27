@@ -344,10 +344,16 @@ public final class McntExtDir {
     public static final int MBAP_VERSION_V2 = 2;
     public static final int MBAP_VERSION_V3 = 3;
     public static final int MBAP_VERSION_V4 = 4;
+    public static final int MBAP_VERSION_V5 = 5;
     public static final int STRIDE_BLOCK_ANIM_PARTICLE = 24;
     public static final int STRIDE_BLOCK_ANIM_PARTICLE_V2 = 32;
     public static final int STRIDE_BLOCK_ANIM_PARTICLE_V3 = 56;
     public static final int STRIDE_BLOCK_ANIM_PARTICLE_V4 = 64;
+    public static final int STRIDE_BLOCK_ANIM_PARTICLE_V5 = 72;
+    public static final int BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA = 0xFFFF_FFFF;
+    public static final float BLOCK_ANIM_PARTICLE_DEFAULT_SCALE = 1.0f;
+    public static final float BLOCK_ANIM_PARTICLE_SCALE_MIN = 0.01f;
+    public static final float BLOCK_ANIM_PARTICLE_SCALE_MAX = 4.0f;
     public static final int BLOCK_ANIM_PARTICLE_MAX_COUNT = 8192;
     public static final int BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK = 16;
     public static final float BLOCK_ANIM_PARTICLE_BOX_MIN = -16.0f;
@@ -359,8 +365,10 @@ public final class McntExtDir {
     public static final int BLOCK_ANIM_PARTICLE_TINT_LEAF = 1 << 0;
     public static final int BLOCK_ANIM_PARTICLE_BELOW = 1 << 1;
     public static final int BLOCK_ANIM_PARTICLE_RAIN_DRIP = 1 << 2;
+    public static final int BLOCK_ANIM_PARTICLE_HAS_TINT = 1 << 3;
     public static final int BLOCK_ANIM_PARTICLE_FLAGS_MASK =
-        BLOCK_ANIM_PARTICLE_TINT_LEAF | BLOCK_ANIM_PARTICLE_BELOW | BLOCK_ANIM_PARTICLE_RAIN_DRIP;
+        BLOCK_ANIM_PARTICLE_TINT_LEAF | BLOCK_ANIM_PARTICLE_BELOW | BLOCK_ANIM_PARTICLE_RAIN_DRIP
+            | BLOCK_ANIM_PARTICLE_HAS_TINT;
 
     /** Little-endian {@code "MBTP"} magic word ({@code 0x5054424D}) for procedural HSB block-tint bindings. */
     public static final int MBTP_MAGIC = 0x5054_424D;
@@ -550,7 +558,9 @@ public final class McntExtDir {
         float maxX,
         float maxY,
         float maxZ,
-        String stateFilter
+        String stateFilter,
+        int colorRgba,
+        float scale
     ) {
         public BlockAnimParticleDef {
             cfgKey = cfgKey == null ? "" : cfgKey;
@@ -565,9 +575,19 @@ public final class McntExtDir {
 
         public BlockAnimParticleDef(
             long blockHash, long particleHash, float chance, int flags, String cfgKey,
+            float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
+            String stateFilter
+        ) {
+            this(blockHash, particleHash, chance, flags, cfgKey, minX, minY, minZ, maxX, maxY, maxZ,
+                stateFilter, BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA, BLOCK_ANIM_PARTICLE_DEFAULT_SCALE);
+        }
+
+        public BlockAnimParticleDef(
+            long blockHash, long particleHash, float chance, int flags, String cfgKey,
             float minX, float minY, float minZ, float maxX, float maxY, float maxZ
         ) {
-            this(blockHash, particleHash, chance, flags, cfgKey, minX, minY, minZ, maxX, maxY, maxZ, "");
+            this(blockHash, particleHash, chance, flags, cfgKey, minX, minY, minZ, maxX, maxY, maxZ,
+                "", BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA, BLOCK_ANIM_PARTICLE_DEFAULT_SCALE);
         }
 
         public BlockAnimParticleDef(long blockHash, long particleHash, float chance, int flags, String cfgKey) {
@@ -583,6 +603,13 @@ public final class McntExtDir {
             return minX == 0.0f && minY == 0.0f && minZ == 0.0f
                 && maxX == 16.0f && maxY == 16.0f && maxZ == 16.0f;
         }
+    }
+
+    /** Returns {@code true} when {@code scale} is finite in {@code [0.01, 4.0]} (matching {@code ScalableParticleOptionsBase}). */
+    public static boolean isValidBlockAnimParticleScale(float scale) {
+        return Float.isFinite(scale)
+            && scale >= BLOCK_ANIM_PARTICLE_SCALE_MIN
+            && scale <= BLOCK_ANIM_PARTICLE_SCALE_MAX;
     }
 
     /**
@@ -1512,10 +1539,13 @@ public final class McntExtDir {
             stride = STRIDE_BLOCK_ANIM_PARTICLE_V3;
         } else if (ver == MBAP_VERSION_V4) {
             stride = STRIDE_BLOCK_ANIM_PARTICLE_V4;
+        } else if (ver == MBAP_VERSION_V5) {
+            stride = STRIDE_BLOCK_ANIM_PARTICLE_V5;
         } else {
             throw new IllegalArgumentException("unsupported MBAP version: " + ver);
         }
-        boolean hasV4 = ver == MBAP_VERSION_V4;
+        boolean hasV5 = ver == MBAP_VERSION_V5;
+        boolean hasV4 = hasV5 || ver == MBAP_VERSION_V4;
         boolean hasV3 = hasV4 || ver == MBAP_VERSION_V3;
         boolean hasV2 = hasV3 || ver == MBAP_VERSION_V2;
         int cnt = validateFixedHeader(mcnt, e, MBAP_MAGIC, stride, ver, BLOCK_ANIM_PARTICLE_MAX_COUNT, "MBAP");
@@ -1530,7 +1560,8 @@ public final class McntExtDir {
             float chance = Float.intBitsToFloat(Xxh64.le32(mcnt, at + 16));
             int flags = Xxh64.le32(mcnt, at + 20);
             if (bh == 0L || ph == 0L || !Float.isFinite(chance) || chance <= 0.0f || chance > 1.0f
-                || (flags & ~BLOCK_ANIM_PARTICLE_FLAGS_MASK) != 0) {
+                || (flags & ~BLOCK_ANIM_PARTICLE_FLAGS_MASK) != 0
+                || (!hasV5 && (flags & BLOCK_ANIM_PARTICLE_HAS_TINT) != 0)) {
                 throw new IllegalArgumentException("MBAP invalid record at " + i);
             }
             if (i > 0) {
@@ -1598,7 +1629,17 @@ public final class McntExtDir {
                     }
                 }
             }
-            out[i] = new BlockAnimParticleDef(bh, ph, chance, flags, cfgKey, minX, minY, minZ, maxX, maxY, maxZ, stateFilter);
+            int colorRgba = BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA;
+            float scale = BLOCK_ANIM_PARTICLE_DEFAULT_SCALE;
+            if (hasV5) {
+                colorRgba = Xxh64.le32(mcnt, at + 64);
+                scale = Float.intBitsToFloat(Xxh64.le32(mcnt, at + 68));
+                if (!isValidBlockAnimParticleScale(scale)) {
+                    throw new IllegalArgumentException("MBAP invalid scale at " + i);
+                }
+            }
+            out[i] = new BlockAnimParticleDef(bh, ph, chance, flags, cfgKey, minX, minY, minZ, maxX, maxY, maxZ,
+                stateFilter, colorRgba, scale);
             prevHash = bh;
         }
         return out;

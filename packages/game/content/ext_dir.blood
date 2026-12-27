@@ -809,6 +809,8 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     STRIDE_BLOCK_ANIM_PARTICLE_V3
                 } else if pv == BLOCK_ANIM_PARTICLE_VERSION_V4 {
                     STRIDE_BLOCK_ANIM_PARTICLE_V4
+                } else if pv == BLOCK_ANIM_PARTICLE_VERSION_V5 {
+                    STRIDE_BLOCK_ANIM_PARTICLE_V5
                 } else {
                     return .Err(.BadVersion)
                 }

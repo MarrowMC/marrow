@@ -521,7 +521,8 @@ priv fn validate_mext_block_body(raw: [u8], po: u64, pl: u64, spans: MextSpans) 
         }
     }
     if spans.has_mbap {
-        let has_v4: bool = spans.mbap.stride == STRIDE_BLOCK_ANIM_PARTICLE_V4.to_u64()
+        let has_v5: bool = spans.mbap.stride == STRIDE_BLOCK_ANIM_PARTICLE_V5.to_u64()
+        let has_v4: bool = has_v5 || spans.mbap.stride == STRIDE_BLOCK_ANIM_PARTICLE_V4.to_u64()
         let has_v3: bool = has_v4 || spans.mbap.stride == STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64()
         let has_v2: bool = has_v3 || spans.mbap.stride == STRIDE_BLOCK_ANIM_PARTICLE_V2.to_u64()
         let prev_h: u64 = 0u64
@@ -529,8 +530,8 @@ priv fn validate_mext_block_body(raw: [u8], po: u64, pl: u64, spans: MextSpans) 
         let i: u64 = 0u64
         while i < spans.mbap.count {
             let at: u64 = spans.mbap.off + i * spans.mbap.stride
-            let d: BlockAnimParticleDef = read_mbap_at(raw, at, has_v2, has_v3, has_v4)
-            if !mbap_valid(d) {
+            let d: BlockAnimParticleDef = read_mbap_at(raw, at, has_v2, has_v3, has_v4, has_v5)
+            if !mbap_valid(d) || (!has_v5 && (d.flags & BLOCK_ANIM_PARTICLE_HAS_TINT) != 0u32) {
                 return .Err(.MalformedPacket)
             }
             if i > 0u64 {
@@ -633,8 +634,9 @@ priv fn merge_mext_block_tables(raw: [u8], view: ContentPackView, mut b: Content
             let bounds: BlockAnimParticleBox = BlockAnimParticleBox.new(
                 d.min_x, d.min_y, d.min_z, d.max_x, d.max_y, d.max_z,
             )
-            push_block_anim_particle_by_hash_ex(
-                mut b, d.block_hash, d.particle_hash, d.chance, d.flags, cfg_key, d.cfg_key_len > 0u32, bounds, state_filter, replace,
+            push_block_anim_particle_by_hash_tinted(
+                mut b, d.block_hash, d.particle_hash, d.color_rgba, d.scale,
+                d.chance, d.flags, cfg_key, d.cfg_key_len > 0u32, bounds, state_filter, replace,
             )
             prev_ap_h = d.block_hash
             has_prev_ap = true
@@ -725,8 +727,19 @@ pub const BLOCK_ANIM_PARTICLE_BELOW: u32 = 1u32 << 1u32
 /// `BlockAnimParticleDef.flags` bit 2: also emit vanilla `minecraft:dripping_water` beneath the
 /// block when raining at `pos.above()` (matches vanilla `LeavesBlock`, rolled at most once per `animateTick`).
 pub const BLOCK_ANIM_PARTICLE_RAIN_DRIP: u32 = 1u32 << 2u32
+/// `BlockAnimParticleDef.flags` bit 3 (`MBAP` v5): binding explicitly supplied `color_rgba`/`scale`
+/// via `add_block_anim_particle_tinted` (suppresses the untinted `minecraft:dust` check warning even for white).
+pub const BLOCK_ANIM_PARTICLE_HAS_TINT: u32 = 1u32 << 3u32
 /// Bitmask of all valid `BLOCK_ANIM_PARTICLE_*` flags.
-pub const BLOCK_ANIM_PARTICLE_FLAGS_MASK: u32 = BLOCK_ANIM_PARTICLE_TINT_LEAF | BLOCK_ANIM_PARTICLE_BELOW | BLOCK_ANIM_PARTICLE_RAIN_DRIP
+pub const BLOCK_ANIM_PARTICLE_FLAGS_MASK: u32 = BLOCK_ANIM_PARTICLE_TINT_LEAF | BLOCK_ANIM_PARTICLE_BELOW | BLOCK_ANIM_PARTICLE_RAIN_DRIP | BLOCK_ANIM_PARTICLE_HAS_TINT
+
+/// Returns `true` when `scale` is finite and within `BLOCK_ANIM_PARTICLE_SCALE_MIN..=BLOCK_ANIM_PARTICLE_SCALE_MAX` (`0.01..=4.0`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_block_anim_particle_scale(scale: f32) -> bool {
+    mblx_f32_finite(scale)
+        && scale >= BLOCK_ANIM_PARTICLE_SCALE_MIN
+        && scale <= BLOCK_ANIM_PARTICLE_SCALE_MAX
+}
 
 /// `NORTH`-canonical axis-aligned spawn box for an `MBAP` v3 ambient block particle, in `1/16`-block units.
 ///
@@ -877,6 +890,10 @@ pub struct BlockAnimParticleDef {
     pub filter_off: u32
     /// String-pool byte length of the optional `MBAP` v4 `state_filter` (`0` matches all states).
     pub filter_len: u32
+    /// `0xRRGGBBAA` particle color for `MBAP` v5 (`0xFFFF_FFFF` in `MBAP` v1..v4).
+    pub color_rgba: u32
+    /// Particle scale for `MBAP` v5 (`0.01..=4.0`, `1.0` in `MBAP` v1..v4).
+    pub scale: f32
 }
 
 @derive(Copy)
@@ -1270,6 +1287,57 @@ pub fn ContentPackBuilder.add_block_anim_particle_ex(
     )
 }
 
+/// Appends a tinted and scaled declarative client-side `animateTick` particle binding for block
+/// `ns:path` without removing earlier bindings (up to `BLOCK_ANIM_PARTICLE_MAX_PER_BLOCK = 16`;
+/// emits `MEXT`/`MBAP` v5, `72` bytes/record).
+///
+/// `color_rgba` is packed `0xRRGGBBAA` (used by `minecraft:dust`, `minecraft:entity_effect`,
+/// `minecraft:tinted_leaves`, `minecraft:flash`, `minecraft:effect`, `minecraft:instant_effect`,
+/// and custom colored particles). `scale` must be finite in `0.01..=4.0` (used by `minecraft:dust`).
+/// Sets `BLOCK_ANIM_PARTICLE_HAS_TINT` automatically so intentional white dust does not trigger
+/// `marrow check`'s untinted-dust warning. Returns `false` without adding the binding if `scale`,
+/// `chance`, `flags`, `bounds`, `state_filter`, or non-empty `cfg_key` is invalid.
+pub fn ContentPackBuilder.add_block_anim_particle_tinted(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    particle_id: str,
+    color_rgba: u32,
+    scale: f32,
+    chance: f32,
+    flags: u32,
+    bounds: BlockAnimParticleBox,
+    state_filter: str,
+    cfg_key: str,
+) -> bool {
+    if !is_valid_block_anim_particle_scale(scale)
+        || !mblx_f32_finite(chance)
+        || chance <= 0.0f32
+        || chance > 1.0f32
+        || (flags & (~BLOCK_ANIM_PARTICLE_FLAGS_MASK)) != 0u32
+        || !BlockAnimParticleBox.is_valid(bounds)
+    {
+        return false
+    }
+    if state_filter.len() > 0u64
+        && (state_filter.len() > BLOCK_ANIM_PARTICLE_MAX_FILTER_BYTES
+            || !is_valid_vanilla_block_light_filter(state_filter))
+    {
+        return false
+    }
+    let gated: bool = cfg_key.len() > 0u64
+    let scoped: str = if gated { mbap_scope_cfg_key(ns, cfg_key) } else { "" }
+    if gated && !is_valid_block_anim_particle_cfg_key(scoped) {
+        return false
+    }
+    push_block_anim_particle_by_hash_tinted(
+        mut b, id_hash(ns, path), std.hash.xxh64(particle_id, 0u64),
+        color_rgba, scale, chance, flags | BLOCK_ANIM_PARTICLE_HAS_TINT,
+        scoped, gated, bounds, state_filter, false,
+    )
+    true
+}
+
 /// Registers a declarative client-side `animateTick` particle using precomputed `xxh64("ns:path", 0)` hashes,
 /// replacing all earlier bindings for `block_hash`.
 pub fn ContentPackBuilder.set_block_anim_particle_hash(
@@ -1317,6 +1385,27 @@ priv fn push_block_anim_particle_by_hash_ex(
     state_filter: str,
     replace: bool,
 ) {
+    push_block_anim_particle_by_hash_tinted(
+        mut b, block_hash, particle_hash,
+        BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA, BLOCK_ANIM_PARTICLE_DEFAULT_SCALE,
+        chance, flags, scoped_cfg_key, gated, bounds, state_filter, replace,
+    )
+}
+
+priv fn push_block_anim_particle_by_hash_tinted(
+    mut b: ContentPackBuilder,
+    block_hash: u64,
+    particle_hash: u64,
+    color_rgba: u32,
+    scale: f32,
+    chance: f32,
+    flags: u32,
+    scoped_cfg_key: str,
+    gated: bool,
+    bounds: BlockAnimParticleBox,
+    state_filter: str,
+    replace: bool,
+) {
     let kid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, scoped_cfg_key)
     let fid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, state_filter)
     let d: BlockAnimParticleDef = BlockAnimParticleDef {
@@ -1334,6 +1423,8 @@ priv fn push_block_anim_particle_by_hash_ex(
         max_z: mbap_canon_f32(bounds.max_z)
         filter_off: fid
         filter_len: 0u32
+        color_rgba: color_rgba
+        scale: scale
     }
     b.block_anim_particles.push(BlockAnimParticleEntry {
         seq: b.block_anim_particles.len()
@@ -1362,10 +1453,11 @@ priv fn mbap_valid(d: BlockAnimParticleDef) -> bool {
         && d.chance <= 1.0f32
         && (d.flags & (~BLOCK_ANIM_PARTICLE_FLAGS_MASK)) == 0u32
         && is_valid_block_anim_particle_box(d.min_x, d.min_y, d.min_z, d.max_x, d.max_y, d.max_z)
+        && is_valid_block_anim_particle_scale(d.scale)
 }
 
 @budget(max_heap_allocs: 0)
-priv fn read_mbap_at(raw: [u8], at: u64, has_v2: bool, has_v3: bool, has_v4: bool) -> BlockAnimParticleDef {
+priv fn read_mbap_at(raw: [u8], at: u64, has_v2: bool, has_v3: bool, has_v4: bool, has_v5: bool) -> BlockAnimParticleDef {
     BlockAnimParticleDef {
         block_hash: wire.get_u64_le(raw, at)
         particle_hash: wire.get_u64_le(raw, at + 8u64)
@@ -1381,6 +1473,8 @@ priv fn read_mbap_at(raw: [u8], at: u64, has_v2: bool, has_v3: bool, has_v4: boo
         max_z: if has_v3 { f32.from_bits(wire.get_u32_le(raw, at + 52u64)) } else { 16.0f32 }
         filter_off: if has_v4 { wire.get_u32_le(raw, at + 56u64) } else { 0u32 }
         filter_len: if has_v4 { wire.get_u32_le(raw, at + 60u64) } else { 0u32 }
+        color_rgba: if has_v5 { wire.get_u32_le(raw, at + 64u64) } else { BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA }
+        scale: if has_v5 { f32.from_bits(wire.get_u32_le(raw, at + 68u64)) } else { BLOCK_ANIM_PARTICLE_DEFAULT_SCALE }
     }
 }
 
@@ -1442,6 +1536,7 @@ priv fn append_mbap_subtable(
     let any_cfg_key: bool = false
     let any_v3: bool = false
     let any_v4: bool = false
+    let any_v5: bool = false
     i = 0u64
     while i < n {
         let bh: u64 = b.block_anim_particles[i].def.block_hash
@@ -1476,12 +1571,20 @@ priv fn append_mbap_subtable(
             if d.filter_len > 0u32 {
                 any_v4 = true
             }
+            if d.color_rgba != BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA
+                || d.scale != BLOCK_ANIM_PARTICLE_DEFAULT_SCALE
+                || (d.flags & BLOCK_ANIM_PARTICLE_HAS_TINT) != 0u32
+            {
+                any_v5 = true
+            }
             kept.push(d)
             k += 1u64
         }
         i = j
     }
-    let out_stride: u32 = if any_v4 {
+    let out_stride: u32 = if any_v5 {
+        STRIDE_BLOCK_ANIM_PARTICLE_V5
+    } else if any_v4 {
         STRIDE_BLOCK_ANIM_PARTICLE_V4
     } else if any_v3 {
         STRIDE_BLOCK_ANIM_PARTICLE_V3
@@ -1490,7 +1593,9 @@ priv fn append_mbap_subtable(
     } else {
         STRIDE_BLOCK_ANIM_PARTICLE
     }
-    let out_ver: u32 = if any_v4 {
+    let out_ver: u32 = if any_v5 {
+        BLOCK_ANIM_PARTICLE_VERSION_V5
+    } else if any_v4 {
         BLOCK_ANIM_PARTICLE_VERSION_V4
     } else if any_v3 {
         BLOCK_ANIM_PARTICLE_VERSION_V3
@@ -1499,7 +1604,8 @@ priv fn append_mbap_subtable(
     } else {
         BLOCK_ANIM_PARTICLE_VERSION
     }
-    let write_v3: bool = any_v4 || any_v3
+    let write_v4: bool = any_v5 || any_v4
+    let write_v3: bool = write_v4 || any_v3
     let write_v2: bool = write_v3 || any_cfg_key
     pad_8(mut out)
     let start: u64 = out.len()
@@ -1529,9 +1635,13 @@ priv fn append_mbap_subtable(
             out.push_u32_le(d.max_y.to_bits())
             out.push_u32_le(d.max_z.to_bits())
         }
-        if any_v4 {
+        if write_v4 {
             out.push_u32_le(d.filter_off)
             out.push_u32_le(d.filter_len)
+        }
+        if any_v5 {
+            out.push_u32_le(d.color_rgba)
+            out.push_u32_le(d.scale.to_bits())
         }
         i += 1u64
     }
@@ -1562,8 +1672,9 @@ pub fn ContentPackView.block_anim_particle_at(v: ContentPackView, raw: [u8], idx
         return .None
     }
     let at: u64 = v.block_anim_particles.off + i * v.block_anim_particles.stride
-    let has_v4: bool = v.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V4.to_u64()
+    let has_v5: bool = v.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V5.to_u64()
+    let has_v4: bool = has_v5 || v.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V4.to_u64()
     let has_v3: bool = has_v4 || v.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64()
     let has_v2: bool = has_v3 || v.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V2.to_u64()
-    .Some(read_mbap_at(raw, at, has_v2, has_v3, has_v4))
+    .Some(read_mbap_at(raw, at, has_v2, has_v3, has_v4, has_v5))
 }

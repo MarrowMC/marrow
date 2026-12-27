@@ -1430,3 +1430,20 @@ test "validate_data_only_mcnt_accepts_blk_drops_self_and_rejects_next_bit" {
     b_bad.add_block("comp", "stone_bad", d_bad)
     vdt_expect_err(ContentPackBuilder.finish(move b_bad).view_of(), ["comp"], true, "unknown block flags")
 }
+
+test "issue_1885_validate_data_only_mcnt_mbap_v5_and_cfg_key_rewrite" {
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_block("ct", "redstone_torch", vdt_block())
+    let tip: BlockAnimParticleBox = BlockAnimParticleBox.point(8.0f32, 3.0f32, 8.0f32)
+    assert b.add_block_anim_particle_tinted("ct", "redstone_torch", "minecraft:dust", 0xFF00_00FFu32, 0.75f32, 1.0f32, 0u32, tip, "lit=true", "fx")
+    let .Ok(raw) = b.finish_checked() else { assert false; return }
+    let owned: [str; 2] = ["ceiling_torch", "ct"]
+    let .Ok { value: canon } = validate_data_only_mcnt(raw.view_of(), owned, true, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), raw.view_of())
+    let .Ok { value: rw } = rewrite_mbap_cfg_keys_for_mod(canon.view_of(), "ceiling_torch", owned) else { assert false; return }
+    let .Ok(v) = ContentPackView.open(rw.view_of()) else { assert false; return }
+    let .Some(d0) = v.block_anim_particle_at(rw.view_of(), 0u32) else { assert false; return }
+    assert std.bytes.eq(v.read_str(rw.view_of(), d0.cfg_key_off, d0.cfg_key_len), "ceiling_torch.fx")
+    assert d0.color_rgba == 0xFF00_00FFu32 && d0.scale == 0.75f32
+    assert (d0.flags & BLOCK_ANIM_PARTICLE_HAS_TINT) != 0u32
+}

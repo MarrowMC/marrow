@@ -499,6 +499,8 @@ pub const BLOCK_ANIM_PARTICLE_VERSION_V2: u32 = 2u32
 pub const BLOCK_ANIM_PARTICLE_VERSION_V3: u32 = 3u32
 /// Binary format version of the `MBAP` v4 sub-table (`4`, appends optional `state_filter` string-pool span).
 pub const BLOCK_ANIM_PARTICLE_VERSION_V4: u32 = 4u32
+/// Binary format version of the `MBAP` v5 sub-table (`5`, appends `color_rgba: u32` and `scale: f32`).
+pub const BLOCK_ANIM_PARTICLE_VERSION_V5: u32 = 5u32
 /// Fixed byte stride of one `MBAP` v1 record (`24` bytes).
 pub const STRIDE_BLOCK_ANIM_PARTICLE: u32 = 24u32
 /// Fixed byte stride of one `MBAP` v2 record (`32` bytes).
@@ -507,6 +509,16 @@ pub const STRIDE_BLOCK_ANIM_PARTICLE_V2: u32 = 32u32
 pub const STRIDE_BLOCK_ANIM_PARTICLE_V3: u32 = 56u32
 /// Fixed byte stride of one `MBAP` v4 record (`64` bytes).
 pub const STRIDE_BLOCK_ANIM_PARTICLE_V4: u32 = 64u32
+/// Fixed byte stride of one `MBAP` v5 record (`72` bytes).
+pub const STRIDE_BLOCK_ANIM_PARTICLE_V5: u32 = 72u32
+/// Default `MBAP` particle color (`0xFFFF_FFFF`, opaque white `0xRRGGBBAA`).
+pub const BLOCK_ANIM_PARTICLE_DEFAULT_COLOR_RGBA: u32 = 0xFFFF_FFFFu32
+/// Default `MBAP` particle scale (`1.0`).
+pub const BLOCK_ANIM_PARTICLE_DEFAULT_SCALE: f32 = 1.0f32
+/// Minimum `MBAP` v5 particle scale (`0.01`, matching Minecraft `26.4.1` `ScalableParticleOptionsBase.MIN_SCALE`).
+pub const BLOCK_ANIM_PARTICLE_SCALE_MIN: f32 = 0.01f32
+/// Maximum `MBAP` v5 particle scale (`4.0`, matching Minecraft `26.4.1` `ScalableParticleOptionsBase.MAX_SCALE`).
+pub const BLOCK_ANIM_PARTICLE_SCALE_MAX: f32 = 4.0f32
 /// Maximum `MBAP` records in one sub-table (`8192`).
 pub const BLOCK_ANIM_PARTICLE_MAX_COUNT: u64 = 8192u64
 /// Maximum `MBAP` bindings allowed for a single `block_hash` in `MBAP` v3 (`16`).

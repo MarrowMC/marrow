@@ -2259,7 +2259,8 @@ priv fn vd_check_mext_subtables(
     total_recs += bpc.to_u64()
 
     let apc: u32 = view.block_anim_particle_count()
-    let ap_is_v4: bool = view.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V4.to_u64()
+    let ap_is_v5: bool = view.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V5.to_u64()
+    let ap_is_v4: bool = ap_is_v5 || view.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V4.to_u64()
     let ap_is_v3: bool = ap_is_v4 || view.block_anim_particles.stride == STRIDE_BLOCK_ANIM_PARTICLE_V3.to_u64()
     let prev_ap_h: u64 = 0u64
     let ap_run: u64 = 0u64
@@ -2271,6 +2272,12 @@ priv fn vd_check_mext_subtables(
         }
         if !is_valid_block_anim_particle_box(d.min_x, d.min_y, d.min_z, d.max_x, d.max_y, d.max_z) {
             return .Err("MBAP[${i}]: spawn box coordinates must be finite in -16.0..=32.0 with min <= max")
+        }
+        if !is_valid_block_anim_particle_scale(d.scale) {
+            return .Err("MBAP[${i}]: scale must be finite in 0.01..=4.0")
+        }
+        if !ap_is_v5 && (d.flags & BLOCK_ANIM_PARTICLE_HAS_TINT) != 0u32 {
+            return .Err("MBAP[${i}]: BLOCK_ANIM_PARTICLE_HAS_TINT requires MBAP v5")
         }
         if i > 0u32 && d.block_hash == prev_ap_h {
             if !ap_is_v3 {

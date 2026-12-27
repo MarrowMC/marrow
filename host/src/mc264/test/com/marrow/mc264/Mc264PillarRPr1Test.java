@@ -720,6 +720,41 @@ public final class Mc264PillarRPr1Test {
                 }
             }
             checkEq(1, Mc264BlockLifecycle.animFilterCacheBlockCount(), "i1421: 1 block cached");
+
+            // Issue #1885: MBAP v5 tinted + scaled dust and entity_effect in dispatchAnimParticles.
+            long rtHash = Xxh64.hash("ct:redstone_torch");
+            long pDust = Xxh64.hash("minecraft:dust");
+            long pEff = Xxh64.hash("minecraft:entity_effect");
+            rt.mergeExtBlockDefs(new McntExtDir.Parsed(
+                empty.entries(), empty.gameEvents(), empty.spawnEggs(), empty.projExtras(),
+                empty.itemExt2(), empty.itemAttrMods(), empty.skulls(), empty.smithingTemplates(),
+                empty.blockTints(),
+                new McntExtDir.BlockAnimParticleDef[] {
+                    new McntExtDir.BlockAnimParticleDef(rtHash, pDust, 1.0f, McntExtDir.BLOCK_ANIM_PARTICLE_HAS_TINT,
+                        "", 8f, 4f, 8f, 8f, 4f, 8f, "", 0xFF00_00FF, 1.5f),
+                    new McntExtDir.BlockAnimParticleDef(rtHash, pEff, 1.0f, McntExtDir.BLOCK_ANIM_PARTICLE_HAS_TINT,
+                        "", 8f, 4f, 8f, 8f, 4f, 8f, "", 0x00FF_0080, 1.0f)
+                },
+                empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
+                empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
+                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges(), empty.raiders(), empty.villagerThreats(), empty.itemUses(), empty.itemBreaks(), empty.itemModels(), empty.blockComparatorProps(), empty.entitySounds(), empty.entityAdds(), empty.trimMaterialIcons()));
+            List<Emitted> tintOut = new ArrayList<>();
+            Mc264BlockLifecycle.dispatchAnimParticles(rt, rtHash, furnaceBase, null, pos, cr,
+                (o, x, y, z) -> tintOut.add(new Emitted(o, x, y, z)));
+            checkEq(2, tintOut.size(), "i1885: emitted 2 tinted particles");
+            check(tintOut.get(0).opts() instanceof net.minecraft.core.particles.DustParticleOptions, "i1885: dust opts");
+            net.minecraft.core.particles.DustParticleOptions dpo =
+                (net.minecraft.core.particles.DustParticleOptions) tintOut.get(0).opts();
+            checkNear(1.0, dpo.getColor().x(), 1e-4, "i1885: dust red");
+            checkNear(0.0, dpo.getColor().y(), 1e-4, "i1885: dust green");
+            checkNear(0.0, dpo.getColor().z(), 1e-4, "i1885: dust blue");
+            checkNear(1.5, dpo.getScale(), 1e-4, "i1885: dust scale 1.5");
+            check(tintOut.get(1).opts() instanceof net.minecraft.core.particles.ColorParticleOption, "i1885: entity_effect opts");
+            net.minecraft.core.particles.ColorParticleOption cpo =
+                (net.minecraft.core.particles.ColorParticleOption) tintOut.get(1).opts();
+            checkNear(0.0, cpo.getRed(), 1e-3, "i1885: eff r");
+            checkNear(1.0, cpo.getGreen(), 1e-3, "i1885: eff g");
+            checkNear(0x80 / 255.0, cpo.getAlpha(), 2e-3, "i1885: eff a");
             Mc264BlockLifecycle.reset();
             checkEq(0, Mc264BlockLifecycle.animFilterCacheBlockCount(), "i1421: reset clears filter cache");
         } finally {

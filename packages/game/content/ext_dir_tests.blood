@@ -322,7 +322,7 @@ test "mext_mbap_block_anim_particle_roundtrip_merge_and_validation" {
     bad_hi.set_block_anim_particle("dt", "bad", "minecraft:cherry_leaves", 1.5f32, 0u32)
     assert bad_hi.finish_checked() is .Err(.MalformedPacket)
     let bad_fl: ContentPackBuilder = ContentPackBuilder.new()
-    bad_fl.set_block_anim_particle("dt", "bad", "minecraft:cherry_leaves", 0.1f32, 1u32 << 3u32)
+    bad_fl.set_block_anim_particle("dt", "bad", "minecraft:cherry_leaves", 0.1f32, 1u32 << 4u32)
     assert bad_fl.finish_checked() is .Err(.MalformedPacket)
 }
 
@@ -479,8 +479,16 @@ test "mext_mbap_v2_cfg_key_scoping_merge_and_validation" {
 
     // Decoder fails closed on malformed MBAP v1/v2/v3 headers, strides, and cfg_key spans.
     let bad_ver: Vec<u8> = r_v2.clone()
-    wire.put_u16_le(mut bad_ver, d_v2 + 12u64, 5u16)
+    wire.put_u16_le(mut bad_ver, d_v2 + 12u64, 6u16)
     assert ContentPackView.open_fast(bad_ver.view_of()) is .Err(.BadVersion)
+
+    let bad_v5_on_v2: Vec<u8> = r_v2.clone()
+    wire.put_u16_le(mut bad_v5_on_v2, d_v2 + 12u64, 5u16)
+    assert ContentPackView.open_fast(bad_v5_on_v2.view_of()) is .Err(.BadStride)
+
+    let bad_tint_on_v2: Vec<u8> = r_v2.clone()
+    wire.put_u32_le(mut bad_tint_on_v2, o_v2 + 16u64 + 20u64, BLOCK_ANIM_PARTICLE_HAS_TINT)
+    assert ContentPackView.open_fast(bad_tint_on_v2.view_of()) is .Err(.MalformedPacket)
 
     let bad_v4_on_v2: Vec<u8> = r_v2.clone()
     wire.put_u16_le(mut bad_v4_on_v2, d_v2 + 12u64, 4u16)
@@ -2744,4 +2752,43 @@ test "mext_mtmi_trim_material_icons_roundtrip_lww_merge_and_validation" {
     let .Ok(vkf) = ContentPackView.open(mkf.view_of()) else { assert false; return }
     let .Some(dkf) = vkf.trim_material_icon_for(mkf.view_of(), id_hash("ii", "platinum")) else { assert false; return }
     assert std.bytes.eq(vkf.read_str(mkf.view_of(), dkf.suffix_off, dkf.suffix_len.to_u32()), "platinum")
+}
+
+test "issue_1885_mext_mbap_v5_tinted_roundtrip_merge_and_validation" {
+    assert BLOCK_ANIM_PARTICLE_VERSION_V5 == 5u32
+    assert STRIDE_BLOCK_ANIM_PARTICLE_V5 == 72u32
+    assert BLOCK_ANIM_PARTICLE_HAS_TINT == 8u32
+    assert is_valid_block_anim_particle_scale(0.01f32)
+    assert is_valid_block_anim_particle_scale(1.0f32)
+    assert is_valid_block_anim_particle_scale(4.0f32)
+    assert !is_valid_block_anim_particle_scale(0.009f32)
+    assert !is_valid_block_anim_particle_scale(4.01f32)
+    assert !is_valid_block_anim_particle_scale(f32.from_bits(0x7FC0_0000u32))
+    assert !is_valid_block_anim_particle_scale(f32.from_bits(0x7F80_0000u32))
+
+    let tip: BlockAnimParticleBox = BlockAnimParticleBox.point(8.0f32, 4.0f32, 8.0f32)
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    // Invalid scale / flags rejected without pushing.
+    assert !b.add_block_anim_particle_tinted("ct", "torch", "minecraft:dust", 0xFF00_00FFu32, 0.0f32, 1.0f32, 0u32, tip, "", "")
+    assert !b.add_block_anim_particle_tinted("ct", "torch", "minecraft:dust", 0xFF00_00FFu32, 4.5f32, 1.0f32, 0u32, tip, "", "")
+    assert !b.add_block_anim_particle_tinted("ct", "torch", "minecraft:dust", 0xFF00_00FFu32, f32.from_bits(0x7FC0_0000u32), 1.0f32, 0u32, tip, "", "")
+    assert !b.add_block_anim_particle_tinted("ct", "torch", "minecraft:dust", 0xFF00_00FFu32, 1.0f32, 1.0f32, 16u32, tip, "", "")
+    // Valid tinted red dust + untinted smoke on the same block.
+    assert b.add_block_anim_particle_tinted("ct", "torch", "minecraft:dust", 0xFF00_00FFu32, 1.25f32, 0.5f32, 0u32, tip, "lit=true", "dust_fx")
+    b.add_block_anim_particle_ex("ct", "torch", "minecraft:smoke", 0.25f32, 0u32, tip, "", "")
+    let .Ok(raw) = b.finish_checked() else { assert false; return }
+    let .Ok(v) = ContentPackView.open(raw.view_of()) else { assert false; return }
+    assert v.block_anim_particles.stride == 72u64
+    assert v.block_anim_particle_count() == 2u32
+    let .Some(d0) = v.block_anim_particle_at(raw.view_of(), 0u32) else { assert false; return }
+    assert d0.color_rgba == 0xFF00_00FFu32 && d0.scale == 1.25f32
+    assert (d0.flags & BLOCK_ANIM_PARTICLE_HAS_TINT) != 0u32
+    let .Some(d1) = v.block_anim_particle_at(raw.view_of(), 1u32) else { assert false; return }
+    assert d1.color_rgba == 0xFFFF_FFFFu32 && d1.scale == 1.0f32
+    assert (d1.flags & BLOCK_ANIM_PARTICLE_HAS_TINT) == 0u32
+
+    // Corrupt scale in v5 record fails closed.
+    let bad_sc: Vec<u8> = raw.clone()
+    wire.put_u32_le(mut bad_sc, v.block_anim_particles.off + 68u64, (4.5f32).to_bits())
+    assert ContentPackView.open_fast(bad_sc.view_of()) is .Err(.MalformedPacket)
 }

@@ -1359,7 +1359,8 @@ public final class McntExtensionsTest {
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(0, 0, 24, 24, "", -1, Integer.MIN_VALUE, false, false)), "MBAP ver 0");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 3, 32, 32, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v3 stride 32");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(4, 4, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v4 stride 56");
-        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(5, 5, 64, 64, key, -1, Integer.MIN_VALUE, false, false)), "MBAP ver 5");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(5, 5, 64, 64, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v5 stride 64");
+        checkThrows(() -> McntExtDir.parse(buildMbapMcnt(6, 6, 72, 72, key, -1, Integer.MIN_VALUE, false, false)), "MBAP ver 6");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 3, 64, 64, key, -1, Integer.MIN_VALUE, false, false)), "MBAP v3 stride 64");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(4, 3, 64, 64, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 4 hdr 3");
         checkThrows(() -> McntExtDir.parse(buildMbapMcnt(3, 4, 56, 56, key, -1, Integer.MIN_VALUE, false, false)), "MBAP dir 3 hdr 4");
@@ -1565,6 +1566,7 @@ public final class McntExtensionsTest {
             }
         }
         testMbapV4StateFilter();
+        testMbapV5TintAndScale();
     }
 
     private static byte[] buildMbapV4Mcnt(
@@ -1676,6 +1678,72 @@ public final class McntExtensionsTest {
         }
     }
 
+    private static byte[] buildMbapV5Mcnt(long bh, long ph, int flags, int colorRgba, float scale) {
+        int stride = McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V5;
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbapOff = align8(poolOff);
+        int mbapLen = 16 + stride;
+        int mextOff = align8(mbapOff + mbapLen);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, 0);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(mbapOff, McntExtDir.MBAP_MAGIC);
+        bb.putInt(mbapOff + 4, 1);
+        bb.putInt(mbapOff + 8, stride);
+        bb.putInt(mbapOff + 12, McntExtDir.MBAP_VERSION_V5);
+        int at = mbapOff + 16;
+        bb.putLong(at, bh);
+        bb.putLong(at + 8, ph);
+        bb.putFloat(at + 16, 1.0f);
+        bb.putInt(at + 20, flags);
+        bb.putFloat(at + 44, 16.0f);
+        bb.putFloat(at + 48, 16.0f);
+        bb.putFloat(at + 52, 16.0f);
+        bb.putInt(at + 64, colorRgba);
+        bb.putFloat(at + 68, scale);
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBAP_MAGIC);
+        bb.putInt(mextOff + 20, mbapOff);
+        bb.putInt(mextOff + 24, mbapLen);
+        bb.putShort(mextOff + 28, (short) McntExtDir.MBAP_VERSION_V5);
+        return raw;
+    }
+
+    private static void testMbapV5TintAndScale() {
+        check(McntExtDir.MBAP_VERSION_V5 == 5, "MBAP_VERSION_V5 == 5");
+        check(McntExtDir.STRIDE_BLOCK_ANIM_PARTICLE_V5 == 72, "STRIDE_BLOCK_ANIM_PARTICLE_V5 == 72");
+        check(McntExtDir.BLOCK_ANIM_PARTICLE_HAS_TINT == 8, "HAS_TINT == 8");
+        McntExtDir.BlockAnimParticleDef d12 = new McntExtDir.BlockAnimParticleDef(1L, 2L, 1f, 0, "", 0, 0, 0, 16, 16, 16, "");
+        check(d12.colorRgba() == 0xFFFF_FFFF && d12.scale() == 1.0f, "MBAP 12-arg defaults");
+
+        long bh = Xxh64.hash("ct:redstone_torch");
+        long ph = Xxh64.hash("minecraft:dust");
+        McntExtDir.Parsed ok = McntExtDir.parse(buildMbapV5Mcnt(bh, ph, McntExtDir.BLOCK_ANIM_PARTICLE_HAS_TINT, 0xFF00_00FF, 0.75f));
+        check(ok.blockAnimParticles().length == 1, "MBAP v5 count == 1");
+        check(ok.blockAnimParticles()[0].colorRgba() == 0xFF00_00FF, "MBAP v5 colorRgba");
+        check(ok.blockAnimParticles()[0].scale() == 0.75f, "MBAP v5 scale");
+        check(McntExtDir.parse(buildMbapV5Mcnt(bh, ph, 0, 0x00FF_00FF, 0.01f)).blockAnimParticles()[0].scale() == 0.01f, "MBAP v5 min scale");
+        check(McntExtDir.parse(buildMbapV5Mcnt(bh, ph, 0, 0x00FF_00FF, 4.0f)).blockAnimParticles()[0].scale() == 4.0f, "MBAP v5 max scale");
+        for (float bad : new float[] { 0.0f, 0.009f, -1.0f, 4.01f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+            checkThrows(() -> McntExtDir.parse(buildMbapV5Mcnt(bh, ph, 0, 0xFF00_00FF, bad)), "MBAP v5 bad scale " + bad);
+        }
+        checkThrows(() -> McntExtDir.parse(buildMbapV5Mcnt(bh, ph, 16, 0xFF00_00FF, 1.0f)), "MBAP v5 bad flag 16");
+        // HAS_TINT rejected on v4.
+        byte[] v4 = buildMbapV4Mcnt(new long[] { bh }, new long[] { ph }, new String[] { "" }, new String[] { "" }, -1, Integer.MIN_VALUE);
+        int v4MbapOff = align8(ItemDef88.MCNT_HEADER_AND_DIR_BYTES);
+        ByteBuffer.wrap(v4).order(ByteOrder.LITTLE_ENDIAN).putInt(v4MbapOff + 16 + 20, McntExtDir.BLOCK_ANIM_PARTICLE_HAS_TINT);
+        checkThrows(() -> McntExtDir.parse(v4), "MBAP v4 rejects HAS_TINT");
+    }
     private static byte[] buildSingleItemMitxMcnt(String itemId, int mitxFlags, String craftRemainder) {
         ByteArrayOutputStream pool = new ByteArrayOutputStream();
         int[] sId = addStr(pool, itemId);
