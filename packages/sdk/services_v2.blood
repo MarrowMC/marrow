@@ -2684,6 +2684,29 @@ pub shareable service Ui {
     /// on `.Server` hooks, dedicated servers, and remote server-pushed mods (so a remote server can
     /// never suppress `TOAST_UNSECURE_SERVER`).
     fn set_toast_suppress(mask: u32) -> bool
+    /// Hides a visible button on the currently open vanilla `TitleScreen` or `PauseScreen` by its
+    /// label translation key hash (`screen_button_key_hash(key)` = `xxh64(key, 0)`, e.g.
+    /// `"menu.online"`, `"menu.sendFeedback"`, `"menu.reportBugs"`, `"menu.other_players"`).
+    ///
+    /// - The button is removed from the live screen (and marked invisible/inactive/unfocused) so it
+    ///   is neither drawn, clickable, narrated, nor reachable with Tab. Hiding `"menu.online"` on
+    ///   `TitleScreen` also suppresses `RealmsNotificationsScreen` until the next `TitleScreen.init`.
+    /// - Lasts until the screen is rebuilt (`init` / `rebuildWidgets`); call from the screen
+    ///   lifecycle hook on `SCREEN_KIND_TITLE` or `SCREEN_KIND_PAUSE`.
+    /// - `flags`: `0` leaves the space empty; `SCREEN_BUTTON_CLOSE_GAP` (`1 << 0`) widens a
+    ///   surviving non-icon sibling sharing the same `y`/`height` in the main column, re-centers a
+    ///   surviving icon-only (`<= 24x24`) row, or shifts visible widgets strictly below `y` (except
+    ///   `title.credits`) upward by `height + 4` when the row becomes empty.
+    /// - Always refuses (`false`) protected buttons so no mod can lock a player in or out of
+    ///   settings/mods: `menu.quit`, `menu.returnToGame`, `menu.returnToMenu`, `menu.disconnect`,
+    ///   `menu.savingLevel`, `menu.options`, `menu.mods`, `marrow.*`, and `title.credits` (plus
+    ///   Marrow's own literal-label injected menu buttons). Also returns `false` when the open
+    ///   screen is not `TitleScreen`/`PauseScreen`, `label_key_hash == 0`, `flags` has unknown bits,
+    ///   or no matching visible button exists.
+    ///
+    /// Client-only (`.Hud`), suppressed outside live command mode, and strictly denied on `.Server`
+    /// hooks, dedicated servers, and remote server-pushed mods.
+    fn screen_button_hide(label_key_hash: u64, flags: u32) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

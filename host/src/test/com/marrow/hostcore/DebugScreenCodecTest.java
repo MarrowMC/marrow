@@ -44,7 +44,7 @@ public final class DebugScreenCodecTest {
 
     private static void testFlagsAndSoundParser() {
         check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(226), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(230) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(231) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -347,6 +347,16 @@ public final class DebugScreenCodecTest {
         checkEq(227, DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE, "SYNC_OP_CHAT_LINE_DECORATE");
         checkEq(228, DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE, "SYNC_OP_CHAT_LINE_HIDE");
         checkEq(229, DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS, "SYNC_OP_SET_TOAST_SUPPRESS");
+        checkEq(230, DebugScreenCodec.SYNC_OP_SCREEN_BUTTON_HIDE, "SYNC_OP_SCREEN_BUTTON_HIDE");
+        checkEq(12, DebugScreenCodec.SCREEN_BUTTON_HIDE_SYNC_BYTES, "SCREEN_BUTTON_HIDE_SYNC_BYTES");
+        check(DebugScreenCodec.isValidScreenButtonFlags(0) && DebugScreenCodec.isValidScreenButtonFlags(1), "i1758: valid flags");
+        check(!DebugScreenCodec.isValidScreenButtonFlags(2), "i1758: invalid flags");
+        for (String pk : new String[] { "menu.quit", "menu.returnToGame", "menu.returnToMenu", "menu.disconnect", "menu.savingLevel", "menu.options", "menu.mods", "marrow.menu.mods", "title.credits" }) {
+            check(DebugScreenCodec.isProtectedScreenButtonKey(pk), "i1758: protected " + pk);
+        }
+        for (String ok : new String[] { "menu.online", "menu.sendFeedback", "menu.reportBugs", "menu.other_players", "menu.shareToLan", "options.worldOptions.button" }) {
+            check(!DebugScreenCodec.isProtectedScreenButtonKey(ok), "i1758: allowed " + ok);
+        }
         checkEq(8, DebugScreenCodec.TOAST_SUPPRESS_SYNC_BYTES, "TOAST_SUPPRESS_SYNC_BYTES");
         checkEq(0x3F, DebugScreenCodec.TOAST_SUPPRESS_VALID_MASK, "TOAST_SUPPRESS_VALID_MASK");
         check(DebugScreenCodec.isValidToastSuppressMask(0) && DebugScreenCodec.isValidToastSuppressMask(0x3F), "i1757: valid mask");

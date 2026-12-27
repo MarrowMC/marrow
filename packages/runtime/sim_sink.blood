@@ -1583,6 +1583,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_CHAT_LINE_DECORATE
         || op == SYNC_OP_CHAT_LINE_HIDE
         || op == SYNC_OP_SET_TOAST_SUPPRESS
+        || op == SYNC_OP_SCREEN_BUTTON_HIDE
         || op == SYNC_OP_CLIPBOARD_SET_SCREENSHOT
         || op == SYNC_OP_ATTACHMENTS_SET
         || op == SYNC_OP_EQUIP_OVERRIDE

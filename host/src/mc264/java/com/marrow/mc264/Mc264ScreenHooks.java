@@ -330,8 +330,12 @@ public final class Mc264ScreenHooks {
             hashClass(screen), hashClass(parent), 0L);
     }
 
+    /** Set when {@code Ui.screen_button_hide} hides {@code menu.online} on the current {@code TitleScreen}; reset on {@code init()}. */
+    private static volatile boolean titleRealmsButtonHidden;
+
     /** Tail hook on {@code TitleScreen.init()}: applies retained {@code MENU_TARGET_TITLE} button specs. */
     public static void onTitleScreenInit(TitleScreen screen) {
+        titleRealmsButtonHidden = false;
         if (!(screen instanceof ScreenAccess sa)) {
             return;
         }
@@ -375,7 +379,7 @@ public final class Mc264ScreenHooks {
 
     /** Return filter on {@code TitleScreen.realmsNotificationsEnabled()}. */
     public static boolean filterRealmsNotificationsEnabled(boolean original) {
-        if (!original) return false;
+        if (!original || titleRealmsButtonHidden) return false;
         for (MenuButton spec : MENU_BUTTONS) {
             if (spec.target() == ScreenMetaCodec.TARGET_TITLE
                 && (spec.placement() == ScreenMetaCodec.PLACE_REPLACE_BY_KEY
@@ -651,6 +655,84 @@ public final class Mc264ScreenHooks {
         if (anchor == null) return;
         anchor.setWidth(98);
         sa.marrow$addRenderableWidget(createWidget(mc, spec, screen.width / 2 + 2, anchor.getY(), 98, 20, false));
+    }
+
+    /**
+     * Hides the first visible {@link AbstractWidget} on {@code screen} (strictly {@link TitleScreen}
+     * or {@link PauseScreen}) whose {@link TranslatableContents} key hashes via {@code xxh64(key, 0)}
+     * to {@code keyHash}. Refuses protected keys and Marrow's own literal-label injected buttons.
+     */
+    static boolean hideScreenButton(Screen screen, long keyHash, int flags) {
+        if (!(screen instanceof TitleScreen) && !(screen instanceof PauseScreen)) {
+            return false;
+        }
+        if (keyHash == 0L || !com.marrow.hostcore.DebugScreenCodec.isValidScreenButtonFlags(flags)) {
+            return false;
+        }
+        AbstractWidget target = null;
+        String targetKey = null;
+        for (GuiEventListener child : screen.children()) {
+            if (child instanceof AbstractWidget w && w.isVisible()) {
+                String key = translationKeyOf(w);
+                if (key != null && com.marrow.hostcore.ComponentInternBridge.xxh64(key) == keyHash) {
+                    if (com.marrow.hostcore.DebugScreenCodec.isProtectedScreenButtonKey(key)) {
+                        return false;
+                    }
+                    target = w;
+                    targetKey = key;
+                    break;
+                }
+            }
+        }
+        if (target == null) {
+            return false;
+        }
+        int tx = target.getX();
+        int ty = target.getY();
+        int tw = target.getWidth();
+        int th = target.getHeight();
+        if (screen.getFocused() == target) {
+            screen.setFocused(null);
+        }
+        target.setFocused(false);
+        target.active = false;
+        target.setVisible(false);
+        if (screen instanceof ScreenAccess sa) {
+            sa.marrow$removeWidget(target);
+        }
+        if (screen instanceof TitleScreen && "menu.online".equals(targetKey)) {
+            titleRealmsButtonHidden = true;
+        }
+        if ((flags & com.marrow.hostcore.DebugScreenCodec.SCREEN_BUTTON_CLOSE_GAP) != 0) {
+            List<AbstractWidget> others = new ArrayList<>();
+            for (GuiEventListener child : screen.children()) {
+                if (child instanceof AbstractWidget w && w != target && w.isVisible()) {
+                    others.add(w);
+                }
+            }
+            int n = others.size();
+            int[] xs = new int[n];
+            int[] ys = new int[n];
+            int[] ws = new int[n];
+            int[] hs = new int[n];
+            boolean[] pinned = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                AbstractWidget w = others.get(i);
+                xs[i] = w.getX();
+                ys[i] = w.getY();
+                ws[i] = w.getWidth();
+                hs[i] = w.getHeight();
+                pinned[i] = "title.credits".equals(translationKeyOf(w));
+            }
+            com.marrow.hostcore.DebugScreenCodec.applyScreenButtonCloseGap(xs, ys, ws, hs, pinned, tx, ty, tw, th, screen.width);
+            for (int i = 0; i < n; i++) {
+                AbstractWidget w = others.get(i);
+                if (w.getX() != xs[i]) w.setX(xs[i]);
+                if (w.getY() != ys[i]) w.setY(ys[i]);
+                if (w.getWidth() != ws[i]) w.setWidth(ws[i]);
+            }
+        }
+        return true;
     }
 
     private static AbstractWidget findByTranslationKey(Screen screen, String key) {

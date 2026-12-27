@@ -4696,6 +4696,19 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         wire.put_u32_le(mut req, 0u64, mask)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_TOAST_SUPPRESS, req)
     }
+    fn screen_button_hide(label_key_hash: u64, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI)
+            || label_key_hash == 0u64
+            || !screen_button_flags_valid(flags)
+            || screen_button_hash_protected(label_key_hash)
+        {
+            return false
+        }
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_u64_le(mut req, 0u64, label_key_hash)
+        wire.put_u32_le(mut req, 8u64, flags)
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SCREEN_BUTTON_HIDE, req)
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {

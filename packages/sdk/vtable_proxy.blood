@@ -10453,6 +10453,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_toast_suppress_locked(mut st, slot, mask)
         })
     }
+    fn screen_button_hide(label_key_hash: u64, flags: u32) -> bool {
+        if label_key_hash == 0u64 || !screen_button_flags_valid(flags) || screen_button_hash_protected(label_key_hash) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_screen_button_hide_locked(mut st, label_key_hash, flags)
+        })
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {
             return false

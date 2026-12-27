@@ -3803,6 +3803,8 @@ public final class HostCoreRuntimeTest {
                 "i1713: dedicated server denies CHAT_LINE_HIDE");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS, new byte[8], 8, new byte[1], 1),
                 "i1757: dedicated server denies SET_TOAST_SUPPRESS");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SCREEN_BUTTON_HIDE, new byte[12], 12, new byte[1], 1),
+                "i1758: dedicated server denies SCREEN_BUTTON_HIDE");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }

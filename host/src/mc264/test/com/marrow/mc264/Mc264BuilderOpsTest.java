@@ -473,7 +473,8 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE), "227 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE), "228 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS), "229 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(230), "230 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SCREEN_BUTTON_HIDE), "230 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(231), "231 outside debug sync range");
         // #1657: Ui.set_heart_blink per-slot suppression, bounds, and lifecycle.
         Mc264HudPhases.resetHeartBlink();
         try {
@@ -916,6 +917,50 @@ public final class Mc264BuilderOpsTest {
         checkEq(100, bigDq.size(), "trimRecent shrinks to 100");
         check("line-150".equals(bigDq.peekFirst()) && "line-249".equals(bigDq.peekLast()), "trimRecent keeps newest 100");
         Mc264ChatPolicy.reset();
+        // #1758: Ui.screen_button_hide (SYNC_OP_SCREEN_BUTTON_HIDE = 230) wire guard & SCREEN_BUTTON_CLOSE_GAP geometry.
+        {
+            byte[] sbReq = new byte[DebugScreenCodec.SCREEN_BUTTON_HIDE_SYNC_BYTES];
+            checkEq(-1, Mc264HudPhases.handleScreenButtonHide(null, sbReq, 11, out, 1), "i1758: short req");
+            com.marrow.hostcore.PlayerOpsCodec.putLe64(sbReq, 0, com.marrow.hostcore.ComponentInternBridge.xxh64("menu.online"));
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(sbReq, 8, DebugScreenCodec.SCREEN_BUTTON_CLOSE_GAP);
+            checkEq(1, Mc264HudPhases.handleScreenButtonHide(null, sbReq, 12, out, 1), "i1758: null mc rc");
+            checkEq(0, out[0], "i1758: null mc false");
+
+            // Case 1: 2-button half-width row (PauseScreen 204 px: 138..236 and 244..342) -> widen survivor.
+            int[] xs1 = { 138, 138 };
+            int[] ys1 = { 120, 144 };
+            int[] ws1 = { 98, 204 };
+            int[] hs1 = { 20, 20 };
+            boolean[] p1 = { false, false };
+            DebugScreenCodec.applyScreenButtonCloseGap(xs1, ys1, ws1, hs1, p1, 244, 120, 98, 20, 480);
+            checkEq(138, xs1[0], "i1758: widen x");
+            checkEq(204, ws1[0], "i1758: widen w");
+            checkEq(144, ys1[1], "i1758: lower row stays when sibling widened");
+
+            // Case 2: full-width TitleScreen menu.online (140, 124, 200, 20) -> shift lower rows + flanking icons, keep credits pinned.
+            int[] xs2 = { 140, 116, 140, 242, 344, 300 };
+            int[] ys2 = { 100, 160, 160, 160, 160, 260 };
+            int[] ws2 = { 200, 20, 98, 98, 20, 170 };
+            int[] hs2 = { 20, 20, 20, 20, 20, 10 };
+            boolean[] p2 = { false, false, false, false, false, true };
+            DebugScreenCodec.applyScreenButtonCloseGap(xs2, ys2, ws2, hs2, p2, 140, 124, 200, 20, 480);
+            checkEq(100, ys2[0], "i1758: above untouched");
+            checkEq(136, ys2[1], "i1758: left flank shifted");
+            checkEq(136, ys2[2], "i1758: options shifted");
+            checkEq(136, ys2[3], "i1758: quit shifted");
+            checkEq(136, ys2[4], "i1758: right flank shifted");
+            checkEq(260, ys2[5], "i1758: credits pinned");
+
+            // Case 3: 3-icon row (206, 230, 254; center 240), hide middle (230) -> re-center 2 icons (218, 242).
+            int[] xs3 = { 206, 254 };
+            int[] ys3 = { 144, 144 };
+            int[] ws3 = { 20, 20 };
+            int[] hs3 = { 20, 20 };
+            boolean[] p3 = { false, false };
+            DebugScreenCodec.applyScreenButtonCloseGap(xs3, ys3, ws3, hs3, p3, 230, 144, 20, 20, 480);
+            checkEq(218, xs3[0], "i1758: icon 0 recentered");
+            checkEq(242, xs3[1], "i1758: icon 1 recentered");
+        }
         // #1757: Ui.set_toast_suppress (SYNC_OP_SET_TOAST_SUPPRESS = 229) per-slot OR, invalid bits, SystemToastId safety.
         Mc264HudPhases.resetToastSuppress();
         try {

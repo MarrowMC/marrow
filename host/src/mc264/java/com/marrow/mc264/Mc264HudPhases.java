@@ -946,6 +946,27 @@ public final class Mc264HudPhases {
         toast.showToast(options);
     }
 
+    /**
+     * Handles {@link com.marrow.hostcore.DebugScreenCodec#SYNC_OP_SCREEN_BUTTON_HIDE}
+     * ({@code label_key_hash:u64, flags:u32} = 12 B -> 1 B bool). Validates wire framing before
+     * touching {@link Mc264ScreenHooks} so {@code mc == null} checks stay safe on the 18-JAR CP.
+     */
+    static int handleScreenButtonHide(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.DebugScreenCodec.SCREEN_BUTTON_HIDE_SYNC_BYTES
+            || in.length < inLen || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        long keyHash = com.marrow.hostcore.PlayerOpsCodec.le64(in, 0);
+        int flags = com.marrow.hostcore.PlayerOpsCodec.le32(in, 8);
+        if (mc == null || !mc.isSameThread() || mc.gui == null
+            || keyHash == 0L || !com.marrow.hostcore.DebugScreenCodec.isValidScreenButtonFlags(flags)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = (byte) (Mc264ScreenHooks.hideScreenButton(mc.gui.screen(), keyHash, flags) ? 1 : 0);
+        return 1;
+    }
+
     /** Returns {@code true} while at least one local mod slot suppresses heart blinking. */
     static boolean isHeartBlinkSuppressed() {
         return heartBlinkSuppressed;

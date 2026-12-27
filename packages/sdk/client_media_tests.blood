@@ -1333,3 +1333,61 @@ test "issue_1757_ui_set_toast_suppress_sim_host" {
     })
     assert sim_toast_suppress_mask(sim) == 0u32
 }
+
+test "issue_1758_ui_screen_button_hide_sim_host" {
+    assert OP_UI_SCREEN_BUTTON_HIDE == 0x05B0u32
+    assert SCREEN_BUTTON_CLOSE_GAP == 1u32
+    assert SCREEN_BUTTON_FLAGS_MASK == 1u32
+    assert SCREEN_BUTTON_HIDE_REQ_BYTES == 12u64
+    assert screen_button_flags_valid(0u32) && screen_button_flags_valid(SCREEN_BUTTON_CLOSE_GAP)
+    assert !screen_button_flags_valid(2u32)
+    assert screen_button_hash_protected(screen_button_key_hash("menu.quit"))
+    assert screen_button_hash_protected(screen_button_key_hash("menu.returnToGame"))
+    assert screen_button_hash_protected(screen_button_key_hash("menu.returnToMenu"))
+    assert screen_button_hash_protected(screen_button_key_hash("menu.disconnect"))
+    assert screen_button_hash_protected(screen_button_key_hash("menu.options"))
+    assert screen_button_hash_protected(screen_button_key_hash("marrow.menu.mods"))
+    assert !screen_button_hash_protected(screen_button_key_hash("menu.online"))
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    // TitleScreen layout (width 480, center 240, col [140..340]).
+    sim_add_screen_button(sim, "menu.singleplayer", 140i32, 100i32, 200i32, 20i32)
+    sim_add_screen_button(sim, "menu.online", 140i32, 124i32, 200i32, 20i32)
+    sim_add_screen_button(sim, "menu.options", 140i32, 160i32, 98i32, 20i32)
+    sim_add_screen_button(sim, "menu.quit", 242i32, 160i32, 98i32, 20i32)
+    sim_add_screen_button(sim, "title.credits", 300i32, 260i32, 170i32, 10i32)
+    // Rejected when no Title/Pause screen is open.
+    provide { SimHost(sim) } {
+        assert !Ui.screen_button_hide(screen_button_key_hash("menu.online"), SCREEN_BUTTON_CLOSE_GAP)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.screen_meta.vanilla_parent_screen = SCREEN_KIND_TITLE
+    })
+    provide { SimHost(sim) } {
+        assert !Ui.screen_button_hide(0u64, 0u32)
+        assert !Ui.screen_button_hide(screen_button_key_hash("menu.quit"), 0u32)
+        assert !Ui.screen_button_hide(screen_button_key_hash("menu.options"), 0u32)
+        assert !Ui.screen_button_hide(screen_button_key_hash("menu.online"), 2u32)
+        assert Ui.screen_button_hide(screen_button_key_hash("menu.online"), SCREEN_BUTTON_CLOSE_GAP)
+        // Already hidden -> returns false.
+        assert !Ui.screen_button_hide(screen_button_key_hash("menu.online"), 0u32)
+    }
+    let .Some(opt) = sim_screen_button(sim, "menu.options") else { assert false; return }
+    assert opt.y == 136i32 // shifted up by 20 + 4
+    let .Some(cr) = sim_screen_button(sim, "title.credits") else { assert false; return }
+    assert cr.y == 260i32 // pinned footer untouched
+
+    // PauseScreen 2-button row: hiding right sibling widens left sibling to full row.
+    sim_clear_screen_buttons(sim)
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.screen_meta.vanilla_parent_screen = SCREEN_KIND_PAUSE
+    })
+    sim_add_screen_button(sim, "menu.sendFeedback", 138i32, 120i32, 98i32, 20i32)
+    sim_add_screen_button(sim, "menu.reportBugs", 244i32, 120i32, 98i32, 20i32)
+    provide { SimHost(sim) } {
+        assert Ui.screen_button_hide(screen_button_key_hash("menu.reportBugs"), SCREEN_BUTTON_CLOSE_GAP)
+    }
+    let .Some(fb) = sim_screen_button(sim, "menu.sendFeedback") else { assert false; return }
+    assert fb.x == 138i32 && fb.w == 204i32
+}

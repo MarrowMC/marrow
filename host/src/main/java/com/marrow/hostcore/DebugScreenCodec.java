@@ -120,6 +120,14 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_CHAT_LINE_HIDE = 228;
     /** Client-only: set or clear one mod slot's vanilla toast suppression mask (8 B -> 1 B bool). */
     public static final int SYNC_OP_SET_TOAST_SUPPRESS = 229;
+    /** Client-only: hide a visible button on the open {@code TitleScreen} or {@code PauseScreen} (12 B -> 1 B bool). */
+    public static final int SYNC_OP_SCREEN_BUTTON_HIDE = 230;
+    /** Fixed request byte length for {@link #SYNC_OP_SCREEN_BUTTON_HIDE} ({@code label_key_hash:u64, flags:u32}). */
+    public static final int SCREEN_BUTTON_HIDE_SYNC_BYTES = 12;
+    /** {@code Ui.screen_button_hide} flag: widen a surviving row sibling, re-center an icon row, or shift lower rows up. */
+    public static final int SCREEN_BUTTON_CLOSE_GAP = 1 << 0;
+    /** Bitmask of all valid {@code Ui.screen_button_hide} flags ({@code 0x01}). */
+    public static final int SCREEN_BUTTON_FLAGS_MASK = SCREEN_BUTTON_CLOSE_GAP;
     /** Fixed request byte length for {@link #SYNC_OP_SET_TOAST_SUPPRESS} ({@code owner_slot:u32, mask:u32}). */
     public static final int TOAST_SUPPRESS_SYNC_BYTES = 8;
     /** {@code Ui.set_toast_suppress} bit: suppress {@code AdvancementToast}. */
@@ -179,7 +187,7 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_TOAST_SUPPRESS;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SCREEN_BUTTON_HIDE;
     }
 
     /**
@@ -211,6 +219,125 @@ public final class DebugScreenCodec {
             }
         }
         return s;
+    }
+
+    /** Returns {@code true} when {@code flags} contains only bits inside {@link #SCREEN_BUTTON_FLAGS_MASK}. */
+    public static boolean isValidScreenButtonFlags(int flags) {
+        return (flags & ~SCREEN_BUTTON_FLAGS_MASK) == 0;
+    }
+
+    /**
+     * Returns {@code true} when {@code key} is a protected {@code TitleScreen}/{@code PauseScreen}
+     * translation key that {@code Ui.screen_button_hide} always refuses so no mod can lock a player
+     * in or out of settings/mods.
+     */
+    public static boolean isProtectedScreenButtonKey(String key) {
+        if (key == null || key.isEmpty() || key.startsWith("marrow.")) {
+            return true;
+        }
+        return switch (key) {
+            case "menu.quit",
+                 "menu.returnToGame",
+                 "menu.returnToMenu",
+                 "menu.disconnect",
+                 "menu.savingLevel",
+                 "menu.options",
+                 "menu.mods",
+                 "title.credits" -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Pure geometry step for {@code SCREEN_BUTTON_CLOSE_GAP} (testable on the 18-JAR compile-only CP).
+     * <ul>
+     *   <li>If the hidden button is non-icon ({@code w > 24}) in the main column ({@code center +/- 110})
+     *       and shares {@code (y, h)} with one or more non-icon siblings in the main column, widens the
+     *       single (or nearest adjacent) sibling to span the combined range.</li>
+     *   <li>If the hidden button is icon-only ({@code <= 24x24}) in the main column and shares {@code (y, h)}
+     *       only with other icon-only siblings in the main column, re-centers the surviving icons with a
+     *       {@code 4} px gap around the original row center.</li>
+     *   <li>Otherwise, if no visible sibling remains at {@code (y, h)} in the main column, shifts every
+     *       non-pinned widget strictly below {@code ty} upward by {@code th + 4}.</li>
+     * </ul>
+     */
+    public static void applyScreenButtonCloseGap(
+        int[] xs, int[] ys, int[] ws, int[] hs, boolean[] pinned,
+        int tx, int ty, int tw, int th, int screenWidth
+    ) {
+        int colL = screenWidth / 2 - 110;
+        int colR = screenWidth / 2 + 110;
+        boolean tgtIcon = tw <= 24 && th <= 24;
+        boolean tgtInCol = tx >= colL && tx + tw <= colR;
+        int n = xs.length;
+        int nonIconCnt = 0;
+        int nearestNonIcon = -1;
+        int nearestDist = Integer.MAX_VALUE;
+        int iconCnt = 0;
+        for (int i = 0; i < n; i++) {
+            if (pinned[i] || ys[i] != ty || hs[i] != th || xs[i] < colL || xs[i] + ws[i] > colR) {
+                continue;
+            }
+            if (ws[i] <= 24 && hs[i] <= 24) {
+                iconCnt++;
+            } else {
+                nonIconCnt++;
+                int dist = xs[i] >= tx + tw ? xs[i] - (tx + tw) : (tx >= xs[i] + ws[i] ? tx - (xs[i] + ws[i]) : 0);
+                if (dist < nearestDist) {
+                    nearestDist = dist;
+                    nearestNonIcon = i;
+                }
+            }
+        }
+        if (!tgtIcon && tgtInCol && nonIconCnt >= 1 && nearestNonIcon >= 0) {
+            int minX = Math.min(tx, xs[nearestNonIcon]);
+            int maxR = Math.max(tx + tw, xs[nearestNonIcon] + ws[nearestNonIcon]);
+            xs[nearestNonIcon] = minX;
+            ws[nearestNonIcon] = maxR - minX;
+            return;
+        }
+        if (tgtIcon && tgtInCol && nonIconCnt == 0 && iconCnt >= 1) {
+            int[] row = new int[iconCnt];
+            int k = 0;
+            int minX = tx;
+            int maxR = tx + tw;
+            int totalW = 0;
+            for (int i = 0; i < n; i++) {
+                if (!pinned[i] && ys[i] == ty && hs[i] == th && xs[i] >= colL && xs[i] + ws[i] <= colR
+                    && ws[i] <= 24 && hs[i] <= 24) {
+                    row[k++] = i;
+                    minX = Math.min(minX, xs[i]);
+                    maxR = Math.max(maxR, xs[i] + ws[i]);
+                    totalW += ws[i];
+                }
+            }
+            // Insertion sort by x.
+            for (int a = 1; a < k; a++) {
+                int cur = row[a];
+                int b = a - 1;
+                while (b >= 0 && xs[row[b]] > xs[cur]) {
+                    row[b + 1] = row[b];
+                    b--;
+                }
+                row[b + 1] = cur;
+            }
+            int span = totalW + (k - 1) * 4;
+            int center = (minX + maxR) / 2;
+            int curX = center - span / 2;
+            for (int a = 0; a < k; a++) {
+                xs[row[a]] = curX;
+                curX += ws[row[a]] + 4;
+            }
+            return;
+        }
+        if (nonIconCnt == 0 && iconCnt == 0) {
+            int shift = th + 4;
+            for (int i = 0; i < n; i++) {
+                if (!pinned[i] && ys[i] > ty) {
+                    ys[i] -= shift;
+                }
+            }
+        }
     }
 
     /** Returns {@code true} when {@code mask} contains only bits inside {@link #TOAST_SUPPRESS_VALID_MASK}. */

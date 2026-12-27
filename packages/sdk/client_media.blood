@@ -663,6 +663,10 @@ pub struct SimClientMediaState {
     pub toast_suppress_slots: Vec<SimToastSuppress>
     /// Effective OR'd `Ui.set_toast_suppress` mask in `SimHost` (`0` when unset).
     pub toast_suppress_mask: u32
+    /// Simulated `TitleScreen` / `PauseScreen` buttons for `Ui.screen_button_hide` in `SimHost`.
+    pub screen_buttons: Vec<SimScreenButton>
+    /// Simulated screen width (GUI px) used by `SCREEN_BUTTON_CLOSE_GAP` in `SimHost` (default `480`).
+    pub screen_buttons_width: i32
     /// Mod slots currently holding `Audio.music_hold(true)` in `SimHost`.
     pub music_hold_slots: Vec<u32>
     /// `true` when any mod slot holds `Audio.music_hold(true)` in `SimHost`.
@@ -718,6 +722,8 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         chat_line_hides: Vec.new<SimChatLineHide>(),
         toast_suppress_slots: Vec.new<SimToastSuppress>(),
         toast_suppress_mask: 0u32,
+        screen_buttons: Vec.new<SimScreenButton>(),
+        screen_buttons_width: 480i32,
         music_hold_slots: Vec.new<u32>(),
         music_held: false,
         music_hold_stop_count: 0u64,
@@ -2266,6 +2272,170 @@ pub fn sim_raise_chat_line_added(s: std.sync.Shared<std.sync.Mutex<SimState>>, e
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.event_cancelled = false
+    })
+}
+
+/// `Ui.screen_button_hide` flag: close the gap left by the hidden button (widen a surviving
+/// non-icon row sibling, re-center a surviving icon-only row, or shift lower widgets up by `height + 4`).
+pub const SCREEN_BUTTON_CLOSE_GAP: u32 = 1u32 << 0u32
+/// Bitmask of all valid `Ui.screen_button_hide` flags (`0x01`).
+pub const SCREEN_BUTTON_FLAGS_MASK: u32 = SCREEN_BUTTON_CLOSE_GAP
+/// Fixed wire byte length of an `OP_UI_SCREEN_BUTTON_HIDE` / `SYNC_OP_SCREEN_BUTTON_HIDE` request
+/// (`label_key_hash: u64, flags: u32`).
+pub const SCREEN_BUTTON_HIDE_REQ_BYTES: u64 = 12u64
+
+/// Simulated vanilla `TitleScreen` / `PauseScreen` button stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimScreenButton {
+    /// `screen_button_key_hash(key)` (`xxh64(key, 0)`).
+    pub key_hash: u64
+    /// Left X in GUI pixels.
+    pub x: i32
+    /// Top Y in GUI pixels.
+    pub y: i32
+    /// Width in GUI pixels.
+    pub w: i32
+    /// Height in GUI pixels.
+    pub h: i32
+    /// `true` while visible and interactive.
+    pub visible: bool
+    /// `true` for pinned footer widgets (such as `title.credits`) that never shift upward.
+    pub pinned: bool
+}
+
+/// Computes the canonical `xxh64(key, 0)` translation-key hash accepted by `Ui.screen_button_hide`
+/// (for example `screen_button_key_hash("menu.online")`).
+@budget(max_heap_allocs: 0)
+pub fn screen_button_key_hash(key: str) -> u64 {
+    std.hash.xxh64(key, 0u64)
+}
+
+/// Returns `true` when `flags` contains only bits inside `SCREEN_BUTTON_FLAGS_MASK` (`0x01`).
+@budget(max_heap_allocs: 0)
+pub fn screen_button_flags_valid(flags: u32) -> bool {
+    (flags & (~SCREEN_BUTTON_FLAGS_MASK)) == 0u32
+}
+
+/// Returns `true` when `key_hash` matches a protected `TitleScreen` / `PauseScreen` button that
+/// `Ui.screen_button_hide` always refuses (`menu.quit`, `menu.returnToGame`, `menu.returnToMenu`,
+/// `menu.disconnect`, `menu.savingLevel`, `menu.options`, `menu.mods`, `marrow.menu.mods`, `title.credits`).
+@budget(max_heap_allocs: 0)
+pub fn screen_button_hash_protected(key_hash: u64) -> bool {
+    key_hash == std.hash.xxh64("menu.quit", 0u64)
+        || key_hash == std.hash.xxh64("menu.returnToGame", 0u64)
+        || key_hash == std.hash.xxh64("menu.returnToMenu", 0u64)
+        || key_hash == std.hash.xxh64("menu.disconnect", 0u64)
+        || key_hash == std.hash.xxh64("menu.savingLevel", 0u64)
+        || key_hash == std.hash.xxh64("menu.options", 0u64)
+        || key_hash == std.hash.xxh64("menu.mods", 0u64)
+        || key_hash == std.hash.xxh64("marrow.menu.mods", 0u64)
+        || key_hash == std.hash.xxh64("title.credits", 0u64)
+}
+
+/// Applies `Ui.screen_button_hide(label_key_hash, flags)` on a locked `SimState`.
+/// Requires `st.screen_meta.vanilla_parent_screen` to be `SCREEN_KIND_TITLE` or `SCREEN_KIND_PAUSE`.
+pub fn sim_screen_button_hide_locked(mut st: SimState, label_key_hash: u64, flags: u32) -> bool {
+    let sk: u32 = st.screen_meta.vanilla_parent_screen
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || (sk != SCREEN_KIND_TITLE && sk != SCREEN_KIND_PAUSE)
+        || label_key_hash == 0u64
+        || !screen_button_flags_valid(flags)
+        || screen_button_hash_protected(label_key_hash)
+    {
+        return false
+    }
+    let n: u64 = st.client_media.screen_buttons.len()
+    let found: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        let b: SimScreenButton = st.client_media.screen_buttons[i]
+        if b.visible && b.key_hash == label_key_hash {
+            found = i
+            break
+        }
+        i += 1u64
+    }
+    if found == n {
+        return false
+    }
+    let tgt: SimScreenButton = st.client_media.screen_buttons[found]
+    st.client_media.screen_buttons[found].visible = false
+    if (flags & SCREEN_BUTTON_CLOSE_GAP) == 0u32 {
+        return true
+    }
+    let sw: i32 = st.client_media.screen_buttons_width
+    let col_l: i32 = sw / 2i32 - 110i32
+    let col_r: i32 = sw / 2i32 + 110i32
+    let tgt_icon: bool = tgt.w <= 24i32 && tgt.h <= 24i32
+    let tgt_in_col: bool = tgt.x >= col_l && tgt.x + tgt.w <= col_r
+    let non_icon_sib: u64 = n
+    let non_icon_cnt: u64 = 0u64
+    let icon_sib_cnt: u64 = 0u64
+    let j: u64 = 0u64
+    while j < n {
+        let b: SimScreenButton = st.client_media.screen_buttons[j]
+        if b.visible && !b.pinned && b.y == tgt.y && b.h == tgt.h && b.x >= col_l && b.x + b.w <= col_r {
+            if b.w <= 24i32 && b.h <= 24i32 {
+                icon_sib_cnt += 1u64
+            } else {
+                non_icon_sib = j
+                non_icon_cnt += 1u64
+            }
+        }
+        j += 1u64
+    }
+    if !tgt_icon && tgt_in_col && non_icon_cnt == 1u64 {
+        let sib: SimScreenButton = st.client_media.screen_buttons[non_icon_sib]
+        let min_x: i32 = if tgt.x < sib.x { tgt.x } else { sib.x }
+        let r_t: i32 = tgt.x + tgt.w
+        let r_s: i32 = sib.x + sib.w
+        let max_r: i32 = if r_t > r_s { r_t } else { r_s }
+        st.client_media.screen_buttons[non_icon_sib].x = min_x
+        st.client_media.screen_buttons[non_icon_sib].w = max_r - min_x
+        return true
+    }
+    if non_icon_cnt == 0u64 && icon_sib_cnt == 0u64 {
+        let shift: i32 = tgt.h + 4i32
+        let k: u64 = 0u64
+        while k < n {
+            let b: SimScreenButton = st.client_media.screen_buttons[k]
+            if b.visible && !b.pinned && b.y > tgt.y {
+                st.client_media.screen_buttons[k].y = b.y - shift
+            }
+            k += 1u64
+        }
+    }
+    true
+}
+
+/// Adds a simulated button to `SimHost`'s active `TitleScreen` / `PauseScreen` for `Ui.screen_button_hide` tests.
+pub fn sim_add_screen_button(s: std.sync.Shared<std.sync.Mutex<SimState>>, key: str, x: i32, y: i32, w: i32, h: i32) {
+    let kh: u64 = screen_button_key_hash(key)
+    let pinned: bool = kh == std.hash.xxh64("title.credits", 0u64)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.screen_buttons.push(SimScreenButton { key_hash: kh, x, y, w, h, visible: true, pinned })
+    })
+}
+
+/// Clears all simulated `TitleScreen` / `PauseScreen` buttons on `SimHost` (simulating `init`/`rebuildWidgets`).
+pub fn sim_clear_screen_buttons(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.screen_buttons.clear()
+    })
+}
+
+/// Returns the simulated `SimScreenButton` matching `key` on `SimHost`, if present.
+pub fn sim_screen_button(s: std.sync.Shared<std.sync.Mutex<SimState>>, key: str) -> Option<SimScreenButton> {
+    let kh: u64 = screen_button_key_hash(key)
+    std.sync.Shared.with_mutex<SimState, Option<SimScreenButton>>(s, |mut st: SimState| -> Option<SimScreenButton> {
+        let i: u64 = 0u64
+        while i < st.client_media.screen_buttons.len() {
+            if st.client_media.screen_buttons[i].key_hash == kh {
+                return .Some(st.client_media.screen_buttons[i])
+            }
+            i += 1u64
+        }
+        .None
     })
 }
 
