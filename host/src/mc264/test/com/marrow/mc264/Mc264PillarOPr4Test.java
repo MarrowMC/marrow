@@ -488,6 +488,31 @@ public final class Mc264PillarOPr4Test {
         checkEq(0L, PlayerOpsCodec.le64(lpOut, 0), "i1733: id 0 -> 0");
         checkEq(8, Mc264EntityTraitsClient.encodeLocalPlayerEntityId(321, lpOut), "i1733: id 321 len");
         checkEq(Mc264Adapter.liveEntityId(321), PlayerOpsCodec.le64(lpOut, 0), "i1733: id 321 packed");
+
+        // #1753: SYNC_OP_ENTITY_FUSE (555), both-side read-only: 8 B -> 4 B (-1 = absent/non-TNT).
+        checkEq(555, CombatEntityCodec.SYNC_OP_ENTITY_FUSE, "i1753: op");
+        checkEq(8, CombatEntityCodec.ENTITY_FUSE_REQ_BYTES, "i1753: req bytes");
+        checkEq(4, CombatEntityCodec.ENTITY_FUSE_RESP_BYTES, "i1753: resp bytes");
+        byte[] fuOut = new byte[4];
+        checkEq(-1, Mc264EntityInspect.syncEntityFuse(null, null, null, 8, fuOut, 4), "i1753: null in");
+        checkEq(-1, Mc264EntityInspect.syncEntityFuse(null, null, rpReq, 7, fuOut, 4), "i1753: short in");
+        checkEq(-1, Mc264EntityInspect.syncEntityFuse(null, null, new byte[9], 9, fuOut, 4), "i1753: long in");
+        checkEq(-1, Mc264EntityInspect.syncEntityFuse(null, null, rpReq, 8, null, 4), "i1753: null out");
+        checkEq(-1, Mc264EntityInspect.syncEntityFuse(null, null, rpReq, 8, fuOut, 3), "i1753: short out");
+        for (long badId : new long[]{0L, 42L, 1L << 32, (1L << 32) | 42L}) {
+            PlayerOpsCodec.putLe64(rpReq, 0, badId);
+            PlayerOpsCodec.putLe32(fuOut, 0, 99);
+            checkEq(4, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_FUSE, rpReq, 8, fuOut, 4), "i1753: routed " + badId);
+            checkEq(-1, PlayerOpsCodec.le32(fuOut, 0), "i1753: -1 for " + badId);
+        }
+        checkEq(4, Mc264EntityInspect.encodeEntityFuse(null, fuOut), "i1753: null entity len");
+        checkEq(-1, PlayerOpsCodec.le32(fuOut, 0), "i1753: null entity -1");
+        checkEq(4, Mc264EntityInspect.encodeEntityFuseRaw(-3, fuOut), "i1753: neg clamp len");
+        checkEq(0, PlayerOpsCodec.le32(fuOut, 0), "i1753: neg clamped to 0");
+        checkEq(4, Mc264EntityInspect.encodeEntityFuseRaw(0, fuOut), "i1753: 0 len");
+        checkEq(0, PlayerOpsCodec.le32(fuOut, 0), "i1753: 0");
+        checkEq(4, Mc264EntityInspect.encodeEntityFuseRaw(80, fuOut), "i1753: 80 len");
+        checkEq(80, PlayerOpsCodec.le32(fuOut, 0), "i1753: 80");
         checkEq(1, mhOut[0], "mh 26.0 present");
         checkEq(Float.floatToRawIntBits(26.0f), PlayerOpsCodec.le32(mhOut, 1), "mh 26.0 bits");
         checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0x00FF_FFFF, acOut), "encodeArrowColorRaw white len");

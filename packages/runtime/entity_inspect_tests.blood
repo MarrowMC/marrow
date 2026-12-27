@@ -4945,3 +4945,55 @@ test "issue_1733_local_player_entity_dispatch_readonly_and_server_denial" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, wr, fl, 0u64, 1u32, op, 0u64, 0u32, p_out, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1753_entity_fuse_runtime_dispatch" {
+    assert SYNC_OP_ENTITY_FUSE == 555u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_FUSE)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_FUSE)
+
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let tnt: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+        let other: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 8u64 }
+        let b: HostBridge = HostBridge.new()
+        b.sim.ei.fuses.insert(tnt.bits, 45i32)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, tnt.bits)
+        sys.SysC.msys_mem_write(p_in, req)
+        let req9: [u8; 9] = [0u8; 9]
+        let rbuf: [u8; 4] = [0u8; 4]
+
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_FUSE, req[0u64..7u64], p_out, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_FUSE, req9, p_out, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_FUSE, req, p_out, 3u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_FUSE, p_in, 8u32, p_out, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Client and server hooks both allowed.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_FUSE, p_in, 8u32, p_out, 4u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_entity_fuse(rbuf) == 45i32
+
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_FUSE, p_in, 8u32, p_out, 4u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_entity_fuse(rbuf) == 45i32
+
+        // Non-TNT -> -1.
+        wire.put_u64_le(mut req, 0u64, other.bits)
+        sys.SysC.msys_mem_write(p_in, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_FUSE, p_in, 8u32, p_out, 4u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_entity_fuse(rbuf) == -1i32
+    }
+}

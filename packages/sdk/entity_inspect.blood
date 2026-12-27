@@ -1282,6 +1282,8 @@ pub struct SimEntityInspectState {
     pub owners: Map<u64, ai.EntityId>
     /// Simulated leash-holder entity IDs (`WorldRead.entity_leash_holder`) keyed by `EntityId.bits`.
     pub leash_holders: Map<u64, ai.EntityId>
+    /// Simulated remaining primed-TNT fuse ticks (`WorldRead.entity_fuse`) keyed by `EntityId.bits`.
+    pub fuses: Map<u64, i32>
     /// Simulated local player entity handle (`WorldRead.local_player_entity`).
     pub local_player_entity: ai.EntityId
     /// Simulated current-tick `EntityPlacement` overrides (`WorldRead.entity_placement`) keyed by `EntityId.bits`.
@@ -1366,6 +1368,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         parts: Map.new<u64, SimEntityParts>(),
         owners: Map.new<u64, ai.EntityId>(),
         leash_holders: Map.new<u64, ai.EntityId>(),
+        fuses: Map.new<u64, i32>(),
         local_player_entity: ai.ENTITY_NULL,
         placements: Map.new<u64, EntityPlacement>(),
         prev_placements: Map.new<u64, EntityPlacement>(),
@@ -4434,5 +4437,53 @@ pub fn sim_set_local_player_entity(
     let clean: ai.EntityId = if ai.EntityId.is_null(entity) { ai.ENTITY_NULL } else { entity }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.ei.local_player_entity = clean
+    })
+}
+
+/// Wire byte length of an `OP_WR_ENTITY_FUSE` request (`entity: u64` LE).
+pub const ENTITY_FUSE_REQ_WIRE_BYTES: u64 = 8u64
+/// Wire byte length of an `OP_WR_ENTITY_FUSE` response (`fuse: i32` LE; `-1` when absent or not `PrimedTnt`).
+pub const ENTITY_FUSE_RESP_WIRE_BYTES: u64 = 4u64
+
+/// Decodes a 4-byte `OP_WR_ENTITY_FUSE` response (`fuse: i32` LE), returning `-1` when truncated
+/// or negative.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_fuse(raw: [u8]) -> i32 {
+    if raw.len() < ENTITY_FUSE_RESP_WIRE_BYTES {
+        return -1i32
+    }
+    let v: i32 = wire.get_i32_le(raw, 0u64)
+    if v < 0i32 { -1i32 } else { v }
+}
+
+/// Reads the simulated remaining fuse ticks of `entity` (`WorldRead.entity_fuse`) from a locked
+/// `SimState`. Returns `-1` for null, unknown, removed, or non-TNT entities.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_fuse_locked(st: SimState, entity: ai.EntityId) -> i32 {
+    if ai.EntityId.is_null(entity) { return -1i32 }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return -1i32 }
+    if st.ei.fuses.lookup(resolved.bits) is .Some(f) {
+        if f >= 0i32 { return f }
+    }
+    -1i32
+}
+
+/// Sets or clears the simulated remaining fuse ticks (`WorldRead.entity_fuse`) for `entity` on
+/// `SimHost`. Passing a negative value (such as `-1`) clears the entry.
+pub fn sim_set_entity_fuse(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    fuse_ticks: i32,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        if fuse_ticks < 0i32 {
+            let _ = st.ei.fuses.remove(resolved.bits)
+        } else {
+            st.ei.fuses.insert(resolved.bits, fuse_ticks)
+        }
     })
 }

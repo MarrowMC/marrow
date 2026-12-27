@@ -203,6 +203,9 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER) {
             return Mc264EntityInspect.syncEntityLeashHolder(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_ENTITY_FUSE) {
+            return Mc264EntityInspect.syncEntityFuse(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_TEXT) {
             return Mc264PlayerOps.syncChatMessageText(srv, inLen, out, outCap);
         }

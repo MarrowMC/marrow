@@ -91,6 +91,7 @@ import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.monster.zombie.ZombieVillager;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.villager.VillagerData;
@@ -1462,6 +1463,47 @@ public final class Mc264EntityInspect {
         long packed = holderId == 0 ? 0L : Mc264Adapter.liveEntityId(holderId);
         PlayerOpsCodec.putLe64(out, 0, packed);
         return CombatEntityCodec.ENTITY_LEASH_HOLDER_RESP_BYTES;
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_FUSE} ({@code WorldRead.entity_fuse}) on the
+     * calling side only (8 B -> 4 B {@code fuse:i32} LE; {@code -1} when absent or not a live
+     * {@link PrimedTnt}).
+     */
+    static int syncEntityFuse(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_FUSE_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_FUSE_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ENTITY_FUSE_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_FUSE_RESP_BYTES) {
+            return -1;
+        }
+        Entity e = resolveSideLocalEntity(srv, adapter, PlayerOpsCodec.le64(in, 0));
+        return encodeEntityFuse(e, out);
+    }
+
+    /**
+     * Encodes {@code Math.max(0, tnt.getFuse())} for a non-removed {@link PrimedTnt} into
+     * {@code out[0..4)}, or {@code -1} for null, removed, or non-{@link PrimedTnt} entities.
+     */
+    static int encodeEntityFuse(Entity e, byte[] out) {
+        if (!(e instanceof PrimedTnt tnt) || tnt.isRemoved()) {
+            PlayerOpsCodec.putLe32(out, 0, -1);
+            return CombatEntityCodec.ENTITY_FUSE_RESP_BYTES;
+        }
+        return encodeEntityFuseRaw(tnt.getFuse(), out);
+    }
+
+    /** Encodes a raw {@link PrimedTnt#getFuse()} value, clamping negative client-predicted ticks to {@code 0}. */
+    static int encodeEntityFuseRaw(int rawFuse, byte[] out) {
+        PlayerOpsCodec.putLe32(out, 0, Math.max(0, rawFuse));
+        return CombatEntityCodec.ENTITY_FUSE_RESP_BYTES;
     }
 
     /**

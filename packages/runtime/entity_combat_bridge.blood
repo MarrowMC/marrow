@@ -273,6 +273,8 @@ pub const SYNC_OP_ENTITY_PARTS: u32 = 552u32
 pub const SYNC_OP_ENTITY_LEASH_HOLDER: u32 = 553u32
 /// `CFG_HOST_SYNC_CALL` opcode: read the client's local player entity ID (client-only, read-only).
 pub const SYNC_OP_LOCAL_PLAYER_ENTITY: u32 = 554u32
+/// `CFG_HOST_SYNC_CALL` opcode: read a `PrimedTnt` entity's remaining fuse ticks on the calling side (read-only).
+pub const SYNC_OP_ENTITY_FUSE: u32 = 555u32
 /// Synchronous host upcall opcode: read an entity's side-local interpolated placement (read-only, server and client).
 pub const SYNC_OP_ENTITY_PLACEMENT: u32 = 539u32
 /// Synchronous host upcall opcode: adjust vanilla anvil cost limit and pure-rename cost during `.AnvilEval` (mutating, server-only).

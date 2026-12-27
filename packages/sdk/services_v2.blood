@@ -5550,6 +5550,13 @@ pub shareable service WorldRead {
     /// when the holder is removed, unassigned, or not tracked on the calling side.
     /// In `SimHost`, reads `sim_set_entity_leash_holder` (cleared on `WorldWrite.entity_despawn`).
     fn entity_leash_holder(entity: ai.EntityId) -> ai.EntityId
+    /// Returns the remaining fuse ticks (`>= 0`, from synced `PrimedTnt.getFuse()`, clamped to
+    /// `0` when negative) for a live, non-removed primed TNT entity, read strictly on the calling
+    /// side (server reads the server entity; client reads `ClientLevel` even in singleplayer).
+    /// Returns `-1` for `ai.ENTITY_NULL`, unknown, removed, or non-`PrimedTnt` entities, or when
+    /// called off-thread or outside a world.
+    /// In `SimHost`, reads `sim_set_entity_fuse` (cleared on `WorldWrite.entity_despawn`).
+    fn entity_fuse(entity: ai.EntityId) -> i32
     /// Returns the live generation-1 `ai.EntityId` (`(1 << 32) | mc.player.getId()`, matching
     /// `player_entity`, `entity_attr_value`, `entity_equip_mask`, `entity_leash_holder`,
     /// `entity_placement`, and `entity_max_health`) of the client's local player in both
