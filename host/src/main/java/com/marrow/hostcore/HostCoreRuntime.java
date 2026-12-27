@@ -1140,10 +1140,19 @@ public final class HostCoreRuntime {
     public static final int OPEN_SCREEN_FLAG_PAUSE = 1 << 7;
     /** {@code CMD_OPEN_SCREEN} flag (with {@link #OPEN_SCREEN_FLAG_OPEN}): draw vanilla menu panorama/blur background. */
     public static final int OPEN_SCREEN_FLAG_MENU_BG = 1 << 8;
+    /**
+     * {@code CMD_OPEN_SCREEN} flag (with {@link #OPEN_SCREEN_FLAG_OPEN} and
+     * {@link #OPEN_SCREEN_FLAG_ALLOW_OVER_MENU}): allow suspending an eligible vanilla text-editor
+     * screen (chat, sign, book, or anvil) after the runtime verified a local mod's cancelled
+     * left-click press.
+     */
+    public static final int OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR = 1 << 9;
     /** {@link HostAbi#HF_MC_SCREEN_OPEN} bit 5: active vanilla screen permits {@code SCREEN_FLAG_ALLOW_OVER_MENU}. */
     public static final int MC_SCREEN_ALLOW_OVER_MENU = 1 << 5;
     /** {@link HostAbi#HF_MC_SCREEN_OPEN} bit 6: {@code MarrowScreen} is suspended behind a vanilla child screen. */
     public static final int MC_SCREEN_MARROW_SUSPENDED = 1 << 6;
+    /** {@link HostAbi#HF_MC_SCREEN_OPEN} bit 7: active vanilla screen is a suspendable text editor (chat, sign, book, anvil). */
+    public static final int MC_SCREEN_ALLOW_OVER_EDITOR = 1 << 7;
 
     /** Returns the screen button flags a {@link HostAbi#CMD_OPEN_SCREEN} asks to press, or {@code 0}. */
     public static int pressedScreenButtons(int flags) {

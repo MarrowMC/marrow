@@ -387,3 +387,113 @@ test "client_session_validates_and_records_requests" {
     }
     std.sync.Shared.release_mutex(move s)
 }
+
+test "issue_1562_open_local_screen_ex_over_editor_requires_cancelled_left_click" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // Chat box: denied outside a cancelled left-click (exact issue #1562 repro).
+    assert sim_open_chat_input(s, "hello world", 5u32)
+    provide { SimHost(s) } {
+        assert !Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert !Ui.open_local_screen_ex(1u16, 0u32)
+    }
+
+    // Left-click press without cancel, right-click press with cancel, and release with cancel: all denied.
+    let left_press: RawInputEvent = RawInputEvent {
+        kind: RAW_INPUT_MOUSE_BTN, action: RAW_INPUT_ACTION_PRESS,
+        mods: 0u8, flags: 0u8, code: 0i32, native_code: 1i32, action_mask: 0u32,
+    }
+    let right_press: RawInputEvent = RawInputEvent {
+        kind: RAW_INPUT_MOUSE_BTN, action: RAW_INPUT_ACTION_PRESS,
+        mods: 0u8, flags: 0u8, code: 1i32, native_code: 3i32, action_mask: 0u32,
+    }
+    let left_rel: RawInputEvent = RawInputEvent {
+        kind: RAW_INPUT_MOUSE_BTN, action: RAW_INPUT_ACTION_RELEASE,
+        mods: 0u8, flags: 0u8, code: 0i32, native_code: 1i32, action_mask: 0u32,
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_raw_input_event(mut st, .Some(left_press))
+        st.event_cancelled = false
+    })
+    provide { SimHost(s) } {
+        assert !Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_raw_input_event(mut st, .Some(right_press))
+        st.event_cancelled = true
+    })
+    provide { SimHost(s) } {
+        assert !Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_raw_input_event(mut st, .Some(left_rel))
+        st.event_cancelled = true
+    })
+    provide { SimHost(s) } {
+        assert !Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+    }
+
+    // Cancelled left-click press via Core.cancel_event() opens over chat and preserves text + caret on close.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_raw_input_event(mut st, .Some(left_press))
+        st.event_cancelled = false
+    })
+    provide { SimHost(s) } {
+        Core.cancel_event()
+        assert !Ui.open_local_screen_ex(1u16, 0u32)
+        assert Ui.open_local_screen_ex(1u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert Ui.gui_screen_id() == 1u32
+        assert Ui.close_local_screen()
+        assert Ui.gui_screen_id() == 0u32
+    }
+    let .Some(ci) = sim_chat_input(s) else { assert false; return }
+    assert ci.text == "hello world" && ci.cursor == 5u32
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { st.gui_screen_open })
+
+    // Sign editor and book editor also allow cancelled left-click and preserve state.
+    sim_open_sign_editor(s, 1i32, 64i32, 2i32, true)
+    provide { SimHost(s) } {
+        assert Ui.open_local_screen_ex(2u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert Ui.close_local_screen()
+    }
+    assert !sim_sign_editor_done(s)
+
+    sim_open_book_editor(s)
+    provide { SimHost(s) } {
+        assert Ui.open_local_screen_ex(3u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert Ui.close_local_screen()
+    }
+    sim_close_book_editor(s)
+
+    // Anvil menu via .ScreenMouse PRESS_PRE (button 0, unconsumed, cancelled) opens and preserves menu_info.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_raw_input_event(mut st, .None)
+        st.event_cancelled = false
+        st.menu_info = .Some(MenuInfo {
+            menu_type_hash: std.hash.xxh64("minecraft:anvil", 0u64),
+            container_id: 7i32, state_id: 1i32, slot_count: 39u32,
+            player_slot_count: 36u32, data_count: 1u32, offer_count: 0u32,
+        })
+        st.gui_screen_open = true
+    })
+    sim_set_screen_mouse_event(s, .Some(ScreenMouseEvent {
+        kind: SCREEN_MOUSE_PRESS_PRE, mods: 0u8, flags: SCREEN_MOUSE_FLAG_CONSUMED,
+        button: 0i32, x: 10.0f64, y: 10.0f64, dx: 0.0f64, dy: 0.0f64,
+    }))
+    provide { SimHost(s) } {
+        Core.cancel_event()
+        assert !Ui.open_local_screen_ex(4u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+    }
+    sim_set_screen_mouse_event(s, .Some(ScreenMouseEvent {
+        kind: SCREEN_MOUSE_PRESS_PRE, mods: 0u8, flags: 0u8,
+        button: 0i32, x: 10.0f64, y: 10.0f64, dx: 0.0f64, dy: 0.0f64,
+    }))
+    provide { SimHost(s) } {
+        assert Ui.open_local_screen_ex(4u16, SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert Ui.close_local_screen()
+    }
+    assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        st.gui_screen_open && st.menu_info.is_some()
+    })
+}

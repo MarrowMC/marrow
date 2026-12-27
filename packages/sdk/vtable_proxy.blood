@@ -8880,19 +8880,25 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.gui_screen_open = restore_parent
             st.gui_screen_id = 0u32
             st.cursor_grabbed = !restore_parent
-            st.menu_info = .None
-            st.menu_slots.clear()
-            st.menu_carried = stack_handle_empty()
-            st.menu_data.clear()
-            st.menu_offers.clear()
-            st.menu_selected_offer = .None
-            st.menu_item_details.clear()
-            st.menu_actions.clear()
-            st.menu_screen_info = .None
-            st.menu_slot_meta.clear()
-            st.menu_title.clear()
-            st.menu_title_key.clear()
-            st.menu_bundle_sizes.clear()
+            let keep_anvil_menu: bool = restore_parent && match st.menu_info {
+                .Some(mi) => menu_type_is_anvil(mi.menu_type_hash),
+                .None => false,
+            }
+            if !keep_anvil_menu {
+                st.menu_info = .None
+                st.menu_slots.clear()
+                st.menu_carried = stack_handle_empty()
+                st.menu_data.clear()
+                st.menu_offers.clear()
+                st.menu_selected_offer = .None
+                st.menu_item_details.clear()
+                st.menu_actions.clear()
+                st.menu_screen_info = .None
+                st.menu_slot_meta.clear()
+                st.menu_title.clear()
+                st.menu_title_key.clear()
+                st.menu_bundle_sizes.clear()
+            }
             st.menu_continue_requested = false
             st.screen_menu_flags = 0u32
             st.screen_menu_carried = item_view_empty()
@@ -10583,9 +10589,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 st.ui_focused_id = 0u64
                 st.mouse_buttons = 0u32
             } else if st.gui_screen_open {
-                let allow: bool = ((flags & SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32 || in_open_cfg)
+                let allow_menu: bool = ((flags & SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32 || in_open_cfg)
                     && is_menu_screen_kind_allowed_over(st.screen_meta.vanilla_parent_screen)
-                if !allow {
+                let allow_editor: bool = (flags & SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32
+                    && sim_has_editor_screen_locked(st)
+                    && sim_in_cancelled_left_click_locked(st)
+                if !allow_menu && !allow_editor {
                     return false
                 }
                 st.screen_meta.has_parent_screen = true
@@ -17188,4 +17197,36 @@ pub fn sim_draw_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
         st.draw_count
     })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_has_editor_screen_locked(st: SimState) -> bool {
+    if st.hud.chat_input.is_some() || st.hud.sign_editor.is_some() || st.hud.book_editor_open {
+        return true
+    }
+    match st.menu_info {
+        .Some(mi) => menu_type_is_anvil(mi.menu_type_hash),
+        .None => false,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_in_cancelled_left_click_locked(st: SimState) -> bool {
+    if !st.event_cancelled {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.keybinds.raw_events.len() {
+        let ev: RawInputEvent = st.keybinds.raw_events[i]
+        if ev.kind == RAW_INPUT_MOUSE_BTN && ev.action == RAW_INPUT_ACTION_PRESS && ev.code == 0i32 {
+            return true
+        }
+        i += 1u64
+    }
+    if st.current_screen_mouse_event is .Some(sm) {
+        return sm.kind == SCREEN_MOUSE_PRESS_PRE
+            && sm.button == 0i32
+            && (sm.flags & SCREEN_MOUSE_FLAG_CONSUMED) == 0u8
+    }
+    false
 }

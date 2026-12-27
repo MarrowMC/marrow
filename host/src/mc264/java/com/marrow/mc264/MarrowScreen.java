@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
@@ -22,6 +23,9 @@ import net.minecraft.network.chat.Component;
 final class MarrowScreen extends Screen {
     private final Mc264Adapter adapter;
     private Screen parentScreen;
+    private boolean parentIsSuspendedEditor;
+    private GuiEventListener parentSavedFocus;
+    private Object parentSavedLevel;
     private final boolean pausesGame;
     private final boolean menuBackground;
 
@@ -43,20 +47,71 @@ final class MarrowScreen extends Screen {
     }
 
     static void open(Minecraft mc, Mc264Adapter adapter, Screen parent, boolean pausesGame, boolean menuBackground) {
-        Mc264Wearables.captureParentScreen(parent != null ? parent : mc.gui.screen());
-        mc.gui.setScreen(new MarrowScreen(adapter, parent, pausesGame, menuBackground));
+        open(mc, adapter, parent, pausesGame, menuBackground, false);
+    }
+
+    static void open(
+        Minecraft mc,
+        Mc264Adapter adapter,
+        Screen parent,
+        boolean pausesGame,
+        boolean menuBackground,
+        boolean suspendEditor
+    ) {
+        Screen cur = mc.gui.screen();
+        Mc264Wearables.captureParentScreen(parent != null ? parent : cur);
+        MarrowScreen next = new MarrowScreen(adapter, parent, pausesGame, menuBackground);
+        if (suspendEditor && parent != null && parent == cur && !(parent instanceof MarrowScreen)) {
+            next.parentIsSuspendedEditor = true;
+            next.parentSavedFocus = parent.getFocused();
+            next.parentSavedLevel = mc.level;
+            Mc264ScreenHooks.setSuspendingEditor(parent);
+            try {
+                mc.gui.setScreen(next);
+            } finally {
+                Mc264ScreenHooks.setSuspendingEditor(null);
+            }
+            return;
+        }
+        mc.gui.setScreen(next);
     }
 
     /** Closes the active {@code MarrowScreen}, restoring {@code parentScreen} (or a fresh {@link TitleScreen} when offline). */
     static boolean close(Minecraft mc) {
         Screen cur = mc.gui.screen();
-        Screen parent = cur instanceof MarrowScreen ms ? ms.parentScreen : null;
+        Screen parent = null;
+        boolean suspended = false;
+        GuiEventListener savedFocus = null;
+        Object savedLevel = null;
         if (cur instanceof MarrowScreen ms) {
-            ms.parentScreen = null;
+            parent = ms.parentScreen;
+            suspended = ms.parentIsSuspendedEditor;
+            savedFocus = ms.parentSavedFocus;
+            savedLevel = ms.parentSavedLevel;
+            ms.clearParentFields();
         }
         if (parent != null) {
-            mc.gui.setScreen(parent);
-            return true;
+            if (suspended) {
+                if (Mc264ScreenHooks.isEditorParentStillValid(mc, parent, savedLevel)) {
+                    int prevW = parent.width;
+                    int prevH = parent.height;
+                    Mc264ScreenHooks.setResumingEditor(parent);
+                    try {
+                        mc.gui.setScreen(parent);
+                    } finally {
+                        Mc264ScreenHooks.setResumingEditor(null);
+                    }
+                    if (mc.gui.screen() == parent && parent.width == prevW && parent.height == prevH && savedFocus != null) {
+                        parent.setFocused(savedFocus);
+                        savedFocus.setFocused(true);
+                    }
+                    return true;
+                }
+                discardSuspendedEditor(mc, parent, savedLevel);
+            } else {
+                mc.gui.setScreen(parent);
+                return true;
+            }
         }
         if (mc.level == null) {
             mc.gui.setScreen(new TitleScreen());
@@ -69,8 +124,29 @@ final class MarrowScreen extends Screen {
     /** Clears any retained {@code parentScreen} on disconnect/world unload so stale screens never leak. */
     static void clearParent(Minecraft mc) {
         if (mc != null && mc.gui != null && mc.gui.screen() instanceof MarrowScreen ms) {
-            ms.parentScreen = null;
+            ms.clearParentFields();
         }
+    }
+
+    /** Drops a suspended editor parent on dimension/world swap without firing stale packets into the new level. */
+    static void clearSuspendedEditorParent(Minecraft mc) {
+        if (mc != null && mc.gui != null && mc.gui.screen() instanceof MarrowScreen ms && ms.parentIsSuspendedEditor) {
+            ms.clearParentFields();
+        }
+    }
+
+    private void clearParentFields() {
+        this.parentScreen = null;
+        this.parentIsSuspendedEditor = false;
+        this.parentSavedFocus = null;
+        this.parentSavedLevel = null;
+    }
+
+    private static void discardSuspendedEditor(Minecraft mc, Screen parent, Object savedLevel) {
+        if (parent == null || mc == null || mc.level == null || mc.level != savedLevel) {
+            return;
+        }
+        parent.removed();
     }
 
     static boolean isInstance(Object screen) {
@@ -125,6 +201,12 @@ final class MarrowScreen extends Screen {
 
     @Override
     public void removed() {
+        if (parentIsSuspendedEditor && parentScreen != null && !adapter.isSuspendedForVanillaChild()) {
+            Screen abandoned = parentScreen;
+            Object savedLevel = parentSavedLevel;
+            clearParentFields();
+            discardSuspendedEditor(this.minecraft, abandoned, savedLevel);
+        }
         super.removed();
         adapter.onMarrowScreenRemoved();
     }

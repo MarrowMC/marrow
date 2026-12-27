@@ -54,6 +54,9 @@ import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.advancements.AdvancementsScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
+import net.minecraft.client.gui.screens.inventory.AnvilScreen;
+import net.minecraft.client.gui.screens.inventory.BookEditScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
 import net.minecraft.client.gui.screens.options.LanguageSelectScreen;
 import net.minecraft.client.gui.screens.options.OptionsScreen;
@@ -124,6 +127,81 @@ public final class Mc264ScreenHooks {
             || screen instanceof CreateWorldScreen;
     }
 
+    /** Screen whose {@code removed()} call is skipped once while {@link MarrowScreen} suspends it. */
+    private static Screen suspendingEditorScreen;
+    /** Screen whose {@code init(int, int)} call is skipped once (or replaced by {@code resize}) on resume. */
+    private static Screen resumingEditorScreen;
+
+    /**
+     * Returns {@code true} when {@code screen} is a vanilla text-editor screen that a locally
+     * installed mod may suspend with {@code SCREEN_FLAG_ALLOW_OVER_MENU} strictly from a cancelled
+     * left-click press (plain {@link ChatScreen}, {@link AbstractSignEditScreen},
+     * {@link BookEditScreen}, or {@link AnvilScreen}).
+     */
+    static boolean isAllowOverEditorScreen(Object screen) {
+        return screen != null && isAllowOverEditorScreenClass(screen.getClass());
+    }
+
+    /** Class-level predicate backing {@link #isAllowOverEditorScreen(Object)}. */
+    static boolean isAllowOverEditorScreenClass(Class<?> cls) {
+        if (cls == null) {
+            return false;
+        }
+        return (ChatScreen.class.isAssignableFrom(cls) && !InBedChatScreen.class.isAssignableFrom(cls))
+            || AbstractSignEditScreen.class.isAssignableFrom(cls)
+            || BookEditScreen.class.isAssignableFrom(cls)
+            || AnvilScreen.class.isAssignableFrom(cls);
+    }
+
+    /** Returns {@code true} when a suspended editor screen is still safe to restore. */
+    static boolean isEditorParentStillValid(Minecraft mc, Screen parent, Object savedLevel) {
+        if (mc == null || parent == null || mc.level == null || mc.player == null || mc.level != savedLevel) {
+            return false;
+        }
+        if (mc.player.isDeadOrDying() || mc.player.isRemoved()) {
+            return false;
+        }
+        if (parent instanceof AnvilScreen anvil) {
+            return mc.player.containerMenu == anvil.getMenu();
+        }
+        return true;
+    }
+
+    static void setSuspendingEditor(Screen screen) {
+        suspendingEditorScreen = screen;
+    }
+
+    static void setResumingEditor(Screen screen) {
+        resumingEditorScreen = screen;
+    }
+
+    /** Redirect target for {@code Screen.removed()} inside {@code Gui.setScreen(Screen)}. */
+    public static void invokeScreenRemoved(Screen screen) {
+        if (screen == null) {
+            return;
+        }
+        if (screen == suspendingEditorScreen) {
+            suspendingEditorScreen = null;
+            return;
+        }
+        screen.removed();
+    }
+
+    /** Redirect target for {@code Screen.init(int, int)} inside {@code Gui.setScreen(Screen)}. */
+    public static void invokeScreenInit(Screen screen, int width, int height) {
+        if (screen == null) {
+            return;
+        }
+        if (screen == resumingEditorScreen) {
+            resumingEditorScreen = null;
+            if (screen.width != width || screen.height != height) {
+                screen.resize(width, height);
+            }
+            return;
+        }
+        screen.init(width, height);
+    }
+
     private static boolean isProtectedScreen(Screen screen) {
         return screen instanceof DeathScreen
             || screen instanceof ConfirmScreen
@@ -184,7 +262,7 @@ public final class Mc264ScreenHooks {
         inSetScreenHook = true;
         try {
             boolean inWorld = mc != null && mc.level != null;
-            if (prev != null && prev != newScreen && !ad.isSuspendedForVanillaChild()) {
+            if (prev != null && prev != newScreen && prev != suspendingEditorScreen && !ad.isSuspendedForVanillaChild()) {
                 int[] pk = classify(prev);
                 int pFlags = (inWorld ? ScreenMetaCodec.EV_IN_WORLD : 0)
                     | (prev.isPauseScreen() ? ScreenMetaCodec.EV_PAUSES : 0)

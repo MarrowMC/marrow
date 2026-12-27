@@ -1305,3 +1305,56 @@ priv fn sbt_client_session_as(bh: u64, slot: u32, caps: u64, in_addr: u64, out_a
     }
     (rc, out[0u64])
 }
+
+test "issue_1562_rtw_open_local_screen_ex_over_editor_gating" {
+    provide { sys.SysC, RtC } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(f_addr)
+        let cc: u64 = test_glue_alloc_dual_ring(256u64)
+        defer RtC.mrt_free(cc)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        // Editor open (including container bit to cover AnvilScreen).
+        raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 1u32 | RT_MC_SCREEN_CONTAINER | RT_MC_SCREEN_ALLOW_OVER_EDITOR)
+
+        let b: HostBridge = HostBridge.new()
+        b.frame_addr = f_addr
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = cc
+        let local_slot: u32 = BUILTIN_MOD_COUNT + 1u32
+        let remote_slot: u32 = BUILTIN_MOD_COUNT + 2u32
+        rt_slot_mod_id_set(mut b, local_slot, "symbolchat")
+        b.mods.push(cst_make_mod_meta(local_slot, "symbolchat"))
+        rt_slot_mod_id_set(mut b, remote_slot, "servermod")
+        b.mods.push(cst_make_mod_meta(remote_slot, "servermod"))
+        let _ = b.mod_cfg.server_mod_ids.insert("servermod")
+
+        let left_press: marrow.RawInputEvent = marrow.RawInputEvent {
+            kind: marrow.RAW_INPUT_MOUSE_BTN, action: marrow.RAW_INPUT_ACTION_PRESS,
+            mods: 0u8, flags: 0u8, code: 0i32, native_code: 1i32, action_mask: 0u32,
+        }
+        b.keybinds.active_raw_events.push(left_press)
+
+        // Denied on HUD/tick hook, without cancel, from remote-pushed mod, or without ALLOW_OVER_MENU.
+        b.active_hook_id = rt_hook_arg_to_diag_id(wire.HOOK_HUD_2D)
+        b.out_flags = wire.OUT_CANCEL_EVENT
+        assert !rtw_open_local_screen_ex(mut b, local_slot, 12u16, marrow.SCREEN_FLAG_ALLOW_OVER_MENU)
+
+        b.active_hook_id = rt_hook_arg_to_diag_id(wire.HOOK_INPUT)
+        b.out_flags = 0u32
+        assert !rtw_open_local_screen_ex(mut b, local_slot, 12u16, marrow.SCREEN_FLAG_ALLOW_OVER_MENU)
+
+        b.out_flags = wire.OUT_CANCEL_EVENT
+        assert !rtw_open_local_screen_ex(mut b, remote_slot, 12u16, marrow.SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert !rtw_open_local_screen_ex(mut b, local_slot, 12u16, 0u32)
+
+        // Allowed for local mod in HOOK_INPUT with cancelled left-click; emits ALLOW_OVER_EDITOR flag.
+        assert rtw_open_local_screen_ex(mut b, local_slot, 12u16, marrow.SCREEN_FLAG_ALLOW_OVER_MENU)
+        assert b.screen_meta.has_vanilla_parent
+        let out: [u8; 64] = [0u8; 64]
+        let .Some((op, fl, len)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert op == wire.CMD_OPEN_SCREEN && len == 16u32
+        assert (fl & (1u16 | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR))
+            == (1u16 | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR)
+        assert wire.get_u16_le(out, 2u64) == 12u16
+    }
+}

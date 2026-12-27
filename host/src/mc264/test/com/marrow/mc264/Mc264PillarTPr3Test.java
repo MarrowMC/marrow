@@ -171,6 +171,20 @@ public final class Mc264PillarTPr3Test {
         Mc264ScreenHooks.onCreateWorldMoreTabInit(null, null);
         check(!Mc264ScreenHooks.isAllowOverMenuScreen(null), "null not allowed over menu");
         check(!Mc264ScreenHooks.isAllowOverMenuScreen("not a screen"), "non-screen not allowed over menu");
+        // #1562: editor-screen allowlist is separate from isAllowOverMenuScreen and excludes InBedChatScreen/DeathScreen.
+        check(!Mc264ScreenHooks.isAllowOverEditorScreen(null), "i1562: null not editor");
+        check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.ChatScreen.class), "i1562: ChatScreen");
+        check(!Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.InBedChatScreen.class), "i1562: InBedChatScreen excluded");
+        check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen.class), "i1562: AbstractSignEditScreen");
+        check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.BookEditScreen.class), "i1562: BookEditScreen");
+        check(Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.inventory.AnvilScreen.class), "i1562: AnvilScreen");
+        check(!Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.DeathScreen.class), "i1562: DeathScreen excluded");
+        check(!Mc264ScreenHooks.isAllowOverEditorScreenClass(net.minecraft.client.gui.screens.TitleScreen.class), "i1562: TitleScreen excluded");
+        check(!Mc264ScreenHooks.isEditorParentStillValid(null, null, null), "i1562: null editor invalid");
+        checkEq(1 << 7, HostCoreRuntime.MC_SCREEN_ALLOW_OVER_EDITOR, "i1562: MC_SCREEN_ALLOW_OVER_EDITOR bit 7");
+        checkEq(1 << 9, HostCoreRuntime.OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR, "i1562: OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR bit 9");
+        Mc264ScreenHooks.invokeScreenRemoved(null);
+        Mc264ScreenHooks.invokeScreenInit(null, 320, 240);
         BlockPos head = new BlockPos(0, 64, -4);
         // Bottom center of head is (0.5, 64.0, -3.5); foot (facing=NORTH -> opposite=SOUTH) is (0, 64, -3) -> (0.5, 64.0, -2.5).
         check(Mc264BlockLifecycle.isBedInRange(0.5, 64.0, -3.5, head, Direction.NORTH), "on head");

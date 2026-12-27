@@ -83,6 +83,8 @@ pub const MUP1_MAX_ENTRIES: u32 = 2048u32
 pub const RT_MC_SCREEN_ALLOW_OVER_MENU: u32 = 32u32
 /// `HF_MC_SCREEN_OPEN` bit 6: `MarrowScreen` is suspended behind a vanilla child screen.
 pub const RT_MC_SCREEN_MARROW_SUSPENDED: u32 = 64u32
+/// `HF_MC_SCREEN_OPEN` bit 7: active vanilla screen is a suspendable text editor (chat, sign, book, anvil).
+pub const RT_MC_SCREEN_ALLOW_OVER_EDITOR: u32 = 128u32
 
 /// `CMD_OPEN_SCREEN` flag (with bit 0): allow opening over an eligible vanilla menu screen.
 pub const RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU: u16 = 64u16
@@ -90,6 +92,8 @@ pub const RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU: u16 = 64u16
 pub const RT_OPEN_SCREEN_FLAG_PAUSE: u16 = 128u16
 /// `CMD_OPEN_SCREEN` flag (with bit 0): render vanilla menu panorama/blur background.
 pub const RT_OPEN_SCREEN_FLAG_MENU_BG: u16 = 256u16
+/// `CMD_OPEN_SCREEN` flag (with bit 0 and `ALLOW_OVER_MENU`): suspend an eligible vanilla text-editor screen.
+pub const RT_OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR: u16 = 512u16
 
 priv const MAX_RETAINED_MENU_BUTTONS: u64 = 64u64
 priv const MAX_PENDING_SCREEN_ACTIONS: u64 = 128u64
@@ -1168,6 +1172,37 @@ pub fn rt_flush_pending_screen_actions(mut b: HostBridge) -> u64 needs { sys.Sys
     sent
 }
 
+// Returns true only while a client .Input or .ScreenMouse (PRESS_PRE) hook is handling a
+// left-click press (button 0) that the current mod slot has already cancelled via Core.cancel_event().
+@budget(max_heap_allocs: 0)
+priv fn rt_in_cancelled_left_click(b: HostBridge) -> bool {
+    if b.is_server_hook || (b.out_flags & wire.OUT_CANCEL_EVENT) == 0u32 {
+        return false
+    }
+    if b.active_hook_id == rt_hook_arg_to_diag_id(wire.HOOK_INPUT) {
+        let i: u64 = 0u64
+        while i < b.keybinds.active_raw_events.len() {
+            let ev: marrow.RawInputEvent = b.keybinds.active_raw_events[i]
+            if ev.kind == marrow.RAW_INPUT_MOUSE_BTN
+                && ev.action == marrow.RAW_INPUT_ACTION_PRESS
+                && ev.code == 0i32
+            {
+                return true
+            }
+            i += 1u64
+        }
+        return false
+    }
+    if b.active_hook_id == rt_hook_arg_to_diag_id(wire.HOOK_SCREEN_MOUSE) {
+        if b.current_screen_mouse_event is .Some(ev) {
+            return ev.kind == marrow.SCREEN_MOUSE_PRESS_PRE
+                && ev.button == 0i32
+                && (ev.flags & marrow.SCREEN_MOUSE_FLAG_CONSUMED) == 0u8
+        }
+    }
+    false
+}
+
 /// Opens a local `MarrowScreen` with `SCREEN_FLAG_*` options, supporting `OPEN_CONFIG` stack push
 /// and `SCREEN_FLAG_ALLOW_OVER_MENU` over eligible vanilla menu screens.
 pub fn rtw_open_local_screen_ex(
@@ -1237,18 +1272,28 @@ pub fn rtw_open_local_screen_ex(
     let allow_over_menu: bool = (flags & marrow.SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32
         || b.screen_meta.in_open_config
     let over_vanilla_menu: bool = false
+    let over_vanilla_editor: bool = false
     if shown != 0u32 || b.screen_open {
         let is_eligible_menu: bool = (shown & RT_MC_SCREEN_ALLOW_OVER_MENU) != 0u32
             && (shown & RT_MC_SCREEN_MARROW) == 0u32
             && (shown & RT_MC_SCREEN_CONTAINER) == 0u32
-        if !allow_over_menu || !is_eligible_menu {
+        let is_eligible_editor: bool = (flags & marrow.SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32
+            && (shown & RT_MC_SCREEN_ALLOW_OVER_EDITOR) != 0u32
+            && (shown & RT_MC_SCREEN_MARROW) == 0u32
+            && rt_client_session_slot_allowed(b, owner_slot)
+            && rt_in_cancelled_left_click(b)
+        if !(allow_over_menu && is_eligible_menu) && !is_eligible_editor {
             return false
         }
         over_vanilla_menu = true
+        over_vanilla_editor = is_eligible_editor && !is_eligible_menu
     }
     let cmd_flags: u16 = 1u16
     if (flags & marrow.SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32 || over_vanilla_menu {
         cmd_flags = cmd_flags | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_MENU
+    }
+    if over_vanilla_editor {
+        cmd_flags = cmd_flags | RT_OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR
     }
     if (flags & marrow.SCREEN_FLAG_PAUSE) != 0u32 {
         cmd_flags = cmd_flags | RT_OPEN_SCREEN_FLAG_PAUSE

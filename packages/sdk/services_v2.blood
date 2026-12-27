@@ -2298,7 +2298,12 @@ pub shareable service Ui {
     fn menu_item_creative_order(mut out: [u32]) -> u32
     /// Opens a local client-only `MarrowScreen` with `SCREEN_FLAG_*` options (for example opening
     /// over `TitleScreen`/`PauseScreen`/`OptionsScreen`, pausing singleplayer, and drawing the
-    /// vanilla menu panorama/blur background). Works both when `mc.level == null` and in-world.
+    /// vanilla menu panorama/blur background). With `SCREEN_FLAG_ALLOW_OVER_MENU`, a locally
+    /// installed mod may also open over a plain `ChatScreen`, `AbstractSignEditScreen`,
+    /// `BookEditScreen`, or `AnvilScreen` strictly inside `.Input` or `.ScreenMouse`
+    /// (`SCREEN_MOUSE_PRESS_PRE`) for a left-click press (`button == 0`) after calling
+    /// `Core.cancel_event()`; closing the mod screen restores the suspended editor without firing
+    /// `removed()` or resetting its text/caret. Works both when `mc.level == null` and in-world.
     fn open_local_screen_ex(screen_id: u16, flags: u32) -> bool
     /// Returns the active `ScreenLifecycleEvent` while inside `HOOK_SCREEN_LIFECYCLE`, or `.None`.
     fn screen_event() -> Option<ScreenLifecycleEvent>

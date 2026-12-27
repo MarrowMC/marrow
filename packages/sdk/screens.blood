@@ -60,7 +60,12 @@ pub const SCREEN_EV_EXACT_CLASS: u32 = 1u32 << 3u32
 /// `ScreenLifecycleEvent.flags`: on `SCREEN_EVENT_RECIPE_BOOK_TOGGLE`, the recipe book was visible before the toggle.
 pub const SCREEN_EV_RECIPE_BOOK_OPEN: u32 = 1u32 << 4u32
 
-/// `Ui.open_local_screen_ex` flag: allow opening over `TitleScreen`, `PauseScreen`, `OptionsScreen`, or `ControlsScreen`.
+/// `Ui.open_local_screen_ex` flag: allow opening over `TitleScreen`, `PauseScreen`, `OptionsScreen`,
+/// `ControlsScreen`, or `CreateWorldScreen`. Also allows a locally installed mod to suspend a
+/// plain `ChatScreen`, `AbstractSignEditScreen`, `BookEditScreen`, or `AnvilScreen` strictly inside
+/// `.Input` or `.ScreenMouse` (`SCREEN_MOUSE_PRESS_PRE`) for a left-click press (`button == 0`)
+/// after calling `Core.cancel_event()`; closing the mod screen restores the editor with its text,
+/// caret, and live menu.
 pub const SCREEN_FLAG_ALLOW_OVER_MENU: u32 = 1u32 << 0u32
 /// `Ui.open_local_screen_ex` flag: pause singleplayer while the `MarrowScreen` is open.
 pub const SCREEN_FLAG_PAUSE: u32 = 1u32 << 1u32

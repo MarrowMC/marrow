@@ -1787,12 +1787,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 if (!MarrowScreen.isInstance(prev)) {
                     boolean wasGrabbed = mc.mouseHandler != null && mc.mouseHandler.isMouseGrabbed();
                     boolean allowOver = (flags & HostCoreRuntime.OPEN_SCREEN_FLAG_ALLOW_OVER_MENU) != 0;
+                    boolean allowOverEditor = (flags & HostCoreRuntime.OPEN_SCREEN_FLAG_ALLOW_OVER_EDITOR) != 0;
                     boolean pauses = (flags & HostCoreRuntime.OPEN_SCREEN_FLAG_PAUSE) != 0;
                     boolean menuBg = (flags & HostCoreRuntime.OPEN_SCREEN_FLAG_MENU_BG) != 0;
-                    Screen parent = (allowOver || mc.level == null) && Mc264ScreenHooks.isAllowOverMenuScreen(prev)
-                        ? prev : null;
+                    boolean overMenu = (allowOver || mc.level == null) && Mc264ScreenHooks.isAllowOverMenuScreen(prev);
+                    boolean overEditor = !overMenu && allowOver && allowOverEditor
+                        && Mc264ScreenHooks.isAllowOverEditorScreen(prev);
+                    Screen parent = (overMenu || overEditor) ? prev : null;
                     if (prev != null && allowOver && parent == null) {
-                        // Never hijack DeathScreen, ConfirmLinkScreen, or ChatScreen.
+                        // Never hijack DeathScreen, ConfirmLinkScreen, or an unapproved editor screen.
                         marrowScreenOpen = false;
                         activeMarrowScreenId = 0;
                         syncScreenOpenFlag(mc);
@@ -1802,7 +1805,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         mc.textInputManager().onTextInputFocusChange(this, false);
                     }
                     textInputOwned = false;
-                    MarrowScreen.open(mc, this, parent, pauses, menuBg);
+                    MarrowScreen.open(mc, this, parent, pauses, menuBg, overEditor);
                     if (wasGrabbed && prev == null) {
                         Window win = mc.getWindow();
                         if (win != null && win.getScreenWidth() > 0 && win.getScreenHeight() > 0) {
@@ -2030,8 +2033,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     screenButton(screen, HostCoreRuntime.OPEN_SCREEN_FLAG_RESPAWN) != null,
                     screenButton(screen, HostCoreRuntime.OPEN_SCREEN_FLAG_LEAVE_BED) != null)
                 : 0;
-            int extraBits = (onClientThread && vanillaOpen && !marrowOpen && Mc264ScreenHooks.isAllowOverMenuScreen(screen))
-                ? HostCoreRuntime.MC_SCREEN_ALLOW_OVER_MENU : 0;
+            int extraBits = 0;
+            if (onClientThread && vanillaOpen && !marrowOpen) {
+                if (Mc264ScreenHooks.isAllowOverMenuScreen(screen)) {
+                    extraBits |= HostCoreRuntime.MC_SCREEN_ALLOW_OVER_MENU;
+                }
+                if (Mc264ScreenHooks.isAllowOverEditorScreen(screen)) {
+                    extraBits |= HostCoreRuntime.MC_SCREEN_ALLOW_OVER_EDITOR;
+                }
+            }
             if (marrowOpen && suspendedForVanillaChild) {
                 extraBits |= HostCoreRuntime.MC_SCREEN_MARROW_SUSPENDED;
             }
@@ -13658,6 +13668,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264BlockAppearance.onClientLevelChanged(ad, newLevel);
             Mc264BlockOps.clearClientRenderStacks();
             Mc264BlockOpsClient.onClientLevelChanged(mc, newLevel);
+            MarrowScreen.clearSuspendedEditorParent(mc);
             ad.runtime.clearHudCaptureMouse();
         }
         if (newLevel == null) {

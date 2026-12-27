@@ -7935,7 +7935,13 @@ public final class Mc264Hooks {
         java.lang.constant.ClassDesc cdHooks = java.lang.constant.ClassDesc.ofInternalName(SCREEN_HOOKS);
         java.lang.constant.MethodTypeDesc mtd = java.lang.constant.MethodTypeDesc.ofDescriptor(
             "(Lnet/minecraft/client/gui/Gui;Lnet/minecraft/client/gui/screens/Screen;)Lnet/minecraft/client/gui/screens/Screen;");
-        return cf.transformClass(model, java.lang.classfile.ClassTransform.transformingMethodBodies(
+        java.lang.constant.MethodTypeDesc mtdRemoved = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/gui/screens/Screen;)V");
+        java.lang.constant.MethodTypeDesc mtdInit = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/gui/screens/Screen;II)V");
+        int[] removedHits = new int[1];
+        int[] initHits = new int[1];
+        byte[] out = cf.transformClass(model, java.lang.classfile.ClassTransform.transformingMethodBodies(
             mm -> "setScreen".equals(mm.methodName().stringValue()) && desc.equals(mm.methodType().stringValue()),
             new java.lang.classfile.CodeTransform() {
                 @Override
@@ -7945,9 +7951,30 @@ public final class Mc264Hooks {
 
                 @Override
                 public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                        && CLS_SCREEN.equals(ii.owner().asInternalName())) {
+                        String name = ii.name().stringValue();
+                        String idesc = ii.typeSymbol().descriptorString();
+                        if ("removed".equals(name) && "()V".equals(idesc)) {
+                            removedHits[0]++;
+                            cb.invokestatic(cdHooks, "invokeScreenRemoved", mtdRemoved);
+                            return;
+                        }
+                        if ("init".equals(name) && "(II)V".equals(idesc)) {
+                            initHits[0]++;
+                            cb.invokestatic(cdHooks, "invokeScreenInit", mtdInit);
+                            return;
+                        }
+                    }
                     cb.with(ce);
                 }
             }));
+        if (removedHits[0] != 1 || initHits[0] != 1) {
+            throw new IllegalArgumentException(
+                "Gui.setScreen(Screen) removed/init redirect mismatch: removed="
+                    + removedHits[0] + " init=" + initHits[0]);
+        }
+        return out;
     }
 
     /** Implements {@link ScreenAccess} on {@code Screen} with zero reflection. */
