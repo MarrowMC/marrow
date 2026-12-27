@@ -2376,10 +2376,10 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         return new org.joml.Vector2i(nx, ny);
     }
 
-    private static final Identifier DEFAULT_TOOLTIP_BG_SPRITE =
-        Identifier.withDefaultNamespace("tooltip/background");
-    private static final Identifier DEFAULT_TOOLTIP_FRAME_SPRITE =
-        Identifier.withDefaultNamespace("tooltip/frame");
+    private static final class DefaultTooltipSprites {
+        static final Identifier BG = Identifier.withDefaultNamespace("tooltip/background");
+        static final Identifier FRAME = Identifier.withDefaultNamespace("tooltip/frame");
+    }
 
     private static void drawColoredTooltipBackground(
         GuiGraphicsExtractor g,
@@ -2409,7 +2409,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             g.fillGradient(i + k, j, i + k + 1, j + l, bgT, bgB);
         } else {
             Identifier bgSprite = style == null
-                ? DEFAULT_TOOLTIP_BG_SPRITE
+                ? DefaultTooltipSprites.BG
                 : style.withPath(p -> "tooltip/" + p + "_background");
             g.blitSprite(GuiPipeline.TEXTURED, bgSprite, sx, sy, sw, sh);
         }
@@ -2425,7 +2425,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             }
         } else {
             Identifier frameSprite = style == null
-                ? DEFAULT_TOOLTIP_FRAME_SPRITE
+                ? DefaultTooltipSprites.FRAME
                 : style.withPath(p -> "tooltip/" + p + "_frame");
             g.blitSprite(GuiPipeline.TEXTURED, frameSprite, sx, sy, sw, sh);
         }
