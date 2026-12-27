@@ -729,6 +729,8 @@ public final class HostCoreRuntime {
     public static final int EXT_HOOK_ID_ITEM_PICKUP_TAKEN = 20;
     /** 1-based extended hook ID for client-side {@code .ClientItemPickup} ({@code on_client_item_pickup}). */
     public static final int EXT_HOOK_ID_CLIENT_ITEM_PICKUP = 21;
+    /** 1-based extended hook ID for server-side {@code .InventoryAdd} ({@code on_inventory_add}). */
+    public static final int EXT_HOOK_ID_INVENTORY_ADD = 24;
     /** Little-endian {@code "MPT1"} magic for {@code .ItemPickupTaken} and {@code .ClientItemPickup} mailbox payloads (48 B). */
     public static final int ITEM_PICKUP_TAKEN_MAGIC = 0x3154_504D;
     /** Wire format version for {@code MPT1} mailbox payloads. */
@@ -8112,7 +8114,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_EFFECT_APPLY
             || id == EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED
             || id == EXT_HOOK_ID_ITEM_PICKUP_TAKEN
-            || id == EXT_HOOK_ID_PLAYER_SLEEP;
+            || id == EXT_HOOK_ID_PLAYER_SLEEP
+            || id == EXT_HOOK_ID_INVENTORY_ADD;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10236,18 +10239,48 @@ public final class HostCoreRuntime {
         int kind, int playerId, long playerActorId, int dim, long entityId,
         long itemHash, int metaId, int count, double x, double y, double z
     ) {
-        if (count <= 0 || itemHash == 0L || shutdownDone || !initialized
-            || !hasActiveExtHook(EXT_HOOK_ID_ITEM_PICKUP)) {
+        return dispatchItemPickupMailbox(
+            EXT_HOOK_ID_ITEM_PICKUP, "EXT_HOOK_ITEM_PICKUP",
+            kind, playerId, playerActorId, dim, entityId, itemHash, metaId, count, x, y, z);
+    }
+
+    /**
+     * Dispatches the opt-in server-side {@code .InventoryAdd} extended hook
+     * ({@link #EXT_HOOK_ID_INVENTORY_ADD}, {@code MIP1}, 72 B, {@link CombatEntityCodec#PICKUP_KIND_ADDED})
+     * at the head of {@code Inventory.add(int, ItemStack)} outside item and arrow pickup.
+     * Returns the clamped number of items consumed directly by mods ({@code 0..count});
+     * {@code Core.cancel_event()} is ignored, matching {@link #dispatchItemPickup}.
+     */
+    public int dispatchInventoryAdd(
+        int playerId, long playerActorId, int dim,
+        long itemHash, int metaId, int count, double x, double y, double z
+    ) {
+        if (metaId == ComponentInternBridge.META_ID_INVALID) {
             return 0;
         }
-        if (skipIfInNativeDispatch("EXT_HOOK_ITEM_PICKUP", EXT_HOOK_ACTIVE_BIT)) {
+        return dispatchItemPickupMailbox(
+            EXT_HOOK_ID_INVENTORY_ADD, "EXT_HOOK_INVENTORY_ADD",
+            CombatEntityCodec.PICKUP_KIND_ADDED, playerId, playerActorId, dim, 0L,
+            itemHash, metaId, count, x, y, z);
+    }
+
+    private int dispatchItemPickupMailbox(
+        int extHookId, String reentryTag,
+        int kind, int playerId, long playerActorId, int dim, long entityId,
+        long itemHash, int metaId, int count, double x, double y, double z
+    ) {
+        if (count <= 0 || itemHash == 0L || shutdownDone || !initialized
+            || !hasActiveExtHook(extHookId)) {
+            return 0;
+        }
+        if (skipIfInNativeDispatch(reentryTag, EXT_HOOK_ACTIVE_BIT)) {
             return 0;
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int consumed = 0;
         synchronized (eventContextLock) {
             OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ITEM_PICKUP)) {
+            if (frame == null || shutdownDone || !hasActiveExtHook(extHookId)) {
                 return 0;
             }
             long[] saved = new long[9];
@@ -10268,7 +10301,7 @@ public final class HostCoreRuntime {
                 frame.putDouble(base + 56L, Double.isFinite(z) ? z : 0.0d);
                 frame.putInt(base + 64L, 0);
                 frame.putInt(base + 68L, 0);
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ITEM_PICKUP));
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(extHookId));
                 if (out >= 0) {
                     long raw = Integer.toUnsignedLong(frame.getInt(base + 64L));
                     consumed = (int) Math.min(raw, (long) count);

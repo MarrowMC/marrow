@@ -125,6 +125,7 @@ public final class CombatEntityCodec {
 
     public static final int PICKUP_KIND_ITEM_ENTITY = 0;
     public static final int PICKUP_KIND_ARROW = 1;
+    public static final int PICKUP_KIND_ADDED = 2;
     public static final int ANVIL_SET_RESULT_REQ_BYTES = 24;
     public static final int PLAYER_USE_STATE_BYTES = 20;
     public static final int POTION_INFO_BYTES = 32;

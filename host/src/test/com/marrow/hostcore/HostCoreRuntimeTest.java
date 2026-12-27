@@ -130,6 +130,7 @@ public final class HostCoreRuntimeTest {
             testIssue1290ItemPickupTakenDispatch(tmp);
             testIssue1340ClientEntityInteractDispatch(tmp);
             testIssue1348PlayerSleepDispatch(tmp);
+            testIssue1322InventoryAddDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -19351,6 +19352,87 @@ public final class HostCoreRuntimeTest {
         }
         checkEq("", dbe.configs.get(HostCoreRuntime.CFG_EXT_HOOKS_MASK_REGION), "i1320: extHooksMaskRegion cleared on shutdown");
         checkEq(0L, drt.activeExtHooksMask(), "i1320: activeExtHooksMask cleared on shutdown");
+    }
+
+    private static void testIssue1322InventoryAddDispatch(Path tmp) throws Exception {
+        checkEq(24, HostCoreRuntime.EXT_HOOK_ID_INVENTORY_ADD, "i1322: ext hook id 24");
+        checkEq(1L << 23, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_INVENTORY_ADD), "i1322: bit 23");
+        checkEq(2, CombatEntityCodec.PICKUP_KIND_ADDED, "i1322: PICKUP_KIND_ADDED == 2");
+        final long iadWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_INVENTORY_ADD;
+        final long preWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP;
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1322-rt")), HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            check(rt.init(0L), "i1322: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+
+            // Unsubscribed and .ItemPickup-only both skip dispatchInventoryAdd.
+            checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0x1122L, 0, 10, 1, 64, 2), "i1322: unsub skipped");
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L,
+                HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP));
+            rt.syncHooksMask();
+            checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0x1122L, 0, 10, 1, 64, 2), "i1322: pickup-only skipped");
+            checkEq(before, be.dispatchedHooks.size(), "i1322: zero dispatches before subscribing");
+
+            // Subscribe .InventoryAdd; invalid args still skipped.
+            rt.extHooksMaskRegion().storeLongRelease(0L,
+                HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_INVENTORY_ADD));
+            rt.syncHooksMask();
+            checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0x1122L, 0, 0, 1, 64, 2), "i1322: count 0");
+            checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0x1122L, 0, -5, 1, 64, 2), "i1322: count < 0");
+            checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0L, 0, 5, 1, 64, 2), "i1322: hash 0");
+            checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0x1122L, ComponentInternBridge.META_ID_INVALID, 5, 1, 64, 2),
+                "i1322: invalid meta");
+            checkEq(0, rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 5, 1, 64, 2),
+                "i1322: iad-only does not arm .ItemPickup");
+            checkEq(before, be.dispatchedHooks.size(), "i1322: invalid/other skipped");
+
+            for (int i = 0; i < 9; i++) {
+                frame.putLong(base + i * 8L, 0x5500_0000_0000_0000L | i);
+            }
+            AtomicInteger seen = new AtomicInteger();
+            AtomicInteger preSeen = new AtomicInteger();
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb == preWord) preSeen.incrementAndGet();
+                if (hb == iadWord) {
+                    seen.incrementAndGet();
+                    checkEq(HostCoreRuntime.ITEM_PICKUP_MAGIC, frame.getInt(base), "i1322: MIP1 magic");
+                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1322: MIP1 ver");
+                    checkEq(CombatEntityCodec.PICKUP_KIND_ADDED, frame.getByte(base + 6L) & 0xFF, "i1322: kind==2");
+                    checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1322: pad==0");
+                    checkEq(7, frame.getInt(base + 8L), "i1322: playerId");
+                    checkEq(-1, frame.getInt(base + 12L), "i1322: dim");
+                    checkEq(0L, frame.getLong(base + 16L), "i1322: entity==0");
+                    checkEq(0x0123_4567_89AB_CDEFL, frame.getLong(base + 24L), "i1322: itemHash");
+                    checkEq(42, frame.getInt(base + 32L), "i1322: metaId");
+                    checkEq(16, frame.getInt(base + 36L), "i1322: count");
+                    checkEq(0, frame.getInt(base + 64L), "i1322: consumed init 0");
+                    checkEq(0, frame.getInt(base + 68L), "i1322: reserved 0");
+                    // Re-entrant call while in native dispatch is skipped.
+                    checkEq(0, rt.dispatchInventoryAdd(7, 7L, 0, 0x1122L, 0, 4, 0, 64, 0), "i1322: reentry skipped");
+                    // Over-large consumed (999) is clamped to count (16); OUT_CANCEL_EVENT is ignored.
+                    frame.putInt(base + 64L, 999);
+                    return HostAbi.OUT_CANCEL_EVENT;
+                }
+                return 0L;
+            };
+            int c = rt.dispatchInventoryAdd(7, (1L << 32) | 7L, -1, 0x0123_4567_89AB_CDEFL, 42, 16, 1.5, 64.0, -2.5);
+            checkEq(16, c, "i1322: consumed clamped to count");
+            checkEq(1, seen.get(), "i1322: dispatched once");
+            checkEq(0, preSeen.get(), "i1322: .ItemPickup never called");
+            for (int i = 0; i < 9; i++) {
+                checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1322: mailbox restored " + i);
+            }
+        } finally {
+            rt.shutdown();
+        }
     }
 
     private static void testIssue1091BlockInteractCommittedDispatch(Path tmp) throws Exception {

@@ -1544,3 +1544,227 @@ test "rt_player_sleep_dispatch_cancel_noop_and_gates" {
         std.hot.box_put<PsDynState>(sh, move st_chk)
     }
 }
+
+@derive(Copy)
+priv struct IadSeen {
+    pub slot: u32
+    pub ext_id: u64
+    pub kind: u8
+    pub count: u32
+    pub hook_id: u16
+    pub is_server_hook: bool
+    pub has_ui_cap: bool
+    pub has_ww_cap: bool
+    pub set_consumed_ok: bool
+}
+
+priv struct IadDynState {
+    pub pre_slot: u32
+    pub iad_slot: u32
+    pub want_consume: u32
+    pub seen: Vec<IadSeen>
+}
+
+priv layer IadDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: IadDynState = std.hot.box_take<IadDynState>(sh)
+        let pre_s: u32 = st0.pre_slot
+        let iad_s: u32 = st0.iad_slot
+        let want: u32 = st0.want_consume
+        std.hot.box_put<IadDynState>(sh, move st0)
+
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == pre_s {
+                wire.EXT_HOOK_ITEM_PICKUP
+            } else if slot == iad_s {
+                wire.EXT_HOOK_INVENTORY_ADD
+            } else {
+                0u64
+            }
+            if a0 == 4u64 {
+                return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
+            }
+            if a0 == 5u64 {
+                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+            }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK {
+            return 0i64
+        }
+        let raw: [u8; 72] = [0u8; 72]
+        sys.SysC.msys_mem_copy(a0, mut raw)
+        let (k, cnt): (u8, u32) = match marrow.decode_item_pickup_event(raw) {
+            .Some(ev) => (ev.kind, ev.count),
+            .None => (255u8, 0u32),
+        }
+        let vctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000_0000u64,
+            host_ctx: 0u64,
+            mod_slot: slot,
+            granted_caps: abi_vtable.SVC_ALL_MASK,
+        }
+        let in_s: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_s: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(in_s)
+        defer RtC.mrt_free(out_s)
+        let (hid, sc_ok): (u16, bool) = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.BmodCoreLayer(vctx), marrow.BmodWorldWriteLayer(vctx) } {
+                let e: marrow.EventContext = marrow.Core.event_context()
+                let ok: bool = marrow.WorldWrite.item_pickup_set_consumed(want)
+                (e.hook_id, ok)
+            }
+        }
+        let caps: u64 = RtC.mrt_slot_caps_get(slot)
+        let bh: u64 = bridge_handle()
+        let b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let is_srv: bool = b.is_server_hook
+        rt_slot_put<HostBridge>(bh, move b)
+
+        let st1: IadDynState = std.hot.box_take<IadDynState>(sh)
+        st1.seen.push(IadSeen {
+            slot,
+            ext_id: a1 & wire.EXT_HOOK_ID_MASK,
+            kind: k,
+            count: cnt,
+            hook_id: hid,
+            is_server_hook: is_srv,
+            has_ui_cap: (caps & abi_vtable.SVC_BIT_UI) != 0u64,
+            has_ww_cap: (caps & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64,
+            set_consumed_ok: sc_ok,
+        })
+        std.hot.box_put<IadDynState>(sh, move st1)
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "rt_inventory_add_dispatch_consume_and_gates" {
+    assert marrow.HOOK_ID_INVENTORY_ADD == 1024u16
+    assert wire.ABI_SCHEMA_HASH == wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+
+        let pre_s: u32 = BUILTIN_MOD_COUNT
+        let iad_s: u32 = BUILTIN_MOD_COUNT + 1u32
+        let sh: u64 = std.hot.box_new<IadDynState>(IadDynState {
+            pre_slot: pre_s,
+            iad_slot: iad_s,
+            want_consume: 99u32,
+            seen: Vec.new<IadSeen>(),
+        })
+
+        // Load-time validation requires .WorldWrite for .InventoryAdd.
+        let ok_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "ok", caps_mask: manifest.CAP_WORLD_WRITE, hooks_mask: 0u64 },
+        ]
+        let bad_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "bad", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 },
+        ]
+        provide { IadDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(iad_s, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(iad_s, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+        }
+
+        let pre_word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_ITEM_PICKUP.to_u64()
+        let iad_word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_INVENTORY_ADD.to_u64()
+
+        RtC.mrt_slot_caps_set(pre_s, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(iad_s, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(pre_s, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(iad_s, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (iad_s + 1u32).to_u64())
+        c0.mod_count = iad_s + 1u32
+        test_mount_module(mut c0, pre_s, 0u64)
+        test_mount_module(mut c0, iad_s, 0u64)
+        provide { IadDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, pre_s, 1u32, pre_s, ok_sib)
+            apply_slot_run_job_features(mut c0.loader, iad_s, 1u32, iad_s, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[pre_s.to_u64()] = true
+        c0.agent.mod_enabled[iad_s.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        c0.active_caps_mask = wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE
+        write_core_active_masks(c0, f_addr)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == (wire.EXT_HOOK_ITEM_PICKUP | wire.EXT_HOOK_INVENTORY_ADD)
+
+        let ev: marrow.ItemPickupEvent = marrow.ItemPickupEvent {
+            kind: marrow.PICKUP_KIND_ADDED,
+            player_id: 12u32,
+            dim: 0i32,
+            entity: ai.EntityId { bits: 0u64 },
+            item_hash: 0xDEAD_BEEF_1234_5678u64,
+            meta_id: 3u32,
+            count: 24u32,
+            pos: marrow.Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 },
+        }
+        let mip: [u8; 72] = [0u8; 72]
+        assert marrow.encode_item_pickup_event(mut mip, ev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mip)
+
+        // Dispatching .InventoryAdd runs only iad_s (never pre_s) and clamps set_consumed(99) to 24.
+        provide { IadDyn(sh) } {
+            assert rt_dispatch_inner(f_addr, iad_word) == 0u32
+        }
+        assert raw_read_u32(f_addr + wire.HF_COMBAT_LOOT_MAILBOX + 64u64) == 24u32
+
+        // Cross-kind payloads are rejected: PICKUP_KIND_ADDED on .ItemPickup, PICKUP_KIND_ITEM_ENTITY on .InventoryAdd.
+        provide { IadDyn(sh) } {
+            assert rt_dispatch_inner(f_addr, pre_word) == 0u32
+        }
+        let ie_mip: [u8; 72] = mip
+        ie_mip[6u64] = marrow.PICKUP_KIND_ITEM_ENTITY
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, ie_mip)
+        provide { IadDyn(sh) } {
+            assert rt_dispatch_inner(f_addr, iad_word) == 0u32
+        }
+
+        let st_chk: IadDynState = std.hot.box_take<IadDynState>(sh)
+        assert st_chk.seen.len() == 1u64
+        assert st_chk.seen[0u64].slot == iad_s && st_chk.seen[0u64].ext_id == 24u64
+        assert st_chk.seen[0u64].kind == marrow.PICKUP_KIND_ADDED && st_chk.seen[0u64].count == 24u32
+        assert st_chk.seen[0u64].hook_id == marrow.HOOK_ID_INVENTORY_ADD
+        assert st_chk.seen[0u64].is_server_hook && !st_chk.seen[0u64].has_ui_cap && st_chk.seen[0u64].has_ww_cap
+        assert st_chk.seen[0u64].set_consumed_ok
+        std.hot.box_put<IadDynState>(sh, move st_chk)
+    }
+}

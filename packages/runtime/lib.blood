@@ -8477,7 +8477,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         }
     } else if ext_id == wire.EXT_HOOK_ID_ITEM_PICKUP {
         match marrow.decode_item_pickup_event(mbox) {
-            .Some(ev) => .Some(marrow.item_pickup_event_context(ev)),
+            .Some(ev) => if ev.kind <= marrow.PICKUP_KIND_ARROW { .Some(marrow.item_pickup_event_context(ev)) } else { .None },
             .None => .None,
         }
     } else if ext_id == wire.EXT_HOOK_ID_ANVIL_EVAL {
@@ -8538,6 +8538,11 @@ priv fn rt_dispatch_ext_hook_with_core(
     } else if ext_id == wire.EXT_HOOK_ID_PLAYER_SLEEP {
         match marrow.decode_player_sleep_event(mbox) {
             .Some(ev) => .Some(marrow.player_sleep_event_context(ev)),
+            .None => .None,
+        }
+    } else if ext_id == wire.EXT_HOOK_ID_INVENTORY_ADD {
+        match marrow.decode_item_pickup_event(mbox) {
+            .Some(ev) => if ev.kind == marrow.PICKUP_KIND_ADDED { .Some(marrow.inventory_add_event_context(ev)) } else { .None },
             .None => .None,
         }
     } else {

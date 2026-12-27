@@ -7,8 +7,10 @@ namespace marrow
 pub const PICKUP_KIND_ITEM_ENTITY: u8 = 0u8
 /// `ItemPickupEvent.kind`: `AbstractArrow.playerTouch` (after in-ground/no-physics/shake checks).
 pub const PICKUP_KIND_ARROW: u8 = 1u8
+/// `ItemPickupEvent.kind`: non-pickup `Inventory.add(int, ItemStack)` (dispatched only to `.InventoryAdd`).
+pub const PICKUP_KIND_ADDED: u8 = 2u8
 /// Highest valid `PICKUP_KIND_*` value.
-pub const PICKUP_KIND_MAX: u8 = 1u8
+pub const PICKUP_KIND_MAX: u8 = 2u8
 
 /// Maximum UTF-8 byte length of `AnvilEvalEvent.rename_bytes` (`128`).
 pub const ANVIL_RENAME_MAX_BYTES: u64 = 128u64
@@ -30,20 +32,32 @@ pub const POTION_FLAG_BENEFICIAL: u32 = 1u32 << 2u32
 /// `PotionInfo.flags` bit 3: `Potion.hasInstantEffects() == true`.
 pub const POTION_FLAG_INSTANT: u32 = 1u32 << 3u32
 
-/// Typed server-side event passed to `pub fn on_item_pickup(ev: marrow.ItemPickupEvent)`.
+/// Typed server-side event passed to `pub fn on_item_pickup(ev: marrow.ItemPickupEvent)` and
+/// `pub fn on_inventory_add(ev: marrow.ItemPickupEvent)`.
 ///
-/// Call `WorldWrite.item_pickup_set_consumed(n)` (`1..=ev.count`) to absorb items directly
-/// (for example into a quiver or a matching throwing-weapon stack); the host shrinks or
-/// discards the entity and plays the standard `Player.take` pickup sound/animation.
+/// Call `WorldWrite.item_pickup_set_consumed(n)` (`1..=ev.count`, clamped by the runtime and host)
+/// to absorb items directly (for example into a shulker box, backpack, or quiver). On `.ItemPickup`,
+/// the host shrinks or discards the entity, plays the standard `Player.take` pickup sound/animation,
+/// and triggers `minecraft:inventory_changed` for the consumed copy. On `.InventoryAdd`, the host
+/// shrinks the incoming stack, triggers `minecraft:inventory_changed` for the consumed copy, returns
+/// `true` immediately when emptied, and otherwise lets vanilla `Inventory.add` insert the remainder.
+/// On both hooks, `Core.cancel_event()` is ignored; use `item_pickup_set_consumed` to absorb items.
+///
+/// `.InventoryAdd` covers server-thread `Inventory.add(int, ItemStack)` callers outside
+/// `ItemEntity.playerTouch` and `AbstractArrow.playerTouch` (such as `/give`,
+/// `ItemUtils.createFilledResult` when the input stack stays non-empty or in Creative, and
+/// `Inventory.placeItemBackInInventory` when a slot has room). Shift-clicking a villager trade
+/// (`MerchantMenu.quickMoveStack`) uses `AbstractContainerMenu.moveItemStackTo` rather than
+/// `Inventory.add`, and `WorldWrite.player_give` bypasses `Inventory.add`, so neither fires it.
 @derive(Copy)
 pub struct ItemPickupEvent {
-    /// `PICKUP_KIND_ITEM_ENTITY` (`0`) or `PICKUP_KIND_ARROW` (`1`).
+    /// `PICKUP_KIND_ITEM_ENTITY` (`0`), `PICKUP_KIND_ARROW` (`1`), or `PICKUP_KIND_ADDED` (`2`, `.InventoryAdd` only).
     pub kind: u8
-    /// Picking-up player's numeric entity ID.
+    /// Receiving player's numeric entity ID.
     pub player_id: u32
     /// Dimension ID.
     pub dim: i32
-    /// Picked-up `ItemEntity` or `AbstractArrow` entity ID.
+    /// Picked-up `ItemEntity` or `AbstractArrow` entity ID (`0` / null on `.InventoryAdd`).
     pub entity: ai.EntityId
     /// `xxh64("ns:path", 0)` of the stack's item.
     pub item_hash: u64
@@ -51,7 +65,7 @@ pub struct ItemPickupEvent {
     pub meta_id: u32
     /// Available stack count (`1` for arrows).
     pub count: u32
-    /// Entity world position.
+    /// Entity world position (or the player's position on `.InventoryAdd`).
     pub pos: Vec3d
 }
 
@@ -120,6 +134,40 @@ pub fn item_pickup_event_context(ev: ItemPickupEvent) -> EventContext {
     ctx.item_hash = ev.item_hash
     ctx.block_hash = ev.entity.bits
     ctx
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_inventory_add` runs.
+@budget(max_heap_allocs: 0)
+pub fn inventory_add_event_context(ev: ItemPickupEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_INVENTORY_ADD
+    ctx.dim = ev.dim
+    ctx.player_id = ev.player_id
+    ctx.flags = ev.kind.to_u32()
+    ctx.item_hash = ev.item_hash
+    ctx.block_hash = ev.entity.bits
+    ctx
+}
+
+/// Installs a simulated `.InventoryAdd` `EventContext` on `SimHost`, clears `event_cancelled`,
+/// and resets `sim_last_pickup_consumed` to `0`.
+pub fn sim_raise_inventory_add(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: ItemPickupEvent,
+) {
+    let next_ev: EventContext = inventory_add_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+        st.entity_combat.last_pickup_consumed = 0u32
+    })
+}
+
+/// Returns the last count passed to `WorldWrite.item_pickup_set_consumed` on `SimHost`.
+pub fn sim_last_pickup_consumed(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| {
+        st.entity_combat.last_pickup_consumed
+    })
 }
 
 /// `ItemPickupTakenEvent.flags` bit 0: on `.ClientItemPickup`, the collecting player is the local

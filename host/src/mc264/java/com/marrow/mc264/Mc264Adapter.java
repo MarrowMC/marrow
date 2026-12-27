@@ -6327,7 +6327,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
-    private static boolean isOnServerThread(Level level) {
+    static boolean isOnServerThread(Level level) {
         if (!(level instanceof ServerLevel sl)) {
             return false;
         }

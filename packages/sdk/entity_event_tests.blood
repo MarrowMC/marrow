@@ -673,3 +673,76 @@ test "issue_1348_player_sleep_msp1_codec_and_sim_host_parity" {
     }
     assert !sim_event_cancelled(sim)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1322_mip1_added_zero_alloc_probe() -> bool {
+    let ev: ItemPickupEvent = ItemPickupEvent {
+        kind: PICKUP_KIND_ADDED
+        player_id: 19u32
+        dim: -1i32
+        entity: ai.EntityId { bits: 0u64 }
+        item_hash: 0x0123_4567_89AB_CDEFu64
+        meta_id: 11u32
+        count: 64u32
+        pos: Vec3d { x: 10.5f64, y: 64.0f64, z: -20.25f64 }
+    }
+    let buf: [u8; 72] = [0xAAu8; 72]
+    if !encode_item_pickup_event(mut buf, ev) { return false }
+    let .Some(dec) = decode_item_pickup_event(buf) else { return false }
+    if dec.kind != PICKUP_KIND_ADDED || dec.player_id != 19u32 || dec.dim != -1i32
+        || dec.entity.bits != 0u64 || dec.item_hash != ev.item_hash
+        || dec.meta_id != 11u32 || dec.count != 64u32
+        || dec.pos.x != 10.5f64 || dec.pos.y != 64.0f64 || dec.pos.z != -20.25f64
+    {
+        return false
+    }
+    let ctx: EventContext = inventory_add_event_context(dec)
+    ctx.hook_id == HOOK_ID_INVENTORY_ADD
+        && ctx.player_id == 19u32
+        && ctx.dim == -1i32
+        && ctx.flags == PICKUP_KIND_ADDED.to_u32()
+        && ctx.item_hash == ev.item_hash
+        && ctx.block_hash == 0u64
+}
+
+test "issue_1322_inventory_add_mip1_codec_and_sim_host_parity" {
+    assert PICKUP_KIND_ITEM_ENTITY == 0u8
+    assert PICKUP_KIND_ARROW == 1u8
+    assert PICKUP_KIND_ADDED == 2u8
+    assert PICKUP_KIND_MAX == 2u8
+    assert HOOK_ID_INVENTORY_ADD == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_INVENTORY_ADD.to_u16()
+    assert HOOK_ID_INVENTORY_ADD == 1024u16
+    assert i1322_mip1_added_zero_alloc_probe()
+
+    let base: ItemPickupEvent = ItemPickupEvent {
+        kind: PICKUP_KIND_ADDED
+        player_id: 7u32
+        dim: 0i32
+        entity: ai.EntityId { bits: 0u64 }
+        item_hash: std.hash.xxh64("minecraft:dirt", 0u64)
+        meta_id: 0u32
+        count: 64u32
+        pos: Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 }
+    }
+    let buf: [u8; 72] = [0u8; 72]
+    assert !encode_item_pickup_event(mut buf, ItemPickupEvent { kind: 3u8, ..base })
+    assert encode_item_pickup_event(mut buf, base)
+    buf[6u64] = 3u8
+    assert decode_item_pickup_event(buf).is_none()
+
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    provide { SimHost(sim) } {
+        assert WorldWrite.item_pickup_set_consumed(9u32)
+    }
+    assert sim_last_pickup_consumed(sim) == 9u32
+    sim_set_event_cancelled(sim, true)
+    sim_raise_inventory_add(sim, base)
+    assert !sim_event_cancelled(sim)
+    assert sim_last_pickup_consumed(sim) == 0u32
+    provide { SimHost(sim) } {
+        assert Core.event_context() == inventory_add_event_context(base)
+        assert WorldWrite.item_pickup_set_consumed(40u32)
+    }
+    assert sim_last_pickup_consumed(sim) == 40u32
+}

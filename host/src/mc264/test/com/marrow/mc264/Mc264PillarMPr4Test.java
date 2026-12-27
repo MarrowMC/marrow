@@ -186,6 +186,9 @@ public final class Mc264PillarMPr4Test {
         // 11. Issue #1321: bytecode contract for CriteriaTriggers.INVENTORY_CHANGED on consumed pickups.
         testIssue1321InventoryChangedBytecode();
 
+        // 12. Issue #1322: bytecode contract and guards for .InventoryAdd.
+        testIssue1322InventoryAddBytecode();
+
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarMPr4Test] PASS (" + checks + " checks, including bootstrap)");
@@ -369,6 +372,39 @@ public final class Mc264PillarMPr4Test {
         Mc264PickupAnvil.triggerInventoryChangedForConsumed(null, null);
     }
 
+    private static void testIssue1322InventoryAddBytecode() throws Exception {
+        check(HostCoreRuntime.EXT_HOOK_ID_INVENTORY_ADD == 24, "i1322: EXT_HOOK_ID_INVENTORY_ADD == 24");
+        check(CombatEntityCodec.PICKUP_KIND_ADDED == 2, "i1322: PICKUP_KIND_ADDED == 2");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_INVENTORY, true), "i1322: server targets Inventory");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_INVENTORY, false), "i1322: client targets Inventory");
+        check(!Mc264PickupAnvil.onInventoryAdd(null, null), "i1322: null inv/stack");
+        check(Mc264PickupAnvil.inventoryAddSuppressDepthForTest() == 0, "i1322: initial depth 0");
+        Mc264PickupAnvil.enterArrowPlayerTouch();
+        check(Mc264PickupAnvil.inventoryAddSuppressDepthForTest() == 1, "i1322: arrow enter depth 1");
+        Mc264PickupAnvil.exitArrowPlayerTouch();
+        Mc264PickupAnvil.exitArrowPlayerTouch();
+        check(Mc264PickupAnvil.inventoryAddSuppressDepthForTest() == 0, "i1322: arrow exit clamps at 0");
+
+        byte[] bytes;
+        try (java.io.InputStream in = Mc264PillarMPr4Test.class.getResourceAsStream("Mc264PickupAnvil.class")) {
+            check(in != null, "i1322: Mc264PickupAnvil.class readable");
+            bytes = in.readAllBytes();
+        }
+        java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(bytes);
+        List<String> calls = invokedNames(cm, "onInventoryAdd");
+        int gate = calls.indexOf("hasActiveExtHook");
+        int synth = calls.indexOf("isSyntheticPlayer");
+        int srvThr = calls.indexOf("isOnServerThread");
+        int ref = calls.indexOf("refreshActingPlayer");
+        int disp = calls.indexOf("dispatchInventoryAdd");
+        int copy = calls.indexOf("copyWithCount");
+        int shrink = calls.indexOf("shrink");
+        int trig = calls.indexOf("triggerInventoryChangedForConsumed");
+        check(gate >= 0 && synth > gate && srvThr > synth && ref > srvThr && disp > ref
+            && copy > disp && shrink > copy && trig > shrink,
+            "i1322: onInventoryAdd guard/refresh/dispatch/shrink/trigger order: " + calls);
+    }
+
     private static void deleteDir(Path dir) throws IOException {
         if (dir == null || !Files.exists(dir)) return;
         try (Stream<Path> walk = Files.walk(dir)) {
@@ -433,6 +469,12 @@ public final class Mc264PillarMPr4Test {
 
         private static final class PickupStubServer extends net.minecraft.server.dedicated.DedicatedServer {
             net.minecraft.server.ReloadableServerRegistries.Holder registries;
+            Thread runningThread;
+
+            @Override
+            public Thread getRunningThread() {
+                return runningThread;
+            }
 
             PickupStubServer() {
                 super(null, null, null, null, java.util.Optional.empty(), null, null, null, null, null);
@@ -1264,6 +1306,272 @@ public final class Mc264PillarMPr4Test {
             }
         }
 
+        private static final class HookedInventory extends net.minecraft.world.entity.player.Inventory {
+            HookedInventory(net.minecraft.world.entity.player.Player p, net.minecraft.world.entity.EntityEquipment eq) {
+                super(p, eq);
+            }
+
+            @Override
+            public boolean add(int slot, ItemStack stack) {
+                if (Mc264PickupAnvil.onInventoryAdd(this, stack)) {
+                    return true;
+                }
+                return super.add(slot, stack);
+            }
+        }
+
+        private static void runIssue1322InventoryAddChecks(Path tmp, HolderLookup.Provider reloadable) throws Exception {
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            PickupStubServer srv = (PickupStubServer) alloc.invoke(unsafe, PickupStubServer.class);
+            srv.registries = new net.minecraft.server.ReloadableServerRegistries.Holder(reloadable);
+            srv.runningThread = Thread.currentThread();
+            PickupStubLevel level = (PickupStubLevel) alloc.invoke(unsafe, PickupStubLevel.class);
+            level.entities = new java.util.HashMap<>();
+            level.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+            level.clientSide = false;
+            level.stubServer = srv;
+            setField(level, net.minecraft.world.level.Level.class, "isClientSide", false);
+            setField(level, net.minecraft.world.level.Level.class, "random", net.minecraft.util.RandomSource.create(1322L));
+            setField(level, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+            net.minecraft.server.level.ServerPlayer sp =
+                (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            java.util.UUID uuid = java.util.UUID.fromString("13221322-0000-4000-8000-000000000001");
+            Object profile = Class.forName("com.mojang.authlib.GameProfile")
+                .getConstructor(java.util.UUID.class, String.class)
+                .newInstance(uuid, "InvAddTester");
+            setField(sp, net.minecraft.world.entity.Entity.class, "id", 71);
+            setField(sp, net.minecraft.world.entity.Entity.class, "uuid", uuid);
+            setField(sp, net.minecraft.world.entity.Entity.class, "type", net.minecraft.world.entity.EntityTypes.PLAYER);
+            setField(sp, net.minecraft.world.entity.Entity.class, "level", level);
+            setField(sp, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(3, 65, -4));
+            setField(sp, net.minecraft.world.entity.Entity.class, "blockPosition", new net.minecraft.core.BlockPos(3, 65, -4));
+            setField(sp, net.minecraft.world.entity.Entity.class, "deltaMovement", net.minecraft.world.phys.Vec3.ZERO);
+            setField(sp, net.minecraft.world.entity.Entity.class, "dimensions",
+                net.minecraft.world.entity.EntityDimensions.fixed(0.6f, 1.8f));
+            setField(sp, net.minecraft.world.entity.Entity.class, "eyeHeight", 1.62f);
+            setField(sp, net.minecraft.world.entity.Entity.class, "random", net.minecraft.util.RandomSource.create(1322L));
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            setField(sp, net.minecraft.world.entity.Entity.class, "fluidInteraction",
+                new net.minecraft.world.entity.EntityFluidInteraction());
+            setField(sp, net.minecraft.world.entity.Entity.class, "entityData", buildPlayerSynchedData(sp));
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "swingState",
+                alloc.invoke(unsafe, Class.forName("net.minecraft.world.entity.LivingEntity$SwingState")));
+            net.minecraft.world.entity.player.PlayerEquipment eq = new net.minecraft.world.entity.player.PlayerEquipment(sp);
+            HookedInventory inv = new HookedInventory(sp, eq);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "equipment", eq);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "useItem", ItemStack.EMPTY);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "activeEffects", new java.util.HashMap<>());
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "attributes",
+                new net.minecraft.world.entity.ai.attributes.AttributeMap(
+                    net.minecraft.world.entity.player.Player.createAttributes().build()));
+            setField(sp, net.minecraft.world.entity.player.Player.class, "inventory", inv);
+            setField(sp, net.minecraft.world.entity.player.Player.class, "abilities",
+                new net.minecraft.world.entity.player.Abilities());
+            setField(sp, net.minecraft.world.entity.player.Player.class, "foodData", new net.minecraft.world.food.FoodData());
+            setField(sp, net.minecraft.world.entity.player.Player.class, "gameProfile", profile);
+            net.minecraft.world.inventory.InventoryMenu invMenu =
+                new net.minecraft.world.inventory.InventoryMenu(inv, false, sp);
+            setField(sp, net.minecraft.world.entity.player.Player.class, "inventoryMenu", invMenu);
+            sp.containerMenu = invMenu;
+            net.minecraft.server.level.ServerPlayerGameMode gm = new net.minecraft.server.level.ServerPlayerGameMode(sp);
+            setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                net.minecraft.world.level.GameType.SURVIVAL);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "gameMode", gm);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "server", srv);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "lastClientInput",
+                net.minecraft.world.entity.player.Input.EMPTY);
+            sp.setHealth(20.0f);
+
+            RecordingAdvancements adv = (RecordingAdvancements) alloc.invoke(unsafe, RecordingAdvancements.class);
+            adv.invTriggers = new java.util.LinkedHashMap<>();
+            adv.awarded = new java.util.ArrayList<>();
+            net.minecraft.core.HolderGetter<net.minecraft.world.item.Item> items = BuiltInRegistries.ITEM;
+            adv.invTriggers.put(
+                new net.minecraft.server.PlayerAdvancements.TriggerInstanceKey(null, "dia_64"),
+                net.minecraft.advancements.triggers.InventoryChangeTrigger.TriggerInstance.hasItems(
+                    net.minecraft.advancements.predicates.ItemPredicate.Builder.item()
+                        .of(items, Items.DIAMOND)
+                        .withCount(net.minecraft.advancements.predicates.MinMaxBounds.Ints.exactly(64))
+                ).triggerInstance());
+            adv.invTriggers.put(
+                new net.minecraft.server.PlayerAdvancements.TriggerInstanceKey(null, "dia_20"),
+                net.minecraft.advancements.triggers.InventoryChangeTrigger.TriggerInstance.hasItems(
+                    net.minecraft.advancements.predicates.ItemPredicate.Builder.item()
+                        .of(items, Items.DIAMOND)
+                        .withCount(net.minecraft.advancements.predicates.MinMaxBounds.Ints.exactly(20))
+                ).triggerInstance());
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "advancements", adv);
+
+            final long preBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP);
+            final long iadBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_INVENTORY_ADD);
+            final long preWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP;
+            final long iadWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_INVENTORY_ADD;
+            final long boxHash = Xxh64.hash("minecraft:shulker_box");
+            final long appleHash = Xxh64.hash("minecraft:apple");
+            final long diaHash = Xxh64.hash("minecraft:diamond");
+            final long spEid = Mc264Adapter.liveEntityId(sp.getId());
+
+            StubAnvilBackend be = new StubAnvilBackend(NativeBackend.create());
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve("i1322")), HostAbi.MC_26_4_1, true, false, false);
+            java.lang.reflect.Field activeField = Mc264Adapter.class.getDeclaredField("active");
+            activeField.setAccessible(true);
+            Object prevActive = activeField.get(null);
+            try {
+                check(rt.init(0L), "i1322/bs: init");
+                rt.hostFrame().putInt(0x1FCL, (int) (HostAbi.CAP_WORLD_READ | HostAbi.CAP_WORLD_WRITE));
+                rt.hostFrame().putLong(HostAbi.HF_LOCAL_PLAYER_ENTITY, spEid);
+                rt.syncHooksMask();
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                activeField.set(null, ad);
+
+                inv.setItem(40, new ItemStack(Items.SHULKER_BOX, 1));
+                Mc264Adapter.refreshActingPlayer(sp);
+                int gen0 = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+
+                final int[] preCalls = { 0 };
+                final int[] iadCalls = { 0 };
+                final int[] consume = { 0 };
+                final long[] seenSlot40 = { 0L };
+                final int[] seenKind = { -1 };
+                final long[] seenEntity = { -1L };
+                final long[] seenHash = { 0L };
+                final boolean[] tryReenter = { false };
+                be.onDispatch = hb -> {
+                    if (hb == preWord) {
+                        preCalls[0]++;
+                    } else if (hb == iadWord) {
+                        iadCalls[0]++;
+                        long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                        seenKind[0] = rt.hostFrame().getByte(base + 6L) & 0xFF;
+                        seenEntity[0] = rt.hostFrame().getLong(base + 16L);
+                        seenHash[0] = rt.hostFrame().getLong(base + 24L);
+                        seenSlot40[0] = readPublishedSlotHash(rt, 40);
+                        if (tryReenter[0]) {
+                            check(!Mc264PickupAnvil.onInventoryAdd(inv, new ItemStack(Items.DIAMOND, 1)),
+                                "i1322/bs: re-entrant onInventoryAdd skipped");
+                        }
+                        if (consume[0] > 0) {
+                            rt.hostFrame().putInt(base + 64L, consume[0]);
+                        }
+                    }
+                    return 0;
+                };
+
+                // 1. Unsubscribed and .ItemPickup-only: zero refresh, zero dispatch.
+                setExtMask(rt, 0L, 0L);
+                check(inv.add(new ItemStack(Items.DIRT, 4)), "i1322/bs: unsub add");
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, preBit);
+                check(inv.add(new ItemStack(Items.DIRT, 4)), "i1322/bs: pickup-only add");
+                check(iadCalls[0] == 0 && preCalls[0] == 0
+                    && rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == gen0,
+                    "i1322/bs: unsub/.ItemPickup-only zero overhead");
+
+                // 2. Full consume (64 diamonds, like /give): refreshes live slot 40, empties stack, returns true,
+                //    triggers INVENTORY_CHANGED once with count=64, does NOT insert into inv, does NOT call .ItemPickup.
+                inv.clearContent();
+                inv.setItem(40, new ItemStack(Items.APPLE, 1));
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, preBit | iadBit);
+                consume[0] = 64;
+                tryReenter[0] = true;
+                ItemStack give64 = new ItemStack(Items.DIAMOND, 64);
+                check(inv.add(give64), "i1322/bs: full consume returns true");
+                check(give64.isEmpty() && inv.getItem(0).isEmpty(), "i1322/bs: full consume empties stack, skips inv");
+                check(iadCalls[0] == 1 && preCalls[0] == 0
+                    && seenKind[0] == CombatEntityCodec.PICKUP_KIND_ADDED
+                    && seenEntity[0] == 0L && seenHash[0] == diaHash && seenSlot40[0] == appleHash,
+                    "i1322/bs: full consume payload + live refresh");
+                check(rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == gen0 + 1, "i1322/bs: gen bumped once");
+                check(adv.triggerCalls == 1 && adv.awarded.equals(List.of("dia_64")),
+                    "i1322/bs: full consume triggers INVENTORY_CHANGED(64), got " + adv.awarded);
+                tryReenter[0] = false;
+
+                // 3. Partial consume (20 of 50 diamonds): shrinks to 30, triggers INVENTORY_CHANGED(20),
+                //    vanilla inserts remaining 30.
+                iadCalls[0] = 0;
+                adv.triggerCalls = 0;
+                adv.awarded.clear();
+                consume[0] = 20;
+                ItemStack give50 = new ItemStack(Items.DIAMOND, 50);
+                check(inv.add(give50), "i1322/bs: partial consume + vanilla insert returns true");
+                check(give50.isEmpty() && inv.getItem(0).is(Items.DIAMOND) && inv.getItem(0).getCount() == 30,
+                    "i1322/bs: remainder 30 inserted into slot 0");
+                check(iadCalls[0] == 1 && adv.triggerCalls == 1 && adv.awarded.equals(List.of("dia_20")),
+                    "i1322/bs: partial triggers INVENTORY_CHANGED(20), got " + adv.awarded);
+
+                // 4. Partial consume when inventory is full: shrinks stack to remainder (30) and returns false.
+                for (int i = 0; i < 36; i++) {
+                    inv.setItem(i, new ItemStack(Items.STONE, 64));
+                }
+                iadCalls[0] = 0;
+                adv.triggerCalls = 0;
+                adv.awarded.clear();
+                consume[0] = 20;
+                ItemStack full50 = new ItemStack(Items.DIAMOND, 50);
+                check(!inv.add(full50) && full50.getCount() == 30,
+                    "i1322/bs: partial consume on full inv leaves 30 and returns false");
+                check(adv.triggerCalls == 1 && adv.awarded.equals(List.of("dia_20")),
+                    "i1322/bs: partial on full inv still triggers INVENTORY_CHANGED(20)");
+
+                // 5. Suppressed inside ItemEntity.playerTouch (both with .ItemPickup and with .InventoryAdd-only!).
+                inv.clearContent();
+                inv.setItem(40, new ItemStack(Items.SHULKER_BOX, 1));
+                iadCalls[0] = 0;
+                preCalls[0] = 0;
+                consume[0] = 64;
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, iadBit);
+                net.minecraft.world.entity.item.ItemEntity ie1 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 3, 65, -4, new ItemStack(Items.DIAMOND, 5));
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie1.getItem(), ie1, sp), "i1322/bs: ie add (iad-only)");
+                check(iadCalls[0] == 0 && inv.getItem(0).getCount() == 5,
+                    "i1322/bs: ItemEntity suppressed when only .InventoryAdd subscribed");
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, preBit | iadBit);
+                net.minecraft.world.entity.item.ItemEntity ie2 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 3, 65, -4, new ItemStack(Items.DIAMOND, 5));
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie2.getItem(), ie2, sp), "i1322/bs: ie add (both)");
+                check(preCalls[0] == 1 && iadCalls[0] == 0 && inv.getItem(0).getCount() == 10,
+                    "i1322/bs: ItemEntity fires .ItemPickup only, never .InventoryAdd");
+                check(Mc264PickupAnvil.inventoryAddSuppressDepthForTest() == 0, "i1322/bs: depth restored after ie");
+
+                // 6. Suppressed inside AbstractArrow.playerTouch (enter/exit) and restored cleanly after.
+                Mc264PickupAnvil.enterArrowPlayerTouch();
+                try {
+                    check(inv.add(new ItemStack(Items.ARROW, 1)), "i1322/bs: arrow add");
+                    check(iadCalls[0] == 0, "i1322/bs: suppressed inside arrow playerTouch");
+                } finally {
+                    Mc264PickupAnvil.exitArrowPlayerTouch();
+                }
+                check(Mc264PickupAnvil.inventoryAddSuppressDepthForTest() == 0, "i1322/bs: depth restored after arrow");
+
+                // 7. Guards: empty stack, off-server-thread, removed player.
+                check(!Mc264PickupAnvil.onInventoryAdd(inv, ItemStack.EMPTY), "i1322/bs: empty stack");
+                srv.runningThread = new Thread("other-thread");
+                check(!Mc264PickupAnvil.onInventoryAdd(inv, new ItemStack(Items.DIAMOND, 1)), "i1322/bs: off-thread");
+                srv.runningThread = Thread.currentThread();
+                setField(sp, net.minecraft.world.entity.Entity.class, "removalReason",
+                    net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                check(!Mc264PickupAnvil.onInventoryAdd(inv, new ItemStack(Items.DIAMOND, 1)), "i1322/bs: removed player");
+                setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+                check(iadCalls[0] == 0, "i1322/bs: guarded calls never dispatched");
+
+                // 8. Over-consume clamped to stack count and seenSlot40 updated to shulker_box.
+                consume[0] = 999;
+                ItemStack s3 = new ItemStack(Items.DIAMOND, 3);
+                check(inv.add(s3) && s3.isEmpty() && iadCalls[0] == 1 && seenSlot40[0] == boxHash,
+                    "i1322/bs: post-guard normal add works and clamps");
+                check(Mc264PickupAnvil.inventoryAddSuppressDepthForTest() == 0, "i1322/bs: final depth 0");
+            } finally {
+                activeField.set(null, prevActive);
+                rt.shutdown();
+            }
+        }
+
         static void run() throws Exception {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
@@ -1340,6 +1648,7 @@ public final class Mc264PillarMPr4Test {
                 runIssue1290PickupChecks(tmp);
                 runIssue1320RefreshChecks(tmp);
                 runIssue1321AdvancementChecks(tmp, reloadable);
+                runIssue1322InventoryAddChecks(tmp, reloadable);
             } finally {
                 deleteDir(tmp);
             }

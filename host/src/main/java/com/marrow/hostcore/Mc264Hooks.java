@@ -386,6 +386,7 @@ public final class Mc264Hooks {
         "net/minecraft/world/level/block/piston/PistonStructureResolver";
     public static final String CLS_ITEM_ENTITY = "net/minecraft/world/entity/item/ItemEntity";
     public static final String CLS_ABSTRACT_ARROW = "net/minecraft/world/entity/projectile/arrow/AbstractArrow";
+    public static final String CLS_INVENTORY = "net/minecraft/world/entity/player/Inventory";
     public static final String CLS_ENDERMAN = "net/minecraft/world/entity/monster/Enderman";
     public static final String CLS_SHULKER = "net/minecraft/world/entity/monster/Shulker";
     public static final String CLS_THROWN_ENDERPEARL =
@@ -1126,6 +1127,14 @@ public final class Mc264Hooks {
                 Arg.THIS, Arg.aload(1))
         )),
         Map.entry(CLS_ABSTRACT_ARROW, List.of(
+            Hook.head(
+                "playerTouch",
+                "(Lnet/minecraft/world/entity/player/Player;)V",
+                PICKUP_ANVIL, "enterArrowPlayerTouch", "()V"),
+            Hook.exit(
+                "playerTouch",
+                "(Lnet/minecraft/world/entity/player/Player;)V",
+                PICKUP_ANVIL, "exitArrowPlayerTouch", "()V"),
             Hook.headVeto(
                 "tryPickup",
                 "(Lnet/minecraft/world/entity/player/Player;)Z",
@@ -1133,6 +1142,15 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/projectile/arrow/AbstractArrow;Lnet/minecraft/world/entity/player/Player;)Z",
                 false, true,
                 Arg.THIS, Arg.aload(1))
+        )),
+        Map.entry(CLS_INVENTORY, List.of(
+            Hook.headVeto(
+                "add",
+                "(ILnet/minecraft/world/item/ItemStack;)Z",
+                PICKUP_ANVIL, "onInventoryAdd",
+                "(Lnet/minecraft/world/entity/player/Inventory;Lnet/minecraft/world/item/ItemStack;)Z",
+                false, true,
+                Arg.THIS, Arg.aload(2))
         )),
         Map.entry(CLS_ENDERMAN, List.of(
             Hook.headVeto(

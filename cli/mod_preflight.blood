@@ -1567,6 +1567,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_ps_ok, ".WorldRead, .WorldWrite", ".PlayerSleep", "namespace demo\npub fn on_player_sleep(_ev: marrow.PlayerSleepEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
         assert check_mod_dir_manifest_hooks(d_ps_ok) is .Ok
 
+        // 9f6. .InventoryAdd (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
+        let d_iad_nc: str = pjoin(base, "iad-nocap")
+        mpf_write_case(d_iad_nc, ".WorldRead", ".InventoryAdd", "namespace demo\npub fn on_inventory_add(_ev: marrow.ItemPickupEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_iad_nc) is .Err
+        let d_iad_ar: str = pjoin(base, "iad-arity")
+        mpf_write_case(d_iad_ar, ".WorldWrite", ".InventoryAdd", "namespace demo\npub fn on_inventory_add() {}\n")
+        assert check_mod_dir_manifest_hooks(d_iad_ar) is .Err
+        let d_iad_ui: str = pjoin(base, "iad-ui")
+        mpf_write_case(d_iad_ui, ".WorldWrite, .Hud", ".InventoryAdd", "namespace demo\npub fn on_inventory_add(_ev: marrow.ItemPickupEvent) needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_iad_ui) is .Err
+        let d_iad_ok: str = pjoin(base, "iad-ok")
+        mpf_write_case(d_iad_ok, ".WorldRead, .WorldWrite", ".InventoryAdd", "namespace demo\npub fn on_inventory_add(_ev: marrow.ItemPickupEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_iad_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

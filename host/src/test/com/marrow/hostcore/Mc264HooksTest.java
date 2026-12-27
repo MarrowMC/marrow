@@ -9819,7 +9819,26 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 169, "expected 169 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 170, "expected 170 dedicated-server target classes, got " + serverTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_INVENTORY, true), "server targets Inventory");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_INVENTORY, false, false, false), "base client targets Inventory");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_INVENTORY, true).stream().anyMatch(hook ->
+            hook.methodName().equals("add")
+                && hook.methodDesc().equals("(ILnet/minecraft/world/item/ItemStack;)Z")
+                && hook.point() == ClassFileHooker.Point.HEAD_VETO
+                && hook.targetOwner().equals(Mc264Hooks.PICKUP_ANVIL)
+                && hook.targetName().equals("onInventoryAdd")),
+            "server hooks Inventory.add(int, ItemStack) with onInventoryAdd");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ABSTRACT_ARROW, true).stream().anyMatch(hook ->
+            hook.methodName().equals("playerTouch")
+                && hook.point() == ClassFileHooker.Point.HEAD
+                && hook.targetName().equals("enterArrowPlayerTouch")),
+            "server hooks AbstractArrow.playerTouch HEAD with enterArrowPlayerTouch");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ABSTRACT_ARROW, true).stream().anyMatch(hook ->
+            hook.methodName().equals("playerTouch")
+                && hook.point() == ClassFileHooker.Point.FINALLY
+                && hook.targetName().equals("exitArrowPlayerTouch")),
+            "server hooks AbstractArrow.playerTouch FINALLY with exitArrowPlayerTouch");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_NOTE_BLOCK, true), "server targets NoteBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DOOR_BLOCK, true), "server targets DoorBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TRAP_DOOR_BLOCK, true), "server targets TrapDoorBlock");
@@ -9834,13 +9853,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 279,
-            "expected 279 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 280,
+            "expected 280 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 280,
-            "expected 280 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 281,
+            "expected 281 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 281, "expected 281 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 282, "expected 282 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -13839,6 +13858,7 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_POWDER_SNOW_BLOCK.equals(internal)
                         || Mc264Hooks.CLS_ITEM_ENTITY.equals(internal)
                         || Mc264Hooks.CLS_ABSTRACT_ARROW.equals(internal)
+                        || Mc264Hooks.CLS_INVENTORY.equals(internal)
                         || Mc264Hooks.CLS_ENDERMAN.equals(internal)
                         || Mc264Hooks.CLS_SHULKER.equals(internal)
                         || Mc264Hooks.CLS_THROWN_ENDERPEARL.equals(internal)
