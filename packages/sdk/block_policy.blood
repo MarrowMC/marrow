@@ -302,6 +302,8 @@ pub struct SimBlockPolicyState {
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
     pub map_scan_seq: u64
+    /// Mod slots currently holding `WorldWrite.set_map_off_map_marker(true)` (per-slot OR).
+    pub map_off_map_marker_slots: Vec<u32>
     /// Active per-slot `WorldWrite.set_item_merge_rule` entries.
     pub item_merge_rules: Vec<SimItemMergeRule>
     /// Active per-slot `WorldWrite.boss_bar_set` server boss bars.
@@ -614,6 +616,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         exhaustion_scales: Vec.new<SimPlayerExhaustionScale>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
+        map_off_map_marker_slots: Vec.new<u32>(),
         item_merge_rules: Vec.new<SimItemMergeRule>(),
         boss_bars: Vec.new<SimServerBossBar>(),
         game_event_listeners: Vec.new<SimGameEventListener>(),
@@ -1076,6 +1079,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.map_scans.len() {
         if st.map_scans[i].owner_slot == slot {
             let _rm = st.map_scans.swap_remove(i) ?? SimMapScan { owner_slot: 0u32, dim: 0i32, y: 0i32, seq: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.map_off_map_marker_slots.len() {
+        if st.map_off_map_marker_slots[i] == slot {
+            let _rm = st.map_off_map_marker_slots.swap_remove(i) ?? 0u32
             removed += 1u32
         } else {
             i += 1u64
@@ -3793,5 +3805,64 @@ pub fn sim_player_set_exhaustion_scale_locked(
 pub fn sim_player_exhaustion_scale(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> f32 {
     std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
         sim_player_exhaustion_scale_locked(st.block_policy, player_id)
+    })
+}
+
+/// Fixed request size for `WorldWrite.set_map_off_map_marker` (`1` byte: `keep_player:u8` in `0..=1`).
+pub const MAP_OFF_MAP_MARKER_REQ_WIRE_BYTES: u64 = 1u64
+
+/// Encodes a 1-byte `WorldWrite.set_map_off_map_marker` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_map_off_map_marker_req(mut out: [u8], keep_player: bool) -> bool {
+    if out.len() < MAP_OFF_MAP_MARKER_REQ_WIRE_BYTES {
+        return false
+    }
+    out[0u64] = if keep_player { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes an exact 1-byte `WorldWrite.set_map_off_map_marker` request (`0` or `1`).
+@budget(max_heap_allocs: 0)
+pub fn decode_map_off_map_marker_req(raw: [u8]) -> Option<bool> {
+    if raw.len() != MAP_OFF_MAP_MARKER_REQ_WIRE_BYTES {
+        return .None
+    }
+    if raw[0u64] == 0u8 {
+        .Some(false)
+    } else if raw[0u64] == 1u8 {
+        .Some(true)
+    } else {
+        .None
+    }
+}
+
+/// Applies `WorldWrite.set_map_off_map_marker` for `owner_slot` against `SimState` (per-slot OR).
+pub fn sim_set_map_off_map_marker_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    keep_player: bool,
+) -> bool {
+    let i: u64 = 0u64
+    while i < st.block_policy.map_off_map_marker_slots.len() {
+        if st.block_policy.map_off_map_marker_slots[i] == owner_slot {
+            if !keep_player {
+                let _rm = st.block_policy.map_off_map_marker_slots.swap_remove(i) ?? 0u32
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if keep_player {
+        st.block_policy.map_off_map_marker_slots.push(owner_slot)
+    }
+    true
+}
+
+/// Returns `true` when any mod slot holds `WorldWrite.set_map_off_map_marker(true)` on `SimHost`.
+pub fn sim_map_off_map_marker(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        !st.block_policy.map_off_map_marker_slots.is_empty()
     })
 }

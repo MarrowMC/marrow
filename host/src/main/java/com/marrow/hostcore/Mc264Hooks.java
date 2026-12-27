@@ -528,6 +528,7 @@ public final class Mc264Hooks {
     public static final String CLS_CRAFTING_MENU = "net/minecraft/world/inventory/CraftingMenu";
     public static final String CLS_CROSSBOW_ITEM = "net/minecraft/world/item/CrossbowItem";
     public static final String CLS_MAP_ITEM = "net/minecraft/world/item/MapItem";
+    public static final String CLS_MAP_ITEM_SAVED_DATA = "net/minecraft/world/level/saveddata/maps/MapItemSavedData";
     public static final String CLS_FISHING_HOOK = "net/minecraft/world/entity/projectile/FishingHook";
     public static final String CLS_SHEEP = "net/minecraft/world/entity/animal/sheep/Sheep";
     public static final String CLS_MUSHROOM_COW = "net/minecraft/world/entity/animal/cow/MushroomCow";
@@ -3554,6 +3555,16 @@ public final class Mc264Hooks {
                 ITEM_PROPS, "filterDefaultCraftingRemainder",
                 "(Lnet/minecraft/core/NonNullList;Lnet/minecraft/world/item/crafting/CraftingInput;)Lnet/minecraft/core/NonNullList;",
                 Arg.aload(0))
+        )),
+        // WorldWrite.set_map_off_map_marker: keep the directional PLAYER marker on the map edge.
+        Map.entry(CLS_MAP_ITEM_SAVED_DATA, List.of(
+            Hook.redirectInvoke(
+                "playerDecorationTypeAndRotation",
+                "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/LevelAccessor;DFF)Lcom/mojang/datafixers/util/Pair;",
+                InvokeMatch.first(CLS_MAP_ITEM_SAVED_DATA, "isInsideMap", "(FF)Z"),
+                SERVER_POLICY, "mapPlayerIsInside",
+                "(FFLnet/minecraft/world/level/LevelAccessor;)Z",
+                Arg.aload(2))
         )),
         // WorldWrite.set_map_scan: let maps render terrain in ceiling dimensions from a chosen Y.
         Map.entry(CLS_MAP_ITEM, List.of(

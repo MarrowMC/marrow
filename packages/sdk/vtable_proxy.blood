@@ -12243,6 +12243,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_map_scan_locked(mut st, slot, dim, y)
         })
     }
+    fn set_map_off_map_marker(keep_player: bool) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_map_off_map_marker_locked(mut st, slot, keep_player)
+        })
+    }
     fn set_item_merge_rule(item_tag_hash: u64, radius: f32, radius_y: f32) -> bool {
         if !item_merge_rule_args_valid(radius, radius_y) {
             return false

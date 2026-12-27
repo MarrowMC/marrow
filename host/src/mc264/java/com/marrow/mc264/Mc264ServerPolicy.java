@@ -27,6 +27,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -84,6 +85,82 @@ public final class Mc264ServerPolicy {
     private static long mapScanSeq;
     private static volatile MapScanSnapshot mapScanSnapshot = EMPTY_MAP_SCAN;
     private static volatile boolean hasAnyMapScan;
+
+    private static final Object MAP_OFF_MAP_LOCK = new Object();
+    private static final long[] MAP_OFF_MAP_SLOTS = new long[ServerPolicyCodec.MAX_MOD_SLOTS >>> 6];
+    private static volatile boolean hasAnyMapOffMapMarker;
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code MapItemSavedData.isInsideMap(float, float)}
+     * inside {@code MapItemSavedData.playerDecorationTypeAndRotation}. When any mod slot holds
+     * {@code WorldWrite.set_map_off_map_marker(true)} on a server level, returns {@code true} so
+     * vanilla keeps the normal {@code PLAYER} marker (clamped to the map edge by the caller) and
+     * computes its exact rotation via {@code calculateRotation}.
+     */
+    public static boolean mapPlayerIsInside(float deltaX, float deltaZ, LevelAccessor level) {
+        if (hasAnyMapOffMapMarker && level != null && !level.isClientSide()) {
+            return true;
+        }
+        return deltaX >= -63.0f && deltaZ >= -63.0f && deltaX <= 63.0f && deltaZ <= 63.0f;
+    }
+
+    /** Returns {@code true} when at least one mod slot holds {@code set_map_off_map_marker(true)}. */
+    static boolean hasAnyMapOffMapMarker() {
+        return hasAnyMapOffMapMarker;
+    }
+
+    private static int hcSetMapOffMapMarker(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.MAP_OFF_MAP_MARKER_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.MAP_OFF_MAP_MARKER_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int keepByte = in[4] & 0xFF;
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS || keepByte > 1) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.MAP_OFF_MAP_MARKER_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.MAP_OFF_MAP_MARKER_RESP_BYTES;
+        }
+        boolean ok = setMapOffMapMarker(ownerSlot, keepByte == 1);
+        out[0] = (byte) (ok ? 1 : 0);
+        return ServerPolicyCodec.MAP_OFF_MAP_MARKER_RESP_BYTES;
+    }
+
+    /** Sets or clears {@code ownerSlot}'s per-slot OR vote for {@code set_map_off_map_marker}. */
+    static boolean setMapOffMapMarker(int ownerSlot, boolean keepPlayer) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return false;
+        }
+        int word = ownerSlot >>> 6;
+        long bit = 1L << (ownerSlot & 63);
+        synchronized (MAP_OFF_MAP_LOCK) {
+            if (keepPlayer) {
+                MAP_OFF_MAP_SLOTS[word] |= bit;
+                hasAnyMapOffMapMarker = true;
+            } else {
+                MAP_OFF_MAP_SLOTS[word] &= ~bit;
+                hasAnyMapOffMapMarker = anyMapOffMapSlotLocked();
+            }
+            return true;
+        }
+    }
+
+    private static boolean anyMapOffMapSlotLocked() {
+        for (long w : MAP_OFF_MAP_SLOTS) {
+            if (w != 0L) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * {@code redirectInvoke} hook replacing {@code DimensionType.hasCeiling()} inside
@@ -283,6 +360,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetMovementCheck(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN ->
                 hcSetMapScan(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->
+                hcSetMapOffMapMarker(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE ->
                 hcSetItemMergeRule(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RECIPE_FILTER ->
@@ -2078,6 +2157,16 @@ public final class Mc264ServerPolicy {
                 publishMapScanSnapshotLocked();
             }
         }
+        if (slot >= 0 && slot < ServerPolicyCodec.MAX_MOD_SLOTS) {
+            synchronized (MAP_OFF_MAP_LOCK) {
+                int w = slot >>> 6;
+                long bit = 1L << (slot & 63);
+                if ((MAP_OFF_MAP_SLOTS[w] & bit) != 0L) {
+                    MAP_OFF_MAP_SLOTS[w] &= ~bit;
+                    hasAnyMapOffMapMarker = anyMapOffMapSlotLocked();
+                }
+            }
+        }
         synchronized (MERGE_LOCK) {
             if (ITEM_MERGE_RULES.keySet().removeIf(k -> k.ownerSlot() == slot)) {
                 publishMergeSnapshotLocked();
@@ -2252,6 +2341,10 @@ public final class Mc264ServerPolicy {
             mapScanSnapshot = EMPTY_MAP_SCAN;
         }
         MAP_SCAN_CUSTOM_DIMS.clear();
+        synchronized (MAP_OFF_MAP_LOCK) {
+            Arrays.fill(MAP_OFF_MAP_SLOTS, 0L);
+            hasAnyMapOffMapMarker = false;
+        }
         synchronized (MERGE_LOCK) {
             ITEM_MERGE_RULES.clear();
             hasAnyItemMergeRule = false;

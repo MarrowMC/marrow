@@ -8308,6 +8308,17 @@ pub shareable service WorldWrite {
     /// adapter uninstall. Returns `false` for unknown dimensions, a full table, stopping servers,
     /// or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn set_map_scan(dim: i32, y: i32) -> bool
+    /// Keeps the normal directional player marker (`PLAYER`) on the edge of filled maps when a
+    /// player moves outside the map bounds (including past the 320-block off-limits cutoff).
+    ///
+    /// While any mod slot holds `true` (per-slot OR), `MapItemSavedData.playerDecorationTypeAndRotation`
+    /// keeps the `PLAYER` decoration and its vanilla rotation instead of switching to
+    /// `PLAYER_OFF_MAP`, `PLAYER_OFF_LIMITS`, or hiding the marker. Pass `false` to clear only the
+    /// calling slot's request (idempotent). Cleared automatically on mod disable, quarantine, or
+    /// unload, pack swap, world load, server stop, and adapter uninstall. Returns `false` on
+    /// stopping servers or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn set_map_off_map_marker(keep_player: bool) -> bool
     /// Creates or replaces a server-side solid moving block volume, appends with `SCENE_APPEND`, or
     /// patches individual coordinates with `SCENE_PATCH` (`state_id == 0` removes a block).
     ///

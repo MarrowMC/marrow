@@ -459,6 +459,19 @@ public final class ServerPolicyCodec {
         return Float.isFinite(scale) && scale >= 0.0f && scale <= PLAYER_EXHAUSTION_SCALE_MAX;
     }
 
+    /**
+     * {@code WorldWrite.set_map_off_map_marker(keep_player) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, keep_player:u8@4} (5 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_SET_MAP_OFF_MAP_MARKER = 925;
+    /** SDK vtable request byte size for {@code OP_WW_SET_MAP_OFF_MAP_MARKER}. */
+    public static final int MAP_OFF_MAP_MARKER_SDK_REQ_BYTES = 1;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_MAP_OFF_MAP_MARKER}. */
+    public static final int MAP_OFF_MAP_MARKER_HC_REQ_BYTES = 5;
+    /** Response byte size for {@link #SYNC_OP_SET_MAP_OFF_MAP_MARKER}. */
+    public static final int MAP_OFF_MAP_MARKER_RESP_BYTES = 1;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

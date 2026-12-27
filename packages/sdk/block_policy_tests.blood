@@ -1067,3 +1067,47 @@ test "issue_1630_player_exhaustion_scale_codec_and_simhost" {
     })
     assert sim_player_exhaustion_scale(s, pid) == 10_000.0f32
 }
+
+test "issue_1636_set_map_off_map_marker_codec_and_simhost" {
+    assert MAP_OFF_MAP_MARKER_REQ_WIRE_BYTES == 1u64
+    let buf: [u8; 2] = [0u8; 2]
+    assert !encode_map_off_map_marker_req(mut buf[0u64..0u64], true)
+    assert encode_map_off_map_marker_req(mut buf[0u64..1u64], true)
+    assert decode_map_off_map_marker_req(buf[0u64..1u64]) == .Some(true)
+    assert encode_map_off_map_marker_req(mut buf[0u64..1u64], false)
+    assert decode_map_off_map_marker_req(buf[0u64..1u64]) == .Some(false)
+    buf[0u64] = 2u8
+    assert decode_map_off_map_marker_req(buf[0u64..1u64]) is .None
+    assert decode_map_off_map_marker_req(buf[0u64..0u64]) is .None
+    assert decode_map_off_map_marker_req(buf) is .None
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    assert !sim_map_off_map_marker(s)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.set_map_off_map_marker(false)
+        assert !sim_map_off_map_marker(s)
+        assert WorldWrite.set_map_off_map_marker(true)
+        assert WorldWrite.set_map_off_map_marker(true)
+        assert sim_map_off_map_marker(s)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert WorldWrite.set_map_off_map_marker(true)
+        assert sim_map_off_map_marker(s)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 0u16 })
+        assert WorldWrite.set_map_off_map_marker(false)
+        assert sim_map_off_map_marker(s)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 2u32) == 1u32
+    })
+    assert !sim_map_off_map_marker(s)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_map_off_map_marker(true)
+    }
+    assert !sim_map_off_map_marker(s)
+}

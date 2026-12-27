@@ -12977,6 +12977,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_MAP_SCAN, req)
     }
+    fn set_map_off_map_marker(keep_player: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return false
+        }
+        let req: [u8; 1] = [0u8; 1]
+        if !encode_map_off_map_marker_req(mut req, keep_player) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_MAP_OFF_MAP_MARKER, req)
+    }
     fn set_item_merge_rule(item_tag_hash: u64, radius: f32, radius_y: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !item_merge_rule_args_valid(radius, radius_y) {
             return false

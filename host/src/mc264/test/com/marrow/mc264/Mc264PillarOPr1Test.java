@@ -564,6 +564,64 @@ public final class Mc264PillarOPr1Test {
         return buf;
     }
 
+    private static void testIssue1636MapOffMapMarkerUnit() {
+        Mc264ServerPolicy.reset();
+        try {
+            int op = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER;
+            byte[] req = new byte[5];
+            byte[] out = new byte[1];
+            HostCallCodec.putLe32(req, 0, 1);
+            req[4] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, null, 5, out, 1), "i1636: null in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, req, 4, out, 1), "i1636: short in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, new byte[6], 6, out, 1), "i1636: long in");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, op, req, 5, out, 0), "i1636: small out");
+            req[4] = 2;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, req, 5, out, 1), "i1636: keep=2 rejected");
+            req[4] = 1;
+            HostCallCodec.putLe32(req, 0, -1);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, req, 5, out, 1), "i1636: neg slot");
+            HostCallCodec.putLe32(req, 0, 1024);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, req, 5, out, 1), "i1636: slot>=1024");
+            HostCallCodec.putLe32(req, 0, 1);
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, op, req, 5, out, 1), "i1636: null ad returns 1");
+            checkEq(0, out[0], "i1636: null ad ok=0");
+
+            check(!Mc264ServerPolicy.hasAnyMapOffMapMarker(), "i1636: initially false");
+            check(Mc264ServerPolicy.mapPlayerIsInside(63.0f, -63.0f, null), "i1636: inside boundary");
+            check(!Mc264ServerPolicy.mapPlayerIsInside(63.5f, 0.0f, null), "i1636: outside boundary");
+            check(!Mc264ServerPolicy.mapPlayerIsInside(Float.NaN, 0.0f, null), "i1636: NaN is outside");
+
+            check(Mc264ServerPolicy.setMapOffMapMarker(0, true), "i1636: set 0");
+            check(Mc264ServerPolicy.setMapOffMapMarker(63, true), "i1636: set 63");
+            check(Mc264ServerPolicy.setMapOffMapMarker(64, true), "i1636: set 64");
+            check(Mc264ServerPolicy.setMapOffMapMarker(1023, true), "i1636: set 1023");
+            check(Mc264ServerPolicy.hasAnyMapOffMapMarker(), "i1636: active");
+            check(!Mc264ServerPolicy.mapPlayerIsInside(500.0f, 0.0f, null), "i1636: null level ignored");
+
+            check(Mc264ServerPolicy.setMapOffMapMarker(0, false), "i1636: clear 0");
+            check(Mc264ServerPolicy.hasAnyMapOffMapMarker(), "i1636: still active after 0");
+            Mc264ServerPolicy.clearSlot(63);
+            Mc264ServerPolicy.clearSlot(64);
+            check(Mc264ServerPolicy.hasAnyMapOffMapMarker(), "i1636: still active (1023)");
+            Mc264ServerPolicy.clearSlot(1023);
+            check(!Mc264ServerPolicy.hasAnyMapOffMapMarker(), "i1636: inactive after all cleared");
+
+            check(Mc264ServerPolicy.setMapOffMapMarker(512, true), "i1636: set 512");
+            Mc264ServerPolicy.reset();
+            check(!Mc264ServerPolicy.hasAnyMapOffMapMarker(), "i1636: inactive after reset");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1401MapScanUnit() {
         Mc264ServerPolicy.reset();
         try {
@@ -1200,6 +1258,103 @@ public final class Mc264PillarOPr1Test {
             java.lang.reflect.Field f = cls.getDeclaredField(name);
             f.setAccessible(true);
             f.set(obj, val);
+        }
+
+        @SuppressWarnings("unchecked")
+        private static void testIssue1636MapOffMapMarkerBootstrap(
+            Object unsafe, ClassLoader cl, ClassHierarchyResolver resolver
+        ) throws Exception {
+            Mc264ServerPolicy.reset();
+            try {
+                StubLevel srv = makeLevel(unsafe, Level.OVERWORLD, false);
+                StubLevel cli = makeLevel(unsafe, Level.OVERWORLD, true);
+
+                byte[] raw;
+                try (InputStream in = cl.getResourceAsStream(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA + ".class")) {
+                    check(in != null, "i1636: MapItemSavedData.class present");
+                    raw = in.readAllBytes();
+                }
+                byte[] patched = Mc264Hooks.patchClass(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA, raw, true, resolver);
+                check(patched != null && ClassFileHooker.verify(patched, resolver).isEmpty(),
+                    "i1636: server-patched MapItemSavedData verifies cleanly");
+                String bin = Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA.replace('/', '.');
+                ClassLoader nestLoader = new ClassLoader(cl) {
+                    @Override
+                    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                        if (name.equals(bin) || name.startsWith(bin + "$")) {
+                            Class<?> loaded = findLoadedClass(name);
+                            if (loaded == null) {
+                                byte[] bytes = name.equals(bin) ? patched : null;
+                                if (bytes == null) {
+                                    try (InputStream is = cl.getResourceAsStream(name.replace('.', '/') + ".class")) {
+                                        if (is == null) throw new ClassNotFoundException(name);
+                                        bytes = is.readAllBytes();
+                                    } catch (java.io.IOException ioe) {
+                                        throw new ClassNotFoundException(name, ioe);
+                                    }
+                                }
+                                loaded = defineClass(name, bytes, 0, bytes.length);
+                            }
+                            if (resolve) resolveClass(loaded);
+                            return loaded;
+                        }
+                        return super.loadClass(name, resolve);
+                    }
+                };
+                Class<?> dataCls = nestLoader.loadClass(bin);
+                var mCreate = dataCls.getMethod("createFresh",
+                    double.class, double.class, byte.class, boolean.class, boolean.class, ResourceKey.class);
+                var mAdd = dataCls.getDeclaredMethod("addDecoration",
+                    net.minecraft.core.Holder.class, net.minecraft.world.level.LevelAccessor.class,
+                    String.class, double.class, double.class, double.class,
+                    net.minecraft.network.chat.Component.class);
+                mAdd.setAccessible(true);
+                Field fDecs = dataCls.getDeclaredField("decorations");
+                fDecs.setAccessible(true);
+
+                var playerType = net.minecraft.world.level.saveddata.maps.MapDecorationTypes.PLAYER;
+                var offMapType = net.minecraft.world.level.saveddata.maps.MapDecorationTypes.PLAYER_OFF_MAP;
+                var offLimitsType = net.minecraft.world.level.saveddata.maps.MapDecorationTypes.PLAYER_OFF_LIMITS;
+
+                Object normal = mCreate.invoke(null, 0.0, 0.0, (byte) 0, true, false, Level.OVERWORLD);
+                Object unlimited = mCreate.invoke(null, 0.0, 0.0, (byte) 0, true, true, Level.OVERWORLD);
+                Map<String, net.minecraft.world.level.saveddata.maps.MapDecoration> nDecs =
+                    (Map<String, net.minecraft.world.level.saveddata.maps.MapDecoration>) fDecs.get(normal);
+                Map<String, net.minecraft.world.level.saveddata.maps.MapDecoration> uDecs =
+                    (Map<String, net.minecraft.world.level.saveddata.maps.MapDecoration>) fDecs.get(unlimited);
+
+                mAdd.invoke(normal, playerType, srv, "near", 200.0, 0.0, 90.0, null);
+                mAdd.invoke(normal, playerType, srv, "far", 5000.0, 5000.0, 90.0, null);
+                mAdd.invoke(unlimited, playerType, srv, "far", 5000.0, 5000.0, 90.0, null);
+                check(nDecs.get("near") != null && nDecs.get("near").type().equals(offMapType),
+                    "i1636: baseline near is PLAYER_OFF_MAP");
+                check(nDecs.get("far") == null, "i1636: baseline far is hidden on normal map");
+                check(uDecs.get("far") != null && uDecs.get("far").type().equals(offLimitsType),
+                    "i1636: baseline far is PLAYER_OFF_LIMITS on unlimited map");
+
+                check(Mc264ServerPolicy.setMapOffMapMarker(2, true), "i1636: enable slot 2");
+                mAdd.invoke(normal, playerType, srv, "near", 200.0, 0.0, 90.0, null);
+                mAdd.invoke(normal, playerType, srv, "far", 5000.0, -5000.0, 180.0, null);
+                mAdd.invoke(unlimited, playerType, srv, "far", 5000.0, 5000.0, 90.0, null);
+                var dNear = nDecs.get("near");
+                var dFar = nDecs.get("far");
+                check(dNear != null && dNear.type().equals(playerType) && dNear.x() == 127 && dNear.rot() == 4,
+                    "i1636: enabled near keeps PLAYER at edge with rot=4, got " + dNear);
+                check(dFar != null && dFar.type().equals(playerType) && dFar.x() == 127 && dFar.y() == -128 && dFar.rot() == 8,
+                    "i1636: enabled far keeps PLAYER at corner with rot=8, got " + dFar);
+                check(uDecs.get("far") != null && uDecs.get("far").type().equals(playerType),
+                    "i1636: enabled unlimited far keeps PLAYER");
+
+                mAdd.invoke(normal, playerType, cli, "cli_near", 200.0, 0.0, 90.0, null);
+                check(nDecs.get("cli_near") != null && nDecs.get("cli_near").type().equals(offMapType),
+                    "i1636: client level stays PLAYER_OFF_MAP");
+
+                check(Mc264ServerPolicy.setMapOffMapMarker(2, false), "i1636: disable slot 2");
+                mAdd.invoke(normal, playerType, srv, "far", 5000.0, -5000.0, 180.0, null);
+                check(nDecs.get("far") == null, "i1636: disabled hides far marker again");
+            } finally {
+                Mc264ServerPolicy.reset();
+            }
         }
 
         private static void testIssue1401MapScanBootstrap(
@@ -3192,6 +3347,7 @@ public final class Mc264PillarOPr1Test {
                 testIssue1372VanillaCollisionPolicy(unsafe, adapter, facade, gratePane);
                 testIssue1373MovementCheckBootstrap(unsafe, adapter, rt);
                 testIssue1401MapScanBootstrap(unsafe, cl, resolver);
+                testIssue1636MapOffMapMarkerBootstrap(unsafe, cl, resolver);
                 testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
                 testIssue1585BossBarsBootstrap();
                 testIssue1448RandomTickPolicyBootstrap(unsafe, adapter, serverLevel);
@@ -3287,6 +3443,7 @@ public final class Mc264PillarOPr1Test {
         testBlockTintBatch();
         testIssue1373PlayerMovementCheck();
         testIssue1401MapScanUnit();
+        testIssue1636MapOffMapMarkerUnit();
         testIssue1374ItemMergeRule();
         testIssue1448RandomTickPolicy();
         testIssue1485PlayerFoodMaxAndHungerRules();

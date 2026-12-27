@@ -46,6 +46,8 @@ pub const SYNC_OP_SET_BLOCK_TINT_BATCH: u32 = 421u32
 pub const SYNC_OP_PLAYER_SET_MOVEMENT_CHECK: u32 = 900u32
 /// Host sync opcode: set or clear a per-dimension `MapItem.update` column-scan start Y (per-slot owned).
 pub const SYNC_OP_SET_MAP_SCAN: u32 = 903u32
+/// Host sync opcode: keep the directional player marker on the edge of maps when outside bounds (per-slot OR).
+pub const SYNC_OP_SET_MAP_OFF_MAP_MARKER: u32 = 925u32
 /// Host sync opcode: acquire, extend, or release a per-slot non-persistent ticking chunk ticket.
 pub const SYNC_OP_CHUNK_TICKET_TICKING: u32 = 904u32
 /// Host sync opcode: set or clear a per-slot player maximum food level override.
@@ -479,6 +481,7 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     }
     b.sim.block_policy.movement_check_disables.clear()
     b.sim.block_policy.map_scans.clear()
+    b.sim.block_policy.map_off_map_marker_slots.clear()
     marrow.sim_block_collider_clear_all_locked(mut b.sim.block_collider)
     b.sim.block_policy.item_merge_rules.clear()
     b.sim.block_policy.boss_bars.clear()
@@ -576,6 +579,37 @@ pub fn rtw_set_item_merge_rule(
     let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_ITEM_MERGE_RULE, raw, mut out)
     let ok: bool = rc == 1i32 && out[0u64] == 1u8
     if ok && radius >= 0.0f32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
+/// Applies `WorldWrite.set_map_off_map_marker` for `mod_slot` against `b`.
+pub fn rtw_set_map_off_map_marker(
+    mut b: HostBridge,
+    mod_slot: u32,
+    keep_player: bool,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_set_map_off_map_marker_locked(mut b.sim, mod_slot, keep_player)
+        if ok && keep_player { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 5] = [0u8; 5]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    raw[4u64] = if keep_player { 1u8 } else { 0u8 }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_MAP_OFF_MAP_MARKER, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && keep_player { rt_block_policy_mark_slot(mut b, mod_slot) }
     ok
 }
 
@@ -1170,6 +1204,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF
         || op == marrow.OP_WW_PLAYER_SET_EXHAUSTION_SCALE
         || op == marrow.OP_WW_SET_MAP_SCAN
+        || op == marrow.OP_WW_SET_MAP_OFF_MAP_MARKER
         || op == marrow.OP_WW_BLOCK_COLLIDER_UPSERT
         || op == marrow.OP_WW_BLOCK_COLLIDER_POSE
         || op == marrow.OP_WW_BLOCK_COLLIDER_FREE
@@ -2114,6 +2149,22 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_set_map_scan(mut b_sl[0u64], mod_slot, dim, y)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_MAP_OFF_MAP_MARKER {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.MAP_OFF_MAP_MARKER_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some(keep_player) = marrow.decode_map_off_map_marker_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_set_map_off_map_marker(mut b_sl[0u64], mod_slot, keep_player)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_RANDOM_TICK_RATE {

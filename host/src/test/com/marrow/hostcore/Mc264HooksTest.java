@@ -10060,7 +10060,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 184, "expected 184 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 185, "expected 185 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, true), "server targets Animal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, false, false, false), "base client targets Animal");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ANIMAL, true).size() == 2, "Animal has exactly 2 hooks");
@@ -10112,18 +10112,21 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 307,
-            "expected 307 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 308,
+            "expected 308 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 308,
-            "expected 308 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 309,
+            "expected 309 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 309, "expected 309 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 310, "expected 310 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA, true), "server targets MapItemSavedData");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA, false, false, false), "base client targets MapItemSavedData");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA, true).size() == 1, "MapItemSavedData has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_SCREEN, false, false, false), "base client targets BeaconScreen");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_SCREEN, true), "dedicated server skips BeaconScreen");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_BLOCK_ENTITY, true), "server targets BeaconBlockEntity");
@@ -11732,6 +11735,12 @@ public final class Mc264HooksTest {
                         check(bInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionAt")
                                 && !bInv.contains("net/minecraft/world/level/block/Block.getFriction"),
                             "patched 26.4.1 AbstractBoat.getGroundFriction redirects Block.getFriction: " + bInv);
+                    } else if (Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA.equals(internal)) {
+                        Set<String> dInv = methodInvokes(patched, "playerDecorationTypeAndRotation",
+                            "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/LevelAccessor;DFF)Lcom/mojang/datafixers/util/Pair;");
+                        check(dInv.contains(Mc264Hooks.SERVER_POLICY + ".mapPlayerIsInside")
+                                && !dInv.contains(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA + ".isInsideMap"),
+                            "patched 26.4.1 MapItemSavedData.playerDecorationTypeAndRotation redirects isInsideMap: " + dInv);
                     } else if (Mc264Hooks.CLS_MAP_ITEM.equals(internal)) {
                         Set<String> mInv = methodInvokes(patched, "update",
                             "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V");
@@ -14930,6 +14939,7 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_ABSTRACT_BOAT.equals(internal)
                         || Mc264Hooks.CLS_LEASHABLE.equals(internal)
                         || Mc264Hooks.CLS_MAP_ITEM.equals(internal)
+                        || Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA.equals(internal)
                         || Mc264Hooks.CLS_EXPERIENCE_ORB.equals(internal)
                         || Mc264Hooks.CLS_NODE_EVALUATOR.equals(internal)
                         || Mc264Hooks.CLS_ABSTRACT_THROWN_POTION.equals(internal)
