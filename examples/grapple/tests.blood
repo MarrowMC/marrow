@@ -180,10 +180,13 @@ test "grapple_simhost_latch_pull_render_and_release_paths" {
 
     provide { marrow.SimHost(s) } {
         on_init()
-        // Idle ticks and renders do not allocate state.
+        // Idle ticks, S2C polls, and renders do not allocate state in any domain.
         assert on_server_tick() == 0u32
+        assert !on_net_s2c()
         assert on_world_render_instanced() == 0u32
         assert marrow.Core.state_handle_get() == 0u64
+        assert marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0u64
+        assert marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0u64
 
         // Place a solid stone-like block 12 blocks south (+Z) at eye level (y = 65).
         marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 12i32, 1u32)
@@ -208,7 +211,7 @@ test "grapple_simhost_latch_pull_render_and_release_paths" {
         assert (mf & marrow.MOVE_NO_FALL_DAMAGE) != 0u32
         assert vy > 0.0f32 && vz > 0.8f32
 
-        // Render emits exactly one camera-relative 3D rope beam in matching dim, 0 in Nether.
+        // Server latch and client render state are split: nothing renders until S2C sync arrives.
         marrow.sim_set_camera_pose(s, marrow.CameraPose {
             x: 0.5f64,
             y: 65.62f64,
@@ -219,6 +222,10 @@ test "grapple_simhost_latch_pull_render_and_release_paths" {
             dim: 0i32,
             pad: 0u64,
         })
+        assert on_world_render_instanced() == 0u32
+        assert relay_s2c_for(s, s, pid) == 1u32
+        assert on_net_s2c()
+        // Render emits exactly one camera-relative 3D rope beam in matching dim, 0 in Nether.
         assert on_world_render_instanced() == 1u32
         let (draw_count, seg_count, is_add) = std.sync.Shared.with_mutex(s) { mut st =>
             let n: u64 = st.volumetric_beams.len()
@@ -293,9 +300,478 @@ test "grapple_simhost_latch_pull_render_and_release_paths" {
         assert !on_item_action()
         assert active_latch_for(pid) is .None
 
-        // Clean shutdown clears resident state handle.
+        // Clean shutdown clears resident server and client state handles.
         on_shutdown()
         assert marrow.Core.state_handle_get() == 0u64
+        assert marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0u64
+        assert marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0u64
+    }
+    marrow.sim_close(move s)
+}
+
+priv fn set_player_dim(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    player_id: u32,
+    dim: i32,
+) {
+    std.sync.Shared.with_mutex(s) { mut st =>
+        let i: u64 = 0u64
+        while i < st.players.len() {
+            if st.players[i].id == player_id {
+                st.players[i].dim = dim
+                return
+            }
+            i += 1u64
+        }
+    }
+}
+
+priv fn set_world_epochs(
+    s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    world_epoch: u64,
+    dim_epoch: u64,
+    dim: i32,
+) {
+    std.sync.Shared.with_mutex(s) { mut st =>
+        st.world_identity = marrow.WorldIdentity {
+            world_epoch,
+            dim_epoch,
+            dim,
+            ..marrow.world_identity_empty()
+        }
+    }
+}
+
+priv fn clear_sent(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    std.sync.Shared.with_mutex(s) { mut st =>
+        st.sent.clear()
+    }
+}
+
+priv fn relay_s2c_for(
+    src: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    dst: std.sync.Shared<std.sync.Mutex<marrow.SimState>>,
+    target_player: u32,
+) -> u32 {
+    let ch: u64 = rope_sync_channel()
+    let pkts: Vec<Vec<u8>> = std.sync.Shared.with_mutex(src) { mut st =>
+        let out: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+        let i: u64 = 0u64
+        while i < st.sent.len() {
+            if st.sent[i].channel == ch {
+                if st.sent[i].target is .Player { player_id } {
+                    if player_id == target_player {
+                        let copy: Vec<u8> = Vec.with_capacity<u8>(st.sent[i].payload.len())
+                        let j: u64 = 0u64
+                        while j < st.sent[i].payload.len() {
+                            copy.push(st.sent[i].payload[j])
+                            j += 1u64
+                        }
+                        out.push(move copy)
+                    }
+                }
+            }
+            i += 1u64
+        }
+        out
+    }
+    let k: u64 = 0u64
+    while k < pkts.len() {
+        marrow.sim_push_packet(dst, ch, 0u32, pkts[k].view_of())
+        k += 1u64
+    }
+    pkts.len().to_u32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_codec_zero_alloc() -> bool {
+    let latch: GrappleLatch = GrappleLatch {
+        active: true,
+        player_id: 77u32,
+        seq: 9u32,
+        dim: -1i32,
+        hand: 1u8,
+        ticks_left: MAX_LATCH_TICKS,
+        anchor_x: 25_000_000.5f64,
+        anchor_y: 64.25f64,
+        anchor_z: -12_345.75f64,
+    }
+    let lbuf: [u8; 40] = [0u8; 40]
+    if !encode_latch_packet(latch, mut lbuf) { return false }
+    let .Some(dp) = decode_rope_packet(lbuf) else { return false }
+    let ok_l: bool = match dp {
+        .Latch { player_id, seq, dim, hand, anchor_x, anchor_y, anchor_z } => {
+            player_id == 77u32
+                && seq == 9u32
+                && dim == -1i32
+                && hand == 1u8
+                && anchor_x == 25_000_000.5f64
+                && anchor_y == 64.25f64
+                && anchor_z == -12_345.75f64
+        },
+        .Release { .. } => false,
+    }
+    if !ok_l { return false }
+    let rbuf: [u8; 12] = [0u8; 12]
+    if !encode_release_packet(77u32, 10u32, mut rbuf) { return false }
+    match decode_rope_packet(rbuf) {
+        .Some(.Release { player_id, seq }) => player_id == 77u32 && seq == 10u32,
+        _ => false,
+    }
+}
+
+test "grapple_rope_packet_codec_bounds_and_seq_ordering" {
+    assert check_codec_zero_alloc()
+
+    let base: GrappleLatch = GrappleLatch {
+        active: true,
+        player_id: 5u32,
+        seq: 1u32,
+        dim: 0i32,
+        hand: 0u8,
+        ticks_left: 40u32,
+        anchor_x: 1.0f64,
+        anchor_y: 64.0f64,
+        anchor_z: 10.0f64,
+    }
+    let short_l: [u8; 39] = [0u8; 39]
+    assert !encode_latch_packet(base, mut short_l)
+    let short_r: [u8; 11] = [0u8; 11]
+    assert !encode_release_packet(5u32, 1u32, mut short_r)
+    let rbuf: [u8; 12] = [0u8; 12]
+    assert !encode_release_packet(5u32, 0u32, mut rbuf)
+    let lbuf: [u8; 40] = [0u8; 40]
+    assert !encode_latch_packet(GrappleLatch { seq: 0u32, ..base }, mut lbuf)
+    assert !encode_latch_packet(GrappleLatch { hand: 2u8, ..base }, mut lbuf)
+    assert !encode_latch_packet(GrappleLatch { anchor_x: 0.0f64 / 0.0f64, ..base }, mut lbuf)
+    assert !encode_latch_packet(GrappleLatch { anchor_z: MAX_ANCHOR_COORD + 1.0f64, ..base }, mut lbuf)
+
+    // Strict wire decoding rejects truncated, oversized, corrupt, and out-of-range payloads.
+    let empty: [u8; 0] = []
+    assert decode_rope_packet(empty) is .None
+    assert encode_latch_packet(base, mut lbuf)
+    assert decode_rope_packet(lbuf[0u64..39u64]) is .None
+    let over: [u8; 41] = [0u8; 41]
+    let i: u64 = 0u64
+    while i < 40u64 {
+        over[i] = lbuf[i]
+        i += 1u64
+    }
+    assert decode_rope_packet(over) is .None
+
+    let bad: [u8; 40] = lbuf
+    bad[0u64] = 2u8
+    assert decode_rope_packet(bad) is .None
+    bad = lbuf; bad[1u64] = 9u8
+    assert decode_rope_packet(bad) is .None
+    bad = lbuf; bad[2u64] = 2u8
+    assert decode_rope_packet(bad) is .None
+    bad = lbuf; bad[3u64] = 1u8
+    assert decode_rope_packet(bad) is .None
+    bad = lbuf; std.bytes.store_u32_le_slice(mut bad, 8u64, 0u32)
+    assert decode_rope_packet(bad) is .None
+    bad = lbuf; std.bytes.store_u64_le_slice(mut bad, 16u64, 0x7FF8_0000_0000_0001u64)
+    assert decode_rope_packet(bad) is .None
+    bad = lbuf; std.bytes.store_u64_le_slice(mut bad, 24u64, 0x7FF0_0000_0000_0000u64)
+    assert decode_rope_packet(bad) is .None
+    bad = lbuf; std.bytes.store_u64_le_slice(mut bad, 32u64, (-(MAX_ANCHOR_COORD + 1.0f64)).to_bits())
+    assert decode_rope_packet(bad) is .None
+
+    assert encode_release_packet(5u32, 2u32, mut rbuf)
+    assert decode_rope_packet(rbuf[0u64..11u64]) is .None
+    let rbad: [u8; 12] = rbuf
+    rbad[2u64] = 1u8
+    assert decode_rope_packet(rbad) is .None
+    rbad = rbuf; rbad[3u64] = 1u8
+    assert decode_rope_packet(rbad) is .None
+    rbad = rbuf; std.bytes.store_u32_le_slice(mut rbad, 8u64, 0u32)
+    assert decode_rope_packet(rbad) is .None
+    let rover: [u8; 13] = [0u8; 13]
+    let ri: u64 = 0u64
+    while ri < 12u64 {
+        rover[ri] = rbuf[ri]
+        ri += 1u64
+    }
+    assert decode_rope_packet(rover) is .None
+
+    // Wrap-safe sequence ordering.
+    assert !seq_is_newer(0u32, 0u32)
+    assert !seq_is_newer(0u32, 5u32)
+    assert seq_is_newer(1u32, 0u32)
+    assert !seq_is_newer(5u32, 5u32)
+    assert !seq_is_newer(4u32, 5u32)
+    assert seq_is_newer(6u32, 5u32)
+    assert seq_is_newer(1u32, 0xFFFF_FFFFu32)
+    assert !seq_is_newer(0xFFFF_FFFFu32, 1u32)
+
+    // Out-of-order release tombstone blocks a late latch; stale release cannot drop a newer latch.
+    let cst: GrappleClientState = GrappleClientState.new()
+    assert apply_rope_packet(mut cst, RopePacket.Release { player_id: 1u32, seq: 2u32 })
+    assert !apply_rope_packet(mut cst, RopePacket.Latch {
+        player_id: 1u32, seq: 1u32, dim: 0i32, hand: 0u8,
+        anchor_x: 1.0f64, anchor_y: 64.0f64, anchor_z: 5.0f64,
+    })
+    assert apply_rope_packet(mut cst, RopePacket.Latch {
+        player_id: 1u32, seq: 3u32, dim: 0i32, hand: 0u8,
+        anchor_x: 2.0f64, anchor_y: 65.0f64, anchor_z: 6.0f64,
+    })
+    assert !apply_rope_packet(mut cst, RopePacket.Release { player_id: 1u32, seq: 2u32 })
+    assert !apply_rope_packet(mut cst, RopePacket.Release { player_id: 1u32, seq: 3u32 })
+    // Per-player sequence independence.
+    assert apply_rope_packet(mut cst, RopePacket.Latch {
+        player_id: 2u32, seq: 1u32, dim: 0i32, hand: 1u8,
+        anchor_x: 3.0f64, anchor_y: 66.0f64, anchor_z: 7.0f64,
+    })
+    let .Some(s1) = find_client_rope_slot(cst, 1u32) else { assert false; return }
+    let .Some(s2) = find_client_rope_slot(cst, 2u32) else { assert false; return }
+    assert cst.ropes[s1].active && cst.ropes[s1].seq == 3u32
+    assert cst.ropes[s2].active && cst.ropes[s2].seq == 1u32
+
+    // When all 16 slots are occupied, an inactive tombstone is evicted before active ropes.
+    let full: GrappleClientState = GrappleClientState.new()
+    let p: u32 = 1u32
+    while p <= 16u32 {
+        assert apply_rope_packet(mut full, RopePacket.Latch {
+            player_id: p, seq: p, dim: 0i32, hand: 0u8,
+            anchor_x: 0.0f64, anchor_y: 64.0f64, anchor_z: 8.0f64,
+        })
+        p += 1u32
+    }
+    assert apply_rope_packet(mut full, RopePacket.Release { player_id: 4u32, seq: 20u32 })
+    assert apply_rope_packet(mut full, RopePacket.Latch {
+        player_id: 99u32, seq: 21u32, dim: 0i32, hand: 0u8,
+        anchor_x: 0.0f64, anchor_y: 64.0f64, anchor_z: 9.0f64,
+    })
+    assert find_client_rope_slot(full, 4u32) is .None
+    assert find_client_rope_slot(full, 1u32) is .Some(_)
+    assert find_client_rope_slot(full, 99u32) is .Some(_)
+}
+
+test "grapple_dedicated_server_sync_join_leave_dim_and_disconnect" {
+    let srv = marrow.sim_new()
+    let cli_a = marrow.sim_new()
+    let cli_b = marrow.sim_new()
+    let cli_nether = marrow.sim_new()
+    let cli_far = marrow.sim_new()
+    let cli_join = marrow.sim_new()
+
+    let pa: u32 = 42u32
+    let pb: u32 = 7u32
+    let pn: u32 = 9u32
+    let pj: u32 = 11u32
+    let pos_a: marrow.Vec3d = marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }
+    let pos_b: marrow.Vec3d = marrow.Vec3d { x: 5.0f64, y: 64.0f64, z: 0.5f64 }
+
+    // Configure srv as a dedicated server (no SVC_BIT_GPU, server state domain only).
+    std.sync.Shared.with_mutex(srv) { mut st =>
+        st.host_caps_mask = st.host_caps_mask & (~(1u64 << 6u32))
+        st.active_state_domain = marrow.STATE_DOMAIN_SERVER
+    }
+    let _ = marrow.sim_add_player(srv, pa, 0i32, pos_a)
+    let _ = marrow.sim_add_player(srv, pb, 0i32, pos_b)
+    let _ = marrow.sim_add_player(srv, pn, -1i32, pos_a)
+    set_player_pose(srv, pa, pos_a, 0.0f32, 0.0f32)
+
+    // Configure separate client processes (client state domain only).
+    std.sync.Shared.with_mutex(cli_a) { mut st => st.active_state_domain = marrow.STATE_DOMAIN_CLIENT }
+    std.sync.Shared.with_mutex(cli_b) { mut st => st.active_state_domain = marrow.STATE_DOMAIN_CLIENT }
+    std.sync.Shared.with_mutex(cli_nether) { mut st => st.active_state_domain = marrow.STATE_DOMAIN_CLIENT }
+    std.sync.Shared.with_mutex(cli_far) { mut st => st.active_state_domain = marrow.STATE_DOMAIN_CLIENT }
+    std.sync.Shared.with_mutex(cli_join) { mut st => st.active_state_domain = marrow.STATE_DOMAIN_CLIENT }
+    set_world_epochs(cli_a, 1u64, 1u64, 0i32)
+    set_world_epochs(cli_b, 1u64, 1u64, 0i32)
+    set_world_epochs(cli_far, 1u64, 1u64, 0i32)
+    set_world_epochs(cli_join, 1u64, 1u64, 0i32)
+    let _ = marrow.sim_add_player(cli_a, pa, 0i32, pos_a)
+    let _ = marrow.sim_add_player(cli_b, pa, 0i32, pos_a)
+    let _ = marrow.sim_add_player(cli_b, pb, 0i32, pos_b)
+    let _ = marrow.sim_add_player(cli_join, pa, 0i32, pos_a)
+    let _ = marrow.sim_add_player(cli_join, pj, 0i32, pos_b)
+    set_player_pose(cli_a, pa, pos_a, 0.0f32, 0.0f32)
+    set_player_pose(cli_b, pa, pos_a, 0.0f32, 0.0f32)
+    set_player_pose(cli_join, pa, pos_a, 0.0f32, 0.0f32)
+
+    // Oversized (41-byte) and malformed packets are ignored without allocating client state.
+    let junk41: [u8; 41] = [1u8; 41]
+    junk41[2u64] = 0u8
+    junk41[3u64] = 0u8
+    marrow.sim_push_packet(cli_a, rope_sync_channel(), 0u32, junk41)
+    marrow.sim_push_packet(cli_a, rope_sync_channel(), 0u32, [1u8, 2u8, 0u8])
+    provide { marrow.SimHost(cli_a) } {
+        assert !on_net_s2c()
+        assert marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0u64
+    }
+
+    // Player A latches on the dedicated server in dim 0.
+    provide { marrow.SimHost(srv) } {
+        on_init()
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 12i32, 1u32)
+        marrow.sim_set_event_context(srv, make_use_event(pa, 0i32, grappling_hook_id(), 0u32))
+        assert on_item_action()
+    }
+    assert relay_s2c_for(srv, cli_a, pa) == 1u32
+    assert relay_s2c_for(srv, cli_b, pb) == 1u32
+    assert relay_s2c_for(srv, cli_far, pb) == 1u32
+    assert relay_s2c_for(srv, cli_nether, pn) == 0u32
+    clear_sent(srv)
+
+    let cam_a: marrow.CameraPose = marrow.CameraPose {
+        x: 0.5f64, y: 65.62f64, z: 0.5f64, dim: 0i32, ..marrow.camera_pose_empty()
+    }
+    let cam_b: marrow.CameraPose = marrow.CameraPose {
+        x: 5.0f64, y: 65.62f64, z: 0.5f64, dim: 0i32, ..marrow.camera_pose_empty()
+    }
+    provide { marrow.SimHost(cli_a) } {
+        marrow.sim_set_camera_pose(cli_a, cam_a)
+        assert on_world_render_instanced() == 0u32
+        assert on_net_s2c()
+        assert on_world_render_instanced() == 1u32
+    }
+    provide { marrow.SimHost(cli_b) } {
+        marrow.sim_set_camera_pose(cli_b, cam_b)
+        assert on_net_s2c()
+        assert on_world_render_instanced() == 1u32
+    }
+    // Untracked remote player (pa not mirrored on cli_far) is stored but not drawn from cli_far's camera.
+    provide { marrow.SimHost(cli_far) } {
+        marrow.sim_set_camera_pose(cli_far, cam_b)
+        assert on_net_s2c()
+        assert active_client_rope_for(pa) is .Some(_)
+        assert on_world_render_instanced() == 0u32
+    }
+
+    // Late joiner in dim 0 receives the active latch; joiner in dim -1 receives none.
+    provide { marrow.SimHost(srv) } {
+        marrow.sim_set_event_context(srv, marrow.EventContext { player_id: pj, dim: 0i32, ..marrow.event_context_empty() })
+        assert on_player_join() == 1u32
+        marrow.sim_set_event_context(srv, marrow.EventContext { player_id: 99u32, dim: -1i32, ..marrow.event_context_empty() })
+        assert on_player_join() == 0u32
+    }
+    assert relay_s2c_for(srv, cli_join, pj) == 1u32
+    clear_sent(srv)
+    provide { marrow.SimHost(cli_join) } {
+        marrow.sim_set_camera_pose(cli_join, cam_b)
+        assert on_net_s2c()
+        assert on_world_render_instanced() == 1u32
+    }
+
+    // Dimension change releases on server and notifies both dim 0 peers and the departing player.
+    set_player_dim(srv, pa, -1i32)
+    provide { marrow.SimHost(srv) } {
+        assert on_server_tick() == 0u32
+        assert active_latch_for(pa) is .None
+    }
+    assert relay_s2c_for(srv, cli_a, pa) == 1u32
+    assert relay_s2c_for(srv, cli_b, pb) == 1u32
+    assert relay_s2c_for(srv, cli_nether, pn) == 0u32
+    clear_sent(srv)
+    provide { marrow.SimHost(cli_b) } {
+        assert on_net_s2c()
+        assert active_client_rope_for(pa) is .None
+        assert on_world_render_instanced() == 0u32
+    }
+    provide { marrow.SimHost(cli_a) } {
+        assert on_net_s2c()
+        assert active_client_rope_for(pa) is .None
+    }
+
+    // Re-latch in dim 0, then player leave notifies remaining dim 0 peers (skipping departing player).
+    set_player_dim(srv, pa, 0i32)
+    provide { marrow.SimHost(srv) } {
+        marrow.sim_set_event_context(srv, make_use_event(pa, 0i32, grappling_hook_id(), 0u32))
+        assert on_item_action()
+    }
+    assert relay_s2c_for(srv, cli_b, pb) == 1u32
+    clear_sent(srv)
+    provide { marrow.SimHost(cli_b) } {
+        assert on_net_s2c()
+        assert active_client_rope_for(pa) is .Some(_)
+    }
+    provide { marrow.SimHost(srv) } {
+        marrow.sim_set_event_context(srv, marrow.EventContext { player_id: pa, dim: 0i32, ..marrow.event_context_empty() })
+        assert on_player_leave()
+    }
+    assert relay_s2c_for(srv, cli_a, pa) == 0u32
+    assert relay_s2c_for(srv, cli_b, pb) == 1u32
+    clear_sent(srv)
+    provide { marrow.SimHost(cli_b) } {
+        assert on_net_s2c()
+        assert active_client_rope_for(pa) is .None
+    }
+
+    // Client disconnect / world-epoch reset and dim-epoch bump clear ropes and seq tombstones.
+    set_world_epochs(cli_join, 1u64, 2u64, -1i32)
+    provide { marrow.SimHost(cli_join) } {
+        assert on_world_render_instanced() == 0u32
+        assert active_client_rope_for(pa) is .None
+    }
+    set_world_epochs(cli_b, 0u64, 0u64, 0i32)
+    let fresh_buf: [u8; 40] = [0u8; 40]
+    assert encode_latch_packet(GrappleLatch {
+        active: true, player_id: pa, seq: 1u32, dim: 0i32, hand: 0u8,
+        ticks_left: MAX_LATCH_TICKS, anchor_x: 0.5f64, anchor_y: 65.0f64, anchor_z: 12.0f64,
+    }, mut fresh_buf)
+    marrow.sim_push_packet(cli_b, rope_sync_channel(), 0u32, fresh_buf)
+    provide { marrow.SimHost(cli_b) } {
+        assert on_net_s2c()
+        assert active_client_rope_for(pa) is .Some(_)
+    }
+
+    // Shutdown on dedicated server and client.
+    std.sync.Shared.with_mutex(srv) { mut st => st.active_state_domain = marrow.STATE_DOMAIN_SHARED }
+    provide { marrow.SimHost(srv) } {
+        on_shutdown()
+        assert marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0u64
+    }
+    std.sync.Shared.with_mutex(cli_b) { mut st => st.active_state_domain = marrow.STATE_DOMAIN_SHARED }
+    provide { marrow.SimHost(cli_b) } {
+        on_shutdown()
+        assert marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0u64
+    }
+
+    marrow.sim_close(move srv)
+    marrow.sim_close(move cli_a)
+    marrow.sim_close(move cli_b)
+    marrow.sim_close(move cli_nether)
+    marrow.sim_close(move cli_far)
+    marrow.sim_close(move cli_join)
+}
+
+test "grapple_singleplayer_late_release_does_not_clobber_new_latch" {
+    let s = marrow.sim_new()
+    let pid: u32 = 42u32
+    let pos: marrow.Vec3d = marrow.Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }
+    let _ = marrow.sim_add_player(s, pid, 0i32, pos)
+    set_player_pose(s, pid, pos, 0.0f32, 0.0f32)
+
+    provide { marrow.SimHost(s) } {
+        on_init()
+        marrow.WorldWrite.set_block(0i32, 0i32, 65i32, 12i32, 1u32)
+        marrow.sim_set_event_context(s, make_use_event(pid, 0i32, grappling_hook_id(), 0u32))
+        // Latch (seq 1), release (seq 2), re-latch (seq 3).
+        assert on_item_action()
+        assert on_item_action()
+        assert on_item_action()
+        let .Some(srv_latch) = active_latch_for(pid) else { assert false; return }
+        assert srv_latch.seq == 3u32
+
+        // Deliver LATCH(seq 3) first, then the late RELEASE(seq 2).
+        let (pkt_rel2, pkt_lat3) = std.sync.Shared.with_mutex(s) { mut st =>
+            assert st.sent.len() == 3u64
+            let r2: Vec<u8> = st.sent[1u64].payload.clone()
+            let l3: Vec<u8> = st.sent[2u64].payload.clone()
+            (move r2, move l3)
+        }
+        marrow.sim_push_packet(s, rope_sync_channel(), 0u32, pkt_lat3.view_of())
+        assert on_net_s2c()
+        marrow.sim_push_packet(s, rope_sync_channel(), 0u32, pkt_rel2.view_of())
+        assert !on_net_s2c()
+
+        // Both server latch and client rope remain active at seq 3.
+        let .Some(srv_after) = active_latch_for(pid) else { assert false; return }
+        let .Some(cli_after) = active_client_rope_for(pid) else { assert false; return }
+        assert srv_after.seq == 3u32 && cli_after.seq == 3u32
+        on_shutdown()
     }
     marrow.sim_close(move s)
 }

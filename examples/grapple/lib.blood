@@ -4,8 +4,10 @@ namespace grapple
 //
 // Right-clicking raycasts forward via `WorldRead.raycast_shapes`, latches onto
 // a solid block collision shape, pulls the player via `WorldWrite.player_set_move`
-// (never `entity_set_velocity`, which rejects players), and draws a taut
-// camera-relative 3D rope via `Gpu.beam_draw`.
+// (never `entity_set_velocity`, which rejects players), syncs active latches
+// from server state (`state_claim_server`) to client render state
+// (`state_claim_client`) over `grapple:rope_sync` with a monotonic `seq`, and
+// draws a taut camera-relative 3D rope via `Gpu.beam_draw`.
 
 /// Canonical mod namespace (`grapple`).
 pub const MOD_ID: str = "grapple"
@@ -46,20 +48,46 @@ pub const ROPE_RGBA_START: u32 = 0xC8A26BFFu32
 /// Canonical `0xRRGGBBAA` rope color at the anchored iron hook endpoint.
 pub const ROPE_RGBA_END: u32 = 0x8F9BA8FFu32
 
+/// Server-to-client network channel name carrying rope latch and release updates.
+pub const CHAN_ROPE_SYNC: str = "grapple:rope_sync"
+
+/// Wire format version for `grapple:rope_sync` packets.
+pub const ROPE_PKT_VERSION: u8 = 1u8
+
+/// Packet kind byte for an active rope latch update.
+pub const ROPE_PKT_LATCH: u8 = 1u8
+
+/// Packet kind byte for a rope release update.
+pub const ROPE_PKT_RELEASE: u8 = 2u8
+
+/// Exact wire byte length of a `ROPE_PKT_LATCH` packet.
+pub const ROPE_PKT_LATCH_BYTES: u64 = 40u64
+
+/// Exact wire byte length of a `ROPE_PKT_RELEASE` packet.
+pub const ROPE_PKT_RELEASE_BYTES: u64 = 12u64
+
+/// Maximum absolute anchor coordinate accepted on the wire (just past the vanilla world border).
+pub const MAX_ANCHOR_COORD: f64 = 30_000_064.0f64
+
 priv const HOOK_ID_ITEM_ACTION: u16 = 35u16
+priv const HOST_CAP_GPU: u64 = 1u64 << 6u32
+priv const MAX_BROADCAST_PLAYERS: u64 = 128u64
+priv const MAX_RECV_PER_HOOK: u32 = 64u32
 priv const DEFAULT_EYE_HEIGHT: f64 = 1.62f64
 priv const DEG_TO_RAD: f64 = 0.017453292519943295f64
 priv const MIN_PULL_SPEED: f64 = 0.55f64
 priv const PULL_TAPER: f64 = 0.45f64
 priv const FIRST_PERSON_EYE_DIST_SQ: f64 = 2.25f64
 
-/// One active grappling hook tether anchored in a world dimension.
+/// One active server-side grappling hook tether anchored in a world dimension.
 @derive(Copy, Eq)
 pub struct GrappleLatch {
     /// `true` while this slot holds an active tether.
     pub active: bool
     /// Latched player entity ID (`0` for the local-player sentinel).
     pub player_id: u32
+    /// Non-zero monotonic sequence number assigned when this latch was created.
+    pub seq: u32
     /// Dimension identifier where the anchor block lives.
     pub dim: i32
     /// Hand ordinal used to fire the hook (`0` main hand, `1` offhand).
@@ -74,11 +102,77 @@ pub struct GrappleLatch {
     pub anchor_z: f64
 }
 
-/// Fixed-capacity resident state anchored via `marrow.state_claim`.
+/// Fixed-capacity authoritative server state anchored via `marrow.state_claim_server`.
 @derive(Copy)
 pub struct GrappleState {
+    /// Last assigned non-zero monotonic sequence number (`0` before the first event).
+    pub last_seq: u32
     /// Fixed slot table of active player latches.
     pub latches: [GrappleLatch; 16]
+}
+
+/// One client-side rendered rope slot (or release tombstone when `active` is `false` and `seq != 0`).
+@derive(Copy, Eq)
+pub struct ClientRope {
+    /// `true` while this player's rope should be rendered.
+    pub active: bool
+    /// Player entity ID owning this rope slot.
+    pub player_id: u32
+    /// Latest accepted sequence number for `player_id` (`0` means the slot is unused).
+    pub seq: u32
+    /// Dimension identifier where the anchor block lives.
+    pub dim: i32
+    /// Hand ordinal used to fire the hook (`0` main hand, `1` offhand).
+    pub hand: u8
+    /// Anchor world-space X coordinate.
+    pub anchor_x: f64
+    /// Anchor world-space Y coordinate.
+    pub anchor_y: f64
+    /// Anchor world-space Z coordinate.
+    pub anchor_z: f64
+}
+
+/// Fixed-capacity client-only rope render state anchored via `marrow.state_claim_client`.
+///
+/// Kept separate from `GrappleState` so singleplayer server and client hooks never share a
+/// latch table and a late `ROPE_PKT_RELEASE` cannot drop a newer server latch.
+@derive(Copy)
+pub struct GrappleClientState {
+    /// `true` once `world_epoch` and `dim_epoch` have been observed from `WorldRead.world_identity`.
+    pub has_epoch: bool
+    /// Last observed `WorldIdentity.world_epoch`.
+    pub world_epoch: u64
+    /// Last observed `WorldIdentity.dim_epoch`.
+    pub dim_epoch: u64
+    /// Fixed slot table of rendered ropes and per-player sequence tombstones.
+    pub ropes: [ClientRope; 16]
+}
+
+/// Decoded server-to-client message on `grapple:rope_sync`.
+@derive(Copy, Eq)
+pub enum RopePacket {
+    /// Start or replace the rendered rope for `player_id`.
+    Latch {
+        pub player_id: u32
+        pub seq: u32
+        pub dim: i32
+        pub hand: u8
+        pub anchor_x: f64
+        pub anchor_y: f64
+        pub anchor_z: f64
+    }
+    /// Clear the rendered rope for `player_id`.
+    Release {
+        pub player_id: u32
+        pub seq: u32
+    }
+}
+
+@derive(Copy)
+priv struct PendingRelease {
+    priv player_id: u32
+    priv dim: i32
+    priv seq: u32
 }
 
 /// Returns an inactive, zeroed `GrappleLatch`.
@@ -87,6 +181,7 @@ pub fn empty_latch() -> GrappleLatch {
     GrappleLatch {
         active: false,
         player_id: 0u32,
+        seq: 0u32,
         dim: 0i32,
         hand: 0u8,
         ticks_left: 0u32,
@@ -100,8 +195,41 @@ pub fn empty_latch() -> GrappleLatch {
 @budget(max_heap_allocs: 0)
 pub fn GrappleState.new() -> GrappleState {
     GrappleState {
+        last_seq: 0u32,
         latches: [empty_latch(); 16],
     }
+}
+
+/// Returns an unused, zeroed `ClientRope`.
+@budget(max_heap_allocs: 0)
+pub fn empty_client_rope() -> ClientRope {
+    ClientRope {
+        active: false,
+        player_id: 0u32,
+        seq: 0u32,
+        dim: 0i32,
+        hand: 0u8,
+        anchor_x: 0.0f64,
+        anchor_y: 0.0f64,
+        anchor_z: 0.0f64,
+    }
+}
+
+/// Returns an empty `GrappleClientState` with all 16 rope slots unused.
+@budget(max_heap_allocs: 0)
+pub fn GrappleClientState.new() -> GrappleClientState {
+    GrappleClientState {
+        has_epoch: false,
+        world_epoch: 0u64,
+        dim_epoch: 0u64,
+        ropes: [empty_client_rope(); 16],
+    }
+}
+
+/// Returns the canonical `XXH64` channel hash for `grapple:rope_sync`.
+@budget(max_heap_allocs: 0)
+pub fn rope_sync_channel() -> u64 {
+    marrow.channel_hash(CHAN_ROPE_SYNC)
 }
 
 /// Returns the canonical `XXH64` content hash for `grapple:grappling_hook`.
@@ -380,16 +508,142 @@ priv fn find_latch_idx(st: GrappleState, player_id: u32) -> Option<u64> {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn store_latch(mut st: GrappleState, latch: GrappleLatch) -> bool {
+priv fn anchor_coord_valid(v: f64) -> bool {
+    std.f64.is_finite(v) && std.f64.abs(v) <= MAX_ANCHOR_COORD
+}
+
+/// Returns `true` when non-zero `incoming` is strictly newer than `last` (wrap-safe half-range check).
+@budget(max_heap_allocs: 0)
+pub fn seq_is_newer(incoming: u32, last: u32) -> bool {
+    if incoming == 0u32 {
+        return false
+    }
+    if last == 0u32 {
+        return true
+    }
+    if incoming > last {
+        (incoming - last) < 0x8000_0000u32
+    } else if incoming < last {
+        (last - incoming) > 0x8000_0000u32
+    } else {
+        false
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn alloc_seq(mut st: GrappleState) -> u32 {
+    let next: u32 = if st.last_seq == 0xFFFF_FFFFu32 { 1u32 } else { st.last_seq + 1u32 }
+    st.last_seq = next
+    next
+}
+
+/// Encodes a `ROPE_PKT_LATCH` packet into `out` (must be at least `ROPE_PKT_LATCH_BYTES` bytes).
+///
+/// Returns `false` when `out` is too short, `latch.seq == 0`, `latch.hand > 1`, or any anchor
+/// coordinate is non-finite or outside `MAX_ANCHOR_COORD`.
+@budget(max_heap_allocs: 0)
+pub fn encode_latch_packet(latch: GrappleLatch, mut out: [u8]) -> bool {
+    if out.len() < ROPE_PKT_LATCH_BYTES || latch.seq == 0u32 || latch.hand > 1u8 {
+        return false
+    }
+    if !anchor_coord_valid(latch.anchor_x)
+        || !anchor_coord_valid(latch.anchor_y)
+        || !anchor_coord_valid(latch.anchor_z)
+    {
+        return false
+    }
+    out[0u64] = ROPE_PKT_VERSION
+    out[1u64] = ROPE_PKT_LATCH
+    out[2u64] = latch.hand
+    out[3u64] = 0u8
+    std.bytes.store_u32_le_slice(mut out, 4u64, latch.player_id)
+    std.bytes.store_u32_le_slice(mut out, 8u64, latch.seq)
+    std.bytes.store_u32_le_slice(mut out, 12u64, latch.dim.to_u32())
+    std.bytes.store_u64_le_slice(mut out, 16u64, latch.anchor_x.to_bits())
+    std.bytes.store_u64_le_slice(mut out, 24u64, latch.anchor_y.to_bits())
+    std.bytes.store_u64_le_slice(mut out, 32u64, latch.anchor_z.to_bits())
+    true
+}
+
+/// Encodes a `ROPE_PKT_RELEASE` packet into `out` (must be at least `ROPE_PKT_RELEASE_BYTES` bytes).
+///
+/// Returns `false` when `out` is too short or `seq == 0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_release_packet(player_id: u32, seq: u32, mut out: [u8]) -> bool {
+    if out.len() < ROPE_PKT_RELEASE_BYTES || seq == 0u32 {
+        return false
+    }
+    out[0u64] = ROPE_PKT_VERSION
+    out[1u64] = ROPE_PKT_RELEASE
+    out[2u64] = 0u8
+    out[3u64] = 0u8
+    std.bytes.store_u32_le_slice(mut out, 4u64, player_id)
+    std.bytes.store_u32_le_slice(mut out, 8u64, seq)
+    true
+}
+
+/// Decodes and strictly validates one `grapple:rope_sync` wire payload.
+///
+/// Rejects wrong versions, unknown kinds, non-exact lengths, non-zero reserved bytes,
+/// `seq == 0`, `hand > 1`, and non-finite or out-of-bounds anchor coordinates.
+@budget(max_heap_allocs: 0)
+pub fn decode_rope_packet(raw: [u8]) -> Option<RopePacket> {
+    if raw.len() < 4u64 || raw[0u64] != ROPE_PKT_VERSION || raw[3u64] != 0u8 {
+        return .None
+    }
+    let kind: u8 = raw[1u64]
+    if kind == ROPE_PKT_RELEASE {
+        if raw.len() != ROPE_PKT_RELEASE_BYTES || raw[2u64] != 0u8 {
+            return .None
+        }
+        let player_id: u32 = std.bytes.load_u32_le(raw, 4u64)
+        let seq: u32 = std.bytes.load_u32_le(raw, 8u64)
+        if seq == 0u32 {
+            return .None
+        }
+        return .Some(RopePacket.Release { player_id, seq })
+    }
+    if kind == ROPE_PKT_LATCH {
+        if raw.len() != ROPE_PKT_LATCH_BYTES || raw[2u64] > 1u8 {
+            return .None
+        }
+        let hand: u8 = raw[2u64]
+        let player_id: u32 = std.bytes.load_u32_le(raw, 4u64)
+        let seq: u32 = std.bytes.load_u32_le(raw, 8u64)
+        if seq == 0u32 {
+            return .None
+        }
+        let dim: i32 = std.bytes.load_u32_le(raw, 12u64).to_i32()
+        let ax: f64 = std.f64.from_bits(std.bytes.load_u64_le(raw, 16u64))
+        let ay: f64 = std.f64.from_bits(std.bytes.load_u64_le(raw, 24u64))
+        let az: f64 = std.f64.from_bits(std.bytes.load_u64_le(raw, 32u64))
+        if !anchor_coord_valid(ax) || !anchor_coord_valid(ay) || !anchor_coord_valid(az) {
+            return .None
+        }
+        return .Some(RopePacket.Latch {
+            player_id,
+            seq,
+            dim,
+            hand,
+            anchor_x: ax,
+            anchor_y: ay,
+            anchor_z: az,
+        })
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn store_latch(mut st: GrappleState, latch: GrappleLatch) -> Option<GrappleLatch> {
     if find_latch_idx(st, latch.player_id) is .Some(idx) {
         st.latches[idx] = latch
-        return true
+        return .None
     }
     let i: u64 = 0u64
     while i < MAX_LATCHES {
         if !st.latches[i].active {
             st.latches[i] = latch
-            return true
+            return .None
         }
         i += 1u64
     }
@@ -402,17 +656,206 @@ priv fn store_latch(mut st: GrappleState, latch: GrappleLatch) -> bool {
         }
         j += 1u64
     }
+    let evicted: GrappleLatch = st.latches[best]
     st.latches[best] = latch
-    true
+    .Some(evicted)
 }
 
 @budget(max_heap_allocs: 0)
-priv fn release_latch_for(mut st: GrappleState, player_id: u32) -> bool {
+priv fn release_latch_for(mut st: GrappleState, player_id: u32) -> Option<PendingRelease> {
     if find_latch_idx(st, player_id) is .Some(idx) {
+        let prev: GrappleLatch = st.latches[idx]
         st.latches[idx] = empty_latch()
-        return true
+        let seq: u32 = alloc_seq(mut st)
+        return .Some(PendingRelease { player_id: prev.player_id, dim: prev.dim, seq })
     }
-    false
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_client_rope_slot(st: GrappleClientState, player_id: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < MAX_LATCHES {
+        if st.ropes[i].seq != 0u32 && st.ropes[i].player_id == player_id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pick_client_rope_slot(st: GrappleClientState, player_id: u32) -> u64 {
+    if find_client_rope_slot(st, player_id) is .Some(idx) {
+        return idx
+    }
+    let i: u64 = 0u64
+    while i < MAX_LATCHES {
+        if st.ropes[i].seq == 0u32 {
+            return i
+        }
+        i += 1u64
+    }
+    // Prefer evicting the oldest inactive release tombstone before any active rope.
+    let tomb: Option<u64> = .None
+    let oldest_active: u64 = 0u64
+    let j: u64 = 0u64
+    while j < MAX_LATCHES {
+        if !st.ropes[j].active {
+            match tomb {
+                .None => { tomb = .Some(j) },
+                .Some(prev) => {
+                    if seq_is_newer(st.ropes[prev].seq, st.ropes[j].seq) {
+                        tomb = .Some(j)
+                    }
+                },
+            }
+        } else if seq_is_newer(st.ropes[oldest_active].seq, st.ropes[j].seq) {
+            oldest_active = j
+        }
+        j += 1u64
+    }
+    tomb ?? oldest_active
+}
+
+/// Applies a decoded `RopePacket` to `st`, ignoring stale or duplicate per-player sequence numbers.
+///
+/// Returns `true` when `st` was updated.
+@budget(max_heap_allocs: 0)
+pub fn apply_rope_packet(mut st: GrappleClientState, pkt: RopePacket) -> bool {
+    match pkt {
+        .Latch { player_id, seq, dim, hand, anchor_x, anchor_y, anchor_z } => {
+            if seq == 0u32 || hand > 1u8 {
+                return false
+            }
+            if !anchor_coord_valid(anchor_x) || !anchor_coord_valid(anchor_y) || !anchor_coord_valid(anchor_z) {
+                return false
+            }
+            if find_client_rope_slot(st, player_id) is .Some(existing) {
+                if !seq_is_newer(seq, st.ropes[existing].seq) {
+                    return false
+                }
+                st.ropes[existing] = ClientRope {
+                    active: true,
+                    player_id,
+                    seq,
+                    dim,
+                    hand,
+                    anchor_x,
+                    anchor_y,
+                    anchor_z,
+                }
+                return true
+            }
+            let slot: u64 = pick_client_rope_slot(st, player_id)
+            st.ropes[slot] = ClientRope {
+                active: true,
+                player_id,
+                seq,
+                dim,
+                hand,
+                anchor_x,
+                anchor_y,
+                anchor_z,
+            }
+            true
+        },
+        .Release { player_id, seq } => {
+            if seq == 0u32 {
+                return false
+            }
+            if find_client_rope_slot(st, player_id) is .Some(existing) {
+                if !seq_is_newer(seq, st.ropes[existing].seq) {
+                    return false
+                }
+                st.ropes[existing] = ClientRope {
+                    active: false,
+                    player_id,
+                    seq,
+                    ..empty_client_rope()
+                }
+                return true
+            }
+            let slot: u64 = pick_client_rope_slot(st, player_id)
+            st.ropes[slot] = ClientRope {
+                active: false,
+                player_id,
+                seq,
+                ..empty_client_rope()
+            }
+            true
+        },
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sync_client_epoch(mut st: GrappleClientState, wid: marrow.WorldIdentity) {
+    if !st.has_epoch {
+        st.has_epoch = true
+        st.world_epoch = wid.world_epoch
+        st.dim_epoch = wid.dim_epoch
+        return
+    }
+    if st.world_epoch != wid.world_epoch || st.dim_epoch != wid.dim_epoch {
+        st.ropes = [empty_client_rope(); 16]
+        st.world_epoch = wid.world_epoch
+        st.dim_epoch = wid.dim_epoch
+    }
+}
+
+priv fn broadcast_rope_packet(
+    dim: i32,
+    payload: [u8],
+    also_player: Option<u32>,
+    skip_player: Option<u32>,
+) needs { marrow.WorldRead, marrow.Net } {
+    let ch: u64 = rope_sync_channel()
+    let pids: [u32; 128] = [0u32; 128]
+    let n: u32 = marrow.WorldRead.player_list(mut pids)
+    let count: u64 = if n.to_u64() < MAX_BROADCAST_PLAYERS { n.to_u64() } else { MAX_BROADCAST_PLAYERS }
+    let sent_also: bool = false
+    let i: u64 = 0u64
+    while i < count {
+        let pid: u32 = pids[i]
+        let skipped: bool = match skip_player {
+            .Some(sp) => pid == sp,
+            .None => false,
+        }
+        if !skipped && marrow.WorldRead.player_dim(pid) == dim {
+            let _ = marrow.Net.send_player(pid, ch, payload)
+            if also_player is .Some(ap) {
+                if pid == ap {
+                    sent_also = true
+                }
+            }
+        }
+        i += 1u64
+    }
+    if !sent_also {
+        if also_player is .Some(ap) {
+            let skipped: bool = match skip_player {
+                .Some(sp) => ap == sp,
+                .None => false,
+            }
+            if !skipped {
+                let _ = marrow.Net.send_player(ap, ch, payload)
+            }
+        }
+    }
+}
+
+priv fn broadcast_latch(latch: GrappleLatch) needs { marrow.WorldRead, marrow.Net } {
+    let buf: [u8; 40] = [0u8; 40]
+    if encode_latch_packet(latch, mut buf) {
+        broadcast_rope_packet(latch.dim, buf, .Some(latch.player_id), .None)
+    }
+}
+
+priv fn broadcast_release(rel: PendingRelease, skip_player: Option<u32>) needs { marrow.WorldRead, marrow.Net } {
+    let buf: [u8; 12] = [0u8; 12]
+    if encode_release_packet(rel.player_id, rel.seq, mut buf) {
+        broadcast_rope_packet(rel.dim, buf, .Some(rel.player_id), skip_player)
+    }
 }
 
 @budget(max_heap_allocs: 0)
@@ -447,12 +890,12 @@ priv fn zero_beam_segment() -> marrow.BeamSegment {
     }
 }
 
-/// Returns the active `GrappleLatch` for `player_id`, or `.None` when not latched.
+/// Returns the active server-side `GrappleLatch` for `player_id`, or `.None` when not latched.
 pub fn active_latch_for(player_id: u32) -> Option<GrappleLatch> needs { marrow.Core } {
-    if marrow.Core.state_handle_get() == 0u64 {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0u64 {
         return .None
     }
-    match marrow.state_try_claim<GrappleState>() {
+    match marrow.state_try_claim_server<GrappleState>() {
         .Ready { lease } => {
             let found: Option<GrappleLatch> = match find_latch_idx(lease.value, player_id) {
                 .Some(idx) => .Some(lease.value.latches[idx]),
@@ -465,51 +908,147 @@ pub fn active_latch_for(player_id: u32) -> Option<GrappleLatch> needs { marrow.C
     }
 }
 
+/// Returns the active client-side `ClientRope` for `player_id`, or `.None` when absent or released.
+pub fn active_client_rope_for(player_id: u32) -> Option<ClientRope> needs { marrow.Core } {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0u64 {
+        return .None
+    }
+    match marrow.state_try_claim_client<GrappleClientState>() {
+        .Ready { lease } => {
+            let found: Option<ClientRope> = match find_client_rope_slot(lease.value, player_id) {
+                .Some(idx) => {
+                    if lease.value.ropes[idx].active {
+                        .Some(lease.value.ropes[idx])
+                    } else {
+                        .None
+                    }
+                },
+                .None => .None,
+            }
+            marrow.state_release<GrappleClientState>(move lease)
+            found
+        },
+        .Busy | .Missing => .None,
+    }
+}
+
 /// Initializes the grapple mod with zero idle allocations.
 pub fn on_init() needs { marrow.Core } {
     let _ = marrow.Core.state_handle_get()
 }
 
-/// Drops resident grapple state before shutdown or hot reload.
+/// Drops resident server and (on client-capable hosts) client grapple state before shutdown or hot reload.
 pub fn on_shutdown() needs { marrow.Core } {
-    marrow.state_drop<GrappleState>()
+    marrow.state_drop_server<GrappleState>()
+    // Dedicated servers deny STATE_DOMAIN_CLIENT with SVC_ERR_DENIED and omit SVC_BIT_GPU.
+    if (marrow.Core.host_caps_mask() & HOST_CAP_GPU) != 0u64 {
+        marrow.state_drop_client<GrappleClientState>()
+    }
 }
 
-/// Releases all active grappling hook latches when a world loads.
+/// Releases all active server-side grappling hook latches when a world loads.
 pub fn on_world_load() needs { marrow.Core } {
-    if marrow.Core.state_handle_get() == 0u64 {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0u64 {
         return
     }
-    match marrow.state_try_claim<GrappleState>() {
+    match marrow.state_try_claim_server<GrappleState>() {
         .Ready { lease } => {
             let l: marrow.StateLease<GrappleState> = move lease
-            l.value = GrappleState.new()
+            let keep_seq: u32 = l.value.last_seq
+            l.value = GrappleState { last_seq: keep_seq, latches: [empty_latch(); 16] }
             marrow.state_release<GrappleState>(move l)
         },
         .Busy | .Missing => {},
     }
 }
 
-/// Releases the departing player's active grappling hook latch.
-pub fn on_player_leave() -> bool needs { marrow.Core } {
-    if marrow.Core.state_handle_get() == 0u64 {
+/// Sends all currently active latches in the joining player's dimension to that player.
+pub fn on_player_join() -> u32 needs { marrow.Core, marrow.Net } {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0u64 {
+        return 0u32
+    }
+    let ev: marrow.EventContext = marrow.Core.event_context()
+    let snap: GrappleState = match marrow.state_try_claim_server<GrappleState>() {
+        .Ready { lease } => {
+            let copy: GrappleState = lease.value
+            marrow.state_release<GrappleState>(move lease)
+            copy
+        },
+        .Busy | .Missing => return 0u32,
+    }
+    let ch: u64 = rope_sync_channel()
+    let buf: [u8; 40] = [0u8; 40]
+    let sent: u32 = 0u32
+    let i: u64 = 0u64
+    while i < MAX_LATCHES {
+        let cur: GrappleLatch = snap.latches[i]
+        if cur.active && cur.dim == ev.dim && encode_latch_packet(cur, mut buf) {
+            if marrow.Net.send_player(ev.player_id, ch, buf) {
+                sent += 1u32
+            }
+        }
+        i += 1u64
+    }
+    sent
+}
+
+/// Releases the departing player's active grappling hook latch and notifies players in that dimension.
+pub fn on_player_leave() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Net } {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0u64 {
         return false
     }
     let ev: marrow.EventContext = marrow.Core.event_context()
-    match marrow.state_try_claim<GrappleState>() {
+    let rel: Option<PendingRelease> = match marrow.state_try_claim_server<GrappleState>() {
         .Ready { lease } => {
             let l: marrow.StateLease<GrappleState> = move lease
-            let released: bool = release_latch_for(mut l.value, ev.player_id)
+            let out: Option<PendingRelease> = release_latch_for(mut l.value, ev.player_id)
             marrow.state_release<GrappleState>(move l)
-            released
+            out
         },
-        .Busy | .Missing => false,
+        .Busy | .Missing => .None,
     }
+    if rel is .Some(r) {
+        broadcast_release(r, .Some(ev.player_id))
+        return true
+    }
+    false
+}
+
+/// Applies inbound `grapple:rope_sync` packets from the server into client-only rope render state.
+pub fn on_net_s2c() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Net } {
+    let ch: u64 = rope_sync_channel()
+    let wid: marrow.WorldIdentity = marrow.WorldRead.world_identity()
+    let buf: [u8; 40] = [0u8; 40]
+    let applied: bool = false
+    let drained: u32 = 0u32
+    while drained < MAX_RECV_PER_HOOK {
+        let .Some((_sender_id, payload_len)) = marrow.Net.recv(ch, mut buf) else {
+            break
+        }
+        drained += 1u32
+        let plen: u64 = payload_len.to_u64()
+        if plen > buf.len() {
+            continue
+        }
+        let .Some(pkt) = decode_rope_packet(buf[0u64..plen]) else {
+            continue
+        }
+        let .Some(lease) = marrow.state_claim_client<GrappleClientState>() { GrappleClientState.new() } else {
+            continue
+        }
+        let l: marrow.StateLease<GrappleClientState> = move lease
+        sync_client_epoch(mut l.value, wid)
+        if apply_rope_packet(mut l.value, pkt) {
+            applied = true
+        }
+        marrow.state_release<GrappleClientState>(move l)
+    }
+    applied
 }
 
 /// Handles right-click use of `grapple:grappling_hook`: toggles off an existing latch,
 /// or raycasts forward up to `MAX_RANGE` blocks and latches onto a solid block hit.
-pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
     let ev: marrow.EventContext = marrow.Core.event_context()
     if ev.item_hash != grappling_hook_id() {
         return false
@@ -520,13 +1059,14 @@ pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Wo
     if is_ignored_item_action(ev.flags) {
         return false
     }
-    let .Some(lease) = marrow.state_claim<GrappleState>() { GrappleState.new() } else {
+    let .Some(lease) = marrow.state_claim_server<GrappleState>() { GrappleState.new() } else {
         return false
     }
     let l: marrow.StateLease<GrappleState> = move lease
     // Re-clicking while latched releases cleanly.
-    if release_latch_for(mut l.value, ev.player_id) {
+    if release_latch_for(mut l.value, ev.player_id) is .Some(rel) {
         marrow.state_release<GrappleState>(move l)
+        broadcast_release(rel, .None)
         marrow.Core.cancel_event()
         return true
     }
@@ -567,6 +1107,13 @@ pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Wo
         marrow.state_release<GrappleState>(move l)
         return false
     }
+    if !anchor_coord_valid(hit.hit_pos.x)
+        || !anchor_coord_valid(hit.hit_pos.y)
+        || !anchor_coord_valid(hit.hit_pos.z)
+    {
+        marrow.state_release<GrappleState>(move l)
+        return false
+    }
     if !(hit.dist > 0.0f32) || hit.dist > MAX_RANGE + 0.01f32 {
         marrow.state_release<GrappleState>(move l)
         return false
@@ -576,9 +1123,11 @@ pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Wo
         marrow.state_release<GrappleState>(move l)
         return false
     }
+    let seq: u32 = alloc_seq(mut l.value)
     let latch: GrappleLatch = GrappleLatch {
         active: true,
         player_id: ev.player_id,
+        seq,
         dim: ev.dim,
         hand: if ev.hand == 1u8 { 1u8 } else { 0u8 },
         ticks_left: MAX_LATCH_TICKS,
@@ -586,8 +1135,18 @@ pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Wo
         anchor_y: hit.hit_pos.y,
         anchor_z: hit.hit_pos.z,
     }
-    let _stored: bool = store_latch(mut l.value, latch)
+    let evicted_rel: Option<PendingRelease> = match store_latch(mut l.value, latch) {
+        .Some(evicted) => {
+            let eseq: u32 = alloc_seq(mut l.value)
+            .Some(PendingRelease { player_id: evicted.player_id, dim: evicted.dim, seq: eseq })
+        },
+        .None => .None,
+    }
     marrow.state_release<GrappleState>(move l)
+    if evicted_rel is .Some(er) {
+        broadcast_release(er, .None)
+    }
+    broadcast_latch(latch)
     let move_flags: u32 = marrow.MOVE_SET_THRUST | marrow.MOVE_NO_FALL_DAMAGE
     let _moved: bool = marrow.WorldWrite.player_set_move(
         ev.player_id,
@@ -605,104 +1164,112 @@ pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Wo
 
 /// Advances all active grappling hook latches, applying clamped pull velocity and
 /// releasing on arrival, sneak, death, dimension change, missing player, or timeout.
-pub fn on_server_tick() -> u32 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
-    if marrow.Core.state_handle_get() == 0u64 {
+pub fn on_server_tick() -> u32 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Net } {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_SERVER) == 0u64 {
         return 0u32
     }
-    let l: marrow.StateLease<GrappleState> = match marrow.state_try_claim<GrappleState>() {
+    let l: marrow.StateLease<GrappleState> = match marrow.state_try_claim_server<GrappleState>() {
         .Ready { lease } => move lease,
         .Busy | .Missing => return 0u32,
     }
+    let releases: [PendingRelease; 16] = [PendingRelease { player_id: 0u32, dim: 0i32, seq: 0u32 }; 16]
+    let rel_count: u64 = 0u64
     let pulled: u32 = 0u32
     let move_flags: u32 = marrow.MOVE_SET_THRUST | marrow.MOVE_NO_FALL_DAMAGE
     let i: u64 = 0u64
     while i < MAX_LATCHES {
         let cur: GrappleLatch = l.value.latches[i]
         if cur.active {
-            if cur.ticks_left == 0u32 {
-                l.value.latches[i] = empty_latch()
-                i += 1u64
-                continue
-            }
-            let next_ticks: u32 = cur.ticks_left - 1u32
-            if next_ticks == 0u32 {
-                l.value.latches[i] = empty_latch()
-                i += 1u64
-                continue
-            }
-            if marrow.WorldRead.player_dim(cur.player_id) != cur.dim {
-                l.value.latches[i] = empty_latch()
-                i += 1u64
-                continue
-            }
-            if marrow.WorldRead.player_vitals(cur.player_id) is .Some(v) {
-                if is_player_releasing_vitals(v) {
-                    l.value.latches[i] = empty_latch()
-                    i += 1u64
-                    continue
+            let should_release: bool = false
+            let next_ticks: u32 = 0u32
+            let vel: (f32, f32, f32) = (0.0f32, 0.0f32, 0.0f32)
+            if cur.ticks_left <= 1u32 {
+                should_release = true
+            } else {
+                next_ticks = cur.ticks_left - 1u32
+                if marrow.WorldRead.player_dim(cur.player_id) != cur.dim {
+                    should_release = true
+                } else if marrow.WorldRead.player_vitals(cur.player_id) is .Some(v) && is_player_releasing_vitals(v) {
+                    should_release = true
+                } else if marrow.WorldRead.player_pose(cur.player_id) is .Some((pos, _yaw, _pitch)) {
+                    let eye_h: f64 = sanitize_eye_height(marrow.WorldRead.player_eye_height(cur.player_id))
+                    let chest: marrow.Vec3d = marrow.Vec3d { x: pos.x, y: pos.y + eye_h * 0.65f64, z: pos.z }
+                    let anchor: marrow.Vec3d = marrow.Vec3d { x: cur.anchor_x, y: cur.anchor_y, z: cur.anchor_z }
+                    match compute_pull_velocity(chest, anchor, PULL_SPEED, UPWARD_LIFT, MAX_SPEED) {
+                        .Some(v3) => { vel = v3 },
+                        .None => { should_release = true },
+                    }
+                } else {
+                    should_release = true
                 }
             }
-            let .Some((pos, _yaw, _pitch)) = marrow.WorldRead.player_pose(cur.player_id) else {
+            if should_release {
                 l.value.latches[i] = empty_latch()
-                i += 1u64
-                continue
+                let rseq: u32 = alloc_seq(mut l.value)
+                releases[rel_count] = PendingRelease { player_id: cur.player_id, dim: cur.dim, seq: rseq }
+                rel_count += 1u64
+            } else {
+                l.value.latches[i].ticks_left = next_ticks
+                let (vx, vy, vz) = vel
+                let _moved: bool = marrow.WorldWrite.player_set_move(
+                    cur.player_id,
+                    move_flags,
+                    0.0f32,
+                    0.0f32,
+                    0.0f32,
+                    vx,
+                    vy,
+                    vz,
+                )
+                pulled += 1u32
             }
-            let eye_h: f64 = sanitize_eye_height(marrow.WorldRead.player_eye_height(cur.player_id))
-            let chest: marrow.Vec3d = marrow.Vec3d { x: pos.x, y: pos.y + eye_h * 0.65f64, z: pos.z }
-            let anchor: marrow.Vec3d = marrow.Vec3d { x: cur.anchor_x, y: cur.anchor_y, z: cur.anchor_z }
-            let .Some((vx, vy, vz)) = compute_pull_velocity(chest, anchor, PULL_SPEED, UPWARD_LIFT, MAX_SPEED) else {
-                l.value.latches[i] = empty_latch()
-                i += 1u64
-                continue
-            }
-            l.value.latches[i].ticks_left = next_ticks
-            let _moved: bool = marrow.WorldWrite.player_set_move(
-                cur.player_id,
-                move_flags,
-                0.0f32,
-                0.0f32,
-                0.0f32,
-                vx,
-                vy,
-                vz,
-            )
-            pulled += 1u32
         }
         i += 1u64
     }
     marrow.state_release<GrappleState>(move l)
+    let r: u64 = 0u64
+    while r < rel_count {
+        broadcast_release(releases[r], .None)
+        r += 1u64
+    }
     pulled
 }
 
-/// Renders a taut 3D rope segment for every active latch in the camera's dimension.
+/// Renders a taut 3D rope segment for every active synced rope in the camera's dimension.
 pub fn on_world_render_instanced() -> u32 needs { marrow.Core, marrow.Gpu, marrow.WorldRead } {
-    if marrow.Core.state_handle_get() == 0u64 {
+    if marrow.Core.state_handle_get_domain(marrow.STATE_DOMAIN_CLIENT) == 0u64 {
         return 0u32
+    }
+    let wid: marrow.WorldIdentity = marrow.WorldRead.world_identity()
+    let snap: GrappleClientState = match marrow.state_try_claim_client<GrappleClientState>() {
+        .Ready { lease } => {
+            let l: marrow.StateLease<GrappleClientState> = move lease
+            sync_client_epoch(mut l.value, wid)
+            let copy: GrappleClientState = l.value
+            marrow.state_release<GrappleClientState>(move l)
+            copy
+        },
+        .Busy | .Missing => return 0u32,
     }
     let cam: marrow.CameraPose = marrow.Gpu.camera_pose()
     if !std.f64.is_finite(cam.x) || !std.f64.is_finite(cam.y) || !std.f64.is_finite(cam.z) {
         return 0u32
     }
-    let snap: GrappleState = match marrow.state_try_claim<GrappleState>() {
-        .Ready { lease } => {
-            let copy: GrappleState = lease.value
-            marrow.state_release<GrappleState>(move lease)
-            copy
-        },
-        .Busy | .Missing => return 0u32,
-    }
     let segs: [marrow.BeamSegment; 16] = [zero_beam_segment(); 16]
     let count: u64 = 0u64
     let i: u64 = 0u64
     while i < MAX_LATCHES {
-        let cur: GrappleLatch = snap.latches[i]
+        let cur: ClientRope = snap.ropes[i]
         if cur.active && cur.dim == cam.dim {
             let pose: Option<(marrow.Vec3d, f32, f32)> = marrow.WorldRead.player_pose(cur.player_id)
-            let start_w: marrow.Vec3d = rope_start_world(cam, pose, cur.hand)
-            let anchor_w: marrow.Vec3d = marrow.Vec3d { x: cur.anchor_x, y: cur.anchor_y, z: cur.anchor_z }
-            if build_rope_segment(cam, start_w, anchor_w, ROPE_RGBA_START, ROPE_RGBA_END) is .Some(seg) {
-                segs[count] = seg
-                count += 1u64
+            // Skip distant untracked remote players instead of attaching their rope to the local camera.
+            if pose is .Some(_) || cur.player_id == marrow.LOCAL_PLAYER_ID {
+                let start_w: marrow.Vec3d = rope_start_world(cam, pose, cur.hand)
+                let anchor_w: marrow.Vec3d = marrow.Vec3d { x: cur.anchor_x, y: cur.anchor_y, z: cur.anchor_z }
+                if build_rope_segment(cam, start_w, anchor_w, ROPE_RGBA_START, ROPE_RGBA_END) is .Some(seg) {
+                    segs[count] = seg
+                    count += 1u64
+                }
             }
         }
         i += 1u64
