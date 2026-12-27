@@ -7408,10 +7408,13 @@ test "gpu_v2_custom_tex_and_terrain_dispatch_roundtrip_caps_and_zero_alloc" {
         RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
         defer RtC.mrt_slot_caps_set(slot, 0u64, 0u32)
 
-        assert svc_max_in_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_UPLOAD_RGBA8) == SVC_MAX_IN_BYTES + 16u32
+        assert svc_max_in_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_UPLOAD_RGBA8) == SVC_MAX_TEX_IN_BYTES + 16u32
+        assert svc_max_in_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_WRITE_RGBA8) == SVC_MAX_TEX_IN_BYTES + 24u32
         assert svc_max_in_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TERRAIN_REGION_SUBMIT) == SVC_MAX_IN_BYTES + 8u32
-        assert svc_validate_call(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_UPLOAD_RGBA8, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, slot, 0x1000u64, SVC_MAX_IN_BYTES + 16u32, 0x1000u64, 4u32) == abi_vtable.SVC_ERR_OK
-        assert svc_validate_call(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_UPLOAD_RGBA8, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, slot, 0x1000u64, SVC_MAX_IN_BYTES + 17u32, 0x1000u64, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_validate_call(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_UPLOAD_RGBA8, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, slot, 0x1000u64, SVC_MAX_TEX_IN_BYTES + 16u32, 0x1000u64, 4u32) == abi_vtable.SVC_ERR_OK
+        assert svc_validate_call(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_UPLOAD_RGBA8, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, slot, 0x1000u64, SVC_MAX_TEX_IN_BYTES + 17u32, 0x1000u64, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_validate_call(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_WRITE_RGBA8, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, slot, 0x1000u64, SVC_MAX_TEX_IN_BYTES + 24u32, 0x1000u64, 1u32) == abi_vtable.SVC_ERR_OK
+        assert svc_validate_call(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_WRITE_RGBA8, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, slot, 0x1000u64, SVC_MAX_TEX_IN_BYTES + 25u32, 0x1000u64, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
 
         let seen: std.sync.Shared<std.sync.Mutex<Vec<u32>>> = std.sync.Shared.new_mutex<Vec<u32>>(Vec.new<u32>())
         defer std.sync.Shared.release_mutex<Vec<u32>>(move seen)

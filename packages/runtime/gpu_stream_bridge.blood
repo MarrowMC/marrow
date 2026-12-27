@@ -286,7 +286,13 @@ pub fn rt_gpu_stream_clear_slot(mut b: HostBridge, slot: u32) {
         let ti: u64 = 0u64
         while ti < owned_tex.len() {
             let tid: u32 = owned_tex[ti]
+            let rem_bytes: u64 = 0u64
             if rt_find_tex_idx(b.sim, tid) is .Some(idx) {
+                rem_bytes = marrow.tex_rgba8_total_bytes(
+                    b.sim.textures[idx].width,
+                    b.sim.textures[idx].height,
+                    b.sim.textures[idx].flags,
+                ) ?? 0u64
                 let _old: Option<marrow.SimTexture> = try {
                     .Some(b.sim.textures.swap_remove(idx)?)
                 } catch {
@@ -296,6 +302,7 @@ pub fn rt_gpu_stream_clear_slot(mut b: HostBridge, slot: u32) {
             let _gl: Option<u32> = b.gpu_gl_textures.remove(tid)
             let _fl: Option<u32> = b.mrhi_tex_flags.remove(tid)
             if b.sim.custom_tex_ids.contains(tid) {
+                b.sim.custom_tex_bytes = std.u64.saturating_sub(b.sim.custom_tex_bytes, rem_bytes)
                 svc_gpu_cleanup_custom_tex(mut b, tid)
             } else {
                 rt_gpu_stream_on_tex_destroyed(mut b, tid)

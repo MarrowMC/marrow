@@ -278,6 +278,10 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int TEX_FLAG_MIPMAPS = 4;
     /** Matches {@code marrow.GPU_TEX_FLAG_MASK} ({@code LINEAR | REPEAT | MIPMAPS}). */
     public static final int TEX_FLAG_MASK = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS;
+    /** Maximum width or height in texels for {@link #RES_CREATE_TEXTURE_RGBA8} (matches {@code marrow.GPU_TEX_MAX_DIM}). */
+    public static final int MAX_USER_TEX_DIM = 4096;
+    /** Maximum total RGBA8 bytes (including mip chains) across live {@link #NS_TEXTURE} handles (matches {@code marrow.GPU_TEX_MAX_TOTAL_BYTES}, 512 MiB). */
+    public static final long MAX_USER_TEX_TOTAL_BYTES = 512L * 1024L * 1024L;
     /** Usage flags for mipmapped RGBA8 user textures (supports ping-pong downsample and copies). */
     public static final int MIPMAPPED_TEX_USAGE = GpuTexture.USAGE_TEXTURE_BINDING
         | GpuTexture.USAGE_COPY_DST
@@ -1620,8 +1624,28 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     int w = bb.getInt();
                     int h = bb.getInt();
                     int flags = recLen == 20 ? bb.getInt() : 0;
-                    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || (flags & ~TEX_FLAG_MASK) != 0) continue;
+                    int maxDim = MAX_USER_TEX_DIM;
+                    var devInfo = device.getDeviceInfo();
+                    if (devInfo != null && devInfo.limits() != null && devInfo.limits().maxTextureSize() > 0) {
+                        maxDim = Math.min(maxDim, devInfo.limits().maxTextureSize());
+                    }
+                    if (w <= 0 || h <= 0 || w > maxDim || h > maxDim || (flags & ~TEX_FLAG_MASK) != 0) continue;
                     int mipLevels = (flags & TEX_FLAG_MIPMAPS) != 0 ? computeMipLevels(w, h) : 1;
+                    if (isUserTextureHandle(handle)) {
+                        long addBytes = rgba8TextureBytes(w, h, mipLevels);
+                        GpuTexture prev = textures.get(handle);
+                        long prevBytes = prev != null ? textureAccountedBytes(prev) : 0L;
+                        long baseBytes = Math.max(0L, liveUserTextureBytes - prevBytes);
+                        if (addBytes > MAX_USER_TEX_TOTAL_BYTES || baseBytes > MAX_USER_TEX_TOTAL_BYTES - addBytes) {
+                            if (runtime != null) {
+                                runtime.diagnostics().warn("MRHI_TEX_BUDGET",
+                                    "Rejected RES_CREATE_TEXTURE_RGBA8 handle=" + handle + " (" + w + "x" + h
+                                        + ", mips=" + mipLevels + ", " + addBytes + " B): exceeds "
+                                        + MAX_USER_TEX_TOTAL_BYTES + " B live budget");
+                            }
+                            continue;
+                        }
+                    }
                     int usage = mipLevels > 1
                         ? MIPMAPPED_TEX_USAGE
                         : (GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST);

@@ -730,9 +730,9 @@ pub struct TexUploadRgba8 {
 pub struct SimHostSprite {
     /// Canonical `xxh64(id, 0)` sprite lookup key (matches `Ui.sprite`).
     pub sprite_key: u64
-    /// Sprite frame-0 width in texels (`1..=GPU_TEX_MAX_DIM`).
+    /// Sprite frame-0 width in texels (`1..=GPU_SPRITE_TEX_MAX_DIM`).
     pub width: u32
-    /// Sprite frame-0 height in texels (`1..=GPU_TEX_MAX_DIM`).
+    /// Sprite frame-0 height in texels (`1..=GPU_SPRITE_TEX_MAX_DIM`).
     pub height: u32
     /// Tightly packed RGBA8 pixel bytes (`width * height * 4`).
     pub rgba: Vec<u8>
@@ -2148,6 +2148,8 @@ pub struct SimState {
     pub current_combat_info: CombatEventInfo
     /// Live 1-based texture handles created via `Gpu.texture_upload_rgba8` or `Gpu.texture_from_sprite` (bounded by `GPU_TEX_MAX_LIVE`).
     pub custom_tex_ids: Set<u32>
+    /// Total accounted RGBA8 bytes (including mipmap chains) across live `custom_tex_ids` (bounded by `GPU_TEX_MAX_TOTAL_BYTES`).
+    pub custom_tex_bytes: u64
     /// Simulated host-published RGBA8 sprites read by `Gpu.texture_from_sprite`.
     pub host_sprites: Vec<SimHostSprite>
     /// Optional allowlist of simulated `ResourceManager` texture paths for `Ui.sprite_require` (empty accepts any valid path).
@@ -3029,6 +3031,7 @@ pub fn SimState.new() -> SimState {
         damage_out: 0.0f32
         current_combat_info: combat_event_info_empty()
         custom_tex_ids: Set.new<u32>()
+        custom_tex_bytes: 0u64
         host_sprites: Vec.new<SimHostSprite>()
         available_sprites: Set.new<str>()
         required_sprites: Vec.new<str>()

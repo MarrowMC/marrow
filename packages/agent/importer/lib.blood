@@ -74,7 +74,7 @@ pub const LICENSE_ASSET_PATH: str = "THIRD_PARTY_LICENSES.md"
 pub const ATLAS_MAX_SPRITE_DIM: u32 = 256u32
 
 /// Maximum page width or height (pixels) for GPU-uploadable scoped atlases, matching
-/// `marrow.GPU_TEX_MAX_DIM` (`2048`).
+/// `marrow.GPU_SPRITE_TEX_MAX_DIM` (`2048`).
 pub const ATLAS_GPU_MAX_DIM: u32 = 2048u32
 
 /// Default pixel padding between extruded sprites in the packed RGBA8 atlas.

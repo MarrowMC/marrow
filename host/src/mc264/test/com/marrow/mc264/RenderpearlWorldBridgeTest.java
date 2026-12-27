@@ -5346,6 +5346,93 @@ public final class RenderpearlWorldBridgeTest {
         check(pipeCloses[0] == 1, "i1907: close() closes mipDownPipeline");
     }
 
+    private static void testIssue1908Texture4096DeviceLimitAndBudget() {
+        check(RenderpearlWorldBridge.MAX_USER_TEX_DIM == 4096, "i1908: MAX_USER_TEX_DIM == 4096");
+        check(RenderpearlWorldBridge.MAX_USER_TEX_TOTAL_BYTES == 512L * 1024L * 1024L, "i1908: MAX_USER_TEX_TOTAL_BYTES == 512 MiB");
+        check(RenderpearlWorldBridge.computeMipLevels(4096, 4096) == 13, "i1908: mipLevels(4096,4096)==13");
+        check(RenderpearlWorldBridge.rgba8TextureBytes(4096, 4096, 1) == 67_108_864L, "i1908: 4096x4096 plain == 64 MiB");
+        check(RenderpearlWorldBridge.rgba8TextureBytes(4096, 4096, 13) == 89_478_484L, "i1908: 4096x4096 mip == 89,478,484 B");
+
+        int[] devMaxTex = {16384};
+        var fakeEnc = (com.mojang.renderpearl.api.commands.CommandEncoder) java.lang.reflect.Proxy.newProxyInstance(
+            RenderpearlWorldBridgeTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.commands.CommandEncoder.class },
+            (p, m, a) -> null);
+        var dev = (com.mojang.renderpearl.api.device.GpuDevice) java.lang.reflect.Proxy.newProxyInstance(
+            RenderpearlWorldBridgeTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.device.GpuDevice.class },
+            (p, m, a) -> {
+                String mn = m.getName();
+                if ("createCommandEncoder".equals(mn)) return fakeEnc;
+                if ("getDeviceInfo".equals(mn)) {
+                    var lim = new com.mojang.renderpearl.api.device.DeviceLimits(
+                        16, 256, devMaxTex[0], 1L << 30, 1024, 1024, 1 << 20);
+                    return new com.mojang.renderpearl.api.device.DeviceInfo(
+                        "fake", "fake", "0", true, "vulkan", 1.0f, lim, null, java.util.Set.of(), null, null);
+                }
+                if ("createTexture".equals(mn)) {
+                    return new FakeTexture(String.valueOf(a[0]), (Integer) a[3], (Integer) a[4],
+                        (GpuFormat) a[2], (Integer) a[1], (Integer) a[6]);
+                }
+                if ("createTextureView".equals(mn)) return new FakeTextureView((GpuTexture) a[0]);
+                return null;
+            });
+        FakeTextureView color = new FakeTextureView(new FakeTexture("main_color", 64, 64));
+
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            // 1. 4096x1 and 1x4096 accepted; 4097x1 and 1x4097 rejected.
+            int hw = (int) (RenderpearlWorldBridge.NS_TEXTURE | 1L);
+            int hh = (int) (RenderpearlWorldBridge.NS_TEXTURE | 2L);
+            int hb1 = (int) (RenderpearlWorldBridge.NS_TEXTURE | 3L);
+            int hb2 = (int) (RenderpearlWorldBridge.NS_TEXTURE | 4L);
+            bridge.enqueueResourceCommand(resCreateTex(hw, 4096, 1, 0));
+            bridge.enqueueResourceCommand(resCreateTex(hh, 1, 4096, 0));
+            bridge.enqueueResourceCommand(resCreateTex(hb1, 4097, 1, 0));
+            bridge.enqueueResourceCommand(resCreateTex(hb2, 1, 4097, 0));
+            bridge.flushPendingResources(dev, color, null, null);
+            check(bridge.textureView(hw) != null && bridge.textureView(hh) != null, "i1908: 4096x1 and 1x4096 accepted");
+            check(bridge.textureView(hb1) == null && bridge.textureView(hb2) == null, "i1908: 4097 rejected");
+
+            // 2. Device maxTextureSize limit (2048) clamps below 4096.
+            devMaxTex[0] = 2048;
+            int hDevBad = (int) (RenderpearlWorldBridge.NS_TEXTURE | 5L);
+            int hDevOk = (int) (RenderpearlWorldBridge.NS_TEXTURE | 6L);
+            bridge.enqueueResourceCommand(resCreateTex(hDevBad, 4096, 1, 0));
+            bridge.enqueueResourceCommand(resCreateTex(hDevOk, 2048, 1, 0));
+            bridge.flushPendingResources(dev, color, null, null);
+            check(bridge.textureView(hDevBad) == null && bridge.textureView(hDevOk) != null,
+                "i1908: device.limits().maxTextureSize() honored");
+
+            // 3. 512 MiB live budget (8 x 4096x4096 plain = 512 MiB, zero real pixel allocation).
+            devMaxTex[0] = 16384;
+            bridge.resetUserResources();
+            for (int i = 1; i <= 8; i++) {
+                bridge.enqueueResourceCommand(resCreateTex((int) (RenderpearlWorldBridge.NS_TEXTURE | (10L + i)), 4096, 4096, 0));
+            }
+            int hOver = (int) (RenderpearlWorldBridge.NS_TEXTURE | 99L);
+            bridge.enqueueResourceCommand(resCreateTex(hOver, 1, 1, 0));
+            bridge.flushPendingResources(dev, color, null, null);
+            check(bridge.liveUserTextureBytes() == RenderpearlWorldBridge.MAX_USER_TEX_TOTAL_BYTES, "i1908: 8x4096x4096 fills 512 MiB");
+            check(bridge.textureView(hOver) == null, "i1908: 9th texture over 512 MiB rejected");
+
+            // Free 1 (64 MiB free): mipmapped 4096x4096 (85.33 MiB) still rejected; free 2nd (128 MiB free): accepted.
+            bridge.destroyTexture(RenderpearlWorldBridge.NS_TEXTURE | 11L);
+            int hMip = (int) (RenderpearlWorldBridge.NS_TEXTURE | 100L);
+            bridge.enqueueResourceCommand(resCreateTex(hMip, 4096, 4096, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
+            bridge.flushPendingResources(dev, color, null, null);
+            check(bridge.textureView(hMip) == null, "i1908: mipmapped 4096x4096 rejected with only 64 MiB free");
+
+            bridge.destroyTexture(RenderpearlWorldBridge.NS_TEXTURE | 12L);
+            bridge.enqueueResourceCommand(resCreateTex(hMip, 4096, 4096, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
+            bridge.flushPendingResources(dev, color, null, null);
+            check(bridge.textureView(hMip) != null, "i1908: mipmapped 4096x4096 accepted with 128 MiB free");
+            check(bridge.liveUserTextureBytes() == 6L * 67_108_864L + 89_478_484L, "i1908: exact mip-inclusive total");
+
+            bridge.resetUserResources();
+            check(bridge.liveUserTextureBytes() == 0L, "i1908: resetUserResources zeroes budget");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testV32InstancedPipelineAndRingedBuffer();
@@ -5369,6 +5456,7 @@ public final class RenderpearlWorldBridgeTest {
         testTerrainShaderHooksCompositionAndCompile();
         testTerrainUvHookCompositionAndCompile();
         testIssue1907TextureMipmapsAndCoalescing();
+        testIssue1908Texture4096DeviceLimitAndBudget();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

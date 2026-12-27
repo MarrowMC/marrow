@@ -45,7 +45,7 @@ pub const RT_MSPR_FLAG_MASK: u32 = 3u32
 pub const RT_HOST_SPRITE_MAX_DECODE_DIM: u32 = 16384u32
 
 /// Maximum raw PNG pixel count accepted before decoding a host sprite in `Gpu.texture_from_sprite`
-/// (`GPU_TEX_MAX_DIM * GPU_TEX_MAX_DIM`, 16 MiB RGBA8).
+/// (`GPU_SPRITE_TEX_MAX_DIM * GPU_SPRITE_TEX_MAX_DIM`, 16 MiB RGBA8).
 pub const RT_HOST_SPRITE_MAX_DECODE_PIXELS: u64 = 4_194_304u64
 
 /// One PNG staged synchronously by `Ui.sprite_require` (`SYNC_OP_SPRITE_REQUIRE`) for immediate
@@ -747,7 +747,15 @@ pub fn rt_svc_dispatch_gpu_tex_from_sprite(
                         && pw.to_u64() * ph.to_u64() <= RT_HOST_SPRITE_MAX_DECODE_PIXELS
                     {
                         if rt_host_sprite_frame_dims(pw, ph, fl, fd) is .Some((fw, fh)) {
-                            if marrow.tex_upload_rgba8_byte_len(fw, fh).is_some() {
+                            let acct_ok: bool = if marrow.sprite_tex_rgba8_byte_len(fw, fh).is_some() {
+                                match marrow.tex_rgba8_total_bytes(fw, fh, flags) {
+                                    .Some(acct) => marrow.sim_custom_tex_fits_budget(b_sl[0u64].sim.custom_tex_bytes, acct),
+                                    .None => false,
+                                }
+                            } else {
+                                false
+                            }
+                            if acct_ok {
                                 let copy: std.bytes.Bytes = std.bytes.Bytes.with_capacity(slice.len())
                                 copy.push_bytes(slice)
                                 png_buf = std.bytes.Bytes.into_vec(move copy)
@@ -779,7 +787,7 @@ pub fn rt_svc_dispatch_gpu_tex_from_sprite(
     let .Some((fw, fh)) = rt_host_sprite_frame_dims(img.width, img.height, sp_flags, frame_dims) else {
         return svc_reply_u32(out_ptr, out_cap, 0u32)
     }
-    let .Some(need) = marrow.tex_upload_rgba8_byte_len(fw, fh) else {
+    let .Some(need) = marrow.sprite_tex_rgba8_byte_len(fw, fh) else {
         return svc_reply_u32(out_ptr, out_cap, 0u32)
     }
     let .Some(rgba) = rt_host_sprite_extract_frame0(img, fw, fh) else {

@@ -72,6 +72,7 @@ priv const BMOD_SVC_CORE_OP_VERSION: u32 = 0u32
 priv const SVC_IN_STACK_BYTES: u32 = 256u32
 priv const SVC_MAX_IN_BYTES: u32 = 16_777_216u32
 priv const SVC_MAX_MESH_IN_BYTES: u32 = 33_554_496u32
+priv const SVC_MAX_TEX_IN_BYTES: u32 = 67_108_864u32
 priv const SVC_ITEM_VIEW_FIXED_BYTES: u64 = 46u64
 priv const BMOD_OS_LINUX: u8 = 0u8
 priv const BMOD_OS_MACOS: u8 = 1u8
@@ -3799,10 +3800,10 @@ priv fn svc_max_in_for_op(svc_id: u32, op: u32) -> u32 {
             return SVC_MAX_MESH_IN_BYTES
         }
         if op == marrow.OP_GPU_TEX_UPLOAD_RGBA8 {
-            return SVC_MAX_IN_BYTES + marrow.TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES.to_u32()
+            return SVC_MAX_TEX_IN_BYTES + marrow.TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES.to_u32()
         }
         if op == marrow.OP_GPU_TEX_WRITE_RGBA8 {
-            return SVC_MAX_IN_BYTES + marrow.TEX_WRITE_RGBA8_HDR_WIRE_BYTES.to_u32()
+            return SVC_MAX_TEX_IN_BYTES + marrow.TEX_WRITE_RGBA8_HDR_WIRE_BYTES.to_u32()
         }
         if op == marrow.OP_GPU_TERRAIN_REGION_SUBMIT {
             return SVC_MAX_IN_BYTES + marrow.TERRAIN_REGION_SUBMIT_HDR_WIRE_BYTES.to_u32()
@@ -6961,6 +6962,11 @@ priv fn svc_dispatch_gpu(
         let removed: bool = if !b_sl48[0u64].sim.gpu_stream.can_destroy_tex(mod_slot, tex_id) {
             false
         } else if rt_find_tex_idx(b_sl48[0u64].sim, tex_id) is .Some(idx) {
+            let rem_bytes: u64 = marrow.tex_rgba8_total_bytes(
+                b_sl48[0u64].sim.textures[idx].width,
+                b_sl48[0u64].sim.textures[idx].height,
+                b_sl48[0u64].sim.textures[idx].flags,
+            ) ?? 0u64
             let ok: bool = try {
                 let _old: marrow.SimTexture = b_sl48[0u64].sim.textures.swap_remove(idx)?
                 true
@@ -6972,6 +6978,7 @@ priv fn svc_dispatch_gpu(
                 let _dropped_flags: Option<u32> = b_sl48[0u64].mrhi_tex_flags.remove(tex_id)
             }
             if ok && b_sl48[0u64].sim.custom_tex_ids.contains(tex_id) {
+                b_sl48[0u64].sim.custom_tex_bytes = std.u64.saturating_sub(b_sl48[0u64].sim.custom_tex_bytes, rem_bytes)
                 svc_gpu_cleanup_custom_tex(mut b_sl48[0u64], tex_id)
             }
             ok
@@ -7380,7 +7387,13 @@ priv fn svc_gpu_alloc_custom_tex_rgba8(
     if !marrow.tex_upload_rgba8_dims_ok(width, height, raw.len()) {
         return 0u32
     }
-    if b.sim.custom_tex_ids.len() >= marrow.GPU_TEX_MAX_LIVE.to_u64() || b.sim.next_tex_id == 0u32 {
+    let .Some(acct_bytes) = marrow.tex_rgba8_total_bytes(width, height, norm_flags) else {
+        return 0u32
+    }
+    if b.sim.custom_tex_ids.len() >= marrow.GPU_TEX_MAX_LIVE.to_u64()
+        || b.sim.next_tex_id == 0u32
+        || !marrow.sim_custom_tex_fits_budget(b.sim.custom_tex_bytes, acct_bytes)
+    {
         return 0u32
     }
     let sim_pixels: Vec<u8> = svc_copy_vec_from_slice(raw)
@@ -7397,6 +7410,7 @@ priv fn svc_gpu_alloc_custom_tex_rgba8(
         uploads: 1u32,
     })
     b.sim.custom_tex_ids.insert(assigned)
+    b.sim.custom_tex_bytes = b.sim.custom_tex_bytes + acct_bytes
     let _ = b.sim.gpu_stream.tex_owners.insert(assigned, mod_slot)
     let _ = b.mrhi_tex_flags.insert(assigned, norm_flags)
     b.pending_tex_uploads.push(marrow.TexUploadRgba8 {
@@ -12742,6 +12756,47 @@ priv fn svc_dispatch_with_handles_aux_raw(
         let stack_buf: [u8; 256] = [0u8; 256]
         let n: u64 = svc_read_in_stack(in_ptr, in_len, mut stack_buf)
         return svc_dispatch_decoded(svc_id, mod_slot, op, stack_buf[0u64..n], out_ptr, out_cap, uh, bh, ah)
+    }
+    if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_TEX_UPLOAD_RGBA8 {
+        if bh == 0u64 {
+            return abi_vtable.SVC_ERR_UNSUPPORTED
+        }
+        let hdr16: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(in_ptr, mut hdr16)
+        let tw: u32 = wire.get_u32_le(hdr16, 0u64)
+        let th: u32 = wire.get_u32_le(hdr16, 4u64)
+        let tf: u32 = wire.get_u32_le(hdr16, 8u64) & marrow.GPU_TEX_FLAG_MASK
+        let blen: u64 = wire.get_u32_le(hdr16, 12u64).to_u64()
+        if blen > in_len.to_u64() - marrow.TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES
+            || marrow.TEX_UPLOAD_RGBA8_HDR_WIRE_BYTES + blen != in_len.to_u64()
+        {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 4u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let b_tu_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_tu_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_tu_bx)
+        let is_srv: bool = rt_host_bridge_is_server_side(b_tu_sl[0u64])
+        let live_n: u64 = b_tu_sl[0u64].sim.custom_tex_ids.len()
+        let live_b: u64 = b_tu_sl[0u64].sim.custom_tex_bytes
+        let next_id: u32 = b_tu_sl[0u64].sim.next_tex_id
+        rt_box_put<HostBridge>(bh, move b_tu_bx)
+        if is_srv {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if !marrow.tex_upload_rgba8_dims_ok(tw, th, blen) {
+            return svc_reply_u32(out_ptr, out_cap, 0u32)
+        }
+        let .Some(acct) = marrow.tex_rgba8_total_bytes(tw, th, tf) else {
+            return svc_reply_u32(out_ptr, out_cap, 0u32)
+        }
+        if live_n >= marrow.GPU_TEX_MAX_LIVE.to_u64()
+            || next_id == 0u32
+            || !marrow.sim_custom_tex_fits_budget(live_b, acct)
+        {
+            return svc_reply_u32(out_ptr, out_cap, 0u32)
+        }
     }
     if svc_id == abi_vtable.SVC_UI
         && (op == marrow.OP_UI_SET_CLIPBOARD || op == marrow.OP_UI_SEND_CHAT)

@@ -3825,10 +3825,16 @@ pub fn menu_slot_valid(slot: i32, slot_count: u32) -> bool {
 pub const MESH_UPLOAD_MAX_VERT_BYTES: u64 = 16u64 * 1024u64 * 1024u64
 /// Maximum `u32` index count accepted by `Gpu.mesh_upload_v32` (`16 MiB` of `u32` indices).
 pub const MESH_UPLOAD_MAX_INDICES: u64 = 4u64 * 1024u64 * 1024u64
-/// Maximum width or height in texels accepted by `Gpu.texture_upload_rgba8` (`2048`).
-pub const GPU_TEX_MAX_DIM: u32 = 2048u32
-/// Maximum number of live custom RGBA8 textures accepted by `Gpu.texture_upload_rgba8` (`256`).
+/// Maximum width or height in texels accepted by `Gpu.texture_upload_rgba8` and `Gpu.texture_write_rgba8` (`4096`).
+pub const GPU_TEX_MAX_DIM: u32 = 4096u32
+/// Maximum frame-0 width or height in texels accepted by `Gpu.texture_from_sprite` (`2048`).
+pub const GPU_SPRITE_TEX_MAX_DIM: u32 = 2048u32
+/// Maximum level-0 RGBA8 byte length of one `Gpu.texture_upload_rgba8` or `Gpu.texture_write_rgba8` call (`4096 * 4096 * 4 = 64 MiB`).
+pub const GPU_TEX_MAX_BYTES: u64 = 64u64 * 1024u64 * 1024u64
+/// Maximum number of live custom RGBA8 textures accepted across `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` (`256`).
 pub const GPU_TEX_MAX_LIVE: u32 = 256u32
+/// Maximum total RGBA8 bytes (including full mipmap chains when `TEX_FLAG_MIPMAPS` is set) across all live custom textures (`512 MiB`).
+pub const GPU_TEX_MAX_TOTAL_BYTES: u64 = 512u64 * 1024u64 * 1024u64
 /// Canonical `TEX_FLAG_*` bitmask retained by `Gpu.texture_upload_rgba8` (`LINEAR | REPEAT | MIPMAPS`).
 pub const GPU_TEX_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS
 /// Highest valid terrain render pass index accepted by `Gpu.terrain_host_pass` and `Gpu.terrain_region_submit` (`4`).
@@ -3901,7 +3907,8 @@ pub shareable service Gpu {
     /// Unregisters and frees a previously registered or uploaded `mesh_id`; returns `true` if removed.
     fn mesh_unregister(mesh_id: u32) -> bool
     /// Uploads a custom tightly packed RGBA8 2D texture (`1..=GPU_TEX_MAX_DIM` on each axis,
-    /// `rgba.len() == width * height * 4`, up to `GPU_TEX_MAX_LIVE` live textures) and returns
+    /// `rgba.len() == width * height * 4`, up to `GPU_TEX_MAX_LIVE` live textures and
+    /// `GPU_TEX_MAX_TOTAL_BYTES` total bytes including mipmaps) and returns
     /// its 1-based handle (`0` on invalid dimensions, overflow, cap exhaustion, or denial).
     /// Sampling flags are masked to `GPU_TEX_FLAG_MASK`. When `TEX_FLAG_MIPMAPS` is set, the host
     /// allocates the full mip chain (`1 + floor(log2(max(width, height)))` levels, about `4/3`
@@ -3919,7 +3926,8 @@ pub shareable service Gpu {
     /// square vertical strips). `flags` accepts only `GPU_TEX_FLAG_MASK` (`TEX_FLAG_NEAREST`,
     /// `TEX_FLAG_LINEAR`, `TEX_FLAG_REPEAT`, `TEX_FLAG_MIPMAPS`); unknown flag bits are rejected and return `0`.
     ///
-    /// Shares the `GPU_TEX_MAX_DIM` (`2048`) per-axis limit, `GPU_TEX_MAX_LIVE` (`256`) live
+    /// Keeps the `GPU_SPRITE_TEX_MAX_DIM` (`2048`) per-axis limit and shares the `GPU_TEX_MAX_LIVE`
+    /// (`256`) and `GPU_TEX_MAX_TOTAL_BYTES` (`512 MiB`, mip-inclusive) live
     /// custom texture quota, per-mod ownership, and automatic cleanup on unload, reload,
     /// quarantine, pack swap, and shutdown with `Gpu.texture_upload_rgba8`. Release the returned
     /// handle with `Gpu.tex_destroy`.
@@ -3930,8 +3938,9 @@ pub shareable service Gpu {
     /// call `Gpu.texture_from_sprite` again.
     ///
     /// Returns `0` when `sprite_key == 0`, the sprite is missing or unreadable, `flags` has
-    /// unknown bits, dimensions exceed `GPU_TEX_MAX_DIM` (or the raw PNG exceeds
-    /// `GPU_TEX_MAX_DIM * GPU_TEX_MAX_DIM` pixels), the live texture quota is full, or when
+    /// unknown bits, dimensions exceed `GPU_SPRITE_TEX_MAX_DIM` (or the raw PNG exceeds
+    /// `GPU_SPRITE_TEX_MAX_DIM * GPU_SPRITE_TEX_MAX_DIM` pixels), the live texture count or byte
+    /// budget is full, or when
     /// called on a dedicated server, `.Server` hook, off-thread, or without `.Render`.
     /// Client-only.
     fn texture_from_sprite(sprite_key: u64, flags: u32) -> u32
