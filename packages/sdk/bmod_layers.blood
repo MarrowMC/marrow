@@ -6916,6 +6916,31 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         }
         bmod_decode_entity_list_slice(resp.view_of()[0u64..n], max_out, mut out)
     }
+    fn entity_query_infos(dim: i32, min_p: Vec3d, max_p: Vec3d, type_hash: u64, mut ids: [ai.EntityId], mut infos: [EntityInfo]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !entity_query_box_valid(min_p, max_p) {
+            return 0u32
+        }
+        let cap0: u64 = if ids.len() < infos.len() { ids.len() } else { infos.len() }
+        let cap1: u64 = if cap0 < ENTITY_QUERY_INFOS_MAX { cap0 } else { ENTITY_QUERY_INFOS_MAX }
+        let max_out: u64 = bmod_clamp_items(cap1, ENTITY_QUERY_INFOS_RESP_HDR_BYTES, ENTITY_QUERY_INFOS_ENTRY_BYTES)
+        let req: [u8; 64] = [0u8; 64]
+        if !encode_entity_query_infos_req(mut req, dim, min_p, max_p, type_hash, max_out.to_u32()) {
+            return 0u32
+        }
+        let need: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + max_out * ENTITY_QUERY_INFOS_ENTRY_BYTES
+        if max_out <= 16u64 {
+            let resp: [u8; 2120] = [0u8; 2120]
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_QUERY_INFOS, req, mut resp[0u64..need]) else {
+                return 0u32
+            }
+            return decode_entity_query_infos_resp(resp[0u64..n], max_out, mut ids, mut infos)
+        }
+        let resp: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_QUERY_INFOS, req, mut resp.view_of_mut()) else {
+            return 0u32
+        }
+        decode_entity_query_infos_resp(resp.view_of()[0u64..n], max_out, mut ids, mut infos)
+    }
     fn player_list(mut out: [u32]) -> u32 {
         bmod_call_u32_list(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_LIST, mut out)
     }

@@ -1091,6 +1091,142 @@ pub fn entity_query_box(
     written.to_u32()
 }
 
+/// Writes up to `out.len()` mirrored entities in `dim` whose AABBs overlap the closed box
+/// `[min_x..=max_x] x [min_y..=max_y] x [min_z..=max_z]`, optionally filtered to `type_hash`
+/// (when non-zero) and excluding `skip_id` (when non-zero). Returns the **total** number of
+/// matching entities (saturating at `u32` max), even when larger than `out.len()` (an empty
+/// `out` slice counts with zero copies). Returns `0` for non-finite or inverted bounds.
+@budget(max_heap_allocs: 0)
+pub fn entity_query_infos(
+    em: EntityMirror,
+    dim: i32,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64,
+    type_hash: u64,
+    skip_id: u64,
+    mut out: [MirroredEntity],
+) -> u32 {
+    if em.count == 0u64 {
+        return 0u32
+    }
+    if !std.f64.is_finite(min_x) || !std.f64.is_finite(min_y) || !std.f64.is_finite(min_z)
+        || !std.f64.is_finite(max_x) || !std.f64.is_finite(max_y) || !std.f64.is_finite(max_z)
+        || !(min_x <= max_x) || !(min_y <= max_y) || !(min_z <= max_z)
+    {
+        return 0u32
+    }
+    let cap_out: u64 = out.len()
+    let total: u64 = 0u64
+    let bounds_bounded: bool = std.f64.abs(min_x) <= ENTITY_CELL_COORD_LIMIT
+        && std.f64.abs(max_x) <= ENTITY_CELL_COORD_LIMIT
+        && std.f64.abs(min_y) <= ENTITY_CELL_COORD_LIMIT
+        && std.f64.abs(max_y) <= ENTITY_CELL_COORD_LIMIT
+        && std.f64.abs(min_z) <= ENTITY_CELL_COORD_LIMIT
+        && std.f64.abs(max_z) <= ENTITY_CELL_COORD_LIMIT
+
+    if bounds_bounded {
+        let qcx0: i32 = f64_to_cell(min_x)
+        let qcy0: i32 = f64_to_cell(min_y)
+        let qcz0: i32 = f64_to_cell(min_z)
+        let qcx1: i32 = f64_to_cell(max_x)
+        let qcy1: i32 = f64_to_cell(max_y)
+        let qcz1: i32 = f64_to_cell(max_z)
+        let dx: i64 = qcx1.to_i64() - qcx0.to_i64() + 1i64
+        let dy: i64 = qcy1.to_i64() - qcy0.to_i64() + 1i64
+        let dz: i64 = qcz1.to_i64() - qcz0.to_i64() + 1i64
+        let use_grid: bool = dx <= ENTITY_SPATIAL_SCAN_LIMIT
+            && dy <= ENTITY_SPATIAL_SCAN_LIMIT
+            && dz <= ENTITY_SPATIAL_SCAN_LIMIT
+            && dx * dy <= ENTITY_SPATIAL_SCAN_LIMIT
+            && dx * dy * dz <= ENTITY_SPATIAL_SCAN_LIMIT
+            && (dx * dy * dz).to_u64() < em.count
+
+        if use_grid {
+            let mask: u64 = em.bucket_mask
+            let cy: i32 = qcy0
+            while cy <= qcy1 {
+                let cz: i32 = qcz0
+                while cz <= qcz1 {
+                    let cx: i32 = qcx0
+                    while cx <= qcx1 {
+                        let bi: u64 = wm_hash4(dim, cx, cy, cz) & mask
+                        let cur: u32 = em.buckets[bi]
+                        while cur != WM_NONE_U32 {
+                            let n: SpatialNode = em.nodes[cur.to_u64()]
+                            if n.dim == dim && n.cx == cx && n.cy == cy && n.cz == cz {
+                                let du: u64 = n.dense_idx.to_u64()
+                                let sp: EntityCellSpan = em.spans[du]
+                                if max_i32(sp.cx0, qcx0) == cx
+                                    && max_i32(sp.cy0, qcy0) == cy
+                                    && max_i32(sp.cz0, qcz0) == cz
+                                {
+                                    let e: MirroredEntity = em.entities[du]
+                                    if (skip_id == 0u64 || e.entity_id != skip_id)
+                                        && (type_hash == 0u64 || e.type_hash == type_hash)
+                                        && aabb_overlaps(e, min_x, min_y, min_z, max_x, max_y, max_z)
+                                    {
+                                        if total < cap_out {
+                                            out[total] = e
+                                        }
+                                        if total < 0xFFFF_FFFFu64 {
+                                            total += 1u64
+                                        }
+                                    }
+                                }
+                            }
+                            cur = n.next
+                        }
+                        cx += 1i32
+                    }
+                    cz += 1i32
+                }
+                cy += 1i32
+            }
+            let oi: u64 = 0u64
+            while oi < em.oversized_len {
+                let e: MirroredEntity = em.entities[em.oversized[oi].to_u64()]
+                if e.dim == dim
+                    && (skip_id == 0u64 || e.entity_id != skip_id)
+                    && (type_hash == 0u64 || e.type_hash == type_hash)
+                    && aabb_overlaps(e, min_x, min_y, min_z, max_x, max_y, max_z)
+                {
+                    if total < cap_out {
+                        out[total] = e
+                    }
+                    if total < 0xFFFF_FFFFu64 {
+                        total += 1u64
+                    }
+                }
+                oi += 1u64
+            }
+            return total.to_u32()
+        }
+    }
+
+    let i: u64 = 0u64
+    while i < em.count {
+        let e: MirroredEntity = em.entities[i]
+        if e.dim == dim
+            && (skip_id == 0u64 || e.entity_id != skip_id)
+            && (type_hash == 0u64 || e.type_hash == type_hash)
+            && aabb_overlaps(e, min_x, min_y, min_z, max_x, max_y, max_z)
+        {
+            if total < cap_out {
+                out[total] = e
+            }
+            if total < 0xFFFF_FFFFu64 {
+                total += 1u64
+            }
+        }
+        i += 1u64
+    }
+    total.to_u32()
+}
+
 /// Intersects a ray starting at `(ox, oy, oz)` in direction `(dx, dy, dz)` (normalized
 /// internally) up to `max_dist` (inclusive) against all mirrored entity AABBs in `dim`,
 /// skipping `ignore_id` when non-zero.

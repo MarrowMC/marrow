@@ -5097,6 +5097,15 @@ pub shareable service WorldRead {
     /// In live sessions without entity mirroring, this returns `0` and emits a one-time
     /// `WORLD_ENTITY_MIRROR_UNWIRED` warning.
     fn entity_query_box(dim: i32, min_p: Vec3d, max_p: Vec3d, mut out: [ai.EntityId]) -> u32
+    /// Writes up to `min(total, ids.len(), infos.len(), ENTITY_QUERY_INFOS_MAX)` live entities in `dim`
+    /// whose AABBs overlap `[min_p, max_p]` together with their `EntityInfo` snapshots (applying the
+    /// same client-only `ENTITY_FLAG_INVISIBLE_TO_LOCAL` / `ENTITY_FLAG_NAME_TAG_HIDDEN` masking as
+    /// `entity_get`). When `type_hash != 0`, only entities with `info.type_hash == type_hash` match;
+    /// `0` matches all entity types. Returns the **total** number of matching entities (which may exceed
+    /// the number written); passing empty `ids` or `infos` slices counts matches with zero payload copy.
+    /// Returns `0` on non-finite or inverted bounds (`min_p > max_p`) or when `.WorldRead` is ungranted.
+    /// Pure in-memory read over the entity mirror (both sides, no host sync call).
+    fn entity_query_infos(dim: i32, min_p: Vec3d, max_p: Vec3d, type_hash: u64, mut ids: [ai.EntityId], mut infos: [EntityInfo]) -> u32
     /// Copies up to `out.len()` active player identifiers into `out` and returns count written.
     /// Convert a returned non-zero ID with `player_entity` to pass it to `entity_get`,
     /// `entity_uuid`, `entity_custom_name`, `entity_item`, or `entity_item_details` (and use
@@ -7319,6 +7328,14 @@ pub const ACTIVE_EFFECT_WIRE_BYTES: u64 = 16u64
 
 /// Fixed little-endian vtable wire size of a serialized `EntityInfo` (`124` bytes).
 pub const ENTITY_INFO_WIRE_BYTES: u64 = 124u64
+/// Maximum number of `(EntityId, EntityInfo)` entries written by one `WorldRead.entity_query_infos` call (`4096`).
+pub const ENTITY_QUERY_INFOS_MAX: u64 = 4096u64
+/// Fixed little-endian request byte size for `OP_WR_ENTITY_QUERY_INFOS` (`dim:i32, min_p:3*f64, max_p:3*f64, type_hash:u64, max_out:u32`).
+pub const ENTITY_QUERY_INFOS_REQ_BYTES: u64 = 64u64
+/// Fixed little-endian response header byte size for `OP_WR_ENTITY_QUERY_INFOS` (`total:u32, written:u32`).
+pub const ENTITY_QUERY_INFOS_RESP_HDR_BYTES: u64 = 8u64
+/// Fixed little-endian byte size of one `OP_WR_ENTITY_QUERY_INFOS` entry (`entity_id:u64` + `ENTITY_INFO_WIRE_BYTES`).
+pub const ENTITY_QUERY_INFOS_ENTRY_BYTES: u64 = 132u64
 
 /// `EntityInfo.flags` bit 0: the entity is touching the ground.
 pub const ENTITY_FLAG_ON_GROUND: u32 = 1u32 << 0u32
@@ -7455,6 +7472,32 @@ pub struct EntityInfo {
     pub pitch: f32
     /// Current health points; `0.0` for an entity that is not living (an item, an arrow, a boat).
     pub health: f32
+}
+
+/// Returns a zero-initialized `EntityInfo` suitable for pre-allocating `WorldRead.entity_query_infos` buffers.
+@budget(max_heap_allocs: 0)
+pub fn entity_info_empty() -> EntityInfo {
+    let z: Vec3d = Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+    EntityInfo {
+        type_hash: 0u64
+        dim: 0i32
+        flags: 0u32
+        pos: z
+        vel: z
+        bb_min: z
+        bb_max: z
+        yaw: 0.0f32
+        pitch: 0.0f32
+        health: 0.0f32
+    }
+}
+
+/// Returns `true` when all six coordinates of `[min_p, max_p]` are finite and `min_p <= max_p` on every axis.
+@budget(max_heap_allocs: 0)
+pub fn entity_query_box_valid(min_p: Vec3d, max_p: Vec3d) -> bool {
+    std.f64.is_finite(min_p.x) && std.f64.is_finite(min_p.y) && std.f64.is_finite(min_p.z)
+        && std.f64.is_finite(max_p.x) && std.f64.is_finite(max_p.y) && std.f64.is_finite(max_p.z)
+        && min_p.x <= max_p.x && min_p.y <= max_p.y && min_p.z <= max_p.z
 }
 
 /// Snapshot of a player's health, food, air, armor, movement state, vehicle, and crosshair target.

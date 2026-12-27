@@ -640,3 +640,77 @@ test "issue_1805_simhost_live_entities_mode_queues_spawn_heal_and_uses_entity_de
     })
     assert queues_empty
 }
+
+test "issue_1931_sim_entity_query_infos_parity" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let zombie_h: u64 = std.hash.xxh64("minecraft:zombie", 0u64)
+    let item_h: u64 = std.hash.xxh64("minecraft:item", 0u64)
+    let base_fl: u32 = ENTITY_FLAG_LIVING | ENTITY_FLAG_INVISIBLE
+    let cli_fl: u32 = base_fl | ENTITY_FLAG_INVISIBLE_TO_LOCAL | ENTITY_FLAG_NAME_TAG_HIDDEN
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.canonical_hashes.insert((content.TBL_ENTITY.to_u8().to_u64() << 32u64) | 1u64, zombie_h)
+        st.canonical_hashes.insert((content.TBL_ENTITY.to_u8().to_u64() << 32u64) | 2u64, item_h)
+        let k: u64 = 0u64
+        while k < 18u64 {
+            let def: u32 = if k < 3u64 { 1u32 } else { 2u32 }
+            let eid: ai.EntityId = ai.EntityWorld.spawn(mut st.entities, def, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.3f32, 1.8f32, 20.0f32)
+            st.entities.flags[ai.EntityId.index(eid).to_u64()] = cli_fl
+            k += 1u64
+        }
+        // Different dim and outside box must not match.
+        let _d = ai.EntityWorld.spawn(mut st.entities, 1u32, -1i32, 0.0f64, 64.0f64, 0.0f64, 0.3f32, 1.8f32, 20.0f32)
+        let _o = ai.EntityWorld.spawn(mut st.entities, 1u32, 0i32, 100.0f64, 64.0f64, 0.0f64, 0.3f32, 1.8f32, 20.0f32)
+    })
+    let mn: Vec3d = Vec3d { x: -2.0f64, y: 60.0f64, z: -2.0f64 }
+    let mx: Vec3d = Vec3d { x: 2.0f64, y: 70.0f64, z: 2.0f64 }
+    provide { SimHost(s) } {
+        let ids2: [ai.EntityId; 2] = [ai.ENTITY_NULL; 2]
+        let inf2: [EntityInfo; 2] = [entity_info_empty(); 2]
+        assert WorldRead.entity_query_infos(0i32, mn, mx, 0u64, mut ids2[0u64..0u64], mut inf2[0u64..0u64]) == 18u32
+        assert WorldRead.entity_query_infos(0i32, mn, mx, zombie_h, mut ids2, mut inf2) == 3u32
+        assert inf2[0u64].type_hash == zombie_h && inf2[0u64].flags == cli_fl
+        assert inf2[1u64].type_hash == zombie_h
+        // Heap spill (> 16).
+        let ids20: [ai.EntityId; 20] = [ai.ENTITY_NULL; 20]
+        let inf20: [EntityInfo; 20] = [entity_info_empty(); 20]
+        assert WorldRead.entity_query_infos(0i32, mn, mx, 0u64, mut ids20, mut inf20) == 18u32
+        assert ids20[17u64].bits != 0u64 && ids20[18u64].bits == 0u64
+        // Invalid boxes return 0.
+        assert WorldRead.entity_query_infos(0i32, mx, mn, 0u64, mut ids2, mut inf2) == 0u32
+        assert WorldRead.entity_query_infos(0i32, Vec3d { x: 0.0f64 / 0.0f64, y: 0.0f64, z: 0.0f64 }, mx, 0u64, mut ids2, mut inf2) == 0u32
+    }
+    // Without SVC_BIT_UI, client-only visibility bits 23..24 are stripped (matching entity_get).
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        let ids1: [ai.EntityId; 1] = [ai.ENTITY_NULL; 1]
+        let inf1: [EntityInfo; 1] = [entity_info_empty(); 1]
+        assert WorldRead.entity_query_infos(0i32, mn, mx, zombie_h, mut ids1, mut inf1) == 3u32
+        assert inf1[0u64].flags == base_fl
+    }
+    // sim_set_live_entities pending spawns are excluded until sim_advance_frame.
+    sim_set_live_entities(s, true)
+    provide { SimHost(s) } {
+        let _pend = WorldWrite.spawn_entity(1u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.3f32, 1.8f32, 20.0f32)
+        let ids1: [ai.EntityId; 1] = [ai.ENTITY_NULL; 1]
+        let inf1: [EntityInfo; 1] = [entity_info_empty(); 1]
+        assert WorldRead.entity_query_infos(0i32, mn, mx, zombie_h, mut ids1[0u64..0u64], mut inf1[0u64..0u64]) == 3u32
+    }
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        let ids1: [ai.EntityId; 1] = [ai.ENTITY_NULL; 1]
+        let inf1: [EntityInfo; 1] = [entity_info_empty(); 1]
+        assert WorldRead.entity_query_infos(0i32, mn, mx, zombie_h, mut ids1[0u64..0u64], mut inf1[0u64..0u64]) == 4u32
+    }
+    // Without SVC_BIT_WORLD_READ, returns 0.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_READ)
+    })
+    provide { SimHost(s) } {
+        let ids1: [ai.EntityId; 1] = [ai.ENTITY_NULL; 1]
+        let inf1: [EntityInfo; 1] = [entity_info_empty(); 1]
+        assert WorldRead.entity_query_infos(0i32, mn, mx, 0u64, mut ids1, mut inf1) == 0u32
+    }
+}

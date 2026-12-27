@@ -1656,6 +1656,102 @@ priv fn rtw_entity_query_box(
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn rtw_mirrored_to_entity_info(e: world_mirror.MirroredEntity, is_server: bool) -> marrow.EntityInfo {
+    let client_only_mask: u32 = marrow.ENTITY_FLAG_INVISIBLE_TO_LOCAL | marrow.ENTITY_FLAG_NAME_TAG_HIDDEN
+    let flags: u32 = if is_server { e.flags & (~client_only_mask) } else { e.flags }
+    marrow.EntityInfo {
+        type_hash: e.type_hash
+        dim: e.dim
+        flags: flags
+        pos: marrow.Vec3d { x: e.x, y: e.y, z: e.z }
+        vel: marrow.Vec3d { x: e.vx, y: e.vy, z: e.vz }
+        bb_min: marrow.Vec3d { x: e.bb_min_x, y: e.bb_min_y, z: e.bb_min_z }
+        bb_max: marrow.Vec3d { x: e.bb_max_x, y: e.bb_max_y, z: e.bb_max_z }
+        yaw: e.yaw
+        pitch: e.pitch
+        health: e.health
+    }
+}
+
+priv fn rtw_entity_query_infos(
+    mut b: HostBridge,
+    dim: i32,
+    min_p: marrow.Vec3d,
+    max_p: marrow.Vec3d,
+    type_hash: u64,
+    mut ids: [ai.EntityId],
+    mut infos: [marrow.EntityInfo],
+) -> u32 needs { sys.SysC } {
+    if !marrow.entity_query_box_valid(min_p, max_p) {
+        return 0u32
+    }
+    let cap0: u64 = if ids.len() < infos.len() { ids.len() } else { infos.len() }
+    let cap: u64 = if cap0 < marrow.ENTITY_QUERY_INFOS_MAX { cap0 } else { marrow.ENTITY_QUERY_INFOS_MAX }
+    let is_server: bool = b.is_server_hook || svc_recipes_is_dedicated_server(b)
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_entity_query_infos_locked(
+            b.sim, dim, min_p, max_p, type_hash, is_server,
+            mut ids[0u64..cap], mut infos[0u64..cap],
+        )
+    }
+    let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
+    rtw_warn_entity_mirror_unwired(mut b)
+    let ov_opt: Option<world_mirror.MirroredEntity> = if !is_server { rt_active_own_vehicle(b) } else { .None }
+    let skip_id: u64 = match ov_opt {
+        .Some(ov) => ov.entity_id,
+        .None => 0u64,
+    }
+    let total: u64 = 0u64
+    let written: u64 = 0u64
+    if cap <= 16u64 {
+        let tmp: [world_mirror.MirroredEntity; 16] = [world_mirror.mirrored_entity_empty(); 16]
+        total = world_mirror.entity_query_infos(
+            b.world_mirror.entities, dim,
+            min_p.x, min_p.y, min_p.z, max_p.x, max_p.y, max_p.z,
+            type_hash, skip_id, mut tmp[0u64..cap],
+        ).to_u64()
+        written = if total < cap { total } else { cap }
+        let i: u64 = 0u64
+        while i < written {
+            ids[i] = ai.EntityId { bits: tmp[i].entity_id }
+            infos[i] = rtw_mirrored_to_entity_info(tmp[i], is_server)
+            i += 1u64
+        }
+    } else {
+        let tmp: Vec<world_mirror.MirroredEntity> = Vec.filled<world_mirror.MirroredEntity>(cap, world_mirror.mirrored_entity_empty())
+        total = world_mirror.entity_query_infos(
+            b.world_mirror.entities, dim,
+            min_p.x, min_p.y, min_p.z, max_p.x, max_p.y, max_p.z,
+            type_hash, skip_id, mut tmp.view_of_mut(),
+        ).to_u64()
+        written = if total < cap { total } else { cap }
+        let i: u64 = 0u64
+        while i < written {
+            ids[i] = ai.EntityId { bits: tmp[i].entity_id }
+            infos[i] = rtw_mirrored_to_entity_info(tmp[i], is_server)
+            i += 1u64
+        }
+    }
+    if ov_opt is .Some(ov) {
+        if ov.dim == dim
+            && (type_hash == 0u64 || ov.type_hash == type_hash)
+            && ov.bb_max_x >= min_p.x && ov.bb_min_x <= max_p.x
+            && ov.bb_max_y >= min_p.y && ov.bb_min_y <= max_p.y
+            && ov.bb_max_z >= min_p.z && ov.bb_min_z <= max_p.z
+        {
+            if written < cap {
+                ids[written] = ai.EntityId { bits: ov.entity_id }
+                infos[written] = rtw_mirrored_to_entity_info(ov, is_server)
+            }
+            if total < 0xFFFF_FFFFu64 {
+                total += 1u64
+            }
+        }
+    }
+    total.to_u32()
+}
+
 priv fn rtw_player_list(b: HostBridge, mut out: [u32]) -> u32 {
     if b.sim_cmd_mode != SIM_CMD_LIVE {
         return 0u32
@@ -6043,6 +6139,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx49)
         let b_sl49: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx49)
         rtw_entity_query_box(mut b_sl49[0u64], dim, min_p, max_p, mut out)
+    }
+    fn entity_query_infos(dim: i32, min_p: marrow.Vec3d, max_p: marrow.Vec3d, type_hash: u64, mut ids: [ai.EntityId], mut infos: [marrow.EntityInfo]) -> u32 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_query_infos(mut b_sl[0u64], dim, min_p, max_p, type_hash, mut ids, mut infos)
     }
     fn player_list(mut out: [u32]) -> u32 {
         let b_bx50: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

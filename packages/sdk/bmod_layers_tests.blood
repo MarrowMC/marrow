@@ -2031,6 +2031,28 @@ priv fn mock_dispatch(
             out[0u64] = 2u8
             mock_finish(lm, 1u64)
         },
+        0x07EEu32 => {
+            let .Some((dim, _mn, _mx, th, max_u32)) = decode_entity_query_infos_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < ENTITY_QUERY_INFOS_RESP_HDR_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let total: u64 = if th == 0u64 { 20u64 } else { 2u64 }
+            let w: u64 = if max_u32.to_u64() < total { max_u32.to_u64() } else { total }
+            let want: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + w * ENTITY_QUERY_INFOS_ENTRY_BYTES
+            if out.len() < want { return abi_vtable.SVC_ERR_TOO_SMALL }
+            wire.put_u32_le(mut out, 0u64, total.to_u32())
+            wire.put_u32_le(mut out, 4u64, w.to_u32())
+            let i: u64 = 0u64
+            while i < w {
+                let off: u64 = ENTITY_QUERY_INFOS_RESP_HDR_BYTES + i * ENTITY_QUERY_INFOS_ENTRY_BYTES
+                wire.put_u64_le(mut out, off, (1u64 << 32u64) | (100u64 + i))
+                let inf: EntityInfo = entity_info_empty()
+                inf.type_hash = if th == 0u64 { 0xBEEFu64 } else { th }
+                inf.dim = dim
+                inf.health = 15.0f32
+                let _ = encode_entity_info(mut out[(off + 8u64)..(off + ENTITY_QUERY_INFOS_ENTRY_BYTES)], inf)
+                i += 1u64
+            }
+            mock_finish(lm, want)
+        },
         0x07ECu32 => {
             if in_bytes.len() < COMMAND_ARG_ENTITIES_REQ_HDR_BYTES || wire.get_u16_le(in_bytes, 2u64) != 0u16 { return abi_vtable.SVC_ERR_BAD_ARG }
             let nl: u64 = wire.get_u16_le(in_bytes, 0u64).to_u64()
@@ -14731,5 +14753,47 @@ test "issue_1917_bmod_weather_timers_wire_and_gates" {
             assert WorldRead.weather_timers(0i32) is .None
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1931_bmod_entity_query_infos_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_r: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_w: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let mn: Vec3d = Vec3d { x: -10.0f64, y: 0.0f64, z: -10.0f64 }
+    let mx: Vec3d = Vec3d { x: 10.0f64, y: 128.0f64, z: 10.0f64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_r) } {
+            let e_ids: [ai.EntityId; 1] = [ai.ENTITY_NULL; 1]
+            let e_inf: [EntityInfo; 1] = [entity_info_empty(); 1]
+            assert WorldRead.entity_query_infos(0i32, mn, mx, 0u64, mut e_ids[0u64..0u64], mut e_inf[0u64..0u64]) == 20u32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_QUERY_INFOS)
+            let s_ids: [ai.EntityId; 1] = [ai.ENTITY_NULL; 1]
+            let s_inf: [EntityInfo; 4] = [entity_info_empty(); 4]
+            assert WorldRead.entity_query_infos(-1i32, mn, mx, 0xCAFEu64, mut s_ids, mut s_inf) == 2u32
+            assert s_ids[0u64].bits == ((1u64 << 32u64) | 100u64)
+            assert s_inf[0u64].type_hash == 0xCAFEu64 && s_inf[0u64].dim == -1i32 && s_inf[0u64].health == 15.0f32
+            assert s_inf[1u64].type_hash == 0u64
+            let b_ids: [ai.EntityId; 24] = [ai.ENTITY_NULL; 24]
+            let b_inf: [EntityInfo; 24] = [entity_info_empty(); 24]
+            assert WorldRead.entity_query_infos(0i32, mn, mx, 0u64, mut b_ids, mut b_inf) == 20u32
+            assert b_ids[19u64].bits == ((1u64 << 32u64) | 119u64)
+            assert b_ids[20u64].bits == 0u64
+            let before: u64 = mock_call_count(s)
+            assert WorldRead.entity_query_infos(0i32, mx, mn, 0u64, mut s_ids, mut s_inf) == 0u32
+            let nan_p: Vec3d = Vec3d { x: 0.0f64 / 0.0f64, y: 0.0f64, z: 0.0f64 }
+            let inf_p: Vec3d = Vec3d { x: 1.0f64 / 0.0f64, y: 0.0f64, z: 0.0f64 }
+            assert WorldRead.entity_query_infos(0i32, nan_p, mx, 0u64, mut s_ids, mut s_inf) == 0u32
+            assert WorldRead.entity_query_infos(0i32, mn, inf_p, 0u64, mut s_ids, mut s_inf) == 0u32
+            assert mock_call_count(s) == before
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_w) } {
+            let s_ids: [ai.EntityId; 2] = [ai.ENTITY_NULL; 2]
+            let s_inf: [EntityInfo; 2] = [entity_info_empty(); 2]
+            let before: u64 = mock_call_count(s)
+            assert WorldRead.entity_query_infos(0i32, mn, mx, 0u64, mut s_ids, mut s_inf) == 0u32
+            assert mock_call_count(s) == before
+        }
     }
 }

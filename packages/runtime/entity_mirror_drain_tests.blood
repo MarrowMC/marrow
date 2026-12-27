@@ -836,3 +836,82 @@ test "issue_1051_entity_visibility_flags_client_only" {
         assert emdr_1051_warm_flags(boh, raw_e.bits, marrow.ENTITY_FLAG_INVISIBLE)
     }
 }
+
+test "issue_1931_runtime_entity_query_infos_vtable_and_flags" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(4096u64)
+        assert in_addr != 0u64 && out_addr != 0u64
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let base_flags: u32 = marrow.ENTITY_FLAG_LIVING | marrow.ENTITY_FLAG_INVISIBLE | marrow.ENTITY_FLAG_JUMPING
+        let client_flags: u32 = base_flags | marrow.ENTITY_FLAG_INVISIBLE_TO_LOCAL | marrow.ENTITY_FLAG_NAME_TAG_HIDDEN
+        let b: HostBridge = HostBridge.new()
+        b.world_borrowed = true
+        b.is_headless_sim = false
+        b.is_server_hook = false
+        let k: u64 = 0u64
+        while k < 18u64 {
+            let th: u64 = if k < 3u64 { 0x1111u64 } else { 0x2222u64 }
+            let ent: world_mirror.MirroredEntity = world_mirror.mirrored_entity_box(
+                (1u64 << 32u64) | (10u64 + k), th, 0i32, 1.0f64, 64.0f64, 1.0f64, 0.3f64, 1.8f64, 12.5f32,
+            )
+            ent.flags = client_flags
+            assert world_mirror.upsert_entity(mut b.world_mirror.entities, ent)
+            k += 1u64
+        }
+        // Outside box and other dim.
+        assert world_mirror.upsert_entity(mut b.world_mirror.entities,
+            world_mirror.mirrored_entity_box((1u64 << 32u64) | 90u64, 0x1111u64, 0i32, 50.0f64, 64.0f64, 1.0f64, 0.3f64, 1.8f64, 20.0f32))
+        assert world_mirror.upsert_entity(mut b.world_mirror.entities,
+            world_mirror.mirrored_entity_box((1u64 << 32u64) | 91u64, 0x1111u64, 1i32, 1.0f64, 64.0f64, 1.0f64, 0.3f64, 1.8f64, 20.0f32))
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer { let _d: bool = rt_slot_try_drop<HostBridge>(bh) }
+
+        let mn: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 63.0f64, z: 0.0f64 }
+        let mx: marrow.Vec3d = marrow.Vec3d { x: 2.0f64, y: 66.0f64, z: 2.0f64 }
+        let caps: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ
+        let req: [u8; 64] = [0u8; 64]
+        assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, 0x1111u64, 1u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        // Cap denial, short input, and tiny out_cap.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 256u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 63u32, out_addr, 256u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 7u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        // Client hook: returns total=3, written=1, preserves client-only bits.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 140u32, 0u64, bh) == 140i32
+        let resp1: [u8; 140] = [0u8; 140]
+        sys.SysC.msys_mem_copy(out_addr, mut resp1)
+        let ids1: [ai.EntityId; 1] = [ai.ENTITY_NULL; 1]
+        let inf1: [marrow.EntityInfo; 1] = [marrow.entity_info_empty(); 1]
+        assert marrow.decode_entity_query_infos_resp(resp1, 1u64, mut ids1, mut inf1) == 3u32
+        assert inf1[0u64].type_hash == 0x1111u64 && inf1[0u64].flags == client_flags && inf1[0u64].health == 12.5f32
+
+        // Count-only (max_out = 0): 8 B response, total = 18.
+        assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, 0u64, 0u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 8u32, 0u64, bh) == 8i32
+        let hdr: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(out_addr, mut hdr)
+        assert wire.get_u32_le(hdr, 0u64) == 18u32 && wire.get_u32_le(hdr, 4u64) == 0u32
+
+        // Heap spill (> 16): max_out = 20 -> total = 18, written = 18 (8 + 18 * 132 = 2384 B).
+        assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, 0u64, 20u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 4096u32, 0u64, bh) == 2384i32
+
+        // Server hook strips client-only bits 23..24 (matching OP_WR_ENTITY_GET).
+        let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move bs)
+        assert marrow.encode_entity_query_infos_req(mut req, 0i32, mn, mx, 0x1111u64, 1u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_QUERY_INFOS, in_addr, 64u32, out_addr, 140u32, 0u64, bh) == 140i32
+        sys.SysC.msys_mem_copy(out_addr, mut resp1)
+        assert marrow.decode_entity_query_infos_resp(resp1, 1u64, mut ids1, mut inf1) == 3u32
+        assert inf1[0u64].flags == base_flags
+    }
+}
