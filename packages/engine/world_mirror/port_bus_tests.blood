@@ -46,20 +46,25 @@ priv fn pbt_expect_view(bus: PortBus, key: PortEndpointKey) -> PortEndpointView 
 test "port_bus enum round-trips, faces, neighbor_pos, and pos64 parity" {
     assert PORT_KIND_CHEMICAL == 3u8
     assert PORT_MASK_CHEMICAL == 8u8
+    assert PORT_KIND_HEAT == 4u8
+    assert PORT_MASK_HEAT == 16u8
 
     assert PortDomain.to_u8(PortDomain.Item) == 0u8
     assert PortDomain.to_u8(PortDomain.Fluid) == 1u8
     assert PortDomain.to_u8(PortDomain.Energy) == 2u8
     assert PortDomain.to_u8(PortDomain.Chemical) == 3u8
+    assert PortDomain.to_u8(PortDomain.Heat) == 4u8
     assert PortDomain.from_u8(0u8) == .Some(PortDomain.Item)
     assert PortDomain.from_u8(1u8) == .Some(PortDomain.Fluid)
     assert PortDomain.from_u8(2u8) == .Some(PortDomain.Energy)
     assert PortDomain.from_u8(3u8) == .Some(PortDomain.Chemical)
-    assert PortDomain.from_u8(4u8) is .None
+    assert PortDomain.from_u8(4u8) == .Some(PortDomain.Heat)
+    assert PortDomain.from_u8(5u8) is .None
     assert PortDomain.mask(PortDomain.Item) == PORT_MASK_ITEM
     assert PortDomain.mask(PortDomain.Fluid) == PORT_MASK_FLUID
     assert PortDomain.mask(PortDomain.Energy) == PORT_MASK_ENERGY
     assert PortDomain.mask(PortDomain.Chemical) == PORT_MASK_CHEMICAL
+    assert PortDomain.mask(PortDomain.Heat) == PORT_MASK_HEAT
 
     assert PortAccess.to_u8(PortAccess.None) == PORT_DIR_NONE
     assert PortAccess.to_u8(PortAccess.Insert) == PORT_DIR_INSERT
@@ -116,6 +121,9 @@ test "port_bus enum round-trips, faces, neighbor_pos, and pos64 parity" {
     assert PortDomain.to_u64(mana_dom) == mana_id
     assert PortDomain.to_u64(PortDomain.from_u64(0u64)) == 0u64
     assert PortDomain.to_u64(PortDomain.from_u64(3u64)) == 3u64
+    assert PortDomain.from_u64(4u64) == PortDomain.Heat
+    assert PortDomain.to_u64(PortDomain.Heat) == 4u64
+    assert PortDomain.from_u64(5u64) == PortDomain.Custom { id: 5u64 }
 }
 
 test "port_bus cross-mod FE chain: Mekanism -> Ender IO -> RS2" {

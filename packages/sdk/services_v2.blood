@@ -184,8 +184,16 @@ pub const PORT_DOMAIN_FLUID: u64 = 1u64
 pub const PORT_DOMAIN_ENERGY: u64 = 2u64
 /// Canonical `PortBus` resource transfer domain: chemicals (`3`).
 pub const PORT_DOMAIN_CHEMICAL: u64 = 3u64
-/// Total number of canonical `PortBus` resource transfer domains (`4`).
-pub const PORT_DOMAIN_COUNT: u64 = 4u64
+/// Canonical `PortBus` resource transfer domain: thermal energy (heat) in integer Joules (`J`)
+/// above ambient (`thermo.TEMP_AMBIENT_MK = 300_000` mK), matching `thermo.HeatGrid.delta_j` (`4`).
+///
+/// Amounts are non-negative conserved `i64` Joules (`delta_temp_mk = delta_j * 1_000 / capacity_j_per_k`).
+/// Because `PortBus` rejects `resource_hash == 0` on insert, extract, and transfer, pass the
+/// canonical non-zero hash `marrow.channel_hash("marrow:heat")` (`xxh64("marrow:heat", 0)`) with
+/// `meta_id = 0` (or adopt a non-empty/filtered neighbor's `resource_hash`, matching `PORT_DOMAIN_ENERGY`).
+pub const PORT_DOMAIN_HEAT: u64 = 4u64
+/// Total number of canonical `PortBus` resource transfer domains (`5`).
+pub const PORT_DOMAIN_COUNT: u64 = 5u64
 
 /// `PortBus` access mask denying both external insertion and extraction (`0`).
 pub const PORT_ACCESS_NONE: u8 = 0u8

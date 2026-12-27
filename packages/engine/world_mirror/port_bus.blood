@@ -1,7 +1,7 @@
 namespace world_mirror
 
 // Canonical cross-mod transfer directory (`PortBus`) for Items, Fluids,
-// Energy (FE), and Chemicals keyed by `(dim, x, y, z, face, domain)` and
+// Energy (FE), Chemicals, and Heat (J) keyed by `(dim, x, y, z, face, domain)` and
 // owned by `owner_mod_slot: u16`.
 //
 // Enables independent Tier-6 `.bmod` modules plus vanilla hoppers (via `CMD_PORT_MIRROR_SYNC`) to exchange
@@ -15,6 +15,12 @@ pub const PORT_KIND_CHEMICAL: u8 = 3u8
 
 /// `PortDesc.kind_mask` bit for `PORT_KIND_CHEMICAL`.
 pub const PORT_MASK_CHEMICAL: u8 = 1u8 << 3u8
+
+/// `PortSlotDesc.kind`: thermal energy (heat) slot in integer Joules (`J`) above ambient.
+pub const PORT_KIND_HEAT: u8 = 4u8
+
+/// `PortDesc.kind_mask` bit for `PORT_KIND_HEAT`.
+pub const PORT_MASK_HEAT: u8 = 1u8 << 4u8
 
 /// Default initial endpoint capacity for `PortBus.new()` (`128`).
 pub const DEFAULT_PORT_BUS_CAP: u64 = DEFAULT_PORT_CAP
@@ -49,7 +55,7 @@ priv const PB_I32_MAX: i32 = 2147483647i32
 
 /// Open cross-mod resource transfer domain for a `PortBus` endpoint.
 ///
-/// Built-in domains occupy `0..=3`; any third-party mod may pass a namespaced
+/// Built-in domains occupy `0..=4`; any third-party mod may pass a namespaced
 /// 64-bit hash (`marrow.port_domain_id("mymod:mana")`) represented as `Custom`.
 @derive(Copy, Eq)
 pub enum PortDomain {
@@ -61,7 +67,9 @@ pub enum PortDomain {
     Energy,
     /// Chemicals such as gases, slurries, pigments, or infuse types (`PORT_KIND_CHEMICAL`, ID `3`).
     Chemical,
-    /// Third-party namespaced resource domain (`id >= 4`).
+    /// Thermal energy (heat) in integer Joules (`J`) above ambient (`PORT_KIND_HEAT`, ID `4`).
+    Heat,
+    /// Third-party namespaced resource domain (`id >= 5`).
     Custom { pub id: u64 },
 }
 
@@ -73,6 +81,7 @@ pub fn PortDomain.to_u64(domain: PortDomain) -> u64 {
         .Fluid => 1u64,
         .Energy => 2u64,
         .Chemical => 3u64,
+        .Heat => 4u64,
         .Custom { id } => id,
     }
 }
@@ -88,12 +97,14 @@ pub fn PortDomain.from_u64(raw: u64) -> PortDomain {
         PortDomain.Energy
     } else if raw == 3u64 {
         PortDomain.Chemical
+    } else if raw == 4u64 {
+        PortDomain.Heat
     } else {
         PortDomain.Custom { id: raw }
     }
 }
 
-/// Converts a built-in `domain` to its legacy compact discriminant (`0..=3`), or `0xFF` for `Custom`.
+/// Converts a built-in `domain` to its legacy compact discriminant (`0..=4`), or `0xFF` for `Custom`.
 @budget(max_heap_allocs: 0)
 pub fn PortDomain.to_u8(domain: PortDomain) -> u8 {
     match domain {
@@ -101,11 +112,12 @@ pub fn PortDomain.to_u8(domain: PortDomain) -> u8 {
         .Fluid => PORT_KIND_FLUID,
         .Energy => PORT_KIND_ENERGY,
         .Chemical => PORT_KIND_CHEMICAL,
+        .Heat => PORT_KIND_HEAT,
         .Custom { .. } => 0xFFu8,
     }
 }
 
-/// Converts a built-in raw discriminant (`0..=3`) into `PortDomain`, or `.None` if out of range.
+/// Converts a built-in raw discriminant (`0..=4`) into `PortDomain`, or `.None` if out of range.
 @budget(max_heap_allocs: 0)
 pub fn PortDomain.from_u8(raw: u8) -> Option<PortDomain> {
     if raw == PORT_KIND_ITEM {
@@ -116,6 +128,8 @@ pub fn PortDomain.from_u8(raw: u8) -> Option<PortDomain> {
         .Some(PortDomain.Energy)
     } else if raw == PORT_KIND_CHEMICAL {
         .Some(PortDomain.Chemical)
+    } else if raw == PORT_KIND_HEAT {
+        .Some(PortDomain.Heat)
     } else {
         .None
     }

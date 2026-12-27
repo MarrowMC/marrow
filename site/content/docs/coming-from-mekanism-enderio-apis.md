@@ -7,7 +7,7 @@ description: Replace incompatible IEnergyStorage, MekanismEnergy, IFluidHandler,
 
 Building a conduit, pipe, or machine in modded Java means wrapping five separate APIs with five different unit systems. ForgeEnergy stores `int` FE. Mekanism stores `FloatingLong` Joules (`2.5 J = 1 FE`). Forge `IFluidHandler` uses `1,000 mB` per bucket while Fabric Transfer API uses `81,000` droplets. Chemicals split into four handlers (`Gas`, `InfuseType`, `Pigment`, `Slurry`). Heat uses `double` Kelvin that drifts or turns into `NaN`. Every pipe mod ends up maintaining hundreds of lines of conversion adapters just to talk to neighboring machines.
 
-Marrow replaces all of them with **one** 16-byte value type: `resource.ResourceStack` (an 8-byte `ResourceKey` plus an exact `i64` `amount`). Every mod simulates in the same integer base units, exchanges items, fluids, chemicals, and energy across mod boundaries through `PortBus` (`WorldRead.port_query_neighbor` / `port_slot_get` and `WorldWrite.port_register` / `port_unregister` / `port_insert` / `port_extract` / `port_transfer`, plus `WorldWrite.storage_transfer` for vanilla blocks), runs cable topology on flat `graph.CsrGraph` arrays, solves heat in integer milli-Kelvin (`thermo.HeatGrid`), and reserves multi-resource recipes atomically with `resource.StorageLedger.reserve_all`.
+Marrow replaces all of them with **one** 16-byte value type: `resource.ResourceStack` (an 8-byte `ResourceKey` plus an exact `i64` `amount`). Every mod simulates in the same integer base units, exchanges items, fluids, chemicals, energy, and heat across mod boundaries through `PortBus` (`WorldRead.port_query_neighbor` / `port_slot_get` and `WorldWrite.port_register` / `port_unregister` / `port_insert` / `port_extract` / `port_transfer`, plus `WorldWrite.storage_transfer` for vanilla blocks), runs cable topology on flat `graph.CsrGraph` arrays, solves heat in integer milli-Kelvin (`thermo.HeatGrid`), and reserves multi-resource recipes atomically with `resource.StorageLedger.reserve_all`.
 
 ## At a glance {#tech-map}
 
@@ -17,7 +17,7 @@ Marrow replaces all of them with **one** 16-byte value type: `resource.ResourceS
 | IFluidHandler (1,000 mB) | `resource.ResourceStack` (`ResourceKind.Fluid`) | `81,000` units/bucket (`1 mB = 81`); divides cleanly by 2, 3, 9, and 1,000. |
 | IChemicalHandler (4 sub-types) | `resource.ResourceStack` (`ResourceKind.Chemical`) | Gas, infuse, pigment, and slurry share one stack and `81,000` bucket scale. |
 | IEnergyStorage / MekanismEnergy | `resource.ResourceStack` (`ResourceKind.Energy`) | `1 E` = `1 FE/RF` integer. Joules (`J`, `2.5x`) are **display-only**. |
-| IHeatHandler (double Kelvin) | `thermo.HeatGrid` + `ResourceKind.Heat` | `1 mK` integer milli-Kelvin (`i64`). Zero floats, zero `NaN`. |
+| IHeatHandler (double Kelvin) | `thermo.HeatGrid` + `ResourceKind.Heat` + `marrow.PORT_DOMAIN_HEAT` | `1 mK` integer milli-Kelvin temperature; `1 J` integer thermal energy above ambient on `PortBus`. Zero floats, zero `NaN`. |
 | Redstone conduit channels | `graph.RedstoneNet` + `ResourceKind.Redstone` | 16 channels (`0..15`), evaluated per connected CSR component. |
 | DynamicNetwork / ConduitBundle | `graph.GridManager` + `graph.CsrGraph` | Flat SoA/CSR arrays with explicit `set_chunk_loaded` tracking. |
 | Manual simulate-then-extract loop | `resource.StorageLedger.reserve_all` | All-or-nothing atomic reservation across mixed items, fluids, and energy. |
@@ -31,7 +31,7 @@ Marrow replaces all of them with **one** 16-byte value type: `resource.ResourceS
 | Items | `1` unit = `1` item | Use `text.format_compact_count` for UI badges. |
 | Fluids & chemicals | `81,000` units = `1` bucket | `FLUID_UNITS_PER_BUCKET = 81_000`, `FLUID_UNITS_PER_BOTTLE = 27_000`, `FLUID_UNITS_PER_MB = 81`. One ingot = `9,000`, one nugget = `1,000`. |
 | Energy | `1 E` = `1 FE` / `1 RF` | Joules (`J`) multiply by `2.5x` **only when formatting text**. Simulation never stores `J` or floats, so FE-to-J-to-FE round-trips lose zero energy. |
-| Heat | `1 mK` (milli-Kelvin) | `TEMP_ZERO_MK = 0`, `TEMP_FREEZE_WATER_MK = 273_150`, `TEMP_AMBIENT_MK = 300_000`, `TEMP_BOIL_WATER_MK = 373_150`, `TEMP_MAX_MK = 1_000_000_000`. |
+| Heat | `1 mK` temp / `1 J` transfer | `TEMP_ZERO_MK = 0`, `TEMP_FREEZE_WATER_MK = 273_150`, `TEMP_AMBIENT_MK = 300_000`, `TEMP_BOIL_WATER_MK = 373_150`, `TEMP_MAX_MK = 1_000_000_000`. Cross-mod `PortBus` transfers use `marrow.PORT_DOMAIN_HEAT` (`4`, `PORT_DOMAIN_COUNT = 5`) in conserved integer Joules (`J`) above ambient (matching `thermo.HeatGrid.delta_j`) with non-zero `resource_hash = marrow.channel_hash("marrow:heat")` and `meta_id = 0`. |
 | Redstone | 16 channels (`0..15`) | `graph.CHANNEL_COUNT = 16`, signal power `0..15` (`graph.REDSTONE_MAX = 15`). |
 | Mana & XP | `1` canonical unit | Exact `i64` counters for magic or experience mods. |
 
