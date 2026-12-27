@@ -3475,9 +3475,11 @@ public final class Mc264HooksTest {
                 Class<?> loaded = findLoadedClass(name);
                 if (loaded == null) {
                     byte[] raw = classes.get(name);
-                    if (raw == null && "com.marrow.mc264.MarrowSeatedEntity".equals(name)
+                    if (raw == null
+                        && ("com.marrow.mc264.MarrowSeatedEntity".equals(name)
+                            || "com.marrow.mc264.MarrowSoundedEntity".equals(name))
                         && classes.containsKey("com.marrow.mc264.MarrowEntity")) {
-                        try (var in = getParent().getResourceAsStream("com/marrow/mc264/MarrowSeatedEntity.class")) {
+                        try (var in = getParent().getResourceAsStream(name.replace('.', '/') + ".class")) {
                             if (in != null) raw = in.readAllBytes();
                         } catch (java.io.IOException ignored) {}
                     }
