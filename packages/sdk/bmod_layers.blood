@@ -11014,6 +11014,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_player_hunger_rules_req(mut req, player_id, mask) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_HUNGER_RULES_OFF, req)
     }
+    fn player_set_exhaustion_scale(player_id: u32, scale: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 || !player_exhaustion_scale_valid(scale) {
+            return false
+        }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_player_exhaustion_scale_req(mut req, player_id, scale) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_EXHAUSTION_SCALE, req)
+    }
     fn player_heal(player_id: u32, amount: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 8] = [0u8; 8]

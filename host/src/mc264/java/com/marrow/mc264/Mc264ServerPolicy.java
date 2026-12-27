@@ -60,12 +60,15 @@ public final class Mc264ServerPolicy {
     private static final Object FOOD_LOCK = new Object();
     private static final Map<UUID, Map<Integer, Integer>> FOOD_MAX_BY_PLAYER = new HashMap<>();
     private static final Map<UUID, Map<Integer, Integer>> HUNGER_RULES_BY_PLAYER = new HashMap<>();
+    private static final Map<UUID, Map<Integer, Float>> EXHAUSTION_SCALE_BY_PLAYER = new HashMap<>();
     private static final java.util.WeakHashMap<net.minecraft.world.food.FoodData, Integer> FOOD_DATA_MAX =
         new java.util.WeakHashMap<>();
     private static volatile Map<UUID, Integer> foodMaxSnapshot = Map.of();
     private static volatile Map<UUID, Integer> hungerRulesSnapshot = Map.of();
     private static volatile boolean hasAnyFoodMax;
     private static volatile boolean hasAnyHungerRulesOff;
+    private static volatile Map<UUID, Float> exhaustionScaleSnapshot = Map.of();
+    private static volatile boolean hasAnyExhaustionScale;
     private static volatile int clientFoodMax = ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
     private static volatile java.lang.ref.WeakReference<net.minecraft.world.food.FoodData> clientLocalFoodData;
     /** Combined single-read fast-path flag for {@code FoodData.add}, {@code needsFood}, {@code Player.canEat}, and {@code Hud.extractFood}. */
@@ -311,6 +314,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetFoodMax(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF ->
                 hcPlayerSetHungerRulesOff(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE ->
+                hcPlayerSetExhaustionScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
@@ -1193,6 +1198,162 @@ public final class Mc264ServerPolicy {
         hasAnyHungerRulesOff = !next.isEmpty();
     }
 
+    private static int hcPlayerSetExhaustionScale(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_EXHAUSTION_SCALE_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        float scale = Float.intBitsToFloat(HostCallCodec.getLe32(in, 8));
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidExhaustionScale(scale)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleMovementCheckPlayer(sp)) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        setPlayerExhaustionScale(sp.getUUID(), ownerSlot, scale);
+        out[0] = 1;
+        return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+    }
+
+    /**
+     * Updates {@code ownerSlot}'s exhaustion scale for {@code uuid} ({@code 1.0f} removes it)
+     * and returns the new multiplied effective scale clamped to {@code 0.0..=10000.0}.
+     */
+    static float setPlayerExhaustionScale(UUID uuid, int ownerSlot, float scale) {
+        if (uuid == null || ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidExhaustionScale(scale)) {
+            return 1.0f;
+        }
+        float norm = scale == 0.0f ? 0.0f : scale;
+        synchronized (FOOD_LOCK) {
+            Map<Integer, Float> bySlot = EXHAUSTION_SCALE_BY_PLAYER.get(uuid);
+            Integer slotKey = Integer.valueOf(ownerSlot);
+            boolean dirty = false;
+            if (norm == 1.0f) {
+                if (bySlot != null && bySlot.remove(slotKey) != null) {
+                    if (bySlot.isEmpty()) {
+                        EXHAUSTION_SCALE_BY_PLAYER.remove(uuid);
+                    }
+                    dirty = true;
+                }
+            } else {
+                if (bySlot == null) {
+                    bySlot = new HashMap<>(2);
+                    EXHAUSTION_SCALE_BY_PLAYER.put(uuid, bySlot);
+                }
+                Float prev = bySlot.put(slotKey, Float.valueOf(norm));
+                dirty = prev == null || Float.floatToRawIntBits(prev.floatValue()) != Float.floatToRawIntBits(norm);
+            }
+            if (dirty) {
+                publishExhaustionScaleSnapshotLocked();
+            }
+            Float eff = exhaustionScaleSnapshot.get(uuid);
+            return eff != null ? eff.floatValue() : 1.0f;
+        }
+    }
+
+    /** Returns the effective multiplied exhaustion scale for {@code uuid} ({@code 1.0f} when unset). */
+    static float effectiveExhaustionScale(UUID uuid) {
+        if (!hasAnyExhaustionScale || uuid == null) {
+            return 1.0f;
+        }
+        Float eff = exhaustionScaleSnapshot.get(uuid);
+        return eff != null ? eff.floatValue() : 1.0f;
+    }
+
+    /** Scales {@code amount} by {@code uuid}'s effective exhaustion scale, guarding overflow. */
+    static float scaleExhaustionFor(UUID uuid, float amount) {
+        if (!hasAnyExhaustionScale || uuid == null || !Float.isFinite(amount) || amount == 0.0f) {
+            return amount;
+        }
+        Float eff = exhaustionScaleSnapshot.get(uuid);
+        if (eff == null) {
+            return amount;
+        }
+        double prod = (double) amount * (double) eff.floatValue();
+        if (prod == 0.0) {
+            return 0.0f;
+        }
+        if (prod >= Float.MAX_VALUE) {
+            return Float.MAX_VALUE;
+        }
+        if (prod <= -Float.MAX_VALUE) {
+            return -Float.MAX_VALUE;
+        }
+        return (float) prod;
+    }
+
+    /**
+     * {@code Player.causeFoodExhaustion(float)} redirect for {@code FoodData.addExhaustion(float)}.
+     * Server-only; single {@code volatile boolean} read with zero allocation when idle.
+     */
+    public static void addScaledExhaustion(
+        net.minecraft.world.food.FoodData foodData,
+        float amount,
+        net.minecraft.world.entity.player.Player player
+    ) {
+        if (foodData == null) {
+            return;
+        }
+        if (!hasAnyExhaustionScale || !(player instanceof ServerPlayer sp) || amount == 0.0f) {
+            foodData.addExhaustion(amount);
+            return;
+        }
+        float scaled = scaleExhaustionFor(sp.getUUID(), amount);
+        if (scaled != 0.0f) {
+            foodData.addExhaustion(scaled);
+        }
+    }
+
+    private static void publishExhaustionScaleSnapshotLocked() {
+        if (EXHAUSTION_SCALE_BY_PLAYER.isEmpty()) {
+            exhaustionScaleSnapshot = Map.of();
+            hasAnyExhaustionScale = false;
+            return;
+        }
+        Map<UUID, Float> next = new HashMap<>(EXHAUSTION_SCALE_BY_PLAYER.size() * 2);
+        for (Map.Entry<UUID, Map<Integer, Float>> e : EXHAUSTION_SCALE_BY_PLAYER.entrySet()) {
+            double prod = 1.0;
+            for (Float v : e.getValue().values()) {
+                float fv = v.floatValue();
+                if (fv == 0.0f) {
+                    prod = 0.0;
+                    break;
+                }
+                prod *= (double) fv;
+                if (prod > ServerPolicyCodec.PLAYER_EXHAUSTION_SCALE_MAX_EFFECTIVE) {
+                    // Keep multiplying in case a later slot sets 0.0f or < 1.0f, but cap against Infinity.
+                    prod = Math.min(prod, 1.0e300);
+                }
+            }
+            if (prod < 0.0 || Double.isNaN(prod)) {
+                prod = 0.0;
+            } else if (prod > ServerPolicyCodec.PLAYER_EXHAUSTION_SCALE_MAX_EFFECTIVE) {
+                prod = ServerPolicyCodec.PLAYER_EXHAUSTION_SCALE_MAX_EFFECTIVE;
+            }
+            float eff = (float) prod;
+            if (eff != 1.0f) {
+                next.put(e.getKey(), Float.valueOf(eff));
+            }
+        }
+        exhaustionScaleSnapshot = next.isEmpty() ? Map.of() : Map.copyOf(next);
+        hasAnyExhaustionScale = !next.isEmpty();
+    }
+
     // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
@@ -1853,14 +2014,14 @@ public final class Mc264ServerPolicy {
     static void onBeforeServerStop(Mc264Adapter ad, MinecraftServer srv) {
         clearAllGameEvents();
         clearBossBarsOnStop(srv);
-        if (!hasAnyFoodMax && !hasAnyHungerRulesOff) {
-            return;
-        }
         Map<UUID, Integer> hadFoodMax;
         synchronized (FOOD_LOCK) {
             hadFoodMax = foodMaxSnapshot;
             FOOD_MAX_BY_PLAYER.clear();
             HUNGER_RULES_BY_PLAYER.clear();
+            EXHAUSTION_SCALE_BY_PLAYER.clear();
+            exhaustionScaleSnapshot = Map.of();
+            hasAnyExhaustionScale = false;
             FOOD_DATA_MAX.clear();
             foodMaxSnapshot = Map.of();
             hungerRulesSnapshot = Map.of();
@@ -1994,6 +2155,20 @@ public final class Mc264ServerPolicy {
                     publishHungerRulesSnapshotLocked();
                 }
             }
+            if (!EXHAUSTION_SCALE_BY_PLAYER.isEmpty()) {
+                boolean dirty = false;
+                Iterator<Map.Entry<UUID, Map<Integer, Float>>> it = EXHAUSTION_SCALE_BY_PLAYER.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map<Integer, Float> bySlot = it.next().getValue();
+                    if (bySlot.remove(slotKey) != null) {
+                        dirty = true;
+                        if (bySlot.isEmpty()) it.remove();
+                    }
+                }
+                if (dirty) {
+                    publishExhaustionScaleSnapshotLocked();
+                }
+            }
         }
         if (foodChanged != null && ad != null && !ad.isServerStoppingOrStopped()) {
             MinecraftServer srv = ad.server();
@@ -2057,6 +2232,7 @@ public final class Mc264ServerPolicy {
         synchronized (FOOD_LOCK) {
             if (FOOD_MAX_BY_PLAYER.remove(uuid) != null) { publishFoodMaxSnapshotLocked(); }
             if (HUNGER_RULES_BY_PLAYER.remove(uuid) != null) { publishHungerRulesSnapshotLocked(); }
+            if (EXHAUSTION_SCALE_BY_PLAYER.remove(uuid) != null) { publishExhaustionScaleSnapshotLocked(); }
         }
     }
 
@@ -2090,11 +2266,14 @@ public final class Mc264ServerPolicy {
         synchronized (FOOD_LOCK) {
             FOOD_MAX_BY_PLAYER.clear();
             HUNGER_RULES_BY_PLAYER.clear();
+            EXHAUSTION_SCALE_BY_PLAYER.clear();
             FOOD_DATA_MAX.clear();
             foodMaxSnapshot = Map.of();
             hungerRulesSnapshot = Map.of();
+            exhaustionScaleSnapshot = Map.of();
             hasAnyFoodMax = false;
             hasAnyHungerRulesOff = false;
+            hasAnyExhaustionScale = false;
             clientFoodMax = ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT;
             clientLocalFoodData = null;
             hasAnyFoodMaxOrClient = false;

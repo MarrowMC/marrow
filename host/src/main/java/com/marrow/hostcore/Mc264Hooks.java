@@ -2685,6 +2685,12 @@ public final class Mc264Hooks {
                 SERVER_POLICY, "playerNeedsFood",
                 "(Lnet/minecraft/world/food/FoodData;Lnet/minecraft/world/entity/player/Player;)Z",
                 Arg.THIS),
+            Hook.redirectInvoke(
+                "causeFoodExhaustion", "(F)V",
+                InvokeMatch.first(CLS_FOOD_DATA, "addExhaustion", "(F)V"),
+                SERVER_POLICY, "addScaledExhaustion",
+                "(Lnet/minecraft/world/food/FoodData;FLnet/minecraft/world/entity/player/Player;)V",
+                Arg.THIS),
             Hook.headVeto(
                 "wantsToStopRiding", "()Z",
                 ADAPTER, "shouldPreventSneakDismount",

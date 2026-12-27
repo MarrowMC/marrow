@@ -2090,6 +2090,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, pid != 0u32)
             mock_finish(lm, 1u64)
         },
+        0x08E2u32 => {
+            let .Some((_pid, _sc)) = decode_player_exhaustion_scale_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08D8u32 => {
             let .Some((pid, _mk)) = decode_player_hunger_rules_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, pid != 0u32)
@@ -12655,6 +12660,32 @@ test "issue_1600_bmod_player_score_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             assert WorldRead.player_score(7u32) == 0i32
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1630_bmod_player_exhaustion_scale_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.player_set_exhaustion_scale(7u32, 0.75f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_EXHAUSTION_SCALE)
+            let .Some((dp, ds)) = decode_player_exhaustion_scale_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert dp == 7u32 && ds == 0.75f32
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.player_set_exhaustion_scale(0u32, 0.75f32)
+            assert !WorldWrite.player_set_exhaustion_scale(7u32, -1.0f32)
+            assert !WorldWrite.player_set_exhaustion_scale(7u32, 100.5f32)
+            assert !WorldWrite.player_set_exhaustion_scale(7u32, std.f32.from_bits(0x7FC0_0000u32))
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.player_set_exhaustion_scale(7u32, 0.75f32)
         }
         assert mock_call_count(s) == before_no
     }

@@ -446,6 +446,19 @@ public final class ServerPolicyCodec {
             && (flags & ~GAME_EVENT_LISTEN_FLAGS_MASK) == 0;
     }
 
+    /** {@code WorldWrite.player_set_exhaustion_scale}: {@code slot:u32@0, player_id:u32@4, scale:f32@8 -> ok:u8}. */
+    public static final int SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE = 924;
+    /** Host-call request byte size for {@link #SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE}. */
+    public static final int PLAYER_EXHAUSTION_SCALE_HC_REQ_BYTES = 12;
+    /** Maximum per-slot scale accepted by {@link #SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE} ({@code 0.0..=100.0}; {@code 1.0} removes). */
+    public static final float PLAYER_EXHAUSTION_SCALE_MAX = 100.0f;
+    /** Maximum multiplied effective exhaustion scale across all active mod slots. */
+    public static final float PLAYER_EXHAUSTION_SCALE_MAX_EFFECTIVE = 10_000.0f;
+    /** Returns {@code true} when {@code scale} is finite and in {@code 0.0..=100.0}. */
+    public static boolean isValidExhaustionScale(float scale) {
+        return Float.isFinite(scale) && scale >= 0.0f && scale <= PLAYER_EXHAUSTION_SCALE_MAX;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

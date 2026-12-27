@@ -1011,3 +1011,59 @@ test "issue_1623_simhost_ticketed_chunk_reads_and_writes" {
     }
     i1623_assert_all_ops(s, -1i32, 12i32, -5i32, desert_h, false)
 }
+
+test "issue_1630_player_exhaustion_scale_codec_and_simhost" {
+    let nan_f: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let inf_f: f32 = std.f32.from_bits(0x7F80_0000u32)
+    assert player_exhaustion_scale_valid(0.0f32)
+    assert player_exhaustion_scale_valid(-0.0f32)
+    assert player_exhaustion_scale_valid(100.0f32)
+    assert !player_exhaustion_scale_valid(-0.01f32)
+    assert !player_exhaustion_scale_valid(100.01f32)
+    assert !player_exhaustion_scale_valid(nan_f)
+    assert !player_exhaustion_scale_valid(inf_f)
+
+    let buf: [u8; 8] = [0u8; 8]
+    assert !encode_player_exhaustion_scale_req(mut buf, 0u32, 0.5f32)
+    assert !encode_player_exhaustion_scale_req(mut buf, 7u32, nan_f)
+    assert encode_player_exhaustion_scale_req(mut buf, 7u32, -0.0f32)
+    let .Some((dp, ds)) = decode_player_exhaustion_scale_req(buf) else { assert false; return }
+    assert dp == 7u32 && ds.to_bits() == 0u32
+    assert decode_player_exhaustion_scale_req(buf[0u64..7u64]).is_none()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pid: u32 = 7u32
+    let _pe: ai.EntityId = sim_add_player(s, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    assert sim_player_exhaustion_scale(s, pid) == 1.0f32
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_set_exhaustion_scale(0u32, 0.5f32)
+        assert !WorldWrite.player_set_exhaustion_scale(pid, 101.0f32)
+        assert WorldWrite.player_set_exhaustion_scale(pid, 0.5f32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_exhaustion_scale(pid, 0.5f32)
+    }
+    assert sim_player_exhaustion_scale(s, pid) == 0.25f32
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_exhaustion_scale(pid, 1.0f32)
+    }
+    assert sim_player_exhaustion_scale(s, pid) == 0.5f32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } { assert WorldWrite.player_set_exhaustion_scale(pid, 100.0f32) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(s) } { assert WorldWrite.player_set_exhaustion_scale(pid, 100.0f32) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 4u16 })
+    provide { SimHost(s) } { assert WorldWrite.player_set_exhaustion_scale(pid, 100.0f32) }
+    assert sim_player_exhaustion_scale(s, pid) == 10_000.0f32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 5u16 })
+    provide { SimHost(s) } { assert WorldWrite.player_set_exhaustion_scale(pid, 0.0f32) }
+    assert sim_player_exhaustion_scale(s, pid) == 0.0f32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 5u32) == 1u32
+    })
+    assert sim_player_exhaustion_scale(s, pid) == 10_000.0f32
+}

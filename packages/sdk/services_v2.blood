@@ -7294,6 +7294,12 @@ pub shareable service WorldWrite {
     /// disable/quarantine/unload, pack swap, player leave, world load, server stop, and uninstall.
     /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn player_set_hunger_rules_off(player_id: u32, mask: u32) -> bool
+    /// Scales exhaustion added to `player_id` in `Player.causeFoodExhaustion` by `scale`
+    /// (finite `0.0..=100.0`; `0.0` stops exhaustion gain, `1.0` removes the calling slot's entry).
+    /// Active scales multiply across mod slots, clamped to `0.0..=10000.0`, and clear on slot
+    /// disable/quarantine/unload, pack swap, player leave, world load, server stop, and uninstall.
+    /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn player_set_exhaustion_scale(player_id: u32, scale: f32) -> bool
     /// Heals `player_id` by `amount` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.heal`. Server-only.
     fn player_heal(player_id: u32, amount: f32) -> bool
     /// Sets `player_id`'s health to `health` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.setHealth`. Server-only.

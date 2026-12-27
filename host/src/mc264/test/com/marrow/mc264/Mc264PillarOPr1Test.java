@@ -4,6 +4,7 @@ import com.marrow.hostcore.ClassFileHooker;
 import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.ServerPolicyCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.ItemDef88;
 import com.marrow.hostcore.Mc264Hooks;
@@ -991,6 +992,81 @@ public final class Mc264PillarOPr1Test {
         HostCallCodec.putLe32(b, 40, Float.floatToRawIntBits(r));
         HostCallCodec.putLe32(b, 44, flags);
         return b;
+    }
+
+    private static void testIssue1630PlayerExhaustionScale() {
+        Mc264ServerPolicy.reset();
+        try {
+            check(ServerPolicyCodec.isValidExhaustionScale(0.0f), "i1630: 0.0 valid");
+            check(ServerPolicyCodec.isValidExhaustionScale(-0.0f), "i1630: -0.0 valid");
+            check(ServerPolicyCodec.isValidExhaustionScale(0.75f), "i1630: 0.75 valid");
+            check(ServerPolicyCodec.isValidExhaustionScale(1.0f), "i1630: 1.0 valid");
+            check(ServerPolicyCodec.isValidExhaustionScale(100.0f), "i1630: 100.0 valid");
+            check(!ServerPolicyCodec.isValidExhaustionScale(-0.01f), "i1630: neg invalid");
+            check(!ServerPolicyCodec.isValidExhaustionScale(100.01f), "i1630: >100 invalid");
+            check(!ServerPolicyCodec.isValidExhaustionScale(Float.NaN), "i1630: NaN invalid");
+            check(!ServerPolicyCodec.isValidExhaustionScale(Float.POSITIVE_INFINITY), "i1630: +Inf invalid");
+            check(!ServerPolicyCodec.isValidExhaustionScale(Float.NEGATIVE_INFINITY), "i1630: -Inf invalid");
+
+            // Wire validation via handleSyncCall (null adapter).
+            byte[] req = new byte[12];
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, req, 11, out, 1),
+                "i1630: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, req, 12, out, 0),
+                "i1630: small out");
+            HostCallCodec.putLe32(req, 0, 0);
+            HostCallCodec.putLe32(req, 4, 7);
+            HostCallCodec.putLe32(req, 8, Float.floatToRawIntBits(Float.NaN));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, req, 12, out, 1),
+                "i1630: NaN req");
+            HostCallCodec.putLe32(req, 8, Float.floatToRawIntBits(100.5f));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, req, 12, out, 1),
+                "i1630: >100 req");
+            HostCallCodec.putLe32(req, 0, ServerPolicyCodec.MAX_MOD_SLOTS);
+            HostCallCodec.putLe32(req, 8, Float.floatToRawIntBits(0.5f));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, req, 12, out, 1),
+                "i1630: bad slot");
+            HostCallCodec.putLe32(req, 0, 1);
+            out[0] = 9;
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, req, 12, out, 1),
+                "i1630: null adapter returns ok=0");
+            checkEq(0, out[0], "i1630: null adapter out=0");
+
+            // Multi-slot multiply, clamp, 0.0 override, 0.5*2.0 cancellation, and 1.0 removal.
+            java.util.UUID u1 = new java.util.UUID(1630L, 1L);
+            java.util.UUID u2 = new java.util.UUID(1630L, 2L);
+            check(Mc264ServerPolicy.effectiveExhaustionScale(u1) == 1.0f, "i1630: default 1.0");
+            check(Mc264ServerPolicy.setPlayerExhaustionScale(u1, 1, 0.5f) == 0.5f, "i1630: slot1 0.5");
+            check(Mc264ServerPolicy.setPlayerExhaustionScale(u1, 2, 0.5f) == 0.25f, "i1630: slot1*slot2 0.25");
+            check(Math.abs(Mc264ServerPolicy.scaleExhaustionFor(u1, 4.0f) - 1.0f) < 1e-6f, "i1630: 4*0.25=1");
+            check(Mc264ServerPolicy.scaleExhaustionFor(u2, 4.0f) == 4.0f, "i1630: other player untouched");
+            check(Mc264ServerPolicy.setPlayerExhaustionScale(u1, 2, 2.0f) == 1.0f, "i1630: 0.5*2.0=1.0");
+            check(Mc264ServerPolicy.setPlayerExhaustionScale(u1, 1, 1.0f) == 2.0f, "i1630: removing slot1 leaves slot2=2.0");
+            check(Mc264ServerPolicy.setPlayerExhaustionScale(u1, 3, 100.0f) == 200.0f, "i1630: 2*100=200");
+            check(Mc264ServerPolicy.setPlayerExhaustionScale(u1, 4, 100.0f) == 10_000.0f, "i1630: clamped to 10000");
+            check(Mc264ServerPolicy.setPlayerExhaustionScale(u1, 5, -0.0f) == 0.0f, "i1630: 0.0 zeroes product");
+            check(Mc264ServerPolicy.scaleExhaustionFor(u1, 4.0f) == 0.0f, "i1630: scaled 0.0");
+
+            // clearSlot, onPlayerLeave, onBeforeServerStop (including cancelled 0.5*2.0 pair).
+            Mc264ServerPolicy.clearSlot(5);
+            check(Mc264ServerPolicy.effectiveExhaustionScale(u1) == 10_000.0f, "i1630: clearSlot 5");
+            Mc264ServerPolicy.onPlayerLeave(u1);
+            check(Mc264ServerPolicy.effectiveExhaustionScale(u1) == 1.0f, "i1630: onPlayerLeave");
+            Mc264ServerPolicy.setPlayerExhaustionScale(u2, 1, 0.5f);
+            Mc264ServerPolicy.setPlayerExhaustionScale(u2, 2, 2.0f);
+            Mc264ServerPolicy.onBeforeServerStop(null, null);
+            Mc264ServerPolicy.setPlayerExhaustionScale(u2, 1, 1.0f);
+            check(Mc264ServerPolicy.effectiveExhaustionScale(u2) == 1.0f, "i1630: onBeforeServerStop clears cancelled pair");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
     }
 
     private static void testIssue1588GameEvents() {
@@ -3216,6 +3292,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1485PlayerFoodMaxAndHungerRules();
         testIssue1585BossBars();
         testIssue1588GameEvents();
+        testIssue1630PlayerExhaustionScale();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

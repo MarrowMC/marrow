@@ -296,6 +296,8 @@ pub struct SimBlockPolicyState {
     pub food_max_overrides: Vec<SimPlayerFoodMax>
     /// Active per-slot `WorldWrite.player_set_hunger_rules_off` masks.
     pub hunger_rules_off: Vec<SimPlayerHungerRules>
+    /// Active per-slot `WorldWrite.player_set_exhaustion_scale` multipliers.
+    pub exhaustion_scales: Vec<SimPlayerExhaustionScale>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
@@ -609,6 +611,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         movement_check_disables: Vec.new<SimMovementCheckDisable>(),
         food_max_overrides: Vec.new<SimPlayerFoodMax>(),
         hunger_rules_off: Vec.new<SimPlayerHungerRules>(),
+        exhaustion_scales: Vec.new<SimPlayerExhaustionScale>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         item_merge_rules: Vec.new<SimItemMergeRule>(),
@@ -1055,6 +1058,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.hunger_rules_off.len() {
         if st.hunger_rules_off[i].owner_slot == slot {
             let _rm = st.hunger_rules_off.swap_remove(i) ?? SimPlayerHungerRules { owner_slot: 0u32, player_id: 0u32, mask: 0u32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.exhaustion_scales.len() {
+        if st.exhaustion_scales[i].owner_slot == slot {
+            let _rm = st.exhaustion_scales.swap_remove(i) ?? SimPlayerExhaustionScale { owner_slot: 0u32, player_id: 0u32, scale: 1.0f32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -3672,5 +3684,114 @@ pub fn sim_emit_game_event(
 pub fn sim_game_event_listener_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
         st.block_policy.game_event_listeners.len()
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.player_set_exhaustion_scale` (`8` bytes: `player_id:u32, scale:f32`).
+pub const PLAYER_EXHAUSTION_SCALE_REQ_BYTES: u64 = 8u64
+/// Maximum per-slot scale accepted by `WorldWrite.player_set_exhaustion_scale` (`0.0..=100.0`; `1.0` removes).
+pub const PLAYER_EXHAUSTION_SCALE_MAX: f32 = 100.0f32
+/// Maximum multiplied effective exhaustion scale across all active mod slots.
+pub const PLAYER_EXHAUSTION_SCALE_MAX_EFFECTIVE: f32 = 10_000.0f32
+
+/// Recorded per-slot `WorldWrite.player_set_exhaustion_scale` entry in `SimHost`.
+@derive(Copy)
+pub struct SimPlayerExhaustionScale {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Target player ID.
+    pub player_id: u32
+    /// Per-slot exhaustion multiplier (`0.0..=100.0`, excluding `1.0`).
+    pub scale: f32
+}
+
+/// Returns `true` when `scale` is finite and in `0.0..=100.0`.
+@budget(max_heap_allocs: 0)
+pub fn player_exhaustion_scale_valid(scale: f32) -> bool {
+    std.f32.is_finite(scale) && scale >= 0.0f32 && scale <= PLAYER_EXHAUSTION_SCALE_MAX
+}
+
+/// Encodes an 8-byte little-endian `WorldWrite.player_set_exhaustion_scale` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_exhaustion_scale_req(mut out: [u8], player_id: u32, scale: f32) -> bool {
+    if out.len() < PLAYER_EXHAUSTION_SCALE_REQ_BYTES || player_id == 0u32 || !player_exhaustion_scale_valid(scale) {
+        return false
+    }
+    let norm: f32 = if scale == 0.0f32 { 0.0f32 } else { scale }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u32_le(mut out, 4u64, norm.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 8-byte `WorldWrite.player_set_exhaustion_scale` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_exhaustion_scale_req(raw: [u8]) -> Option<(u32, f32)> {
+    if raw.len() != PLAYER_EXHAUSTION_SCALE_REQ_BYTES { return .None }
+    let player_id: u32 = wire.get_u32_le(raw, 0u64)
+    let scale: f32 = std.f32.from_bits(wire.get_u32_le(raw, 4u64))
+    if player_id == 0u32 || !player_exhaustion_scale_valid(scale) { return .None }
+    let norm: f32 = if scale == 0.0f32 { 0.0f32 } else { scale }
+    .Some((player_id, norm))
+}
+
+/// Returns the multiplied effective exhaustion scale for `player_id` clamped to `0.0..=10000.0` (`1.0` when unset).
+@budget(max_heap_allocs: 0)
+pub fn sim_player_exhaustion_scale_locked(st: SimBlockPolicyState, player_id: u32) -> f32 {
+    let prod: f64 = 1.0f64
+    let i: u64 = 0u64
+    while i < st.exhaustion_scales.len() {
+        let e: SimPlayerExhaustionScale = st.exhaustion_scales[i]
+        if e.player_id == player_id {
+            if e.scale == 0.0f32 { return 0.0f32 }
+            prod = prod * e.scale.to_f64()
+            if prod > 1.0e300f64 { prod = 1.0e300f64 }
+        }
+        i += 1u64
+    }
+    let cap: f64 = PLAYER_EXHAUSTION_SCALE_MAX_EFFECTIVE.to_f64()
+    if prod < 0.0f64 || !std.f64.is_finite(prod) {
+        0.0f32
+    } else if prod > cap {
+        PLAYER_EXHAUSTION_SCALE_MAX_EFFECTIVE
+    } else {
+        prod.to_f32()
+    }
+}
+
+/// Applies `WorldWrite.player_set_exhaustion_scale` on a locked `SimState` (`1.0` removes `owner_slot`'s entry).
+pub fn sim_player_set_exhaustion_scale_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    player_id: u32,
+    scale: f32,
+) -> bool {
+    if player_id == 0u32 || owner_slot >= CHUNK_TICKET_MAX_SLOTS || !player_exhaustion_scale_valid(scale) {
+        return false
+    }
+    if find_player_idx(st, player_id).is_none() { return false }
+    let norm: f32 = if scale == 0.0f32 { 0.0f32 } else { scale }
+    let i: u64 = 0u64
+    while i < st.block_policy.exhaustion_scales.len() {
+        let cur: SimPlayerExhaustionScale = st.block_policy.exhaustion_scales[i]
+        if cur.owner_slot == owner_slot && cur.player_id == player_id {
+            if norm == 1.0f32 {
+                let _rm = st.block_policy.exhaustion_scales.swap_remove(i) ?? cur
+            } else {
+                st.block_policy.exhaustion_scales[i] = SimPlayerExhaustionScale { owner_slot, player_id, scale: norm }
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if norm != 1.0f32 {
+        st.block_policy.exhaustion_scales.push(SimPlayerExhaustionScale { owner_slot, player_id, scale: norm })
+    }
+    true
+}
+
+/// Returns the effective multiplied exhaustion scale for `player_id` on `SimHost` (`1.0` when unset).
+pub fn sim_player_exhaustion_scale(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> f32 {
+    std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
+        sim_player_exhaustion_scale_locked(st.block_policy, player_id)
     })
 }

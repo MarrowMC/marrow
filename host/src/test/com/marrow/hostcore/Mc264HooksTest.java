@@ -10457,6 +10457,8 @@ public final class Mc264HooksTest {
             "i1485: FoodData.tick hooks allowNaturalHungerHeal");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, true).stream().anyMatch(h -> "playerNeedsFood".equals(h.targetName())),
             "i1485: Player.canEat hooks playerNeedsFood");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, true).stream().anyMatch(h -> "addScaledExhaustion".equals(h.targetName())),
+            "i1630: Player.causeFoodExhaustion hooks addScaledExhaustion");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TADPOLE, true), "server targets Tadpole");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TADPOLE, false, false, false), "base client targets Tadpole");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ARMADILLO, true), "server targets Armadillo");
