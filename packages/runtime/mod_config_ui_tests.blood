@@ -669,3 +669,214 @@ test "mod_config_ui_server_only_local_vs_remote" {
         assert bcfg_ok
     }
 }
+
+priv struct Cr1769State {
+    pub cli_calls: u32
+    pub srv_calls: u32
+    pub both_cli_calls: u32
+    pub both_srv_calls: u32
+    pub srv_saw_is_srv: bool
+    pub cli_saw_is_srv: bool
+    pub both_cli_soft_ok: bool
+    pub both_srv_ww_ok: bool
+    pub p_in: u64
+    pub p_out: u64
+}
+
+priv layer Cr1769MockDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { 0i32 }
+    fn call(slot: u32, _op: u64, _a0: u64, a1: u64, mut _trap: [u8]) -> i64 {
+        if a1 != wire.HOOK_CONFIG_RELOAD {
+            return 0i64
+        }
+        {
+            let bh: u64 = bridge_handle()
+            let is_srv: bool = {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                defer rt_box_put<HostBridge>(bh, move b_bx)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                b_sl[0u64].is_server_hook
+            }
+            let st: Cr1769State = std.hot.box_take<Cr1769State>(sh)
+            if slot == BUILTIN_MOD_COUNT {
+                st.cli_calls += 1u32
+                st.cli_saw_is_srv = is_srv
+            } else if slot == BUILTIN_MOD_COUNT + 1u32 {
+                st.srv_calls += 1u32
+                st.srv_saw_is_srv = is_srv
+            } else if slot == BUILTIN_MOD_COUNT + 2u32 {
+                let req: [u8; 20] = [0u8; 20]
+                wire.put_u64_le(mut req, 0u64, std.hash.xxh64("minecraft:rabbit_stew", 0u64))
+                req[16u64] = marrow.ITEM_DEFAULT_MAX_STACK
+                req[17u64] = 64u8
+                sys.SysC.msys_mem_write(st.p_in, req)
+                let rc: i32 = svc_dispatch_with_handles(
+                    abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+                    0u64, BUILTIN_MOD_COUNT + 2u32, marrow.OP_WW_ITEM_SET_DEFAULT_COMPONENTS, st.p_in, 20u32, st.p_out, 1u32, 0u64, bh,
+                )
+                let ob: [u8; 1] = [9u8]
+                sys.SysC.msys_mem_copy(st.p_out, mut ob)
+                if is_srv {
+                    st.both_srv_calls += 1u32
+                    st.both_srv_ww_ok = rc == 1i32 && ob[0u64] == 1u8
+                } else {
+                    st.both_cli_calls += 1u32
+                    st.both_cli_soft_ok = rc == 1i32 && ob[0u64] == 0u8
+                }
+            }
+            std.hot.box_put<Cr1769State>(sh, move st)
+        }
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "issue_1769_config_reload_side_isolation_deferred_server_and_remote" {
+    provide { std.sys.Host, sys.SysC, RtC, TltSyncSpySym } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let p_in: u64 = RtC.mrt_alloc_zero(64u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+
+        let sh: u64 = std.hot.box_new<Cr1769State>(Cr1769State {
+            cli_calls: 0u32, srv_calls: 0u32, both_cli_calls: 0u32, both_srv_calls: 0u32,
+            srv_saw_is_srv: false, cli_saw_is_srv: true, both_cli_soft_ok: false, both_srv_ww_ok: false,
+            p_in, p_out,
+        })
+        defer { let _ = std.hot.box_take<Cr1769State>(sh) }
+
+        rt_shutdown()
+        defer rt_shutdown()
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        assert rt_init(f_addr, 0u64) == 0i32
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        {
+            let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            let ids: [str; 3] = ["cli_m", "srv_m", "both_m"]
+            let sides: [manifest.Side; 3] = [manifest.Side.Client, manifest.Side.Server, manifest.Side.Both]
+            let i: u64 = 0u64
+            while i < 3u64 {
+                let su: u32 = BUILTIN_MOD_COUNT + i.to_u32()
+                uit_mount_named_mod(mut c_sl[0u64], mut b_sl[0u64], su, ids[i], wire.HOOK_CONFIG_RELOAD)
+                let rec: manifest.CatalogRecord = manifest.catalog_record_minimal(ids[i], ids[i], "0.1.0")
+                rec.side = sides[i]
+                b_sl[0u64].screen_meta.mcat.records.push(move rec)
+                i += 1u64
+            }
+            c_sl[0u64].loader.active_hooks_mask = wire.HOOK_CONFIG_RELOAD
+            c_sl[0u64].active_dyn_slots_valid = false
+            b_sl[0u64].world_borrowed = true
+            b_sl[0u64].is_headless_sim = false
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            // Deliberately poison is_server_hook = true to prove it does NOT leak into the client pass!
+            b_sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+            rt_box_put<RuntimeCore>(ch, move c_bx)
+        }
+
+        provide { Cr1769MockDyn(sh) } {
+            // 1. Client pass runs .Client and .Both with is_server_hook = false, restores prior flag,
+            //    soft-refuses item_set_default_components (no trap / no last_error), and queues server pass.
+            {
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                rt_dispatch_config_reload_with(mut c_sl[0u64])
+                assert c_sl[0u64].pending_server_cfg_reload
+                assert (c_sl[0u64].active_hooks_mask & wire.HOOK_SERVER_TICK) != 0u64
+                assert c_sl[0u64].last_error.len() == 0u64
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                assert b_sl[0u64].is_server_hook // restored!
+                assert !b_sl[0u64].in_cfg_reload
+                b_sl[0u64].is_server_hook = false
+                rt_box_put<HostBridge>(bh, move b_bx)
+            }
+            {
+                let st: Cr1769State = std.hot.box_take<Cr1769State>(sh)
+                assert st.cli_calls == 1u32 && !st.cli_saw_is_srv
+                assert st.srv_calls == 0u32
+                assert st.both_cli_calls == 1u32 && st.both_cli_soft_ok
+                assert st.both_srv_calls == 0u32
+                std.hot.box_put<Cr1769State>(sh, move st)
+            }
+
+            // 2. Next HOOK_SERVER_TICK flushes server pass for .Server and .Both with is_server_hook = true!
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_SERVER_TICK)
+            {
+                let st: Cr1769State = std.hot.box_take<Cr1769State>(sh)
+                assert st.cli_calls == 1u32 // .Client NOT re-run on server pass
+                assert st.srv_calls == 1u32 && st.srv_saw_is_srv
+                assert st.both_srv_calls == 1u32 && st.both_srv_ww_ok
+                std.hot.box_put<Cr1769State>(sh, move st)
+            }
+            {
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                assert !c_sl[0u64].pending_server_cfg_reload
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+
+            // 3. remote_session = true NEVER queues or dispatches server-side .ConfigReload.
+            {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                b_sl[0u64].mod_cfg.remote_session = true
+                rt_box_put<HostBridge>(bh, move b_bx)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                rt_dispatch_config_reload_with(mut c_sl[0u64])
+                assert !c_sl[0u64].pending_server_cfg_reload
+                // Even if previously queued before joining remote, flush skips it.
+                c_sl[0u64].pending_server_cfg_reload = true
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_SERVER_TICK)
+            {
+                let st: Cr1769State = std.hot.box_take<Cr1769State>(sh)
+                assert st.cli_calls == 2u32
+                assert st.srv_calls == 1u32
+                assert st.both_srv_calls == 1u32
+                std.hot.box_put<Cr1769State>(sh, move st)
+            }
+
+            // 4. Dedicated server (HOST_FLAG_SERVER): prior is_server_hook = false does NOT block server pass!
+            {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                b_sl[0u64].mod_cfg.remote_session = false
+                b_sl[0u64].is_server_hook = false
+                rt_box_put<HostBridge>(bh, move b_bx)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                c_sl[0u64].host_flags = c_sl[0u64].host_flags | wire.HOST_FLAG_SERVER
+                rt_dispatch_config_reload_with(mut c_sl[0u64])
+                assert !c_sl[0u64].pending_server_cfg_reload
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            {
+                let st: Cr1769State = std.hot.box_take<Cr1769State>(sh)
+                assert st.cli_calls == 2u32
+                assert st.srv_calls == 2u32 && st.srv_saw_is_srv
+                assert st.both_srv_calls == 2u32 && st.both_srv_ww_ok
+                std.hot.box_put<Cr1769State>(sh, move st)
+            }
+        }
+    }
+}

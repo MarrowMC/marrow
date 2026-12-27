@@ -8879,8 +8879,9 @@ pub shareable service WorldWrite {
     /// `radius >= 0.0`) `radius_y < 0.0` or `radius_y > 16.0`. Bounded to `ITEM_MERGE_MAX_RULES`
     /// (`256`) total rules across all slots; cleared on slot disable/quarantine/unload, world load,
     /// server stop, and uninstall, and refreshed on tag reload. Server-hook-only: requires an
-    /// active server hook on the server thread (`SVC_ERR_DENIED` on client hooks, `on_init`,
-    /// `on_config_reload`, and `remote_session`; call from `on_world_load` or another server hook).
+    /// active server hook on the server thread (`SVC_ERR_DENIED` on client hooks, `on_init`, and
+    /// `remote_session`; during `on_config_reload`, returns `false` on the client pass and runs on
+    /// the server pass, or call from `on_world_load` / another server hook).
     fn set_item_merge_rule(item_tag_hash: u64, radius: f32, radius_y: f32) -> bool
     /// Creates or updates a server-side `ServerBossEvent` owned by the calling mod slot under `key`.
     /// Uses `BOSS_BAR_COLOR_*` (`0..=6`), `BOSS_BAR_OVERLAY_*` (`0..=4`), `progress` in `0.0..=1.0`,

@@ -1443,6 +1443,10 @@ pub const HOOK_EFFECT_TICK: u64 = 1u64 << 36u64
 pub const HOOK_LOOT_MODIFY: u64 = 1u64 << 37u64
 
 /// Live `.bcfg` / `.Server` configuration sync notification (no extra capability gate).
+/// Runs as a server hook on dedicated servers; on clients with an integrated
+/// server, runs a client pass (`.Client`/`.Both`, `is_server_hook = false`) and queues a server
+/// pass (`.Server`/`.Both`, `is_server_hook = true`) for the next `HOOK_SERVER_TICK` (never on
+/// remote sessions).
 pub const HOOK_CONFIG_RELOAD: u64 = 1u64 << 38u64
 
 /// Brigadier `CommandDef` execution callback (`CAP_WORLD_READ`).

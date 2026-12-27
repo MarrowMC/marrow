@@ -6928,7 +6928,8 @@ priv fn rt_shader_pack_active(core: RuntimeCore) -> bool needs { sys.SysC, RtC }
 }
 
 priv fn rt_compute_active_hooks(core: RuntimeCore, mods_meta: Vec<ModMeta>) -> u64 needs { sys.SysC, RtC } {
-    let mask: u64 = compute_active_hooks(core, mods_meta)
+    let base_mask: u64 = compute_active_hooks(core, mods_meta)
+    let mask: u64 = if core.pending_server_cfg_reload { base_mask | wire.HOOK_SERVER_TICK } else { base_mask }
     if (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
         return mask
     }
@@ -7081,9 +7082,125 @@ priv fn rt_sync_shader_host_tick(
     rt_flush_shader_host_logs(mut core)
 }
 
+priv fn rt_cfg_reload_slot_side(core: RuntimeCore, slot_u: u32) -> manifest.Side needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return manifest.Side.Both
+    }
+    let mid: str = resolve_dynamic_mod_label(core, slot_u)
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let ri: u64 = 0u64
+    while ri < b_sl[0u64].screen_meta.mcat.records.len() {
+        let rec: view manifest.CatalogRecord = b_sl[0u64].screen_meta.mcat.records[ri]
+        if rec.id == mid {
+            return rec.side
+        }
+        ri += 1u64
+    }
+    manifest.Side.Both
+}
+
+priv fn rt_cfg_reload_enter_bridge(server_pass: bool) -> (bool, bool, u16) needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return (false, false, NO_ACTIVE_HOOK_ID)
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let prev: (bool, bool, u16) = (b_sl[0u64].is_server_hook, b_sl[0u64].in_cfg_reload, b_sl[0u64].active_hook_id)
+    b_sl[0u64].is_server_hook = server_pass
+    b_sl[0u64].in_cfg_reload = true
+    prev
+}
+
+priv fn rt_cfg_reload_leave_bridge(prev: (bool, bool, u16)) needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].is_server_hook = prev.0
+    b_sl[0u64].in_cfg_reload = prev.1
+    b_sl[0u64].active_hook_id = prev.2
+}
+
+priv fn rt_has_pending_server_cfg_reload(ch: u64) -> bool {
+    let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+    defer rt_box_put<RuntimeCore>(ch, move core_bx)
+    let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+    core_sl[0u64].initialized && core_sl[0u64].pending_server_cfg_reload
+}
+
+priv fn rt_flush_pending_server_cfg_reload_locked_with(ch: u64, frame_addr: u64) needs { sys.SysC, RtC, LoaderDyn } {
+    let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+    defer rt_box_put<RuntimeCore>(ch, move core_bx)
+    let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+    if !core_sl[0u64].pending_server_cfg_reload {
+        return
+    }
+    core_sl[0u64].pending_server_cfg_reload = false
+    let is_remote: bool = {
+        let bh: u64 = bridge_handle()
+        if bh == 0u64 {
+            false
+        } else {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rt_mod_cfg_ui_is_remote(b_sl[0u64])
+        }
+    }
+    if core_sl[0u64].initialized && !is_remote {
+        let _saw: bool = rt_dispatch_config_reload_pass_with(mut core_sl[0u64], true)
+    }
+    let mask_fa: u64 = if core_sl[0u64].frame_addr != 0u64 { core_sl[0u64].frame_addr } else { frame_addr }
+    if mask_fa != 0u64 {
+        rt_refresh_active_hooks_mask(mut core_sl[0u64], mask_fa)
+    }
+}
+
 priv fn rt_dispatch_config_reload_with(mut core: RuntimeCore) needs { sys.SysC, RtC, LoaderDyn } {
     if !core.initialized || !has_subscribed_dyn_mods_with(core, wire.HOOK_CONFIG_RELOAD) {
         return
+    }
+    if (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        core.pending_server_cfg_reload = false
+        let _saw: bool = rt_dispatch_config_reload_pass_with(mut core, true)
+        return
+    }
+    let is_remote: bool = {
+        let bh: u64 = bridge_handle()
+        if bh == 0u64 {
+            false
+        } else {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rt_mod_cfg_ui_is_remote(b_sl[0u64])
+        }
+    }
+    // Client / integrated-server process: run the client pass deterministically with
+    // is_server_hook = false for .Client and .Both mods, and queue a server-thread pass for
+    // .Server and .Both mods on the next HOOK_SERVER_TICK when not connected to a remote server (#1769).
+    let saw_server_sub: bool = rt_dispatch_config_reload_pass_with(mut core, false)
+    if is_remote {
+        core.pending_server_cfg_reload = false
+    } else if saw_server_sub {
+        core.pending_server_cfg_reload = true
+        if core.frame_addr != 0u64 {
+            rt_refresh_active_hooks_mask(mut core, core.frame_addr)
+        }
+    }
+}
+
+priv fn rt_dispatch_config_reload_pass_with(mut core: RuntimeCore, server_pass: bool) -> bool needs { sys.SysC, RtC, LoaderDyn } {
+    if !core.initialized || !has_subscribed_dyn_mods_with(core, wire.HOOK_CONFIG_RELOAD) {
+        return false
     }
     let hook_bit: u64 = wire.HOOK_CONFIG_RELOAD
     let frame_addr: u64 = core.frame_addr
@@ -7091,9 +7208,12 @@ priv fn rt_dispatch_config_reload_with(mut core: RuntimeCore) needs { sys.SysC, 
     let trap_buf: [u8; 256] = [0u8; 256]
     let q_before: u32 = core.loader.quarantined_count
     let mask_dirty: bool = false
+    let saw_server_sub: bool = false
     let saved_status_len: u32 = rt_hide_status_len_for_hook(hook_bit, frame_addr)
     let saved_combat: (bool, marrow.CombatEventInfo) = rt_hide_combat_info_for_hook(hook_bit)
+    let saved_bridge: (bool, bool, u16) = rt_cfg_reload_enter_bridge(server_pass)
     defer {
+        rt_cfg_reload_leave_bridge(saved_bridge)
         if saved_combat.0 {
             rt_set_bridge_combat_info(true, saved_combat.1)
         }
@@ -7116,28 +7236,39 @@ priv fn rt_dispatch_config_reload_with(mut core: RuntimeCore) needs { sys.SysC, 
                 && !core.loader.slots[li].quarantined
                 && (core.loader.slots[li].hooks_mask & hook_bit) != 0u64
             {
-                let (dslot, dispatch_a1): (u32, u64) = loader_dispatch_target(core.loader, slot_u, hook_bit)
-                let clip_scope: ui.ClipScope = rt_save_ui_clip_scope()
-                let swapped: bool = rt_enter_dynamic_mod_context_cached(mut core, ai, slot_u, hook_bit)
-                trap_buf[0u64] = 0u8
-                let _rc: i64 = LoaderDyn.call(dslot, wire.BMOD_OP_DISPATCH, frame_addr, dispatch_a1, mut trap_buf)
-                let trapped: bool = trap_buf[0u64] != 0u8
-                rt_leave_dynamic_mod_context_cached(mut core, ai, slot_u, swapped, hook_bit, clip_scope, trapped)
-                if trapped {
-                    let mid: str = resolve_dynamic_mod_label(core, slot_u)
-                    let msg: str = rt_attach_last_svc_error(slot_u, cbuf_to_str(trap_buf))
-                    core.last_error = msg.clone()
-                    let was_q: bool = core.loader.slots[li].quarantined
-                    let newly_q: bool = !was_q && record_slot_trap_raw(mut core.loader, slot_u, trap_ns, msg.clone())
-                    agent.note_loader_trap(mut core.agent, slot_u, mid, msg, newly_q)
-                    if newly_q {
-                        let _d: bool = rt_emit_diag(
-                            core,
-                            DIAG_SEV_ERROR,
-                            slot_u.to_i16(),
-                            "MOD_QUARANTINED",
-                            "${mid} quarantined after 3 traps in 60s: ${msg}",
-                        )
+                let side: manifest.Side = rt_cfg_reload_slot_side(core, slot_u)
+                if !(side is manifest.Side.Client) {
+                    saw_server_sub = true
+                }
+                let run_this: bool = if server_pass {
+                    !(side is manifest.Side.Client)
+                } else {
+                    !(side is manifest.Side.Server)
+                }
+                if run_this {
+                    let (dslot, dispatch_a1): (u32, u64) = loader_dispatch_target(core.loader, slot_u, hook_bit)
+                    let clip_scope: ui.ClipScope = rt_save_ui_clip_scope()
+                    let swapped: bool = rt_enter_dynamic_mod_context_cached(mut core, ai, slot_u, hook_bit)
+                    trap_buf[0u64] = 0u8
+                    let _rc: i64 = LoaderDyn.call(dslot, wire.BMOD_OP_DISPATCH, frame_addr, dispatch_a1, mut trap_buf)
+                    let trapped: bool = trap_buf[0u64] != 0u8
+                    rt_leave_dynamic_mod_context_cached(mut core, ai, slot_u, swapped, hook_bit, clip_scope, trapped)
+                    if trapped {
+                        let mid: str = resolve_dynamic_mod_label(core, slot_u)
+                        let msg: str = rt_attach_last_svc_error(slot_u, cbuf_to_str(trap_buf))
+                        core.last_error = msg.clone()
+                        let was_q: bool = core.loader.slots[li].quarantined
+                        let newly_q: bool = !was_q && record_slot_trap_raw(mut core.loader, slot_u, trap_ns, msg.clone())
+                        agent.note_loader_trap(mut core.agent, slot_u, mid, msg, newly_q)
+                        if newly_q {
+                            let _d: bool = rt_emit_diag(
+                                core,
+                                DIAG_SEV_ERROR,
+                                slot_u.to_i16(),
+                                "MOD_QUARANTINED",
+                                "${mid} quarantined after 3 traps in 60s: ${msg}",
+                            )
+                        }
                     }
                 }
             }
@@ -7177,6 +7308,7 @@ priv fn rt_dispatch_config_reload_with(mut core: RuntimeCore) needs { sys.SysC, 
         }
         rt_box_put<HostBridge>(bh, move b_bx45)
     }
+    saw_server_sub
 }
 
 priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
@@ -11241,6 +11373,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
     core_sl56[0u64].domain_in_flight_mask = 0u8
     core_sl56[0u64].deferred_agent_reload = false
     core_sl56[0u64].pending_cfg_reload = false
+    core_sl56[0u64].pending_server_cfg_reload = false
     if core_sl56[0u64].initialized {
         write_core_active_masks(core_sl56[0u64], frame_addr)
         return 0i32
@@ -11621,6 +11754,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     core_sl59[0u64].domain_in_flight_mask = 0u8
     core_sl59[0u64].deferred_agent_reload = false
     core_sl59[0u64].pending_cfg_reload = false
+    core_sl59[0u64].pending_server_cfg_reload = false
     commit_bridge_live_world(mut core_sl59[0u64])
     if core_sl59[0u64].world_dir.len() > 0u64 || core_sl59[0u64].save_blobs.bound_world_dir.len() > 0u64 {
         let wt: i64 = wire.get_i64_le(core_sl59[0u64].frame.bytes, wire.HF_WORLD_TIME_TICKS)
@@ -12043,6 +12177,30 @@ priv fn rt_dispatch_inner(frame_addr: u64, hook_bit: u64) -> u32 needs {
         let (out_flags, _need_excl): (u32, bool) = rt_dispatch_boxed(ch, MRT_DOMAIN_EXCLUSIVE, frame_addr, hook_bit)
         rt_audio_tick_reconcile()
         return out_flags
+    }
+    if domain == MRT_DOMAIN_SERVER && hook_bit == wire.HOOK_SERVER_TICK && frame_addr != 0u64 {
+        let want_srv_cr: bool = if RtC.mrt_state_try_enter() != 0i32 {
+            let ch_p: u64 = RtC.mrt_slot_get(SLOT_CORE)
+            let p: bool = ch_p != 0u64 && rt_has_pending_server_cfg_reload(ch_p)
+            RtC.mrt_state_unlock()
+            p
+        } else {
+            false
+        }
+        if want_srv_cr {
+            if RtC.mrt_try_enter() == 0i32 {
+                return RT_DISPATCH_ERR_REENTRANT
+            }
+            defer RtC.mrt_leave()
+            let ch_e: u64 = RtC.mrt_slot_get(SLOT_CORE)
+            if ch_e == 0u64 {
+                return 0u32
+            }
+            rt_flush_pending_server_cfg_reload_locked_with(ch_e, frame_addr)
+            let (out_flags_e, _ne): (u32, bool) = rt_dispatch_boxed(ch_e, MRT_DOMAIN_EXCLUSIVE, frame_addr, hook_bit)
+            rt_audio_tick_reconcile()
+            return out_flags_e
+        }
     }
     if RtC.mrt_domain_try_enter(domain) == 0i32 {
         return RT_DISPATCH_ERR_REENTRANT

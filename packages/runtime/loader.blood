@@ -12311,11 +12311,72 @@ priv fn svc_dispatch_with_handles_aux(
         svc_id, granted_caps, slot_flags, host_ctx, mod_slot, op,
         in_ptr, in_len, out_ptr, out_cap, uh, bh, ah,
     )
+    if rc == abi_vtable.SVC_ERR_DENIED {
+        if rt_cfg_reload_soft_deny(bh, svc_id, granted_caps, slot_flags, out_ptr, out_cap) is .Some(soft_rc) {
+            return soft_rc
+        }
+    }
     if rc < 0i32 && rc != abi_vtable.SVC_ERR_TOO_SMALL && bh != 0u64 && mod_slot < MAX_MOD_SLOTS {
         note_svc_error(bh, mod_slot, svc_id, op, rc, SVC_ERR_DOMAIN_AUTO)
     }
     rc
 }
+
+/// During a `HOOK_CONFIG_RELOAD` pass, a `.Both` mod may call a server-only `WorldWrite` op on
+/// the client pass (before its deferred server-tick pass runs) or a client-only UI/GPU/input/audio
+/// op on the server pass. When the slot is active, non-quarantined, and actually holds the service
+/// capability, turn `SVC_ERR_DENIED` on void/bool ops (`out_cap <= 1`) into a clean `false`/no-op
+/// instead of trapping `VtableInvoker.on_error` and poisoning `QUERY_LAST_ERROR` (#1769).
+@budget(max_heap_allocs: 0)
+priv fn rt_cfg_reload_soft_deny(
+    bh: u64,
+    svc_id: u32,
+    granted_caps: u64,
+    slot_flags: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> Option<i32> needs { sys.SysC } {
+    if bh == 0u64 || out_cap > 1u32 {
+        return .None
+    }
+    if (slot_flags & (BMOD_SLOT_FLAG_ACTIVE | BMOD_SLOT_FLAG_QUARANTINED)) != BMOD_SLOT_FLAG_ACTIVE {
+        return .None
+    }
+    if !abi_vtable.op_is_allowed(svc_id, granted_caps) {
+        return .None
+    }
+    let wrong_side: bool = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if !b_sl[0u64].in_cfg_reload {
+            false
+        } else if !b_sl[0u64].is_server_hook {
+            svc_id == abi_vtable.SVC_WORLD_WRITE
+        } else {
+            svc_id == abi_vtable.SVC_UI
+                || svc_id == abi_vtable.SVC_GPU
+                || svc_id == abi_vtable.SVC_INPUT
+                || svc_id == abi_vtable.SVC_INPUT_WRITE
+                || svc_id == abi_vtable.SVC_MENU_WRITE
+                || svc_id == abi_vtable.SVC_AUDIO
+                || svc_id == abi_vtable.SVC_MIC
+        }
+    }
+    if !wrong_side {
+        return .None
+    }
+    if out_cap == 1u32 {
+        if out_ptr == 0u64 {
+            return .None
+        }
+        let zero: [u8; 1] = [0u8]
+        sys.SysC.msys_mem_write(out_ptr, zero)
+        return .Some(1i32)
+    }
+    .Some(0i32)
+}
+
 
 priv fn svc_dispatch_with_handles_aux_raw(
     svc_id: u32,
@@ -13062,6 +13123,11 @@ priv fn mrt_svc_dispatch_inner(
             bh,
             ah,
         )
+    }
+    if rc == abi_vtable.SVC_ERR_DENIED {
+        if rt_cfg_reload_soft_deny(bh, svc_id, granted, flags, out_ptr, out_cap) is .Some(soft_rc) {
+            return soft_rc
+        }
     }
     if rc < 0i32 && rc != abi_vtable.SVC_ERR_TOO_SMALL && bh != 0u64 && mod_slot < MAX_MOD_SLOTS {
         let is_excl_err: bool = dom >= 3u32

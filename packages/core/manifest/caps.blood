@@ -155,7 +155,9 @@ pub const HOOK_ITEM_ACTION: u64 = 1u64 << 35u64
 pub const HOOK_EFFECT_TICK: u64 = 1u64 << 36u64
 /// Hook bit: loot drop modification callback.
 pub const HOOK_LOOT_MODIFY: u64 = 1u64 << 37u64
-/// Hook bit: live configuration sync reload notification.
+/// Hook bit: live configuration sync reload notification (server pass on dedicated servers and
+/// deferred to the next `HOOK_SERVER_TICK` on integrated servers; client pass on clients; never
+/// runs the server pass on remote sessions).
 pub const HOOK_CONFIG_RELOAD: u64 = 1u64 << 38u64
 /// Hook bit: Brigadier command execution callback.
 pub const HOOK_COMMAND_EXEC: u64 = 1u64 << 39u64

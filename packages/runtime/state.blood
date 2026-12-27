@@ -938,6 +938,8 @@ pub struct HostBridge {
     pub packet_arena_addr: u64
     /// `true` while executing a server-side hook (`HOOK_SERVER_TICK`).
     pub is_server_hook: bool
+    /// `true` while executing a `HOOK_CONFIG_RELOAD` pass (always exclusive; #1769).
+    pub in_cfg_reload: bool
     /// Raw base address of the mounted `.clot` image in slot 0 (`0` if unmounted).
     pub clot_addr: u64
     /// Mapped byte length of the mounted `.clot` image in slot 0.
@@ -2015,6 +2017,8 @@ pub struct RuntimeCore {
     pub deferred_agent_reload: bool
     /// `true` when `drain_agent_actions` deferred `HOOK_CONFIG_RELOAD` until server domain `1` is acquired.
     pub pending_cfg_reload: bool
+    /// `true` when a client-side `HOOK_CONFIG_RELOAD` queued a deferred server-thread pass for `.Server`/`.Both` mods (#1769).
+    pub pending_server_cfg_reload: bool
     /// Monotonic counter incremented whenever `rt_rebuild_active_dyn_slots` rebuilds `active_dyn_labels`.
     pub active_dyn_labels_gen: u64
     /// Configured `.AudioTick` timer interval in milliseconds (`10..=20`, default `20`).
@@ -2185,6 +2189,7 @@ pub fn HostBridge.new() -> HostBridge {
         cmd_ring_addr: 0u64,
         packet_arena_addr: 0u64,
         is_server_hook: false,
+        in_cfg_reload: false,
         clot_addr: 0u64,
         clot_len: 0u64,
         clot_addrs: rt_clot_vec_new(),
@@ -3679,6 +3684,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         domain_in_flight_mask: 0u8,
         deferred_agent_reload: false,
         pending_cfg_reload: false,
+        pending_server_cfg_reload: false,
         active_dyn_labels_gen: 0u64,
         audio_tick_ms: wire.AUDIO_TICK_DEFAULT_MS,
         audio_tick_paused: false,
