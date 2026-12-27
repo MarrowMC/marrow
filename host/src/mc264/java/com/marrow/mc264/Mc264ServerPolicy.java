@@ -5372,6 +5372,119 @@ public final class Mc264ServerPolicy {
         }
         return proc.getPortalDestination(level, entity);
     }
+    /** {@code TAIL} hook on {@code ContainerOpenersCounter.incrementOpeners} (#1927). */
+    public static void onContainerIncrementOpeners(
+        net.minecraft.world.level.block.entity.ContainerOpenersCounter counter,
+        net.minecraft.world.entity.LivingEntity opener,
+        Level level,
+        BlockPos pos,
+        BlockState state
+    ) {
+        if (counter == null) {
+            return;
+        }
+        emitContainerOpen(level, pos, state, opener, counter.getOpenerCount(), true);
+    }
+
+    /** {@code TAIL} hook on {@code ContainerOpenersCounter.decrementOpeners} (#1927). */
+    public static void onContainerDecrementOpeners(
+        net.minecraft.world.level.block.entity.ContainerOpenersCounter counter,
+        net.minecraft.world.entity.LivingEntity opener,
+        Level level,
+        BlockPos pos,
+        BlockState state
+    ) {
+        if (counter == null) {
+            return;
+        }
+        emitContainerOpen(level, pos, state, opener, counter.getOpenerCount(), false);
+    }
+
+    /** {@code AFTER_INVOKE} hook on {@code ContainerOpenersCounter.recheckOpeners} (#1927). */
+    public static void onContainerRecheckOpeners(
+        Level level,
+        BlockPos pos,
+        BlockState state,
+        int oldCount,
+        int newCount
+    ) {
+        if (newCount < oldCount) {
+            emitContainerOpen(level, pos, state, null, newCount, false);
+        }
+    }
+
+    /** {@code TAIL} hook on {@code ShulkerBoxBlockEntity.startOpen} (#1927). */
+    public static void onShulkerBoxStartOpen(
+        net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity be,
+        net.minecraft.world.entity.ContainerUser user,
+        int openCount
+    ) {
+        onShulkerBoxOpenChanged(be, user, openCount, true);
+    }
+
+    /** {@code TAIL} hook on {@code ShulkerBoxBlockEntity.stopOpen} (#1927). */
+    public static void onShulkerBoxStopOpen(
+        net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity be,
+        net.minecraft.world.entity.ContainerUser user,
+        int openCount
+    ) {
+        onShulkerBoxOpenChanged(be, user, openCount, false);
+    }
+
+    private static void onShulkerBoxOpenChanged(
+        net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity be,
+        net.minecraft.world.entity.ContainerUser user,
+        int openCount,
+        boolean opened
+    ) {
+        if (be == null || be.isRemoved() || user == null) {
+            return;
+        }
+        net.minecraft.world.entity.LivingEntity le = user.getLivingEntity();
+        if (le == null || le.isSpectator()) {
+            return;
+        }
+        emitContainerOpen(be.getLevel(), be.getBlockPos(), be.getBlockState(), le, openCount, opened);
+    }
+
+    private static void emitContainerOpen(
+        Level level,
+        BlockPos pos,
+        BlockState state,
+        net.minecraft.world.entity.LivingEntity opener,
+        int openCount,
+        boolean opened
+    ) {
+        if (!(level instanceof ServerLevel sl) || pos == null || state == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.active();
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CONTAINER_OPEN)) {
+            return;
+        }
+        if (rt.isInHostCall() || rt.isInNativeDispatch() || ad.isServerStoppingOrStopped()) {
+            return;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return;
+        }
+        long entityBits = (opener != null && opener.getId() > 0)
+            ? Mc264Adapter.liveEntityId(opener.getId())
+            : 0L;
+        if (opener instanceof ServerPlayer sp && !Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            Mc264Adapter.refreshActingPlayer(sp);
+        }
+        rt.dispatchContainerOpen(
+            Mc264Adapter.dimensionId(sl),
+            pos.getX(), pos.getY(), pos.getZ(),
+            Block.getId(state),
+            entityBits,
+            Math.max(0, openCount),
+            opened
+        );
+    }
     private static boolean isPrecipPlaceSubscribed() {
         Mc264Adapter ad = Mc264Adapter.active();
         if (ad == null) {

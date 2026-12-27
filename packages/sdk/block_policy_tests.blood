@@ -2140,3 +2140,56 @@ test "issue_1917_weather_timers_codec_and_simhost" {
     sim_set_weather_timers(s, 0i32, .None)
     provide { SimHost(s) } { assert WorldRead.weather_timers(0i32) is .None }
 }
+
+test "issue_1927_container_open_codec_and_sim_non_cancellable" {
+    assert HOOK_ID_CONTAINER_OPEN == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CONTAINER_OPEN.to_u16()
+    assert HOOK_ID_CONTAINER_OPEN == 1045u16
+    assert CONTAINER_OPEN_BYTES == 40u64
+
+    let buf: [u8; 40] = [0u8; 40]
+    let ev_open: ContainerOpenEvent = ContainerOpenEvent {
+        dim: 0i32, x: -17i32, y: 64i32, z: 32i32,
+        block_state_id: 2048u32,
+        entity: ai.EntityId { bits: 0x0000_0001_0000_0009u64 },
+        open_count: 1u32,
+        opened: true,
+    }
+    assert encode_container_open_event(mut buf, ev_open)
+    assert decode_container_open_event(buf) == .Some(ev_open)
+
+    let ev_drop: ContainerOpenEvent = ContainerOpenEvent {
+        entity: ai.ENTITY_NULL, open_count: 0u32, opened: false, ..ev_open
+    }
+    assert encode_container_open_event(mut buf, ev_drop)
+    assert decode_container_open_event(buf) == .Some(ev_drop)
+
+    let short: [u8; 39] = [0u8; 39]
+    assert !encode_container_open_event(mut short, ev_open)
+    assert decode_container_open_event(short) is .None
+
+    assert encode_container_open_event(mut buf, ev_open)
+    buf[6u64] = 2u8
+    assert decode_container_open_event(buf) is .None
+    buf[6u64] = 1u8
+    buf[7u64] = 1u8
+    assert decode_container_open_event(buf) is .None
+    buf[7u64] = 0u8
+    wire.put_u16_le(mut buf, 4u64, 2u16)
+    assert decode_container_open_event(buf) is .None
+    wire.put_u16_le(mut buf, 4u64, 1u16)
+    wire.put_u32_le(mut buf, 0u64, 0u32)
+    assert decode_container_open_event(buf) is .None
+
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_raise_container_open(s, ev_open)
+    provide { SimHost(s) } {
+        let ctx: EventContext = Core.event_context()
+        assert ctx.hook_id == HOOK_ID_CONTAINER_OPEN
+        assert ctx.dim == 0i32 && ctx.x == -17i32 && ctx.y == 64i32 && ctx.z == 32i32
+        assert ctx.cx == -2i32 && ctx.cz == 2i32
+        assert (ctx.flags & EV_FLAG_COMMITTED) != 0u32
+        Core.cancel_event()
+    }
+    assert !sim_event_cancelled(s)
+}

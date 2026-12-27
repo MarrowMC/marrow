@@ -141,6 +141,7 @@ public final class HostCoreRuntimeTest {
             testIssue1852PlayerWakeDispatch(tmp);
             testIssue1873PrecipitationPlaceDispatch(tmp);
             testIssue1915PortalTravelDispatch(tmp);
+            testIssue1927ContainerOpenDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -21043,6 +21044,79 @@ public final class HostCoreRuntimeTest {
         }
     }
 
+    private static void testIssue1927ContainerOpenDispatch(Path tmp) throws Exception {
+        checkEq(45, HostCoreRuntime.EXT_HOOK_ID_CONTAINER_OPEN, "i1927: ext hook id 45");
+        checkEq(0x504F_434D, HostCoreRuntime.CONTAINER_OPEN_MAGIC, "i1927: MCOP magic");
+        checkEq(1, HostCoreRuntime.CONTAINER_OPEN_VERSION, "i1927: MCOP version");
+        checkEq(40, HostCoreRuntime.CONTAINER_OPEN_BYTES, "i1927: MCOP bytes");
+        check(HostCoreRuntime.CONTAINER_OPEN_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "i1927: fits mailbox");
+        checkEq(1L << 44, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CONTAINER_OPEN), "i1927: bit 44");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("i1927-ded")),
+            HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(rt.init(0L), "i1927: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            checkEq(0, rt.dispatchContainerOpen(0, 1, 64, 2, 100, 7L, 1, true), "i1927: unsub skip");
+            checkEq(before, be.dispatchedHooks.size(), "i1927: unsub no call");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 44);
+            rt.syncHooksMask();
+
+            for (int i = 0; i < 6; i++) {
+                frame.putLong(base + (long) i * 8L, 0x4400_0000_0000_0000L | i);
+            }
+            final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 45L;
+            final boolean[] saw = { false };
+            be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last != word) return;
+                saw[0] = true;
+                checkEq(HostCoreRuntime.CONTAINER_OPEN_MAGIC, frame.getInt(base), "i1927: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1927: ver");
+                checkEq(1, frame.getByte(base + 6L) & 0xFF, "i1927: opened");
+                checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1927: rsv");
+                checkEq(0x1_0000_0009L, frame.getLong(base + 8L), "i1927: entity");
+                checkEq(0, frame.getInt(base + 16L), "i1927: dim");
+                checkEq(-17, frame.getInt(base + 20L), "i1927: x");
+                checkEq(64, frame.getInt(base + 24L), "i1927: y");
+                checkEq(32, frame.getInt(base + 28L), "i1927: z");
+                checkEq(2048, frame.getInt(base + 32L), "i1927: block_state_id");
+                checkEq(2, frame.getInt(base + 36L), "i1927: open_count");
+                checkEq(0x4400_0000_0000_0005L, frame.getLong(base + 40L), "i1927: past 40 B untouched");
+                checkEq(0, rt.dispatchContainerOpen(0, 0, 64, 0, 1, 0L, 0, false), "i1927: re-entry skipped");
+            };
+            int out = rt.dispatchContainerOpen(0, -17, 64, 32, 2048, 0x1_0000_0009L, 2, true);
+            be.nextDispatchRc = 0;
+            check(saw[0], "i1927: dispatched");
+            checkEq(0, out & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT), "i1927: cancel stripped");
+            for (int i = 0; i < 6; i++) {
+                checkEq(0x4400_0000_0000_0000L | i, frame.getLong(base + (long) i * 8L), "i1927: restored " + i);
+            }
+
+            // Recheck-drop: entity=0 (ENTITY_NULL), opened=false, negative count clamped to 0.
+            final int[] sawCnt = { -1 };
+            final long[] sawEnt = { -1L };
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last == word) {
+                    sawEnt[0] = frame.getLong(base + 8L);
+                    sawCnt[0] = frame.getInt(base + 36L);
+                }
+            };
+            rt.dispatchContainerOpen(0, 1, 64, 2, 2048, 0L, -1, false);
+            checkEq(0L, sawEnt[0], "i1927: ENTITY_NULL");
+            checkEq(0, sawCnt[0], "i1927: negative count clamped");
+        } finally {
+            rt.shutdown();
+        }
+    }
     private static void testIssue1915PortalTravelDispatch(Path tmp) throws Exception {
         checkEq(44, HostCoreRuntime.EXT_HOOK_ID_PORTAL_TRAVEL, "i1915: ext hook id 44");
         checkEq(0x5654_504D, HostCoreRuntime.PORTAL_TRAVEL_MAGIC, "i1915: MPTV magic");

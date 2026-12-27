@@ -1266,6 +1266,13 @@ public final class Mc264PillarOPr1Test {
                 checkEq(0, Mc264ServerPolicy.resolvePortalTargetDim(Level.END, Level.OVERWORLD, HostCoreRuntime.PORTAL_KIND_END, 1), "i1915: end->ow");
                 checkEq(1, Mc264ServerPolicy.resolvePortalTargetDim(Level.END, null, HostCoreRuntime.PORTAL_KIND_END_GATEWAY, 1), "i1915: gateway same dim");
                 check(Mc264ServerPolicy.onPortalGetDestination(null, null, null) == null, "i1915: null guard");
+                // #1927: null guards for .ContainerOpen entry points.
+                Mc264ServerPolicy.onContainerIncrementOpeners(null, null, null, null, null);
+                Mc264ServerPolicy.onContainerDecrementOpeners(null, null, null, null, null);
+                Mc264ServerPolicy.onContainerRecheckOpeners(null, null, null, 2, 0);
+                Mc264ServerPolicy.onContainerRecheckOpeners(null, null, null, 1, 1);
+                Mc264ServerPolicy.onShulkerBoxStartOpen(null, null, 1);
+                Mc264ServerPolicy.onShulkerBoxStopOpen(null, null, 0);
                 // #1896: per-pos ItemStack copy isolation, slot clear, pos clear, and reset.
                 long pk = BlockPos.asLong(10, 64, -20);
                 var goldH = net.minecraft.core.registries.BuiltInRegistries.ITEM.wrapAsHolder(net.minecraft.world.item.Items.GOLD_INGOT);

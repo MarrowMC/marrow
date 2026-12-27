@@ -659,6 +659,8 @@ public final class Mc264Hooks {
     public static final String CLS_BUNDLE_CONTENTS = "net/minecraft/world/item/component/BundleContents";
     public static final String CLS_SHULKER_BOX_BLOCK_ENTITY =
         "net/minecraft/world/level/block/entity/ShulkerBoxBlockEntity";
+    public static final String CLS_CONTAINER_OPENERS_COUNTER =
+        "net/minecraft/world/level/block/entity/ContainerOpenersCounter";
     public static final String CLS_ABSTRACT_CONTAINER_MENU = "net/minecraft/world/inventory/AbstractContainerMenu";
     public static final String CLS_CONNECTION = "net/minecraft/network/Connection";
     public static final String CLS_SERVER_COMMON_NET = "net/minecraft/server/network/ServerCommonPacketListenerImpl";
@@ -1728,7 +1730,40 @@ public final class Mc264Hooks {
             Hook.headVeto("canPlaceItemThroughFace",
                 "(ILnet/minecraft/world/item/ItemStack;Lnet/minecraft/core/Direction;)Z",
                 ITEM_COMPONENTS, "isBlockedFromContainer", "(Lnet/minecraft/world/item/ItemStack;)Z",
-                Arg.aload(2))
+                Arg.aload(2)),
+            // #1927: opt-in, non-cancellable .ContainerOpen for shulker boxes (skipping spectators).
+            Hook.tail("startOpen",
+                "(Lnet/minecraft/world/entity/ContainerUser;)V",
+                SERVER_POLICY, "onShulkerBoxStartOpen",
+                "(Lnet/minecraft/world/level/block/entity/ShulkerBoxBlockEntity;Lnet/minecraft/world/entity/ContainerUser;I)V",
+                Arg.THIS, Arg.aload(1), Arg.field(CLS_SHULKER_BOX_BLOCK_ENTITY, "openCount", "I")),
+            Hook.tail("stopOpen",
+                "(Lnet/minecraft/world/entity/ContainerUser;)V",
+                SERVER_POLICY, "onShulkerBoxStopOpen",
+                "(Lnet/minecraft/world/level/block/entity/ShulkerBoxBlockEntity;Lnet/minecraft/world/entity/ContainerUser;I)V",
+                Arg.THIS, Arg.aload(1), Arg.field(CLS_SHULKER_BOX_BLOCK_ENTITY, "openCount", "I"))
+        )),
+        // #1927: opt-in, non-cancellable .ContainerOpen for chests, trapped/copper/ender chests, and barrels.
+        Map.entry(CLS_CONTAINER_OPENERS_COUNTER, List.of(
+            Hook.tail("incrementOpeners",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;D)V",
+                SERVER_POLICY, "onContainerIncrementOpeners",
+                "(Lnet/minecraft/world/level/block/entity/ContainerOpenersCounter;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4)),
+            Hook.tail("decrementOpeners",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
+                SERVER_POLICY, "onContainerDecrementOpeners",
+                "(Lnet/minecraft/world/level/block/entity/ContainerOpenersCounter;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4)),
+            Hook.afterInvoke("recheckOpeners",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
+                InvokeMatch.first(
+                    CLS_CONTAINER_OPENERS_COUNTER,
+                    "openerCountChanged",
+                    "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)V"),
+                SERVER_POLICY, "onContainerRecheckOpeners",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)V",
+                Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.iload(6), Arg.iload(5))
         )),
         // Zero-tax HOOK_ENTITY_SPAWN interception across natural, chunk-gen, spawner, utility,
         // reinforcement, trial spawner, phantom, and patrol spawn sites (EntityType.spawn is below).

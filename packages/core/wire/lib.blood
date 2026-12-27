@@ -1830,7 +1830,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 44u64
+pub const EXT_HOOK_COUNT: u64 = 45u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1959,6 +1959,8 @@ pub const EXT_HOOK_ID_PLAYER_CRIT: u32 = 42u32
 pub const EXT_HOOK_ID_PRECIPITATION_PLACE: u32 = 43u32
 /// 1-based extended hook ID for server-side cancellable `.PortalTravel` (`on_portal_travel`).
 pub const EXT_HOOK_ID_PORTAL_TRAVEL: u32 = 44u32
+/// 1-based extended hook ID for server-side non-cancellable `.ContainerOpen` (`on_container_open`).
+pub const EXT_HOOK_ID_CONTAINER_OPEN: u32 = 45u32
 
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
@@ -2087,6 +2089,8 @@ pub const EXT_HOOK_PLAYER_CRIT: u64 = 1u64 << 41u64
 pub const EXT_HOOK_PRECIPITATION_PLACE: u64 = 1u64 << 42u64
 /// Extended hook subscription bit (`43`, `BMH1` word 1 bit `11`) for server-side cancellable `.PortalTravel` (`on_portal_travel`).
 pub const EXT_HOOK_PORTAL_TRAVEL: u64 = 1u64 << 43u64
+/// Extended hook subscription bit (`44`, `BMH1` word 1 bit `12`) for server-side non-cancellable `.ContainerOpen` (`on_container_open`).
+pub const EXT_HOOK_CONTAINER_OPEN: u64 = 1u64 << 44u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2394,6 +2398,12 @@ pub const PORTAL_TRAVEL_MAGIC: u32 = 0x5654_504Du32
 pub const PORTAL_TRAVEL_VERSION: u16 = 1u16
 /// Fixed byte size of one `MPTV` `.PortalTravel` mailbox payload (`64` bytes, `<= PLAYER_LIFE_BYTES`).
 pub const PORTAL_TRAVEL_BYTES: u64 = 64u64
+/// Little-endian FourCC magic (`"MCOP"`) for `.ContainerOpen` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
+pub const CONTAINER_OPEN_MAGIC: u32 = 0x504F_434Du32
+/// Wire format version for `MCOP` `.ContainerOpen` mailbox payloads.
+pub const CONTAINER_OPEN_VERSION: u16 = 1u16
+/// Fixed byte size of one `MCOP` `.ContainerOpen` mailbox payload (`40` bytes, `<= PLAYER_LIFE_BYTES`).
+pub const CONTAINER_OPEN_BYTES: u64 = 40u64
 
 /// Little-endian FourCC magic (`"MCL1"`) for `.ChatLineAdded` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const CHAT_LINE_ADDED_MAGIC: u32 = 0x314C_434Du32

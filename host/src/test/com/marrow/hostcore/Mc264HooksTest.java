@@ -10203,10 +10203,10 @@ public final class Mc264HooksTest {
         }
     }
 
-    public static void main(String[] args) throws Exception {
-        Set<String> serverTargets = Mc264Hooks.targetClasses(true);
-        Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 202, "expected 202 dedicated-server target classes, got " + serverTargets.size());
+    private static void checkServerTargetDeclarations(Set<String> serverTargets) {
+        check(serverTargets.size() == 203, "expected 203 dedicated-server target classes, got " + serverTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, true), "i1927: server targets ContainerOpenersCounter");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, false, false, false), "i1927: client targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL, true), "server targets EndermanTakeBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL, true), "server targets EndermanLeaveBlockGoal");
@@ -10288,13 +10288,46 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 332,
-            "expected 332 base client target classes when agent=false, got "
+    }
+
+    private static void checkContainerOpenHooks(String internal, byte[] patched) {
+        if (Mc264Hooks.CLS_SHULKER_BOX_BLOCK_ENTITY.equals(internal)) {
+            check(methodInvokes(patched, "canPlaceItemThroughFace", "(ILnet/minecraft/world/item/ItemStack;Lnet/minecraft/core/Direction;)Z")
+                    .contains(Mc264Hooks.ITEM_COMPONENTS + ".isBlockedFromContainer"),
+                "patched 26.4.1 ShulkerBoxBlockEntity.canPlaceItemThroughFace calls isBlockedFromContainer");
+            check(methodInvokes(patched, "startOpen", "(Lnet/minecraft/world/entity/ContainerUser;)V")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".onShulkerBoxStartOpen"),
+                "i1927: patched 26.4.1 ShulkerBoxBlockEntity.startOpen calls onShulkerBoxStartOpen");
+            check(methodInvokes(patched, "stopOpen", "(Lnet/minecraft/world/entity/ContainerUser;)V")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".onShulkerBoxStopOpen"),
+                "i1927: patched 26.4.1 ShulkerBoxBlockEntity.stopOpen calls onShulkerBoxStopOpen");
+        } else if (Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER.equals(internal)) {
+            check(methodInvokes(patched, "incrementOpeners",
+                    "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;D)V")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".onContainerIncrementOpeners"),
+                "i1927: patched 26.4.1 ContainerOpenersCounter.incrementOpeners");
+            check(methodInvokes(patched, "decrementOpeners",
+                    "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".onContainerDecrementOpeners"),
+                "i1927: patched 26.4.1 ContainerOpenersCounter.decrementOpeners");
+            check(methodInvokes(patched, "recheckOpeners",
+                    "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".onContainerRecheckOpeners"),
+                "i1927: patched 26.4.1 ContainerOpenersCounter.recheckOpeners");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Set<String> serverTargets = Mc264Hooks.targetClasses(true);
+        Set<String> clientTargets = Mc264Hooks.targetClasses(false);
+        checkServerTargetDeclarations(serverTargets);
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 333,
+            "expected 333 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 333,
-            "expected 333 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 334,
+            "expected 334 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 334, "expected 334 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 335, "expected 335 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
@@ -15283,10 +15316,9 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "canItemBeInBundle", "(Lnet/minecraft/world/item/ItemStack;)Z")
                                 .contains(Mc264Hooks.ITEM_COMPONENTS + ".isBlockedFromContainer"),
                             "patched 26.4.1 BundleContents.canItemBeInBundle calls isBlockedFromContainer");
-                    } else if (Mc264Hooks.CLS_SHULKER_BOX_BLOCK_ENTITY.equals(internal)) {
-                        check(methodInvokes(patched, "canPlaceItemThroughFace", "(ILnet/minecraft/world/item/ItemStack;Lnet/minecraft/core/Direction;)Z")
-                                .contains(Mc264Hooks.ITEM_COMPONENTS + ".isBlockedFromContainer"),
-                            "patched 26.4.1 ShulkerBoxBlockEntity.canPlaceItemThroughFace calls isBlockedFromContainer");
+                    } else if (Mc264Hooks.CLS_SHULKER_BOX_BLOCK_ENTITY.equals(internal)
+                            || Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER.equals(internal)) {
+                        checkContainerOpenHooks(internal, patched);
                     } else if (Mc264Hooks.CLS_PLAYER_TAB_OVERLAY.equals(internal)) {
                         check(ClassFile.of().parse(patched).interfaces().stream()
                                 .anyMatch(ie -> Mc264Hooks.PLAYER_TAB_ACCESS.equals(ie.asInternalName())),

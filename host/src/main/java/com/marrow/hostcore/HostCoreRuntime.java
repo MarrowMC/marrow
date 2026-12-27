@@ -958,6 +958,14 @@ public final class HostCoreRuntime {
     public static final int PORTAL_KIND_END_GATEWAY = 2;
     /** {@code PortalTravelEvent.kind}: any other {@code Portal} implementation. */
     public static final int PORTAL_KIND_OTHER = 3;
+    /** 1-based extended hook ID for server-side non-cancellable {@code .ContainerOpen} ({@code on_container_open}). */
+    public static final int EXT_HOOK_ID_CONTAINER_OPEN = 45;
+    /** Little-endian {@code "MCOP"} magic for {@code .ContainerOpen} mailbox payloads (40 B). */
+    public static final int CONTAINER_OPEN_MAGIC = 0x504F_434D;
+    /** Wire format version for {@code MCOP} mailbox payloads. */
+    public static final int CONTAINER_OPEN_VERSION = 1;
+    /** Fixed byte size of one {@code MCOP} mailbox payload ({@code 40} bytes). */
+    public static final int CONTAINER_OPEN_BYTES = 40;
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -8539,7 +8547,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_PLAYER_WAKE
             || id == EXT_HOOK_ID_PLAYER_CRIT
             || id == EXT_HOOK_ID_PRECIPITATION_PLACE
-            || id == EXT_HOOK_ID_PORTAL_TRAVEL;
+            || id == EXT_HOOK_ID_PORTAL_TRAVEL
+            || id == EXT_HOOK_ID_CONTAINER_OPEN;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11356,6 +11365,58 @@ public final class HostCoreRuntime {
         }
         drainServerCommandsForActor(0L);
         return true;
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .ContainerOpen} extended hook
+     * ({@link #EXT_HOOK_ID_CONTAINER_OPEN}, {@code MCOP}, 40 B) when a container's opener count
+     * changes on the server thread. Saves and restores the 40-byte mailbox slice via 5 {@code long}
+     * locals with zero allocation, skips re-entrant native dispatches, and strips cancel bits.
+     */
+    public int dispatchContainerOpen(
+        int dim, int x, int y, int z, int blockStateId,
+        long entityBits, int openCount, boolean opened
+    ) {
+        if (shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_CONTAINER_OPEN)) {
+            return 0;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_CONTAINER_OPEN", EXT_HOOK_ACTIVE_BIT)) {
+            return 0;
+        }
+        final int normCount = Math.max(0, openCount);
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CONTAINER_OPEN)) {
+                return 0;
+            }
+            final long s0 = frame.getLong(base);
+            final long s1 = frame.getLong(base + 8L);
+            final long s2 = frame.getLong(base + 16L);
+            final long s3 = frame.getLong(base + 24L);
+            final long s4 = frame.getLong(base + 32L);
+            try {
+                frame.putInt(base, CONTAINER_OPEN_MAGIC);
+                frame.putShort(base + 4L, (short) CONTAINER_OPEN_VERSION);
+                frame.putByte(base + 6L, opened ? (byte) 1 : (byte) 0);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putLong(base + 8L, entityBits);
+                frame.putInt(base + 16L, dim);
+                frame.putInt(base + 20L, x);
+                frame.putInt(base + 24L, y);
+                frame.putInt(base + 28L, z);
+                frame.putInt(base + 32L, blockStateId);
+                frame.putInt(base + 36L, normCount);
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CONTAINER_OPEN));
+                return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+            }
+        }
     }
 
     /**

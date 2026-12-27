@@ -7380,3 +7380,106 @@ pub fn sim_raise_portal_travel(
         st.event_cancelled = false
     })
 }
+
+/// Fixed little-endian byte size of one `MCOP` `.ContainerOpen` mailbox payload (`40` bytes).
+pub const CONTAINER_OPEN_BYTES: u64 = wire.CONTAINER_OPEN_BYTES
+
+/// Typed server-side event passed to `pub fn on_container_open(ev: marrow.ContainerOpenEvent)`.
+///
+/// Fired on the server thread after `ContainerOpenersCounter.incrementOpeners`,
+/// `decrementOpeners`, or a count-dropping `recheckOpeners` (chests, trapped chests, copper chests,
+/// ender chests, barrels), and after `ShulkerBoxBlockEntity.startOpen` / `stopOpen` (skipping
+/// spectators). Includes both players and mobs (such as copper golems). Opt-in and non-cancellable
+/// (`Core.cancel_event()` is a no-op).
+@derive(Copy, Eq)
+pub struct ContainerOpenEvent {
+    /// Dimension ID where the container sits (`0` Overworld, `-1` Nether, `1` End, or custom dim ID).
+    pub dim: i32
+    /// Container block X coordinate.
+    pub x: i32
+    /// Container block Y coordinate.
+    pub y: i32
+    /// Container block Z coordinate.
+    pub z: i32
+    /// Global `Block.getId(state)` of the container block.
+    pub block_state_id: u32
+    /// Opener/closer `EntityId` (player or mob), or `ai.ENTITY_NULL` when absent (for example on `recheckOpeners` after disconnect).
+    pub entity: ai.EntityId
+    /// Updated number of entities keeping the container open (`0` means the last opener closed it).
+    pub open_count: u32
+    /// `true` when opened, `false` when closed (or dropped by `recheckOpeners`).
+    pub opened: bool
+}
+
+/// Encodes `ev` as a 40-byte little-endian `MCOP` `.ContainerOpen` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_container_open_event(mut out: [u8], ev: ContainerOpenEvent) -> bool {
+    if out.len() < CONTAINER_OPEN_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.CONTAINER_OPEN_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.CONTAINER_OPEN_VERSION)
+    out[6u64] = if ev.opened { 1u8 } else { 0u8 }
+    out[7u64] = 0u8
+    wire.put_u64_le(mut out, 8u64, ev.entity.bits)
+    wire.put_i32_le(mut out, 16u64, ev.dim)
+    wire.put_i32_le(mut out, 20u64, ev.x)
+    wire.put_i32_le(mut out, 24u64, ev.y)
+    wire.put_i32_le(mut out, 28u64, ev.z)
+    wire.put_u32_le(mut out, 32u64, ev.block_state_id)
+    wire.put_u32_le(mut out, 36u64, ev.open_count)
+    true
+}
+
+/// Decodes and validates a 40-byte little-endian `MCOP` `.ContainerOpen` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_container_open_event(src: [u8]) -> Option<ContainerOpenEvent> {
+    if src.len() < CONTAINER_OPEN_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.CONTAINER_OPEN_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.CONTAINER_OPEN_VERSION
+        || src[6u64] > 1u8
+        || src[7u64] != 0u8
+    {
+        return .None
+    }
+    .Some(ContainerOpenEvent {
+        dim: wire.get_i32_le(src, 16u64),
+        x: wire.get_i32_le(src, 20u64),
+        y: wire.get_i32_le(src, 24u64),
+        z: wire.get_i32_le(src, 28u64),
+        block_state_id: wire.get_u32_le(src, 32u64),
+        entity: ai.EntityId { bits: wire.get_u64_le(src, 8u64) },
+        open_count: wire.get_u32_le(src, 36u64),
+        opened: src[6u64] == 1u8,
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_container_open` runs.
+@budget(max_heap_allocs: 0)
+pub fn container_open_event_context(ev: ContainerOpenEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_CONTAINER_OPEN
+    ctx.flags = EV_FLAG_COMMITTED
+    ctx.dim = ev.dim
+    ctx.x = ev.x
+    ctx.y = ev.y
+    ctx.z = ev.z
+    ctx.cx = pl_floor_div16(ev.x)
+    ctx.cz = pl_floor_div16(ev.z)
+    ctx
+}
+
+/// Installs a simulated `.ContainerOpen` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// While active, `Core.cancel_event()` is a no-op.
+pub fn sim_raise_container_open(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: ContainerOpenEvent,
+) {
+    let next_ev: EventContext = container_open_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

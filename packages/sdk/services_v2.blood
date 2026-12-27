@@ -577,6 +577,9 @@ pub const HOOK_ID_PRECIPITATION_PLACE: u16 = 1043u16
 /// Extended hook identifier of `.PortalTravel` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PORTAL_TRAVEL`) stored in `EventContext.hook_id`.
 /// Fires on the server thread inside `Entity.handlePortal` before `PortalProcessor.getPortalDestination` (so cancelling never loads destination chunks or generates a portal/End platform). Call `Core.cancel_event()` to refuse travel and keep the entity on portal cooldown.
 pub const HOOK_ID_PORTAL_TRAVEL: u16 = 1044u16
+/// Extended hook identifier of `.ContainerOpen` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CONTAINER_OPEN`) stored in `EventContext.hook_id`.
+/// Fires on the server thread when a `ContainerOpenersCounter` container (chests, trapped/copper/ender chests, barrels) or `ShulkerBoxBlockEntity` is opened or closed (including by mobs such as copper golems, and when `recheckOpeners` drops the count); `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_CONTAINER_OPEN: u16 = 1045u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16
