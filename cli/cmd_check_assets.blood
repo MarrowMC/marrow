@@ -202,6 +202,8 @@ priv struct CarCtx {
     pub used_as_parent: Map<str, bool>
     pub mcnt_blocks: Map<str, bool>
     pub mcnt_base_blocks: Map<str, bool>
+    pub mcnt_drops_self_blocks: Vec<str>
+    pub mcnt_drops_self_seen: Map<str, bool>
     pub mcnt_block_models: Vec<CarBlockModel>
     pub mcnt_block_model_seen: Map<str, bool>
     pub synth_models: Map<str, bool>
@@ -240,6 +242,8 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         used_as_parent: Map.new<str, bool>()
         mcnt_blocks: Map.new<str, bool>()
         mcnt_base_blocks: Map.new<str, bool>()
+        mcnt_drops_self_blocks: Vec.new<str>()
+        mcnt_drops_self_seen: Map.new<str, bool>()
         mcnt_block_models: Vec.new<CarBlockModel>()
         mcnt_block_model_seen: Map.new<str, bool>()
         synth_models: Map.new<str, bool>()
@@ -608,10 +612,15 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
     while i < n_blk {
         if content.block_at(mcnt_bytes, i) is .Some(d) {
             fuse_insert_mcnt_name(view, mcnt_bytes, d.name_off, d.name_len, mut ctx.mcnt_blocks)
-            if has_bases || has_mbmd {
+            let drops_self: bool = (d.flags & content.BLK_DROPS_SELF) != 0u32
+            if has_bases || has_mbmd || drops_self {
                 let nb: [u8] = view.read_str(mcnt_bytes, d.name_off, d.name_len)
                 if nb.len() > 0u64 {
                     let bid: str = std.text.from_utf8_lossy(nb)
+                    if drops_self && !ctx.mcnt_drops_self_seen.contains(bid) {
+                        ctx.mcnt_drops_self_seen.insert(bid.clone(), true)
+                        ctx.mcnt_drops_self_blocks.push(bid.clone())
+                    }
                     if has_bases && (view.block_base(mcnt_bytes, i) is .Some(be)) && be.kind != content.BLOCK_BASE_NONE {
                         ctx.mcnt_base_blocks.insert(bid.clone(), true)
                     }
@@ -3285,6 +3294,31 @@ priv fn car_seed_and_check_synthesized_models(
             }
         }
         mii += 1u64
+    }
+    // 3b. Warn when a BLK_DROPS_SELF block has no matching TBL_ITEM and no explicit loot table (#1717).
+    let dsi: u64 = 0u64
+    while dsi < ctx.mcnt_drops_self_blocks.len() {
+        let bid: str = ctx.mcnt_drops_self_blocks[dsi].clone()
+        if !ctx.mcnt_items.contains(bid) {
+            let has_explicit_lt: bool = if car_parse_res_loc(bid, "minecraft") is .Some((ns, path)) {
+                ctx.vfs_files.contains("data/${ns}/loot_table/blocks/${path}.json")
+            } else {
+                false
+            }
+            if !has_explicit_lt {
+                let prefix: str = ctx.path_prefix.clone()
+                car_push_item(
+                    mut report,
+                    prefix,
+                    false,
+                    "drops_self_missing_item",
+                    "content.mcnt",
+                    bid,
+                    "block '${bid}' sets BLK_DROPS_SELF but has no matching item in TBL_ITEM; no loot table will be synthesized",
+                )
+            }
+        }
+        dsi += 1u64
     }
     // 4. Validate active MBMD parent templates and concrete texture references.
     bmi = 0u64

@@ -989,6 +989,7 @@ public final class VirtualPackV2 {
     private int lastLoggedDeferredRegistry;
     private int lastLoggedDeferredCodec;
     private int lastLoggedDeferredTransitive;
+    private int lastLoggedMissingDropSelfCount;
     private int lastLoggedDeferredRecipe;
     private int lastLoggedDeferredAdvancement;
     private int lastLoggedDeferredLoot;
@@ -1792,6 +1793,7 @@ public final class VirtualPackV2 {
             lastLoggedDeferredRegistry = 0;
             lastLoggedDeferredCodec = 0;
             lastLoggedDeferredTransitive = 0;
+            lastLoggedMissingDropSelfCount = 0;
             for (int i = 0; i < prevMounted.length; i++) {
                 Slot s = prev[prevMounted[i]];
                 if (s != null) {
@@ -5611,6 +5613,13 @@ public final class VirtualPackV2 {
                 }
             }
 
+            if (mcVersion >= HostAbi.MC_26_4_1) {
+                synthesizedServerData = synthesizeBlockDropSelfLootTables(
+                    snap, knownItemIds, serverMap, extraDataLayerMaps, maxExtraDataLayer,
+                    pub, excludedServerKeys, synthesizedServerData
+                );
+            }
+
             serverNs.addAll(serverMap.keySet());
             int deferredTotal = deferredLoader + deferredRegistry + deferredCodec + deferredTransitive
                 + deferredRecipe + deferredAdvancement + deferredLoot;
@@ -6850,6 +6859,129 @@ public final class VirtualPackV2 {
             }
         }
         return all;
+    }
+
+    /**
+     * Builds the compact Minecraft {@code 26.4.1} {@code minecraft:block} self-drop loot table JSON
+     * for {@code namespace:path}, matching vanilla {@code cobblestone.json}, {@code oak_slab.json}
+     * ({@link McntDefs#BLOCK_BASE_SLAB}), and {@code oak_door.json} ({@link McntDefs#BLOCK_BASE_DOOR}).
+     */
+    public static String synthesizeDropSelfLootTableJson(String namespace, String path, int baseKind) {
+        String id = namespace + ":" + path;
+        String seq = namespace + ":blocks/" + path;
+        if (baseKind == McntDefs.BLOCK_BASE_SLAB) {
+            return "{\"type\":\"minecraft:block\",\"pools\":[{\"entries\":[{\"type\":\"minecraft:item\","
+                + "\"modifier\":[{\"type\":\"minecraft:set_count\",\"condition\":{\"type\":\"minecraft:match_block\","
+                + "\"blocks\":\"" + id + "\",\"state\":{\"type\":\"double\"}},\"count\":2},"
+                + "{\"type\":\"minecraft:explosion_decay\"}],\"name\":\"" + id + "\"}],\"rolls\":1}],"
+                + "\"random_sequence\":\"" + seq + "\"}";
+        }
+        if (baseKind == McntDefs.BLOCK_BASE_DOOR) {
+            return "{\"type\":\"minecraft:block\",\"pools\":[{\"condition\":{\"type\":\"minecraft:survives_explosion\"},"
+                + "\"entries\":[{\"type\":\"minecraft:item\",\"condition\":{\"type\":\"minecraft:match_block\","
+                + "\"blocks\":\"" + id + "\",\"state\":{\"half\":\"lower\"}},\"name\":\"" + id + "\"}],\"rolls\":1}],"
+                + "\"random_sequence\":\"" + seq + "\"}";
+        }
+        return "{\"type\":\"minecraft:block\",\"pools\":[{\"condition\":{\"type\":\"minecraft:survives_explosion\"},"
+            + "\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"" + id + "\"}],\"rolls\":1}],"
+            + "\"random_sequence\":\"" + seq + "\"}";
+    }
+
+    private Map<String, byte[]> synthesizeBlockDropSelfLootTables(
+        Slot[] snap,
+        Set<String> knownItemIds,
+        Map<String, TreeSet<String>> serverMap,
+        Map<Integer, Map<String, TreeSet<String>>> extraDataLayerMaps,
+        int maxExtraDataLayer,
+        PublishedSlots pub,
+        Set<String> excludedServerKeys,
+        Map<String, byte[]> synthesizedServerData
+    ) {
+        HashSet<String> seen = null;
+        int missingItemCount = 0;
+        String firstMissingId = null;
+        for (int si = 0; si < MAX_SLOTS; si++) {
+            Slot s = snap[si];
+            if (s == null || s.contentBlockDefs == null || s.contentBlockDefs.isEmpty()) {
+                continue;
+            }
+            for (McntDefs.BlockDef bd : s.contentBlockDefs.values()) {
+                if (bd == null) {
+                    continue;
+                }
+                String id = bd.id();
+                if (!McntDefs.isValidChannelId(id) || id.startsWith(NS_MINECRAFT + ":")) {
+                    continue;
+                }
+                if (seen == null) {
+                    seen = new HashSet<String>(Math.max(16, s.contentBlockDefs.size() * 2));
+                }
+                if (!seen.add(id)) {
+                    continue;
+                }
+                int flags = bd.flags();
+                if ((flags & McntDefs.BLK_DROPS_SELF) == 0 || (flags & McntDefs.BLK_AIR) != 0) {
+                    continue;
+                }
+                if (bd.extras() != null && bd.extras().hasFlag(McntDefs.MBLX_NO_LOOT_TABLE)) {
+                    continue;
+                }
+                int colon = id.indexOf(':');
+                if (colon <= 0 || colon + 1 >= id.length()) {
+                    continue;
+                }
+                String ns = id.substring(0, colon);
+                String path = id.substring(colon + 1);
+                String rel = "loot_table/blocks/" + path + SFX_JSON;
+                TreeSet<String> nsRels = serverMap.get(ns);
+                if (nsRels != null && nsRels.contains(rel)) {
+                    continue;
+                }
+                if (extraDataLayerMaps != null && maxExtraDataLayer > 0) {
+                    boolean inExtra = false;
+                    for (int el = 1; el <= maxExtraDataLayer; el++) {
+                        Map<String, TreeSet<String>> elm = extraDataLayerMaps.get(Integer.valueOf(el));
+                        TreeSet<String> er = elm != null ? elm.get(ns) : null;
+                        if (er != null && er.contains(rel)) {
+                            inExtra = true;
+                            break;
+                        }
+                    }
+                    if (inExtra) {
+                        continue;
+                    }
+                }
+                String fullKey = PFX_DATA + ns + "/" + rel;
+                if ((!pub.devDataOverrides.isEmpty() && pub.devDataOverrides.containsKey(fullKey))
+                    || excludedServerKeys.contains(fullKey)
+                    || (synthesizedServerData != null && synthesizedServerData.containsKey(fullKey))) {
+                    continue;
+                }
+                if (knownItemIds == null || !knownItemIds.contains(id)) {
+                    missingItemCount++;
+                    if (firstMissingId == null) {
+                        firstMissingId = id;
+                    }
+                    continue;
+                }
+                if (synthesizedServerData == null) {
+                    synthesizedServerData = new HashMap<String, byte[]>(Math.max(16, s.contentBlockDefs.size() * 2));
+                }
+                synthesizedServerData.put(fullKey, utf8(synthesizeDropSelfLootTableJson(ns, path, bd.base().kind())));
+                addPath(serverMap, ns, rel);
+            }
+        }
+        if (missingItemCount == 0) {
+            lastLoggedMissingDropSelfCount = 0;
+        } else if (missingItemCount != lastLoggedMissingDropSelfCount) {
+            lastLoggedMissingDropSelfCount = missingItemCount;
+            PrintStream out = System.out;
+            if (out != null) {
+                out.println("[Marrow] [WARN] VirtualPackV2: skipped BLK_DROPS_SELF loot table for "
+                    + missingItemCount + " block(s) with no matching item (first: " + firstMissingId + ")");
+            }
+        }
+        return synthesizedServerData;
     }
 
     /**

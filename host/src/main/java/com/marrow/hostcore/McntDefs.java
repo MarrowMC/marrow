@@ -62,6 +62,8 @@ public final class McntDefs {
     public static final int BLK_EXPLOSION_IMMUNE = 1 << 22;
     /** Take {@code STATE_AXIS} from {@code ctx.getNearestLookingDirection()} instead of the clicked face. */
     public static final int BLK_AXIS_FROM_LOOK = 1 << 23;
+    /** Opt-in: synthesize a {@code 26.4.1} self-drop {@code data/<ns>/loot_table/blocks/<path>.json} when absent and a matching item exists. */
+    public static final int BLK_DROPS_SELF = 1 << 24;
     /** {@code BlockDef.stateBits} flags matching {@code packages/game/content/defs.blood}. */
     public static final int STATE_FACING = 1 << 0;
     public static final int STATE_LIT = 1 << 1;

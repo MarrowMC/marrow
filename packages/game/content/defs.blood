@@ -132,6 +132,13 @@ pub const BLK_CROP: u32 = 1u32 << 21u32
 pub const BLK_EXPLOSION_IMMUNE: u32 = 1u32 << 22u32
 /// Block flag: with `STATE_AXIS`, take `axis` from the player's nearest looking direction (shafts, gears) instead of the clicked face (logs).
 pub const BLK_AXIS_FROM_LOOK: u32 = 1u32 << 23u32
+/// `BlockDef.flags`: opt-in host synthesis of a `26.4.1` `data/<ns>/loot_table/blocks/<path>.json`
+/// dropping the matching `<ns>:<path>` item when no mounted mod ships that file (explicit mod files
+/// and higher-priority data packs always win; `Slab` drops 2 when `type=double` with
+/// `explosion_decay`, `Door` drops only on `half=lower`, and all other blocks use
+/// `survives_explosion`). Skipped when no matching item is registered, or when `BLK_AIR` or
+/// `MBLX_NO_LOOT_TABLE` is set.
+pub const BLK_DROPS_SELF: u32 = 1u32 << 24u32
 
 /// `BlockDef.state_bits`: block carries a horizontal `facing` state property (`NORTH..EAST`).
 pub const STATE_FACING: u16 = 1u16 << 0u16

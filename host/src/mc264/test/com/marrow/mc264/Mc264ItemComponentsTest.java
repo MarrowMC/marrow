@@ -541,6 +541,19 @@ public final class Mc264ItemComponentsTest {
                     "{\"id\":\"inmis:bad\",\"pattern\":[\"I\"],\"key\":{\"I\":\"minecraft:iron_ingot\"}}");
                 check(MarrowCustomRecipe.MAP_CODEC.codec().parse(jsonOps, partialJson).isError(), "partial shaped display rejected");
 
+                // 6c-2. #1717: VirtualPackV2.synthesizeDropSelfLootTableJson decodes cleanly via 26.4.1 LootTable.DIRECT_CODEC.
+                for (var spec : new Object[][] {
+                    { "cobblestone", com.marrow.hostcore.McntDefs.BLOCK_BASE_NONE },
+                    { "oak_slab", com.marrow.hostcore.McntDefs.BLOCK_BASE_SLAB },
+                    { "oak_door", com.marrow.hostcore.McntDefs.BLOCK_BASE_DOOR },
+                }) {
+                    String ltPath = (String) spec[0];
+                    int baseKind = ((Integer) spec[1]).intValue();
+                    String ltJson = com.marrow.hostcore.VirtualPackV2.synthesizeDropSelfLootTableJson("minecraft", ltPath, baseKind);
+                    LootTable decoded = LootTable.DIRECT_CODEC.parse(jsonOps, com.google.gson.JsonParser.parseString(ltJson)).getOrThrow();
+                    check(decoded != null && decoded != LootTable.EMPTY, "i1717: LootTable.DIRECT_CODEC decoded " + ltPath);
+                }
+
                 // 6d. item_set_default_components EQUIPPABLE clear/restore on vanilla leather chestplate.
                 var origEq = Items.LEATHER_CHESTPLATE.components().get(DataComponents.EQUIPPABLE);
                 check(origEq != null, "leather chestplate starts equippable");

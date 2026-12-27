@@ -810,6 +810,27 @@ test "cli_check_assets_synthesized_models_and_mbmd" {
         let rep_bad: AssetRefReport = car_test_run(bad_dir)
         assert car_test_has_item(rep_bad, true, "missing_parent", "comp:block/no_such_tpl")
         assert car_test_has_item(rep_bad, true, "missing_texture", "comp:block/no_such_tex")
+
+        // BLK_DROPS_SELF warns when no matching item exists (unless an explicit loot table is shipped).
+        let ds_dir: str = pjoin(root, "ds_mod")
+        car_test_write_mod_shell(ds_dir, "comp", "namespace comp\n")
+        assert fs_write_text(pjoin(ds_dir, "assets/comp/lang/en_us.json"),
+            "{\"block.comp.with_item\":\"A\",\"block.comp.no_item\":\"B\",\"block.comp.explicit_lt\":\"C\",\"item.comp.with_item\":\"A\"}")
+        assert fs_write_text(pjoin(ds_dir, "data/comp/loot_table/blocks/explicit_lt.json"),
+            "{\"type\":\"minecraft:block\",\"pools\":[]}")
+        let ds_blk: content.BlockDef = blk
+        ds_blk.flags = content.BLK_OPAQUE | content.BLK_DROPS_SELF
+        let bds: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        bds.add_block("comp", "with_item", ds_blk)
+        bds.add_item("comp", "with_item", itm)
+        bds.add_block("comp", "no_item", ds_blk)
+        bds.add_block("comp", "explicit_lt", ds_blk)
+        assert fs_write_bytes(pjoin(ds_dir, "content.mcnt"), content.ContentPackBuilder.finish(move bds).view_of())
+        let rep_ds: AssetRefReport = car_test_run(ds_dir)
+        assert rep_ds.error_count == 0u64
+        assert car_test_has_item(rep_ds, false, "drops_self_missing_item", "comp:no_item")
+        assert !car_test_has_item(rep_ds, false, "drops_self_missing_item", "comp:with_item")
+        assert !car_test_has_item(rep_ds, false, "drops_self_missing_item", "comp:explicit_lt")
     }
 }
 

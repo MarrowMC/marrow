@@ -78,6 +78,7 @@ public final class VirtualPackV2Test {
             testMultiSlotLangMerge();
             testMultiSlotAtlasMerge();
             testMc264BlockToolTagSynthesis();
+            testMc264BlockDropsSelfLootTableSynthesis();
             testMc264AdvancementNormalizationAndDeferral();
             testMc264LootTableNormalization();
             testMc264MarrowLootTablePromotion();
@@ -8627,6 +8628,144 @@ public final class VirtualPackV2Test {
             mcnt[rec + 29] = (byte) ((toolMasks[i] >>> 8) & 0xFF);
         }
         return mcnt;
+    }
+
+    private static byte[] buildMcntWithBlocksAndItems(String[] blockIds, int[] blockFlags, String[] itemIds) {
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int[] bOff = new int[blockIds.length];
+        int[] bLen = new int[blockIds.length];
+        for (int i = 0; i < blockIds.length; i++) {
+            byte[] b = blockIds[i].getBytes(StandardCharsets.UTF_8);
+            bOff[i] = pool.size();
+            bLen[i] = b.length;
+            pool.write(b, 0, b.length);
+        }
+        int[] iOff = new int[itemIds.length];
+        int[] iLen = new int[itemIds.length];
+        for (int i = 0; i < itemIds.length; i++) {
+            byte[] b = itemIds[i].getBytes(StandardCharsets.UTF_8);
+            iOff[i] = pool.size();
+            iLen[i] = b.length;
+            pool.write(b, 0, b.length);
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int blkOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int itmOff = blkOff + blockIds.length * McntDefs.STRIDE_BLOCK;
+        int poolOff = itmOff + itemIds.length * ItemDef88.STRIDE;
+        int total = poolOff + poolBytes.length;
+        byte[] mcnt = new byte[total];
+        Xxh64.putLe32(mcnt, 0, ItemDef88.MCNT_MAGIC);
+        Xxh64.putLe32(mcnt, 4, ItemDef88.MCNT_VERSION);
+        Xxh64.putLe32(mcnt, 12, ItemDef88.MCNT_TABLE_COUNT);
+        HostCoreRuntime.putLe64(mcnt, 16, total);
+        Xxh64.putLe32(mcnt, 24, poolOff);
+        Xxh64.putLe32(mcnt, 28, poolBytes.length);
+        int blkDir = ItemDef88.MCNT_HEADER_BYTES + McntDefs.TBL_BLOCK * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+        Xxh64.putLe32(mcnt, blkDir, blockIds.length == 0 ? 0 : blkOff);
+        Xxh64.putLe32(mcnt, blkDir + 4, blockIds.length);
+        Xxh64.putLe32(mcnt, blkDir + 8, McntDefs.STRIDE_BLOCK);
+        int itmDir = ItemDef88.MCNT_HEADER_BYTES + ItemDef88.TBL_ITEM * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+        Xxh64.putLe32(mcnt, itmDir, itemIds.length == 0 ? 0 : itmOff);
+        Xxh64.putLe32(mcnt, itmDir + 4, itemIds.length);
+        Xxh64.putLe32(mcnt, itmDir + 8, ItemDef88.STRIDE);
+        for (int i = 0; i < blockIds.length; i++) {
+            int rec = blkOff + i * McntDefs.STRIDE_BLOCK;
+            HostCoreRuntime.putLe64(mcnt, rec, Xxh64.hash(blockIds[i]));
+            Xxh64.putLe32(mcnt, rec + 8, bOff[i]);
+            Xxh64.putLe32(mcnt, rec + 12, bLen[i]);
+            Xxh64.putLe32(mcnt, rec + 32, blockFlags[i]);
+        }
+        for (int i = 0; i < itemIds.length; i++) {
+            int rec = itmOff + i * ItemDef88.STRIDE;
+            HostCoreRuntime.putLe64(mcnt, rec, Xxh64.hash(itemIds[i]));
+            Xxh64.putLe32(mcnt, rec + 8, iOff[i]);
+            Xxh64.putLe32(mcnt, rec + 12, iLen[i]);
+            mcnt[rec + 16] = 64; // max_stack
+        }
+        System.arraycopy(poolBytes, 0, mcnt, poolOff, poolBytes.length);
+        return mcnt;
+    }
+
+    private static void testMc264BlockDropsSelfLootTableSynthesis() {
+        check(McntDefs.BLK_DROPS_SELF == (1 << 24), "i1717: BLK_DROPS_SELF == 1 << 24");
+        byte[] mcnt = buildMcntWithBlocksAndItems(
+            new String[] { "demo:crate", "demo:glass", "demo:no_item", "demo:custom", "demo:air_blk" },
+            new int[] {
+                McntDefs.BLK_OPAQUE | McntDefs.BLK_DROPS_SELF,
+                McntDefs.BLK_OPAQUE, // opt-in: no BLK_DROPS_SELF
+                McntDefs.BLK_OPAQUE | McntDefs.BLK_DROPS_SELF, // no matching item
+                McntDefs.BLK_OPAQUE | McntDefs.BLK_DROPS_SELF, // explicit file in slot 1 wins
+                McntDefs.BLK_AIR | McntDefs.BLK_DROPS_SELF // air skipped
+            },
+            new String[] { "demo:crate", "demo:glass", "demo:custom", "demo:air_blk", "demo:oak_slab", "demo:oak_door" }
+        );
+        byte[] baseMcnt = buildMcntWithBlockBases(
+            new String[] { "demo:oak_slab", "demo:oak_door" },
+            new int[] { 0, 0 },
+            new int[] { McntDefs.BLOCK_BASE_SLAB, McntDefs.BLOCK_BASE_DOOR }
+        );
+        for (int i = 0; i < 2; i++) {
+            int rec = ItemDef88.MCNT_HEADER_AND_DIR_BYTES + i * McntDefs.STRIDE_BLOCK;
+            Xxh64.putLe32(baseMcnt, rec + 32, McntDefs.BLK_DROPS_SELF);
+        }
+        String explicitJson = "{\"type\":\"minecraft:block\",\"pools\":[],\"random_sequence\":\"demo:blocks/custom\"}";
+        VfsSection explicitVfs = buildVfs(entry("data/demo/loot_table/blocks/custom.json", explicitJson));
+
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        vp.mountClotImage(0, buildMcntOnlyClotImage(mcnt), true);
+        vp.mountClotImage(1, buildClotImageWithMcnt(explicitVfs.vfs, explicitVfs.count, explicitVfs.arena, baseMcnt), true);
+
+        check(vp.getNamespaces(true).contains("demo"), "i1717: demo in server namespaces");
+        checkStr(
+            "{\"type\":\"minecraft:block\",\"pools\":[{\"condition\":{\"type\":\"minecraft:survives_explosion\"},"
+                + "\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"demo:crate\"}],\"rolls\":1}],"
+                + "\"random_sequence\":\"demo:blocks/crate\"}",
+            vp.getResource(true, "demo", "loot_table/blocks/crate.json"),
+            "i1717: plain block self-drop JSON"
+        );
+        check(vp.resourceExists(true, "demo", "loot_table/blocks/crate.json"), "i1717: crate resourceExists");
+        check(!vp.resourceExists(true, "demo", "loot_table/blocks/glass.json"), "i1717: non-flagged glass skipped");
+        check(!vp.resourceExists(true, "demo", "loot_table/blocks/no_item.json"), "i1717: no-item block skipped");
+        check(!vp.resourceExists(true, "demo", "loot_table/blocks/air_blk.json"), "i1717: BLK_AIR skipped");
+        checkStr(explicitJson, vp.getResource(true, "demo", "loot_table/blocks/custom.json"),
+            "i1717: explicit mod loot table wins");
+        String slabJson = new String(vp.getResource(true, "demo", "loot_table/blocks/oak_slab.json"), StandardCharsets.UTF_8);
+        check(slabJson.contains("\"type\":\"double\"") && slabJson.contains("\"count\":2")
+            && slabJson.contains("minecraft:explosion_decay"), "i1717: slab double-drop JSON");
+        String doorJson = new String(vp.getResource(true, "demo", "loot_table/blocks/oak_door.json"), StandardCharsets.UTF_8);
+        check(doorJson.contains("\"half\":\"lower\"") && doorJson.contains("minecraft:survives_explosion"),
+            "i1717: door lower-half JSON");
+        check(vp.listPaths(true, "demo", "loot_table/blocks/").size() == 4,
+            "i1717: listPaths returns crate + custom + slab + door");
+
+        // Unmount slot 1 removes slab/door and lets slot 0's demo:custom synthesize; clear() removes all.
+        vp.unmountSlot(1);
+        check(!vp.resourceExists(true, "demo", "loot_table/blocks/oak_slab.json"), "i1717: unmount removes slab");
+        check(new String(vp.getResource(true, "demo", "loot_table/blocks/custom.json"), StandardCharsets.UTF_8)
+            .contains("minecraft:survives_explosion"), "i1717: unmount of override restores synth");
+        vp.clear();
+        check(!vp.resourceExists(true, "demo", "loot_table/blocks/crate.json"), "i1717: clear removes crate");
+        check(!vp.getNamespaces(true).contains("demo"), "i1717: clear removes demo namespace");
+
+        // 10,000-block scale test (covers Compressed Blocks' 9,144 blocks).
+        final int n = 10_000;
+        String[] ids = new String[n];
+        int[] flags = new int[n];
+        for (int i = 0; i < n; i++) {
+            ids[i] = "comp:blk_" + i;
+            flags[i] = McntDefs.BLK_OPAQUE | McntDefs.BLK_DROPS_SELF;
+        }
+        byte[] bigMcnt = buildMcntWithBlocksAndItems(ids, flags, ids);
+        VirtualPackV2 bigVp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        bigVp.mountClotImage(0, buildMcntOnlyClotImage(bigMcnt), true);
+        long t0 = System.nanoTime();
+        int listed = bigVp.listPaths(true, "comp", "loot_table/blocks/").size();
+        long ms = (System.nanoTime() - t0) / 1_000_000L;
+        check(listed == n, "i1717: 10,000 synthesized loot tables listed, got " + listed);
+        check(bigVp.resourceExists(true, "comp", "loot_table/blocks/blk_9999.json"), "i1717: blk_9999 exists");
+        System.out.println("[VirtualPackV2Test] i1717 10k BLK_DROPS_SELF index+list=" + ms + " ms");
+        bigVp.clear();
+        check(bigVp.listPaths(true, "comp", "loot_table/blocks/").isEmpty(), "i1717: 10k cleared cleanly");
     }
 
     private static void testMc264BlockToolTagSynthesis() {

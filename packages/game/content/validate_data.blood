@@ -72,7 +72,7 @@ priv const VD_MAX_ITEM_STACK: u16 = 99u16
 
 priv const VD_TOOL_KIND_MASK: u16 = 0x003Fu16
 priv const VD_STATE_BITS_MASK: u16 = 0x03FFu16
-priv const VD_BLK_FLAGS_MASK: u32 = 0x00FF_FFFFu32
+priv const VD_BLK_FLAGS_MASK: u32 = 0x01FF_FFFFu32
 priv const VD_ITEM_FLAGS_MASK: u32 = 0x0000_07FFu32
 priv const VD_ENT_FLAGS_MASK: u32 = 0x0007_FFFFu32
 priv const VD_EFF_FLAGS_MASK: u32 = 0x0000_0003u32
