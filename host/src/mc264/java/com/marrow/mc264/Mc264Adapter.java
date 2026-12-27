@@ -174,6 +174,7 @@ import net.minecraft.util.ProblemReporter;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.util.StringUtil;
 import net.minecraft.util.Util;
+import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -12472,6 +12473,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int dim = dimensionId(sl);
         int cx = pos.x();
         int cz = pos.z();
+        boolean ingestedForGen = false;
         if (runtime.isWorldReadActive()) {
             OffHeapRegion ring = chunkIngestRingForDrain(true);
             if (ring == null) {
@@ -12490,8 +12492,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     writeChunkSection(r, sl, chunk, d, sx, sy, sz, gen, playerEdit, extraFlags)
             );
             if (!ingested) {
+                if (!chunk.getFullStatus().isOrAfter(FullChunkStatus.FULL)) {
+                    chunkIngestQueue.enqueueColumnUnload(dim, cx, cz);
+                    warnIfChunkQueueOverflowed();
+                }
                 return false;
             }
+            ingestedForGen = true;
         }
         this.activeChunkGenTarget = chunk;
         this.activeChunkGenNotifyClients = notifyClients;
@@ -12501,6 +12508,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264StagedChunkGen.finishFullChunkGen(sl, chunk);
             this.activeChunkGenTarget = null;
             this.activeChunkGenNotifyClients = false;
+            // Deferred or ticket-dropped chunks can already be INACCESSIBLE when HOOK_CHUNK_GEN
+            // finishes; remove them so WorldRead.is_loaded does not outlive FULL accessibility.
+            if (ingestedForGen && !chunk.getFullStatus().isOrAfter(FullChunkStatus.FULL)) {
+                chunkIngestQueue.enqueueColumnUnload(dim, cx, cz);
+                warnIfChunkQueueOverflowed();
+            }
         }
         return true;
     }
@@ -12706,11 +12719,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (wantIngest) {
             if (loaded) {
-                ad.chunkIngestTouched = true;
-                if (!ad.chunkIngestQueue.enqueueColumnLoad(
-                    dim, pos.x(), pos.z(), chunk.getMinSectionY(), chunk.getMaxSectionY()
-                )) {
-                    ad.warnIfChunkQueueOverflowed();
+                if (chunk.getFullStatus().isOrAfter(FullChunkStatus.FULL)) {
+                    ad.chunkIngestTouched = true;
+                    if (!ad.chunkIngestQueue.enqueueColumnLoad(
+                        dim, pos.x(), pos.z(), chunk.getMinSectionY(), chunk.getMaxSectionY()
+                    )) {
+                        ad.warnIfChunkQueueOverflowed();
+                    }
                 }
             } else {
                 boolean canFlush = !ad.serverStopping
@@ -12742,6 +12757,49 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (wantHook) {
             ad.runtime.onChunkLoadEvent(dim, pos.x(), pos.z(), loaded);
         }
+    }
+
+    /**
+     * Tail hook on {@code ChunkMap.onFullChunkStatusChange(ChunkPos, FullChunkStatus)}.
+     *
+     * <p>Keeps the server chunk mirror aligned with {@link FullChunkStatus#FULL} accessibility so
+     * {@code WorldRead.is_loaded} matches {@code ServerChunkCache.getChunkNow} (and
+     * {@code WorldRead.heightmap_y}) when a chunk demotes below {@code FULL} while staying in
+     * memory (no {@code LevelChunk.setLoaded(false)}), or re-promotes to {@code FULL} or higher
+     * without {@code LevelChunk.setLoaded(true)}. Does not emit {@code HOOK_CHUNK_LOAD},
+     * {@code HOOK_CHUNK_UNLOAD}, or {@code HOOK_CHUNK_GEN}; those stay bound to the underlying
+     * {@code LevelChunk} lifecycle.
+     */
+    public static void onServerFullChunkStatusChange(
+        ServerLevel level, ChunkPos pos, FullChunkStatus status
+    ) {
+        Mc264Adapter ad = active;
+        if (ad == null || level == null || pos == null || status == null) {
+            return;
+        }
+        int dim = dimensionId(level);
+        int cx = pos.x();
+        int cz = pos.z();
+        if (!status.isOrAfter(FullChunkStatus.FULL)) {
+            if (!ad.chunkIngestTouched && !ad.runtime.isTerrainIngestActive()) {
+                return;
+            }
+            ad.chunkIngestQueue.enqueueColumnUnload(dim, cx, cz);
+            ad.warnIfChunkQueueOverflowed();
+            return;
+        }
+        if (!ad.shouldEnqueueChunkIngest() || ad.chunkIngestQueue.isColumnActiveOrQueued(dim, cx, cz)) {
+            return;
+        }
+        ServerChunkCache source = level.getChunkSource();
+        if (source == null) {
+            return;
+        }
+        LevelChunk chunk = source.getChunkNow(cx, cz);
+        if (chunk == null || chunk.isEmpty() || !chunk.getFullStatus().isOrAfter(FullChunkStatus.FULL)) {
+            return;
+        }
+        ad.enqueueServerChunkForIngest(dim, chunk);
     }
 
     public static void onLevelChunkBlockChanged(LevelChunk chunk, BlockPos pos) {
@@ -13550,7 +13608,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     private void enqueueServerChunkForIngest(int dim, LevelChunk chunk) {
-        if (chunk == null || chunk.isEmpty()) {
+        if (chunk == null || chunk.isEmpty() || !chunk.getFullStatus().isOrAfter(FullChunkStatus.FULL)) {
             return;
         }
         ChunkPos pos = chunk.getPos();
@@ -13802,6 +13860,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int extraFlags
     ) {
         LevelChunk chunk = level.getChunkSource().getChunkNow(sx, sz);
+        if (chunk != null && !level.isClientSide() && !chunk.getFullStatus().isOrAfter(FullChunkStatus.FULL)) {
+            return ChunkIngestQueue.WriteOutcome.SKIP;
+        }
         return writeChunkSection(ring, level, chunk, dim, sx, sy, sz, generation, playerEdit, extraFlags);
     }
 

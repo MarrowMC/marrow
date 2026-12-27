@@ -869,7 +869,15 @@ public final class Mc264Hooks {
                 "(Ljava/util/List;)V",
                 ADAPTER, "onServerBiomesChanged",
                 "(Ljava/util/List;)V",
-                Arg.aload(1))
+                Arg.aload(1)),
+            Hook.tail(
+                "onFullChunkStatusChange",
+                "(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V",
+                ADAPTER, "onServerFullChunkStatusChange",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V",
+                Arg.field(CLS_CHUNK_MAP, "level", "Lnet/minecraft/server/level/ServerLevel;"),
+                Arg.aload(1),
+                Arg.aload(2))
         )),
         Map.entry(CLS_COMMANDS, List.of(
             Hook.headVeto(

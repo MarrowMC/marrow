@@ -3898,13 +3898,19 @@ pub shareable service WorldRead {
     fn get_block(dim: i32, x: i32, y: i32, z: i32) -> u32
     /// Returns `true` when chunk `(cx, cz)` in `dim` is currently resident in Marrow's chunk mirror.
     ///
-    /// On a live host, loaded and force-loaded chunks stay mirrored up to the section budget
+    /// On a live server, columns stay mirrored only while the chunk is accessible at `FULL` or
+    /// higher (matching `ServerChunkCache.getChunkNow` and `heightmap_y`), up to the section budget
     /// (`131,072` on clients/singleplayer, `524,288` on dedicated servers, configurable to
-    /// `1,024..=2,097,152` via `-Dmarrow.chunk_mirror.max_sections=<N>`). When the mirror is full,
-    /// the host holds back the farthest columns (force-loaded columns last), emits
-    /// `CHUNK_MIRROR_FULL`, and re-sends them when room opens or a player returns; held-back
-    /// columns return `false` here (distinguishing "loaded but not mirrored" from "unloaded" is
-    /// left to a future additive SDK query).
+    /// `1,024..=2,097,152` via `-Dmarrow.chunk_mirror.max_sections=<N>`). When a chunk drops below
+    /// `FULL` (even if neighbors keep it in memory before `setLoaded(false)`), the host queues a
+    /// mirror unload that drains ahead of section loads before the next `.ServerTick`, and
+    /// re-queues the column when it returns to `FULL`. A burst above the per-tick ingest drain
+    /// batch (`512` records) or a client hook in integrated singleplayer (where the mirror tracks
+    /// the server level while `heightmap_y` reads the client level) can still briefly differ from
+    /// `heightmap_y`. When the mirror is full, the host holds back the farthest columns
+    /// (force-loaded columns last), emits `CHUNK_MIRROR_FULL`, and re-sends them when room opens
+    /// or a player returns; held-back columns return `false` here (distinguishing "loaded but not
+    /// mirrored" from "unloaded" is left to a future additive SDK query).
     fn is_loaded(dim: i32, cx: i32, cz: i32) -> bool
     /// Casts a voxel ray from `origin` along `dir` up to `max_dist` blocks in `dim` against
     /// mirrored collision shapes (equivalent to `raycast_shapes(..., RAYCAST_COLLISION)`).
@@ -4687,7 +4693,11 @@ pub shareable service WorldRead {
     fn player_item_cooldown(player_id: u32, item_hash: u64) -> f32
     /// Returns the loaded chunk's `Heightmap.Types` Y coordinate at `(dim, x, z)` for `kind`
     /// (`HEIGHTMAP_{WORLD_SURFACE,OCEAN_FLOOR,MOTION_BLOCKING,MOTION_BLOCKING_NO_LEAVES}`), or `.None`
-    /// when unloaded or invalid. Works on both client and server hooks.
+    /// when the chunk is not accessible at `FULL` (or unloaded), `dim` is unknown, or `kind` is
+    /// invalid. Works on both client and server hooks without blocking: server hooks read the live
+    /// `FULL` chunk (or the active promoting chunk during `.ChunkGen`), and client hooks read the
+    /// client's loaded chunk. Always handle `.None` in case a chunk demotes before the next mirror
+    /// drain or differs between server and client in singleplayer.
     ///
     /// This is the first free Y above the top matching block: grass at `y = 63` under open sky answers `64`.
     fn heightmap_y(dim: i32, kind: u8, x: i32, z: i32) -> Option<i32>
@@ -6400,7 +6410,10 @@ pub shareable service WorldWrite {
     /// `now + ticks` and keeps the larger radius without consuming an extra ticket slot.
     /// The host registers `marrow:chunk_ticket` with loading and keep-dimension-active flags only
     /// (never persisted to disk, never triggering block or entity simulation, and never blocking
-    /// on `getChunk`). Poll `WorldRead.is_loaded` to check when a chunk arrives. Tickets expire
+    /// on `getChunk`). Poll `WorldRead.is_loaded` on `.ServerTick` to check when a chunk has
+    /// reached `FULL` and entered the mirror (so mirrored blocks and server-side `heightmap_y` are
+    /// ready); callers that only need ground height can also poll `WorldRead.heightmap_y` directly
+    /// and should still handle `.None` if a ticket expires or the chunk demotes. Tickets expire
     /// automatically on server tick and are cleared when the owning mod slot is disabled,
     /// reloaded, unloaded, or quarantined, or when the server stops.
     /// Returns `false` when `cx` or `cz` is outside `-CHUNK_TICKET_MAX_COORD..=CHUNK_TICKET_MAX_COORD`,

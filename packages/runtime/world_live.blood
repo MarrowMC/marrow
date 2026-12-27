@@ -367,6 +367,7 @@ pub fn rt_mirror_get_block(wm: world_mirror.WorldMirror, dim: i32, x: i32, y: i3
 
 /// Returns `true` when at least one `16x16x16` section in chunk column `(dim, cx, cz)`
 /// is loaded in `wm` (`0..=15` on pre-1.18, `-4..=19` on 1.18+).
+@budget(max_heap_allocs: 0)
 pub fn rt_mirror_is_chunk_loaded(
     wm: world_mirror.WorldMirror,
     mc_version: u32,

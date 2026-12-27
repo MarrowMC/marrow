@@ -1,6 +1,7 @@
 package com.marrow.mc264;
 
 import com.marrow.hostcore.ChunkIngestQueue;
+import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.Mc264Hooks;
@@ -3587,6 +3588,340 @@ public final class Mc264PillarTPr2Test {
         }
     }
 
+    private static void testFullChunkStatusBytecodeInvariants() throws IOException {
+        ClassModel ad = readClassModel("com/marrow/mc264/Mc264Adapter.class");
+        String fcsDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V";
+        boolean found = false;
+        boolean sawUnload = false;
+        boolean sawActiveOrQueued = false;
+        boolean sawGetChunkNow = false;
+        boolean sawGetFullStatus = false;
+        boolean sawEnqueue = false;
+        boolean setLoadedChecksStatus = false;
+        boolean enqChecksStatus = false;
+        boolean writeLvlChecksStatus = false;
+        boolean runGenChecksStatus = false;
+        boolean runGenUnloads = false;
+        for (MethodModel mm : ad.methods()) {
+            String mn = mm.methodName().stringValue();
+            String md = mm.methodType().stringValue();
+            if (mm.code().isEmpty()) continue;
+            if (mn.equals("onServerFullChunkStatusChange") && md.equals(fcsDesc)) {
+                found = mm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
+                    && mm.flags().has(java.lang.reflect.AccessFlag.STATIC);
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/"),
+                            "i1392: no reflection in onServerFullChunkStatusChange");
+                        check(!name.equals("getChunk") && !name.equals("getChunkAt"),
+                            "i1392: no blocking chunk load in onServerFullChunkStatusChange");
+                        check(!name.equals("onChunkLoadEvent"),
+                            "i1392: onServerFullChunkStatusChange does not double-fire HOOK_CHUNK_LOAD/UNLOAD");
+                        check(!name.equals("dispatchChunkGen") && !name.equals("runChunkGen"),
+                            "i1392: onServerFullChunkStatusChange does not re-fire HOOK_CHUNK_GEN");
+                        if (owner.equals("com/marrow/hostcore/ChunkIngestQueue") && name.equals("enqueueColumnUnload")) {
+                            sawUnload = true;
+                        }
+                        if (owner.equals("com/marrow/hostcore/ChunkIngestQueue") && name.equals("isColumnActiveOrQueued")) {
+                            sawActiveOrQueued = true;
+                        }
+                        if (name.equals("getChunkNow")) sawGetChunkNow = true;
+                        if (name.equals("getFullStatus")) sawGetFullStatus = true;
+                        if (owner.equals("com/marrow/mc264/Mc264Adapter") && name.equals("enqueueServerChunkForIngest")) {
+                            sawEnqueue = true;
+                        }
+                    }
+                }
+            } else if (mn.equals("onLevelChunkSetLoaded")
+                || mn.equals("enqueueServerChunkForIngest")
+                || mn.equals("writeLevelSection")
+                || mn.equals("runChunkGen")) {
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String name = inv.name().stringValue();
+                        if (name.equals("getFullStatus")) {
+                            if (mn.equals("onLevelChunkSetLoaded")) setLoadedChecksStatus = true;
+                            if (mn.equals("enqueueServerChunkForIngest")) enqChecksStatus = true;
+                            if (mn.equals("writeLevelSection")) writeLvlChecksStatus = true;
+                            if (mn.equals("runChunkGen")) runGenChecksStatus = true;
+                        }
+                        if (mn.equals("runChunkGen") && name.equals("enqueueColumnUnload")) {
+                            runGenUnloads = true;
+                        }
+                    }
+                }
+            }
+        }
+        check(found, "i1392: public static Mc264Adapter.onServerFullChunkStatusChange present");
+        check(sawUnload && sawActiveOrQueued && sawGetChunkNow && sawGetFullStatus && sawEnqueue,
+            "i1392: onServerFullChunkStatusChange wires unload, active/queued guard, getChunkNow, getFullStatus, enqueue");
+        check(setLoadedChecksStatus, "i1392: onLevelChunkSetLoaded checks getFullStatus");
+        check(enqChecksStatus, "i1392: enqueueServerChunkForIngest checks getFullStatus");
+        check(writeLvlChecksStatus, "i1392: writeLevelSection checks getFullStatus");
+        check(runGenChecksStatus && runGenUnloads, "i1392: runChunkGen unloads chunk if below FULL");
+        // Null-argument safety without an installed adapter (compile-only safe).
+        Mc264Adapter.onServerFullChunkStatusChange(null, null, null);
+    }
+
+    private static final class FullChunkStatusMirrorRuntime {
+        private static Integer queryHeightmapY(
+            net.minecraft.server.MinecraftServer srv, Mc264Adapter ad, int dim, int x, int z
+        ) {
+            byte[] req = new byte[16];
+            PlayerOpsCodec.putLe32(req, 0, dim);
+            PlayerOpsCodec.putLe32(req, 4, x);
+            PlayerOpsCodec.putLe32(req, 8, z);
+            req[12] = (byte) ClientVfxCodec.HEIGHTMAP_WORLD_SURFACE;
+            byte[] out = new byte[5];
+            int rc = Mc264BiomeClimate.handleSyncCall(
+                srv, ad, ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y, req, req.length, out, out.length);
+            check(rc == 5, "i1392: SYNC_OP_HEIGHTMAP_Y rc == 5");
+            return out[0] == 1 ? Integer.valueOf(PlayerOpsCodec.le32(out, 1)) : null;
+        }
+
+        static void run() throws Exception {
+            var FULL = net.minecraft.server.level.FullChunkStatus.FULL;
+            var BLOCK_TICKING = net.minecraft.server.level.FullChunkStatus.BLOCK_TICKING;
+            var ENTITY_TICKING = net.minecraft.server.level.FullChunkStatus.ENTITY_TICKING;
+            var INACCESSIBLE = net.minecraft.server.level.FullChunkStatus.INACCESSIBLE;
+
+            // Verify 26.4.1 ChunkLevel boundary: 33 == FULL, 34 == INACCESSIBLE and generationStatus < FULL.
+            check(net.minecraft.server.level.ChunkLevel.fullStatus(33) == FULL
+                && net.minecraft.server.level.ChunkLevel.generationStatus(33)
+                    == net.minecraft.world.level.chunk.status.ChunkStatus.FULL,
+                "i1392: ticket level 33 is FULL");
+            var gen34 = net.minecraft.server.level.ChunkLevel.generationStatus(34);
+            check(net.minecraft.server.level.ChunkLevel.fullStatus(34) == INACCESSIBLE
+                && (gen34 == null || gen34.isBefore(net.minecraft.world.level.chunk.status.ChunkStatus.FULL)),
+                "i1392: ticket level 34 is INACCESSIBLE and below ChunkStatus.FULL");
+
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var biomeLookup = worldLookup.lookupOrThrow(net.minecraft.core.registries.Registries.BIOME);
+            var biomeReg = new net.minecraft.core.MappedRegistry<net.minecraft.world.level.biome.Biome>(
+                net.minecraft.core.registries.Registries.BIOME, com.mojang.serialization.Lifecycle.stable());
+            var plains = biomeReg.register(
+                net.minecraft.world.level.biome.Biomes.PLAINS,
+                biomeLookup.getOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS).value(),
+                net.minecraft.core.RegistrationInfo.BUILT_IN);
+            biomeReg.freeze();
+            var pcf = net.minecraft.world.level.chunk.PalettedContainerFactory.create(biomeReg);
+            var regAccess = new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(List.of(biomeReg));
+
+            Path tmp = Files.createTempDirectory("marrow-mc264-i1392-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            Mc264Adapter adapter = new Mc264Adapter(rt);
+            Field serverField = Mc264Adapter.class.getDeclaredField("server");
+            serverField.setAccessible(true);
+            Field ciqField = Mc264Adapter.class.getDeclaredField("chunkIngestQueue");
+            ciqField.setAccessible(true);
+            Field capsField = HostCoreRuntime.class.getDeclaredField("activeCapsMask");
+            capsField.setAccessible(true);
+            Field threadField = net.minecraft.server.MinecraftServer.class.getDeclaredField("serverThread");
+            threadField.setAccessible(true);
+            Field levelsField = net.minecraft.server.MinecraftServer.class.getDeclaredField("levels");
+            levelsField.setAccessible(true);
+            Method writeLvl = Mc264Adapter.class.getDeclaredMethod(
+                "writeLevelSection",
+                OffHeapRegion.class, net.minecraft.world.level.Level.class,
+                int.class, int.class, int.class, int.class, int.class, boolean.class, int.class);
+            writeLvl.setAccessible(true);
+
+            adapter.install();
+            try {
+                Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+                Field uf = unsafeCls.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+                var server = (net.minecraft.server.MinecraftServer)
+                    alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+                threadField.set(server, Thread.currentThread());
+
+                var owCache = (SetBiomeRuntime.StubChunkCache)
+                    alloc.invoke(unsafe, SetBiomeRuntime.StubChunkCache.class);
+                owCache.loaded = new HashMap<>();
+                var overworld = (SetBiomeRuntime.StubServerLevel)
+                    alloc.invoke(unsafe, SetBiomeRuntime.StubServerLevel.class);
+                overworld.srv = server;
+                overworld.cache = owCache;
+                overworld.pcf = pcf;
+                overworld.regAccess = regAccess;
+                overworld.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+                overworld.minY = -64;
+                overworld.height = 384;
+
+                var neCache = (SetBiomeRuntime.StubChunkCache)
+                    alloc.invoke(unsafe, SetBiomeRuntime.StubChunkCache.class);
+                neCache.loaded = new HashMap<>();
+                var nether = (SetBiomeRuntime.StubServerLevel)
+                    alloc.invoke(unsafe, SetBiomeRuntime.StubServerLevel.class);
+                nether.srv = server;
+                nether.cache = neCache;
+                nether.pcf = pcf;
+                nether.regAccess = regAccess;
+                nether.dimKey = net.minecraft.world.level.Level.NETHER;
+                nether.minY = 0;
+                nether.height = 256;
+
+                Map<Object, Object> levels = new LinkedHashMap<>();
+                levels.put(net.minecraft.world.level.Level.OVERWORLD, overworld);
+                levels.put(net.minecraft.world.level.Level.NETHER, nether);
+                levelsField.set(server, levels);
+                serverField.set(adapter, server);
+                capsField.setLong(rt, HostAbi.CAP_WORLD_READ);
+
+                ChunkIngestQueue ciq = (ChunkIngestQueue) ciqField.get(adapter);
+                OffHeapRegion ring = rt.initChunkIngestRing(65536L);
+                ChunkIngestQueue.FlaggedSectionWriter okWriter =
+                    (r, d, sx, sy, sz, gen, pe, extra) -> ChunkIngestQueue.WriteOutcome.WRITTEN;
+
+                // 1. Initial load at FULL (negative coords -3, -1): mirrored and heightmap_y is Some(64).
+                var chunk = SetBiomeRuntime.newChunk(overworld, pcf, -3, -1, plains);
+                var pos = chunk.getPos();
+                chunk.getSection(chunk.getSectionIndex(63)).setBlockState(0, 63 & 15, 0, Blocks.STONE.defaultBlockState(), false);
+                Heightmap.primeHeightmaps(chunk, java.util.EnumSet.of(Heightmap.Types.WORLD_SURFACE));
+                var statusRef = new net.minecraft.server.level.FullChunkStatus[] { FULL };
+                chunk.setFullStatus(() -> statusRef[0]);
+                owCache.loaded.put(pos.pack(), chunk);
+
+                Mc264Adapter.onLevelChunkSetLoaded(chunk, true);
+                check(ciq.isColumnLoaded(0, -3, -1) && ciq.pendingSectionCount() == 24,
+                    "i1392: setLoaded(true) at FULL queues 24 sections");
+                ciq.drainFlagged(ring, 64, 64, List.of(), okWriter);
+                check(ciq.emittedColumnCount() == 1 && ciq.isIdle() && ciq.isColumnActiveOrQueued(0, -3, -1),
+                    "i1392: FULL chunk emitted to mirror");
+                Integer hm0 = queryHeightmapY(server, adapter, 0, -48, -16);
+                check(Integer.valueOf(64).equals(hm0),
+                    "i1392: heightmap_y returns Some(64) for FULL chunk, got " + hm0);
+
+                // 2. Transitions staying >= FULL do not re-enqueue or unload.
+                for (var st : new net.minecraft.server.level.FullChunkStatus[] {
+                    FULL, BLOCK_TICKING, ENTITY_TICKING, BLOCK_TICKING, FULL
+                }) {
+                    statusRef[0] = st;
+                    Mc264Adapter.onServerFullChunkStatusChange(overworld, pos, st);
+                    check(ciq.emittedColumnCount() == 1 && ciq.pendingSectionCount() == 0
+                        && ciq.pendingUnloadCount() == 0,
+                        "i1392: transition to " + st + " is a no-op while already mirrored");
+                }
+
+                // 3. Demotion FULL -> INACCESSIBLE without setLoaded(false): unloads from mirror.
+                statusRef[0] = INACCESSIBLE;
+                owCache.loaded.remove(pos.pack());
+                check(queryHeightmapY(server, adapter, 0, -48, -16) == null,
+                    "i1392: heightmap_y returns None once getChunkNow is null");
+                Mc264Adapter.onServerFullChunkStatusChange(overworld, pos, INACCESSIBLE);
+                check(!ciq.isColumnLoaded(0, -3, -1) && ciq.emittedColumnCount() == 0
+                    && ciq.pendingUnloadCount() == 1,
+                    "i1392: demotion to INACCESSIBLE queues mirror unload");
+                int drainedUnload = ciq.drainFlagged(ring, 64, 64, List.of(), okWriter);
+                check(drainedUnload == 1 && ciq.isIdle() && ciq.pendingUnloadCount() == 0,
+                    "i1392: OP_UNLOAD_COLUMN drained cleanly");
+
+                // 4. Stale FULL callback while getChunkNow is null or chunk is still INACCESSIBLE is ignored.
+                Mc264Adapter.onServerFullChunkStatusChange(overworld, pos, FULL);
+                check(!ciq.isColumnLoaded(0, -3, -1) && ciq.pendingSectionCount() == 0,
+                    "i1392: stale FULL with null getChunkNow ignored");
+                owCache.loaded.put(pos.pack(), chunk); // simulates stale 4-entry lastChunk cache
+                Mc264Adapter.onServerFullChunkStatusChange(overworld, pos, FULL);
+                check(!ciq.isColumnLoaded(0, -3, -1) && ciq.pendingSectionCount() == 0,
+                    "i1392: stale FULL with INACCESSIBLE chunk ignored");
+                Object skipOut = writeLvl.invoke(adapter, ring, overworld, 0, -3, 0, -1, 1, false, 0);
+                check(skipOut == ChunkIngestQueue.WriteOutcome.SKIP,
+                    "i1392: writeLevelSection skips INACCESSIBLE server chunk");
+
+                // 5. Re-promotion INACCESSIBLE -> BLOCK_TICKING (direct jump, no setLoaded(true)).
+                statusRef[0] = BLOCK_TICKING;
+                Mc264Adapter.onServerFullChunkStatusChange(overworld, pos, BLOCK_TICKING);
+                check(ciq.isColumnLoaded(0, -3, -1) && ciq.pendingSectionCount() == 24,
+                    "i1392: re-promotion to BLOCK_TICKING re-queues 24 sections without setLoaded(true)");
+                ciq.drainFlagged(ring, 64, 64, List.of(), okWriter);
+                check(ciq.emittedColumnCount() == 1 && ciq.isIdle(),
+                    "i1392: re-promoted chunk emitted");
+                check(Integer.valueOf(64).equals(queryHeightmapY(server, adapter, 0, -48, -16)),
+                    "i1392: heightmap_y returns Some(64) after re-promotion");
+
+                // 6. Same-tick demote + re-promote keeps unload ahead of reload and finishes emitted.
+                statusRef[0] = INACCESSIBLE;
+                owCache.loaded.remove(pos.pack());
+                Mc264Adapter.onServerFullChunkStatusChange(overworld, pos, INACCESSIBLE);
+                statusRef[0] = FULL;
+                owCache.loaded.put(pos.pack(), chunk);
+                Mc264Adapter.onServerFullChunkStatusChange(overworld, pos, FULL);
+                check(ciq.pendingUnloadCount() == 1 && ciq.pendingSectionCount() == 24,
+                    "i1392: same-tick demote+re-promote keeps pending unload and queued sections");
+                final boolean[] sawUnloadClearedBeforeWrite = { true };
+                int total = ciq.drainFlagged(ring, 64, 64, List.of(), (r, d, sx, sy, sz, gen, pe, extra) -> {
+                    if (ciq.pendingUnloadCount() != 0) sawUnloadClearedBeforeWrite[0] = false;
+                    return ChunkIngestQueue.WriteOutcome.WRITTEN;
+                });
+                check(total == 25 && sawUnloadClearedBeforeWrite[0]
+                    && ciq.emittedColumnCount() == 1 && ciq.isIdle(),
+                    "i1392: same-tick demote+re-promote drains unload before 24 sections");
+
+                // 7. Subsequent scheduleUnload -> setLoaded(false) after demotion does not double-unload.
+                statusRef[0] = INACCESSIBLE;
+                owCache.loaded.remove(pos.pack());
+                Mc264Adapter.onServerFullChunkStatusChange(overworld, pos, INACCESSIBLE);
+                ciq.drainFlagged(ring, 64, 64, List.of(), okWriter);
+                Mc264Adapter.onLevelChunkSetLoaded(chunk, false);
+                check(ciq.pendingUnloadCount() == 0 && ciq.emittedColumnCount() == 0 && ciq.isIdle(),
+                    "i1392: setLoaded(false) after demotion emits no duplicate OP_UNLOAD_COLUMN");
+
+                // 8. Premature setLoaded(true) drained while getChunkNow is null (all SKIP):
+                //    not marked emitted, and recovered when onFullChunkStatusChange(FULL) fires.
+                var early = SetBiomeRuntime.newChunk(overworld, pcf, 4, 5, plains);
+                early.setFullStatus(() -> FULL);
+                Mc264Adapter.onLevelChunkSetLoaded(early, true);
+                ciq.drainFlagged(ring, 64, 64, List.of(),
+                    (r, d, sx, sy, sz, gen, pe, extra) -> ChunkIngestQueue.WriteOutcome.SKIP);
+                check(ciq.emittedColumnCount() == 0 && !ciq.isColumnActiveOrQueued(0, 4, 5),
+                    "i1392: premature SKIP does not emit or lock out column");
+                owCache.loaded.put(early.getPos().pack(), early);
+                Mc264Adapter.onServerFullChunkStatusChange(overworld, early.getPos(), FULL);
+                check(ciq.pendingSectionCount() == 24 && ciq.isColumnActiveOrQueued(0, 4, 5),
+                    "i1392: onFullChunkStatusChange(FULL) recovers all-SKIPped column");
+                ciq.drainFlagged(ring, 64, 64, List.of(), okWriter);
+                check(ciq.emittedColumnCount() == 1, "i1392: recovered column emitted");
+
+                // 9. setLoaded(true) when already INACCESSIBLE (ticket dropped before full task ran) is skipped.
+                var dropped = SetBiomeRuntime.newChunk(overworld, pcf, 9, 9, plains);
+                dropped.setFullStatus(() -> INACCESSIBLE);
+                Mc264Adapter.onLevelChunkSetLoaded(dropped, true);
+                check(!ciq.isColumnLoaded(0, 9, 9) && ciq.pendingSectionCount() == 0,
+                    "i1392: setLoaded(true) at INACCESSIBLE does not enqueue");
+
+                // 10. Nether (dim = -1) demote/re-promote and inactive CAP_WORLD_READ gate.
+                var neChunk = SetBiomeRuntime.newChunk(nether, pcf, 1, -2, plains);
+                var neStatus = new net.minecraft.server.level.FullChunkStatus[] { FULL };
+                neChunk.setFullStatus(() -> neStatus[0]);
+                neCache.loaded.put(neChunk.getPos().pack(), neChunk);
+                Mc264Adapter.onServerFullChunkStatusChange(nether, neChunk.getPos(), ENTITY_TICKING);
+                check(ciq.isColumnLoaded(-1, 1, -2) && ciq.pendingSectionCount() == 16,
+                    "i1392: nether promotion queues 16 sections under dim=-1");
+                neStatus[0] = INACCESSIBLE;
+                Mc264Adapter.onServerFullChunkStatusChange(nether, neChunk.getPos(), INACCESSIBLE);
+                check(!ciq.isColumnLoaded(-1, 1, -2) && ciq.pendingSectionCount() == 0
+                    && ciq.pendingUnloadCount() == 0,
+                    "i1392: demoting un-emitted nether column cancels pending sections without unload");
+                capsField.setLong(rt, 0L);
+                neStatus[0] = FULL;
+                Mc264Adapter.onServerFullChunkStatusChange(nether, neChunk.getPos(), FULL);
+                check(!ciq.isColumnLoaded(-1, 1, -2), "i1392: inactive CAP_WORLD_READ skips enqueue");
+            } finally {
+                serverField.set(adapter, null);
+                capsField.setLong(rt, 0L);
+                adapter.uninstall();
+                rt.shutdown();
+                SetBiomeRuntime.deleteRecursive(tmp);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
@@ -3595,6 +3930,7 @@ public final class Mc264PillarTPr2Test {
         testDetailFeaturesBytecodeInvariants();
         testWriteChunkSectionBytecodeInvariants();
         testWorldSpawnBytecodeInvariants();
+        testFullChunkStatusBytecodeInvariants();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();
@@ -3604,6 +3940,7 @@ public final class Mc264PillarTPr2Test {
             DetailFeaturesRuntime.run();
             WriteChunkSectionDirtyRuntime.run();
             WorldSpawnRuntime.run();
+            FullChunkStatusMirrorRuntime.run();
         }
         System.out.println("[Mc264PillarTPr2Test] PASS (" + checks + " checks, runtimeCp=" + rt + ")");
     }

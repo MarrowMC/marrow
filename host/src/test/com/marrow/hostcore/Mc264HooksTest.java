@@ -5845,7 +5845,33 @@ public final class Mc264HooksTest {
             OffHeapRegion pRing = ChunkIngestBridge.allocateRing(backend, 65536L);
             ChunkIngestQueue pq = new ChunkIngestQueue(256, 128, 256);
             check(!pq.isColumnLoaded(0, 0, 0), "i948: unloaded column reports false");
+            check(!pq.isColumnActiveOrQueued(0, 0, 0), "i1392: unloaded column not active or queued");
             check(!pq.hasPendingSectionOrPriority(0, 0, 3, 0), "i948: empty queue has nothing pending");
+
+            // #1392: isColumnActiveOrQueued distinguishes queued/emitted/deferred from all-SKIPped.
+            {
+                ChunkIngestQueue aq = new ChunkIngestQueue(64, 32, 2);
+                check(aq.enqueueColumnLoad(0, 1, 2, 0, 1), "i1392: enqueue (1,2)");
+                check(aq.isColumnActiveOrQueued(0, 1, 2), "i1392: queued column is active/queued");
+                aq.drainFlagged(pRing, 8, 8, List.of(),
+                    (r, d, sx, sy, sz, gen, pe, extra) -> ChunkIngestQueue.WriteOutcome.SKIP);
+                check(aq.isColumnLoaded(0, 1, 2) && !aq.isColumnActiveOrQueued(0, 1, 2),
+                    "i1392: all-SKIPped un-emitted column is not active/queued");
+                check(aq.enqueueColumnLoad(0, 1, 2, 0, 1), "i1392: re-enqueue (1,2)");
+                aq.drainFlagged(pRing, 8, 8, List.of(),
+                    (r, d, sx, sy, sz, gen, pe, extra) -> ChunkIngestQueue.WriteOutcome.WRITTEN);
+                check(aq.isColumnActiveOrQueued(0, 1, 2), "i1392: emitted column is active/queued");
+                // Over-budget column becomes deferred (still active/queued, no duplicate re-enqueue).
+                check(aq.enqueueColumnLoad(0, 3, 4, 0, 1), "i1392: enqueue over-budget (3,4)");
+                aq.drainFlagged(pRing, 8, 8, List.of(),
+                    (r, d, sx, sy, sz, gen, pe, extra) -> ChunkIngestQueue.WriteOutcome.WRITTEN);
+                check(aq.deferredColumnCount() == 1 && aq.isColumnActiveOrQueued(0, 3, 4),
+                    "i1392: deferred column is active/queued");
+                aq.enqueueColumnUnload(0, 1, 2);
+                aq.enqueueColumnUnload(0, 3, 4);
+                check(!aq.isColumnActiveOrQueued(0, 1, 2) && !aq.isColumnActiveOrQueued(0, 3, 4),
+                    "i1392: unloaded columns are not active/queued");
+            }
 
             // Load target column (0, 0) [sy 0..4] plus 10 unrelated columns (10..19, 0) [sy 0].
             check(pq.enqueueColumnLoad(0, 0, 0, 0, 4), "i948: enqueue target col");
@@ -10765,6 +10791,16 @@ public final class Mc264HooksTest {
                 && hook.point() == ClassFileHooker.Point.TAIL
                 && hook.targetName().equals("onServerBiomesChanged")),
             "server hooks ChunkMap.resendBiomesForChunks tail");
+        for (boolean dedi : new boolean[] { true, false }) {
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CHUNK_MAP, dedi).stream().anyMatch(hook ->
+                hook.methodName().equals("onFullChunkStatusChange")
+                    && hook.methodDesc().equals("(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V")
+                    && hook.point() == ClassFileHooker.Point.TAIL
+                    && hook.targetOwner().equals(Mc264Hooks.ADAPTER)
+                    && hook.targetName().equals("onServerFullChunkStatusChange")
+                    && hook.targetDesc().equals("(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V")),
+                "ChunkMap.onFullChunkStatusChange tail hook present (dedi=" + dedi + ") (#1392)");
+        }
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CHUNK_MAP, true).stream().anyMatch(hook ->
             hook.methodName().equals("<init>")
                 && hook.methodDesc().equals("(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Ljava/util/concurrent/Executor;Lnet/minecraft/util/thread/BlockableEventLoop;Lnet/minecraft/world/level/chunk/LightChunkGetter;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/entity/ChunkStatusUpdateListener;Lnet/minecraft/world/level/TicketStorage;IZ)V")
@@ -11339,6 +11375,15 @@ public final class Mc264HooksTest {
                         check(srvPatched != null
                             && methodInvokes(srvPatched, "<init>", cmDesc).contains(Mc264Hooks.WORLD_QUERY + ".onChunkMapInit"),
                             "dedicated server patches 26.4.1 ChunkMap.<init> with onChunkMapInit");
+                        String fcsDesc = "(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V";
+                        check(invokesBefore(patched, "onFullChunkStatusChange", fcsDesc,
+                                "net/minecraft/world/level/entity/ChunkStatusUpdateListener.onChunkStatusChange",
+                                Mc264Hooks.ADAPTER + ".onServerFullChunkStatusChange"),
+                            "patched 26.4.1 ChunkMap.onFullChunkStatusChange calls onServerFullChunkStatusChange at tail (#1392)");
+                        check(srvPatched != null && invokesBefore(srvPatched, "onFullChunkStatusChange", fcsDesc,
+                                "net/minecraft/world/level/entity/ChunkStatusUpdateListener.onChunkStatusChange",
+                                Mc264Hooks.ADAPTER + ".onServerFullChunkStatusChange"),
+                            "dedicated server patches 26.4.1 ChunkMap.onFullChunkStatusChange at tail (#1392)");
                     } else if (Mc264Hooks.CLS_SERVER_LEVEL.equals(internal)) {
                         List<String> eidOrder = new java.util.ArrayList<>();
                         for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {

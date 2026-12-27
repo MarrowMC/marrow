@@ -1004,6 +1004,24 @@ public final class ChunkIngestQueue {
     }
 
     /**
+     * Returns {@code true} when column {@code (dim, cx, cz)} is tracked as loaded and is already
+     * emitted to the mirror, held in {@code deferredColumns}, or has at least one queued section.
+     * Returns {@code false} when the column is unloaded or when every previously queued section
+     * was skipped (for example before {@code getChunkNow} became visible) without being emitted.
+     */
+    public synchronized boolean isColumnActiveOrQueued(int dim, int cx, int cz) {
+        ColumnKey col = new ColumnKey(dim, cx, cz);
+        if (!loadedColumns.containsKey(col)) {
+            return false;
+        }
+        if (emittedColumns.containsKey(col) || deferredColumns.contains(col)) {
+            return true;
+        }
+        Integer n = pendingPerColumn.get(col);
+        return n != null && n > 0;
+    }
+
+    /**
      * Returns {@code true} when {@code (dim, sx, sy, sz)} is queued (priority or bulk load) or any
      * priority (block-edit) section is currently queued.
      */
