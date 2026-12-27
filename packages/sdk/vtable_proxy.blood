@@ -9425,6 +9425,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_tooltip_suppress_locked(mut st, mask)
         })
     }
+    fn tooltip_hide_component(component_hash: u64) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_tooltip_hide_component_locked(mut st, component_hash)
+        })
+    }
     fn tooltip_add_line(text: str, rgba: u32, flags: u8) -> bool {
         let t: str = text.clone()
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

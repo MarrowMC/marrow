@@ -87,6 +87,8 @@ pub const TOOLTIP_MAX_TOTAL_LINE_BYTES: u64 = 16384u64
 pub const TOOLTIP_MAX_NAME_BYTES: u64 = 256u64
 /// Maximum embedded `ClientTooltipComponent` blocks (including `(0, 0)` trackers) per tooltip (`16`).
 pub const TOOLTIP_MAX_COMPONENTS: u32 = 16u32
+/// Maximum distinct item data components hidden via `Ui.tooltip_hide_component` per tooltip (`64`).
+pub const TOOLTIP_HIDDEN_COMPONENTS_MAX: u32 = 64u32
 /// Maximum width or height in GUI pixels of one embedded tooltip component (`1024`).
 pub const TOOLTIP_MAX_COMP_DIM: u16 = 1024u16
 /// Maximum replay commands inside one embedded tooltip component (`256`).
@@ -149,6 +151,8 @@ pub const TOOLTIP_PLACEMENT_WIRE_BYTES: u64 = 32u64
 pub const TOOLTIP_LOCK_REQ_WIRE_BYTES: u64 = 20u64
 /// Fixed little-endian wire size of `Ui.tooltip_show_item` request (`24` bytes).
 pub const TOOLTIP_SHOW_REQ_WIRE_BYTES: u64 = 24u64
+/// Fixed little-endian wire size of `Ui.tooltip_hide_component` request (`8` bytes: `component_hash: u64`).
+pub const TOOLTIP_HIDE_COMPONENT_REQ_WIRE_BYTES: u64 = 8u64
 /// Fixed little-endian header size of `Ui.tooltip_add_line` / `Ui.tooltip_set_name` request (`8` bytes).
 pub const TOOLTIP_TEXT_REQ_HDR_BYTES: u64 = 8u64
 /// Fixed little-endian header size of `Ui.tooltip_add_component` request (`8` bytes).
@@ -1225,6 +1229,8 @@ pub struct SimTooltipState {
     pub active_ctx: Option<TooltipContext>
     /// Accumulated `TOOLTIP_SUPPRESS_*` mask for the active tooltip.
     pub suppress_mask: u32
+    /// Deduplicated `component_hash` values hidden via `Ui.tooltip_hide_component` for the active tooltip.
+    pub hidden_components: Vec<u64>
     /// Lines appended via `Ui.tooltip_add_line`.
     pub lines: Vec<SimTooltipHookLine>
     /// Total UTF-8 bytes across `lines`.
@@ -1256,6 +1262,7 @@ pub fn sim_tooltip_state_new() -> SimTooltipState {
     SimTooltipState {
         active_ctx: .None,
         suppress_mask: 0u32,
+        hidden_components: [],
         lines: [],
         total_line_bytes: 0u64,
         components: [],
@@ -1343,6 +1350,7 @@ pub fn copy_tooltip_lines_prefix(src: [u8], mut out: [u8]) -> i64 {
 pub fn sim_set_tooltip_context(mut st: SimState, ctx: Option<TooltipContext>) {
     st.tooltip.active_ctx = ctx
     st.tooltip.suppress_mask = 0u32
+    st.tooltip.hidden_components.clear()
     st.tooltip.lines.clear()
     st.tooltip.total_line_bytes = 0u64
     st.tooltip.components.clear()
@@ -1389,6 +1397,17 @@ priv fn sim_tooltip_suppress_locked(mut st: SimState, mask: u32) -> bool {
     let .Some(c) = st.tooltip.active_ctx else { return false }
     if c.kind != TOOLTIP_KIND_LINES { return false }
     st.tooltip.suppress_mask = st.tooltip.suppress_mask | mask
+    true
+}
+
+priv fn sim_tooltip_hide_component_locked(mut st: SimState, component_hash: u64) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+    if component_hash == 0u64 { return false }
+    let .Some(c) = st.tooltip.active_ctx else { return false }
+    if c.kind != TOOLTIP_KIND_LINES { return false }
+    if st.tooltip.hidden_components.contains(component_hash) { return true }
+    if st.tooltip.hidden_components.len() >= TOOLTIP_HIDDEN_COMPONENTS_MAX.to_u64() { return false }
+    st.tooltip.hidden_components.push(component_hash)
     true
 }
 

@@ -1903,6 +1903,17 @@ pub shareable service Ui {
     /// Suppresses vanilla tooltip sections (`TOOLTIP_SUPPRESS_*` bitmask) during `HOOK_ITEM_TOOLTIP`
     /// with `kind == TOOLTIP_KIND_LINES`. Returns `false` outside that hook or on unknown bits.
     fn tooltip_suppress(mask: u32) -> bool
+    /// Hides the vanilla tooltip lines of one registered item data component during `HOOK_ITEM_TOOLTIP`
+    /// with `kind == TOOLTIP_KIND_LINES`, applying `TooltipDisplay.withHidden` to an ephemeral copy
+    /// without mutating the `ItemStack`. `component_hash` is `xxh64("ns:path", 0)` (for example
+    /// `"minecraft:trim"`, matching `WorldRead.component_read`). Preserves line 0 (the item hover name),
+    /// `tooltip_suppress` bits, and lines added by other mods. Deduplicated and capped at
+    /// `TOOLTIP_HIDDEN_COMPONENTS_MAX` (`64`) distinct components per tooltip; repeating an already-hidden
+    /// component returns `true` without using another slot. Returns `false` outside `HOOK_ITEM_TOOLTIP`
+    /// (`TOOLTIP_KIND_LINES`), when `component_hash == 0`, when the hash is not in
+    /// `minecraft:data_component_type` (on the live host; `SimHost` records any non-zero hash), or when
+    /// the per-tooltip cap is full. Denied on `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`.
+    fn tooltip_hide_component(component_hash: u64) -> bool
     /// Appends a styled line (or inserts after the title when `TOOLTIP_STYLE_AFTER_TITLE` is set) to the
     /// active vanilla item tooltip during `HOOK_ITEM_TOOLTIP` (`TOOLTIP_KIND_LINES`). Supports legacy `§`
     /// codes and `§#RRGGBB`, or a translation key with `TOOLTIP_STYLE_TRANSLATABLE`. `rgba` is `0xRRGGBBAA`

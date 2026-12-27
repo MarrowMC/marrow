@@ -5,6 +5,8 @@ import com.marrow.hostcore.GuiGraphicsTooltipAccess;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostQueryCodec;
+import com.marrow.hostcore.Xxh64;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -35,7 +37,9 @@ import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner;
 import net.minecraft.client.gui.screens.inventory.tooltip.DefaultTooltipPositioner;
 import net.minecraft.client.gui.screens.inventory.tooltip.TooltipRenderUtil;
+import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
@@ -74,6 +78,9 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
 
     private static volatile Mc264TooltipBridge activeInstance;
+    private static volatile ComponentTypeIndex componentTypeIndex;
+
+    private record ComponentTypeIndex(int registrySize, Long2ObjectOpenHashMap<DataComponentType<?>> byHash) {}
 
     private final ToIntFunction<ItemStack> metaInterner;
     private final HostCoreRuntime runtime;
@@ -158,6 +165,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         final byte kind;
 
         int suppressMask;
+        List<DataComponentType<?>> hiddenComponents;
         final List<Component> afterTitleLines = new ArrayList<>();
         final List<Component> addedLines = new ArrayList<>();
         int totalLineBytes;
@@ -189,6 +197,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
 
         boolean isUnchanged() {
             return suppressMask == 0
+                && (hiddenComponents == null || hiddenComponents.isEmpty())
                 && afterTitleLines.isEmpty()
                 && addedLines.isEmpty()
                 && addedComponents.isEmpty()
@@ -232,6 +241,12 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         }
         resetPending = false;
         clearLock();
+        if (pendingSession != null && pendingSession.hiddenComponents != null) {
+            pendingSession.hiddenComponents.clear();
+        }
+        if (activeSession != null && activeSession.hiddenComponents != null) {
+            activeSession.hiddenComponents.clear();
+        }
         pendingSession = null;
         activeSession = null;
         activeSlot = null;
@@ -239,6 +254,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         placements.clear();
         zeroTrackers.clear();
         nameCache.clear();
+        componentTypeIndex = null;
         nextSlotTag = 1;
     }
 
@@ -611,6 +627,11 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
                 if ((session.suppressMask & HostQueryCodec.TT_SUPPRESS_LORE) != 0) {
                     eff = eff.withHidden(DataComponents.LORE, true);
                 }
+                if (session.hiddenComponents != null) {
+                    for (int i = 0; i < session.hiddenComponents.size(); i++) {
+                        eff = eff.withHidden(session.hiddenComponents.get(i), true);
+                    }
+                }
                 list = new ArrayList<>();
                 list.add(session.overrideName != null ? session.overrideName : stack.getStyledHoverName());
                 stack.addDetailsToTooltip(ctx, eff, player, flag, list::add);
@@ -981,7 +1002,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     }
 
     // -----------------------------------------------------------------------
-    // HostQueryCodec.Handler (ops 14..22)
+    // HostQueryCodec.Handler (ops 14..22, 53)
     // -----------------------------------------------------------------------
 
     @Override
@@ -996,6 +1017,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             case HostQueryCodec.OP_TOOLTIP_LOCK_SLOT -> handleLockSlot(in, out);
             case HostQueryCodec.OP_ITEM_TOOLTIP_LINES -> handleItemTooltipLines(in, out);
             case HostQueryCodec.OP_TOOLTIP_SHOW_ITEM -> handleShowItem(in, out);
+            case HostQueryCodec.OP_TOOLTIP_HIDE_COMPONENT -> handleHideComponent(in, out);
             default -> HostQueryCodec.ERR_NOT_FOUND;
         };
     }
@@ -1035,6 +1057,77 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             return 1L;
         }
         s.suppressMask |= mask;
+        out[0] = 1;
+        return 1L;
+    }
+
+    /**
+     * Resolves a registered {@link DataComponentType} from {@code xxh64("ns:path", 0)} against
+     * {@link BuiltInRegistries#DATA_COMPONENT_TYPE}, or returns {@code null} for {@code 0} or
+     * unknown hashes.
+     */
+    static DataComponentType<?> resolveComponentType(long componentHash) {
+        if (componentHash == 0L) {
+            return null;
+        }
+        int regSize = BuiltInRegistries.DATA_COMPONENT_TYPE.size();
+        ComponentTypeIndex idx = componentTypeIndex;
+        if (idx == null || idx.registrySize() != regSize) {
+            Long2ObjectOpenHashMap<DataComponentType<?>> map =
+                new Long2ObjectOpenHashMap<>(Math.max(16, regSize * 2));
+            for (Identifier id : BuiltInRegistries.DATA_COMPONENT_TYPE.keySet()) {
+                if (id == null) {
+                    continue;
+                }
+                DataComponentType<?> type = BuiltInRegistries.DATA_COMPONENT_TYPE.getValue(id);
+                if (type == null) {
+                    continue;
+                }
+                long h = Xxh64.hash(id.toString());
+                if (h != 0L && !map.containsKey(h)) {
+                    map.put(h, type);
+                }
+            }
+            idx = new ComponentTypeIndex(regSize, map);
+            componentTypeIndex = idx;
+        }
+        return idx.byHash().get(componentHash);
+    }
+
+    private long handleHideComponent(byte[] in, byte[] out) {
+        if (in == null || out == null
+            || in.length != HostQueryCodec.TOOLTIP_HIDE_COMPONENT_REQ_BYTES
+            || out.length < HostQueryCodec.TOOLTIP_HIDE_COMPONENT_REPLY_BYTES) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        TooltipSession s = activeSession;
+        long componentHash = le64(in, 0);
+        if (s == null || s.kind != HostQueryCodec.TT_KIND_LINES || componentHash == 0L) {
+            out[0] = 0;
+            return 1L;
+        }
+        DataComponentType<?> type = resolveComponentType(componentHash);
+        if (type == null) {
+            out[0] = 0;
+            return 1L;
+        }
+        List<DataComponentType<?>> hidden = s.hiddenComponents;
+        if (hidden != null) {
+            for (int i = 0; i < hidden.size(); i++) {
+                if (hidden.get(i) == type) {
+                    out[0] = 1;
+                    return 1L;
+                }
+            }
+            if (hidden.size() >= HostQueryCodec.TOOLTIP_HIDDEN_COMPONENTS_MAX) {
+                out[0] = 0;
+                return 1L;
+            }
+        } else {
+            hidden = new ArrayList<>(4);
+            s.hiddenComponents = hidden;
+        }
+        hidden.add(type);
         out[0] = 1;
         return 1L;
     }

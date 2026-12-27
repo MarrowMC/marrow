@@ -9974,6 +9974,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ContainerScreen.reset();
         Mc264HudPhases.reset();
         Mc264ItemTooltips.reset();
+        if (ad.tooltipBridge != null) {
+            ad.tooltipBridge.reset();
+        }
         Mc264DebugScreen.onDisconnect();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
@@ -10560,6 +10563,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ContainerScreen.reset();
         Mc264HudPhases.reset();
         Mc264ItemTooltips.reset();
+        if (ad.tooltipBridge != null) {
+            ad.tooltipBridge.reset();
+        }
         Mc264DebugScreen.onDisconnect();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
@@ -10741,6 +10747,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ScreenText.reset();
         Mc264ContainerScreen.reset();
         Mc264ItemTooltips.reset();
+        if (ad.tooltipBridge != null) {
+            ad.tooltipBridge.reset();
+        }
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
         ad.releaseClientMenuSlotMeta();

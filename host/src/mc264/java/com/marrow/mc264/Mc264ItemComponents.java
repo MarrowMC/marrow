@@ -180,7 +180,7 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
         this.clientMenuMetaSupplier = clientMenuMetaSupplier;
     }
 
-    /** Installs or clears the client-only tooltip {@link HostQueryCodec.Handler} (ops 14..22). */
+    /** Installs or clears the client-only tooltip {@link HostQueryCodec.Handler} (ops 14..22, 53). */
     void setClientTooltipHandler(HostQueryCodec.Handler handler) {
         this.clientTooltipHandler = handler;
     }
@@ -268,7 +268,8 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
                  HostQueryCodec.OP_TOOLTIP_PLACED_RECT,
                  HostQueryCodec.OP_TOOLTIP_LOCK_SLOT,
                  HostQueryCodec.OP_ITEM_TOOLTIP_LINES,
-                 HostQueryCodec.OP_TOOLTIP_SHOW_ITEM -> {
+                 HostQueryCodec.OP_TOOLTIP_SHOW_ITEM,
+                 HostQueryCodec.OP_TOOLTIP_HIDE_COMPONENT -> {
                 HostQueryCodec.Handler h = this.clientTooltipHandler;
                 yield h != null ? h.handle(op, in, out) : HostQueryCodec.ERR_NOT_FOUND;
             }

@@ -244,7 +244,73 @@ public final class Mc264TooltipBridgeTest {
             runScoreboardChecks(ct);
             runClientOptionChecks(ct);
             runPlayerSkinChecks(ct);
+            runTooltipHideComponentPureChecks();
             return checks;
+        }
+
+        private static void runTooltipHideComponentPureChecks() {
+            int op = HostQueryCodec.OP_TOOLTIP_HIDE_COMPONENT;
+            checkEq(53, op, "i1248: OP_TOOLTIP_HIDE_COMPONENT == 53");
+            checkEq(8, HostQueryCodec.TOOLTIP_HIDE_COMPONENT_REQ_BYTES, "i1248: req == 8");
+            checkEq(1, HostQueryCodec.TOOLTIP_HIDE_COMPONENT_REPLY_BYTES, "i1248: reply == 1");
+            checkEq(64, HostQueryCodec.TOOLTIP_HIDDEN_COMPONENTS_MAX, "i1248: max == 64");
+            check(classHandleSwitchesOn("com/marrow/mc264/Mc264ItemComponents.class", op),
+                "i1248: Mc264ItemComponents.handle switches on OP_TOOLTIP_HIDE_COMPONENT (53)");
+            check(classHandleSwitchesOn("com/marrow/mc264/Mc264TooltipBridge.class", op),
+                "i1248: Mc264TooltipBridge.handle switches on OP_TOOLTIP_HIDE_COMPONENT (53)");
+            // Verify Mc264TooltipBridge uses zero java.lang.reflect.* references.
+            try (var in = Mc264TooltipBridgeTest.class.getClassLoader()
+                    .getResourceAsStream("com/marrow/mc264/Mc264TooltipBridge.class")) {
+                check(in != null, "i1248: Mc264TooltipBridge.class readable");
+                var cm = java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+                boolean usesReflect = false;
+                for (var pe : cm.constantPool()) {
+                    if (pe instanceof java.lang.classfile.constantpool.ClassEntry ce
+                        && ce.asInternalName().startsWith("java/lang/reflect/")) {
+                        usesReflect = true;
+                    }
+                }
+                check(!usesReflect, "i1248: Mc264TooltipBridge has zero reflection");
+            } catch (java.io.IOException ex) {
+                throw new AssertionError("FAIL: i1248 classfile read", ex);
+            }
+        }
+
+        private static boolean classHandleSwitchesOn(String resource, int targetCase) {
+            try (var in = Mc264TooltipBridgeTest.class.getClassLoader().getResourceAsStream(resource)) {
+                if (in == null) {
+                    return false;
+                }
+                var cm = java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+                for (var mm : cm.methods()) {
+                    if (!"handle".equals(mm.methodName().stringValue())
+                        || !"(I[B[B)J".equals(mm.methodType().stringValue())) {
+                        continue;
+                    }
+                    var codeOpt = mm.code();
+                    if (codeOpt.isEmpty()) {
+                        continue;
+                    }
+                    for (var el : codeOpt.get()) {
+                        if (el instanceof java.lang.classfile.instruction.LookupSwitchInstruction ls) {
+                            for (var c : ls.cases()) {
+                                if (c.caseValue() == targetCase) {
+                                    return true;
+                                }
+                            }
+                        } else if (el instanceof java.lang.classfile.instruction.TableSwitchInstruction ts) {
+                            for (var c : ts.cases()) {
+                                if (c.caseValue() == targetCase) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                return false;
+            } catch (java.io.IOException ex) {
+                throw new AssertionError("FAIL: reading " + resource, ex);
+            }
         }
 
         private static void runDeltaTrackerChecks(Mc264ClientText ct) {
@@ -1125,6 +1191,10 @@ public final class Mc264TooltipBridgeTest {
             // 8. Issue #1179: Ui.client_text styled run encoding, truncation, and item/menu reads.
             runStyledClientTextChecks();
 
+            // 9. Issue #1248: Ui.tooltip_hide_component hides one registered DataComponentType
+            // ephemerally via TooltipDisplay.withHidden without mutating the ItemStack.
+            runTooltipHideComponentChecks(tmp.resolve("hide-comp"), regs, resolver);
+
             return checks;
         }
 
@@ -1505,6 +1575,345 @@ public final class Mc264TooltipBridgeTest {
                     Mc264TooltipBridge.onScreenExtractExit();
                 }
                 checkEq(0, bridge.screenExtractDepth(), "i807: depth 0 after outer exit");
+                bridge.reset();
+            } finally {
+                rt.shutdown();
+            }
+        }
+
+        private static byte[] packU64(long v) {
+            return ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(v).array();
+        }
+
+        private static byte[] packU32(int v) {
+            return ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array();
+        }
+
+        private static List<String> lineStrings(List<Component> lines) {
+            List<String> out = new ArrayList<>(lines.size());
+            for (Component c : lines) {
+                out.add(c.getString());
+            }
+            return out;
+        }
+
+        private static void runTooltipHideComponentChecks(
+            Path dir,
+            HolderLookup.Provider regs,
+            java.util.function.LongFunction<Item> resolver
+        ) throws Exception {
+            Files.createDirectories(dir);
+            int op = HostQueryCodec.OP_TOOLTIP_HIDE_COMPONENT;
+            long trimHash = Xxh64.hash("minecraft:trim");
+            long enchHash = Xxh64.hash("minecraft:enchantments");
+            long attrHash = Xxh64.hash("minecraft:attribute_modifiers");
+            long dispHash = Xxh64.hash("minecraft:tooltip_display");
+            long customNameHash = Xxh64.hash("minecraft:custom_name");
+            long itemNameHash = Xxh64.hash("minecraft:item_name");
+            long unknownHash = Xxh64.hash("minecraft:does_not_exist_1248");
+
+            // Registry resolution via xxh64("ns:path", 0).
+            check(Mc264TooltipBridge.resolveComponentType(0L) == null, "i1248: resolve 0 -> null");
+            checkEq(DataComponents.TRIM, Mc264TooltipBridge.resolveComponentType(trimHash), "i1248: resolve trim");
+            checkEq(DataComponents.ENCHANTMENTS, Mc264TooltipBridge.resolveComponentType(enchHash), "i1248: resolve enchantments");
+            checkEq(DataComponents.ATTRIBUTE_MODIFIERS, Mc264TooltipBridge.resolveComponentType(attrHash), "i1248: resolve attribute_modifiers");
+            checkEq(DataComponents.TOOLTIP_DISPLAY, Mc264TooltipBridge.resolveComponentType(dispHash), "i1248: resolve tooltip_display");
+            checkEq(DataComponents.CUSTOM_NAME, Mc264TooltipBridge.resolveComponentType(customNameHash), "i1248: resolve custom_name");
+            checkEq(DataComponents.ITEM_NAME, Mc264TooltipBridge.resolveComponentType(itemNameHash), "i1248: resolve item_name");
+            check(Mc264TooltipBridge.resolveComponentType(unknownHash) == null, "i1248: resolve unknown -> null");
+
+            StubTooltipBackend be = new StubTooltipBackend(NativeBackend.create());
+            HostCoreRuntime rt = new HostCoreRuntime(be, dir, HostAbi.MC_26_4_1, true, false, false);
+            check(rt.init(0L), "i1248: runtime init");
+            try {
+                OffHeapRegion fr = rt.hostFrame();
+                fr.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostAbi.HOOK_ITEM_TOOLTIP);
+                rt.syncHooksMask();
+
+                Mc264StackSerializer ser = new Mc264StackSerializer(() -> regs, resolver, rt.diagnostics());
+                java.util.function.ToIntFunction<ItemStack> interner = st -> rt.componentBridge().internStack(st, ser);
+                Mc264ItemComponents ic = new Mc264ItemComponents(
+                    rt, ser, () -> regs, resolver, interner, id -> null, null, null
+                );
+
+                // Dedicated-server shape (no clientTooltipHandler installed) returns ERR_NOT_FOUND.
+                byte[] out = new byte[1];
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ic.handle(op, packU64(trimHash), out),
+                    "i1248: no client tooltip handler -> ERR_NOT_FOUND");
+
+                Mc264TooltipBridge bridge = new Mc264TooltipBridge(interner, rt, ic);
+                bridge.install();
+
+                // Malformed buffers and calls outside HOOK_ITEM_TOOLTIP.
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, bridge.handle(op, null, out), "i1248: null in");
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, bridge.handle(op, packU64(trimHash), null), "i1248: null out");
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ic.handle(op, new byte[0], out), "i1248: 0B in");
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ic.handle(op, new byte[7], out), "i1248: 7B in");
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ic.handle(op, new byte[9], out), "i1248: 9B in");
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ic.handle(op, packU64(trimHash), new byte[0]), "i1248: 0B out");
+                out[0] = 1;
+                checkEq(1L, ic.handle(op, packU64(trimHash), out), "i1248: outside hook len");
+                checkEq((byte) 0, out[0], "i1248: outside hook -> false");
+                out[0] = 1;
+                checkEq(1L, ic.handle(op, packU64(0L), out), "i1248: zero outside hook len");
+                checkEq((byte) 0, out[0], "i1248: zero outside hook -> false");
+
+                // Real trimmed, enchanted, lored iron chestplate on 26.4.1.
+                var gold = regs.lookupOrThrow(net.minecraft.core.registries.Registries.TRIM_MATERIAL)
+                    .getOrThrow(net.minecraft.world.item.equipment.trim.TrimMaterials.GOLD);
+                var coast = regs.lookupOrThrow(net.minecraft.core.registries.Registries.TRIM_PATTERN)
+                    .getOrThrow(net.minecraft.world.item.equipment.trim.TrimPatterns.COAST);
+                var trim = new net.minecraft.world.item.equipment.trim.ArmorTrim(gold, coast);
+                var prot = regs.lookupOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT)
+                    .getOrThrow(net.minecraft.world.item.enchantment.Enchantments.PROTECTION);
+                // Bind empty tags on the standalone VanillaRegistries Holder.Reference so
+                // Enchantment.getFullname's curse-tag check works outside a live server reload.
+                java.lang.reflect.Method bindTags =
+                    net.minecraft.core.Holder.Reference.class.getDeclaredMethod("bindTags", java.util.Collection.class);
+                bindTags.setAccessible(true);
+                bindTags.invoke(prot, List.of());
+
+                ItemStack chest = new ItemStack(Items.IRON_CHESTPLATE, 1);
+                chest.set(DataComponents.TRIM, trim);
+                chest.enchant(prot, 4);
+                chest.set(DataComponents.LORE, new net.minecraft.world.item.component.ItemLore(
+                    List.of(Component.literal("Lore line 1248"))));
+                var origDisplay = chest.get(DataComponents.TOOLTIP_DISPLAY);
+                ItemStack beforeCopy = chest.copy();
+
+                Item.TooltipContext ttCtx = Item.TooltipContext.EMPTY;
+                List<Component> trimOnlyComps = new ArrayList<>();
+                trim.addToTooltip(ttCtx, trimOnlyComps::add, TooltipFlag.Default.NORMAL, chest);
+                List<String> trimOnly = lineStrings(trimOnlyComps);
+                checkEq(3, trimOnly.size(), "i1248: vanilla armor trim emits 3 lines");
+                String enchLine = net.minecraft.world.item.enchantment.Enchantment.getFullname(prot, 4).getString();
+
+                List<String> baseline = lineStrings(chest.getTooltipLines(ttCtx, null, TooltipFlag.Default.NORMAL));
+                for (String tl : trimOnly) {
+                    check(baseline.contains(tl), "i1248: baseline contains trim line: " + tl);
+                }
+                check(baseline.contains(enchLine), "i1248: baseline contains enchantment line: " + enchLine);
+                check(baseline.contains("Lore line 1248"), "i1248: baseline contains lore line");
+
+                Mc264TooltipBridge.onScreenExtractHead(null, null);
+                try {
+                    // 9a. Hide minecraft:trim, verify dedup, zero/unknown rejection, other mod lines preserved, and non-mutation.
+                    be.onDispatch = hookBit -> {
+                        if (hookBit != HostAbi.HOOK_ITEM_TOOLTIP) {
+                            return 0;
+                        }
+                        byte[] r = new byte[1];
+                        checkEq(1L, ic.handle(op, packU64(trimHash), r), "i1248a: hide trim len");
+                        checkEq((byte) 1, r[0], "i1248a: hide trim -> true");
+                        r[0] = 0;
+                        checkEq(1L, ic.handle(op, packU64(trimHash), r), "i1248a: dup trim len");
+                        checkEq((byte) 1, r[0], "i1248a: dup trim -> true");
+                        checkEq(1L, ic.handle(op, packU64(0L), r), "i1248a: zero len");
+                        checkEq((byte) 0, r[0], "i1248a: zero -> false");
+                        r[0] = 1;
+                        checkEq(1L, ic.handle(op, packU64(unknownHash), r), "i1248a: unknown len");
+                        checkEq((byte) 0, r[0], "i1248a: unknown -> false");
+                        checkEq(1L, ic.handle(HostQueryCodec.OP_TOOLTIP_ADD_LINE,
+                            packAddLine("Trim: Coast (Gold)", 0xFFAA00FF, HostQueryCodec.TT_LINE_AFTER_TITLE), r),
+                            "i1248a: add replacement len");
+                        checkEq((byte) 1, r[0], "i1248a: add replacement -> true");
+                        checkEq(1L, ic.handle(HostQueryCodec.OP_TOOLTIP_ADD_LINE,
+                            packAddLine("Other mod line", 0xAAAAAAFF, 0), r),
+                            "i1248a: add other mod line len");
+                        checkEq((byte) 1, r[0], "i1248a: add other mod line -> true");
+                        return 1;
+                    };
+                    List<Component> noTrimComps = bridge.dispatchTooltipLines(
+                        chest, ttCtx, null, TooltipFlag.Default.NORMAL, 0);
+                    check(noTrimComps != null, "i1248a: returned modified lines");
+                    List<String> noTrim = lineStrings(noTrimComps);
+                    checkEq(baseline.get(0), noTrim.get(0), "i1248a: title preserved");
+                    checkEq("Trim: Coast (Gold)", noTrim.get(1), "i1248a: after-title replacement line");
+                    checkEq("Other mod line", noTrim.get(noTrim.size() - 1), "i1248a: other mod line preserved");
+                    for (String tl : trimOnly) {
+                        check(!noTrim.contains(tl), "i1248a: trim line hidden: " + tl);
+                    }
+                    check(noTrim.contains(enchLine), "i1248a: enchantment preserved");
+                    check(noTrim.contains("Lore line 1248"), "i1248a: lore preserved");
+                    checkEq(baseline.size() - trimOnly.size() + 2, noTrim.size(), "i1248a: exact line count");
+                    check(ItemStack.matches(beforeCopy, chest), "i1248a: ItemStack not mutated");
+                    checkEq(origDisplay, chest.get(DataComponents.TOOLTIP_DISPLAY), "i1248a: TOOLTIP_DISPLAY untouched");
+                    checkEq(trim, chest.get(DataComponents.TRIM), "i1248a: TRIM untouched");
+                    checkEq(baseline, lineStrings(chest.getTooltipLines(ttCtx, null, TooltipFlag.Default.NORMAL)),
+                        "i1248a: vanilla getTooltipLines still matches baseline");
+
+                    // 9b. Per-tooltip reset: next tooltip requesting only unknown/0 returns null (unchanged).
+                    be.onDispatch = hookBit -> {
+                        byte[] r = new byte[] { 1 };
+                        checkEq(1L, ic.handle(op, packU64(unknownHash), r), "i1248b: unknown len");
+                        checkEq((byte) 0, r[0], "i1248b: unknown -> false");
+                        r[0] = 1;
+                        checkEq(1L, ic.handle(op, packU64(0L), r), "i1248b: zero len");
+                        checkEq((byte) 0, r[0], "i1248b: zero -> false");
+                        return 1;
+                    };
+                    check(bridge.dispatchTooltipLines(chest, ttCtx, null, TooltipFlag.Default.NORMAL, 0) == null,
+                        "i1248b: previous hidden component did not leak and unknown-only is unchanged");
+
+                    // 9c. Hide minecraft:enchantments + coexist with tooltip_suppress (LORE | IMAGE).
+                    be.onDispatch = hookBit -> {
+                        byte[] r = new byte[1];
+                        checkEq(1L, ic.handle(op, packU64(enchHash), r), "i1248c: hide ench len");
+                        checkEq((byte) 1, r[0], "i1248c: hide ench -> true");
+                        checkEq(1L, ic.handle(HostQueryCodec.OP_TOOLTIP_SUPPRESS,
+                            packU32(HostQueryCodec.TT_SUPPRESS_LORE | HostQueryCodec.TT_SUPPRESS_IMAGE), r),
+                            "i1248c: suppress len");
+                        checkEq((byte) 1, r[0], "i1248c: suppress -> true");
+                        return 1;
+                    };
+                    List<Component> noEnchLoreComps = bridge.dispatchTooltipLines(
+                        chest, ttCtx, null, TooltipFlag.Default.NORMAL, 0);
+                    check(noEnchLoreComps != null, "i1248c: returned modified lines");
+                    List<String> noEnchLore = lineStrings(noEnchLoreComps);
+                    check(!noEnchLore.contains(enchLine), "i1248c: enchantment hidden");
+                    check(!noEnchLore.contains("Lore line 1248"), "i1248c: lore hidden via tooltip_suppress");
+                    for (String tl : trimOnly) {
+                        check(noEnchLore.contains(tl), "i1248c: trim restored and visible: " + tl);
+                    }
+                    checkEq(Optional.empty(), Mc264TooltipBridge.onGetTooltipImage(chest),
+                        "i1248c: TT_SUPPRESS_IMAGE preserved");
+                    check(ItemStack.matches(beforeCopy, chest), "i1248c: ItemStack not mutated");
+
+                    // 9d. Pre-existing DataComponents.TOOLTIP_DISPLAY is merged ephemerally and never mutated.
+                    ItemStack preHidden = chest.copy();
+                    var customDisp = net.minecraft.world.item.component.TooltipDisplay.DEFAULT
+                        .withHidden(DataComponents.LORE, true);
+                    preHidden.set(DataComponents.TOOLTIP_DISPLAY, customDisp);
+                    be.onDispatch = hookBit -> {
+                        byte[] r = new byte[1];
+                        checkEq(1L, ic.handle(op, packU64(trimHash), r), "i1248d: hide trim len");
+                        checkEq((byte) 1, r[0], "i1248d: hide trim -> true");
+                        return 1;
+                    };
+                    List<String> merged = lineStrings(bridge.dispatchTooltipLines(
+                        preHidden, ttCtx, null, TooltipFlag.Default.NORMAL, 0));
+                    check(!merged.contains("Lore line 1248"), "i1248d: stack-hidden lore stays hidden");
+                    for (String tl : trimOnly) {
+                        check(!merged.contains(tl), "i1248d: hook-hidden trim hidden: " + tl);
+                    }
+                    check(merged.contains(enchLine), "i1248d: enchantment stays visible");
+                    checkEq(customDisp, preHidden.get(DataComponents.TOOLTIP_DISPLAY),
+                        "i1248d: pre-existing TOOLTIP_DISPLAY untouched");
+                    checkEq(1, preHidden.get(DataComponents.TOOLTIP_DISPLAY).hiddenComponents().size(),
+                        "i1248d: pre-existing hiddenComponents size stays 1");
+                    check(!preHidden.get(DataComponents.TOOLTIP_DISPLAY).hiddenComponents().contains(DataComponents.TRIM),
+                        "i1248d: TRIM not leaked into stack TOOLTIP_DISPLAY");
+
+                    // 9e. Safe with tooltip_display, custom_name, and item_name (title and details stay intact).
+                    ItemStack named = chest.copy();
+                    named.set(DataComponents.CUSTOM_NAME, Component.literal("Hero Plate"));
+                    ItemStack namedBefore = named.copy();
+                    List<String> namedBase = lineStrings(named.getTooltipLines(ttCtx, null, TooltipFlag.Default.NORMAL));
+                    be.onDispatch = hookBit -> {
+                        byte[] r = new byte[1];
+                        checkEq(1L, ic.handle(op, packU64(dispHash), r), "i1248e: tooltip_display len");
+                        checkEq((byte) 1, r[0], "i1248e: tooltip_display -> true");
+                        checkEq(1L, ic.handle(op, packU64(customNameHash), r), "i1248e: custom_name len");
+                        checkEq((byte) 1, r[0], "i1248e: custom_name -> true");
+                        checkEq(1L, ic.handle(op, packU64(itemNameHash), r), "i1248e: item_name len");
+                        checkEq((byte) 1, r[0], "i1248e: item_name -> true");
+                        return 1;
+                    };
+                    List<String> namedOut = lineStrings(bridge.dispatchTooltipLines(
+                        named, ttCtx, null, TooltipFlag.Default.NORMAL, 0));
+                    checkEq("Hero Plate", namedOut.get(0), "i1248e: custom name preserved");
+                    checkEq(namedBase, namedOut, "i1248e: lines unchanged and no crash");
+                    check(ItemStack.matches(namedBefore, named), "i1248e: named stack not mutated");
+
+                    // 9f. Bounded at TOOLTIP_HIDDEN_COMPONENTS_MAX (64), dedup at cap returns true, unknown uses no slot.
+                    List<Long> first64 = new ArrayList<>();
+                    for (Identifier id : BuiltInRegistries.DATA_COMPONENT_TYPE.keySet()) {
+                        long h = Xxh64.hash(id.toString());
+                        if (h != 0L && h != trimHash && !first64.contains(h)) {
+                            first64.add(h);
+                            if (first64.size() == HostQueryCodec.TOOLTIP_HIDDEN_COMPONENTS_MAX) {
+                                break;
+                            }
+                        }
+                    }
+                    checkEq(HostQueryCodec.TOOLTIP_HIDDEN_COMPONENTS_MAX, first64.size(),
+                        "i1248f: registry has at least 64 non-trim components");
+                    be.onDispatch = hookBit -> {
+                        byte[] r = new byte[1];
+                        checkEq(1L, ic.handle(op, packU64(unknownHash), r), "i1248f: unknown len");
+                        checkEq((byte) 0, r[0], "i1248f: unknown -> false");
+                        checkEq(1L, ic.handle(op, packU64(0L), r), "i1248f: zero len");
+                        checkEq((byte) 0, r[0], "i1248f: zero -> false");
+                        for (int i = 0; i < first64.size(); i++) {
+                            r[0] = 0;
+                            checkEq(1L, ic.handle(op, packU64(first64.get(i)), r), "i1248f: slot " + i + " len");
+                            checkEq((byte) 1, r[0], "i1248f: slot " + i + " accepted");
+                        }
+                        // Duplicate of an already-hidden component still returns true at cap.
+                        r[0] = 0;
+                        checkEq(1L, ic.handle(op, packU64(first64.get(0)), r), "i1248f: dup at cap len");
+                        checkEq((byte) 1, r[0], "i1248f: dup at cap -> true");
+                        // 65th distinct component (minecraft:trim) is rejected.
+                        r[0] = 1;
+                        checkEq(1L, ic.handle(op, packU64(trimHash), r), "i1248f: 65th len");
+                        checkEq((byte) 0, r[0], "i1248f: 65th -> false");
+                        return 1;
+                    };
+                    List<String> cappedOut = lineStrings(bridge.dispatchTooltipLines(
+                        chest, ttCtx, null, TooltipFlag.Default.NORMAL, 0));
+                    for (String tl : trimOnly) {
+                        check(cappedOut.contains(tl), "i1248f: rejected 65th trim stays visible: " + tl);
+                    }
+
+                    // 9g. Coexistence with TT_SUPPRESS_ALL and cap reset on next tooltip.
+                    be.onDispatch = hookBit -> {
+                        byte[] r = new byte[1];
+                        checkEq(1L, ic.handle(op, packU64(trimHash), r), "i1248g: trim after cap reset len");
+                        checkEq((byte) 1, r[0], "i1248g: trim after cap reset -> true");
+                        checkEq(1L, ic.handle(HostQueryCodec.OP_TOOLTIP_SUPPRESS,
+                            packU32(HostQueryCodec.TT_SUPPRESS_ALL), r), "i1248g: suppress all len");
+                        checkEq((byte) 1, r[0], "i1248g: suppress all -> true");
+                        return 1;
+                    };
+                    List<Component> allSup = bridge.dispatchTooltipLines(
+                        chest, ttCtx, null, TooltipFlag.Default.NORMAL, 0);
+                    check(allSup != null && allSup.isEmpty(), "i1248g: TT_SUPPRESS_ALL returns empty list");
+                    checkEq(Optional.empty(), Mc264TooltipBridge.onGetTooltipImage(chest),
+                        "i1248g: TT_SUPPRESS_ALL hides tooltip image");
+
+                    // 9h. Stack with hideTooltip=true (non-creative) stays hidden when hiding a component.
+                    ItemStack hideAll = chest.copy();
+                    hideAll.set(DataComponents.TOOLTIP_DISPLAY,
+                        new net.minecraft.world.item.component.TooltipDisplay(
+                            true, true, it.unimi.dsi.fastutil.objects.ReferenceSortedSets.emptySet()));
+                    be.onDispatch = hookBit -> {
+                        byte[] r = new byte[1];
+                        checkEq(1L, ic.handle(op, packU64(trimHash), r), "i1248h: hide trim len");
+                        checkEq((byte) 1, r[0], "i1248h: hide trim -> true");
+                        return 1;
+                    };
+                    List<Component> hiddenAllOut = bridge.dispatchTooltipLines(
+                        hideAll, ttCtx, null, TooltipFlag.Default.NORMAL, 0);
+                    check(hiddenAllOut != null && hiddenAllOut.isEmpty(), "i1248h: hideTooltip=true stays empty");
+
+                    // 9i. reset() clears active session, hidden components, and cached index cleanly.
+                    be.onDispatch = hookBit -> {
+                        byte[] r = new byte[1];
+                        checkEq(1L, ic.handle(op, packU64(trimHash), r), "i1248i: hide trim before reset len");
+                        checkEq((byte) 1, r[0], "i1248i: hide trim before reset -> true");
+                        bridge.reset();
+                        r[0] = 1;
+                        checkEq(1L, ic.handle(op, packU64(enchHash), r), "i1248i: hide after reset len");
+                        checkEq((byte) 0, r[0], "i1248i: hide after reset -> false");
+                        return 1;
+                    };
+                    check(bridge.dispatchTooltipLines(chest, ttCtx, null, TooltipFlag.Default.NORMAL, 0) == null,
+                        "i1248i: reset cleared active session hiddenComponents");
+                    checkEq(DataComponents.TRIM, Mc264TooltipBridge.resolveComponentType(trimHash),
+                        "i1248i: index rebuilds cleanly after reset");
+                } finally {
+                    Mc264TooltipBridge.onScreenExtractExit();
+                }
                 bridge.reset();
             } finally {
                 rt.shutdown();

@@ -9574,6 +9574,7 @@ priv fn svc_dispatch_decoded(
             || op == marrow.OP_UI_HOVERED_TOOLTIP
             || op == marrow.OP_UI_ADD_TOOLTIP_LINE
             || (op >= marrow.OP_UI_TOOLTIP_CONTEXT && op <= marrow.OP_UI_TOOLTIP_SHOW_ITEM)
+            || op == marrow.OP_UI_TOOLTIP_HIDE_COMPONENT
             || (op >= marrow.OP_UI_MENU_SLOT_META_EX && op <= marrow.OP_UI_MENU_ITEM_CREATIVE_ORDER)
             || (op >= marrow.OP_UI_CREATIVE_TAB_STACKS && op <= marrow.OP_UI_MENU_SELECTABLE_RECIPES)
             || is_ui_screen_meta_op(op)
@@ -9633,7 +9634,9 @@ priv fn svc_dispatch_decoded(
                 || op == marrow.OP_UI_COMPONENT_INTERN_CLIENT
             {
                 svc_ui_item_comp(bh, op, in_bytes, out_ptr, out_cap)
-            } else if op >= marrow.OP_UI_TOOLTIP_CONTEXT && op <= marrow.OP_UI_TOOLTIP_SHOW_ITEM {
+            } else if (op >= marrow.OP_UI_TOOLTIP_CONTEXT && op <= marrow.OP_UI_TOOLTIP_SHOW_ITEM)
+                || op == marrow.OP_UI_TOOLTIP_HIDE_COMPONENT
+            {
                 svc_ui_tooltip(bh, mod_slot, op, in_bytes, out_ptr, out_cap)
             } else if (op >= marrow.OP_UI_MENU_SLOT_META_EX && op <= marrow.OP_UI_MENU_ITEM_CREATIVE_ORDER)
                 || (op >= marrow.OP_UI_CREATIVE_TAB_STACKS && op <= marrow.OP_UI_MENU_SELECTABLE_RECIPES)

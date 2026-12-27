@@ -4354,6 +4354,12 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         wire.put_u32_le(mut req, 0u64, mask)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_TOOLTIP_SUPPRESS, req)
     }
+    fn tooltip_hide_component(component_hash: u64) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) || component_hash == 0u64 { return false }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, component_hash)
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_TOOLTIP_HIDE_COMPONENT, req)
+    }
     fn tooltip_add_line(text: str, rgba: u32, flags: u8) -> bool {
         bmod_call_tooltip_text(ctx, OP_UI_TOOLTIP_ADD_LINE, text, rgba, flags, TOOLTIP_HOOK_MAX_LINE_BYTES, TOOLTIP_HOOK_LINE_FLAG_MASK, true)
     }

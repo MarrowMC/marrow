@@ -1,7 +1,7 @@
 namespace runtime
 
 // Synchronous FFM host-query bridge for:
-//   - `HOOK_ITEM_TOOLTIP` client-only `Ui` opcodes (`0x054F..0x0557`, `HQ 14..22`)
+//   - `HOOK_ITEM_TOOLTIP` client-only `Ui` opcodes (`0x054F..0x0557`, `0x0591`; `HQ 14..22`, `HQ 53`)
 //   - Server-authoritative bundle-style slot stacking on `HOOK_ITEM_ACTION` (`0x083E..0x083F`, `HQ 23..24`)
 //
 // Reuses `marrow.ctl.host_query_fn` (`sys.SysC.msys_host_query_call*`) with zero
@@ -29,6 +29,8 @@ pub const HQ_TOOLTIP_SHOW_ITEM: u32 = 22u32
 pub const HQ_ITEM_STACK_CLICK_CONTEXT: u32 = 23u32
 /// Synchronous host-query opcode: stage (32 bytes) or clear (0 bytes) `ItemStackClickResult`.
 pub const HQ_ITEM_STACK_CLICK_SET_RESULT: u32 = 24u32
+/// Synchronous host-query opcode: hide one registered item data component's vanilla lines in the active tooltip.
+pub const HQ_TOOLTIP_HIDE_COMPONENT: u32 = 53u32
 
 priv fn rt_set_in_item_tooltip(active: bool) needs { sys.SysC, RtC } {
     let bh: u64 = bridge_handle()
@@ -141,6 +143,15 @@ priv fn svc_ui_tooltip(
             return svc_reply_bool(out_ptr, out_cap, false)
         }
         return svc_reply_bool(out_ptr, out_cap, rt_tooltip_call_bool(HQ_TOOLTIP_SUPPRESS, in_bytes))
+    }
+    if op == marrow.OP_UI_TOOLTIP_HIDE_COMPONENT {
+        if in_bytes.len() != marrow.TOOLTIP_HIDE_COMPONENT_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let component_hash: u64 = wire.get_u64_le(in_bytes, 0u64)
+        if !in_tt || component_hash == 0u64 {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        return svc_reply_bool(out_ptr, out_cap, rt_tooltip_call_bool(HQ_TOOLTIP_HIDE_COMPONENT, in_bytes))
     }
     if op == marrow.OP_UI_TOOLTIP_ADD_LINE || op == marrow.OP_UI_TOOLTIP_SET_NAME {
         if in_bytes.len() < marrow.TOOLTIP_TEXT_REQ_HDR_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }

@@ -1162,6 +1162,15 @@ priv fn mock_dispatch(
             wire.put_f32_le(mut out, 13u64, 0.75f32)
             mock_finish(lm, 17u64)
         },
+        0x0591u32 => {
+            if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let ch: u64 = wire.get_u64_le(in_bytes, 0u64)
+            if ctx.mod_slot == 106u32 { return abi_vtable.SVC_ERR_DENIED }
+            if ctx.mod_slot == 107u32 { return mock_finish(lm, 0u64) }
+            let _ = encode_bool_resp(mut out, ch == std.hash.xxh64("minecraft:trim", 0u64))
+            mock_finish(lm, 1u64)
+        },
         0x0590u32 => {
             if in_bytes.len() != UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -9061,6 +9070,44 @@ test "issue_1252_bmod_world_spawn_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } { assert WorldRead.world_spawn() is .None }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } { assert WorldRead.world_spawn() is .None }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1248_bmod_tooltip_hide_component_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let base: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let trim_h: u64 = std.hash.xxh64("minecraft:trim", 0u64)
+    let other_h: u64 = std.hash.xxh64("minecraft:unknown_1248", 0u64)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(base) } {
+            assert Ui.tooltip_hide_component(trim_h)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_TOOLTIP_HIDE_COMPONENT)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == TOOLTIP_HIDE_COMPONENT_REQ_WIRE_BYTES
+            assert wire.get_u64_le(req.view_of(), 0u64) == trim_h
+
+            assert !Ui.tooltip_hide_component(other_h)
+            // Zero hash short-circuits without crossing the vtable.
+            let before_zero: u64 = mock_call_count(s)
+            assert !Ui.tooltip_hide_component(0u64)
+            assert mock_call_count(s) == before_zero
+        }
+        let c106: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 106u32, granted_caps: base.granted_caps }
+        let c107: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 107u32, granted_caps: base.granted_caps }
+        provide { marrow.Ui = BmodUiLayer(c106) } { assert !Ui.tooltip_hide_component(trim_h) }
+        provide { marrow.Ui = BmodUiLayer(c107) } { assert !Ui.tooltip_hide_component(trim_h) }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_UI_TOOLTIP_HIDE_COMPONENT && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.tooltip_hide_component(trim_h) }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.tooltip_hide_component(trim_h) }
         assert mock_call_count(s) == before_no
     }
 }

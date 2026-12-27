@@ -254,3 +254,91 @@ test "tooltip_and_stack_click_sim_host_semantics" {
         assert !WorldWrite.item_stack_click_set_result(0x3333u64, 4u32, 1u32, 0u64, 0u32, 0u32)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn tt_hide_comp_req_roundtrip_zero_alloc(h: u64) -> u64 {
+    let buf: [u8; 8] = [0u8; 8]
+    wire.put_u64_le(mut buf, 0u64, h)
+    wire.get_u64_le(buf, 0u64)
+}
+
+test "issue_1248_tooltip_hide_component_sim_host_semantics" {
+    assert TOOLTIP_HIDDEN_COMPONENTS_MAX == 64u32
+    assert TOOLTIP_HIDE_COMPONENT_REQ_WIRE_BYTES == 8u64
+    let trim_h: u64 = std.hash.xxh64("minecraft:trim", 0u64)
+    let ench_h: u64 = std.hash.xxh64("minecraft:enchantments", 0u64)
+    assert trim_h != 0u64 && ench_h != 0u64 && trim_h != ench_h
+    assert tt_hide_comp_req_roundtrip_zero_alloc(trim_h) == trim_h
+    assert tt_hide_comp_req_roundtrip_zero_alloc(std.u64.MAX) == std.u64.MAX
+
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // Outside HOOK_ITEM_TOOLTIP: returns false and records nothing.
+    provide { SimHost(s) } {
+        assert !Ui.tooltip_hide_component(trim_h)
+        assert !Ui.tooltip_hide_component(0u64)
+    }
+
+    // Active LINES session: accepts non-zero, rejects 0, deduplicates, coexists with suppress and lines.
+    let ctx: TooltipContext = tooltip_context_empty()
+    ctx.item_hash = std.hash.xxh64("minecraft:iron_chestplate", 0u64)
+    ctx.count = 1u32
+    ctx.kind = TOOLTIP_KIND_LINES
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_tooltip_context(mut st, .Some(ctx))
+    })
+    provide { SimHost(s) } {
+        assert !Ui.tooltip_hide_component(0u64)
+        assert Ui.tooltip_hide_component(trim_h)
+        assert Ui.tooltip_hide_component(trim_h)
+        assert Ui.tooltip_hide_component(ench_h)
+        assert Ui.tooltip_suppress(TOOLTIP_SUPPRESS_LORE)
+        assert Ui.tooltip_add_line("Trim: Coast (Gold)", 0xFFAA_00FFu32, TOOLTIP_STYLE_AFTER_TITLE)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.tooltip.hidden_components.len() == 2u64
+        assert st.tooltip.hidden_components[0u64] == trim_h
+        assert st.tooltip.hidden_components[1u64] == ench_h
+        assert st.tooltip.suppress_mask == TOOLTIP_SUPPRESS_LORE
+        assert st.tooltip.lines.len() == 1u64
+        // Missing .Hud capability is rejected.
+        let prev_caps: u64 = st.host_caps_mask
+        st.host_caps_mask = prev_caps & (~abi_vtable.SVC_BIT_UI)
+        assert !sim_tooltip_hide_component_locked(mut st, 0x1234u64)
+        st.host_caps_mask = prev_caps
+        // NAME session clears previous hidden_components and rejects tooltip_hide_component.
+        let nctx: TooltipContext = tooltip_context_empty()
+        nctx.item_hash = ctx.item_hash
+        nctx.kind = TOOLTIP_KIND_NAME
+        sim_set_tooltip_context(mut st, .Some(nctx))
+        assert st.tooltip.hidden_components.is_empty()
+    })
+    provide { SimHost(s) } {
+        assert !Ui.tooltip_hide_component(trim_h)
+    }
+
+    // Cap at TOOLTIP_HIDDEN_COMPONENTS_MAX (64); duplicate at cap still returns true; 65th returns false.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_tooltip_context(mut st, .Some(ctx))
+    })
+    provide { SimHost(s) } {
+        let i: u64 = 1u64
+        while i <= TOOLTIP_HIDDEN_COMPONENTS_MAX.to_u64() {
+            assert Ui.tooltip_hide_component(i)
+            i += 1u64
+        }
+        assert Ui.tooltip_hide_component(1u64)
+        assert Ui.tooltip_hide_component(64u64)
+        assert !Ui.tooltip_hide_component(65u64)
+        assert !Ui.tooltip_hide_component(0u64)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.tooltip.hidden_components.len() == TOOLTIP_HIDDEN_COMPONENTS_MAX.to_u64()
+        sim_set_tooltip_context(mut st, .None)
+        assert st.tooltip.hidden_components.is_empty()
+    })
+    provide { SimHost(s) } {
+        assert !Ui.tooltip_hide_component(trim_h)
+    }
+}
