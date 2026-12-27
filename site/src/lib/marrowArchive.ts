@@ -60,7 +60,7 @@ const MCNT_KNOWN_MEXT_TAGS = new Set<number>([
   0x544d534d, 0x4e54424d, 0x5041424d, 0x5054424d, 0x544f504d, 0x584e454d,
   0x4e50534d, 0x424d5a4d, 0x3258424d, 0x494f504d, 0x5250564d, 0x4c42564d,
   0x4f53424d, 0x4943424d, 0x4645424d, 0x444d424d, 0x4b43534d, 0x4354424d,
-  0x4441524d, 0x4854564d, 0x5355494d, 0x4b42494d, 0x444d494d, 0x5043424d, 0x4453454d,
+  0x4441524d, 0x4854564d, 0x5355494d, 0x4b42494d, 0x444d494d, 0x5043424d, 0x4453454d, 0x4441454d,
 ]);
 const CONTENT_MCNT_SUBMOD_RE = /^mods\/([^/\\.][^/\\]*)\/content\.mcnt$/;
 
@@ -926,6 +926,32 @@ function parseStackClicks(cur: Cursor, fieldLine: number, fieldName = "stack_cli
     }
     if (seen.has(entry)) {
       throw new ParseError(`duplicate ${fieldName} entry '${entry}' at line ${fieldLine}`, fieldLine);
+    }
+    seen.add(entry);
+  }
+  return raw;
+}
+
+const MAX_ENTITY_ADDS_PER_MOD = 32;
+
+function parseEntityAdds(cur: Cursor, fieldLine: number): string[] {
+  const raw = parseStrList(cur);
+  if (raw.length > MAX_ENTITY_ADDS_PER_MOD) {
+    throw new ParseError(
+      `entity_adds exceeds maximum of ${MAX_ENTITY_ADDS_PER_MOD} entries at line ${fieldLine}`,
+      fieldLine
+    );
+  }
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!isValidStackClickEntry(entry) || entry === "minecraft:player") {
+      throw new ParseError(
+        `invalid entity_adds entry '${entry}' at line ${fieldLine} (expected lowercase 'ns:path' entity type ID other than 'minecraft:player' or 'minecraft:air', or '#ns:path' entity-type tag ID, 3..=256 bytes, no whitespace, '..', or '//')`,
+        fieldLine
+      );
+    }
+    if (seen.has(entry)) {
+      throw new ParseError(`duplicate entity_adds entry '${entry}' at line ${fieldLine}`, fieldLine);
     }
     seen.add(entry);
   }
@@ -1872,6 +1898,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
     let stackClicks: string[] = [];
     let itemUses: string[] = [];
     let itemBreaks: string[] = [];
+    let entityAdds: string[] = [];
 
     const seen = new Set<string>();
     let idLine = startLine;
@@ -1885,6 +1912,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
     let stackClicksLine = startLine;
     let itemUsesLine = startLine;
     let itemBreaksLine = startLine;
+    let entityAddsLine = startLine;
 
     while (true) {
       cur.skipTrivia();
@@ -2070,6 +2098,10 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
           itemBreaks = parseStackClicks(cur, fieldLine, "item_breaks");
           itemBreaksLine = fieldLine;
           break;
+        case "entity_adds":
+          entityAdds = parseEntityAdds(cur, fieldLine);
+          entityAddsLine = fieldLine;
+          break;
         case "fuzz_sinks":
           parseFuzzSinks(cur, fieldLine);
           break;
@@ -2183,6 +2215,12 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
       throw new ParseError(
         `item_breaks cannot be declared on side: .Client at line ${itemBreaksLine}`,
         itemBreaksLine
+      );
+    }
+    if (entityAdds.length > 0 && side === "client") {
+      throw new ParseError(
+        `entity_adds cannot be declared on side: .Client at line ${entityAddsLine}`,
+        entityAddsLine
       );
     }
     if (dataPacks.length > 0) {

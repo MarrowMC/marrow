@@ -639,6 +639,7 @@ public final class Mc264RegistrySwap {
         runRollbackStep(primary, Mc264StackClicks::revertToVanilla);
         runRollbackStep(primary, Mc264ItemUses::revertToVanilla);
         runRollbackStep(primary, Mc264ItemBreaks::revertToVanilla);
+        runRollbackStep(primary, Mc264EntityAdds::revertToVanilla);
         runRollbackStep(primary, Mc264ToolChanges::revertToVanilla);
         rollbackRegistryToVanilla(primary, BuiltInRegistries.POTION, snap.potion());
         rollbackRegistryToVanilla(primary, BuiltInRegistries.MOB_EFFECT, snap.mobEffect());
@@ -699,6 +700,7 @@ public final class Mc264RegistrySwap {
         Mc264StackClicks.revertToVanilla();
         Mc264ItemUses.revertToVanilla();
         Mc264ItemBreaks.revertToVanilla();
+        Mc264EntityAdds.revertToVanilla();
         Mc264ToolChanges.revertToVanilla();
         revertAndUnfreeze(BuiltInRegistries.POTION, snap.potion());
         revertAndUnfreeze(BuiltInRegistries.MOB_EFFECT, snap.mobEffect());
@@ -1971,6 +1973,7 @@ public final class Mc264RegistrySwap {
             Mc264StackClicks.apply(adapter.runtime().stackClickDefs());
             Mc264ItemUses.apply(adapter.runtime().itemUseDefs());
             Mc264ItemBreaks.apply(adapter.runtime().itemBreakDefs());
+            Mc264EntityAdds.apply(adapter.runtime().entityAddDefs());
             Mc264ToolChanges.apply(adapter.runtime().toolChangeDefs(), adapter.runtime().diagnostics());
             if (!allNewParticleDefs.isEmpty()) {
                 adapter.runtime().appendParticleDefs(allNewParticleDefs.toArray(new McntDefs.ParticleDef[0]));

@@ -1,0 +1,306 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MEAD` v1: declarative `marrow.blood` `entity_adds` entity-type IDs
+// (`"ns:path"`) and entity-type tag IDs (`"#ns:path"`) whose `ServerLevel.addFreshEntity` also
+// dispatches cancellable `.EntitySpawn` with `SPAWN_KIND_ADDED` for non-`Mob`, non-`Player`
+// entities. Mirrors `MSCK`/`MIUS`/`MIBK` with the same 24 B layout.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MEAD" (0x4441454D)
+//   4..8   count    u32  0..=4096 (ENTITY_ADDS_MAX_COUNT)
+//   8..12  stride   u32  24 (STRIDE_ENTITY_ADD)
+//   12..16 version  u32  1 (ENTITY_ADDS_VERSION)
+//
+// Record layout (24 B, LE, sorted strictly ascending by unsigned `entry_hash`):
+//   0..8   entry_hash  u64  xxh64(entry_utf8, 0), non-zero, matches full `"ns:path"` or `"#ns:path"`
+//   8..12  entry_off   u32  UTF-8 string-pool offset
+//   12..16 entry_len   u32  byte length (3..=257)
+//   16     flags       u8   ENTITY_ADD_FLAG_TAG (1) iff entry starts with '#', else 0
+//   17     reserved0   u8   reserved, must be 0
+//   18..20 reserved1   u16  reserved, must be 0
+//   20..24 reserved2   u32  reserved, must be 0
+
+/// Declarative `entity_adds` selector stored in `MEXT`/`MEAD` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct EntityAddDef {
+    /// `xxh64(entry, 0)` lookup key matching the full `"ns:path"` or `"#ns:path"` string.
+    pub entry_hash: u64
+    /// Byte offset of the UTF-8 selector string in the `MCNT` string pool.
+    pub entry_off: u32
+    /// Byte length of the UTF-8 selector string (`3..=257`).
+    pub entry_len: u32
+    /// `ENTITY_ADD_FLAG_TAG` (`1`) for `#ns:path` entity-type tags, `0` for `ns:path` entity-type IDs.
+    pub flags: u8
+    /// Reserved `u8` padding (must be `0`).
+    pub reserved0: u8
+    /// Reserved `u16` padding (must be `0`).
+    pub reserved1: u16
+    /// Reserved `u32` padding (must be `0`).
+    pub reserved2: u32
+}
+
+@derive(Copy)
+priv struct EntityAddEntry {
+    pub seq: u64
+    pub def: EntityAddDef
+}
+
+/// Returns `true` when `raw` is a valid `MEAD` selector (strict lowercase `ns:path` or `#ns:path`,
+/// `3..=256` B for `ns:path`, excluding `minecraft:air` and `minecraft:player`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_entity_add_selector(raw: [u8]) -> bool {
+    is_valid_stack_click_selector(raw) && !std.bytes.eq(raw, "minecraft:player")
+}
+
+priv fn mead_has_hash(b: ContentPackBuilder, h: u64) -> bool {
+    let i: u64 = 0u64
+    while i < b.entity_adds.len() {
+        if b.entity_adds[i].def.entry_hash == h {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn insert_entity_add_entry(
+    mut b: ContentPackBuilder,
+    entry: str,
+    allow_existing: bool,
+) -> bool {
+    let raw: [u8] = entry
+    if !is_valid_entity_add_selector(raw) {
+        return false
+    }
+    let h: u64 = std.hash.xxh64(raw, 0u64)
+    if h == 0u64 {
+        return false
+    }
+    if mead_has_hash(b, h) {
+        return allow_existing
+    }
+    if b.entity_adds.len() >= ENTITY_ADDS_MAX_COUNT {
+        return false
+    }
+    let flags: u8 = if raw[0u64] == '#' { ENTITY_ADD_FLAG_TAG } else { 0u8 }
+    let sid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, entry)
+    let seq: u64 = b.entity_adds.len()
+    b.entity_adds.push(EntityAddEntry {
+        seq: seq
+        def: EntityAddDef {
+            entry_hash: h
+            entry_off: sid
+            entry_len: 0u32
+            flags: flags
+            reserved0: 0u8
+            reserved1: 0u16
+            reserved2: 0u32
+        }
+    })
+    true
+}
+
+/// Adds a declarative `entity_adds` selector (`"ns:path"` entity-type ID other than
+/// `"minecraft:player"` / `"minecraft:air"`, or `"#ns:path"` entity-type tag ID) to the optional
+/// `MEXT`/`MEAD` v1 sub-table. Returns `false` if invalid, duplicate, or past
+/// `ENTITY_ADDS_MAX_COUNT` (`4096`).
+pub fn ContentPackBuilder.add_entity_add(mut b: ContentPackBuilder, entry: str) -> bool {
+    insert_entity_add_entry(mut b, entry, false)
+}
+
+priv fn append_mead_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.entity_adds.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > ENTITY_ADDS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: EntityAddDef = b.entity_adds[i].def
+        if d.entry_hash == 0u64 || (d.flags & (~ENTITY_ADD_FLAG_TAG)) != 0u8
+            || d.reserved0 != 0u8 || d.reserved1 != 0u16 || d.reserved2 != 0u32
+        {
+            return .Err(.MalformedPacket)
+        }
+        let sp: StrSpan = resolve_span(spans, d.entry_off)
+        let o: u64 = sp.off.to_u64()
+        let l: u64 = sp.len.to_u64()
+        if o > pool_view.len() || l > pool_view.len() - o {
+            return .Err(.PoolOutOfBounds)
+        }
+        let eb: [u8] = pool_view[o..o + l]
+        let want_flags: u8 = if eb.len() > 0u64 && eb[0u64] == '#' { ENTITY_ADD_FLAG_TAG } else { 0u8 }
+        if !is_valid_entity_add_selector(eb) || d.flags != want_flags || std.hash.xxh64(eb, 0u64) != d.entry_hash {
+            return .Err(.MalformedPacket)
+        }
+        b.entity_adds[i].def.entry_off = sp.off
+        b.entity_adds[i].def.entry_len = sp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.entity_adds.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: EntityAddEntry, c: EntityAddEntry| -> Ordering {
+            if a.def.entry_hash < c.def.entry_hash { .Less }
+            else if a.def.entry_hash > c.def.entry_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.entity_adds[i - 1u64].def.entry_hash >= b.entity_adds[i].def.entry_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(ENTITY_ADDS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_ENTITY_ADD)
+    out.push_u32_le(ENTITY_ADDS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: EntityAddDef = b.entity_adds[i].def
+        out.push_u64_le(d.entry_hash)
+        out.push_u32_le(d.entry_off)
+        out.push_u32_le(d.entry_len)
+        out.push_byte(d.flags)
+        out.push_byte(0u8)
+        out.push_u16_le(0u16)
+        out.push_u32_le(0u32)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: ENTITY_ADDS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: ENTITY_ADDS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mead_at(raw: [u8], at: u64) -> EntityAddDef {
+    EntityAddDef {
+        entry_hash: wire.get_u64_le(raw, at)
+        entry_off: wire.get_u32_le(raw, at + 8u64)
+        entry_len: wire.get_u32_le(raw, at + 12u64)
+        flags: raw[at + 16u64]
+        reserved0: raw[at + 17u64]
+        reserved1: wire.get_u16_le(raw, at + 18u64)
+        reserved2: wire.get_u32_le(raw, at + 20u64)
+    }
+}
+
+priv fn validate_mext_entity_adds_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mead {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mead.count {
+        let d: EntityAddDef = read_mead_at(raw, spans.mead.off + i * spans.mead.stride)
+        if d.entry_hash == 0u64 || (i > 0u64 && d.entry_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if (d.flags & (~ENTITY_ADD_FLAG_TAG)) != 0u8 || d.reserved0 != 0u8 || d.reserved1 != 0u16 || d.reserved2 != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        let o: u64 = d.entry_off.to_u64()
+        let l: u64 = d.entry_len.to_u64()
+        if l < 3u64 || l > ENTITY_ADDS_MAX_ENTRY_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, o, l) is .Err(e) {
+            return .Err(e)
+        }
+        let eb: [u8] = raw[po + o..po + o + l]
+        let want_flags: u8 = if eb[0u64] == '#' { ENTITY_ADD_FLAG_TAG } else { 0u8 }
+        if !is_valid_entity_add_selector(eb) || d.flags != want_flags || std.hash.xxh64(eb, 0u64) != d.entry_hash {
+            return .Err(.MalformedPacket)
+        }
+        prev_h = d.entry_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+/// Merges `MEXT`/`MEAD` entries across blobs, deduplicating identical selectors so multiple mods
+/// can subscribe to the same entity type or tag (even under `strict == true`).
+priv fn merge_mext_entity_adds_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.entity_adds_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.entity_add_at(raw, i) is .Some(d) {
+            if d.entry_hash == 0u64 || (d.flags & (~ENTITY_ADD_FLAG_TAG)) != 0u8
+                || d.reserved0 != 0u8 || d.reserved1 != 0u16 || d.reserved2 != 0u32
+            {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let eb: [u8] = view.read_str(raw, d.entry_off, d.entry_len)
+            let want_flags: u8 = if eb.len() > 0u64 && eb[0u64] == '#' { ENTITY_ADD_FLAG_TAG } else { 0u8 }
+            if !is_valid_entity_add_selector(eb) || d.flags != want_flags || std.hash.xxh64(eb, 0u64) != d.entry_hash {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let s: str = try { std.text.from_utf8_slice(eb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            if !insert_entity_add_entry(mut b, s, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `entity_adds` selectors in this view's `MEXT`/`MEAD` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.entity_adds_count(v: ContentPackView) -> u32 {
+    v.entity_adds.count.to_u32()
+}
+
+/// Returns the `EntityAddDef` at sorted index `idx` from this view's `MEXT`/`MEAD` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.entity_add_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<EntityAddDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.entity_adds.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mead_at(raw, v.entity_adds.off + i * v.entity_adds.stride))
+}

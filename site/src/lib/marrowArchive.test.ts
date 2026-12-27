@@ -492,6 +492,7 @@ describe("parseMarrowManifest", () => {
       stack_clicks: '["#minecraft:foot_armor", "minecraft:shulker_box"]',
       item_uses: '["minecraft:bowl", "#c:tools/igniter"]',
       item_breaks: '["#pockets:has_pockets", "minecraft:golden_sword"]',
+      entity_adds: '["minecraft:tnt", "#minecraft:boat"]',
       fuzz_sinks: '["numismatic-overhaul:gold_coin", "minecraft:gold_ingot"]',
     };
     expect(Object.keys(sampleValues).sort()).toEqual([...validFields].sort());
@@ -1199,6 +1200,8 @@ describe("inspectMarrowArchive", () => {
     mdv.setUint32(352, 0x5043424d, true);
     expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
     mdv.setUint32(352, 0x4453454d, true);
+    expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
+    mdv.setUint32(352, 0x4441454d, true);
     expect(scanMcntBinary(signMcnt(unkMext)).errs).toEqual([]);
 
     expect(scanMcntBinary(new Uint8Array(MAX_CONTENT_MCNT_BYTES + 1)).errs[0]).toContain("exceeds maximum size");

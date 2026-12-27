@@ -2748,7 +2748,7 @@ public final class Mc264PillarHPr3Test {
                     ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
                     ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
                     ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
-                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(), ep.entitySounds()));
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(), ep.entitySounds(), ep.entityAdds()));
 
                 var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
                     McntDefs.PROP_INT, 5, 26, 0, 0, List.of());
@@ -2819,7 +2819,7 @@ public final class Mc264PillarHPr3Test {
                         ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
                         ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
                         ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
-                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs, ep.entitySounds()));
+                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs, ep.entitySounds(), ep.entityAdds()));
                     var bitesPropDef = new McntDefs.StatePropDef(4, "lb_test:bites", "bites", Xxh64.hash("lb_test:bites"),
                         McntDefs.PROP_INT, 3, 7, 0, 0, List.of());
                     MarrowBlock cakeBlk = (MarrowBlock) adapter.registerBlockDef(

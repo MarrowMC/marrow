@@ -81,6 +81,7 @@ public final class McntExtensionsTest {
         testMimdItemModels();
         testMbcpBlockComparatorProps();
         testMesdEntitySounds();
+        testMeadEntityAdds();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3337,6 +3338,59 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testMeadEntityAdds() {
+        check(McntExtDir.MEAD_MAGIC == 0x4441_454D && McntExtDir.MEAD_VERSION == 1
+            && McntExtDir.STRIDE_ENTITY_ADD == 24 && McntExtDir.ENTITY_ADDS_MAX_COUNT == 4_096
+            && McntExtDir.ENTITY_ADDS_MAX_ENTRY_BYTES == 257 && McntExtDir.ENTITY_ADD_FLAG_TAG == 1,
+            "MEAD constants");
+        check(McntExtDir.isValidEntityAddEntry("minecraft:tnt")
+            && McntExtDir.isValidEntityAddEntry("#minecraft:boat")
+            && !McntExtDir.isValidEntityAddEntry("minecraft:player")
+            && !McntExtDir.isValidEntityAddEntry("minecraft:air"), "MEAD selector validation");
+        byte[] ent = "minecraft:tnt".getBytes(StandardCharsets.UTF_8);
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int off = align8(poolOff + ent.length);
+        int len = 16 + McntExtDir.STRIDE_ENTITY_ADD;
+        int mextOff = align8(off + len);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, ent.length);
+        System.arraycopy(ent, 0, raw, poolOff, ent.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MEAD_MAGIC);
+        bb.putInt(off + 4, 1);
+        bb.putInt(off + 8, McntExtDir.STRIDE_ENTITY_ADD);
+        bb.putInt(off + 12, McntExtDir.MEAD_VERSION);
+        int r0 = off + 16;
+        bb.putLong(r0, Xxh64.hash("minecraft:tnt"));
+        bb.putInt(r0 + 8, 0);
+        bb.putInt(r0 + 12, ent.length);
+        raw[r0 + 16] = 0;
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MEAD_MAGIC);
+        bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len);
+        bb.putShort(mextOff + 28, (short) 1);
+        McntExtDir.Parsed p = McntExtDir.parse(raw);
+        check(p.entityAdds().length == 1 && "minecraft:tnt".equals(p.entityAdds()[0].entry())
+            && !p.entityAdds()[0].isTag(), "MEAD roundtrip");
+        byte[] badFlag = raw.clone(); badFlag[r0 + 16] = 1;
+        checkThrows(() -> McntExtDir.parse(badFlag), "MEAD tag flag mismatch");
+        byte[] badRsv = raw.clone(); badRsv[r0 + 17] = 1;
+        checkThrows(() -> McntExtDir.parse(badRsv), "MEAD reserved0 != 0");
+        byte[] badHash = raw.clone(); ByteBuffer.wrap(badHash).order(ByteOrder.LITTLE_ENDIAN).putLong(r0, 123L);
+        checkThrows(() -> McntExtDir.parse(badHash), "MEAD entry_hash mismatch");
     }
 
     private static void testMesdEntitySounds() {

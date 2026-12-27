@@ -164,6 +164,8 @@ pub struct ModManifest {
     pub item_uses: Vec<str> = []
     /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose durability break in `ItemStack.applyDamage` dispatches `.ItemAction` with `EV_FLAG_ITEM_BROKEN` (`MEXT`/`MIBK`).
     pub item_breaks: Vec<str> = []
+    /// Optional non-`Mob`, non-`Player` entity type IDs (`"ns:path"`) and entity-type tags (`"#ns:path"`) whose `ServerLevel.addFreshEntity` also dispatches cancellable `.EntitySpawn` with `SPAWN_KIND_ADDED` (`MEXT`/`MEAD`).
+    pub entity_adds: Vec<str> = []
     /// Optional item IDs (`"ns:path"`) that a mod may legitimately consume into saved non-item value during player-action steps in `marrow fuzz` (recorded as non-failing `sink` under `auto`; embedded in `SECT_BIN_TABLES` `MFZS` v1).
     pub fuzz_sinks: Vec<str> = []
 }
@@ -192,6 +194,19 @@ pub const MAX_ITEM_BREAK_ENTRY_BYTES: u64 = 257u64
 @budget(max_heap_allocs: 0)
 pub fn is_valid_item_break_entry(entry: str) -> bool {
     is_valid_stack_click_entry(entry)
+}
+
+/// Maximum number of `entity_adds` entries allowed in one `marrow.blood` manifest (`32`).
+pub const MAX_ENTITY_ADDS_PER_MOD: u64 = 32u64
+/// Maximum UTF-8 byte length of one `entity_adds` entry (optional `#` plus `3..=256`-byte `ns:path`).
+pub const MAX_ENTITY_ADD_ENTRY_BYTES: u64 = 257u64
+
+/// Returns `true` when `entry` is a valid `marrow.blood` `entity_adds` selector: same strict
+/// lowercase `ns:path` or `#ns:path` grammar as `is_valid_stack_click_entry` (excluding
+/// `minecraft:air`), and also rejecting `minecraft:player`.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_entity_add_entry(entry: str) -> bool {
+    is_valid_stack_click_entry(entry) && !std.bytes.eq(entry, "minecraft:player")
 }
 
 /// Returns `true` when `entry` is a valid `marrow.blood` `stack_clicks` selector:
@@ -634,6 +649,7 @@ pub fn clone_manifest(m: ModManifest) -> ModManifest {
         stack_clicks: clone_str_vec(m.stack_clicks)
         item_uses: clone_str_vec(m.item_uses)
         item_breaks: clone_str_vec(m.item_breaks)
+        entity_adds: clone_str_vec(m.entity_adds)
         fuzz_sinks: clone_str_vec(m.fuzz_sinks)
     }
 }

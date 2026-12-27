@@ -5175,3 +5175,45 @@ test "eio37_EntityTeleport_manifest_and_codegen" {
     assert fused.contains("tp_ok.on_entity_teleport(ev)")
     assert !fused.contains("BmodUiLayer")
 }
+
+test "manifest entity_adds parse, clone, format round-trip, and enforce strict bounds" {
+    assert explain_of("Mod { id: \"x\", version: \"1.0.0\", bogus: 1 }").contains("entity_adds")
+    let src: str = "Mod {\n  id: \"boom\"\n  version: \"1.0.0\"\n  side: .Both\n  entity_adds: [\"minecraft:tnt\", \"#minecraft:boat\"]\n}\n"
+    let m: ModManifest = parse_manifest(src)?
+    assert m.entity_adds.len() == 2u64
+    let mc: ModManifest = clone_manifest(m)
+    assert mc.entity_adds.len() == 2u64 && mc.entity_adds[0u64] == "minecraft:tnt"
+    let fmt: str = format_manifest(mc)
+    assert fmt.contains("entity_adds: [\"minecraft:tnt\", \"#minecraft:boat\"]")
+    assert parse_manifest(fmt)?.entity_adds.len() == 2u64
+    assert parse_manifest("Mod { id: \"c\", version: \"1.0.0\", side: .Client, entity_adds: [] }")?.entity_adds.is_empty()
+    assert parse_manifest("Mod { id: \"s\", version: \"1.0.0\", side: .Server, entity_adds: [\"minecraft:tnt\"] }")?.entity_adds.len() == 1u64
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", entity_adds: [\"minecraft:player\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", entity_adds: [\"minecraft:air\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", entity_adds: [\"minecraft:../x\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", entity_adds: [\"minecraft:a//b\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", entity_adds: [\"minecraft:tnt\", \"minecraft:tnt\"] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", entity_adds: [], entity_adds: [] }").is_some()
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", side: .Client, entity_adds: [\"minecraft:tnt\"] }").is_some()
+    // 32 allowed, 33 rejected.
+    let ok32: std.text.Builder = std.text.Builder.new()
+    ok32.push_str("Mod { id: \"x\", version: \"1.0.0\", entity_adds: [")
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if i > 0u64 { ok32.push_str(", ") }
+        ok32.push_str("\"minecraft:e${i}\"")
+        i += 1u64
+    }
+    let s32: str = "${ok32.finish()}] }"
+    assert parse_manifest(s32)?.entity_adds.len() == 32u64
+    let bad33: std.text.Builder = std.text.Builder.new()
+    bad33.push_str("Mod { id: \"x\", version: \"1.0.0\", entity_adds: [")
+    i = 0u64
+    while i < 33u64 {
+        if i > 0u64 { bad33.push_str(", ") }
+        bad33.push_str("\"minecraft:e${i}\"")
+        i += 1u64
+    }
+    let s33: str = "${bad33.finish()}] }"
+    assert parse_err_of(s33).is_some()
+}

@@ -1088,7 +1088,10 @@ public final class Mc264SpawnHooks {
      * unsubscribed.
      */
     public static Entity onEntityTypeCreateReason(Entity created, EntitySpawnRequest request) {
-        if (!(created instanceof Mob) || request == null || request.reason() == null) {
+        if (created == null || request == null || request.reason() == null) {
+            return created;
+        }
+        if (!(created instanceof Mob) && (!Mc264EntityAdds.isActive() || !Mc264EntityAdds.matchesEntity(created))) {
             return created;
         }
         if (!isSpawnHookActive()) {
@@ -1257,14 +1260,18 @@ public final class Mc264SpawnHooks {
      * ({@code addDuringTeleport}) bypass {@code addFreshEntity} and never fire this hook.
      */
     public static boolean shouldVetoAddFreshEntity(ServerLevel level, Entity entity) {
-        if (level == null || !(entity instanceof Mob mob) || mob.isRemoved()) {
+        if (level == null || entity == null || entity.isRemoved()) {
+            return false;
+        }
+        boolean isMob = entity instanceof Mob;
+        if (!isMob && (!Mc264EntityAdds.isActive() || !Mc264EntityAdds.matchesEntity(entity))) {
             return false;
         }
         HostCoreRuntime rt = Mc264Adapter.activeRuntime();
         if (rt == null || (rt.activeHooksMask() & HostAbi.HOOK_ENTITY_SPAWN) == 0L) {
             return false;
         }
-        EntitySpawnReason createdReason = CREATED_REASONS.get().take(mob);
+        EntitySpawnReason createdReason = CREATED_REASONS.get().take(entity);
         if (isCheckedSpawnActive()) {
             return false;
         }
@@ -1275,9 +1282,9 @@ public final class Mc264SpawnHooks {
         if (reason == null) {
             reason = createdReason != null ? createdReason : EntitySpawnReason.TRIGGERED;
         }
-        int flags = mob.isBaby() ? ServerEventCodec.SPAWN_FLAG_BABY : 0;
-        return isVetoed(rt, ServerEventCodec.SPAWN_KIND_ADDED, reason, mob.getType(),
-            flags, level, 0, mob.getX(), mob.getY(), mob.getZ(), null);
+        int flags = (isMob && ((Mob) entity).isBaby()) ? ServerEventCodec.SPAWN_FLAG_BABY : 0;
+        return isVetoed(rt, ServerEventCodec.SPAWN_KIND_ADDED, reason, entity.getType(),
+            flags, level, 0, entity.getX(), entity.getY(), entity.getZ(), null);
     }
 
     private static ServerLevel resolveServerLevel(LevelAccessor level) {

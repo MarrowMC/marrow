@@ -457,6 +457,21 @@ public final class Mc264PillarTPr3Test {
         check(!Mc264StackClicks.isActive(), "i1484: inactive by default");
         check(!Mc264ItemUses.isActive(), "i1645: inactive by default");
         check(!Mc264ItemBreaks.isActive(), "i1722: inactive by default");
+        check(!Mc264EntityAdds.isActive(), "i1851: inactive by default");
+        try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264EntityAdds.class")) {
+            check(is != null, "i1851: Mc264EntityAdds.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1851: no reflection in " + mm.methodName());
+                        check(!owner.startsWith("net/minecraft/client/"), "i1851: no client ref in " + mm.methodName());
+                    }
+                }
+            }
+        }
         checkEq(0, Mc264WorldOps.encodeBrokenSlot(null, null), "i1722: null slot -> 0");
         try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264ItemBreaks.class")) {
             check(is != null, "i1722: Mc264ItemBreaks.class readable");
@@ -1605,6 +1620,66 @@ public final class Mc264PillarTPr3Test {
                                     Mc264ItemUses.reset();
                                     Mc264StackClicks.reset();
                                     Mc264ItemBreaks.reset();
+                                }
+                            }
+                            // Issue #1851: Mc264EntityAdds lazy compilation, unbound ENTITY_TYPE tag guard,
+                            // tag binding, PLAYER exclusion (even via tag), Mob/Player instance skip, and reload/suppression.
+                            {
+                                var entReg = (net.minecraft.core.MappedRegistry<net.minecraft.world.entity.EntityType<?>>)
+                                    net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE;
+                                java.lang.reflect.Field allTagsF =
+                                    net.minecraft.core.MappedRegistry.class.getDeclaredField("allTags");
+                                allTagsF.setAccessible(true);
+                                Class<?> tagSetCls = Class.forName("net.minecraft.core.MappedRegistry$TagSet");
+                                java.lang.reflect.Method unboundM = tagSetCls.getDeclaredMethod("unbound");
+                                unboundM.setAccessible(true);
+                                Object prevEntTags = allTagsF.get(entReg);
+                                var boatTag = net.minecraft.tags.TagKey.create(
+                                    net.minecraft.core.registries.Registries.ENTITY_TYPE,
+                                    net.minecraft.resources.Identifier.parse("minecraft:boat"));
+                                try {
+                                    allTagsF.set(entReg, unboundM.invoke(null));
+                                    var eaDefs = new com.marrow.hostcore.McntExtDir.EntityAddDef[] {
+                                        new com.marrow.hostcore.McntExtDir.EntityAddDef(
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:tnt"), "minecraft:tnt", false),
+                                        new com.marrow.hostcore.McntExtDir.EntityAddDef(
+                                            com.marrow.hostcore.Xxh64.hash("#minecraft:boat"), "#minecraft:boat", true),
+                                        new com.marrow.hostcore.McntExtDir.EntityAddDef(
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:player"), "minecraft:player", false)
+                                    };
+                                    Mc264EntityAdds.apply(eaDefs);
+                                    check(Mc264EntityAdds.isActive() && Mc264EntityAdds.isSnapshotDirty(), "i1851/bs: lazy on apply");
+                                    check(Mc264EntityAdds.matches(net.minecraft.world.entity.EntityTypes.TNT)
+                                        && !Mc264EntityAdds.matches(net.minecraft.world.entity.EntityTypes.OAK_BOAT)
+                                        && !Mc264EntityAdds.matches(net.minecraft.world.entity.EntityTypes.PLAYER)
+                                        && Mc264EntityAdds.isSnapshotDirty(), "i1851/bs: unbound matches plain ID + stays dirty");
+                                    // Bind #minecraft:boat -> [oak_boat, player]; PLAYER must still be excluded!
+                                    entReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                                        net.minecraft.core.registries.Registries.ENTITY_TYPE,
+                                        java.util.Map.of(boatTag, java.util.List.of(
+                                            entReg.wrapAsHolder(net.minecraft.world.entity.EntityTypes.OAK_BOAT),
+                                            entReg.wrapAsHolder(net.minecraft.world.entity.EntityTypes.PLAYER))))).apply();
+                                    check(Mc264EntityAdds.matches(net.minecraft.world.entity.EntityTypes.OAK_BOAT)
+                                        && Mc264EntityAdds.matches(net.minecraft.world.entity.EntityTypes.TNT)
+                                        && !Mc264EntityAdds.matches(net.minecraft.world.entity.EntityTypes.PLAYER)
+                                        && !Mc264EntityAdds.matches(net.minecraft.world.entity.EntityTypes.ARROW)
+                                        && !Mc264EntityAdds.isSnapshotDirty(), "i1851/bs: bound tag resolves & excludes PLAYER");
+                                    // Mob and Player instances are always skipped by matchesEntity.
+                                    var mobStub = (net.minecraft.world.entity.Mob) alloc.invoke(unsafe, MarrowEntity.class);
+                                    var plrStub = (net.minecraft.world.entity.player.Player) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+                                    check(!Mc264EntityAdds.matchesEntity(mobStub) && !Mc264EntityAdds.matchesEntity(plrStub),
+                                        "i1851/bs: matchesEntity skips Mob and Player");
+                                    Mc264CollisionPolicy.onTagsUpdated();
+                                    check(Mc264EntityAdds.isSnapshotDirty(), "i1851/bs: onTagsUpdated marks dirty");
+                                    Mc264EntityAdds.suppressForRemoteVanilla();
+                                    check(!Mc264EntityAdds.isActive() && Mc264EntityAdds.isSuppressedForRemoteVanilla(), "i1851/bs: suppressed");
+                                    Mc264EntityAdds.clearRemoteVanillaSuppression(eaDefs);
+                                    check(Mc264EntityAdds.isActive() && Mc264EntityAdds.matches(net.minecraft.world.entity.EntityTypes.TNT), "i1851/bs: restored");
+                                    Mc264EntityAdds.revertToVanilla();
+                                    check(!Mc264EntityAdds.isActive(), "i1851/bs: reverted");
+                                } finally {
+                                    allTagsF.set(entReg, prevEntTags);
+                                    Mc264EntityAdds.reset();
                                 }
                             }
                         } finally {

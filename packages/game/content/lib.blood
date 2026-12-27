@@ -766,6 +766,19 @@ pub const STRIDE_ENTITY_SOUND: u32 = 32u32
 /// Maximum total `MESD` records in one sub-table (`4096`).
 pub const ENTITY_SOUNDS_MAX_COUNT: u64 = 4_096u64
 
+/// Little-endian 4-byte magic word (`"MEAD"`, `0x4441454D`) for the `MEXT` declarative `entity_adds` sub-table.
+pub const ENTITY_ADDS_MAGIC: u32 = 0x4441_454Du32
+/// Binary format version of the `MEAD` sub-table (`1`).
+pub const ENTITY_ADDS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MEAD` record (`24` bytes).
+pub const STRIDE_ENTITY_ADD: u32 = 24u32
+/// Maximum distinct `MEAD` selectors across a fused pack (`4096`).
+pub const ENTITY_ADDS_MAX_COUNT: u64 = 4_096u64
+/// Maximum UTF-8 byte length of one `MEAD` selector (optional `#` plus `3..=256`-byte `ns:path`).
+pub const ENTITY_ADDS_MAX_ENTRY_BYTES: u64 = 257u64
+/// `EntityAddDef.flags` bit 0: selector is a `#ns:path` entity-type tag.
+pub const ENTITY_ADD_FLAG_TAG: u8 = 1u8
+
 /// Little-endian 4-byte magic word (`"MBTC"`, `0x4354424D`) for the `MEXT` tool-change sub-table.
 pub const TOOL_CHANGES_MAGIC: u32 = 0x4354_424Du32
 /// Binary format version of the `MBTC` sub-table (`1`).

@@ -268,6 +268,14 @@ public final class McntExtDir {
     public static final int MESD_VERSION = 1;
     public static final int STRIDE_ENTITY_SOUND = 32;
     public static final int ENTITY_SOUNDS_MAX_COUNT = 4_096;
+
+    /** Little-endian {@code "MEAD"} magic word ({@code 0x4441454D}) for declarative {@code entity_adds} selectors. */
+    public static final int MEAD_MAGIC = 0x4441_454D;
+    public static final int MEAD_VERSION = 1;
+    public static final int STRIDE_ENTITY_ADD = 24;
+    public static final int ENTITY_ADDS_MAX_COUNT = 4_096;
+    public static final int ENTITY_ADDS_MAX_ENTRY_BYTES = 257;
+    public static final int ENTITY_ADD_FLAG_TAG = 1;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -765,6 +773,18 @@ public final class McntExtDir {
     /** Decoded 32-byte {@code MESD} per-entity-type hurt/death sound hash entry ({@code 0} = default/silent). */
     public record EntitySoundDef(long entityHash, long hurtHash, long deathHash) {}
 
+    /** Decoded 24-byte {@code MEAD} declarative {@code entity_adds} selector. */
+    public record EntityAddDef(long entryHash, String entry, boolean isTag) {
+        public EntityAddDef {
+            entry = entry == null ? "" : entry;
+        }
+    }
+
+    /** Returns {@code true} when {@code s} is a valid {@code entity_adds} selector (excludes {@code minecraft:player} and {@code minecraft:air}). */
+    public static boolean isValidEntityAddEntry(String s) {
+        return isValidStackClickEntry(s) && !"minecraft:player".equals(s);
+    }
+
     /** Decoded 24-byte {@code MBMD} declarative block-model template entry. */
     public record BlockModelDef(long blockHash, String parent, java.util.List<BlockModelTexture> textures) {
         public BlockModelDef {
@@ -814,7 +834,8 @@ public final class McntExtDir {
         ItemBreakDef[] itemBreaks,
         ItemModelDef[] itemModels,
         BlockComparatorPropDef[] blockComparatorProps,
-        EntitySoundDef[] entitySounds
+        EntitySoundDef[] entitySounds,
+        EntityAddDef[] entityAdds
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -824,7 +845,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1068,10 +1089,12 @@ public final class McntExtDir {
             : new BlockComparatorPropDef[0];
         DirEntry mesd = entries.get(Integer.valueOf(MESD_MAGIC));
         EntitySoundDef[] entitySounds = mesd != null ? parseEntitySounds(mcnt, mesd) : new EntitySoundDef[0];
+        DirEntry mead = entries.get(Integer.valueOf(MEAD_MAGIC));
+        EntityAddDef[] entityAdds = mead != null ? parseEntityAdds(mcnt, mead, (int) poolOff, (int) poolLen) : new EntityAddDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1080,7 +1103,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -2369,6 +2392,50 @@ public final class McntExtDir {
             if (c == '.' && i > p0 && s.charAt(i - 1) == '.') return false;
         }
         return isTag || !"minecraft:air".equals(s);
+    }
+
+    private static EntityAddDef[] parseEntityAdds(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MEAD_VERSION) {
+            throw new IllegalArgumentException("unsupported MEAD version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MEAD_MAGIC, STRIDE_ENTITY_ADD, MEAD_VERSION, ENTITY_ADDS_MAX_COUNT, "MEAD");
+        EntityAddDef[] out = new EntityAddDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_ENTITY_ADD;
+            long h = le64(mcnt, at);
+            if (h == 0L) throw new IllegalArgumentException("MEAD zero entry_hash at " + i);
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MEAD entry_hash unsorted or duplicate at " + i);
+            }
+            int eOff = Xxh64.le32(mcnt, at + 8);
+            int eLen = Xxh64.le32(mcnt, at + 12);
+            int flags = mcnt[at + 16] & 0xFF;
+            int rsv0 = mcnt[at + 17] & 0xFF;
+            int rsv1 = le16u(mcnt, at + 18);
+            int rsv2 = Xxh64.le32(mcnt, at + 20);
+            if (eLen < 3 || eLen > ENTITY_ADDS_MAX_ENTRY_BYTES
+                || (flags & ~ENTITY_ADD_FLAG_TAG) != 0
+                || rsv0 != 0 || rsv1 != 0 || rsv2 != 0) {
+                throw new IllegalArgumentException("MEAD invalid record at " + i);
+            }
+            String entry = readUtf8(mcnt, poolOff, poolLen, eOff, eLen);
+            if (!isValidEntityAddEntry(entry)) {
+                throw new IllegalArgumentException("MEAD invalid selector at " + i + ": " + entry);
+            }
+            boolean isTag = entry.charAt(0) == '#';
+            if ((isTag ? ENTITY_ADD_FLAG_TAG : 0) != flags) {
+                throw new IllegalArgumentException("MEAD tag flag mismatch at " + i + " for " + entry);
+            }
+            if (Xxh64.hash(entry) != h) {
+                throw new IllegalArgumentException("MEAD entry_hash mismatch at " + i + " for " + entry);
+            }
+            out[i] = new EntityAddDef(h, entry, isTag);
+            prevHash = h;
+        }
+        return out;
     }
 
     private static ItemBreakDef[] parseItemBreaks(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {

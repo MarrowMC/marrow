@@ -2448,6 +2448,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.StackClickDef[] stackClickDefs = new McntExtDir.StackClickDef[0];
     private volatile McntExtDir.ItemUseDef[] itemUseDefs = new McntExtDir.ItemUseDef[0];
     private volatile McntExtDir.ItemBreakDef[] itemBreakDefs = new McntExtDir.ItemBreakDef[0];
+    private volatile McntExtDir.EntityAddDef[] entityAddDefs = new McntExtDir.EntityAddDef[0];
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.BlockComparatorPropDef> blockComparatorPropsByHash = Collections.emptyMap();
@@ -6551,6 +6552,7 @@ public final class HostCoreRuntime {
         this.stackClickDefs = new McntExtDir.StackClickDef[0];
         this.itemUseDefs = new McntExtDir.ItemUseDef[0];
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
+        this.entityAddDefs = new McntExtDir.EntityAddDef[0];
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
         this.blockComparatorPropsByHash = Collections.emptyMap();
@@ -6866,6 +6868,7 @@ public final class HostCoreRuntime {
         this.stackClickDefs = new McntExtDir.StackClickDef[0];
         this.itemUseDefs = new McntExtDir.ItemUseDef[0];
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
+        this.entityAddDefs = new McntExtDir.EntityAddDef[0];
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
         this.blockComparatorPropsByHash = Collections.emptyMap();
@@ -18353,6 +18356,8 @@ public final class HostCoreRuntime {
     public McntExtDir.ItemUseDef[] itemUseDefs() { return itemUseDefs.clone(); }
     /** Returns the merged {@code MEXT}/{@code MIBK} declarative {@code item_breaks} selectors (sorted by unsigned {@code entryHash}). */
     public McntExtDir.ItemBreakDef[] itemBreakDefs() { return itemBreakDefs.clone(); }
+    /** Returns the merged {@code MEXT}/{@code MEAD} declarative {@code entity_adds} selectors (sorted by unsigned {@code entryHash}). */
+    public McntExtDir.EntityAddDef[] entityAddDefs() { return entityAddDefs.clone(); }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the {@code MEXT}/{@code MIMD} declarative item-model template for {@code itemHash}, or {@code null}. */
@@ -19062,6 +19067,27 @@ public final class HostCoreRuntime {
                 byHash.put(key, d);
             }
             this.itemBreakDefs = byHash.values().toArray(new McntExtDir.ItemBreakDef[0]);
+        }
+        McntExtDir.EntityAddDef[] addMead = ext.entityAdds();
+        if (addMead != null && addMead.length > 0) {
+            java.util.TreeMap<Long, McntExtDir.EntityAddDef> byHash =
+                new java.util.TreeMap<>(Long::compareUnsigned);
+            for (McntExtDir.EntityAddDef cur : this.entityAddDefs) {
+                if (cur != null) byHash.put(Long.valueOf(cur.entryHash()), cur);
+            }
+            for (McntExtDir.EntityAddDef d : addMead) {
+                if (d == null || d.entryHash() == 0L || !McntExtDir.isValidEntityAddEntry(d.entry())) continue;
+                Long key = Long.valueOf(d.entryHash());
+                if (byHash.containsKey(key)) continue;
+                if (byHash.size() >= McntExtDir.ENTITY_ADDS_MAX_COUNT) {
+                    diagRing.warn("MEAD_LIMIT",
+                        "Ignoring entity_adds entry '" + d.entry()
+                            + "': exceeds cap of " + McntExtDir.ENTITY_ADDS_MAX_COUNT);
+                    continue;
+                }
+                byHash.put(key, d);
+            }
+            this.entityAddDefs = byHash.values().toArray(new McntExtDir.EntityAddDef[0]);
         }
         McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
         if (addMbmd.length > 0) {

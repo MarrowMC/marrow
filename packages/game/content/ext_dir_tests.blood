@@ -2666,3 +2666,32 @@ test "mext_mesd_entity_sounds_roundtrip_lww_clear_merge_and_validation" {
     assert vm.entity_sounds_count() == 3u32
     assert vm.entity_sound_for(merged.view_of(), id_hash("gv", "scout")).is_some()
 }
+
+test "mext_mead_entity_adds_roundtrip_dedup_merge_and_validation" {
+    assert ENTITY_ADDS_MAGIC == 0x4441_454Du32
+    assert ENTITY_ADDS_VERSION == 1u32
+    assert STRIDE_ENTITY_ADD == 24u32
+    assert ENTITY_ADDS_MAX_COUNT == 4_096u64
+    assert ENTITY_ADDS_MAX_ENTRY_BYTES == 257u64
+    assert ENTITY_ADD_FLAG_TAG == 1u8
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.add_entity_add("minecraft:player")
+    assert !b1.add_entity_add("minecraft:air")
+    assert !b1.add_entity_add("minecraft:../bad")
+    assert !b1.add_entity_add("minecraft:a//b")
+    assert b1.add_entity_add("minecraft:tnt")
+    assert !b1.add_entity_add("minecraft:tnt")
+    assert b1.add_entity_add("#minecraft:boat")
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.entity_adds_count() == 2u32
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    assert b2.add_entity_add("minecraft:tnt")
+    assert b2.add_entity_add("minecraft:falling_block")
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.entity_adds_count() == 3u32
+}
