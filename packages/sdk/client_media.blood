@@ -659,6 +659,10 @@ pub struct SimClientMediaState {
     pub chat_line_decorations: Vec<SimChatLineDecoration>
     /// Active per-`(slot, seq)` `Ui.chat_line_hide` entries in `SimHost`.
     pub chat_line_hides: Vec<SimChatLineHide>
+    /// Active per-mod-slot `Ui.set_toast_suppress` masks in `SimHost`.
+    pub toast_suppress_slots: Vec<SimToastSuppress>
+    /// Effective OR'd `Ui.set_toast_suppress` mask in `SimHost` (`0` when unset).
+    pub toast_suppress_mask: u32
     /// Mod slots currently holding `Audio.music_hold(true)` in `SimHost`.
     pub music_hold_slots: Vec<u32>
     /// `true` when any mod slot holds `Audio.music_hold(true)` in `SimHost`.
@@ -712,6 +716,8 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         chat_line_flags: 0u32,
         chat_line_decorations: Vec.new<SimChatLineDecoration>(),
         chat_line_hides: Vec.new<SimChatLineHide>(),
+        toast_suppress_slots: Vec.new<SimToastSuppress>(),
+        toast_suppress_mask: 0u32,
         music_hold_slots: Vec.new<u32>(),
         music_held: false,
         music_hold_stop_count: 0u64,
@@ -2260,6 +2266,101 @@ pub fn sim_raise_chat_line_added(s: std.sync.Shared<std.sync.Mutex<SimState>>, e
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.event_cancelled = false
+    })
+}
+
+/// `Ui.set_toast_suppress` bit: suppress vanilla `AdvancementToast` (`1 << 0`).
+pub const TOAST_ADVANCEMENT: u32 = 1u32 << 0u32
+/// `Ui.set_toast_suppress` bit: suppress vanilla `RecipeToast` (`1 << 1`).
+pub const TOAST_RECIPE: u32 = 1u32 << 1u32
+/// `Ui.set_toast_suppress` bit: suppress vanilla `TutorialToast` (`1 << 2`).
+pub const TOAST_TUTORIAL: u32 = 1u32 << 2u32
+/// `Ui.set_toast_suppress` bit: suppress vanilla `NowPlayingToast` (`1 << 3`).
+pub const TOAST_NOW_PLAYING: u32 = 1u32 << 3u32
+/// `Ui.set_toast_suppress` bit: suppress vanilla `FriendToast` and `SystemToastId.FRIEND_SYSTEM_NOTIFICATION` (`1 << 4`).
+pub const TOAST_FRIEND: u32 = 1u32 << 4u32
+/// `Ui.set_toast_suppress` bit: suppress `SystemToastId.UNSECURE_SERVER_WARNING` (`1 << 5`).
+pub const TOAST_UNSECURE_SERVER: u32 = 1u32 << 5u32
+/// Bitmask of all valid `Ui.set_toast_suppress` bits (`0x3F`).
+/// Problem/error `SystemToast`s and Marrow's own `Ui.show_toast` toasts are never suppressible.
+pub const TOAST_SUPPRESS_VALID_MASK: u32 = TOAST_ADVANCEMENT | TOAST_RECIPE | TOAST_TUTORIAL | TOAST_NOW_PLAYING | TOAST_FRIEND | TOAST_UNSECURE_SERVER
+/// Fixed wire byte length of an `OP_UI_SET_TOAST_SUPPRESS` request (`mask: u32`).
+pub const TOAST_SUPPRESS_REQ_BYTES: u64 = 4u64
+/// Fixed wire byte length of a `SYNC_OP_SET_TOAST_SUPPRESS` host sync request (`owner_slot: u32, mask: u32`).
+pub const TOAST_SUPPRESS_SYNC_BYTES: u64 = 8u64
+
+/// Simulated per-mod-slot `Ui.set_toast_suppress` entry stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimToastSuppress {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Non-zero subset of `TOAST_SUPPRESS_VALID_MASK`.
+    pub mask: u32
+}
+
+/// Returns `true` when `mask` contains only bits inside `TOAST_SUPPRESS_VALID_MASK` (`0x3F`).
+@budget(max_heap_allocs: 0)
+pub fn toast_suppress_mask_valid(mask: u32) -> bool {
+    (mask & (~TOAST_SUPPRESS_VALID_MASK)) == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_toast_suppress_locked(mut st: SimState) {
+    let acc: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.client_media.toast_suppress_slots.len() {
+        acc = acc | st.client_media.toast_suppress_slots[i].mask
+        i += 1u64
+    }
+    st.client_media.toast_suppress_mask = acc
+}
+
+/// Applies `Ui.set_toast_suppress(mask)` for `slot` on a locked `SimState` (per-slot OR).
+/// `0` clears `slot`; unknown bits return `false` without clearing `slot`'s prior mask.
+pub fn sim_set_toast_suppress_locked(mut st: SimState, slot: u32, mask: u32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot >= CHAT_POLICY_MAX_MOD_SLOTS
+        || !toast_suppress_mask_valid(mask)
+    {
+        return false
+    }
+    if mask == 0u32 {
+        sim_clear_toast_suppress_slot_locked(mut st, slot)
+        return true
+    }
+    let i: u64 = 0u64
+    while i < st.client_media.toast_suppress_slots.len() {
+        if st.client_media.toast_suppress_slots[i].slot == slot {
+            st.client_media.toast_suppress_slots[i].mask = mask
+            sim_recompute_toast_suppress_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    st.client_media.toast_suppress_slots.push(SimToastSuppress { slot, mask })
+    sim_recompute_toast_suppress_locked(mut st)
+    true
+}
+
+/// Removes `slot`'s simulated `Ui.set_toast_suppress` mask on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_toast_suppress_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_media.toast_suppress_slots.len() {
+        if st.client_media.toast_suppress_slots[i].slot == slot {
+            let _rm: SimToastSuppress = st.client_media.toast_suppress_slots.swap_remove(i)
+                ?? SimToastSuppress { slot: 0u32, mask: 0u32 }
+            sim_recompute_toast_suppress_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the effective OR'd `Ui.set_toast_suppress` mask on `SimHost` (`0` when unset).
+pub fn sim_toast_suppress_mask(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.client_media.toast_suppress_mask
     })
 }
 

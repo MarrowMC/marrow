@@ -10444,6 +10444,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_chat_line_hide_locked(mut st, slot, seq, hidden)
         })
     }
+    fn set_toast_suppress(mask: u32) -> bool {
+        if !toast_suppress_mask_valid(mask) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_toast_suppress_locked(mut st, slot, mask)
+        })
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {
             return false

@@ -7445,6 +7445,15 @@ public final class Mc264HooksTest {
                 c.aload(1).invokevirtual(cdGfx, "guiWidth", mtdInt).istore(2)
                     .aload(0).iload(2).putfield(cdTm, "lastWidth", ConstantDescs.CD_int)
                     .return_());
+            cb.withMethodBody("addToast", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/client/gui/components/toasts/Toast;)V"),
+                ClassFile.ACC_PUBLIC, c -> c.return_());
+            cb.withMethodBody("showNowPlayingToast", ConstantDescs.MTD_void,
+                ClassFile.ACC_PUBLIC, c -> c.return_());
+            cb.withMethodBody("setMusicToastDisplayState",
+                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/client/MusicToastDisplayState;)V"),
+                ClassFile.ACC_PUBLIC, c -> c.aconst_null().aconst_null().invokevirtual(
+                    ClassDesc.ofInternalName("net/minecraft/client/gui/components/toasts/NowPlayingToast"),
+                    "showToast", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/client/Options;)V")).return_());
             cb.withMethodBody("observedWidth", mtdProbe, ClassFile.ACC_PUBLIC, c ->
                 c.aload(0).new_(cdGfx).dup().iload(1).invokespecial(cdGfx, "<init>", mtdInitInt)
                     .invokevirtual(cdTm, "extractRenderState", mtdExtract)
@@ -15153,6 +15162,15 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 ToastManager.extractRenderState calls clampToastRightX");
                         check(clampsToastGuiWidth(patched),
                             "patched 26.4.1 ToastManager.extractRenderState filters guiWidth() immediately");
+                        check(methodInvokes(patched, "addToast", "(Lnet/minecraft/client/gui/components/toasts/Toast;)V")
+                                .contains(Mc264Hooks.HUD_PHASES + ".shouldSuppressToast"),
+                            "i1757: patched 26.4.1 ToastManager.addToast calls shouldSuppressToast");
+                        check(methodInvokes(patched, "showNowPlayingToast", "()V")
+                                .contains(Mc264Hooks.HUD_PHASES + ".shouldSuppressNowPlayingToast"),
+                            "i1757: patched 26.4.1 ToastManager.showNowPlayingToast calls shouldSuppressNowPlayingToast");
+                        check(methodInvokes(patched, "setMusicToastDisplayState", "(Lnet/minecraft/client/MusicToastDisplayState;)V")
+                                .contains(Mc264Hooks.HUD_PHASES + ".onNowPlayingShowToast"),
+                            "i1757: patched 26.4.1 ToastManager.setMusicToastDisplayState redirects showToast");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ToastManager");
                     } else if (Mc264Hooks.CLS_ITEM_STACK.equals(internal)) {

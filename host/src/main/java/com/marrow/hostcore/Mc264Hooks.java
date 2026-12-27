@@ -5812,7 +5812,24 @@ public final class Mc264Hooks {
             Hook.afterInvoke(
                 "extractRenderState", DESC_TOAST_EXTRACT,
                 InvokeMatch.first(CLS_GUI_GRAPHICS_EXTRACTOR, "guiWidth", "()I"),
-                BRIDGE, "clampToastRightX", "(I)I")
+                BRIDGE, "clampToastRightX", "(I)I"),
+            // Ui.set_toast_suppress (#1757): veto suppressed vanilla toasts before queueing (no sound).
+            Hook.headVeto(
+                "addToast", "(Lnet/minecraft/client/gui/components/toasts/Toast;)V",
+                HUD_PHASES, "shouldSuppressToast",
+                "(Lnet/minecraft/client/gui/components/toasts/Toast;)Z",
+                Arg.aload(1)),
+            // 26.4.1 manages NowPlayingToast in a dedicated field outside addToast().
+            Hook.headVeto(
+                "showNowPlayingToast", "()V",
+                HUD_PHASES, "shouldSuppressNowPlayingToast", "()Z"),
+            Hook.redirectInvoke(
+                "setMusicToastDisplayState", "(Lnet/minecraft/client/MusicToastDisplayState;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/gui/components/toasts/NowPlayingToast",
+                    "showToast", "(Lnet/minecraft/client/Options;)V"),
+                HUD_PHASES, "onNowPlayingShowToast",
+                "(Lnet/minecraft/client/gui/components/toasts/NowPlayingToast;Lnet/minecraft/client/Options;)V")
         )),
         Map.entry(CLS_KEY_MAPPING, List.of(
             Hook.tail("<init>",

@@ -803,6 +803,149 @@ public final class Mc264HudPhases {
         return blinking && !heartBlinkSuppressed;
     }
 
+    // ---- Client-only vanilla toast suppression (Ui.set_toast_suppress, #1757) ----
+
+    private static final Object TOAST_SUPPRESS_LOCK = new Object();
+    private static final java.util.HashMap<Integer, Integer> TOAST_SUPPRESS_BY_SLOT = new java.util.HashMap<>();
+    private static volatile int activeToastSuppressMask;
+
+    /** Returns the effective OR-combined {@code Ui.set_toast_suppress} mask across active slots. */
+    public static int activeToastSuppressMask() {
+        return activeToastSuppressMask;
+    }
+
+    /**
+     * Handles {@link com.marrow.hostcore.DebugScreenCodec#SYNC_OP_SET_TOAST_SUPPRESS}
+     * ({@code owner_slot:u32, mask:u32 -> ok:u8}). {@code .Init}-safe (works when {@code mc == null}).
+     */
+    static int handleSetToastSuppress(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.DebugScreenCodec.TOAST_SUPPRESS_SYNC_BYTES
+            || in.length < inLen || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        int mask = HostCallCodec.getLe32(in, 4);
+        int before = activeToastSuppressMask;
+        boolean ok = setToastSuppress(slot, mask);
+        if (ok && (before & com.marrow.hostcore.DebugScreenCodec.TOAST_NOW_PLAYING) == 0
+            && (activeToastSuppressMask & com.marrow.hostcore.DebugScreenCodec.TOAST_NOW_PLAYING) != 0
+            && mc != null && mc.isSameThread() && mc.gui != null && mc.gui.toastManager() != null) {
+            mc.gui.toastManager().hideNowPlayingToast();
+        }
+        out[0] = ok ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Sets or clears {@code slot}'s vanilla toast suppression mask. {@code 0} clears the slot;
+     * unknown bits return {@code false} without clearing {@code slot}'s prior mask.
+     */
+    static boolean setToastSuppress(int slot, int mask) {
+        if (slot < 0 || slot >= HEART_BLINK_MAX_SLOTS
+            || !com.marrow.hostcore.DebugScreenCodec.isValidToastSuppressMask(mask)) {
+            return false;
+        }
+        Integer key = Integer.valueOf(slot);
+        synchronized (TOAST_SUPPRESS_LOCK) {
+            if (mask == 0) {
+                if (TOAST_SUPPRESS_BY_SLOT.remove(key) != null) {
+                    recomputeToastSuppressLocked();
+                }
+            } else {
+                TOAST_SUPPRESS_BY_SLOT.put(key, Integer.valueOf(mask));
+                recomputeToastSuppressLocked();
+            }
+            return true;
+        }
+    }
+
+    /** Removes {@code slot}'s vanilla toast suppression mask on disable/quarantine/unload. */
+    static void clearToastSuppressSlot(int slot) {
+        synchronized (TOAST_SUPPRESS_LOCK) {
+            if (TOAST_SUPPRESS_BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                recomputeToastSuppressLocked();
+            }
+        }
+    }
+
+    /** Clears all vanilla toast suppression masks on pack swap, client close, or uninstall. */
+    static void resetToastSuppress() {
+        synchronized (TOAST_SUPPRESS_LOCK) {
+            TOAST_SUPPRESS_BY_SLOT.clear();
+            activeToastSuppressMask = 0;
+        }
+    }
+
+    private static void recomputeToastSuppressLocked() {
+        int acc = 0;
+        for (Integer v : TOAST_SUPPRESS_BY_SLOT.values()) {
+            acc |= v.intValue();
+        }
+        activeToastSuppressMask = acc;
+    }
+
+    /**
+     * Maps a {@code SystemToast.SystemToastId} to its suppressible {@code TOAST_*} bit, or {@code 0}
+     * for all problem/error {@code SystemToast}s and Marrow's own {@code Ui.show_toast} fresh tokens.
+     */
+    static int classifySystemToastIdBit(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId id) {
+        if (id == net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.UNSECURE_SERVER_WARNING) {
+            return com.marrow.hostcore.DebugScreenCodec.TOAST_UNSECURE_SERVER;
+        }
+        if (id == net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.FRIEND_SYSTEM_NOTIFICATION) {
+            return com.marrow.hostcore.DebugScreenCodec.TOAST_FRIEND;
+        }
+        return 0;
+    }
+
+    /** Maps a live {@code Toast} instance to its suppressible {@code TOAST_*} bit, or {@code 0}. */
+    static int classifyToastBit(net.minecraft.client.gui.components.toasts.Toast toast) {
+        if (toast instanceof net.minecraft.client.gui.components.toasts.AdvancementToast) {
+            return com.marrow.hostcore.DebugScreenCodec.TOAST_ADVANCEMENT;
+        }
+        if (toast instanceof net.minecraft.client.gui.components.toasts.RecipeToast) {
+            return com.marrow.hostcore.DebugScreenCodec.TOAST_RECIPE;
+        }
+        if (toast instanceof net.minecraft.client.gui.components.toasts.TutorialToast) {
+            return com.marrow.hostcore.DebugScreenCodec.TOAST_TUTORIAL;
+        }
+        if (toast instanceof net.minecraft.client.gui.components.toasts.NowPlayingToast) {
+            return com.marrow.hostcore.DebugScreenCodec.TOAST_NOW_PLAYING;
+        }
+        if (toast instanceof net.minecraft.client.gui.components.toasts.FriendToast) {
+            return com.marrow.hostcore.DebugScreenCodec.TOAST_FRIEND;
+        }
+        if (toast instanceof net.minecraft.client.gui.components.toasts.SystemToast st) {
+            return classifySystemToastIdBit(st.getToken());
+        }
+        return 0;
+    }
+
+    /** {@code HEAD_VETO} hook on {@code ToastManager.addToast(Toast)} (single volatile int fast path). */
+    public static boolean shouldSuppressToast(net.minecraft.client.gui.components.toasts.Toast toast) {
+        int mask = activeToastSuppressMask;
+        if (mask == 0 || toast == null) {
+            return false;
+        }
+        return (mask & classifyToastBit(toast)) != 0;
+    }
+
+    /** {@code HEAD_VETO} hook on {@code ToastManager.showNowPlayingToast()}. */
+    public static boolean shouldSuppressNowPlayingToast() {
+        return (activeToastSuppressMask & com.marrow.hostcore.DebugScreenCodec.TOAST_NOW_PLAYING) != 0;
+    }
+
+    /** Redirect target for {@code NowPlayingToast.showToast(Options)} in {@code ToastManager.setMusicToastDisplayState}. */
+    public static void onNowPlayingShowToast(
+        net.minecraft.client.gui.components.toasts.NowPlayingToast toast,
+        net.minecraft.client.Options options
+    ) {
+        if ((activeToastSuppressMask & com.marrow.hostcore.DebugScreenCodec.TOAST_NOW_PLAYING) != 0) {
+            return;
+        }
+        toast.showToast(options);
+    }
+
     /** Returns {@code true} while at least one local mod slot suppresses heart blinking. */
     static boolean isHeartBlinkSuppressed() {
         return heartBlinkSuppressed;

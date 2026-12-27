@@ -44,7 +44,7 @@ public final class DebugScreenCodecTest {
 
     private static void testFlagsAndSoundParser() {
         check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(226), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(229) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(230) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -346,6 +346,11 @@ public final class DebugScreenCodecTest {
         checkEq(226, DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR, "SYNC_OP_CONTEXTUAL_BAR");
         checkEq(227, DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE, "SYNC_OP_CHAT_LINE_DECORATE");
         checkEq(228, DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE, "SYNC_OP_CHAT_LINE_HIDE");
+        checkEq(229, DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS, "SYNC_OP_SET_TOAST_SUPPRESS");
+        checkEq(8, DebugScreenCodec.TOAST_SUPPRESS_SYNC_BYTES, "TOAST_SUPPRESS_SYNC_BYTES");
+        checkEq(0x3F, DebugScreenCodec.TOAST_SUPPRESS_VALID_MASK, "TOAST_SUPPRESS_VALID_MASK");
+        check(DebugScreenCodec.isValidToastSuppressMask(0) && DebugScreenCodec.isValidToastSuppressMask(0x3F), "i1757: valid mask");
+        check(!DebugScreenCodec.isValidToastSuppressMask(0x40) && !DebugScreenCodec.isValidToastSuppressMask(-1), "i1757: invalid mask");
         check("".equals(DebugScreenCodec.decodeChatLineDecorAffix(new byte[0], 0, 0)), "i1713: empty ok");
         check(" (3)".equals(DebugScreenCodec.decodeChatLineDecorAffix(" (3)".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, 4)), "i1713: ascii ok");
         check(DebugScreenCodec.decodeChatLineDecorAffix(new byte[] { 'a', '\n' }, 0, 2) == null, "i1713: newline rejected");

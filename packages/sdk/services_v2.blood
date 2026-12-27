@@ -2666,6 +2666,24 @@ pub shareable service Ui {
     /// (`.Hud`), suppressed outside live command mode, and strictly denied on `.Server` hooks,
     /// dedicated servers, and remote server-pushed mods.
     fn chat_line_hide(seq: u64, hidden: bool) -> bool
+    /// Suppresses vanilla Minecraft toasts by kind so they are never queued and play no sound.
+    ///
+    /// - `mask`: bitwise OR of `TOAST_ADVANCEMENT` (`1 << 0`), `TOAST_RECIPE` (`1 << 1`),
+    ///   `TOAST_TUTORIAL` (`1 << 2`), `TOAST_NOW_PLAYING` (`1 << 3`, also vetoes
+    ///   `ToastManager.showNowPlayingToast` and hides an already-visible `NowPlayingToast`),
+    ///   `TOAST_FRIEND` (`1 << 4`, `FriendToast` and `SystemToastId.FRIEND_SYSTEM_NOTIFICATION`),
+    ///   and `TOAST_UNSECURE_SERVER` (`1 << 5`, `SystemToastId.UNSECURE_SERVER_WARNING`).
+    /// - Unknown bits outside `TOAST_SUPPRESS_VALID_MASK` (`0x3F`) return `false` without clearing
+    ///   the calling slot's prior mask. Pass `0` to clear the calling slot's mask.
+    /// - Active slots combine with bitwise OR. Problem/error `SystemToast`s (low disk space, chunk
+    ///   load/save failure, pack/world/file-drop failure, narrator, backup, periodic notification)
+    ///   and Marrow's own `Ui.show_toast` toasts are never suppressed.
+    ///
+    /// Cleared on slot disable/quarantine/unload, pack swap, client close, and adapter uninstall.
+    /// Client-only (`.Hud`), `.Init`-safe, suppressed outside live command mode, and strictly denied
+    /// on `.Server` hooks, dedicated servers, and remote server-pushed mods (so a remote server can
+    /// never suppress `TOAST_UNSECURE_SERVER`).
+    fn set_toast_suppress(mask: u32) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

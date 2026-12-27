@@ -1297,3 +1297,39 @@ test "issue_1713_ui_chat_line_decorate_and_hide_sim_host" {
     assert sim_chat_line_decoration(sim, 10u64) == ("", "")
     assert !sim_chat_line_is_hidden(sim, 10u64)
 }
+
+test "issue_1757_ui_set_toast_suppress_sim_host" {
+    assert OP_UI_SET_TOAST_SUPPRESS == 0x05AFu32
+    assert TOAST_ADVANCEMENT == 1u32
+    assert TOAST_RECIPE == 2u32
+    assert TOAST_TUTORIAL == 4u32
+    assert TOAST_NOW_PLAYING == 8u32
+    assert TOAST_FRIEND == 16u32
+    assert TOAST_UNSECURE_SERVER == 32u32
+    assert TOAST_SUPPRESS_VALID_MASK == 0x3Fu32
+    assert toast_suppress_mask_valid(0u32)
+    assert toast_suppress_mask_valid(0x3Fu32)
+    assert !toast_suppress_mask_valid(0x40u32)
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    assert sim_toast_suppress_mask(sim) == 0u32
+    provide { SimHost(sim) } {
+        assert Ui.set_toast_suppress(TOAST_UNSECURE_SERVER | TOAST_RECIPE)
+        assert sim_toast_suppress_mask(sim) == (TOAST_UNSECURE_SERVER | TOAST_RECIPE)
+        // Unknown bit rejected without wiping prior mask.
+        assert !Ui.set_toast_suppress(0x40u32)
+        assert sim_toast_suppress_mask(sim) == (TOAST_UNSECURE_SERVER | TOAST_RECIPE)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(sim) } {
+        assert Ui.set_toast_suppress(TOAST_ADVANCEMENT | TOAST_FRIEND)
+        assert sim_toast_suppress_mask(sim) == (TOAST_UNSECURE_SERVER | TOAST_RECIPE | TOAST_ADVANCEMENT | TOAST_FRIEND)
+        assert Ui.set_toast_suppress(0u32)
+        assert sim_toast_suppress_mask(sim) == (TOAST_UNSECURE_SERVER | TOAST_RECIPE)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        sim_clear_toast_suppress_slot_locked(mut st, 0u32)
+    })
+    assert sim_toast_suppress_mask(sim) == 0u32
+}

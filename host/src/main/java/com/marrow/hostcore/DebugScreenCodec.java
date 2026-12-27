@@ -118,6 +118,25 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_CHAT_LINE_DECORATE = 227;
     /** Client-only: hide or unhide a {@code ChatComponent} line for one mod slot (13 B -> 1 B bool). */
     public static final int SYNC_OP_CHAT_LINE_HIDE = 228;
+    /** Client-only: set or clear one mod slot's vanilla toast suppression mask (8 B -> 1 B bool). */
+    public static final int SYNC_OP_SET_TOAST_SUPPRESS = 229;
+    /** Fixed request byte length for {@link #SYNC_OP_SET_TOAST_SUPPRESS} ({@code owner_slot:u32, mask:u32}). */
+    public static final int TOAST_SUPPRESS_SYNC_BYTES = 8;
+    /** {@code Ui.set_toast_suppress} bit: suppress {@code AdvancementToast}. */
+    public static final int TOAST_ADVANCEMENT = 1 << 0;
+    /** {@code Ui.set_toast_suppress} bit: suppress {@code RecipeToast}. */
+    public static final int TOAST_RECIPE = 1 << 1;
+    /** {@code Ui.set_toast_suppress} bit: suppress {@code TutorialToast}. */
+    public static final int TOAST_TUTORIAL = 1 << 2;
+    /** {@code Ui.set_toast_suppress} bit: suppress {@code NowPlayingToast}. */
+    public static final int TOAST_NOW_PLAYING = 1 << 3;
+    /** {@code Ui.set_toast_suppress} bit: suppress {@code FriendToast} and {@code SystemToastId.FRIEND_SYSTEM_NOTIFICATION}. */
+    public static final int TOAST_FRIEND = 1 << 4;
+    /** {@code Ui.set_toast_suppress} bit: suppress {@code SystemToastId.UNSECURE_SERVER_WARNING}. */
+    public static final int TOAST_UNSECURE_SERVER = 1 << 5;
+    /** Bitmask of all valid {@code Ui.set_toast_suppress} bits ({@code 0x3F}). */
+    public static final int TOAST_SUPPRESS_VALID_MASK =
+        TOAST_ADVANCEMENT | TOAST_RECIPE | TOAST_TUTORIAL | TOAST_NOW_PLAYING | TOAST_FRIEND | TOAST_UNSECURE_SERVER;
     /** Maximum UTF-8 byte length of each {@code before} or {@code after} affix in {@code Ui.chat_line_decorate}. */
     public static final int CHAT_LINE_DECOR_MAX_BYTES = 128;
     /** Maximum active {@code Ui.chat_line_decorate} (and separately {@code Ui.chat_line_hide}) entries per mod slot. */
@@ -160,7 +179,7 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CHAT_LINE_HIDE;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_TOAST_SUPPRESS;
     }
 
     /**
@@ -192,6 +211,11 @@ public final class DebugScreenCodec {
             }
         }
         return s;
+    }
+
+    /** Returns {@code true} when {@code mask} contains only bits inside {@link #TOAST_SUPPRESS_VALID_MASK}. */
+    public static boolean isValidToastSuppressMask(int mask) {
+        return (mask & ~TOAST_SUPPRESS_VALID_MASK) == 0;
     }
 
     /** Returns {@code true} when {@code fadeInMs} is in {@code 0..=2000} and {@code flags} has only bits in {@link #CHAT_LINE_FLAGS_MASK}. */

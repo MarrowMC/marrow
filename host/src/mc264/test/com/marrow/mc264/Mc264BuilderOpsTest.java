@@ -472,7 +472,8 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR), "226 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE), "227 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_LINE_HIDE), "228 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(229), "229 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS), "229 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(230), "230 outside debug sync range");
         // #1657: Ui.set_heart_blink per-slot suppression, bounds, and lifecycle.
         Mc264HudPhases.resetHeartBlink();
         try {
@@ -915,6 +916,48 @@ public final class Mc264BuilderOpsTest {
         checkEq(100, bigDq.size(), "trimRecent shrinks to 100");
         check("line-150".equals(bigDq.peekFirst()) && "line-249".equals(bigDq.peekLast()), "trimRecent keeps newest 100");
         Mc264ChatPolicy.reset();
+        // #1757: Ui.set_toast_suppress (SYNC_OP_SET_TOAST_SUPPRESS = 229) per-slot OR, invalid bits, SystemToastId safety.
+        Mc264HudPhases.resetToastSuppress();
+        try {
+            checkEq(0, Mc264HudPhases.activeToastSuppressMask(), "i1757: default 0");
+            check(!Mc264HudPhases.shouldSuppressNowPlayingToast(), "i1757: now playing default false");
+            byte[] tsReq = new byte[DebugScreenCodec.TOAST_SUPPRESS_SYNC_BYTES];
+            checkEq(-1, Mc264HudPhases.handleSetToastSuppress(null, tsReq, 7, out, 1), "i1757: short req");
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(tsReq, 0, 1);
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(tsReq, 4, DebugScreenCodec.TOAST_UNSECURE_SERVER | DebugScreenCodec.TOAST_NOW_PLAYING);
+            checkEq(1, Mc264HudPhases.handleSetToastSuppress(null, tsReq, 8, out, 1), "i1757: set rc");
+            checkEq(1, out[0], "i1757: set ok");
+            check(Mc264HudPhases.shouldSuppressNowPlayingToast(), "i1757: now playing suppressed");
+            // Unknown bit rejected without wiping prior mask.
+            check(!Mc264HudPhases.setToastSuppress(1, 0x40), "i1757: unknown bit rejected");
+            checkEq(DebugScreenCodec.TOAST_UNSECURE_SERVER | DebugScreenCodec.TOAST_NOW_PLAYING,
+                Mc264HudPhases.activeToastSuppressMask(), "i1757: prior preserved");
+            // Multi-slot OR + clearSlot.
+            check(Mc264HudPhases.setToastSuppress(2, DebugScreenCodec.TOAST_RECIPE | DebugScreenCodec.TOAST_FRIEND), "i1757: slot 2");
+            checkEq(DebugScreenCodec.TOAST_UNSECURE_SERVER | DebugScreenCodec.TOAST_NOW_PLAYING
+                | DebugScreenCodec.TOAST_RECIPE | DebugScreenCodec.TOAST_FRIEND,
+                Mc264HudPhases.activeToastSuppressMask(), "i1757: OR combined");
+            Mc264HudPhases.clearToastSuppressSlot(1);
+            checkEq(DebugScreenCodec.TOAST_RECIPE | DebugScreenCodec.TOAST_FRIEND,
+                Mc264HudPhases.activeToastSuppressMask(), "i1757: slot 1 cleared");
+            // SystemToastId classification: only UNSECURE_SERVER_WARNING and FRIEND_SYSTEM_NOTIFICATION; never errors or Ui.show_toast.
+            checkEq(DebugScreenCodec.TOAST_UNSECURE_SERVER,
+                Mc264HudPhases.classifySystemToastIdBit(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.UNSECURE_SERVER_WARNING),
+                "i1757: unsecure server");
+            checkEq(DebugScreenCodec.TOAST_FRIEND,
+                Mc264HudPhases.classifySystemToastIdBit(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.FRIEND_SYSTEM_NOTIFICATION),
+                "i1757: friend sys");
+            checkEq(0, Mc264HudPhases.classifySystemToastIdBit(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.LOW_DISK_SPACE), "i1757: low disk kept");
+            checkEq(0, Mc264HudPhases.classifySystemToastIdBit(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.CHUNK_LOAD_FAILURE), "i1757: chunk load kept");
+            checkEq(0, Mc264HudPhases.classifySystemToastIdBit(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.CHUNK_SAVE_FAILURE), "i1757: chunk save kept");
+            checkEq(0, Mc264HudPhases.classifySystemToastIdBit(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.PACK_LOAD_FAILURE), "i1757: pack load kept");
+            checkEq(0, Mc264HudPhases.classifySystemToastIdBit(net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId.WORLD_ACCESS_FAILURE), "i1757: world access kept");
+            checkEq(0, Mc264HudPhases.classifySystemToastIdBit(new net.minecraft.client.gui.components.toasts.SystemToast.SystemToastId()), "i1757: Ui.show_toast fresh token kept");
+            check(Mc264HudPhases.setToastSuppress(2, 0), "i1757: slot 2 cleared via 0");
+            checkEq(0, Mc264HudPhases.activeToastSuppressMask(), "i1757: back to 0");
+        } finally {
+            Mc264HudPhases.resetToastSuppress();
+        }
         // #1713: Ui.chat_line_decorate (227) & Ui.chat_line_hide (228): ordering, OR, eviction, clear, dirty flag.
         Mc264ChatPolicy.reset();
         try {
