@@ -1818,7 +1818,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 22u64
+pub const EXT_HOOK_COUNT: u64 = 23u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1886,6 +1886,9 @@ pub const EXT_HOOK_ID_CLIENT_ITEM_PICKUP: u32 = 21u32
 /// 1-based extended hook ID for client-side `.ClientEntityInteract` (`on_client_entity_interact`).
 pub const EXT_HOOK_ID_CLIENT_ENTITY_INTERACT: u32 = 22u32
 
+/// 1-based extended hook ID for server-side `.PlayerSleep` (`on_player_sleep`).
+pub const EXT_HOOK_ID_PLAYER_SLEEP: u32 = 23u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -1951,6 +1954,9 @@ pub const EXT_HOOK_CLIENT_ITEM_PICKUP: u64 = 1u64 << 20u64
 
 /// Extended hook subscription bit (`21`) for client-side `.ClientEntityInteract` (`on_client_entity_interact`).
 pub const EXT_HOOK_CLIENT_ENTITY_INTERACT: u64 = 1u64 << 21u64
+
+/// Extended hook subscription bit (`22`) for server-side `.PlayerSleep` (`on_player_sleep`).
+pub const EXT_HOOK_PLAYER_SLEEP: u64 = 1u64 << 22u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2139,6 +2145,27 @@ pub const CLIENT_ENTITY_INTERACT_VERSION: u16 = 1u16
 pub const CLIENT_ENTITY_INTERACT_HEADER_BYTES: u64 = 8u64
 /// Fixed little-endian byte size of one `MCE1` payload (`8` B header + `72` B `EntityInteractEvent`, `<= HF_COMBAT_LOOT_MAILBOX_BYTES`).
 pub const CLIENT_ENTITY_INTERACT_BYTES: u64 = 80u64
+
+/// Little-endian FourCC magic (`"MSP1"`) for `.PlayerSleep` mailbox payloads.
+pub const PLAYER_SLEEP_MAGIC: u32 = 0x3150_534Du32
+/// Wire format version for `MSP1` `.PlayerSleep` mailbox payloads.
+pub const PLAYER_SLEEP_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MSP1` payload (`<= PLAYER_LIFE_BYTES`).
+pub const PLAYER_SLEEP_BYTES: u64 = 32u64
+/// `MSP1` result code: `ServerPlayer.startSleepInBed` succeeded.
+pub const SLEEP_RESULT_OK: u8 = 0u8
+/// `MSP1` result code: `BedRule` rejected sleeping with `can_sleep = never`.
+pub const SLEEP_RESULT_NOT_POSSIBLE_HERE: u8 = 1u8
+/// `MSP1` result code: `BedRule` rejected sleeping with `can_sleep = when_dark`.
+pub const SLEEP_RESULT_NOT_POSSIBLE_NOW: u8 = 2u8
+/// `MSP1` result code: `BedSleepingProblem.TOO_FAR_AWAY`.
+pub const SLEEP_RESULT_TOO_FAR_AWAY: u8 = 3u8
+/// `MSP1` result code: `BedSleepingProblem.OBSTRUCTED`.
+pub const SLEEP_RESULT_OBSTRUCTED: u8 = 4u8
+/// `MSP1` result code: `BedSleepingProblem.NOT_SAFE`.
+pub const SLEEP_RESULT_NOT_SAFE: u8 = 5u8
+/// `MSP1` result code: `BedSleepingProblem.OTHER_PROBLEM` or an unknown custom `BedSleepingProblem`.
+pub const SLEEP_RESULT_OTHER: u8 = 6u8
 
 /// Wire format version for `MCB1` client block-break prediction mailbox payloads.
 pub const CLIENT_BLOCK_BREAK_VERSION: u16 = 1u16

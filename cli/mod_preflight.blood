@@ -1553,6 +1553,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_cei_ok, ".WorldRead, .Hud", ".ClientEntityInteract", "namespace demo\npub fn on_client_entity_interact(_ev: marrow.EntityInteractEvent) needs { marrow.Core, marrow.WorldRead, marrow.Ui } {}\n")
         assert check_mod_dir_manifest_hooks(d_cei_ok) is .Ok
 
+        // 9f5. .PlayerSleep (server) requires .WorldRead, 1-arg signature, and server-scoped services.
+        let d_ps_nc: str = pjoin(base, "ps-nocap")
+        mpf_write_case(d_ps_nc, "", ".PlayerSleep", "namespace demo\npub fn on_player_sleep(_ev: marrow.PlayerSleepEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_ps_nc) is .Err
+        let d_ps_ar: str = pjoin(base, "ps-arity")
+        mpf_write_case(d_ps_ar, ".WorldRead", ".PlayerSleep", "namespace demo\npub fn on_player_sleep() {}\n")
+        assert check_mod_dir_manifest_hooks(d_ps_ar) is .Err
+        let d_ps_ui: str = pjoin(base, "ps-ui")
+        mpf_write_case(d_ps_ui, ".WorldRead, .Hud", ".PlayerSleep", "namespace demo\npub fn on_player_sleep(_ev: marrow.PlayerSleepEvent) needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_ps_ui) is .Err
+        let d_ps_ok: str = pjoin(base, "ps-ok")
+        mpf_write_case(d_ps_ok, ".WorldRead, .WorldWrite", ".PlayerSleep", "namespace demo\npub fn on_player_sleep(_ev: marrow.PlayerSleepEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_ps_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

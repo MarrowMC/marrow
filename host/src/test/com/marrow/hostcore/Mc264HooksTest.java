@@ -11880,10 +11880,28 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "doCloseContainer", "()V")
                                 .contains(Mc264Hooks.ADAPTER + ".onServerPlayerCloseContainer"),
                             "patched 26.4.1 ServerPlayer.doCloseContainer calls onServerPlayerCloseContainer");
-                        check(methodInvokes(patched, "startSleepInBed",
-                                "(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onStartSleepInBed"),
+                        String sleepDesc = "(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;";
+                        Set<String> sleepInv = methodInvokes(patched, "startSleepInBed", sleepDesc);
+                        check(sleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onStartSleepInBed"),
                             "patched 26.4.1 ServerPlayer.startSleepInBed calls onStartSleepInBed");
+                        check(sleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onAfterStartSleepInBed"),
+                            "patched 26.4.1 ServerPlayer.startSleepInBed calls onAfterStartSleepInBed");
+                        int afterSleepCalls = 0;
+                        for (java.lang.classfile.MethodModel sm : ClassFile.of().parse(patched).methods()) {
+                            if ("startSleepInBed".equals(sm.methodName().stringValue())
+                                && sleepDesc.equals(sm.methodType().stringValue())
+                                && sm.code().isPresent()) {
+                                for (java.lang.classfile.CodeElement ce : sm.code().get()) {
+                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                                        && Mc264Hooks.BLOCK_LIFECYCLE.equals(ii.owner().asInternalName())
+                                        && "onAfterStartSleepInBed".equals(ii.name().stringValue())) {
+                                        afterSleepCalls++;
+                                    }
+                                }
+                            }
+                        }
+                        check(afterSleepCalls == 6,
+                            "patched 26.4.1 ServerPlayer.startSleepInBed wraps all 6 vanilla returns with onAfterStartSleepInBed (got " + afterSleepCalls + ")");
                     } else if (Mc264Hooks.CLS_DOOR_BLOCK.equals(internal)) {
                         check(methodInvokes(patched, "setOpen",
                                 "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Z)V")

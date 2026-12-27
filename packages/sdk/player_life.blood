@@ -460,3 +460,123 @@ pub fn sim_player_respawn(
         ev
     })
 }
+
+/// Fixed little-endian byte size of one `MSP1` `.PlayerSleep` mailbox payload (`32` bytes).
+pub const PLAYER_SLEEP_BYTES: u64 = wire.PLAYER_SLEEP_BYTES
+/// `PlayerSleepEvent.result`: `ServerPlayer.startSleepInBed` succeeded (`Either.right(Unit)`).
+pub const SLEEP_RESULT_OK: u8 = wire.SLEEP_RESULT_OK
+/// `PlayerSleepEvent.result`: `BedRule` rejected sleeping with `can_sleep = never` (for example a dimension or data pack with `destroy_on_use = false`, or a direct `startSleepInBed` call).
+pub const SLEEP_RESULT_NOT_POSSIBLE_HERE: u8 = wire.SLEEP_RESULT_NOT_POSSIBLE_HERE
+/// `PlayerSleepEvent.result`: `BedRule` rejected sleeping with `can_sleep = when_dark` (daytime or not dark outside).
+pub const SLEEP_RESULT_NOT_POSSIBLE_NOW: u8 = wire.SLEEP_RESULT_NOT_POSSIBLE_NOW
+/// `PlayerSleepEvent.result`: `Player.BedSleepingProblem.TOO_FAR_AWAY` (player is outside bed reach).
+pub const SLEEP_RESULT_TOO_FAR_AWAY: u8 = wire.SLEEP_RESULT_TOO_FAR_AWAY
+/// `PlayerSleepEvent.result`: `Player.BedSleepingProblem.OBSTRUCTED` (space above the bed head or foot is blocked).
+pub const SLEEP_RESULT_OBSTRUCTED: u8 = wire.SLEEP_RESULT_OBSTRUCTED
+/// `PlayerSleepEvent.result`: `Player.BedSleepingProblem.NOT_SAFE` (a nearby monster prevents rest).
+pub const SLEEP_RESULT_NOT_SAFE: u8 = wire.SLEEP_RESULT_NOT_SAFE
+/// `PlayerSleepEvent.result`: `Player.BedSleepingProblem.OTHER_PROBLEM` (already sleeping, not alive, or `startSleeping` returned `false`) or an unknown custom `BedSleepingProblem`.
+pub const SLEEP_RESULT_OTHER: u8 = wire.SLEEP_RESULT_OTHER
+
+/// Typed server-side event passed to `pub fn on_player_sleep(ev: marrow.PlayerSleepEvent)`.
+///
+/// Fired on the server thread right before `ServerPlayer.startSleepInBed` returns for a
+/// non-removed, non-synthetic `ServerPlayer` (covering both `BedBlock` and `StrawBedBlock`).
+/// This hook is opt-in and non-cancellable (`Core.cancel_event()` is a no-op), and the vanilla
+/// `Either` return value is left untouched. Note that on Minecraft `26.4.1`, beds whose `BedRule`
+/// has `destroy_on_use = true` (vanilla Nether and End) and already-occupied beds return inside
+/// `AbstractBedBlock.useWithoutItem` before `startSleepInBed` is called, and a `.BlockEvent`
+/// (`BEV_START_SLEEP`) cancellation returns early before this tail hook runs.
+@derive(Copy, Eq)
+pub struct PlayerSleepEvent {
+    /// Player's numeric entity ID (matches `WorldRead.player_*` and `EventContext.player_id`).
+    pub player_id: u32
+    /// Dimension ID where the sleep attempt occurred (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Bed head block X coordinate passed to `ServerPlayer.startSleepInBed`.
+    pub x: i32
+    /// Bed head block Y coordinate passed to `ServerPlayer.startSleepInBed`.
+    pub y: i32
+    /// Bed head block Z coordinate passed to `ServerPlayer.startSleepInBed`.
+    pub z: i32
+    /// Outcome code (`SLEEP_RESULT_OK` through `SLEEP_RESULT_OTHER`).
+    pub result: u8
+}
+
+/// Encodes `ev` as a 32-byte little-endian `MSP1` `.PlayerSleep` mailbox payload.
+/// Returns `false` without writing when `out.len() < PLAYER_SLEEP_BYTES` or `ev.result > SLEEP_RESULT_OTHER`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_sleep_event(mut out: [u8], ev: PlayerSleepEvent) -> bool {
+    if out.len() < PLAYER_SLEEP_BYTES || ev.result > SLEEP_RESULT_OTHER {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.PLAYER_SLEEP_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.PLAYER_SLEEP_VERSION)
+    out[6u64] = ev.result
+    out[7u64] = 0u8
+    wire.put_u32_le(mut out, 8u64, ev.player_id)
+    wire.put_i32_le(mut out, 12u64, ev.dim)
+    wire.put_i32_le(mut out, 16u64, ev.x)
+    wire.put_i32_le(mut out, 20u64, ev.y)
+    wire.put_i32_le(mut out, 24u64, ev.z)
+    wire.put_u32_le(mut out, 28u64, 0u32)
+    true
+}
+
+/// Decodes and validates a 32-byte little-endian `MSP1` `.PlayerSleep` mailbox payload.
+/// Returns `.None` on truncated input, wrong magic or version, `result > SLEEP_RESULT_OTHER`,
+/// or non-zero reserved bytes.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_sleep_event(src: [u8]) -> Option<PlayerSleepEvent> {
+    if src.len() < PLAYER_SLEEP_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.PLAYER_SLEEP_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.PLAYER_SLEEP_VERSION
+        || src[7u64] != 0u8
+        || wire.get_u32_le(src, 28u64) != 0u32
+    {
+        return .None
+    }
+    let result: u8 = src[6u64]
+    if result > SLEEP_RESULT_OTHER {
+        return .None
+    }
+    .Some(PlayerSleepEvent {
+        player_id: wire.get_u32_le(src, 8u64)
+        dim: wire.get_i32_le(src, 12u64)
+        x: wire.get_i32_le(src, 16u64)
+        y: wire.get_i32_le(src, 20u64)
+        z: wire.get_i32_le(src, 24u64)
+        result: result
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_player_sleep` runs.
+@budget(max_heap_allocs: 0)
+pub fn player_sleep_event_context(ev: PlayerSleepEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_PLAYER_SLEEP
+    ctx.flags = EV_FLAG_COMMITTED
+    ctx.dim = ev.dim
+    ctx.x = ev.x
+    ctx.y = ev.y
+    ctx.z = ev.z
+    ctx.cx = pl_floor_div16(ev.x)
+    ctx.cz = pl_floor_div16(ev.z)
+    ctx.player_id = ev.player_id
+    ctx
+}
+
+/// Installs a simulated `.PlayerSleep` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// While active, `Core.cancel_event()` is a no-op.
+pub fn sim_raise_player_sleep(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: PlayerSleepEvent,
+) {
+    let next_ev: EventContext = player_sleep_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

@@ -70,10 +70,12 @@ public final class Mc264PillarTPr3Test {
     public static void main(String[] args) throws Exception {
         boolean runtimeCp = hasRuntimeCp();
         testConstantsAndHooks();
+        testPlayerSleepContract();
         testScreenMetaCreateWorldAndModConfig();
         testServerExportsAndConfigJson();
         if (runtimeCp) {
             testRuntimeScreenHooksAndBedInRange();
+            PlayerSleepBootstrapChecks.run();
         }
         System.out.println("[Mc264PillarTPr3Test] PASS (" + checks + " checks, runtimeCp=" + runtimeCp + ")");
     }
@@ -331,5 +333,325 @@ public final class Mc264PillarTPr3Test {
             bb.put(modId);
         }
         return bb.array();
+    }
+
+    private static void testPlayerSleepContract() throws IOException {
+        checkEq(23, HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP, "i1348: EXT_HOOK_ID_PLAYER_SLEEP");
+        checkEq(0x3150_534D, HostCoreRuntime.PLAYER_SLEEP_MAGIC, "i1348: MSP1 magic");
+        checkEq(1, HostCoreRuntime.PLAYER_SLEEP_VERSION, "i1348: MSP1 version");
+        checkEq(32, HostCoreRuntime.PLAYER_SLEEP_BYTES, "i1348: MSP1 bytes");
+        checkEq(0, HostCoreRuntime.SLEEP_RESULT_OK, "i1348: SLEEP_RESULT_OK");
+        checkEq(1, HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_HERE, "i1348: SLEEP_RESULT_NOT_POSSIBLE_HERE");
+        checkEq(2, HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_NOW, "i1348: SLEEP_RESULT_NOT_POSSIBLE_NOW");
+        checkEq(3, HostCoreRuntime.SLEEP_RESULT_TOO_FAR_AWAY, "i1348: SLEEP_RESULT_TOO_FAR_AWAY");
+        checkEq(4, HostCoreRuntime.SLEEP_RESULT_OBSTRUCTED, "i1348: SLEEP_RESULT_OBSTRUCTED");
+        checkEq(5, HostCoreRuntime.SLEEP_RESULT_NOT_SAFE, "i1348: SLEEP_RESULT_NOT_SAFE");
+        checkEq(6, HostCoreRuntime.SLEEP_RESULT_OTHER, "i1348: SLEEP_RESULT_OTHER");
+
+        for (boolean dedi : new boolean[] { false, true }) {
+            boolean found = false;
+            for (com.marrow.hostcore.ClassFileHooker.Hook h : Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_PLAYER, dedi)) {
+                if ("startSleepInBed".equals(h.methodName())
+                    && h.point() == com.marrow.hostcore.ClassFileHooker.Point.TAIL_FILTER_RETURN
+                    && Mc264Hooks.BLOCK_LIFECYCLE.equals(h.targetOwner())
+                    && "onAfterStartSleepInBed".equals(h.targetName())) {
+                    found = true;
+                }
+            }
+            check(found, "i1348: ServerPlayer.startSleepInBed TAIL_FILTER_RETURN present (dedi=" + dedi + ")");
+        }
+
+        // Bytecode audit: zero reflection and zero net/minecraft/client/* in the .PlayerSleep helpers.
+        byte[] clsBytes;
+        try (var in = Mc264PillarTPr3Test.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/Mc264BlockLifecycle.class")) {
+            check(in != null, "i1348: Mc264BlockLifecycle.class readable");
+            clsBytes = in.readAllBytes();
+        }
+        var cm = java.lang.classfile.ClassFile.of().parse(clsBytes);
+        int audited = 0;
+        for (var mm : cm.methods()) {
+            String mn = mm.methodName().stringValue();
+            if (!"onAfterStartSleepInBed".equals(mn)
+                && !"handleAfterStartSleepInBed".equals(mn)
+                && !"classifySleepResult".equals(mn)) {
+                continue;
+            }
+            audited++;
+            for (var ce : mm.code().orElseThrow()) {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    String owner = ii.owner().asInternalName();
+                    check(!owner.startsWith("java/lang/reflect/"), "i1348: no reflection in " + mn + ": " + owner);
+                    check(!owner.startsWith("java/lang/invoke/MethodHandle"), "i1348: no MH in " + mn + ": " + owner);
+                    check(!("java/lang/Class".equals(owner) && "forName".equals(ii.name().stringValue())),
+                        "i1348: no Class.forName in " + mn);
+                    check(!owner.startsWith("net/minecraft/client/"), "i1348: no client ref in " + mn + ": " + owner);
+                } else if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+                    String owner = fi.owner().asInternalName();
+                    check(!owner.startsWith("net/minecraft/client/"), "i1348: no client field in " + mn + ": " + owner);
+                }
+            }
+        }
+        checkEq(3, audited, "i1348: audited all 3 .PlayerSleep methods");
+    }
+
+    /** Lazy full-runtime checks so the 18-JAR compile-only CP never initializes Minecraft classes. */
+    private static final class PlayerSleepBootstrapChecks {
+        private record CapturedSleep(int playerId, int dim, int x, int y, int z, int result) {}
+
+        private static void setField(Object obj, Class<?> cls, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(obj, val);
+        }
+
+        private static void setExtMask(HostCoreRuntime rt, long hooksMask, long extMask) {
+            rt.hostFrame().putLong(com.marrow.hostcore.HostAbi.HF_ACTIVE_HOOKS_MASK, hooksMask);
+            com.marrow.hostcore.OffHeapRegion reg = rt.extHooksMaskRegion();
+            check(reg != null, "i1348/bs: extHooksMaskRegion present");
+            reg.storeLongRelease(0L, extMask);
+            rt.syncHooksMask();
+        }
+
+        private static Class<?> defineSynthPlayerClass() throws Exception {
+            String name = "com.marrow.mc264.I1348SynthPlayer";
+            var desc = java.lang.constant.ClassDesc.of(name);
+            var superDesc = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+            var ifaceDesc = java.lang.constant.ClassDesc.of("com.marrow.mc264.Mc264FakePlayer$SynthAccess");
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(superDesc);
+                cb.withInterfaceSymbols(ifaceDesc);
+                cb.withMethodBody("marrow$setAttackStrengthTicker",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    code -> code.return_());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+
+        static void run() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+
+            var ok = com.mojang.datafixers.util.Either.<net.minecraft.world.entity.player.Player.BedSleepingProblem, net.minecraft.util.Unit>right(
+                net.minecraft.util.Unit.INSTANCE);
+            var tooFar = com.mojang.datafixers.util.Either.<net.minecraft.world.entity.player.Player.BedSleepingProblem, net.minecraft.util.Unit>left(
+                net.minecraft.world.entity.player.Player.BedSleepingProblem.TOO_FAR_AWAY);
+            var obstructed = com.mojang.datafixers.util.Either.<net.minecraft.world.entity.player.Player.BedSleepingProblem, net.minecraft.util.Unit>left(
+                net.minecraft.world.entity.player.Player.BedSleepingProblem.OBSTRUCTED);
+            var notSafe = com.mojang.datafixers.util.Either.<net.minecraft.world.entity.player.Player.BedSleepingProblem, net.minecraft.util.Unit>left(
+                net.minecraft.world.entity.player.Player.BedSleepingProblem.NOT_SAFE);
+            var other = com.mojang.datafixers.util.Either.<net.minecraft.world.entity.player.Player.BedSleepingProblem, net.minecraft.util.Unit>left(
+                net.minecraft.world.entity.player.Player.BedSleepingProblem.OTHER_PROBLEM);
+
+            var whenDark = net.minecraft.world.attribute.BedRule.CAN_SLEEP_WHEN_DARK;
+            var strawRule = net.minecraft.world.attribute.BedRule.DESTROY_ON_LEAVE;
+            var neverDestroy = net.minecraft.world.attribute.BedRule.DESTROY_ON_USE;
+            var neverCustom = new net.minecraft.world.attribute.BedRule(
+                net.minecraft.world.attribute.BedRule.Rule.NEVER,
+                net.minecraft.world.attribute.BedRule.Rule.NEVER,
+                false, false,
+                java.util.Optional.of(net.minecraft.network.chat.Component.literal("No sleep in this realm")));
+            var darkCustom = new net.minecraft.world.attribute.BedRule(
+                net.minecraft.world.attribute.BedRule.Rule.WHEN_DARK,
+                net.minecraft.world.attribute.BedRule.Rule.ALWAYS,
+                false, false,
+                java.util.Optional.of(net.minecraft.network.chat.Component.literal("Too bright")));
+            var alwaysRule = new net.minecraft.world.attribute.BedRule(
+                net.minecraft.world.attribute.BedRule.Rule.ALWAYS,
+                net.minecraft.world.attribute.BedRule.Rule.ALWAYS,
+                false, false,
+                java.util.Optional.empty());
+            var customProblem = com.mojang.datafixers.util.Either.<net.minecraft.world.entity.player.Player.BedSleepingProblem, net.minecraft.util.Unit>left(
+                new net.minecraft.world.entity.player.Player.BedSleepingProblem(
+                    net.minecraft.network.chat.Component.literal("custom")));
+
+            checkEq(HostCoreRuntime.SLEEP_RESULT_OK, Mc264BlockLifecycle.classifySleepResult(ok, whenDark), "i1348/bs: OK");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_HERE,
+                Mc264BlockLifecycle.classifySleepResult(com.mojang.datafixers.util.Either.left(neverDestroy.asProblem()), neverDestroy),
+                "i1348/bs: NEVER empty message -> NOT_POSSIBLE_HERE");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_HERE,
+                Mc264BlockLifecycle.classifySleepResult(com.mojang.datafixers.util.Either.left(neverCustom.asProblem()), neverCustom),
+                "i1348/bs: NEVER custom message -> NOT_POSSIBLE_HERE");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_NOW,
+                Mc264BlockLifecycle.classifySleepResult(com.mojang.datafixers.util.Either.left(whenDark.asProblem()), whenDark),
+                "i1348/bs: CAN_SLEEP_WHEN_DARK -> NOT_POSSIBLE_NOW");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_NOW,
+                Mc264BlockLifecycle.classifySleepResult(com.mojang.datafixers.util.Either.left(strawRule.asProblem()), strawRule),
+                "i1348/bs: DESTROY_ON_LEAVE -> NOT_POSSIBLE_NOW");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_NOW,
+                Mc264BlockLifecycle.classifySleepResult(com.mojang.datafixers.util.Either.left(darkCustom.asProblem()), darkCustom),
+                "i1348/bs: WHEN_DARK custom message -> NOT_POSSIBLE_NOW");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_TOO_FAR_AWAY,
+                Mc264BlockLifecycle.classifySleepResult(tooFar, whenDark), "i1348/bs: TOO_FAR_AWAY");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_OBSTRUCTED,
+                Mc264BlockLifecycle.classifySleepResult(obstructed, whenDark), "i1348/bs: OBSTRUCTED");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_NOT_SAFE,
+                Mc264BlockLifecycle.classifySleepResult(notSafe, whenDark), "i1348/bs: NOT_SAFE");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_OTHER,
+                Mc264BlockLifecycle.classifySleepResult(other, neverDestroy),
+                "i1348/bs: OTHER_PROBLEM singleton stays OTHER under NEVER empty-msg rule");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_OTHER,
+                Mc264BlockLifecycle.classifySleepResult(customProblem, whenDark),
+                "i1348/bs: unknown custom problem -> OTHER");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_OTHER,
+                Mc264BlockLifecycle.classifySleepResult(com.mojang.datafixers.util.Either.left(whenDark.asProblem()), null),
+                "i1348/bs: null rule -> OTHER");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_OTHER,
+                Mc264BlockLifecycle.classifySleepResult(com.mojang.datafixers.util.Either.left(alwaysRule.asProblem()), alwaysRule),
+                "i1348/bs: ALWAYS rule -> OTHER");
+            checkEq(HostCoreRuntime.SLEEP_RESULT_OTHER,
+                Mc264BlockLifecycle.classifySleepResult(null, whenDark), "i1348/bs: null outcome -> OTHER");
+
+            // End-to-end handleAfterStartSleepInBed gating with real HostCoreRuntime + Mc264Adapter.
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            var srv = (net.minecraft.server.dedicated.DedicatedServer)
+                alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+            check(srv.isSameThread(), "i1348/bs: stub server on current thread");
+
+            var sl = (net.minecraft.server.level.ServerLevel)
+                alloc.invoke(unsafe, net.minecraft.server.level.ServerLevel.class);
+            setField(sl, net.minecraft.server.level.ServerLevel.class, "server", srv);
+            setField(sl, net.minecraft.world.level.Level.class, "isClientSide", false);
+            setField(sl, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+            var sp = (net.minecraft.server.level.ServerPlayer)
+                alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            setField(sp, net.minecraft.world.entity.Entity.class, "id", 53);
+            setField(sp, net.minecraft.world.entity.Entity.class, "level", sl);
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+            Class<?> synthCls = defineSynthPlayerClass();
+            var synth = (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, synthCls);
+            setField(synth, net.minecraft.world.entity.Entity.class, "id", 54);
+            setField(synth, net.minecraft.world.entity.Entity.class, "level", sl);
+            setField(synth, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            check(Mc264FakePlayer.isSyntheticPlayer(synth), "i1348/bs: synth recognized");
+
+            BlockPos bedPos = new BlockPos(-12, 64, 27);
+            final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP;
+            final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
+            final long deathBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH);
+
+            Path tmp = Files.createTempDirectory("marrow-i1348-");
+            try {
+                for (boolean dedi : new boolean[] { false, true }) {
+                    StubSleepBackend be = new StubSleepBackend(com.marrow.hostcore.NativeBackend.create());
+                    HostCoreRuntime rt = new HostCoreRuntime(
+                        be, Files.createDirectories(tmp.resolve(dedi ? "ded" : "int")),
+                        com.marrow.hostcore.HostAbi.MC_26_4_1, true, false, dedi);
+                    try {
+                        check(rt.init(0L), "i1348/bs: init dedi=" + dedi);
+                        Mc264Adapter ad = new Mc264Adapter(rt);
+                        java.util.List<CapturedSleep> events = new java.util.ArrayList<>();
+                        be.onDispatch = hb -> {
+                            if (hb == word) {
+                                var f = rt.hostFrame();
+                                long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                                checkEq(HostCoreRuntime.PLAYER_SLEEP_MAGIC, f.getInt(base), "i1348/bs: magic");
+                                checkEq(1, f.getShort(base + 4L) & 0xFFFF, "i1348/bs: ver");
+                                checkEq(0, f.getByte(base + 7L) & 0xFF, "i1348/bs: res0");
+                                checkEq(0, f.getInt(base + 28L), "i1348/bs: res1");
+                                events.add(new CapturedSleep(
+                                    f.getInt(base + 8L), f.getInt(base + 12L),
+                                    f.getInt(base + 16L), f.getInt(base + 20L), f.getInt(base + 24L),
+                                    f.getByte(base + 6L) & 0xFF));
+                                return com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT
+                                    | com.marrow.hostcore.HostAbi.OUT_CANCEL_INTERACT;
+                            }
+                            return 0;
+                        };
+
+                        // Unsubscribed and unrelated ext hook: zero dispatch, exact Either returned.
+                        setExtMask(rt, 0L, 0L);
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, notSafe, sp, whenDark, bedPos) == notSafe,
+                            "i1348/bs: unsub returns same Either");
+                        setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, deathBit);
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, notSafe, sp, whenDark, bedPos) == notSafe,
+                            "i1348/bs: other ext returns same Either");
+                        checkEq(0, events.size(), "i1348/bs: unsub/other skipped");
+
+                        // Subscribed: null guards, removed, synthetic, off-thread all skip and preserve Either.
+                        setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, sleepBit);
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(null, notSafe, sp, whenDark, bedPos) == notSafe, "i1348/bs: null ad");
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, null, sp, whenDark, bedPos) == null, "i1348/bs: null outcome");
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, notSafe, null, whenDark, bedPos) == notSafe, "i1348/bs: null player");
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, notSafe, sp, whenDark, null) == notSafe, "i1348/bs: null pos");
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, notSafe, synth, whenDark, bedPos) == notSafe, "i1348/bs: synth");
+                        setField(sp, net.minecraft.world.entity.Entity.class, "removalReason",
+                            net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, notSafe, sp, whenDark, bedPos) == notSafe, "i1348/bs: removed");
+                        setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+                        setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", new Thread("other"));
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, notSafe, sp, whenDark, bedPos) == notSafe, "i1348/bs: off-thread");
+                        setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+                        checkEq(0, events.size(), "i1348/bs: all invalid gates skipped");
+
+                        // Valid dispatch: NOT_SAFE and OK return exact Either even when backend returns cancel bits.
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, notSafe, sp, whenDark, bedPos) == notSafe,
+                            "i1348/bs: NOT_SAFE returns same Either");
+                        check(Mc264BlockLifecycle.handleAfterStartSleepInBed(ad, ok, sp, whenDark, bedPos) == ok,
+                            "i1348/bs: OK returns same Either");
+                        checkEq(2, events.size(), "i1348/bs: 2 events dispatched dedi=" + dedi);
+                        checkEq(new CapturedSleep(53, 0, -12, 64, 27, HostCoreRuntime.SLEEP_RESULT_NOT_SAFE),
+                            events.get(0), "i1348/bs: event 0 NOT_SAFE");
+                        checkEq(new CapturedSleep(53, 0, -12, 64, 27, HostCoreRuntime.SLEEP_RESULT_OK),
+                            events.get(1), "i1348/bs: event 1 OK");
+                    } finally {
+                        rt.shutdown();
+                    }
+                }
+            } finally {
+                try (Stream<Path> walk = Files.walk(tmp)) {
+                    walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                        try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+                    });
+                } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    private static final class StubSleepBackend implements com.marrow.hostcore.NativeBackend {
+        private final com.marrow.hostcore.NativeBackend delegate;
+        java.util.function.LongToIntFunction onDispatch = hookBit -> 0;
+
+        StubSleepBackend(com.marrow.hostcore.NativeBackend delegate) { this.delegate = delegate; }
+        @Override public String backendName() { return delegate.backendName(); }
+        @Override public long hostCapBit() { return delegate.hostCapBit(); }
+        @Override public boolean bind(String absDllPath) { return true; }
+        @Override public boolean isBound() { return true; }
+        @Override public com.marrow.hostcore.OffHeapRegion allocAligned(long bytes, long align) {
+            return delegate.allocAligned(bytes, align);
+        }
+        @Override public int abiVersion() { return com.marrow.hostcore.HostAbi.ABI_VERSION; }
+        @Override public int init(long frameAddr, long glLoaderAddr) { return 0; }
+        @Override public void shutdown() {}
+        @Override public int dispatch(long frameAddr, long hookBit) { return onDispatch.applyAsInt(hookBit); }
+        @Override public int pollControl(long frameAddr) { return 0; }
+        @Override public void onResize(long frameAddr, int width, int height) {}
+        @Override public long mmapClot(long slot, String clotPath) { return 0L; }
+        @Override public int reloadMod(long slot, String dllPath, String shadowDir) { return 0; }
+        @Override public int setConfig(long flags, String key, String val) { return 0; }
+        @Override public long query(long kind, long arg, long outAddr, long outCap) {
+            if (kind == HostCoreRuntime.QUERY_ABI_SCHEMA_HASH && outAddr != 0L && outCap >= 8L) {
+                delegate.storeLongRelease(outAddr, com.marrow.hostcore.HostAbi.ABI_SCHEMA_HASH);
+                return 8L;
+            }
+            return -1L;
+        }
+        @Override public int threadEnter() { return 0; }
+        @Override public void threadLeave() {}
+        @Override public int lastTrap() { return 0; }
+        @Override public void releaseFence() { delegate.releaseFence(); }
+        @Override public void acquireFence() { delegate.acquireFence(); }
+        @Override public long loadLongAcquire(long addr) { return delegate.loadLongAcquire(addr); }
+        @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
     }
 }

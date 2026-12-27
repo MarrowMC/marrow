@@ -129,6 +129,7 @@ public final class HostCoreRuntimeTest {
             testIssue1091BlockInteractCommittedDispatch(tmp);
             testIssue1290ItemPickupTakenDispatch(tmp);
             testIssue1340ClientEntityInteractDispatch(tmp);
+            testIssue1348PlayerSleepDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -18954,6 +18955,115 @@ public final class HostCoreRuntimeTest {
             checkEq(0, sCalls.get(), "i1059: dedicated server never calls get_bool");
         } finally {
             sRt.shutdown();
+        }
+    }
+
+    private static void testIssue1348PlayerSleepDispatch(Path tmp) throws Exception {
+        checkEq(23, HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP, "i1348: ext hook id 23");
+        checkEq(0x3150_534D, HostCoreRuntime.PLAYER_SLEEP_MAGIC, "i1348: MSP1 magic");
+        checkEq(1, HostCoreRuntime.PLAYER_SLEEP_VERSION, "i1348: MSP1 version");
+        checkEq(32, HostCoreRuntime.PLAYER_SLEEP_BYTES, "i1348: MSP1 bytes");
+        checkEq(0, HostCoreRuntime.SLEEP_RESULT_OK, "i1348: OK");
+        checkEq(1, HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_HERE, "i1348: NOT_POSSIBLE_HERE");
+        checkEq(2, HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_NOW, "i1348: NOT_POSSIBLE_NOW");
+        checkEq(3, HostCoreRuntime.SLEEP_RESULT_TOO_FAR_AWAY, "i1348: TOO_FAR_AWAY");
+        checkEq(4, HostCoreRuntime.SLEEP_RESULT_OBSTRUCTED, "i1348: OBSTRUCTED");
+        checkEq(5, HostCoreRuntime.SLEEP_RESULT_NOT_SAFE, "i1348: NOT_SAFE");
+        checkEq(6, HostCoreRuntime.SLEEP_RESULT_OTHER, "i1348: OTHER");
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP;
+        final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
+        final long deathBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH);
+        checkEq(1L << 22, sleepBit, "i1348: sleepBit == 1<<22");
+
+        // 1. Integrated runtime: unsubscribed skip, unrelated ext hook skip, invalid result skip,
+        //    exact 32 B MSP1, mailbox save/restore, re-entrancy skip, and cancel bits ignored.
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1348-rt")), HostAbi.MC_26_4_1, true, false, false
+        );
+        try {
+            check(rt.init(0L), "i1348: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            rt.dispatchPlayerSleep(7, (1L << 32) | 7L, 0, 10, 64, -4, HostCoreRuntime.SLEEP_RESULT_NOT_SAFE);
+            checkEq(before, be.dispatchedHooks.size(), "i1348: unsubscribed skips");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, deathBit);
+            rt.syncHooksMask();
+            check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP), "i1348: unrelated hook inactive");
+            rt.dispatchPlayerSleep(7, (1L << 32) | 7L, 0, 10, 64, -4, HostCoreRuntime.SLEEP_RESULT_NOT_SAFE);
+            checkEq(before, be.dispatchedHooks.size(), "i1348: unrelated ext hook skips");
+
+            rt.extHooksMaskRegion().storeLongRelease(0L, sleepBit);
+            rt.syncHooksMask();
+            check(rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP), "i1348: sleep hook active");
+
+            rt.dispatchPlayerSleep(7, 7L, 0, 0, 64, 0, -1);
+            rt.dispatchPlayerSleep(7, 7L, 0, 0, 64, 0, 7);
+            rt.dispatchPlayerSleep(7, 7L, 0, 0, 64, 0, 255);
+            checkEq(before, be.dispatchedHooks.size(), "i1348: invalid result skipped");
+
+            for (int i = 0; i < 6; i++) {
+                frame.putLong(base + i * 8L, 0x6600_0000_0000_0000L | i);
+            }
+            AtomicInteger seen = new AtomicInteger();
+            AtomicInteger wantResult = new AtomicInteger(HostCoreRuntime.SLEEP_RESULT_NOT_SAFE);
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb == word) {
+                    seen.incrementAndGet();
+                    checkEq(HostCoreRuntime.PLAYER_SLEEP_MAGIC, frame.getInt(base), "i1348: magic");
+                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1348: version");
+                    checkEq(wantResult.get(), frame.getByte(base + 6L) & 0xFF, "i1348: result");
+                    checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1348: reserved0");
+                    checkEq(7, frame.getInt(base + 8L), "i1348: playerId");
+                    checkEq(-1, frame.getInt(base + 12L), "i1348: dim");
+                    checkEq(-17, frame.getInt(base + 16L), "i1348: x");
+                    checkEq(-60, frame.getInt(base + 20L), "i1348: y");
+                    checkEq(31, frame.getInt(base + 24L), "i1348: z");
+                    checkEq(0, frame.getInt(base + 28L), "i1348: reserved1");
+                    checkEq(0x6600_0000_0000_0004L, frame.getLong(base + 32L), "i1348: past 32 B untouched");
+                    // Re-entrant call during native dispatch must be skipped without corrupting mailbox.
+                    rt.dispatchPlayerSleep(99, 99L, 1, 1, 2, 3, HostCoreRuntime.SLEEP_RESULT_OK);
+                    checkEq(7, frame.getInt(base + 8L), "i1348: re-entry kept playerId");
+                    return HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+                }
+                return 0L;
+            };
+            for (int r = HostCoreRuntime.SLEEP_RESULT_OK; r <= HostCoreRuntime.SLEEP_RESULT_OTHER; r++) {
+                wantResult.set(r);
+                rt.dispatchPlayerSleep(7, (1L << 32) | 7L, -1, -17, -60, 31, r);
+            }
+            checkEq(7, seen.get(), "i1348: all 7 results dispatched once (re-entry skipped)");
+            for (int i = 0; i < 6; i++) {
+                checkEq(0x6600_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1348: mailbox restored " + i);
+            }
+        } finally {
+            rt.shutdown();
+        }
+
+        // 2. Dedicated server allows dispatchPlayerSleep.
+        MockBackend dbe = new MockBackend();
+        HostCoreRuntime drt = new HostCoreRuntime(
+            dbe, Files.createDirectories(tmp.resolve("i1348-ded")), HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            check(drt.init(0L), "i1348/ded: init");
+            dbe.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            drt.extHooksMaskRegion().storeLongRelease(0L, sleepBit);
+            drt.syncHooksMask();
+            AtomicInteger ds = new AtomicInteger();
+            dbe.onDispatchHook = (fa, hb) -> {
+                if (hb == word) ds.incrementAndGet();
+                return 0L;
+            };
+            drt.dispatchPlayerSleep(11, 11L, 0, 4, 65, 5, HostCoreRuntime.SLEEP_RESULT_NOT_SAFE);
+            checkEq(1, ds.get(), "i1348/ded: server hook dispatched");
+        } finally {
+            drt.shutdown();
         }
     }
 

@@ -2031,7 +2031,15 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;",
                 BLOCK_LIFECYCLE, "onStartSleepInBed",
                 "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;",
-                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4))
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4)),
+            // Fire opt-in, non-cancellable .PlayerSleep on every vanilla return of
+            // ServerPlayer.startSleepInBed, returning the Either untouched.
+            Hook.tailFilterReturn(
+                "startSleepInBed",
+                "(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;",
+                BLOCK_LIFECYCLE, "onAfterStartSleepInBed",
+                "(Lcom/mojang/datafixers/util/Either;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;",
+                Arg.THIS, Arg.aload(3), Arg.aload(4))
         )),
         Map.entry(CLS_SERVER_PLAYER_GAME_MODE, List.of(
             // Fire EV_BLOCK_BREAK before playerWillDestroy/removeBlock so OUT_CANCEL_EVENT vetoes

@@ -12,6 +12,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
@@ -704,6 +706,101 @@ public final class Mc264BlockLifecycle {
             return Either.left(Player.BedSleepingProblem.OTHER_PROBLEM);
         }
         return null;
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code ServerPlayer.startSleepInBed}. Dispatches the opt-in,
+     * non-cancellable {@code .PlayerSleep} extended hook on the server thread for non-removed,
+     * non-synthetic players and always returns {@code outcome} untouched.
+     */
+    public static Either<Player.BedSleepingProblem, Unit> onAfterStartSleepInBed(
+        Either<Player.BedSleepingProblem, Unit> outcome,
+        ServerPlayer player,
+        BedRule rule,
+        BlockPos pos
+    ) {
+        return handleAfterStartSleepInBed(Mc264Adapter.activeAdapter(), outcome, player, rule, pos);
+    }
+
+    static Either<Player.BedSleepingProblem, Unit> handleAfterStartSleepInBed(
+        Mc264Adapter ad,
+        Either<Player.BedSleepingProblem, Unit> outcome,
+        ServerPlayer player,
+        BedRule rule,
+        BlockPos pos
+    ) {
+        if (outcome == null || player == null || pos == null || ad == null) {
+            return outcome;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP)
+            || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return outcome;
+        }
+        if (player.isRemoved() || Mc264FakePlayer.isSyntheticPlayer(player)) {
+            return outcome;
+        }
+        ServerLevel sl = player.level();
+        if (sl == null) {
+            return outcome;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return outcome;
+        }
+        int result = classifySleepResult(outcome, rule);
+        int playerId = player.getId();
+        long playerActorId = Mc264Adapter.liveEntityId(playerId);
+        int dim = Mc264Adapter.dimensionId(sl);
+        rt.dispatchPlayerSleep(playerId, playerActorId, dim, pos.getX(), pos.getY(), pos.getZ(), result);
+        return outcome;
+    }
+
+    /**
+     * Maps a Minecraft {@code 26.4.1} {@code ServerPlayer.startSleepInBed} {@code Either} outcome
+     * and its {@link BedRule} to a {@code HostCoreRuntime.SLEEP_RESULT_*} code.
+     *
+     * <p>In {@code 26.4.1}, {@code Player.BedSleepingProblem} is a {@code record(Component message)}
+     * with four static singletons ({@code TOO_FAR_AWAY}, {@code OBSTRUCTED}, {@code OTHER_PROBLEM},
+     * {@code NOT_SAFE}); {@code BedRule.asProblem()} allocates a fresh instance with
+     * {@code errorMessage().orElse(null)} when {@code !rule.canSleep(level)}. Checking reference
+     * identity on the four singletons first distinguishes {@code OTHER_PROBLEM} from a
+     * {@code BedRule} whose {@code error_message} is empty (such as {@code can_sleep = never}).
+     */
+    static int classifySleepResult(Either<Player.BedSleepingProblem, Unit> outcome, BedRule rule) {
+        if (outcome == null) {
+            return HostCoreRuntime.SLEEP_RESULT_OTHER;
+        }
+        if (outcome.right().isPresent()) {
+            return HostCoreRuntime.SLEEP_RESULT_OK;
+        }
+        Optional<Player.BedSleepingProblem> left = outcome.left();
+        if (left.isEmpty()) {
+            return HostCoreRuntime.SLEEP_RESULT_OTHER;
+        }
+        Player.BedSleepingProblem problem = left.get();
+        if (problem == Player.BedSleepingProblem.TOO_FAR_AWAY) {
+            return HostCoreRuntime.SLEEP_RESULT_TOO_FAR_AWAY;
+        }
+        if (problem == Player.BedSleepingProblem.OBSTRUCTED) {
+            return HostCoreRuntime.SLEEP_RESULT_OBSTRUCTED;
+        }
+        if (problem == Player.BedSleepingProblem.NOT_SAFE) {
+            return HostCoreRuntime.SLEEP_RESULT_NOT_SAFE;
+        }
+        if (problem == Player.BedSleepingProblem.OTHER_PROBLEM) {
+            return HostCoreRuntime.SLEEP_RESULT_OTHER;
+        }
+        if (rule != null && Objects.equals(problem.message(), rule.errorMessage().orElse(null))) {
+            BedRule.Rule canSleep = rule.canSleep();
+            if (canSleep == BedRule.Rule.NEVER) {
+                return HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_HERE;
+            }
+            if (canSleep == BedRule.Rule.WHEN_DARK) {
+                return HostCoreRuntime.SLEEP_RESULT_NOT_POSSIBLE_NOW;
+            }
+        }
+        return HostCoreRuntime.SLEEP_RESULT_OTHER;
     }
 
     /** Mirrors {@code ServerPlayer.bedInRange} against {@code pos} and {@code pos.relative(facing.getOpposite())}. */

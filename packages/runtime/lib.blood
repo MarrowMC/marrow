@@ -8535,6 +8535,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.client_entity_interact_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_PLAYER_SLEEP {
+        match marrow.decode_player_sleep_event(mbox) {
+            .Some(ev) => .Some(marrow.player_sleep_event_context(ev)),
+            .None => .None,
+        }
     } else {
         .None
     }
@@ -8553,6 +8558,7 @@ priv fn rt_dispatch_ext_hook_with_core(
     let non_cancellable: bool = is_bic
         || ext_id == wire.EXT_HOOK_ID_ITEM_PICKUP_TAKEN
         || ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP
+        || ext_id == wire.EXT_HOOK_ID_PLAYER_SLEEP
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {

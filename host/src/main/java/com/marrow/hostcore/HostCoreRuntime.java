@@ -748,6 +748,28 @@ public final class HostCoreRuntime {
     public static final int CLIENT_ENTITY_INTERACT_HEADER_BYTES = 8;
     /** Fixed byte size of one {@code MCE1} mailbox payload ({@code 8} B header + {@code 72} B {@code EntityInteractEvent}). */
     public static final int CLIENT_ENTITY_INTERACT_BYTES = 80;
+    /** 1-based extended hook ID for server-side {@code .PlayerSleep} ({@code on_player_sleep}). */
+    public static final int EXT_HOOK_ID_PLAYER_SLEEP = 23;
+    /** Little-endian {@code "MSP1"} magic for {@code .PlayerSleep} mailbox payloads (32 B). */
+    public static final int PLAYER_SLEEP_MAGIC = 0x3150_534D;
+    /** Wire format version for {@code MSP1} mailbox payloads. */
+    public static final int PLAYER_SLEEP_VERSION = 1;
+    /** Fixed byte size of one {@code MSP1} mailbox payload ({@code 32} bytes). */
+    public static final int PLAYER_SLEEP_BYTES = 32;
+    /** {@code MSP1} result code: {@code ServerPlayer.startSleepInBed} succeeded. */
+    public static final int SLEEP_RESULT_OK = 0;
+    /** {@code MSP1} result code: {@code BedRule} rejected sleeping with {@code can_sleep = never}. */
+    public static final int SLEEP_RESULT_NOT_POSSIBLE_HERE = 1;
+    /** {@code MSP1} result code: {@code BedRule} rejected sleeping with {@code can_sleep = when_dark}. */
+    public static final int SLEEP_RESULT_NOT_POSSIBLE_NOW = 2;
+    /** {@code MSP1} result code: {@code Player.BedSleepingProblem.TOO_FAR_AWAY}. */
+    public static final int SLEEP_RESULT_TOO_FAR_AWAY = 3;
+    /** {@code MSP1} result code: {@code Player.BedSleepingProblem.OBSTRUCTED}. */
+    public static final int SLEEP_RESULT_OBSTRUCTED = 4;
+    /** {@code MSP1} result code: {@code Player.BedSleepingProblem.NOT_SAFE}. */
+    public static final int SLEEP_RESULT_NOT_SAFE = 5;
+    /** {@code MSP1} result code: {@code Player.BedSleepingProblem.OTHER_PROBLEM} or unknown custom problem. */
+    public static final int SLEEP_RESULT_OTHER = 6;
     private static final int BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META = 1 << 4;
     private static final int BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT = 8;
     /** Result returned by {@link #dispatchEffectApply}. */
@@ -8083,7 +8105,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_WORLD_SPAWN
             || id == EXT_HOOK_ID_EFFECT_APPLY
             || id == EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED
-            || id == EXT_HOOK_ID_ITEM_PICKUP_TAKEN;
+            || id == EXT_HOOK_ID_ITEM_PICKUP_TAKEN
+            || id == EXT_HOOK_ID_PLAYER_SLEEP;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10421,6 +10444,59 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 64L, s8);
                 frame.putLong(base + 72L, s9);
             }
+        }
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .PlayerSleep} extended hook
+     * ({@link #EXT_HOOK_ID_PLAYER_SLEEP}, {@code MSP1}, 32 B) right before
+     * {@code ServerPlayer.startSleepInBed} returns. Saves and restores the 32-byte mailbox slice
+     * in {@code finally} with zero allocation and skips re-entrant native dispatches.
+     */
+    public void dispatchPlayerSleep(
+        int playerId, long playerActorId, int dim, int x, int y, int z, int result
+    ) {
+        if (result < SLEEP_RESULT_OK || result > SLEEP_RESULT_OTHER
+            || shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_SLEEP)) {
+            return;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_PLAYER_SLEEP", EXT_HOOK_ACTIVE_BIT)) {
+            return;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        boolean dispatched;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_SLEEP)) {
+                return;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            try {
+                frame.putInt(base, PLAYER_SLEEP_MAGIC);
+                frame.putShort(base + 4L, (short) PLAYER_SLEEP_VERSION);
+                frame.putByte(base + 6L, (byte) result);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, dim);
+                frame.putInt(base + 16L, x);
+                frame.putInt(base + 20L, y);
+                frame.putInt(base + 24L, z);
+                frame.putInt(base + 28L, 0);
+                // Non-cancellable observer hook: ignore returned OUT_CANCEL_* bits.
+                dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_PLAYER_SLEEP);
+                dispatched = true;
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+            }
+        }
+        if (dispatched) {
+            drainServerCommandsForActor(playerActorId);
         }
     }
 
