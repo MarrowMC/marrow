@@ -66,6 +66,16 @@ public final class Mc264ChestsClient {
                     Mc264LargeContainers.MarrowChestBlockEntity, ChestRenderState>)
                     net.minecraft.client.renderer.blockentity.ChestRenderer::new);
         }
+        Identifier sid = Mc264LargeContainers.shulkerBoxTypeId();
+        if (!registry.containsKey(sid)) {
+            var skey = net.minecraft.resources.ResourceKey.create(
+                net.minecraft.client.core.registries.ClientRegistries.BLOCK_ENTITY_RENDERER, sid);
+            net.minecraft.core.Registry.register(
+                registry, skey,
+                (net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider<
+                    net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity, ShulkerBoxRenderState>)
+                    ShulkerBoxRenderer::new);
+        }
     }
 
     /** Resolves and caches the stitched {@link Sheets#CHEST_SHEET} {@link SpriteId} for {@code id} and {@code type}. */

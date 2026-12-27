@@ -897,7 +897,7 @@ priv fn bb_container_slots_zero_alloc_probe() -> bool {
     if e_max.container_slots() != .Some(252u16) { return false }
     let e_bad: BlockBaseEntry = BlockBaseEntry { kind: BLOCK_BASE_BARREL, flags: 0u8, param: 29u8 << 1u8, of_off: 0u32, of_len: 0u32 }
     if e_bad.container_slots().is_some() { return false }
-    let e_other: BlockBaseEntry = BlockBaseEntry { kind: BLOCK_BASE_SHULKER_BOX, flags: 0u8, param: 0u8, of_off: 0u32, of_len: 0u32 }
+    let e_other: BlockBaseEntry = BlockBaseEntry { kind: BLOCK_BASE_SLAB, flags: 0u8, param: 0u8, of_off: 0u32, of_len: 0u32 }
     if e_other.container_slots().is_some() { return false }
     true
 }
@@ -943,7 +943,7 @@ test "MBLB sized BLOCK_BASE_CHEST and BLOCK_BASE_BARREL round-trip, validation, 
     assert BlockBase.barrel_with_slots(27u16).param() == 0u8
     assert (BlockBase.Barrel { slots: 45u16 }).container_slots() == .Some(45u16)
     assert !BlockBase.barrel_with_slots(45u16).is_double_chest()
-    assert BlockBase.shulker_box().container_slots().is_none()
+    assert BlockBase.shulker_box().container_slots() == .Some(27u16)
 
     // Every valid row count 1..=28 round-trips for single chest, double chest, and barrel.
     let r: u8 = 1u8
@@ -1107,4 +1107,44 @@ test "MBLB set_fence_shape round-trip, validation, clear, and merge" {
     let .Ok { value: merged } = merge_content_packs_strict([raw]) else { assert false; return }
     let .Some(emf) = find_block_base_by_hash(merged.view_of(), id_hash("g", "fence")) else { assert false; return }
     assert BlockBaseEntry.fence_shape(emf) == .Some(fs)
+}
+
+test "MBLB BlockBase.shulker_box_rows 1..=6 round-trip, validation, and merge" {
+    assert BLOCK_BASE_SHULKER_BOX_MAX_ROWS == 6u8
+    assert BLOCK_BASE_SHULKER_BOX_MAX_SLOTS == 54u16
+    assert block_base_param_valid(BLOCK_BASE_SHULKER_BOX, 0u8, 0u8)
+    assert block_base_param_valid(BLOCK_BASE_SHULKER_BOX, 1u8 << 1u8, 0u8)
+    assert block_base_param_valid(BLOCK_BASE_SHULKER_BOX, 6u8 << 1u8, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_SHULKER_BOX, 7u8 << 1u8, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_SHULKER_BOX, 1u8, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_SHULKER_BOX, 0x40u8, 0u8)
+
+    assert BlockBase.shulker_box_rows(0u8).container_slots().is_none()
+    assert BlockBase.shulker_box_rows(7u8).container_slots().is_none()
+    assert BlockBase.shulker_box_rows(5u8).container_slots() == .Some(45u16)
+
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_block_with_base("em", "s1", bb_plain_def(), BlockBase.shulker_box_rows(1u8))
+    b.add_block_with_base("em", "s3", bb_plain_def(), BlockBase.shulker_box_rows(3u8))
+    b.add_block_with_base("em", "s5", bb_plain_def(), BlockBase.shulker_box_rows(5u8))
+    b.add_block_with_base("em", "s6", bb_plain_def(), BlockBase.shulker_box_rows(6u8))
+    let .Ok { value: raw } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    assert validate_data_only_mcnt(raw.view_of(), ["em"], true, true) is .Ok { .. }
+
+    let .Some(e1) = find_block_base_by_hash(raw.view_of(), id_hash("em", "s1")) else { assert false; return }
+    assert e1.param == (1u8 << 1u8) && e1.container_slots() == .Some(9u16)
+    let .Some(e3) = find_block_base_by_hash(raw.view_of(), id_hash("em", "s3")) else { assert false; return }
+    assert e3.param == 0u8 && e3.container_slots() == .Some(27u16)
+    let .Some(e5) = find_block_base_by_hash(raw.view_of(), id_hash("em", "s5")) else { assert false; return }
+    assert e5.param == (5u8 << 1u8) && e5.container_slots() == .Some(45u16)
+    let .Some(e6) = find_block_base_by_hash(raw.view_of(), id_hash("em", "s6")) else { assert false; return }
+    assert e6.param == (6u8 << 1u8) && e6.container_slots() == .Some(54u16)
+
+    // 0 and 7 rows fail closed.
+    let b0: ContentPackBuilder = ContentPackBuilder.new()
+    b0.add_block_with_base("em", "bad0", bb_plain_def(), BlockBase.shulker_box_rows(0u8))
+    assert ContentPackBuilder.finish_checked(move b0) is .Err(.InvalidBlockBase)
+    let b7: ContentPackBuilder = ContentPackBuilder.new()
+    b7.add_block_with_base("em", "bad7", bb_plain_def(), BlockBase.shulker_box_rows(7u8))
+    assert ContentPackBuilder.finish_checked(move b7) is .Err(.InvalidBlockBase)
 }

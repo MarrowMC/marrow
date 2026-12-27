@@ -2065,7 +2065,8 @@ public final class Mc264RegistrySwap {
                     + prev.base().isDoubleChest() + " to " + incoming.base().isDoubleChest();
             }
             if ((prev.base().kind() == McntDefs.BLOCK_BASE_CHEST
-                    || prev.base().kind() == McntDefs.BLOCK_BASE_BARREL)
+                    || prev.base().kind() == McntDefs.BLOCK_BASE_BARREL
+                    || prev.base().kind() == McntDefs.BLOCK_BASE_SHULKER_BOX)
                 && prev.base().containerSlots() != incoming.base().containerSlots()) {
                 return "Block '" + incoming.id() + "' changed container slot count from "
                     + prev.base().containerSlots() + " to " + incoming.base().containerSlots();

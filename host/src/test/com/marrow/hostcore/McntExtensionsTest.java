@@ -1951,8 +1951,19 @@ public final class McntExtensionsTest {
             && McntDefs.BLOCK_BASE_CONTAINER_MAX_SLOTS == 252,
             "i1317: container constants");
         check(singleChest[0].base().containerSlots() == 27 && doubleChest[0].base().containerSlots() == 27
-            && shulker[0].base().containerSlots() == -1,
-            "i1317: default chest slots == 27 and shulker == -1");
+            && shulker[0].base().containerSlots() == 27
+            && def[0].base().containerSlots() == -1,
+            "i1317/i1565: default chest/shulker slots == 27 and falling == -1");
+        check(McntDefs.BLOCK_BASE_SHULKER_BOX_MAX_ROWS == 6
+            && McntDefs.BLOCK_BASE_SHULKER_BOX_MAX_SLOTS == 54
+            && McntDefs.isValidShulkerBoxSlots(9) && McntDefs.isValidShulkerBoxSlots(54)
+            && !McntDefs.isValidShulkerBoxSlots(0) && !McntDefs.isValidShulkerBoxSlots(63)
+            && McntDefs.blockBaseParamValid(sk, 6 << 1, 0)
+            && !McntDefs.blockBaseParamValid(sk, 7 << 1, 0)
+            && !McntDefs.blockBaseParamValid(sk, 1, 0)
+            && new McntDefs.BlockBase(sk, 0, "", 5 << 1).containerSlots() == 45
+            && new McntDefs.BlockBase(sk, 0, "", 7 << 1).containerSlots() == -1,
+            "i1565: shulker box 1..6 rows validation");
         check(McntDefs.encodeContainerParam(27, false) == 0
             && McntDefs.encodeContainerParam(27, true) == dbl
             && McntDefs.encodeContainerParam(45, false) == (5 << 1)

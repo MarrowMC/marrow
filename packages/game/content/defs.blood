@@ -256,6 +256,10 @@ pub const BLOCK_BASE_CONTAINER_MIN_ROWS: u8 = 1u8
 pub const BLOCK_BASE_CONTAINER_MAX_ROWS: u8 = 28u8
 /// Maximum valid slot count for a single `BLOCK_BASE_CHEST` or `BLOCK_BASE_BARREL` (`252`; a joined double chest holds up to `504`).
 pub const BLOCK_BASE_CONTAINER_MAX_SLOTS: u16 = 252u16
+/// Maximum valid row count for `BLOCK_BASE_SHULKER_BOX` (`6`, giving `54` slots via vanilla `GENERIC_9x1..GENERIC_9x6`).
+pub const BLOCK_BASE_SHULKER_BOX_MAX_ROWS: u8 = 6u8
+/// Maximum valid slot count for `BLOCK_BASE_SHULKER_BOX` (`54`).
+pub const BLOCK_BASE_SHULKER_BOX_MAX_SLOTS: u16 = 54u16
 /// Minimum valid `max_age` for `BlockBase.Crop` (`1`).
 pub const BLOCK_BASE_CROP_MIN_AGE: u8 = 1u8
 /// Maximum valid `max_age` for `BlockBase.Crop` (`7`).
@@ -910,6 +914,16 @@ pub enum BlockBase {
         /// Slot count for one single chest (multiple of `9` in `9..=252`).
         slots: u16
     }
+    /// Vanilla `ShulkerBoxBlock` with a custom row count (`1..=6`, `9..=54` slots).
+    ///
+    /// `3` rows encodes identically to `ShulkerBox` (`param = 0`) and keeps vanilla's
+    /// `ShulkerBoxBlockEntity` and `ShulkerBoxMenu`. Other row counts (`1, 2, 4, 5, 6`) use
+    /// `marrow:shulker_box` and open vanilla-client-compatible `GENERIC_9x<rows>` with
+    /// `ShulkerBoxSlot` anti-nesting enforcement.
+    SizedShulkerBox {
+        /// Number of 9-slot rows (`1..=6`).
+        rows: u8
+    }
     /// Vanilla `BarrelBlock` (6-way `facing` and `open`) with a configurable slot count.
     ///
     /// `slots` must be a multiple of `9` in `9..=252` (`27` uses vanilla's `BarrelBlockEntity`; other sizes use
@@ -999,8 +1013,16 @@ pub fn BlockBase.barrel_with_slots(slots: u16) -> BlockBase {
     .Barrel { slots: slots }
 }
 
-/// Constructs a `BlockBase.ShulkerBox` (6-way `facing` with an animated lid).
+/// Constructs a 3-row (27-slot) `BlockBase.ShulkerBox` (6-way `facing` with an animated lid).
 pub fn BlockBase.shulker_box() -> BlockBase { .ShulkerBox }
+
+/// Constructs a shulker box (`BLOCK_BASE_SHULKER_BOX`) with `rows` in `1..=6` (`9..=54` slots).
+///
+/// `3` rows encodes identically to `BlockBase.shulker_box()` (`param = 0`). Values outside
+/// `1..=6` (`0` or `> 6`) fail closed with `ContentError.InvalidBlockBase` in `finish_checked`.
+pub fn BlockBase.shulker_box_rows(rows: u8) -> BlockBase {
+    .SizedShulkerBox { rows: rows }
+}
 
 /// Constructs a `BlockBase.Crop` with seed item ID `seed` (`"ns:path"`) and `max_age` in `1..=7`.
 pub fn BlockBase.crop(seed: str, max_age: u8) -> BlockBase {
@@ -1096,6 +1118,7 @@ pub fn BlockBase.kind(base: BlockBase) -> u8 {
         .Torch { .. } => BLOCK_BASE_TORCH,
         .WallTorch { .. } => BLOCK_BASE_WALL_TORCH,
         .SizedChest { .. } => BLOCK_BASE_CHEST,
+        .SizedShulkerBox { .. } => BLOCK_BASE_SHULKER_BOX,
         .Barrel { .. } => BLOCK_BASE_BARREL,
     }
 }
@@ -1146,6 +1169,15 @@ pub fn BlockBase.param(base: BlockBase) -> u8 {
             if rp == 0xFFu8 { 0xFFu8 }
             else if double { rp | BLOCK_BASE_CHEST_DOUBLE }
             else { rp }
+        },
+        .SizedShulkerBox { rows } => {
+            if rows < BLOCK_BASE_CONTAINER_MIN_ROWS || rows > BLOCK_BASE_SHULKER_BOX_MAX_ROWS {
+                0xFFu8
+            } else if rows == BLOCK_BASE_CONTAINER_DEFAULT_ROWS {
+                0u8
+            } else {
+                rows << BLOCK_BASE_CONTAINER_ROWS_SHIFT
+            }
         },
         .Barrel { slots } => encode_container_rows_param(slots),
         .Crop { max_age, .. } => max_age,
@@ -1204,12 +1236,20 @@ pub fn BlockBase.is_double_chest(base: BlockBase) -> bool {
     }
 }
 
-/// Returns the configured single-block slot count for `Chest`, `SizedChest`, or `Barrel`, or `.None` for other bases.
+/// Returns the configured single-block slot count for `Chest`, `SizedChest`, `Barrel`, `ShulkerBox`, or `SizedShulkerBox`, or `.None` for other bases.
 pub fn BlockBase.container_slots(base: BlockBase) -> Option<u16> {
     match base {
         .Chest { .. } => .Some(BLOCK_BASE_CONTAINER_DEFAULT_SLOTS),
         .SizedChest { slots, .. } => .Some(slots),
         .Barrel { slots } => .Some(slots),
+        .ShulkerBox => .Some(BLOCK_BASE_CONTAINER_DEFAULT_SLOTS),
+        .SizedShulkerBox { rows } => {
+            if rows >= BLOCK_BASE_CONTAINER_MIN_ROWS && rows <= BLOCK_BASE_SHULKER_BOX_MAX_ROWS {
+                .Some(rows.to_u16() * BLOCK_BASE_CONTAINER_COLS.to_u16())
+            } else {
+                .None
+            }
+        },
         _ => .None,
     }
 }
@@ -1279,6 +1319,11 @@ pub fn block_base_param_valid(kind: u8, param: u8, rsv_hi: u8) -> bool {
         if (param & (0xFFu8 ^ BLOCK_BASE_CONTAINER_ROWS_MASK)) != 0u8 { return false }
         let rows: u8 = (param & BLOCK_BASE_CONTAINER_ROWS_MASK) >> BLOCK_BASE_CONTAINER_ROWS_SHIFT
         return rows <= BLOCK_BASE_CONTAINER_MAX_ROWS
+    }
+    if kind == BLOCK_BASE_SHULKER_BOX {
+        if (param & (0xFFu8 ^ BLOCK_BASE_CONTAINER_ROWS_MASK)) != 0u8 { return false }
+        let rows: u8 = (param & BLOCK_BASE_CONTAINER_ROWS_MASK) >> BLOCK_BASE_CONTAINER_ROWS_SHIFT
+        return rows <= BLOCK_BASE_SHULKER_BOX_MAX_ROWS
     }
     if kind == BLOCK_BASE_CROP {
         return param >= BLOCK_BASE_CROP_MIN_AGE && param <= BLOCK_BASE_CROP_MAX_AGE
@@ -1473,13 +1518,18 @@ pub fn BlockBaseEntry.is_double_chest(entry: BlockBaseEntry) -> bool {
 /// Returns the single-block slot count (`9..=252`, default `27` when encoded rows are `0`) for `BLOCK_BASE_CHEST` or `BLOCK_BASE_BARREL`, or `.None` for other kinds or out-of-range rows.
 @budget(max_heap_allocs: 0)
 pub fn BlockBaseEntry.container_slots(entry: BlockBaseEntry) -> Option<u16> {
-    if entry.kind != BLOCK_BASE_CHEST && entry.kind != BLOCK_BASE_BARREL {
+    if entry.kind != BLOCK_BASE_CHEST && entry.kind != BLOCK_BASE_BARREL && entry.kind != BLOCK_BASE_SHULKER_BOX {
         return .None
+    }
+    let max_rows: u8 = if entry.kind == BLOCK_BASE_SHULKER_BOX {
+        BLOCK_BASE_SHULKER_BOX_MAX_ROWS
+    } else {
+        BLOCK_BASE_CONTAINER_MAX_ROWS
     }
     let rows: u8 = (entry.param & BLOCK_BASE_CONTAINER_ROWS_MASK) >> BLOCK_BASE_CONTAINER_ROWS_SHIFT
     if rows == 0u8 {
         .Some(BLOCK_BASE_CONTAINER_DEFAULT_SLOTS)
-    } else if rows <= BLOCK_BASE_CONTAINER_MAX_ROWS {
+    } else if rows <= max_rows {
         .Some(rows.to_u16() * BLOCK_BASE_CONTAINER_COLS.to_u16())
     } else {
         .None

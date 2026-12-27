@@ -591,6 +591,74 @@ public final class Mc264PillarHPr3Test {
         Mc264BeaconEffectsClient.layoutButtons(List.of(), 0, 0);
     }
 
+    private static void testSizedShulkerBoxBootstrap() {
+        check(McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 0, 0)
+            && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 1 << 1, 0)
+            && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 6 << 1, 0)
+            && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 7 << 1, 0)
+            && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 1, 0), "i1565: param validation");
+        check(new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SHULKER_BOX, 0, "", 5 << 1).containerSlots() == 45,
+            "i1565: 5 rows -> 45 slots");
+        check(new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SHULKER_BOX, 0, "", 0).containerSlots() == 27,
+            "i1565: 0 param -> 27 slots");
+
+        var id5 = net.minecraft.resources.Identifier.fromNamespaceAndPath("i1565", "enderite_shulker");
+        var key5 = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BLOCK, id5);
+        var blk5 = new MarrowBlockBases.MarrowShulkerBoxBlock(
+            10, id5, 45, false,
+            net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(key5), null);
+        check(blk5.containerSlots() == 45, "i1565: blk5 slots 45");
+        var st5 = blk5.defaultBlockState();
+        check(Mc264LargeContainers.isSizedShulkerBoxState(st5), "i1565: isSizedShulkerBoxState");
+        var be = blk5.newBlockEntity(net.minecraft.core.BlockPos.ZERO, st5);
+        check(be instanceof Mc264LargeContainers.MarrowShulkerBoxBlockEntity, "i1565: newBlockEntity returns MarrowShulkerBoxBlockEntity");
+        var sbe = (Mc264LargeContainers.MarrowShulkerBoxBlockEntity) be;
+        check(sbe.getContainerSize() == 45, "i1565: getContainerSize 45");
+        int[] faceSlots = sbe.getSlotsForFace(net.minecraft.core.Direction.UP);
+        check(faceSlots.length == 45 && faceSlots[0] == 0 && faceSlots[44] == 44, "i1565: getSlotsForFace 0..44");
+
+        // Anti-nesting: vanilla shulker box rejected, diamond accepted.
+        var diamond = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 3);
+        var nested = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX);
+        check(sbe.canPlaceItem(44, diamond) && sbe.canPlaceItemThroughFace(44, diamond, net.minecraft.core.Direction.UP),
+            "i1565: diamond allowed");
+        check(!sbe.canPlaceItem(0, nested) && !sbe.canPlaceItemThroughFace(0, nested, net.minecraft.core.Direction.UP),
+            "i1565: shulker box rejected from nesting");
+
+        // ItemContainerContents round-trip (including slot 44 and upgrade from smaller 27-slot box).
+        sbe.setItem(44, diamond.copy());
+        var comps = sbe.collectComponents();
+        var contents = comps.get(net.minecraft.core.component.DataComponents.CONTAINER);
+        var out45 = net.minecraft.core.NonNullList.withSize(45, net.minecraft.world.item.ItemStack.EMPTY);
+        if (contents != null) contents.copyInto(out45);
+        check(contents != null && out45.get(44).getCount() == 3, "i1565: collectComponents keeps slot 44");
+
+        var sbe2 = new Mc264LargeContainers.MarrowShulkerBoxBlockEntity(net.minecraft.core.BlockPos.ZERO, st5);
+        sbe2.applyComponentsFromItemStack(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX));
+        var small = net.minecraft.core.NonNullList.withSize(27, net.minecraft.world.item.ItemStack.EMPTY);
+        small.set(26, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.EMERALD, 5));
+        var upgradedStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHULKER_BOX);
+        upgradedStack.set(net.minecraft.core.component.DataComponents.CONTAINER,
+            net.minecraft.world.item.component.ItemContainerContents.fromItems(small));
+        sbe2.applyComponentsFromItemStack(upgradedStack);
+        check(sbe2.getContainerSize() == 45 && sbe2.getItem(26).getCount() == 5 && sbe2.getItem(44).isEmpty(),
+            "i1565: smithing upgrade from 27-slot preserves slot 26 and keeps 45 slots");
+
+        // ShulkerBoxSlot anti-nesting check.
+        var slot = new net.minecraft.world.inventory.ShulkerBoxSlot(sbe, 0, 8, 18);
+        check(!slot.mayPlace(nested) && slot.mayPlace(diamond), "i1565: ShulkerBoxSlot blocks nesting");
+        check(!Mc264LargeContainers.canFitInShulkerBox(nested) && Mc264LargeContainers.canFitInShulkerBox(diamond),
+            "i1565: canFitInShulkerBox");
+
+        // Default 3-row shulker box is NOT a sized shulker box.
+        var id3 = net.minecraft.resources.Identifier.fromNamespaceAndPath("i1565", "plain_shulker");
+        var key3 = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.BLOCK, id3);
+        var blk3 = new MarrowBlockBases.MarrowShulkerBoxBlock(
+            11, id3, 27, false,
+            net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(key3), null);
+        check(!Mc264LargeContainers.isSizedShulkerBoxState(blk3.defaultBlockState()), "i1565: 3-row stays vanilla");
+    }
+
     private static void testFenceShapeBootstrap() {
         var fs = new McntDefs.FenceShape(3, 16, 2, 15, 24);
         check(fs.isValid() && !fs.isDefault() && fs.equals(McntDefs.FenceShape.unpack(fs.pack())), "i1560: pack/unpack");
@@ -3373,6 +3441,7 @@ public final class Mc264PillarHPr3Test {
                 nullRtFence.defaultBlockState().entityInside(sl, pos, entity, noop, true);
                 check(events.isEmpty(), "i1067: null runtime is a safe no-op");
                 testFenceShapeBootstrap();
+                testSizedShulkerBoxBootstrap();
             } finally {
                 rt.shutdown();
             }

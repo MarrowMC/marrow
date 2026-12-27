@@ -282,6 +282,10 @@ public final class McntDefs {
     public static final int BLOCK_BASE_CONTAINER_MAX_ROWS = 28;
     /** Maximum valid slot count for a single {@link #BLOCK_BASE_CHEST} or {@link #BLOCK_BASE_BARREL} ({@code 252}; double chest up to {@code 504}). */
     public static final int BLOCK_BASE_CONTAINER_MAX_SLOTS = 252;
+    /** Maximum valid row count for {@link #BLOCK_BASE_SHULKER_BOX} ({@code 6}, {@code 54} slots). */
+    public static final int BLOCK_BASE_SHULKER_BOX_MAX_ROWS = 6;
+    /** Maximum valid slot count for {@link #BLOCK_BASE_SHULKER_BOX} ({@code 54}). */
+    public static final int BLOCK_BASE_SHULKER_BOX_MAX_SLOTS = 54;
     /** Minimum valid {@code max_age} for {@link #BLOCK_BASE_CROP} ({@code 1}). */
     public static final int BLOCK_BASE_CROP_MIN_AGE = 1;
     /** Maximum valid {@code max_age} for {@link #BLOCK_BASE_CROP} ({@code 7}). */
@@ -486,6 +490,13 @@ public final class McntDefs {
             && (slots % BLOCK_BASE_CONTAINER_COLS) == 0;
     }
 
+    /** Returns {@code true} when {@code slots} is a valid shulker-box slot count (multiple of {@code 9} in {@code 9..54}). */
+    public static boolean isValidShulkerBoxSlots(int slots) {
+        return slots >= BLOCK_BASE_CONTAINER_COLS
+            && slots <= BLOCK_BASE_SHULKER_BOX_MAX_SLOTS
+            && (slots % BLOCK_BASE_CONTAINER_COLS) == 0;
+    }
+
     /** Encodes a canonical {@code MBLB} {@code param} byte for {@link #BLOCK_BASE_CHEST} or {@link #BLOCK_BASE_BARREL} ({@code 27} encodes as row {@code 0}). */
     public static int encodeContainerParam(int slots, boolean doubleChest) {
         if (!isValidContainerSlots(slots)) {
@@ -518,6 +529,11 @@ public final class McntDefs {
             if ((param & ~BLOCK_BASE_CONTAINER_ROWS_MASK) != 0) return false;
             int rows = (param & BLOCK_BASE_CONTAINER_ROWS_MASK) >>> BLOCK_BASE_CONTAINER_ROWS_SHIFT;
             return rows <= BLOCK_BASE_CONTAINER_MAX_ROWS;
+        }
+        if (kind == BLOCK_BASE_SHULKER_BOX) {
+            if ((param & ~BLOCK_BASE_CONTAINER_ROWS_MASK) != 0) return false;
+            int rows = (param & BLOCK_BASE_CONTAINER_ROWS_MASK) >>> BLOCK_BASE_CONTAINER_ROWS_SHIFT;
+            return rows <= BLOCK_BASE_SHULKER_BOX_MAX_ROWS;
         }
         if (kind == BLOCK_BASE_CROP) {
             return param >= BLOCK_BASE_CROP_MIN_AGE && param <= BLOCK_BASE_CROP_MAX_AGE;
@@ -813,16 +829,19 @@ public final class McntDefs {
             return kind == BLOCK_BASE_CHEST && (param & BLOCK_BASE_CHEST_DOUBLE) != 0;
         }
 
-        /** Returns the single-block slot count ({@code 9..252}, default {@code 27}) for {@link #BLOCK_BASE_CHEST} or {@link #BLOCK_BASE_BARREL}, or {@code -1} otherwise. */
+        /** Returns the single-block slot count ({@code 9..252} for chest/barrel, {@code 9..54} for shulker box, default {@code 27}), or {@code -1} otherwise. */
         public int containerSlots() {
-            if (kind != BLOCK_BASE_CHEST && kind != BLOCK_BASE_BARREL) {
+            if (kind != BLOCK_BASE_CHEST && kind != BLOCK_BASE_BARREL && kind != BLOCK_BASE_SHULKER_BOX) {
                 return -1;
             }
+            int maxRows = kind == BLOCK_BASE_SHULKER_BOX
+                ? BLOCK_BASE_SHULKER_BOX_MAX_ROWS
+                : BLOCK_BASE_CONTAINER_MAX_ROWS;
             int rows = (param & BLOCK_BASE_CONTAINER_ROWS_MASK) >>> BLOCK_BASE_CONTAINER_ROWS_SHIFT;
             if (rows == 0) {
                 return BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
             }
-            return rows <= BLOCK_BASE_CONTAINER_MAX_ROWS ? rows * BLOCK_BASE_CONTAINER_COLS : -1;
+            return rows <= maxRows ? rows * BLOCK_BASE_CONTAINER_COLS : -1;
         }
 
         /** Returns {@code max_age} ({@code 1..7}) for {@link #BLOCK_BASE_CROP}, or {@code -1} for other kinds. */

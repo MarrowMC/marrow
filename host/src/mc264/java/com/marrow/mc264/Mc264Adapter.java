@@ -5480,7 +5480,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             return packSlotPolicy(PortMirrorContainer.PORT_DIR_NONE, 0);
         }
-        if (cls == ShulkerBoxBlockEntity.class) {
+        if (cls == ShulkerBoxBlockEntity.class || cls == Mc264LargeContainers.MarrowShulkerBoxBlockEntity.class) {
             return packSlotPolicy(
                 PortMirrorContainer.PORT_DIR_BOTH,
                 PortMirrorContainer.withHostFilter(0, FILTER_KEY_SHULKER_BOX)
@@ -5567,7 +5567,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (cls == BrewingStandBlockEntity.class) {
             return slotIdx == 3 || slotIdx == 4;
         }
-        return cls == ShulkerBoxBlockEntity.class;
+        return cls == ShulkerBoxBlockEntity.class || cls == Mc264LargeContainers.MarrowShulkerBoxBlockEntity.class;
     }
 
     private boolean flushPendingPortFilterClear() {

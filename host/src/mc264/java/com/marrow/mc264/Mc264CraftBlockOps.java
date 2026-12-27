@@ -338,7 +338,11 @@ public final class Mc264CraftBlockOps {
                 && br.containerSlots() == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
         }
         if (self == BlockEntityTypes.SHULKER_BOX) {
-            return b instanceof MarrowBlockBases.MarrowShulkerBoxRef;
+            return b instanceof MarrowBlockBases.MarrowShulkerBoxRef sr
+                && sr.containerSlots() == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
+        }
+        if (self == Mc264LargeContainers.shulkerBoxTypeOrNull()) {
+            return Mc264LargeContainers.isSizedShulkerBoxState(state);
         }
         if (self == Mc264LargeContainers.chestTypeOrNull()) {
             return Mc264LargeContainers.isSizedChestState(state);

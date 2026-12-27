@@ -78,6 +78,8 @@ public final class Mc264LargeContainers {
     public static final String CHEST_TYPE_ID_STR = "marrow:chest";
     /** Registry ID string for {@link MarrowBarrelBlockEntity}. */
     public static final String BARREL_TYPE_ID_STR = "marrow:barrel";
+    /** Registry ID string for {@link MarrowShulkerBoxBlockEntity}. */
+    public static final String SHULKER_BOX_TYPE_ID_STR = "marrow:shulker_box";
 
     /** Columns in every chest/barrel menu ({@code 9}). */
     public static final int COLS = McntDefs.BLOCK_BASE_CONTAINER_COLS;
@@ -94,6 +96,7 @@ public final class Mc264LargeContainers {
 
     private static volatile BlockEntityType<MarrowChestBlockEntity> chestType;
     private static volatile BlockEntityType<MarrowBarrelBlockEntity> barrelType;
+    private static volatile BlockEntityType<MarrowShulkerBoxBlockEntity> shulkerBoxType;
 
     // Bounded by containerId in 1..100 (at most 100 entries).
     private static final ConcurrentHashMap<Integer, Integer> PENDING_OPENS = new ConcurrentHashMap<>();
@@ -108,6 +111,11 @@ public final class Mc264LargeContainers {
     /** Returns the {@code marrow:barrel} {@link Identifier}. */
     public static Identifier barrelTypeId() {
         return Identifier.fromNamespaceAndPath("marrow", "barrel");
+    }
+
+    /** Returns the {@code marrow:shulker_box} {@link Identifier}. */
+    public static Identifier shulkerBoxTypeId() {
+        return Identifier.fromNamespaceAndPath("marrow", "shulker_box");
     }
 
     /**
@@ -148,6 +156,22 @@ public final class Mc264LargeContainers {
         } else if (barrelType == null) {
             barrelType = (BlockEntityType<MarrowBarrelBlockEntity>) BuiltInRegistries.BLOCK_ENTITY_TYPE.getValue(bid);
         }
+
+        Identifier sid = shulkerBoxTypeId();
+        if (!BuiltInRegistries.BLOCK_ENTITY_TYPE.containsKey(sid)) {
+            BlockEntityType<MarrowShulkerBoxBlockEntity> created =
+                new BlockEntityType<>(MarrowShulkerBoxBlockEntity::new, Set.of()) {
+                    @Override
+                    public boolean isValid(BlockState state) {
+                        return isSizedShulkerBoxState(state);
+                    }
+                };
+            ResourceKey<BlockEntityType<?>> key = ResourceKey.create(Registries.BLOCK_ENTITY_TYPE, sid);
+            shulkerBoxType = Registry.register(
+                BuiltInRegistries.BLOCK_ENTITY_TYPE, key, created);
+        } else if (shulkerBoxType == null) {
+            shulkerBoxType = (BlockEntityType<MarrowShulkerBoxBlockEntity>) BuiltInRegistries.BLOCK_ENTITY_TYPE.getValue(sid);
+        }
     }
 
     /** Returns the registered {@code marrow:chest} type, or {@code null} if not yet registered. */
@@ -158,6 +182,20 @@ public final class Mc264LargeContainers {
     /** Returns the registered {@code marrow:barrel} type, or {@code null} if not yet registered. */
     static BlockEntityType<MarrowBarrelBlockEntity> barrelTypeOrNull() {
         return barrelType;
+    }
+
+    /** Returns the registered {@code marrow:shulker_box} type, or {@code null} if not yet registered. */
+    static BlockEntityType<MarrowShulkerBoxBlockEntity> shulkerBoxTypeOrNull() {
+        return shulkerBoxType;
+    }
+
+    /** Returns the registered {@code marrow:shulker_box} type, failing closed if unregistered. */
+    public static BlockEntityType<MarrowShulkerBoxBlockEntity> shulkerBoxType() {
+        BlockEntityType<MarrowShulkerBoxBlockEntity> t = shulkerBoxType;
+        if (t == null) {
+            throw new IllegalStateException("marrow:shulker_box BlockEntityType is not registered");
+        }
+        return t;
     }
 
     /** Returns the registered {@code marrow:chest} type, failing closed if unregistered. */
@@ -190,6 +228,27 @@ public final class Mc264LargeContainers {
             && ref.containerSlots() != McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
     }
 
+    static boolean isSizedShulkerBoxState(BlockState state) {
+        return state != null
+            && state.getBlock() instanceof MarrowBlockBases.MarrowShulkerBoxRef ref
+            && ref.containerSlots() != McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
+    }
+
+    /** Returns {@code true} when {@code stack} is allowed inside a shulker box (anti-nesting guard). */
+    public static boolean canFitInShulkerBox(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return true;
+        }
+        if (!stack.getItem().canFitInsideContainerItems()) {
+            return false;
+        }
+        if (net.minecraft.world.level.block.Block.byItem(stack.getItem())
+            instanceof net.minecraft.world.level.block.ShulkerBoxBlock) {
+            return false;
+        }
+        return !Mc264ItemComponents.isBlockedFromContainer(stack);
+    }
+
     static int slotsFromState(BlockState state) {
         if (state != null) {
             if (state.getBlock() instanceof MarrowBlockBases.MarrowChestRef cr
@@ -199,6 +258,10 @@ public final class Mc264LargeContainers {
             if (state.getBlock() instanceof MarrowBlockBases.MarrowBarrelRef br
                 && McntDefs.isValidContainerSlots(br.containerSlots())) {
                 return br.containerSlots();
+            }
+            if (state.getBlock() instanceof MarrowBlockBases.MarrowShulkerBoxRef sr
+                && McntDefs.isValidShulkerBoxSlots(sr.containerSlots())) {
+                return sr.containerSlots();
             }
         }
         return McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
@@ -433,6 +496,168 @@ public final class Mc264LargeContainers {
             z += dir.getStepZ() * 0.5;
         }
         level.playSound(null, x, y, z, sound, SoundSource.BLOCKS, 0.5f, level.getRandom().nextFloat() * 0.1f + 0.9f);
+    }
+
+    /**
+     * Sized {@link net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity} backing
+     * {@code BLOCK_BASE_SHULKER_BOX} blocks with {@code 1, 2, 4, 5,} or {@code 6} rows
+     * ({@code 9..54} slots). Default 3-row ({@code 27}-slot) boxes keep vanilla's
+     * {@code ShulkerBoxBlockEntity} and {@code ShulkerBoxMenu}.
+     */
+    public static final class MarrowShulkerBoxBlockEntity
+        extends net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity {
+        private final int rows;
+        private final int slotCount;
+        private final int[] allSlots;
+
+        public MarrowShulkerBoxBlockEntity(BlockPos pos, BlockState state) {
+            super(null, pos, state);
+            int slots = slotsFromState(state);
+            if (!McntDefs.isValidShulkerBoxSlots(slots)) {
+                slots = McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
+            }
+            this.slotCount = slots;
+            this.rows = slots / COLS;
+            this.allSlots = new int[slots];
+            for (int i = 0; i < slots; i++) {
+                this.allSlots[i] = i;
+            }
+            super.setItems(NonNullList.withSize(slots, ItemStack.EMPTY));
+        }
+
+        @Override
+        public boolean isValidBlockState(BlockState state) {
+            return isSizedShulkerBoxState(state);
+        }
+
+        @Override
+        public BlockEntityType<?> getType() {
+            BlockEntityType<?> t = shulkerBoxType;
+            return t != null ? t : super.getType();
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public net.minecraft.core.Holder<BlockEntityType<?>> typeHolder() {
+            return getType().builtInRegistryHolder();
+        }
+
+        @Override
+        public int getContainerSize() {
+            return slotCount > 0 ? slotCount : super.getContainerSize();
+        }
+
+        @Override
+        protected void setItems(NonNullList<ItemStack> items) {
+            if (slotCount <= 0 || items.size() == slotCount) {
+                super.setItems(items);
+                return;
+            }
+            NonNullList<ItemStack> resized = NonNullList.withSize(slotCount, ItemStack.EMPTY);
+            int n = Math.min(items.size(), slotCount);
+            for (int i = 0; i < n; i++) {
+                resized.set(i, items.get(i));
+            }
+            super.setItems(resized);
+        }
+
+        @Override
+        public int[] getSlotsForFace(Direction side) {
+            return allSlots;
+        }
+
+        @Override
+        public boolean canPlaceItem(int slot, ItemStack stack) {
+            return canFitInShulkerBox(stack);
+        }
+
+        @Override
+        public boolean canPlaceItemThroughFace(int slot, ItemStack stack, Direction dir) {
+            return canFitInShulkerBox(stack);
+        }
+
+        @Override
+        protected AbstractContainerMenu createMenu(int syncId, Inventory playerInv) {
+            if (rows == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_ROWS) {
+                return super.createMenu(syncId, playerInv);
+            }
+            return new MarrowShulkerBoxMenu(syncId, playerInv, this, rows);
+        }
+    }
+
+    /**
+     * Vanilla-client-compatible {@code GENERIC_9x1..GENERIC_9x6} menu backed by
+     * {@link net.minecraft.world.inventory.ShulkerBoxSlot} so shulker boxes and other
+     * non-nestable items can never be placed, shift-clicked, or hotbar-swapped inside.
+     */
+    public static final class MarrowShulkerBoxMenu extends AbstractContainerMenu {
+        private final Container container;
+        private final int containerSlots;
+
+        public MarrowShulkerBoxMenu(int syncId, Inventory playerInv, Container container, int rows) {
+            super(requireVanillaMenuType(rows), syncId);
+            this.containerSlots = rows * COLS;
+            checkContainerSize(container, this.containerSlots);
+            this.container = container;
+            container.startOpen(playerInv.player);
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < COLS; c++) {
+                    this.addSlot(new net.minecraft.world.inventory.ShulkerBoxSlot(
+                        container, c + r * COLS, 8 + c * 18, 18 + r * 18) {
+                        @Override
+                        public boolean mayPlace(ItemStack stack) {
+                            return super.mayPlace(stack) && canFitInShulkerBox(stack);
+                        }
+                    });
+                }
+            }
+            this.addStandardInventorySlots(playerInv, 8, 18 + rows * 18 + 13);
+        }
+
+        private static MenuType<ChestMenu> requireVanillaMenuType(int rows) {
+            MenuType<ChestMenu> t = vanillaMenuTypeForRows(rows);
+            if (t == null) {
+                throw new IllegalArgumentException("shulker box rows out of 1..6: " + rows);
+            }
+            return t;
+        }
+
+        @Override
+        public boolean stillValid(Player player) {
+            return this.container.stillValid(player);
+        }
+
+        @Override
+        public ItemStack quickMoveStack(Player player, int slotIdx) {
+            ItemStack copy = ItemStack.EMPTY;
+            Slot slot = this.slots.get(slotIdx);
+            if (slot != null && slot.hasItem()) {
+                ItemStack raw = slot.getItem();
+                copy = raw.copy();
+                if (slotIdx < this.containerSlots) {
+                    if (!this.moveItemStackTo(raw, this.containerSlots, this.slots.size(), true)) {
+                        return ItemStack.EMPTY;
+                    }
+                } else {
+                    if (!canFitInShulkerBox(raw)
+                        || !this.moveItemStackTo(raw, 0, this.containerSlots, false)) {
+                        return ItemStack.EMPTY;
+                    }
+                }
+                if (raw.isEmpty()) {
+                    slot.setByPlayer(ItemStack.EMPTY);
+                } else {
+                    slot.setChanged();
+                }
+            }
+            return copy;
+        }
+
+        @Override
+        public void removed(Player player) {
+            super.removed(player);
+            this.container.stopOpen(player);
+        }
     }
 
     /**

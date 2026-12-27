@@ -154,6 +154,8 @@ public final class MarrowBlockBases {
     public interface MarrowShulkerBoxRef extends MarrowContainerBaseRef {
         /** Block identifier resolved through {@code Sheets.SHULKER_MAPPER} ({@code entity/shulker/<path>}). */
         net.minecraft.resources.Identifier shulkerTextureId();
+        /** Returns the shulker-box slot count ({@code 9..54}, multiple of {@code 9}, default {@code 27}). */
+        int containerSlots();
     }
 
     /** Internal post-construction hook implemented by every vanilla-base subclass in this file. */
@@ -701,13 +703,19 @@ public final class MarrowBlockBases {
                     props,
                     runtime);
             }
-            case McntDefs.BLOCK_BASE_SHULKER_BOX ->
-                new MarrowShulkerBoxBlock(
+            case McntDefs.BLOCK_BASE_SHULKER_BOX -> {
+                if (!McntDefs.blockBaseParamValid(kind, bd.base().param(), 0)) {
+                    throw new IllegalArgumentException(
+                        "Shulker box block '" + bd.id() + "' has invalid param " + bd.base().param());
+                }
+                yield new MarrowShulkerBoxBlock(
                     defId,
                     net.minecraft.resources.Identifier.parse(bd.id()),
+                    bd.base().containerSlots(),
                     (bd.flags() & McntDefs.BLK_HAS_COMPARATOR) != 0,
                     props,
                     runtime);
+            }
             case McntDefs.BLOCK_BASE_CROP -> {
                 int maxAge = bd.base().cropMaxAge();
                 IntegerProperty ageProp = cropAgeProperty(maxAge);
@@ -1353,6 +1361,7 @@ public final class MarrowBlockBases {
             implements MarrowShulkerBoxRef, net.minecraft.world.WorldlyContainerHolder, EntityInsideTarget, LightConfigTarget {
         private final int defId;
         private final net.minecraft.resources.Identifier textureId;
+        private final int containerSlots;
         private final HostCoreRuntime runtime;
         private volatile boolean dynamicAnalogOutput;
         private volatile long blockHash;
@@ -1366,9 +1375,24 @@ public final class MarrowBlockBases {
             BlockBehaviour.Properties props,
             HostCoreRuntime runtime
         ) {
+            this(defId, textureId, McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS, hasComparator, props, runtime);
+        }
+
+        MarrowShulkerBoxBlock(
+            int defId,
+            net.minecraft.resources.Identifier textureId,
+            int containerSlots,
+            boolean hasComparator,
+            BlockBehaviour.Properties props,
+            HostCoreRuntime runtime
+        ) {
             super(null, props);
+            if (!McntDefs.isValidShulkerBoxSlots(containerSlots)) {
+                throw new IllegalArgumentException("Invalid shulker box slot count: " + containerSlots);
+            }
             this.defId = defId;
             this.textureId = textureId;
+            this.containerSlots = containerSlots;
             this.dynamicAnalogOutput = hasComparator;
             this.runtime = runtime;
         }
@@ -1376,6 +1400,28 @@ public final class MarrowBlockBases {
         @Override public int defId() { return defId; }
         @Override public int wireDefId() { return defId + 1; }
         @Override public net.minecraft.resources.Identifier shulkerTextureId() { return textureId; }
+        @Override public int containerSlots() { return containerSlots; }
+
+        @Override public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+            if (containerSlots == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS) {
+                return super.newBlockEntity(pos, state);
+            }
+            return new Mc264LargeContainers.MarrowShulkerBoxBlockEntity(pos, state);
+        }
+
+        @Override public <T extends BlockEntity> net.minecraft.world.level.block.entity.BlockEntityTicker<T> getTicker(
+            Level level, BlockState state, net.minecraft.world.level.block.entity.BlockEntityType<T> type
+        ) {
+            if (containerSlots == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS) {
+                return super.getTicker(level, state, type);
+            }
+            var expected = Mc264LargeContainers.shulkerBoxTypeOrNull();
+            if (expected == null) {
+                return null;
+            }
+            return createTickerHelper(
+                type, expected, net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity::tick);
+        }
         @Override public boolean hasDynamicAnalogOutput() { return dynamicAnalogOutput; }
         @Override public void markDynamicAnalogOutput() { this.dynamicAnalogOutput = true; }
 
