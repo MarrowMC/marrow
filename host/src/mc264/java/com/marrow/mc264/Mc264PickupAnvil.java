@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
@@ -129,9 +130,11 @@ public final class Mc264PickupAnvil {
             }
             return added;
         }
+        ItemStack takenStack = stack.copyWithCount(Math.min(consumed, stack.getCount()));
         if (consumed >= origCount) {
             // Returning true with an empty stack lets ItemEntity.playerTouch run take/discard/stat/onItemPickup.
             stack.setCount(0);
+            triggerInventoryChangedForConsumed(sp, takenStack);
             return true;
         }
         stack.shrink(consumed);
@@ -151,6 +154,7 @@ public final class Mc264PickupAnvil {
             sp.awardStat(Stats.ITEM_PICKED_UP.get(item), consumed);
             sp.onItemPickup(self);
         }
+        triggerInventoryChangedForConsumed(sp, takenStack);
         if (taken > 0 && rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN)) {
             Mc264Adapter.refreshActingPlayer(sp);
             rt.dispatchItemPickupTaken(playerId, playerActorId, dim, itemEntityId, ih, meta, taken, after);
@@ -194,7 +198,27 @@ public final class Mc264PickupAnvil {
             ih, meta, 1,
             self.getX(), self.getY(), self.getZ()
         );
-        return consumed >= 1;
+        if (consumed >= 1) {
+            triggerInventoryChangedForConsumed(sp, origin.copyWithCount(1));
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Fires {@code minecraft:inventory_changed} once for items absorbed directly by a mod via
+     * {@code item_pickup_set_consumed}, so advancements and recipe unlocks still trigger.
+     */
+    static void triggerInventoryChangedForConsumed(ServerPlayer sp, ItemStack takenStack) {
+        if (sp == null || sp.isRemoved() || Mc264FakePlayer.isSyntheticPlayer(sp)
+            || takenStack == null || takenStack.isEmpty()) {
+            return;
+        }
+        Inventory inv = sp.getInventory();
+        if (inv == null || sp.getAdvancements() == null || !sp.isAlive()) {
+            return;
+        }
+        CriteriaTriggers.INVENTORY_CHANGED.trigger(sp, inv, takenStack);
     }
 
     /**

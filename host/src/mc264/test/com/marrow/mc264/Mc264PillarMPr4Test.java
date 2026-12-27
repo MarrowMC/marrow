@@ -183,6 +183,9 @@ public final class Mc264PillarMPr4Test {
         // 10. Issue #1320: bytecode contract for subscriber-gated refreshActingPlayer before pickup hooks.
         testIssue1320PickupRefreshBytecode();
 
+        // 11. Issue #1321: bytecode contract for CriteriaTriggers.INVENTORY_CHANGED on consumed pickups.
+        testIssue1321InventoryChangedBytecode();
+
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarMPr4Test] PASS (" + checks + " checks, including bootstrap)");
@@ -340,6 +343,32 @@ public final class Mc264PillarMPr4Test {
             "i1320: onArrowPickup gates on hasActiveExtHook and refreshes before dispatchItemPickup: " + arrowCalls);
     }
 
+    private static void testIssue1321InventoryChangedBytecode() throws Exception {
+        byte[] bytes;
+        try (java.io.InputStream in = Mc264PillarMPr4Test.class.getResourceAsStream("Mc264PickupAnvil.class")) {
+            check(in != null, "i1321: Mc264PickupAnvil.class readable");
+            bytes = in.readAllBytes();
+        }
+        java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(bytes);
+        List<String> helperCalls = invokedNames(cm, "triggerInventoryChangedForConsumed");
+        check(helperCalls.contains("isSyntheticPlayer") && helperCalls.contains("getAdvancements")
+            && helperCalls.contains("isAlive") && helperCalls.contains("trigger"),
+            "i1321: triggerInventoryChangedForConsumed guards and invokes InventoryChangeTrigger.trigger: " + helperCalls);
+        List<String> ieCalls = invokedNames(cm, "handleItemEntityInventoryAdd");
+        int copyIdx = ieCalls.indexOf("copyWithCount");
+        int setZeroIdx = ieCalls.indexOf("setCount");
+        int shrinkIdx = ieCalls.indexOf("shrink");
+        long trigCount = ieCalls.stream().filter("triggerInventoryChangedForConsumed"::equals).count();
+        check(copyIdx >= 0 && copyIdx < setZeroIdx && copyIdx < shrinkIdx && trigCount == 2,
+            "i1321: handleItemEntityInventoryAdd copies before setCount/shrink and triggers on full & partial: " + ieCalls);
+        List<String> arrowCalls = invokedNames(cm, "onArrowPickup");
+        int aCopy = arrowCalls.indexOf("copyWithCount");
+        int aTrig = arrowCalls.indexOf("triggerInventoryChangedForConsumed");
+        check(aCopy >= 0 && aTrig > aCopy,
+            "i1321: onArrowPickup copies origin and triggers on consume: " + arrowCalls);
+        Mc264PickupAnvil.triggerInventoryChangedForConsumed(null, null);
+    }
+
     private static void deleteDir(Path dir) throws IOException {
         if (dir == null || !Files.exists(dir)) return;
         try (Stream<Path> walk = Files.walk(dir)) {
@@ -393,11 +422,25 @@ public final class Mc264PillarMPr4Test {
             public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos pos) {
                 return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
             }
+
+            net.minecraft.server.MinecraftServer stubServer;
+
+            @Override
+            public net.minecraft.server.MinecraftServer getServer() {
+                return stubServer;
+            }
         }
 
         private static final class PickupStubServer extends net.minecraft.server.dedicated.DedicatedServer {
+            net.minecraft.server.ReloadableServerRegistries.Holder registries;
+
             PickupStubServer() {
                 super(null, null, null, null, java.util.Optional.empty(), null, null, null, null, null);
+            }
+
+            @Override
+            public net.minecraft.server.ReloadableServerRegistries.Holder reloadableRegistries() {
+                return registries;
             }
 
             @Override
@@ -406,6 +449,36 @@ public final class Mc264PillarMPr4Test {
             ) {
                 return net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(
                     net.minecraft.server.permissions.PermissionLevel.ALL);
+            }
+        }
+
+        private static final class RecordingAdvancements extends net.minecraft.server.PlayerAdvancements {
+            int triggerCalls;
+            Map<net.minecraft.server.PlayerAdvancements.TriggerInstanceKey,
+                net.minecraft.advancements.triggers.InventoryChangeTrigger.TriggerInstance> invTriggers;
+            List<String> awarded;
+
+            RecordingAdvancements() {
+                super(null, null, null, null, null);
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T extends net.minecraft.advancements.CriterionTriggerInstance>
+            Map<net.minecraft.server.PlayerAdvancements.TriggerInstanceKey, T> getTriggerMapForType(
+                net.minecraft.advancements.triggers.CriterionTrigger<T> trigger
+            ) {
+                if (trigger == net.minecraft.advancements.triggers.CriteriaTriggers.INVENTORY_CHANGED) {
+                    triggerCalls++;
+                    return (Map<net.minecraft.server.PlayerAdvancements.TriggerInstanceKey, T>) (Map<?, ?>) invTriggers;
+                }
+                return null;
+            }
+
+            @Override
+            public boolean award(net.minecraft.advancements.AdvancementHolder holder, String criterion) {
+                awarded.add(criterion);
+                return true;
             }
         }
 
@@ -1024,6 +1097,173 @@ public final class Mc264PillarMPr4Test {
             }
         }
 
+        private static void runIssue1321AdvancementChecks(Path tmp, HolderLookup.Provider reloadable) throws Exception {
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            PickupStubServer srv = (PickupStubServer) alloc.invoke(unsafe, PickupStubServer.class);
+            srv.registries = new net.minecraft.server.ReloadableServerRegistries.Holder(reloadable);
+            PickupStubLevel level = (PickupStubLevel) alloc.invoke(unsafe, PickupStubLevel.class);
+            level.entities = new java.util.HashMap<>();
+            level.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+            level.clientSide = false;
+            level.stubServer = srv;
+            setField(level, net.minecraft.world.level.Level.class, "isClientSide", false);
+            setField(level, net.minecraft.world.level.Level.class, "random", net.minecraft.util.RandomSource.create(1321L));
+            setField(level, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+            net.minecraft.server.level.ServerPlayer sp =
+                (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            setField(sp, net.minecraft.world.entity.Entity.class, "id", 61);
+            setField(sp, net.minecraft.world.entity.Entity.class, "type", net.minecraft.world.entity.EntityTypes.PLAYER);
+            setField(sp, net.minecraft.world.entity.Entity.class, "level", level);
+            setField(sp, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(1, 64, 2));
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            setField(sp, net.minecraft.world.entity.Entity.class, "entityData", buildPlayerSynchedData(sp));
+            net.minecraft.world.entity.player.PlayerEquipment eq = new net.minecraft.world.entity.player.PlayerEquipment(sp);
+            net.minecraft.world.entity.player.Inventory inv = new net.minecraft.world.entity.player.Inventory(sp, eq);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "equipment", eq);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "attributes",
+                new net.minecraft.world.entity.ai.attributes.AttributeMap(
+                    net.minecraft.world.entity.player.Player.createAttributes().build()));
+            setField(sp, net.minecraft.world.entity.player.Player.class, "inventory", inv);
+            setField(sp, net.minecraft.world.entity.player.Player.class, "abilities",
+                new net.minecraft.world.entity.player.Abilities());
+            net.minecraft.server.level.ServerPlayerGameMode gm = new net.minecraft.server.level.ServerPlayerGameMode(sp);
+            setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                net.minecraft.world.level.GameType.SURVIVAL);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "gameMode", gm);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "server", srv);
+            sp.setHealth(20.0f);
+
+            RecordingAdvancements adv = (RecordingAdvancements) alloc.invoke(unsafe, RecordingAdvancements.class);
+            adv.invTriggers = new java.util.LinkedHashMap<>();
+            adv.awarded = new java.util.ArrayList<>();
+            net.minecraft.core.HolderGetter<net.minecraft.world.item.Item> items = BuiltInRegistries.ITEM;
+            adv.invTriggers.put(
+                new net.minecraft.server.PlayerAdvancements.TriggerInstanceKey(null, "diamond_any"),
+                net.minecraft.advancements.triggers.InventoryChangeTrigger.TriggerInstance.hasItems(Items.DIAMOND).triggerInstance());
+            adv.invTriggers.put(
+                new net.minecraft.server.PlayerAdvancements.TriggerInstanceKey(null, "diamond_exact_3"),
+                net.minecraft.advancements.triggers.InventoryChangeTrigger.TriggerInstance.hasItems(
+                    net.minecraft.advancements.predicates.ItemPredicate.Builder.item()
+                        .of(items, Items.DIAMOND)
+                        .withCount(net.minecraft.advancements.predicates.MinMaxBounds.Ints.exactly(3))
+                ).triggerInstance());
+            adv.invTriggers.put(
+                new net.minecraft.server.PlayerAdvancements.TriggerInstanceKey(null, "diamond_exact_5"),
+                net.minecraft.advancements.triggers.InventoryChangeTrigger.TriggerInstance.hasItems(
+                    net.minecraft.advancements.predicates.ItemPredicate.Builder.item()
+                        .of(items, Items.DIAMOND)
+                        .withCount(net.minecraft.advancements.predicates.MinMaxBounds.Ints.exactly(5))
+                ).triggerInstance());
+            adv.invTriggers.put(
+                new net.minecraft.server.PlayerAdvancements.TriggerInstanceKey(null, "arrow_1"),
+                net.minecraft.advancements.triggers.InventoryChangeTrigger.TriggerInstance.hasItems(
+                    net.minecraft.advancements.predicates.ItemPredicate.Builder.item()
+                        .of(items, Items.ARROW)
+                        .withCount(net.minecraft.advancements.predicates.MinMaxBounds.Ints.exactly(1))
+                ).triggerInstance());
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "advancements", adv);
+
+            net.minecraft.world.entity.projectile.arrow.Arrow arrow =
+                (net.minecraft.world.entity.projectile.arrow.Arrow) alloc.invoke(
+                    unsafe, net.minecraft.world.entity.projectile.arrow.Arrow.class);
+            setField(arrow, net.minecraft.world.entity.Entity.class, "id", 6101);
+            setField(arrow, net.minecraft.world.entity.Entity.class, "level", level);
+            setField(arrow, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(1, 64, 2));
+            setField(arrow, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            ItemStack arrowOrigin = new ItemStack(Items.ARROW, 1);
+            setField(arrow, net.minecraft.world.entity.projectile.arrow.AbstractArrow.class, "pickupItemStack", arrowOrigin);
+            arrow.pickup = net.minecraft.world.entity.projectile.arrow.AbstractArrow.Pickup.ALLOWED;
+
+            final long preWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP;
+            final int[] consume = { 0 };
+            StubAnvilBackend be = new StubAnvilBackend(NativeBackend.create());
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve("i1321")), HostAbi.MC_26_4_1, true, false, true);
+            java.lang.reflect.Field activeField = Mc264Adapter.class.getDeclaredField("active");
+            activeField.setAccessible(true);
+            Object prevActive = activeField.get(null);
+            try {
+                check(rt.init(0L), "i1321/bs: init");
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT,
+                    HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP));
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                activeField.set(null, ad);
+                be.onDispatch = hb -> {
+                    if (hb == preWord && consume[0] > 0) {
+                        rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, consume[0]);
+                    }
+                    return 0;
+                };
+
+                // 1. consumed == 0: does NOT trigger INVENTORY_CHANGED from the consumed path.
+                consume[0] = 0;
+                net.minecraft.world.entity.item.ItemEntity ie0 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIAMOND, 5));
+                check(Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie0.getItem(), ie0, sp), "i1321/bs: c=0 add");
+                check(adv.triggerCalls == 0 && adv.awarded.isEmpty(), "i1321/bs: c=0 skips trigger");
+                inv.clearContent();
+
+                // 2. Full consume (5 of 5 diamonds, inventory stays empty): triggers once with count=5.
+                consume[0] = 5;
+                net.minecraft.world.entity.item.ItemEntity ieFull =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIAMOND, 5));
+                check(Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ieFull.getItem(), ieFull, sp), "i1321/bs: full");
+                check(ieFull.getItem().isEmpty() && inv.isEmpty(), "i1321/bs: full empties entity, inv stays empty");
+                check(adv.triggerCalls == 1 && adv.awarded.equals(List.of("diamond_any", "diamond_exact_5")),
+                    "i1321/bs: full triggers once with count=5, got calls=" + adv.triggerCalls + " " + adv.awarded);
+
+                // 3. Partial consume (3 of 5 diamonds, 2 go to inventory): triggers once with count=3.
+                adv.triggerCalls = 0;
+                adv.awarded.clear();
+                consume[0] = 3;
+                net.minecraft.world.entity.item.ItemEntity iePart =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIAMOND, 5));
+                check(Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, iePart.getItem(), iePart, sp), "i1321/bs: partial");
+                check(inv.getItem(0).is(Items.DIAMOND) && inv.getItem(0).getCount() == 2,
+                    "i1321/bs: partial leaves 2 in inventory");
+                check(adv.triggerCalls == 1 && adv.awarded.equals(List.of("diamond_any", "diamond_exact_3")),
+                    "i1321/bs: partial triggers once with count=3, got calls=" + adv.triggerCalls + " " + adv.awarded);
+
+                // 4. Arrow pickup: consumed == 0 skips, consumed == 1 triggers once without mutating origin.
+                adv.triggerCalls = 0;
+                adv.awarded.clear();
+                consume[0] = 0;
+                check(!Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1321/bs: arrow c=0");
+                check(adv.triggerCalls == 0 && adv.awarded.isEmpty() && arrowOrigin.getCount() == 1,
+                    "i1321/bs: arrow c=0 skips trigger");
+
+                consume[0] = 1;
+                check(Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1321/bs: arrow c=1");
+                check(adv.triggerCalls == 1 && adv.awarded.equals(List.of("arrow_1")) && arrowOrigin.getCount() == 1,
+                    "i1321/bs: arrow c=1 triggers once and leaves origin unmutated, got " + adv.awarded);
+
+                // 5. Guards: empty/null stack, dead player, removed player, null advancements.
+                adv.triggerCalls = 0;
+                adv.awarded.clear();
+                Mc264PickupAnvil.triggerInventoryChangedForConsumed(sp, null);
+                Mc264PickupAnvil.triggerInventoryChangedForConsumed(sp, ItemStack.EMPTY);
+                sp.setHealth(0.0f);
+                Mc264PickupAnvil.triggerInventoryChangedForConsumed(sp, new ItemStack(Items.DIAMOND, 1));
+                sp.setHealth(20.0f);
+                setField(sp, net.minecraft.world.entity.Entity.class, "removalReason",
+                    net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                Mc264PickupAnvil.triggerInventoryChangedForConsumed(sp, new ItemStack(Items.DIAMOND, 1));
+                setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+                setField(sp, net.minecraft.server.level.ServerPlayer.class, "advancements", null);
+                Mc264PickupAnvil.triggerInventoryChangedForConsumed(sp, new ItemStack(Items.DIAMOND, 1));
+                check(adv.triggerCalls == 0 && adv.awarded.isEmpty(), "i1321/bs: invalid/dead/removed/null guards skip");
+            } finally {
+                activeField.set(null, prevActive);
+                rt.shutdown();
+            }
+        }
+
         static void run() throws Exception {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
@@ -1099,6 +1339,7 @@ public final class Mc264PillarMPr4Test {
                 }
                 runIssue1290PickupChecks(tmp);
                 runIssue1320RefreshChecks(tmp);
+                runIssue1321AdvancementChecks(tmp, reloadable);
             } finally {
                 deleteDir(tmp);
             }
