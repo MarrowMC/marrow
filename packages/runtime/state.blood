@@ -21,6 +21,9 @@ pub const MAX_CONTENT_SECTION_BYTES: u64 = 134217728u64
 /// Maximum single raw string slice length accepted across the C ABI (`1 MiB`).
 pub const MAX_ABI_STR_BYTES: u64 = 1048576u64
 priv const MAX_TYPED_KEYS: u64 = 64u64
+priv const RT_INV_CLOSE_NONE: u32 = 0xFFFF_FFFFu32
+priv const RT_INV_CLOSE_UNMAPPED: u32 = 0xFFFF_FFFEu32
+priv const RT_INV_CLOSE_BLOCKED_MODS: u8 = marrow.MOD_CTRL | marrow.MOD_ALT | marrow.MOD_SUPER
 
 /// One queued logical `ACTION_*` slot-shortcut press collected for the next `HOOK_HUD_2D` frame.
 @derive(Copy, Eq)
@@ -1973,6 +1976,10 @@ pub struct RuntimeCore {
     pub agent_typing_key_pending: bool
     /// `true` when offline agent key draining recorded a non-typing, non-Escape key press since the last `HOOK_CLIENT_TICK`.
     pub agent_other_key_pending: bool
+    /// `true` when offline agent key draining recorded a default inventory key (`KEY_E`) press without focused text input or Ctrl/Alt/Super since the last `HOOK_CLIENT_TICK`.
+    pub agent_inventory_key_pending: bool
+    /// GLFW key code (`0..512`), `RT_INV_CLOSE_UNMAPPED`, or `RT_INV_CLOSE_NONE` of a bound `ACTION_INVENTORY` `EV_KEY` press drained in the current `HOOK_INPUT` pass.
+    pub pending_inv_close_key: u32
     /// Active loopback agent control server.
     pub agent: agent.AgentServer
     /// Resolved v2 dual-domain or legacy v1 ring routing addresses for the latest `HostFrame`.
@@ -3615,6 +3622,8 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         focused_capture_slot: NO_ACTIVE_MOD_SLOT,
         agent_typing_key_pending: false,
         agent_other_key_pending: false,
+        agent_inventory_key_pending: false,
+        pending_inv_close_key: RT_INV_CLOSE_NONE,
         agent: agent.new_offline("", "26.4.1", "", 0u32),
         ring_routes: ring_routes_empty(),
         diag_ring_addr: 0u64,
@@ -4760,6 +4769,27 @@ priv fn rt_push_slot_action_input(
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn rt_note_inventory_close_press(
+    mut core: RuntimeCore,
+    raw_action_mask: u32,
+    ev_mods: u16,
+    key_code: i32,
+) {
+    if (raw_action_mask & (1u32 << marrow.ACTION_INVENTORY)) == 0u32 {
+        return
+    }
+    let eff_mods: u8 = rt_slot_action_event_mods(core, ev_mods, key_code)
+    if (eff_mods & RT_INV_CLOSE_BLOCKED_MODS) != 0u8 {
+        return
+    }
+    core.pending_inv_close_key = if key_code >= 0i32 && key_code < 512i32 {
+        key_code.to_u32()
+    } else {
+        RT_INV_CLOSE_UNMAPPED
+    }
+}
+
 priv fn apply_client_event(mut core: RuntimeCore, ev: wire.EventRecord, scroll_is_f32_bits: bool) {
     let _typing: bool = apply_client_event_ex(mut core, ev, scroll_is_f32_bits, false)
 }
@@ -4815,10 +4845,14 @@ priv fn apply_client_event_ex(
                     }
                 }
                 if !capture_typing {
-                    let act_mask: u32 = wire.unpack_input_event_action_mask(ev.b) & ui.SLOT_ACTION_INPUT_MASK
+                    let raw_act_mask: u32 = wire.unpack_input_event_action_mask(ev.b)
+                    let act_mask: u32 = raw_act_mask & ui.SLOT_ACTION_INPUT_MASK
                     if act_mask != 0u32 {
                         let sa_mods: u8 = rt_slot_action_event_mods(core, ev.mods, ev.a)
                         rt_push_slot_action_input(mut core, act_mask, sa_mods, is_repeat, false)
+                    }
+                    if is_press {
+                        rt_note_inventory_close_press(mut core, raw_act_mask, ev.mods, ev.a)
                     }
                 }
                 if rt_is_focused_typing_key(code) {
@@ -4836,10 +4870,14 @@ priv fn apply_client_event_ex(
         // Unmapped SDL3 scancodes (ev.a == -1) still carry bound ACTION_* bits in ev.b.
         let act_code: u32 = wire.unpack_input_event_action(ev.b)
         if !capture_typing && (act_code == 1u32 || act_code == 2u32) {
-            let act_mask: u32 = wire.unpack_input_event_action_mask(ev.b) & ui.SLOT_ACTION_INPUT_MASK
+            let raw_act_mask: u32 = wire.unpack_input_event_action_mask(ev.b)
+            let act_mask: u32 = raw_act_mask & ui.SLOT_ACTION_INPUT_MASK
             if act_mask != 0u32 {
                 let sa_mods: u8 = rt_slot_action_event_mods(core, ev.mods, -1i32)
                 rt_push_slot_action_input(mut core, act_mask, sa_mods, act_code == 2u32, false)
+            }
+            if act_code == 1u32 {
+                rt_note_inventory_close_press(mut core, raw_act_mask, ev.mods, -1i32)
             }
         }
     } else if ev.kind == wire.EV_CHAR && ev.a >= 0i32 {

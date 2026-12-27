@@ -13306,11 +13306,34 @@ test "issue_56_escape_closes_active_screen_and_respects_cancel_and_focus" {
             assert rt_bridge_active_screen_id() == 17u32
             assert issue_56_get_state_body(ch, uh, tok, port).contains("\"mc_screen_open\":true")
 
-            // (a1) KEY_E does not close an active mod screen.
-            issue_56_post_act_key(ch, uh, tok, port, "e")
-            let _out_e: u32 = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
+            // (a1) Unrelated key (a) does not close an active mod screen; offline agent default
+            // inventory key (e) closes a container-style mod screen and stays out of HF_KEY_BITMAP.
+            issue_56_post_act_key(ch, uh, tok, port, "a")
+            let _out_a: u32 = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
             assert rt_bridge_active_screen_id() == 17u32
             assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+
+            let e_u64: u64 = marrow.KEY_E.to_u64()
+            let e_off: u64 = wire.HF_KEY_BITMAP + (e_u64 >> 6u64) * 8u64
+            let e_bit: u64 = 1u64 << (e_u64 & 63u64)
+            issue_56_post_act_key(ch, uh, tok, port, "e")
+            let out_e: u32 = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
+            assert (out_e & wire.OUT_GRAB_CURSOR) != 0u32
+            assert (out_e & wire.OUT_MOVEMENT_OVERRIDE) == 0u32
+            assert rt_bridge_active_screen_id() == 0u32
+            assert issue_56_get_state_body(ch, uh, tok, port).contains("\"mc_screen_open\":false")
+            let .Some((op_e, fl_e, _le)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
+            assert op_e == wire.CMD_OPEN_SCREEN && fl_e == 0u16
+            assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+            assert (raw_read_u64(f_addr + e_off) & e_bit) == 0u64
+
+            // Reopen screen 17 for the Escape checks below.
+            let b_re: HostBridge = rt_slot_take<HostBridge>(bh)
+            b_re.active_screen_id = 17u32
+            b_re.marrow_screen_open = true
+            b_re.screen_open = true
+            rt_slot_put<HostBridge>(bh, move b_re)
+            assert rt_bridge_active_screen_id() == 17u32
 
             // (a2) Focused text input consumes the first Escape to clear focus without closing the screen.
             let ctx_f: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
@@ -13427,6 +13450,568 @@ test "issue_56_escape_closes_active_screen_and_respects_cancel_and_focus" {
             assert rt_bridge_active_screen_id() == 0u32
             let .Some((op_p, fl_p, _lp)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
             assert op_p == wire.CMD_OPEN_SCREEN && fl_p == 0u16
+            assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+        }
+    }
+}
+
+priv struct InvCloseDynState {
+    pub slot: u32
+    /// 1 = cancel event, 2 = close screen itself, 3 = open screen 33, 4 = mark non-container, 5 = focus live .Input.
+    pub mode: u8
+    pub input_calls: u32
+}
+
+priv layer InvCloseMockDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, _a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        if op != wire.BMOD_OP_DISPATCH || a1 != wire.HOOK_INPUT {
+            return 0i64
+        }
+        let st: InvCloseDynState = std.hot.box_take<InvCloseDynState>(sh)
+        if slot == st.slot {
+            st.input_calls += 1u32
+            let bh: u64 = bridge_handle()
+            if st.mode == 1u8 {
+                let b: HostBridge = rt_slot_take<HostBridge>(bh)
+                b.out_flags = b.out_flags | wire.OUT_CANCEL_EVENT
+                rt_slot_put<HostBridge>(bh, move b)
+            } else if st.mode == 2u8 {
+                let b: HostBridge = rt_slot_take<HostBridge>(bh)
+                let _closed: bool = rtw_close_screen(mut b)
+                rt_slot_put<HostBridge>(bh, move b)
+            } else if st.mode == 3u8 {
+                let b: HostBridge = rt_slot_take<HostBridge>(bh)
+                let _opened: bool = rtw_open_local_screen_ex(mut b, slot, 33u16, 0u32)
+                rt_slot_put<HostBridge>(bh, move b)
+            } else if st.mode == 4u8 {
+                let b: HostBridge = rt_slot_take<HostBridge>(bh)
+                b.screen_meta.active_screen_flags = marrow.SCREEN_FLAG_NO_OVERLAYS.to_u16()
+                rt_slot_put<HostBridge>(bh, move b)
+            } else if st.mode == 5u8 {
+                let uh: u64 = ui_handle()
+                let ctx: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+                ui.begin_frame_logical(mut ctx, 320, 240, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+                let _ = ui.sense(mut ctx, "demo:late_search", .Input, "", marrow.rect(10.0f32, 10.0f32, 100.0f32, 18.0f32))
+                ctx.focused_id = ctx.nodes[0u64].id.clone()
+                rt_slot_put<ui.UiContext>(uh, move ctx)
+            }
+        }
+        std.hot.box_put<InvCloseDynState>(sh, move st)
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+priv fn inv_close_push_key(ce: u64, key: i32, action: u32, action_mask: u32, mods: u8) needs { sys.SysC } {
+    assert dual_ring_event_push(ce, wire.EventRecord {
+        kind: wire.EV_KEY,
+        mods: mods.to_u16(),
+        a: key,
+        b: wire.pack_input_event_b(action, action_mask),
+        c: 0u32,
+    })
+}
+
+priv fn inv_close_set_screen(bh: u64, screen_id: u32, flags: u32, has_parent: bool) needs { RtC } {
+    let b: HostBridge = rt_slot_take<HostBridge>(bh)
+    rt_screen_stack_reset(mut b.screen_meta)
+    b.active_screen_id = screen_id
+    b.marrow_screen_open = true
+    b.marrow_screen_host_acked = false
+    b.screen_open = true
+    b.screen_meta.active_screen_flags = flags.to_u16()
+    b.screen_meta.has_vanilla_parent = has_parent
+    b.screen_meta.suspended_for_vanilla_child = false
+    rt_slot_put<HostBridge>(bh, move b)
+}
+
+priv fn inv_close_clear_keys(ch: u64) needs { RtC } {
+    let c: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+    c.keys_down = [0u64; 8]
+    c.keys_tapped_tick = [0u64; 8]
+    c.keys_tapped_frame = [0u64; 8]
+    c.typed_keys.clear()
+    c.typed_keys_repeat_mask = 0u64
+    c.typed_slot_actions.clear()
+    c.key_mods = 0u8
+    rt_slot_put<RuntimeCore>(ch, move c)
+}
+
+test "inventory_key_closes_container_marrow_screen_and_respects_guards" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let msl: u64 = RtC.mrt_alloc_zero(MSL1_MAILBOX_BYTES)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(msl)
+        defer RtC.mrt_free(f_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+        raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 0u32)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+
+        let tok: str = "tok-inv-close"
+        let port: u32 = 43257u32
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let uh: u64 = ui_handle()
+        let inv_mask: u32 = 1u32 << marrow.ACTION_INVENTORY
+        let pop_buf: [u8; 64] = [0u8; 64]
+
+        {
+            let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            c0.agent = agent.new_offline("", "26.4.1", tok, port)
+            rt_slot_put<RuntimeCore>(ch, move c0)
+        }
+
+        // 1. Unbound KEY_E (action_mask == 0) does NOT close a container screen.
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, 0u32, 0u8)
+        let out_unbound: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert (out_unbound & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 17u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+        inv_close_clear_keys(ch)
+
+        // 2. Bound KEY_E (even dual-bound with ACTION_DROP) closes, clears the key and queued slot
+        //    action, emits one CMD_OPEN_SCREEN(0), and returns OUT_CANCEL_EVENT | OUT_GRAB_CURSOR.
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask | (1u32 << marrow.ACTION_DROP), 0u8)
+        let out_e: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert (out_e & wire.OUT_CANCEL_EVENT) != 0u32
+        assert (out_e & wire.OUT_GRAB_CURSOR) != 0u32
+        assert rt_bridge_active_screen_id() == 0u32
+        assert issue_56_get_state_body(ch, uh, tok, port).contains("\"mc_screen_open\":false")
+        let .Some((op_e, fl_e, _le)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
+        assert op_e == wire.CMD_OPEN_SCREEN && fl_e == 0u16
+        assert dual_ring_cmd_pop(cc, mut pop_buf).is_none()
+        {
+            let ck: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert !bitmap_get(ck.keys_down, marrow.KEY_E)
+            assert !bitmap_get(ck.keys_tapped_tick, marrow.KEY_E)
+            assert !bitmap_get(ck.keys_tapped_frame, marrow.KEY_E)
+            assert ck.typed_keys.len() == 0u64
+            assert ck.typed_slot_actions.len() == 0u64
+            rt_slot_put<RuntimeCore>(ch, move ck)
+        }
+
+        // 3. Rebound inventory keys (KEY_TAB, KEY_I) and unmapped SDL3 scancode (-1) close cleanly.
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        inv_close_push_key(ce, marrow.KEY_TAB.to_i32(), 1u32, inv_mask, 0u8)
+        let out_tab: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert (out_tab & (wire.OUT_CANCEL_EVENT | wire.OUT_GRAB_CURSOR)) == (wire.OUT_CANCEL_EVENT | wire.OUT_GRAB_CURSOR)
+        assert rt_bridge_active_screen_id() == 0u32
+        let .Some((op_t, fl_t, _lt)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
+        assert op_t == wire.CMD_OPEN_SCREEN && fl_t == 0u16
+        {
+            let ck: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert !bitmap_get(ck.keys_down, marrow.KEY_TAB) && ck.typed_keys.len() == 0u64
+            rt_slot_put<RuntimeCore>(ch, move ck)
+        }
+
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        inv_close_push_key(ce, marrow.KEY_I.to_i32(), 1u32, inv_mask, 0u8)
+        let out_i: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert (out_i & wire.OUT_CANCEL_EVENT) != 0u32 && rt_bridge_active_screen_id() == 0u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .Some(_)
+
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        inv_close_push_key(ce, -1i32, 1u32, inv_mask, 0u8)
+        let out_unm: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert (out_unm & (wire.OUT_CANCEL_EVENT | wire.OUT_GRAB_CURSOR)) == (wire.OUT_CANCEL_EVENT | wire.OUT_GRAB_CURSOR)
+        assert rt_bridge_active_screen_id() == 0u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .Some(_)
+
+        // 4. Repeat (even with keys_down == false), release, and EV_MOUSE_BTN do NOT close.
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        inv_close_clear_keys(ch)
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 2u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 17u32
+        inv_close_push_key(ce, -1i32, 2u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 17u32
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 0u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 17u32
+        assert dual_ring_event_push(ce, wire.EventRecord {
+            kind: wire.EV_MOUSE_BTN,
+            mods: 0u16,
+            a: 3i32,
+            b: wire.pack_input_event_b(1u32, inv_mask),
+            c: 4u32,
+        })
+        let _ = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert rt_bridge_active_screen_id() == 17u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+        inv_close_clear_keys(ch)
+
+        // 5. Modifiers: Ctrl/Alt/Super chords do NOT close (including Alt+Tab when rebound to Tab);
+        //    Shift+E closes (matching vanilla shift-click then close); self-modifier binding closes.
+        let blocked_mods: [u8; 3] = [marrow.MOD_CTRL, marrow.MOD_ALT, marrow.MOD_SUPER]
+        let mi: u64 = 0u64
+        while mi < 3u64 {
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, blocked_mods[mi])
+            assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+            assert rt_bridge_active_screen_id() == 17u32
+            inv_close_clear_keys(ch)
+            mi += 1u64
+        }
+        inv_close_push_key(ce, marrow.KEY_TAB.to_i32(), 1u32, inv_mask, marrow.MOD_ALT)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 17u32
+        inv_close_clear_keys(ch)
+
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, marrow.MOD_SHIFT)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) != 0u32
+        assert rt_bridge_active_screen_id() == 0u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .Some(_)
+        inv_close_clear_keys(ch)
+
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        inv_close_push_key(ce, marrow.KEY_LEFT_ALT.to_i32(), 1u32, inv_mask, marrow.MOD_ALT)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) != 0u32
+        assert rt_bridge_active_screen_id() == 0u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .Some(_)
+        inv_close_clear_keys(ch)
+
+        // 6. Focused text input blocks KEY_E, Shift+E, non-typing rebound KEY_F4, unmapped (-1),
+        //    and offline agent "e" (including same-tick "e" + "escape" blur).
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        {
+            let ctx: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            ui.begin_frame_logical(mut ctx, 320, 240, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+            let _ = ui.sense(mut ctx, "demo:search", .Input, "", marrow.rect(10.0f32, 10.0f32, 100.0f32, 18.0f32))
+            ctx.focused_id = ctx.nodes[0u64].id.clone()
+            rt_slot_put<ui.UiContext>(uh, move ctx)
+        }
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        let out_fe: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert (out_fe & wire.OUT_CANCEL_EVENT) != 0u32
+        assert rt_bridge_active_screen_id() == 17u32 && ui_has_focused_input()
+        {
+            let ck: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert ck.typed_keys.len() == 1u64 && ck.typed_keys[0u64] == marrow.KEY_E
+            rt_slot_put<RuntimeCore>(ch, move ck)
+        }
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, marrow.MOD_SHIFT)
+        let _ = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert rt_bridge_active_screen_id() == 17u32 && ui_has_focused_input()
+        inv_close_push_key(ce, marrow.KEY_F4.to_i32(), 1u32, inv_mask, 0u8)
+        let _ = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert rt_bridge_active_screen_id() == 17u32 && ui_has_focused_input()
+        inv_close_push_key(ce, -1i32, 1u32, inv_mask, 0u8)
+        let _ = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert rt_bridge_active_screen_id() == 17u32 && ui_has_focused_input()
+        issue_56_post_act_key(ch, uh, tok, port, "e")
+        let _ = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
+        assert rt_bridge_active_screen_id() == 17u32 && ui_has_focused_input()
+        issue_56_post_act_key(ch, uh, tok, port, "e")
+        issue_56_post_act_key(ch, uh, tok, port, "escape")
+        let _ = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
+        assert rt_bridge_active_screen_id() == 17u32 && !ui_has_focused_input()
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+        inv_close_clear_keys(ch)
+
+        // Offline agent Ctrl+E does not close; non-input (.Button) focus does not block close.
+        {
+            let ca: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            ca.agent.pending_keys.push((marrow.KEY_LEFT_CONTROL, agent.KEY_ACTION_DOWN))
+            ca.agent.pending_keys.push((marrow.KEY_E, agent.KEY_ACTION_DOWN))
+            ca.agent.pending_keys.push((marrow.KEY_E, agent.KEY_ACTION_UP))
+            ca.agent.pending_keys.push((marrow.KEY_LEFT_CONTROL, agent.KEY_ACTION_UP))
+            rt_slot_put<RuntimeCore>(ch, move ca)
+        }
+        let _ = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
+        assert rt_bridge_active_screen_id() == 17u32
+        {
+            let ctx: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            ui.begin_frame_logical(mut ctx, 320, 240, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+            let _ = ui.sense(mut ctx, "demo:ok", .Button, "OK", marrow.rect(10.0f32, 10.0f32, 40.0f32, 18.0f32))
+            ctx.focused_id = ctx.nodes[0u64].id.clone()
+            rt_slot_put<ui.UiContext>(uh, move ctx)
+        }
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) != 0u32
+        assert rt_bridge_active_screen_id() == 0u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .Some(_)
+        rt_clear_ui_focus()
+        inv_close_clear_keys(ch)
+
+        // 7. Non-container, menu-parented, built-in (0xFF01/0xFF02; 0xFF03 in mod_config_ui_tests), suspended, and offline
+        //    replace_opening_screen surfaces all ignore ACTION_INVENTORY.
+        let nc_flags: [u32; 3] = [marrow.SCREEN_FLAG_PAUSE, marrow.SCREEN_FLAG_MENU_BG, marrow.SCREEN_FLAG_NO_OVERLAYS]
+        let fi: u64 = 0u64
+        while fi < 3u64 {
+            inv_close_set_screen(bh, 17u32, nc_flags[fi], false)
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+            assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+            assert rt_bridge_active_screen_id() == 17u32
+            inv_close_clear_keys(ch)
+            fi += 1u64
+        }
+        inv_close_set_screen(bh, 17u32, 0u32, true)
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 17u32
+        issue_56_post_act_key(ch, uh, tok, port, "e")
+        let _ = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
+        assert rt_bridge_active_screen_id() == 17u32
+        inv_close_clear_keys(ch)
+
+        let builtins: [u16; 2] = [SCREEN_WORKBENCH, SCREEN_TIMELINE]
+        let bi: u64 = 0u64
+        while bi < 2u64 {
+            let bsid: u16 = builtins[bi]
+            inv_close_set_screen(bh, bsid.to_u32(), 0u32, false)
+            {
+                let cb: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                cb.builtin_screen = bsid
+                rt_slot_put<RuntimeCore>(ch, move cb)
+            }
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+            assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+            assert rt_bridge_active_screen_id() == bsid.to_u32()
+            issue_56_post_act_key(ch, uh, tok, port, "e")
+            let _ = rt_dispatch(f_addr, wire.HOOK_CLIENT_TICK)
+            assert rt_bridge_active_screen_id() == bsid.to_u32()
+            {
+                let cb: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                cb.builtin_screen = 0u16
+                rt_slot_put<RuntimeCore>(ch, move cb)
+            }
+            inv_close_clear_keys(ch)
+            bi += 1u64
+        }
+
+        // Suspended behind a vanilla child screen stays open.
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 1u32 | RT_MC_SCREEN_MARROW | RT_MC_SCREEN_MARROW_SUSPENDED)
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 17u32
+        raw_write_u32(f_addr + wire.HF_MC_SCREEN_OPEN, 0u32)
+        inv_close_clear_keys(ch)
+
+        // Offline replace_opening_screen (no SCREEN_EV_IN_WORLD, flags 0) is marked non-container
+        // and stays open; in-world replace_opening_screen (flags 0, no parent) closes.
+        {
+            let br: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_screen_stack_reset(mut br.screen_meta)
+            br.screen_meta.event_addr = msl
+            br.screen_meta.event_len = MSL1_MAILBOX_BYTES
+            br.screen_meta.current_event = .Some(marrow.ScreenLifecycleEvent {
+                kind: marrow.SCREEN_EVENT_OPEN_PRE,
+                screen_kind: 0u32,
+                flags: 0u32,
+                width: 0u16,
+                height: 0u16,
+                class_hash: 0u64,
+                parent_class_hash: 0u64,
+                target_mod_hash: 0u64,
+            })
+            br.screen_meta.replace_screen_id = 41u16
+            br.screen_meta.replace_flags = 0u32
+            br.screen_meta.replace_owner_slot = NO_ACTIVE_MOD_SLOT
+            rt_slot_put<HostBridge>(bh, move br)
+        }
+        assert rt_end_screen_lifecycle()
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 41u32
+        inv_close_clear_keys(ch)
+
+        {
+            let br: HostBridge = rt_slot_take<HostBridge>(bh)
+            br.screen_meta.event_addr = msl
+            br.screen_meta.event_len = MSL1_MAILBOX_BYTES
+            br.screen_meta.current_event = .Some(marrow.ScreenLifecycleEvent {
+                kind: marrow.SCREEN_EVENT_OPEN_PRE,
+                screen_kind: 0u32,
+                flags: marrow.SCREEN_EV_IN_WORLD,
+                width: 0u16,
+                height: 0u16,
+                class_hash: 0u64,
+                parent_class_hash: 0u64,
+                target_mod_hash: 0u64,
+            })
+            br.screen_meta.replace_screen_id = 42u16
+            br.screen_meta.replace_flags = 0u32
+            br.screen_meta.replace_owner_slot = NO_ACTIVE_MOD_SLOT
+            rt_slot_put<HostBridge>(bh, move br)
+        }
+        assert rt_end_screen_lifecycle()
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) != 0u32
+        assert rt_bridge_active_screen_id() == 0u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .Some(_)
+        inv_close_clear_keys(ch)
+
+        // 8. Screen stack: OPEN_CONFIG child (NO_OVERLAYS) stays open; container child pops cleanly
+        //    to parent without CMD_OPEN_SCREEN(0), repeat does not close parent, fresh press does.
+        inv_close_set_screen(bh, 10u32, 0u32, false)
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.screen_meta.in_open_config = true
+            assert rtw_open_local_screen_ex(mut bs, 0u32, 20u16, 0u32)
+            bs.screen_meta.in_open_config = false
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 20u32
+        inv_close_clear_keys(ch)
+
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.screen_meta.active_screen_flags = 0u16
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        let out_pop: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert (out_pop & wire.OUT_CANCEL_EVENT) != 0u32
+        assert (out_pop & wire.OUT_UNGRAB_CURSOR) != 0u32
+        assert rt_bridge_active_screen_id() == 10u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+        // Repeat right after pop must NOT close parent 10 even though keys_down[KEY_E] was cleared.
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 2u32, inv_mask, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 10u32
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        let out_pop2: u32 = rt_dispatch(f_addr, wire.HOOK_INPUT)
+        assert (out_pop2 & (wire.OUT_CANCEL_EVENT | wire.OUT_GRAB_CURSOR)) == (wire.OUT_CANCEL_EVENT | wire.OUT_GRAB_CURSOR)
+        assert rt_bridge_active_screen_id() == 0u32
+        assert dual_ring_cmd_pop(cc, mut pop_buf) is .Some(_)
+        inv_close_clear_keys(ch)
+
+        // 9. Stale ACTION_INVENTORY drained during HOOK_FRAME_BEGIN does not leak into HOOK_INPUT.
+        inv_close_set_screen(bh, 17u32, 0u32, false)
+        inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+        let _ = rt_dispatch(f_addr, wire.HOOK_FRAME_BEGIN)
+        inv_close_push_key(ce, marrow.KEY_A.to_i32(), 1u32, 0u32, 0u8)
+        assert (rt_dispatch(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+        assert rt_bridge_active_screen_id() == 17u32
+        inv_close_clear_keys(ch)
+
+        // 10. HOOK_INPUT mod interactions: cancel (with and without open screen), self-close,
+        //     open-on-inventory, switch to non-container, and focus live .Input during HOOK_INPUT.
+        let slot: u32 = BUILTIN_MOD_COUNT
+        RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(slot, 0u64, 0u32)
+        {
+            let cm: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            let bm: HostBridge = rt_slot_take<HostBridge>(bh)
+            ensure_mod_meta_len(mut cm, mut bm, (slot + 1u32).to_u64())
+            cm.mod_count = slot + 1u32
+            test_mount_module(mut cm, slot, wire.HOOK_INPUT)
+            cm.agent.mod_enabled[slot.to_u64()] = true
+            sync_mod_tables(mut cm, mut bm)
+            rt_slot_put<HostBridge>(bh, move bm)
+            rt_slot_put<RuntimeCore>(ch, move cm)
+        }
+        let sh: u64 = std.hot.box_new<InvCloseDynState>(InvCloseDynState { slot: slot, mode: 1u8, input_calls: 0u32 })
+        defer {
+            let _drop: InvCloseDynState = std.hot.box_take<InvCloseDynState>(sh)
+        }
+
+        provide { InvCloseMockDyn(sh) } {
+            // (10a) Cancel with screen open keeps screen open and preserves latched key state.
+            inv_close_set_screen(bh, 17u32, 0u32, false)
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+            assert (rt_dispatch_inner(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) != 0u32
+            assert rt_bridge_active_screen_id() == 17u32
+            assert dual_ring_cmd_pop(cc, mut pop_buf).is_none()
+            {
+                let ck: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                assert bitmap_get(ck.keys_down, marrow.KEY_E) && bitmap_get(ck.keys_tapped_frame, marrow.KEY_E)
+                rt_slot_put<RuntimeCore>(ch, move ck)
+            }
+            inv_close_clear_keys(ch)
+
+            // (10b) Cancel with NO Marrow screen open preserves keys_down and typed_keys.
+            {
+                let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+                rtw_forget_screen(mut bc)
+                bc.out_flags = 0u32
+                rt_slot_put<HostBridge>(bh, move bc)
+            }
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+            assert (rt_dispatch_inner(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) != 0u32
+            {
+                let ck: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                assert bitmap_get(ck.keys_down, marrow.KEY_E) && ck.typed_keys.len() == 1u64
+                rt_slot_put<RuntimeCore>(ch, move ck)
+            }
+            inv_close_clear_keys(ch)
+
+            // (10c) Mod closes screen itself: single CMD_OPEN_SCREEN(0) and OUT_CANCEL_EVENT returned.
+            {
+                let st: InvCloseDynState = std.hot.box_take<InvCloseDynState>(sh)
+                st.mode = 2u8
+                std.hot.box_put<InvCloseDynState>(sh, move st)
+            }
+            inv_close_set_screen(bh, 17u32, 0u32, false)
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+            assert (rt_dispatch_inner(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) != 0u32
+            assert rt_bridge_active_screen_id() == 0u32
+            let .Some((op_s, fl_s, _ls)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
+            assert op_s == wire.CMD_OPEN_SCREEN && fl_s == 0u16
+            assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+            inv_close_clear_keys(ch)
+
+            // (10d) Mod opens screen 33 on ACTION_INVENTORY: not immediately closed.
+            {
+                let st: InvCloseDynState = std.hot.box_take<InvCloseDynState>(sh)
+                st.mode = 3u8
+                std.hot.box_put<InvCloseDynState>(sh, move st)
+            }
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+            let _ = rt_dispatch_inner(f_addr, wire.HOOK_INPUT)
+            assert rt_bridge_active_screen_id() == 33u32
+            let .Some((op_o, fl_o, _lo)) = dual_ring_cmd_pop(cc, mut pop_buf) else { assert false; return }
+            assert op_o == wire.CMD_OPEN_SCREEN && fl_o == 1u16
+            assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
+            inv_close_clear_keys(ch)
+
+            // (10e) Mod marks screen non-container during HOOK_INPUT: stays open.
+            {
+                let st: InvCloseDynState = std.hot.box_take<InvCloseDynState>(sh)
+                st.mode = 4u8
+                std.hot.box_put<InvCloseDynState>(sh, move st)
+            }
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+            assert (rt_dispatch_inner(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+            assert rt_bridge_active_screen_id() == 33u32
+            inv_close_clear_keys(ch)
+
+            // (10f) Mod focuses a live .Input during HOOK_INPUT: stays open and keeps focus.
+            {
+                let st: InvCloseDynState = std.hot.box_take<InvCloseDynState>(sh)
+                st.mode = 5u8
+                std.hot.box_put<InvCloseDynState>(sh, move st)
+            }
+            inv_close_set_screen(bh, 17u32, 0u32, false)
+            inv_close_push_key(ce, marrow.KEY_E.to_i32(), 1u32, inv_mask, 0u8)
+            assert (rt_dispatch_inner(f_addr, wire.HOOK_INPUT) & wire.OUT_CANCEL_EVENT) == 0u32
+            assert rt_bridge_active_screen_id() == 17u32 && ui_has_focused_input()
             assert dual_ring_cmd_pop(cc, mut pop_buf) is .None
         }
     }

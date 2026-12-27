@@ -925,9 +925,12 @@ pub fn rt_end_screen_lifecycle() -> bool needs { sys.SysC, RtC } {
     let rowner: u32 = b_sl[0u64].screen_meta.replace_owner_slot
     let addr: u64 = b_sl[0u64].screen_meta.event_addr
     let len: u64 = b_sl[0u64].screen_meta.event_len
-    let has_parent: bool = match b_sl[0u64].screen_meta.current_event {
-        .Some(ev) => (ev.flags & marrow.SCREEN_EV_HAS_PARENT) != 0u32,
-        .None => false,
+    let (has_parent, offline_replace): (bool, bool) = match b_sl[0u64].screen_meta.current_event {
+        .Some(ev) => (
+            (ev.flags & marrow.SCREEN_EV_HAS_PARENT) != 0u32,
+            (ev.flags & marrow.SCREEN_EV_IN_WORLD) == 0u32,
+        ),
+        .None => (false, false),
     }
     b_sl[0u64].screen_meta.current_event = .None
     b_sl[0u64].screen_meta.replace_screen_id = 0u16
@@ -946,7 +949,11 @@ pub fn rt_end_screen_lifecycle() -> bool needs { sys.SysC, RtC } {
         b_sl[0u64].screen_meta.active_screen_owner_hash = rowner_hash
         b_sl[0u64].screen_meta.active_screen_from_server = false
         b_sl[0u64].screen_meta.active_screen_orphaned = false
-        b_sl[0u64].screen_meta.active_screen_flags = (rfl & marrow.SCREEN_REPLACE_VALID_MASK).to_u16()
+        let stored_rfl: u32 = rfl & marrow.SCREEN_REPLACE_VALID_MASK
+        if offline_replace && (stored_rfl & (marrow.SCREEN_FLAG_PAUSE | marrow.SCREEN_FLAG_MENU_BG)) == 0u32 {
+            stored_rfl = stored_rfl | marrow.SCREEN_FLAG_NO_OVERLAYS
+        }
+        b_sl[0u64].screen_meta.active_screen_flags = stored_rfl.to_u16()
         b_sl[0u64].screen_meta.has_vanilla_parent = has_parent && (rfl & marrow.SCREEN_REPLACE_RETURN_TO_PARENT) != 0u32
         b_sl[0u64].screen_meta.suspended_for_vanilla_child = false
         b_sl[0u64].screen_meta.pop_suspend_pending = false

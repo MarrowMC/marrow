@@ -446,6 +446,22 @@ test "mod_config_ui_open_draw_save_reload_escape_trap_and_custom_screen" {
             let _ = rt_dispatch_inner(f_addr, wire.HOOK_HUD_2D)
             let _ = rt_dispatch_inner(f_addr, wire.HOOK_FRAME_END)
             let _ = mcut_click_gui_rect(f_addr, ce, en_rect)
+            // Bound inventory key (ACTION_INVENTORY) must NOT close SCREEN_MOD_CONFIG or discard its draft.
+            assert dual_ring_event_push(ce, wire.EventRecord {
+                kind: wire.EV_KEY,
+                mods: 0u16,
+                a: marrow.KEY_E.to_i32(),
+                b: wire.pack_input_event_b(1u32, 1u32 << marrow.ACTION_INVENTORY),
+                c: 0u32,
+            })
+            let inv_fl: u32 = rt_dispatch_inner(f_addr, wire.HOOK_INPUT)
+            assert (inv_fl & wire.OUT_CANCEL_EVENT) == 0u32
+            {
+                let c_inv: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+                assert c_inv.builtin_screen == SCREEN_MOD_CONFIG && c_inv.mod_cfg_ui is .Some(_)
+                rt_slot_put<RuntimeCore>(ch, move c_inv)
+            }
+            assert rt_bridge_active_screen_id() == SCREEN_MOD_CONFIG.to_u32()
             {
                 let c3: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
                 let esc_fl: u32 = rt_finish_escape_press(mut c3, true, 0u32, true)

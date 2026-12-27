@@ -1495,7 +1495,10 @@ pub shareable service Ui {
     /// `sim_set_menu_selected_offer` / `sim_clear_menu_selected_offer` or `MenuWrite.menu_select_trade`.
     fn menu_selected_offer() -> Option<u32>
     /// Opens a mod screen on this client only, without a server or `.WorldWrite`: the cursor is freed
-    /// and world input stops until the player presses Escape or a mod calls `close_local_screen`.
+    /// and world input stops until the player presses Escape or their bound inventory key (unless a
+    /// text field is focused, Ctrl/Alt/Super is held, or a mod cancels the key in `.Input`), or a mod
+    /// calls `close_local_screen`. Use `open_local_screen_ex` with `SCREEN_FLAG_NO_OVERLAYS`,
+    /// `SCREEN_FLAG_PAUSE`, or `SCREEN_FLAG_MENU_BG` for non-container screens that ignore the inventory key.
     /// `gui_screen_id` then returns `screen_id` to the calling mod (and `0` to other mods); draw the screen from `.Hud2d` while it does.
     /// Returns `false` when `screen_id` is `0` or any screen is already open.
     fn open_local_screen(screen_id: u16) -> bool
