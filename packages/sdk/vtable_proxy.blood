@@ -6573,6 +6573,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         total
     }
+    fn world_spawn() -> Option<WorldSpawn> {
+        std.sync.Shared.with_mutex<SimState, Option<WorldSpawn>>(
+            s,
+            |mut st: SimState| -> Option<WorldSpawn> {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
+                    return .None
+                }
+                sim_world_spawn_locked(st)
+            },
+        )
+    }
     fn player_respawn(player_id: u32) -> Option<PlayerRespawn> {
         std.sync.Shared.with_mutex<SimState, Option<PlayerRespawn>>(
             s,

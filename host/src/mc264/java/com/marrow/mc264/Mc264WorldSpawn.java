@@ -5,16 +5,19 @@ import com.marrow.hostcore.PlayerOpsCodec;
 import com.marrow.hostcore.WorldGenCodec;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.ServerLevelData;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Host hooks and sync-op handler for {@code WorldWrite.set_world_spawn} and the
+ * Host hooks and sync-op handlers for {@code WorldWrite.set_world_spawn},
+ * {@code WorldRead.world_spawn}, and the
  * {@code .WorldSpawn} extended hook ({@code MinecraftServer.setInitialSpawn} and
  * {@code PlayerSpawnFinder.findSpawn}).
  */
@@ -129,5 +132,71 @@ public final class Mc264WorldSpawn {
         lvl.setRespawnData(LevelData.RespawnData.of(lvl.dimension(), pos, yaw, pitch));
         out[0] = 1;
         return 1;
+    }
+
+    /**
+     * Strictly read-only, server-thread handler for {@link WorldGenCodec#SYNC_OP_WORLD_SPAWN}.
+     * Reads {@link MinecraftServer#getRespawnData()} (a cached field read) without loading chunks,
+     * verifying dimension registration via {@link MinecraftServer#getLevel} (a pure map lookup).
+     * Returns {@link WorldGenCodec#WORLD_SPAWN_RESP_BYTES} when present, {@code 0} when absent or
+     * refused (missing/stopping/stopped server, off-thread, null respawn data, unmapped dimension,
+     * or non-finite angles), or {@code -1} for invalid request/response buffers.
+     */
+    static int syncWorldSpawn(
+        MinecraftServer srv,
+        Mc264Adapter ad,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (inLen != WorldGenCodec.WORLD_SPAWN_REQ_BYTES
+            || out == null
+            || outCap < WorldGenCodec.WORLD_SPAWN_RESP_BYTES
+            || out.length < WorldGenCodec.WORLD_SPAWN_RESP_BYTES) {
+            return -1;
+        }
+        if (srv == null || !srv.isSameThread() || ad == null
+            || ad.isServerStoppingOrStopped() || srv.isStopped()) {
+            return 0;
+        }
+        LevelData.RespawnData rd = srv.getRespawnData();
+        if (rd == null || rd.globalPos() == null) {
+            return 0;
+        }
+        ResourceKey<Level> dimKey = rd.dimension();
+        if (dimKey == null || dimKey.identifier() == null || srv.getLevel(dimKey) == null) {
+            return 0;
+        }
+        return encodeWorldSpawnData(rd, out, outCap);
+    }
+
+    /**
+     * Encodes an already dimension-verified {@link LevelData.RespawnData} into {@code out}.
+     * Folds {@code -0.0f} to {@code +0.0f}. Returns {@link WorldGenCodec#WORLD_SPAWN_RESP_BYTES}
+     * on success, or {@code 0} when any required field is null, {@code out} is too small, or
+     * {@code yaw}/{@code pitch} is non-finite.
+     */
+    static int encodeWorldSpawnData(LevelData.RespawnData rd, byte[] out, int outCap) {
+        if (rd == null || rd.globalPos() == null || out == null
+            || outCap < WorldGenCodec.WORLD_SPAWN_RESP_BYTES
+            || out.length < WorldGenCodec.WORLD_SPAWN_RESP_BYTES) {
+            return 0;
+        }
+        ResourceKey<Level> dimKey = rd.dimension();
+        BlockPos pos = rd.pos();
+        if (dimKey == null || dimKey.identifier() == null || pos == null) {
+            return 0;
+        }
+        float yaw = rd.yaw();
+        float pitch = rd.pitch();
+        if (!Float.isFinite(yaw) || !Float.isFinite(pitch)) {
+            return 0;
+        }
+        int dim = Mc264WorldIdentity.dimensionId(dimKey);
+        int n = WorldGenCodec.encodeWorldSpawn(
+            out, 0, Math.min(outCap, out.length),
+            dim, pos.getX(), pos.getY(), pos.getZ(), yaw, pitch
+        );
+        return n > 0 ? n : 0;
     }
 }

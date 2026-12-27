@@ -87,6 +87,10 @@ public final class Mc264PillarTPr2Test {
         check(WorldGenCodec.STRUCTURES_AT_FLAG_PIECES == 1, "STRUCTURES_AT_FLAG_PIECES == 1");
         check(WorldGenCodec.STRUCTURES_AT_FLAGS_MASK == 1, "STRUCTURES_AT_FLAGS_MASK == 1");
         check(WorldGenCodec.isWorldGenSyncOp(709), "709 in range");
+        check(WorldGenCodec.SYNC_OP_WORLD_SPAWN == 710, "710");
+        check(WorldGenCodec.WORLD_SPAWN_REQ_BYTES == 0, "WORLD_SPAWN_REQ_BYTES == 0");
+        check(WorldGenCodec.WORLD_SPAWN_RESP_BYTES == 24, "WORLD_SPAWN_RESP_BYTES == 24");
+        check(WorldGenCodec.isWorldGenSyncOp(710), "710 in range");
         check(WorldGenCodec.SET_BIOME_REQ_BYTES == 24, "SET_BIOME_REQ_BYTES == 24");
         check(WorldGenCodec.SET_BIOME_RESP_BYTES == 5, "SET_BIOME_RESP_BYTES == 5");
         check(WorldGenCodec.isWorldGenSyncOp(700) && WorldGenCodec.isWorldGenSyncOp(707), "in range");
@@ -163,6 +167,37 @@ public final class Mc264PillarTPr2Test {
             "structures_at with null server/adapter fails closed with 4-byte zero count");
         check(Mc264StagedChunkGen.handleSyncCall(null, null, 799, new byte[0], 0, out, 16) == -1,
             "unknown 799 returns -1");
+
+        // world_spawn (710) buffer guards and null-server fail-closed behavior.
+        byte[] wsOut = new byte[WorldGenCodec.WORLD_SPAWN_RESP_BYTES];
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_WORLD_SPAWN, new byte[0], -1, wsOut, 24) == -1,
+            "world_spawn rejects negative inLen");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_WORLD_SPAWN, new byte[1], 1, wsOut, 24) == -1,
+            "world_spawn rejects non-empty inLen");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_WORLD_SPAWN, new byte[0], 0, null, 24) == -1,
+            "world_spawn rejects null out");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_WORLD_SPAWN, new byte[0], 0, wsOut, 23) == -1,
+            "world_spawn rejects short outCap");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_WORLD_SPAWN, new byte[0], 0, new byte[23], 24) == -1,
+            "world_spawn rejects short out array");
+        wsOut[0] = 0x5A;
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_WORLD_SPAWN, new byte[0], 0, wsOut, 24) == 0
+            && wsOut[0] == 0x5A,
+            "world_spawn with null server/adapter returns 0 and leaves out untouched");
+        check(Mc264StagedChunkGen.handleSyncCall(null, null, WorldGenCodec.SYNC_OP_WORLD_SPAWN, null, 0, wsOut, 24) == 0
+            && wsOut[0] == 0x5A,
+            "world_spawn accepts null in when inLen == 0 and returns 0 on null server");
+        check(Mc264WorldSpawn.encodeWorldSpawnData(null, wsOut, 24) == 0,
+            "encodeWorldSpawnData rejects null RespawnData");
+        check(Mc264WorldSpawn.encodeWorldSpawnData(null, null, 24) == 0,
+            "encodeWorldSpawnData rejects null RespawnData and out");
+        check(WorldGenCodec.encodeWorldSpawn(wsOut, 0, 24, 0, 4, 65, -4, -0.0f, -0.0f) == 24
+            && PlayerOpsCodec.le32(wsOut, 16) == 0 && PlayerOpsCodec.le32(wsOut, 20) == 0,
+            "encodeWorldSpawn folds -0.0f yaw/pitch to +0.0f");
+        check(WorldGenCodec.encodeWorldSpawn(wsOut, 0, 24, 0, 4, 65, -4, Float.NaN, 0.0f) == -1,
+            "encodeWorldSpawn rejects NaN yaw");
+        check(WorldGenCodec.encodeWorldSpawn(wsOut, 0, 24, 0, 4, 65, -4, 0.0f, Float.NEGATIVE_INFINITY) == -1,
+            "encodeWorldSpawn rejects -Inf pitch");
 
         // read_staged_blocks outside active stage fills BLOCK_UNLOADED.
         byte[] rreq = new byte[WorldGenCodec.READ_STAGED_BLOCKS_REQ_BYTES];
@@ -3277,6 +3312,281 @@ public final class Mc264PillarTPr2Test {
         }
     }
 
+    private static boolean classHasMethod(ClassModel cm, String name, String desc) {
+        for (MethodModel mm : cm.methods()) {
+            if (mm.methodName().stringValue().equals(name)
+                && mm.methodType().stringValue().equals(desc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Issue #1252 bytecode contract (runs unconditionally on 18-JAR compile-only CP). */
+    private static void testWorldSpawnBytecodeInvariants() throws IOException {
+        ClassModel scg = readClassModel("com/marrow/mc264/Mc264StagedChunkGen.class");
+        boolean routed = false;
+        for (MethodModel mm : scg.methods()) {
+            if (!mm.methodName().stringValue().equals("handleSyncCall")) continue;
+            var codeOpt = mm.code();
+            if (codeOpt.isEmpty()) continue;
+            for (CodeElement ce : codeOpt.get()) {
+                if (ce instanceof InvokeInstruction inv
+                    && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264WorldSpawn")
+                    && inv.name().stringValue().equals("syncWorldSpawn")) {
+                    routed = true;
+                }
+            }
+        }
+        check(routed, "i1252: Mc264StagedChunkGen.handleSyncCall routes to Mc264WorldSpawn.syncWorldSpawn");
+
+        ClassModel ws = readClassModel("com/marrow/mc264/Mc264WorldSpawn.class");
+        boolean sawSameThread = false;
+        boolean sawStopping = false;
+        boolean sawStopped = false;
+        boolean sawGetRespawnData = false;
+        boolean sawGetLevel = false;
+        boolean sawEncodeData = false;
+        boolean sawDimId = false;
+        boolean sawEncodeCodec = false;
+        boolean sawIsFinite = false;
+        for (MethodModel mm : ws.methods()) {
+            String mn = mm.methodName().stringValue();
+            var codeOpt = mm.code();
+            if (codeOpt.isEmpty()) continue;
+            boolean isRead = mn.equals("syncWorldSpawn") || mn.equals("encodeWorldSpawnData");
+            for (CodeElement ce : codeOpt.get()) {
+                if (ce instanceof InvokeInstruction inv) {
+                    String owner = inv.owner().asInternalName();
+                    String name = inv.name().stringValue();
+                    check(!owner.startsWith("net/minecraft/client/"),
+                        "i1252: Mc264WorldSpawn is dedicated-server safe (" + owner + "." + name + ")");
+                    if (!isRead) continue;
+                    check(!owner.startsWith("java/lang/reflect/"),
+                        "i1252: no reflection in " + mn + " (" + owner + "." + name + ")");
+                    check(!name.equals("getChunk")
+                        && !name.equals("getChunkNow")
+                        && !name.equals("getChunkAt")
+                        && !name.equals("getChunkFuture")
+                        && !name.equals("getBlockState")
+                        && !name.equals("getHeightmapPos")
+                        && !name.equals("getWorldBorderAdjustedRespawnData")
+                        && !name.equals("findRespawnDimension")
+                        && !name.equals("findSpawn")
+                        && !name.equals("setRespawnData")
+                        && !name.equals("setSpawn")
+                        && !name.equals("updateEffectiveRespawnData")
+                        && !name.equals("addTicket"),
+                        "i1252: no chunk-loading or mutating call in " + mn + " (" + owner + "." + name + ")");
+                    if (mn.equals("syncWorldSpawn")) {
+                        if (name.equals("isSameThread")) sawSameThread = true;
+                        if (name.equals("isServerStoppingOrStopped")) sawStopping = true;
+                        if (name.equals("isStopped")) sawStopped = true;
+                        if (name.equals("getRespawnData")) sawGetRespawnData = true;
+                        if (name.equals("getLevel")) sawGetLevel = true;
+                        if (name.equals("encodeWorldSpawnData")) sawEncodeData = true;
+                    } else {
+                        if (name.equals("dimensionId")) sawDimId = true;
+                        if (name.equals("encodeWorldSpawn")) sawEncodeCodec = true;
+                        if (name.equals("isFinite")) sawIsFinite = true;
+                    }
+                }
+            }
+        }
+        check(sawSameThread && sawStopping && sawStopped && sawGetRespawnData && sawGetLevel && sawEncodeData,
+            "i1252: syncWorldSpawn enforces thread/stopping/stopped/dimension guards and reads getRespawnData");
+        check(sawDimId && sawEncodeCodec && sawIsFinite,
+            "i1252: encodeWorldSpawnData validates finiteness, maps dimensionId, and calls WorldGenCodec.encodeWorldSpawn");
+
+        ClassModel ms = readClassModel("net/minecraft/server/MinecraftServer.class");
+        check(classHasMethod(ms, "getRespawnData", "()Lnet/minecraft/world/level/storage/LevelData$RespawnData;"),
+            "i1252: 26.4.1 MinecraftServer.getRespawnData present");
+        check(classHasMethod(ms, "isStopped", "()Z"),
+            "i1252: 26.4.1 MinecraftServer.isStopped present");
+        check(classHasMethod(ms, "getLevel", "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/server/level/ServerLevel;"),
+            "i1252: 26.4.1 MinecraftServer.getLevel present");
+        ClassModel rd = readClassModel("net/minecraft/world/level/storage/LevelData$RespawnData.class");
+        check(classHasMethod(rd, "globalPos", "()Lnet/minecraft/core/GlobalPos;"),
+            "i1252: 26.4.1 RespawnData.globalPos present");
+        check(classHasMethod(rd, "dimension", "()Lnet/minecraft/resources/ResourceKey;"),
+            "i1252: 26.4.1 RespawnData.dimension present");
+        check(classHasMethod(rd, "pos", "()Lnet/minecraft/core/BlockPos;"),
+            "i1252: 26.4.1 RespawnData.pos present");
+        check(classHasMethod(rd, "yaw", "()F"),
+            "i1252: 26.4.1 RespawnData.yaw present");
+        check(classHasMethod(rd, "pitch", "()F"),
+            "i1252: 26.4.1 RespawnData.pitch present");
+    }
+
+    /** Isolated nested class exercising {@code SYNC_OP_WORLD_SPAWN} against real 26.4.1 classes. */
+    private static final class WorldSpawnRuntime {
+        private static int call(
+            net.minecraft.server.MinecraftServer srv,
+            Mc264Adapter ad,
+            byte[] out,
+            int outCap
+        ) {
+            return Mc264StagedChunkGen.handleSyncCall(
+                srv, ad, WorldGenCodec.SYNC_OP_WORLD_SPAWN, new byte[0], 0, out, outCap);
+        }
+
+        private static void checkSpawn(
+            byte[] out, int dim, int x, int y, int z, float yaw, float pitch, String label
+        ) {
+            check(PlayerOpsCodec.le32(out, 0) == dim, label + ": dim");
+            check(PlayerOpsCodec.le32(out, 4) == x, label + ": x");
+            check(PlayerOpsCodec.le32(out, 8) == y, label + ": y");
+            check(PlayerOpsCodec.le32(out, 12) == z, label + ": z");
+            check(PlayerOpsCodec.le32(out, 16) == Float.floatToRawIntBits(yaw), label + ": yaw bits");
+            check(PlayerOpsCodec.le32(out, 20) == Float.floatToRawIntBits(pitch), label + ": pitch bits");
+        }
+
+        static void run() throws Exception {
+            Path tmp = Files.createTempDirectory("marrow-mc264-i1252-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            Mc264Adapter adapter = new Mc264Adapter(rt);
+            Field serverField = Mc264Adapter.class.getDeclaredField("server");
+            serverField.setAccessible(true);
+            Field stoppingField = Mc264Adapter.class.getDeclaredField("serverStopping");
+            stoppingField.setAccessible(true);
+            Field stoppedField = Mc264Adapter.class.getDeclaredField("serverStopped");
+            stoppedField.setAccessible(true);
+            Field threadField = net.minecraft.server.MinecraftServer.class.getDeclaredField("serverThread");
+            threadField.setAccessible(true);
+            Field levelsField = net.minecraft.server.MinecraftServer.class.getDeclaredField("levels");
+            levelsField.setAccessible(true);
+            Field respawnField = net.minecraft.server.MinecraftServer.class.getDeclaredField("effectiveRespawnData");
+            respawnField.setAccessible(true);
+            Field srvStoppedField = net.minecraft.server.MinecraftServer.class.getDeclaredField("stopped");
+            srvStoppedField.setAccessible(true);
+
+            try {
+                Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+                Field uf = unsafeCls.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+                var server = (net.minecraft.server.MinecraftServer)
+                    alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+                threadField.set(server, Thread.currentThread());
+
+                var dummyLevel = (net.minecraft.server.level.ServerLevel)
+                    alloc.invoke(unsafe, net.minecraft.server.level.ServerLevel.class);
+                var customKey = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.DIMENSION,
+                    net.minecraft.resources.Identifier.fromNamespaceAndPath("mymod", "aether"));
+                var missingKey = net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.DIMENSION,
+                    net.minecraft.resources.Identifier.fromNamespaceAndPath("mymod", "missing"));
+
+                Map<Object, Object> levels = new LinkedHashMap<>();
+                levels.put(net.minecraft.world.level.Level.OVERWORLD, dummyLevel);
+                levels.put(net.minecraft.world.level.Level.NETHER, dummyLevel);
+                levels.put(net.minecraft.world.level.Level.END, dummyLevel);
+                levels.put(customKey, dummyLevel);
+                levelsField.set(server, levels);
+                serverField.set(adapter, server);
+
+                byte[] out = new byte[WorldGenCodec.WORLD_SPAWN_RESP_BYTES];
+
+                // 1. Null effectiveRespawnData -> 0, buffer untouched.
+                respawnField.set(server, null);
+                out[0] = 0x33;
+                check(call(server, adapter, out, 24) == 0 && out[0] == 0x33,
+                    "i1252: null respawnData returns 0 without touching out");
+
+                // 2. Overworld, Nether, End, and custom mapped dimension.
+                respawnField.set(server, net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                    net.minecraft.world.level.Level.OVERWORLD, new BlockPos(-5, 70, 12), 0.0f, 0.0f));
+                check(call(server, adapter, out, 24) == 24, "i1252: overworld returns 24");
+                checkSpawn(out, 0, -5, 70, 12, 0.0f, 0.0f, "i1252: overworld");
+                check(call(server, adapter, out, 64) == 24, "i1252: outCap clamped to out.length");
+
+                respawnField.set(server, net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                    net.minecraft.world.level.Level.NETHER, new BlockPos(10, 64, -20), 90.5f, -15.25f));
+                check(call(server, adapter, out, 24) == 24, "i1252: nether returns 24");
+                checkSpawn(out, -1, 10, 64, -20, 90.5f, -15.25f, "i1252: nether");
+
+                respawnField.set(server, net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                    net.minecraft.world.level.Level.END, new BlockPos(0, 50, 0), -180.0f, 45.0f));
+                check(call(server, adapter, out, 24) == 24, "i1252: end returns 24");
+                checkSpawn(out, 1, 0, 50, 0, -180.0f, 45.0f, "i1252: end");
+
+                int customDim = Mc264WorldIdentity.dimensionId(customKey);
+                check(customDim != 0 && customDim != -1 && customDim != 1, "i1252: custom dim guarded");
+                respawnField.set(server, net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                    customKey, new BlockPos(128, 120, -256), -45.0f, 12.5f));
+                check(call(server, adapter, out, 24) == 24, "i1252: custom dim returns 24");
+                checkSpawn(out, customDim, 128, 120, -256, -45.0f, 12.5f, "i1252: custom dim");
+
+                // 3. Unmapped dimension returns 0 (no silent Overworld fallback).
+                respawnField.set(server, net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                    missingKey, new BlockPos(1, 2, 3), 0.0f, 0.0f));
+                check(call(server, adapter, out, 24) == 0, "i1252: unmapped dimension returns 0");
+
+                // 4. -0.0f yaw and pitch fold to +0.0f (raw bits 0).
+                respawnField.set(server, new net.minecraft.world.level.storage.LevelData.RespawnData(
+                    net.minecraft.core.GlobalPos.of(net.minecraft.world.level.Level.OVERWORLD, new BlockPos(8, 64, 8)),
+                    -0.0f, -0.0f));
+                check(call(server, adapter, out, 24) == 24, "i1252: -0.0 returns 24");
+                checkSpawn(out, 0, 8, 64, 8, 0.0f, 0.0f, "i1252: -0.0 folded");
+                check(PlayerOpsCodec.le32(out, 16) == 0 && PlayerOpsCodec.le32(out, 20) == 0,
+                    "i1252: -0.0 raw bits are 0");
+
+                // 5. Null nested fields and non-finite angles return 0.
+                respawnField.set(server, new net.minecraft.world.level.storage.LevelData.RespawnData(null, 0f, 0f));
+                check(call(server, adapter, out, 24) == 0, "i1252: null globalPos returns 0");
+                respawnField.set(server, new net.minecraft.world.level.storage.LevelData.RespawnData(
+                    new net.minecraft.core.GlobalPos(null, new BlockPos(1, 2, 3)), 0f, 0f));
+                check(call(server, adapter, out, 24) == 0, "i1252: null dimension returns 0");
+                respawnField.set(server, new net.minecraft.world.level.storage.LevelData.RespawnData(
+                    new net.minecraft.core.GlobalPos(net.minecraft.world.level.Level.OVERWORLD, null), 0f, 0f));
+                check(call(server, adapter, out, 24) == 0, "i1252: null pos returns 0");
+                var owPos = net.minecraft.core.GlobalPos.of(
+                    net.minecraft.world.level.Level.OVERWORLD, new BlockPos(1, 2, 3));
+                for (float bad : new float[] { Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY }) {
+                    respawnField.set(server, new net.minecraft.world.level.storage.LevelData.RespawnData(owPos, bad, 0f));
+                    check(call(server, adapter, out, 24) == 0, "i1252: non-finite yaw returns 0");
+                    respawnField.set(server, new net.minecraft.world.level.storage.LevelData.RespawnData(owPos, 0f, bad));
+                    check(call(server, adapter, out, 24) == 0, "i1252: non-finite pitch returns 0");
+                }
+
+                // 6. Null adapter, off-thread, stopping, and stopped guards.
+                respawnField.set(server, net.minecraft.world.level.storage.LevelData.RespawnData.of(
+                    net.minecraft.world.level.Level.OVERWORLD, new BlockPos(1, 64, 1), 10f, 5f));
+                check(call(server, null, out, 24) == 0, "i1252: null adapter returns 0");
+
+                Thread other = new Thread(() -> {}, "marrow-i1252-other");
+                threadField.set(server, other);
+                check(call(server, adapter, out, 24) == 0, "i1252: off-thread returns 0");
+                threadField.set(server, Thread.currentThread());
+
+                stoppingField.setBoolean(adapter, true);
+                check(call(server, adapter, out, 24) == 0, "i1252: serverStopping returns 0");
+                stoppingField.setBoolean(adapter, false);
+
+                stoppedField.setBoolean(adapter, true);
+                check(call(server, adapter, out, 24) == 0, "i1252: serverStopped returns 0");
+                stoppedField.setBoolean(adapter, false);
+
+                srvStoppedField.setBoolean(server, true);
+                check(call(server, adapter, out, 24) == 0, "i1252: srv.isStopped returns 0");
+                srvStoppedField.setBoolean(server, false);
+
+                check(call(server, adapter, out, 24) == 24, "i1252: readable again once active");
+            } finally {
+                stoppingField.setBoolean(adapter, false);
+                stoppedField.setBoolean(adapter, false);
+                serverField.set(adapter, null);
+                adapter.uninstall();
+                rt.shutdown();
+                SetBiomeRuntime.deleteRecursive(tmp);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
@@ -3284,6 +3594,7 @@ public final class Mc264PillarTPr2Test {
         testStructuresAtBytecodeInvariants();
         testDetailFeaturesBytecodeInvariants();
         testWriteChunkSectionBytecodeInvariants();
+        testWorldSpawnBytecodeInvariants();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();
@@ -3292,6 +3603,7 @@ public final class Mc264PillarTPr2Test {
             StructuresAtRuntime.run();
             DetailFeaturesRuntime.run();
             WriteChunkSectionDirtyRuntime.run();
+            WorldSpawnRuntime.run();
         }
         System.out.println("[Mc264PillarTPr2Test] PASS (" + checks + " checks, runtimeCp=" + rt + ")");
     }

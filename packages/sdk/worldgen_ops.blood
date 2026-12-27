@@ -8,6 +8,7 @@ namespace marrow
 //   - `WorldWrite.set_world_spawn` (`OP_WW_SET_WORLD_SPAWN`) + `.WorldSpawn` (`MWS1`, `EXT_HOOK_ID_WORLD_SPAWN = 17`)
 //   - `WorldRead.chunk_structure_refs` (`OP_WR_CHUNK_STRUCTURE_REFS`)
 //   - `WorldRead.structures_at` (`OP_WR_STRUCTURES_AT`)
+//   - `WorldRead.world_spawn` (`OP_WR_WORLD_SPAWN`)
 
 /// Chunk-generation stage for `HOOK_CHUNK_GEN` (`ChunkStatusTasks.full`, post-decoration).
 pub const CHUNK_STAGE_FULL: u8 = 0u8
@@ -80,6 +81,13 @@ pub const SET_SPAWNER_ENTITY_REQ_HDR_BYTES: u64 = 28u64
 
 /// Fixed byte length of an `OP_WW_SET_WORLD_SPAWN` request (`dim, x, y, z, yaw:f32, pitch:f32`).
 pub const SET_WORLD_SPAWN_REQ_BYTES: u64 = 24u64
+/// Fixed byte length of an `OP_WR_WORLD_SPAWN` request (empty).
+pub const WORLD_SPAWN_REQ_BYTES: u64 = 0u64
+/// Fixed little-endian wire size in bytes of one serialized `WorldSpawn` (`24` bytes:
+/// `dim: i32 @ 0, x: i32 @ 4, y: i32 @ 8, z: i32 @ 12, yaw: f32 @ 16, pitch: f32 @ 20`).
+pub const WORLD_SPAWN_WIRE_BYTES: u64 = 24u64
+/// Maximum vtable response byte size of `OP_WR_WORLD_SPAWN` (`1` tag byte + `24` record bytes).
+pub const WORLD_SPAWN_RESP_BYTES: u64 = 25u64
 
 /// Fixed byte length of an `OP_WW_SET_BIOME` request (`dim:i32, x:i32, y:i32, z:i32, biome_hash:u64`).
 pub const SET_BIOME_REQ_BYTES: u64 = 24u64
@@ -444,6 +452,114 @@ pub fn encode_write_chunk_section_req(
         i += 1u64
     }
     true
+}
+
+/// Effective global world spawn returned by `WorldRead.world_spawn` (`MinecraftServer.getRespawnData()`).
+///
+/// Mirrors `PlayerRespawn` without `forced`, and matches the fields written by
+/// `WorldWrite.set_world_spawn` and `/setworldspawn`. Read without loading chunks.
+@derive(Copy, Eq)
+pub struct WorldSpawn {
+    /// Dimension identifier (`0` Overworld, `-1` Nether, `1` End, or a mapped custom dimension ID).
+    pub dim: i32
+    /// Spawn block X coordinate.
+    pub x: i32
+    /// Spawn block Y coordinate.
+    pub y: i32
+    /// Spawn block Z coordinate.
+    pub z: i32
+    /// Facing yaw in degrees (`-0.0` is folded to `+0.0`).
+    pub yaw: f32
+    /// Facing pitch in degrees (`-0.0` is folded to `+0.0`).
+    pub pitch: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ws_fold_neg_zero_f32(v: f32) -> f32 {
+    if v.to_bits() == 0x8000_0000u32 { 0.0f32 } else { v }
+}
+
+/// Encodes `sp` into `dst[0..24]` in little-endian order, folding `-0.0` to `+0.0`.
+/// Returns `false` when `dst.len() < 24` or `yaw`/`pitch` is not finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_world_spawn(sp: WorldSpawn, mut dst: [u8]) -> bool {
+    if dst.len() < WORLD_SPAWN_WIRE_BYTES || !std.f32.is_finite(sp.yaw) || !std.f32.is_finite(sp.pitch) {
+        return false
+    }
+    let yaw: f32 = ws_fold_neg_zero_f32(sp.yaw)
+    let pitch: f32 = ws_fold_neg_zero_f32(sp.pitch)
+    wire.put_i32_le(mut dst, 0u64, sp.dim)
+    wire.put_i32_le(mut dst, 4u64, sp.x)
+    wire.put_i32_le(mut dst, 8u64, sp.y)
+    wire.put_i32_le(mut dst, 12u64, sp.z)
+    wire.put_u32_le(mut dst, 16u64, yaw.to_bits())
+    wire.put_u32_le(mut dst, 20u64, pitch.to_bits())
+    true
+}
+
+/// Decodes one exact 24-byte little-endian `WorldSpawn` from `src`, folding `-0.0` to `+0.0`.
+/// Returns `.None` when the length is not `24` or `yaw`/`pitch` is not finite.
+@budget(max_heap_allocs: 0)
+pub fn decode_world_spawn(src: [u8]) -> Option<WorldSpawn> {
+    if src.len() != WORLD_SPAWN_WIRE_BYTES {
+        return .None
+    }
+    let yaw: f32 = f32.from_bits(wire.get_u32_le(src, 16u64))
+    let pitch: f32 = f32.from_bits(wire.get_u32_le(src, 20u64))
+    if !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch) {
+        return .None
+    }
+    .Some(WorldSpawn {
+        dim: wire.get_i32_le(src, 0u64),
+        x: wire.get_i32_le(src, 4u64),
+        y: wire.get_i32_le(src, 8u64),
+        z: wire.get_i32_le(src, 12u64),
+        yaw: ws_fold_neg_zero_f32(yaw),
+        pitch: ws_fold_neg_zero_f32(pitch),
+    })
+}
+
+/// Encodes an `OP_WR_WORLD_SPAWN` response (`1` byte when absent, `25` bytes when present).
+/// Returns the byte count written, or `0` when `dst` is too small or `yaw`/`pitch` is not finite.
+@budget(max_heap_allocs: 0)
+pub fn encode_world_spawn_resp(resp: Option<WorldSpawn>, mut dst: [u8]) -> u64 {
+    let .Some(sp) = resp else {
+        if dst.len() < 1u64 {
+            return 0u64
+        }
+        dst[0u64] = 0u8
+        return 1u64
+    }
+    if dst.len() < WORLD_SPAWN_RESP_BYTES {
+        return 0u64
+    }
+    if !encode_world_spawn(sp, mut dst[1u64..WORLD_SPAWN_RESP_BYTES]) {
+        return 0u64
+    }
+    dst[0u64] = 1u8
+    WORLD_SPAWN_RESP_BYTES
+}
+
+/// Decodes an `OP_WR_WORLD_SPAWN` response without allocating.
+/// Returns `.None` on malformed input, `.Some(.None)` when absent, or `.Some(.Some(spawn))`.
+@budget(max_heap_allocs: 0)
+pub fn decode_world_spawn_resp(src: [u8]) -> Option<Option<WorldSpawn>> {
+    if src.len() == 0u64 {
+        return .None
+    }
+    if src[0u64] == 0u8 {
+        if src.len() == 1u64 {
+            return .Some(.None)
+        }
+        return .None
+    }
+    if src[0u64] != 1u8 || src.len() != WORLD_SPAWN_RESP_BYTES {
+        return .None
+    }
+    match decode_world_spawn(src[1u64..WORLD_SPAWN_RESP_BYTES]) {
+        .Some(sp) => .Some(.Some(sp)),
+        .None => .None,
+    }
 }
 
 /// Encodes an `OP_WW_SET_WORLD_SPAWN` request (`24` bytes LE), rejecting non-finite `yaw` or `pitch`.
@@ -1010,7 +1126,11 @@ pub fn sim_set_world_spawn_locked(
     pitch: f32,
 ) -> bool {
     if !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch) { return false }
-    let sp: SimWorldSpawn = SimWorldSpawn { dim, x, y, z, yaw, pitch }
+    let sp: SimWorldSpawn = SimWorldSpawn {
+        dim, x, y, z,
+        yaw: ws_fold_neg_zero_f32(yaw),
+        pitch: ws_fold_neg_zero_f32(pitch),
+    }
     let ws_hook: u16 = wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_WORLD_SPAWN.to_u16()
     if st.current_event.hook_id == ws_hook && (st.current_event.flags & 0xFFu32) == WORLD_SPAWN_FIND.to_u32() {
         if dim != st.current_event.dim { return false }
@@ -1019,6 +1139,60 @@ pub fn sim_set_world_spawn_locked(
     }
     st.worldgen.world_spawn = .Some(sp)
     true
+}
+
+/// Reads the simulated global world spawn from a locked `SimState` (`.None` before set or if non-finite).
+@budget(max_heap_allocs: 0)
+pub fn sim_world_spawn_locked(st: SimState) -> Option<WorldSpawn> {
+    let .Some(sp) = st.worldgen.world_spawn else {
+        return .None
+    }
+    if !std.f32.is_finite(sp.yaw) || !std.f32.is_finite(sp.pitch) {
+        return .None
+    }
+    .Some(WorldSpawn {
+        dim: sp.dim,
+        x: sp.x,
+        y: sp.y,
+        z: sp.z,
+        yaw: ws_fold_neg_zero_f32(sp.yaw),
+        pitch: ws_fold_neg_zero_f32(sp.pitch),
+    })
+}
+
+/// Clears the simulated global world spawn on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_world_spawn_locked(mut st: SimState) {
+    st.worldgen.world_spawn = .None
+}
+
+/// Sets the simulated global world spawn on `s`, folding `-0.0` to `+0.0`.
+/// Ignores `spawn` when `yaw` or `pitch` is not finite.
+pub fn sim_set_world_spawn(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    spawn: WorldSpawn,
+) {
+    if !std.f32.is_finite(spawn.yaw) || !std.f32.is_finite(spawn.pitch) {
+        return
+    }
+    let sp: SimWorldSpawn = SimWorldSpawn {
+        dim: spawn.dim,
+        x: spawn.x,
+        y: spawn.y,
+        z: spawn.z,
+        yaw: ws_fold_neg_zero_f32(spawn.yaw),
+        pitch: ws_fold_neg_zero_f32(spawn.pitch),
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.worldgen.world_spawn = .Some(sp)
+    })
+}
+
+/// Clears the simulated global world spawn on `s`.
+pub fn sim_clear_world_spawn(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_world_spawn_locked(mut st)
+    })
 }
 
 /// Resolves `biome_hash` (`xxh64("ns:path", 0)`) to its 0-based line index in `st.registry_ids`

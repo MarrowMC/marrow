@@ -17395,7 +17395,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-796.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x689C6CF533FC9F1EL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1257: prior 796-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 174, "i1257: at least 174 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-798.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB59FBF25A13C0402L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1252: prior 798-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 175, "i1252: at least 175 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -18001,6 +18004,30 @@ public final class HostCoreRuntimeTest {
         checkEq(32, WorldGenCodec.STRUCTURE_AT_BYTES, "i1097: STRUCTURE_AT_BYTES == 32");
         checkEq(1, WorldGenCodec.STRUCTURES_AT_FLAG_PIECES, "i1097: STRUCTURES_AT_FLAG_PIECES == 1");
         checkEq(1, WorldGenCodec.STRUCTURES_AT_FLAGS_MASK, "i1097: STRUCTURES_AT_FLAGS_MASK == 1");
+        checkEq(710, WorldGenCodec.SYNC_OP_WORLD_SPAWN, "i1252: SYNC_OP_WORLD_SPAWN == 710");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WORLD_SPAWN), "i1252: 710 in WorldGenCodec range");
+        checkEq(0, WorldGenCodec.WORLD_SPAWN_REQ_BYTES, "i1252: WORLD_SPAWN_REQ_BYTES == 0");
+        checkEq(24, WorldGenCodec.WORLD_SPAWN_RESP_BYTES, "i1252: WORLD_SPAWN_RESP_BYTES == 24");
+        {
+            byte[] wsBuf = new byte[28];
+            checkEq(-1, WorldGenCodec.encodeWorldSpawn(null, 0, 24, 0, 0, 64, 0, 0f, 0f), "i1252: null dst");
+            checkEq(-1, WorldGenCodec.encodeWorldSpawn(wsBuf, -1, 24, 0, 0, 64, 0, 0f, 0f), "i1252: neg off");
+            checkEq(-1, WorldGenCodec.encodeWorldSpawn(wsBuf, 0, 23, 0, 0, 64, 0, 0f, 0f), "i1252: short cap");
+            checkEq(-1, WorldGenCodec.encodeWorldSpawn(wsBuf, 5, 24, 0, 0, 64, 0, 0f, 0f), "i1252: off+cap overflow");
+            checkEq(-1, WorldGenCodec.encodeWorldSpawn(wsBuf, 0, 24, 0, 0, 64, 0, Float.NaN, 0f), "i1252: NaN yaw");
+            checkEq(-1, WorldGenCodec.encodeWorldSpawn(wsBuf, 0, 24, 0, 0, 64, 0, 0f, Float.POSITIVE_INFINITY), "i1252: +Inf pitch");
+            checkEq(-1, WorldGenCodec.encodeWorldSpawn(wsBuf, 0, 24, 0, 0, 64, 0, Float.NEGATIVE_INFINITY, 0f), "i1252: -Inf yaw");
+            checkEq(24, WorldGenCodec.encodeWorldSpawn(wsBuf, 2, 24, -1, 12, 64, -34, 90.5f, -15.25f), "i1252: encode ok");
+            checkEq(-1, PlayerOpsCodec.le32(wsBuf, 2), "i1252: dim");
+            checkEq(12, PlayerOpsCodec.le32(wsBuf, 6), "i1252: x");
+            checkEq(64, PlayerOpsCodec.le32(wsBuf, 10), "i1252: y");
+            checkEq(-34, PlayerOpsCodec.le32(wsBuf, 14), "i1252: z");
+            checkEq(Float.floatToRawIntBits(90.5f), PlayerOpsCodec.le32(wsBuf, 18), "i1252: yaw");
+            checkEq(Float.floatToRawIntBits(-15.25f), PlayerOpsCodec.le32(wsBuf, 22), "i1252: pitch");
+            checkEq(24, WorldGenCodec.encodeWorldSpawn(wsBuf, 0, 24, 0, 1, 2, 3, -0.0f, -0.0f), "i1252: encode -0.0");
+            checkEq(0, PlayerOpsCodec.le32(wsBuf, 16), "i1252: -0.0 yaw folded to +0.0");
+            checkEq(0, PlayerOpsCodec.le32(wsBuf, 20), "i1252: -0.0 pitch folded to +0.0");
+        }
 
         // #1062: HostCallCodec.HC_ENTITY_PANIC and tick bounds.
         checkEq(176, HostCallCodec.HC_ENTITY_PANIC, "i1062: HC_ENTITY_PANIC == 176");

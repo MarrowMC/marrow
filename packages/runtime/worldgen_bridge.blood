@@ -30,6 +30,8 @@ pub const SYNC_OP_SET_BIOME: u32 = 707u32
 pub const SYNC_OP_SET_SIGN_TEXT: u32 = 708u32
 /// Host sync opcode: non-blocking query for loaded structure starts containing `(dim, x, y, z)`.
 pub const SYNC_OP_STRUCTURES_AT: u32 = 709u32
+/// Host sync opcode: read the server's effective global world spawn (`MinecraftServer.getRespawnData()`).
+pub const SYNC_OP_WORLD_SPAWN: u32 = 710u32
 
 /// `CMD_PLAYER_OP` sub-opcode for queued `WorldWrite.set_spawner_entity` (`PlayerOpsCodec.SUB_SET_SPAWNER_ENTITY`).
 pub const RT_PLAYER_OP_SET_SPAWNER_ENTITY: u16 = 31u16
@@ -53,6 +55,7 @@ pub fn rt_is_wr_worldgen_op(op: u32) -> bool {
     op == marrow.OP_WR_SAMPLE_GEN_COLUMNS
         || op == marrow.OP_WR_CHUNK_STRUCTURE_REFS
         || op == marrow.OP_WR_STRUCTURES_AT
+        || op == marrow.OP_WR_WORLD_SPAWN
 }
 
 /// Returns `true` when `op` is a Pillar T PR 2 `WorldWrite` worldgen opcode.
@@ -354,6 +357,21 @@ pub fn rtw_set_spawner_entity(
     marrow.sim_set_spawner_entity_locked(mut b.sim.worldgen, dim, x, y, z, entity_type_id, seed)
 }
 
+/// Runtime implementation of `WorldRead.world_spawn` (server-only, read-only, non-blocking).
+@budget(max_heap_allocs: 0)
+pub fn rtw_world_spawn(b: HostBridge) -> Option<marrow.WorldSpawn> needs { sys.SysC } {
+    if b.mod_cfg.remote_session { return .None }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return .None }
+        return marrow.sim_world_spawn_locked(b.sim)
+    }
+    if !b.is_server_hook { return .None }
+    let resp: [u8; 24] = [0u8; 24]
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_WORLD_SPAWN, "", mut resp)
+    if rc != marrow.WORLD_SPAWN_WIRE_BYTES.to_i32() { return .None }
+    marrow.decode_world_spawn(resp[0u64..marrow.WORLD_SPAWN_WIRE_BYTES])
+}
+
 /// Runtime implementation of `WorldWrite.set_world_spawn`.
 pub fn rtw_set_world_spawn(
     mut b: HostBridge,
@@ -479,7 +497,7 @@ pub fn rtw_set_sign_text(
     marrow.sim_set_sign_text_locked(mut b.sim, dim, x, y, z, front, line, text)
 }
 
-/// Raw-pointer dispatcher for `OP_WR_SAMPLE_GEN_COLUMNS`, `OP_WR_CHUNK_STRUCTURE_REFS`, and `OP_WR_STRUCTURES_AT`.
+/// Raw-pointer dispatcher for `OP_WR_SAMPLE_GEN_COLUMNS`, `OP_WR_CHUNK_STRUCTURE_REFS`, `OP_WR_STRUCTURES_AT`, and `OP_WR_WORLD_SPAWN`.
 pub fn rt_dispatch_wr_worldgen_raw(
     bh: u64,
     op: u32,
@@ -545,6 +563,31 @@ pub fn rt_dispatch_wr_worldgen_raw(
             j += 1u64
         }
         return svc_reply_bytes(out_ptr, out_cap, resp[0u64..(gn * marrow.GEN_COLUMN_SAMPLE_BYTES)])
+    }
+    if op == marrow.OP_WR_WORLD_SPAWN {
+        if b_sl[0u64].mod_cfg.remote_session {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if b_sl[0u64].host_sync_call_fn != 0u64 && !b_sl[0u64].is_server_hook {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if in_len != 0u32 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap.to_u64() < marrow.WORLD_SPAWN_RESP_BYTES {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let got: Option<marrow.WorldSpawn> = rtw_world_spawn(b_sl[0u64])
+        let resp: [u8; 25] = [0u8; 25]
+        let n: u64 = marrow.encode_world_spawn_resp(got, mut resp)
+        if n == 0u64 {
+            resp[0u64] = 0u8
+            return svc_reply_bytes(out_ptr, out_cap, resp[0u64..1u64])
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..n])
     }
     if op == marrow.OP_WR_STRUCTURES_AT {
         if b_sl[0u64].mod_cfg.remote_session {

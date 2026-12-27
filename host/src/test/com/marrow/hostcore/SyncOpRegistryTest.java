@@ -311,6 +311,7 @@ public final class SyncOpRegistryTest {
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DROP_HELD), "local_player_drop_held routed to clientMedia");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_EYE_HEIGHT), "entity_eye_height routed to playerOps");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURES_AT), "structures_at routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WORLD_SPAWN), "world_spawn routed to worldGen");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK), "player_use_block routed to playerOps");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_RESPAWN), "player_respawn routed to playerOps");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_VILLAGER_INFO), "villager_info routed to playerOps");
@@ -471,6 +472,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_PLAYER_OPEN_MENU"), "player_open_menu must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_EYE_HEIGHT"), "entity_eye_height must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_STRUCTURES_AT"), "structures_at must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_WORLD_SPAWN"), "world_spawn must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_RESPAWN"), "player_respawn must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_VILLAGER_INFO"), "villager_info must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_VILLAGER_RESTOCK"), "villager_restock must stay read-only");

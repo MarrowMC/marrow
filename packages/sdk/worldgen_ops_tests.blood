@@ -569,3 +569,116 @@ test "worldgen_ops_structures_at_simhost_parity" {
         assert WorldRead.structures_at(0i32, 0i32, 5i32, 0i32, false, mut out) == 0u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_world_spawn_codec_zero_alloc() -> bool {
+    let neg_zero: f32 = f32.from_bits(0x8000_0000u32)
+    let neg_inf: f32 = f32.from_bits(0xFF80_0000u32)
+    let sp: WorldSpawn = WorldSpawn {
+        dim: -1i32, x: 10i32, y: 64i32, z: -20i32, yaw: 90.5f32, pitch: -15.25f32,
+    }
+    let buf: [u8; 24] = [0u8; 24]
+    if encode_world_spawn(sp, mut buf[0u64..23u64]) { return false }
+    if !encode_world_spawn(sp, mut buf) { return false }
+    let .Some(dec) = decode_world_spawn(buf) else { return false }
+    if dec != sp { return false }
+    if decode_world_spawn(buf[0u64..23u64]).is_some() { return false }
+    let long_buf: [u8; 25] = [0u8; 25]
+    if decode_world_spawn(long_buf).is_some() { return false }
+
+    // -0.0 folds to +0.0 on both encode and decode.
+    let nz: WorldSpawn = WorldSpawn { dim: 0i32, x: -5i32, y: 70i32, z: 12i32, yaw: neg_zero, pitch: neg_zero }
+    if !encode_world_spawn(nz, mut buf) { return false }
+    if wire.get_u32_le(buf, 16u64) != 0u32 || wire.get_u32_le(buf, 20u64) != 0u32 { return false }
+    wire.put_u32_le(mut buf, 16u64, 0x8000_0000u32)
+    wire.put_u32_le(mut buf, 20u64, 0x8000_0000u32)
+    let .Some(dec_nz) = decode_world_spawn(buf) else { return false }
+    if dec_nz.yaw.to_bits() != 0u32 || dec_nz.pitch.to_bits() != 0u32 { return false }
+
+    // Non-finite yaw/pitch rejected on encode and decode.
+    if encode_world_spawn(WorldSpawn { dim: 0i32, x: 0i32, y: 0i32, z: 0i32, yaw: std.f32.NAN, pitch: 0.0f32 }, mut buf) { return false }
+    if encode_world_spawn(WorldSpawn { dim: 0i32, x: 0i32, y: 0i32, z: 0i32, yaw: 0.0f32, pitch: std.f32.INFINITY }, mut buf) { return false }
+    if encode_world_spawn(WorldSpawn { dim: 0i32, x: 0i32, y: 0i32, z: 0i32, yaw: neg_inf, pitch: 0.0f32 }, mut buf) { return false }
+    wire.put_u32_le(mut buf, 16u64, std.f32.NAN.to_bits())
+    wire.put_u32_le(mut buf, 20u64, 0u32)
+    if decode_world_spawn(buf).is_some() { return false }
+    wire.put_u32_le(mut buf, 16u64, 0u32)
+    wire.put_u32_le(mut buf, 20u64, 0xFF80_0000u32)
+    if decode_world_spawn(buf).is_some() { return false }
+
+    // Tagged vtable response: 1 B absent, 25 B present, strict length/tag validation.
+    let resp: [u8; 26] = [0u8; 26]
+    if encode_world_spawn_resp(.None, mut resp[0u64..0u64]) != 0u64 { return false }
+    if encode_world_spawn_resp(.None, mut resp) != 1u64 || resp[0u64] != 0u8 { return false }
+    if decode_world_spawn_resp(resp[0u64..1u64]) != .Some(.None) { return false }
+    if decode_world_spawn_resp(resp[0u64..0u64]).is_some() { return false }
+    if decode_world_spawn_resp(resp[0u64..2u64]).is_some() { return false }
+
+    if encode_world_spawn_resp(.Some(sp), mut resp[0u64..24u64]) != 0u64 { return false }
+    if encode_world_spawn_resp(.Some(WorldSpawn { dim: 0i32, x: 0i32, y: 0i32, z: 0i32, yaw: std.f32.NAN, pitch: 0.0f32 }), mut resp) != 0u64 { return false }
+    if encode_world_spawn_resp(.Some(sp), mut resp) != WORLD_SPAWN_RESP_BYTES { return false }
+    if decode_world_spawn_resp(resp[0u64..25u64]) != .Some(.Some(sp)) { return false }
+    if decode_world_spawn_resp(resp[0u64..24u64]).is_some() { return false }
+    if decode_world_spawn_resp(resp[0u64..26u64]).is_some() { return false }
+    resp[0u64] = 2u8
+    if decode_world_spawn_resp(resp[0u64..25u64]).is_some() { return false }
+    true
+}
+
+test "issue_1252_world_spawn_codec_and_simhost_parity" {
+    assert WORLD_SPAWN_REQ_BYTES == 0u64
+    assert WORLD_SPAWN_WIRE_BYTES == 24u64
+    assert WORLD_SPAWN_RESP_BYTES == 25u64
+    assert OP_WR_WORLD_SPAWN == 0x07CDu32
+    assert check_world_spawn_codec_zero_alloc()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let neg_zero: f32 = f32.from_bits(0x8000_0000u32)
+    // Starts as .None before set; WorldWrite.set_world_spawn updates what WorldRead.world_spawn reads.
+    provide { SimHost(s) } {
+        assert WorldRead.world_spawn() is .None
+        assert WorldWrite.set_world_spawn(0i32, 100i32, 70i32, -200i32, neg_zero, -12.5f32)
+        let .Some(got) = WorldRead.world_spawn() else { assert false; return () }
+        assert got == WorldSpawn { dim: 0i32, x: 100i32, y: 70i32, z: -200i32, yaw: 0.0f32, pitch: -12.5f32 }
+        assert got.yaw.to_bits() == 0u32
+        assert !WorldWrite.set_world_spawn(1i32, 0i32, 0i32, 0i32, std.f32.NAN, 0.0f32)
+        assert WorldRead.world_spawn() == .Some(got)
+    }
+
+    // Inside WORLD_SPAWN_FIND, set_world_spawn overrides find_spawn_override without changing world_spawn.
+    let fev: WorldSpawnEvent = WorldSpawnEvent { kind: WORLD_SPAWN_FIND, flags: 0u8, dim: 0i32, x: 100i32, y: 70i32, z: -200i32, seed: 1u64 }
+    sim_set_event_context(s, world_spawn_event_context(fev))
+    provide { SimHost(s) } {
+        assert WorldWrite.set_world_spawn(0i32, 104i32, 52i32, -196i32, 45.0f32, 0.0f32)
+        assert WorldRead.world_spawn() == .Some(WorldSpawn { dim: 0i32, x: 100i32, y: 70i32, z: -200i32, yaw: 0.0f32, pitch: -12.5f32 })
+    }
+
+    // Fixture helpers: sim_set_world_spawn (ignores non-finite, folds -0.0) and sim_clear_world_spawn.
+    sim_set_world_spawn(s, WorldSpawn { dim: -1i32, x: 8i32, y: 64i32, z: -8i32, yaw: std.f32.INFINITY, pitch: 0.0f32 })
+    provide { SimHost(s) } {
+        assert WorldRead.world_spawn() == .Some(WorldSpawn { dim: 0i32, x: 100i32, y: 70i32, z: -200i32, yaw: 0.0f32, pitch: -12.5f32 })
+    }
+    sim_set_world_spawn(s, WorldSpawn { dim: -1i32, x: 8i32, y: 64i32, z: -8i32, yaw: neg_zero, pitch: neg_zero })
+    provide { SimHost(s) } {
+        let .Some(got2) = WorldRead.world_spawn() else { assert false; return () }
+        assert got2 == WorldSpawn { dim: -1i32, x: 8i32, y: 64i32, z: -8i32, yaw: 0.0f32, pitch: 0.0f32 }
+        assert got2.yaw.to_bits() == 0u32 && got2.pitch.to_bits() == 0u32
+    }
+
+    // Missing SVC_BIT_WORLD_READ fails closed to .None.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_READ)
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.world_spawn() is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_WORLD_READ
+    })
+    sim_clear_world_spawn(s)
+    provide { SimHost(s) } {
+        assert WorldRead.world_spawn() is .None
+    }
+}

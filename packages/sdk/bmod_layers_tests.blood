@@ -1465,6 +1465,42 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x07CDu32 => {
+            if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < WORLD_SPAWN_RESP_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let slot: u32 = ctx.mod_slot
+            if slot == 201u32 {
+                let n: u64 = encode_world_spawn_resp(.None, mut out)
+                return mock_finish(lm, n)
+            }
+            if slot == 202u32 {
+                out[0u64] = 1u8
+                return mock_finish(lm, 24u64)
+            }
+            if slot == 203u32 {
+                out[0u64] = 2u8
+                return mock_finish(lm, 25u64)
+            }
+            if slot == 204u32 {
+                let sp: WorldSpawn = WorldSpawn { dim: 0i32, x: 1i32, y: 2i32, z: 3i32, yaw: 0.0f32, pitch: 0.0f32 }
+                let n: u64 = encode_world_spawn_resp(.Some(sp), mut out)
+                wire.put_u32_le(mut out, 17u64, std.f32.NAN.to_bits())
+                return mock_finish(lm, n)
+            }
+            if slot == 205u32 {
+                let sp: WorldSpawn = WorldSpawn { dim: 0i32, x: 1i32, y: 64i32, z: -1i32, yaw: 0.0f32, pitch: 0.0f32 }
+                let n: u64 = encode_world_spawn_resp(.Some(sp), mut out)
+                wire.put_u32_le(mut out, 17u64, 0x8000_0000u32)
+                wire.put_u32_le(mut out, 21u64, 0x8000_0000u32)
+                return mock_finish(lm, n)
+            }
+            if slot == 206u32 { return abi_vtable.SVC_ERR_DENIED }
+            let sp: WorldSpawn = WorldSpawn {
+                dim: -1i32, x: 10i32, y: 64i32, z: -20i32, yaw: 90.5f32, pitch: -15.25f32,
+            }
+            let n: u64 = encode_world_spawn_resp(.Some(sp), mut out)
+            mock_finish(lm, n)
+        },
         0x081Fu32 => { out[0u64] = act_reply_id(.Full); mock_finish(lm, 1u64) },
 
         // 8: WorldWrite
@@ -8935,5 +8971,47 @@ test "issue_1257_bmod_core_unix_time_and_utc_offset_clamp_and_short_reply" {
             assert Core.unix_time_s() == 0i64
             assert Core.utc_offset_minutes() == 0i32
         }
+    }
+}
+
+test "issue_1252_bmod_world_spawn_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let base: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let want: WorldSpawn = WorldSpawn {
+        dim: -1i32, x: 10i32, y: 64i32, z: -20i32, yaw: 90.5f32, pitch: -15.25f32,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(base) } {
+            assert WorldRead.world_spawn() == .Some(want)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_WORLD_SPAWN)
+            assert mock_last_req(s).len() == 0u64
+        }
+        let c201: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 201u32, granted_caps: base.granted_caps }
+        let c202: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 202u32, granted_caps: base.granted_caps }
+        let c203: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 203u32, granted_caps: base.granted_caps }
+        let c204: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 204u32, granted_caps: base.granted_caps }
+        let c205: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 205u32, granted_caps: base.granted_caps }
+        let c206: VtableCallCtx = VtableCallCtx { vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: 206u32, granted_caps: base.granted_caps }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c201) } { assert WorldRead.world_spawn() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c202) } { assert WorldRead.world_spawn() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c203) } { assert WorldRead.world_spawn() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c204) } { assert WorldRead.world_spawn() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c205) } {
+            let .Some(nz) = WorldRead.world_spawn() else { assert false; return () }
+            assert nz.yaw.to_bits() == 0u32 && nz.pitch.to_bits() == 0u32
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(c206) } { assert WorldRead.world_spawn() is .None }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_WR_WORLD_SPAWN && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } { assert WorldRead.world_spawn() is .None }
+        provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } { assert WorldRead.world_spawn() is .None }
+        assert mock_call_count(s) == before_no
     }
 }

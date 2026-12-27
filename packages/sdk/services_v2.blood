@@ -4213,6 +4213,18 @@ pub shareable service WorldRead {
     /// Never loads chunks: this returns the stored bed, respawn anchor, or `/spawnpoint` block
     /// config, not the chunk-loading stand-up position from `findRespawnPositionAndUseSpawnBlock`.
     fn player_respawn(player_id: u32) -> Option<PlayerRespawn>
+    /// Returns the server's effective global world spawn (`MinecraftServer.getRespawnData()`), matching
+    /// the spawn written by `WorldWrite.set_world_spawn`, `/setworldspawn`, or world creation, or
+    /// `.None` when the server is missing, stopping, or stopped, when the respawn data is absent,
+    /// when its dimension is unmapped on the server, when `yaw`/`pitch` is non-finite, or when called
+    /// on a client hook, a remote session, or off the server thread.
+    ///
+    /// Server-only; gated on `.WorldRead`. On live hosts, calling from a client hook or remote
+    /// session fails with `SVC_ERR_DENIED` at the vtable (and returns `.None` through the SDK).
+    /// Reads the server's cached `RespawnData` directly without loading chunks (on Minecraft `26.4.1`,
+    /// `RespawnData.of` wraps `yaw` to `[-180, 180)` and clamps `pitch` to `[-90, 90]`, and the
+    /// server caches the world-border-adjusted value). Folds `-0.0` angles to `+0.0`.
+    fn world_spawn() -> Option<WorldSpawn>
     /// Reads canonical `MCP1` bytes for `meta_id` (when `component_hash == 0`) or the raw payload of
     /// a single present component entry matching `component_hash = xxh64("ns:path", 0)`.
     ///

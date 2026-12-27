@@ -34,6 +34,8 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_SET_SIGN_TEXT = 708;
     /** Non-blocking query for loaded structure starts whose box (or piece) contains {@code (dim, x, y, z)} (read-only, server-only). */
     public static final int SYNC_OP_STRUCTURES_AT = 709;
+    /** Read the server's effective world spawn ({@code MinecraftServer.getRespawnData()}) without loading chunks (read-only, server-only). */
+    public static final int SYNC_OP_WORLD_SPAWN = 710;
 
     /** Returns {@code true} when {@code op} belongs to {@link WorldGenCodec}. */
     public static boolean isWorldGenSyncOp(int op) {
@@ -93,8 +95,12 @@ public final class WorldGenCodec {
     public static final int SPAWNER_ENTITY_ID_MAX_BYTES = 256;
     public static final int SET_SPAWNER_ENTITY_CMD_HDR_BYTES = 36;
 
-    // --- set_world_spawn & .WorldSpawn (MWS1) ---
+    // --- set_world_spawn, world_spawn & .WorldSpawn (MWS1) ---
     public static final int SET_WORLD_SPAWN_REQ_BYTES = 24;
+    /** Exact request byte size of {@link #SYNC_OP_WORLD_SPAWN} (empty request). */
+    public static final int WORLD_SPAWN_REQ_BYTES = 0;
+    /** Exact response byte size of {@link #SYNC_OP_WORLD_SPAWN} when present ({@code dim:i32, x:i32, y:i32, z:i32, yaw:f32, pitch:f32}). */
+    public static final int WORLD_SPAWN_RESP_BYTES = 24;
     public static final int WORLD_SPAWN_INITIAL = 1;
     public static final int WORLD_SPAWN_FIND = 2;
     public static final int WORLD_SPAWN_FLAG_BONUS_CHEST = 1 << 0;
@@ -122,6 +128,39 @@ public final class WorldGenCodec {
     public static final byte SET_SIGN_TEXT_APPLIED = 1;
     /** {@link #SYNC_OP_SET_SIGN_TEXT} reply: pending sign {@code set_block} exists; enqueue {@link PlayerOpsCodec#SUB_SET_SIGN_TEXT}. */
     public static final byte SET_SIGN_TEXT_QUEUE = 2;
+
+    /**
+     * Encodes one 24-byte {@link #SYNC_OP_WORLD_SPAWN} response into {@code dst[off..off+cap)}.
+     * Layout (little-endian): {@code dim:i32 @ 0, x:i32 @ 4, y:i32 @ 8, z:i32 @ 12, yaw:f32 @ 16,
+     * pitch:f32 @ 20}. Folds {@code -0.0f} to {@code +0.0f}. Returns {@link #WORLD_SPAWN_RESP_BYTES},
+     * or {@code -1} if {@code dst}/{@code off}/{@code cap} is invalid or {@code yaw}/{@code pitch}
+     * is non-finite.
+     */
+    public static int encodeWorldSpawn(
+        byte[] dst,
+        int off,
+        int cap,
+        int dim,
+        int x,
+        int y,
+        int z,
+        float yaw,
+        float pitch
+    ) {
+        if (dst == null || off < 0 || cap < WORLD_SPAWN_RESP_BYTES || off > dst.length - cap
+            || !Float.isFinite(yaw) || !Float.isFinite(pitch)) {
+            return -1;
+        }
+        float normYaw = yaw == 0.0f ? 0.0f : yaw;
+        float normPitch = pitch == 0.0f ? 0.0f : pitch;
+        PlayerOpsCodec.putLe32(dst, off, dim);
+        PlayerOpsCodec.putLe32(dst, off + 4, x);
+        PlayerOpsCodec.putLe32(dst, off + 8, y);
+        PlayerOpsCodec.putLe32(dst, off + 12, z);
+        PlayerOpsCodec.putLe32(dst, off + 16, Float.floatToRawIntBits(normYaw));
+        PlayerOpsCodec.putLe32(dst, off + 20, Float.floatToRawIntBits(normPitch));
+        return WORLD_SPAWN_RESP_BYTES;
+    }
 
     /**
      * Strictly decodes and validates one plain-text sign line for {@code WorldWrite.set_sign_text}
