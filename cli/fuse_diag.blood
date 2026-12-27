@@ -2384,6 +2384,145 @@ test "cli_fuse_cache_root_validation_symlinks_and_faults" {
     }
 }
 
+test "cli_issue_1626_blood_shim_preserves_leaf_and_keys_version" {
+    provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-shim-1626-${std.sys.Process.pid()}-${std.sys.Clock.now()}")
+        defer fs_remove_tree_quiet(base)
+        let bin_dir: str = pjoin(base, "bin")
+        let shims_dir: str = pjoin(base, "shims")
+        let blood_name: str = if is_win() { "blood.exe" } else { "blood" }
+        let multi_name: str = if is_win() { "multi.exe" } else { "multi" }
+        let multi_path: str = pjoin(bin_dir, multi_name)
+        let shim_path: str = pjoin(shims_dir, blood_name)
+        let multi_body: str = if is_win() {
+            "fake-multicall-bin"
+        } else {
+            "#!/bin/sh\ncase \"$0\" in\n  */blood|blood) printf 'blood 0.0.25 (#shimtest)\\n' ;;\n  *) exit 2 ;;\nesac\n"
+        }
+        assert fuse_cache_test_write_exe(multi_path, multi_body)
+        assert fuse_cache_test_write_exe(shim_path, "shim-placeholder")
+        let abs_bin: str = resolve_abs_path(bin_dir)
+        let abs_shims: str = resolve_abs_path(shims_dir)
+        let abs_multi: str = resolve_abs_path(multi_path)
+        let expected_shim: str = pjoin_os(abs_shims, blood_name)
+
+        // Regular (non-symlink) executable is not flagged as a shim, and bare/dotdot paths resolve cleanly.
+        assert !fuse_cache_is_symlink_or_redirected(abs_multi)
+        assert fuse_cache_test_path_eq(resolve_abs_exec_path(multi_path), abs_multi)
+        let cwd_abs: str = resolve_abs_path(".")
+        assert fuse_cache_test_path_eq(resolve_abs_exec_path(blood_name), pjoin_os(cwd_abs, blood_name))
+        let dotdot_shim: str = pjoin(pjoin(pjoin(shims_dir, ".."), "shims"), blood_name)
+        assert fuse_cache_test_path_eq(resolve_abs_exec_path(dotdot_shim), expected_shim)
+
+        let stage: str = pjoin(base, "stage")
+        assert fs_write_text(pjoin(stage, "workspace.blood"), "Workspace { members: [] }\n")
+        let digest: str = fuse_cache_workspace_digest(stage)
+        assert fuse_cache_is_valid_key(digest)
+        let args: Vec<str> = ["--no-color", "build", "fused_pack", "--cdylib", "--dev"]
+
+        // 1. Cross-platform simulated symlink shim (shims/blood -> bin/multi) via ParityLinkFs.
+        let ci: bool = is_win()
+        let st_shim: std.sync.Shared<std.sync.Mutex<ParityLinkState>> = std.sync.Shared.new_mutex<ParityLinkState>(ParityLinkState {
+            case_insensitive: ci,
+            symlink_keys: [parity_link_key(shim_path, ci), parity_link_key(expected_shim, ci)],
+            resolve_from_keys: [parity_link_key(shim_path, ci), parity_link_key(expected_shim, ci)],
+            resolve_to_paths: [abs_multi.clone(), abs_multi.clone()],
+            blocked_prefix_key: "",
+            blocked_mutations: 0u64,
+        })
+        defer std.sync.Shared.release_mutex<ParityLinkState>(move st_shim)
+
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("PATH", abs_shims.clone())
+            if is_win() {
+                std.sys.Env.Test.set("PATHEXT", ".EXE;.COM")
+            }
+            provide { ParityLinkFs(st_shim) } {
+                // resolve_abs_path follows the leaf link, while resolve_abs_exec_path preserves it.
+                assert fuse_cache_test_path_eq(resolve_abs_path(expected_shim), abs_multi)
+                assert fuse_cache_test_path_eq(resolve_abs_exec_path(expected_shim), expected_shim)
+                assert fuse_cache_test_path_eq(resolve_abs_exec_path(dotdot_shim), expected_shim)
+                assert fuse_cache_is_symlink_or_redirected(expected_shim)
+                assert !fuse_cache_is_symlink_or_redirected(abs_multi)
+
+                // fuse_cache_resolve_tool preserves the shim leaf for explicit paths and PATH lookups.
+                assert fuse_cache_test_path_eq(fuse_cache_resolve_tool(expected_shim), expected_shim)
+                assert fuse_cache_test_path_eq(fuse_cache_resolve_tool(blood_name), expected_shim)
+
+                // sync_resolve_blood_exe preserves the shim leaf for PATH, MARROW_BLOOD, and BLOOD_BIN.
+                match sync_resolve_blood_exe() {
+                    .Ok { value } => assert fuse_cache_test_path_eq(value, expected_shim),
+                    .Err { .. } => assert false,
+                }
+                std.sys.Env.Test.set("MARROW_BLOOD", expected_shim.clone())
+                match sync_resolve_blood_exe() {
+                    .Ok { value } => assert fuse_cache_test_path_eq(value, expected_shim),
+                    .Err { .. } => assert false,
+                }
+                std.sys.Env.Test.unset("MARROW_BLOOD")
+                std.sys.Env.Test.set("BLOOD_BIN", expected_shim.clone())
+                match sync_resolve_blood_exe() {
+                    .Ok { value } => assert fuse_cache_test_path_eq(value, expected_shim),
+                    .Err { .. } => assert false,
+                }
+                std.sys.Env.Test.unset("BLOOD_BIN")
+
+                // Cache key distinguishes Blood versions behind an unchanged shim binary.
+                let kv_none: str = fuse_cache_key_from_digest_with_blood(digest, "compile", "26.4.1", false, args, expected_shim, "")
+                let kv_24: str = fuse_cache_key_from_digest_with_blood(digest, "compile", "26.4.1", false, args, expected_shim, "blood 0.0.24 (#2f887fb2)")
+                let kv_24_b: str = fuse_cache_key_from_digest_with_blood(digest, "compile", "26.4.1", false, args, expected_shim, "blood 0.0.24 (#2f887fb2)")
+                let kv_25: str = fuse_cache_key_from_digest_with_blood(digest, "compile", "26.4.1", false, args, expected_shim, "blood 0.0.25 (#02fef4fd)")
+                assert fuse_cache_is_valid_key(kv_none)
+                assert fuse_cache_is_valid_key(kv_24)
+                assert fuse_cache_is_valid_key(kv_25)
+                assert kv_24 == kv_24_b
+                assert kv_24 != kv_none
+                assert kv_25 != kv_24
+                assert kv_25 != kv_none
+
+                // std-store beside the real target binary is still tracked for symlinked blood installs.
+                let real_store: str = pjoin(pjoin(abs_bin, "std-store"), "sysroot.k2")
+                assert fs_write_text(real_store, "sysroot-v1")
+                let kv_25_store: str = fuse_cache_key_from_digest_with_blood(digest, "compile", "26.4.1", false, args, expected_shim, "blood 0.0.25 (#02fef4fd)")
+                assert kv_25_store != kv_25
+            }
+        }
+
+        // 2. Real OS symlink check where std.sys.Fs.symlink is permitted (POSIX; skips if unprivileged on Windows).
+        let real_shims: str = pjoin(base, "real_shims")
+        assert fs_mkdir_all(real_shims)
+        let abs_real_shims: str = resolve_abs_path(real_shims)
+        let real_link: str = pjoin_os(abs_real_shims, blood_name)
+        let linked: bool = try {
+            std.sys.Fs.symlink(abs_multi, real_link)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if linked {
+            assert fuse_cache_test_path_eq(resolve_abs_path(real_link), abs_multi)
+            assert fuse_cache_test_path_eq(resolve_abs_exec_path(real_link), real_link)
+            assert fuse_cache_is_symlink_or_redirected(real_link)
+            provide { std.sys.Env.Test } {
+                std.sys.Env.Test.set("PATH", abs_real_shims.clone())
+                if is_win() {
+                    std.sys.Env.Test.set("PATHEXT", ".EXE;.COM")
+                }
+                let resolved: str = fuse_cache_resolve_tool(blood_name)
+                assert fuse_cache_test_path_eq(resolved, real_link)
+                match sync_resolve_blood_exe() {
+                    .Ok { value } => assert fuse_cache_test_path_eq(value, real_link),
+                    .Err { .. } => assert false,
+                }
+                if !is_win() {
+                    assert blood_store_probe_version(resolved, false) == .Some("blood 0.0.25 (#shimtest)")
+                    assert blood_store_probe_version(abs_multi, false) is .None
+                }
+            }
+        }
+    }
+}
+
 test "cli_fuse_recipe_and_tag_validation_164" {
     // Valid 26.4.1 vanilla recipe passes cleanly.
     let ok_r: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"#\"],\"key\":{\"#\":\"minecraft:stone\"},\"result\":{\"id\":\"minecraft:cobblestone\",\"count\":1}}"

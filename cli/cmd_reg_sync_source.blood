@@ -175,7 +175,7 @@ pub fn sync_resolve_blood_exe() -> Result<str, str> needs { std.sys.Env, std.sys
             if !src_is_usable_blood_file(mb) {
                 return .Err("MARROW_BLOOD is not a usable absolute blood binary")
             }
-            return .Ok(resolve_abs_path(mb))
+            return .Ok(resolve_abs_exec_path(mb))
         }
     }
     if std.sys.Env.var("BLOOD_BIN") is .Some(raw_bb) {
@@ -184,13 +184,13 @@ pub fn sync_resolve_blood_exe() -> Result<str, str> needs { std.sys.Env, std.sys
             if !src_is_usable_blood_file(bb) {
                 return .Err("BLOOD_BIN is not a usable absolute blood binary")
             }
-            return .Ok(resolve_abs_path(bb))
+            return .Ok(resolve_abs_exec_path(bb))
         }
     }
     let exe_name: str = if is_win() { "blood.exe" } else { "blood" }
     match std.sys.which(exe_name, std.sys.WhichMode.BinaryOnly) {
         .Some(found) => {
-            let abs: str = resolve_abs_path(found)
+            let abs: str = resolve_abs_exec_path(found)
             if src_is_usable_blood_file(abs) {
                 .Ok(move abs)
             } else {

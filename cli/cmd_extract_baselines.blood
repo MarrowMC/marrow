@@ -3653,7 +3653,7 @@ priv fn eb_detect_blood_version(repo_root: str) -> Option<str> needs { std.sys.E
     let candidates: Vec<str> = Vec.new<str>()
     let env_blood: str = std.sys.Env.var("MARROW_BLOOD") ?? ""
     if env_blood.len() > 0u64 {
-        let p: str = resolve_abs_path(env_blood)
+        let p: str = resolve_abs_exec_path(env_blood)
         if fs_exists(p) {
             candidates.push(move p)
         }

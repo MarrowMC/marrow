@@ -245,6 +245,37 @@ priv fn resolve_abs_path(p: str) -> str needs { std.sys.Fs } {
     }
 }
 
+/// Resolves an executable path to an absolute path without dereferencing the
+/// final (leaf) symlink, so multicall shims (such as mise's `shims/blood ->
+/// /usr/bin/mise`) keep their `argv[0]` basename when spawned from another
+/// working directory.
+priv fn resolve_abs_exec_path(p: str) -> str needs { std.sys.Fs } {
+    if p.len() == 0u64 || p == "." || p == ".." {
+        return resolve_abs_path(p)
+    }
+    let last: u8 = p.byte(p.len() - 1u64)
+    if last == '/' || last == '\\' {
+        return resolve_abs_path(p)
+    }
+    let base: str = pbase(p)
+    if base.len() == 0u64 || base == "." || base == ".." {
+        return resolve_abs_path(p)
+    }
+    let parent: str = pparent(p)
+    if is_win() && parent.len() == 2u64 && parent.byte(1u64) == ':' {
+        parent = "${parent}\\"
+    }
+    let abs_parent: str = if parent.len() == 0u64 {
+        resolve_abs_path(".")
+    } else {
+        resolve_abs_path(parent)
+    }
+    if abs_parent.len() == 0u64 {
+        return p.clone()
+    }
+    pjoin_os(abs_parent, base)
+}
+
 priv fn fs_list_dir(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
     try {
         std.sys.Fs.list(dir)?

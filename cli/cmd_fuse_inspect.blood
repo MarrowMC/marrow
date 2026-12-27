@@ -8841,15 +8841,34 @@ priv fn fuse_cache_resolve_tool(raw: str) -> str needs { std.sys.Env, std.sys.Fs
         return ""
     }
     if raw.contains("/") || raw.contains("\\") {
-        return resolve_abs_path(raw)
+        return resolve_abs_exec_path(raw)
     }
     if std.sys.which(raw, std.sys.WhichMode.BinaryOnly) is .Some(found) {
-        return resolve_abs_path(found)
+        return resolve_abs_exec_path(found)
     }
     if fs_exists(raw) {
-        return resolve_abs_path(raw)
+        return resolve_abs_exec_path(raw)
     }
     raw.clone()
+}
+
+priv fn fuse_cache_is_symlink_or_redirected(exec_path: str) -> bool needs { std.sys.Fs } {
+    if exec_path.len() == 0u64 {
+        return false
+    }
+    if fuse_cache_lstat(exec_path) is .Some(st) {
+        if st.kind == std.sys.FileKind.Symlink {
+            return true
+        }
+    }
+    let real: str = resolve_abs_path(exec_path)
+    let a: str = normalize_posix_path(exec_path)
+    let b: str = normalize_posix_path(real)
+    if is_win() {
+        prim.ascii_to_lower(a) != prim.ascii_to_lower(b)
+    } else {
+        a != b
+    }
 }
 
 priv fn fuse_cache_stat_identity(mut b: std.bytes.Bytes, label: str, path: str) -> bool needs { std.sys.Fs } {
@@ -9059,10 +9078,22 @@ priv fn fuse_cache_key_from_digest(
     allow_host_caps: bool,
     args: Vec<str>,
 ) -> str needs { std.sys.Fs, std.sys.Env } {
+    let abs_blood: str = fuse_cache_resolve_tool(find_blood_exe())
+    fuse_cache_key_from_digest_with_blood(tree_digest, kind, mc_ver, allow_host_caps, args, abs_blood, "")
+}
+
+priv fn fuse_cache_key_from_digest_with_blood(
+    tree_digest: str,
+    kind: str,
+    mc_ver: str,
+    allow_host_caps: bool,
+    args: Vec<str>,
+    abs_blood: str,
+    blood_version: str,
+) -> str needs { std.sys.Fs, std.sys.Env } {
     if !fuse_cache_is_valid_key(tree_digest) {
         return ""
     }
-    let abs_blood: str = fuse_cache_resolve_tool(find_blood_exe())
     let .Some(blood_st) = fuse_cache_stat_follow(abs_blood) else {
         return ""
     }
@@ -9092,12 +9123,16 @@ priv fn fuse_cache_key_from_digest(
     if !fuse_cache_stat_identity(mut b, "blood", abs_blood) {
         return ""
     }
-    let blood_dir: str = pparent(abs_blood)
+    // Include probed `blood --version` when supplied (symlink/shim toolchains such as
+    // mise keep the same target binary when switching the active Blood version).
+    fuse_cache_push_field(mut b, "blood_version", blood_version)
+    let real_blood: str = resolve_abs_path(abs_blood)
+    let blood_dir: str = pparent(real_blood)
     if blood_dir.len() > 0u64 {
         let bdev_name: str = if is_win() { "bdev.exe" } else { "bdev" }
         let _ = fuse_cache_stat_identity(mut b, "bdev", pjoin_os(blood_dir, bdev_name))
     }
-    fuse_cache_std_store_identity(mut b, abs_blood)
+    fuse_cache_std_store_identity(mut b, real_blood)
     let tool_envs: [str; 11] = [
         "BLOOD_CC",
         "BLOOD_DEV_CC",
@@ -9456,15 +9491,24 @@ priv fn emit_and_build_fused_bmod(
         "".clone()
     }
     let cache_on: bool = cache_root.len() > 0u64 && tree_digest.len() > 0u64
-    let compile_kind: str = if sandbox { "compile-sandbox" } else { "compile" }
-    let export_kind: str = if sandbox { "export-sandbox" } else { "export" }
-    let compile_key: str = if cache_on {
-        fuse_cache_key_from_digest(tree_digest.clone(), compile_kind, mc_ver, allow_host_caps, key_bargs)
+    let blood_is_shim: bool = cache_on && fuse_cache_is_symlink_or_redirected(abs_blood)
+    let blood_ver: str = if blood_is_shim {
+        blood_store_probe_version(abs_blood, sandbox) ?? ""
     } else {
         "".clone()
     }
-    let export_key: str = if cache_on && want_export {
-        fuse_cache_key_from_digest(tree_digest.clone(), export_kind, mc_ver, allow_host_caps, key_eargs)
+    // Fail closed on caching when a symlink/shim blood binary cannot report its version,
+    // so an unchanging shim target (such as /usr/bin/mise) never serves a stale artifact.
+    let cache_key_ok: bool = cache_on && (!blood_is_shim || blood_ver.len() > 0u64)
+    let compile_kind: str = if sandbox { "compile-sandbox" } else { "compile" }
+    let export_kind: str = if sandbox { "export-sandbox" } else { "export" }
+    let compile_key: str = if cache_key_ok {
+        fuse_cache_key_from_digest_with_blood(tree_digest.clone(), compile_kind, mc_ver, allow_host_caps, key_bargs, abs_blood, blood_ver)
+    } else {
+        "".clone()
+    }
+    let export_key: str = if cache_key_ok && want_export {
+        fuse_cache_key_from_digest_with_blood(tree_digest.clone(), export_kind, mc_ver, allow_host_caps, key_eargs, abs_blood, blood_ver)
     } else {
         "".clone()
     }
