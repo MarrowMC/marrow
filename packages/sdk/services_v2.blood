@@ -2039,7 +2039,10 @@ pub shareable service Ui {
     /// `HUD_SUPPRESS_HOTBAR_SLOTS` skips only `Hud.extractItemHotbar` (including the hotbar-style
     /// attack indicator) while leaving status bars, XP, and the locator bar visible; `HUD_SUPPRESS_XP` leaves the
     /// jump and locator bars visible; `HUD_SUPPRESS_ATTACK_INDICATOR` hides both crosshair and
-    /// hotbar indicators while keeping `Ui.hud_bars().attack_indicator` unchanged. Fails with
+    /// hotbar indicators while keeping `Ui.hud_bars().attack_indicator` unchanged;
+    /// `HUD_SUPPRESS_HELD_ITEM_NAME` and `HUD_SUPPRESS_OVERLAY_MESSAGE` skip only
+    /// `Hud.extractSelectedItemName` and `Hud.extractOverlayMessage` while their timers keep
+    /// ticking in `Hud.tick()`. Fails with
     /// `SVC_ERR_BAD_ARG` on unknown bits. Leaves the mask unchanged and returns `false` when
     /// `HUD_SUPPRESS_SCREEN` is requested by a mod without `on_hud_2d`, while still in `on_init`,
     /// or by a remote server-pushed mod not installed locally.

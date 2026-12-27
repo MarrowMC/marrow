@@ -727,8 +727,12 @@ pub const HUD_SUPPRESS_TITLES: u32 = 1u32 << 16u32
 pub const HUD_SUPPRESS_SCREEN: u32 = 1u32 << 17u32
 /// `Ui.set_hud_suppress` bit: suppress only the vanilla item hotbar (`Hud.extractItemHotbar`: the hotbar frame, selection highlight, offhand frame, hotbar and offhand items with their counts/decorations, and the hotbar-style attack indicator drawn inside `extractItemHotbar`). Still fires `HUD_PHASE_PRE_HOTBAR` and `HUD_PHASE_POST_HOTBAR`, and leaves health, armor, food, air, mount/vehicle hearts, XP, jump bar, locator bar, the crosshair-style attack indicator, the selected-item name, and the spectator hotbar untouched.
 pub const HUD_SUPPRESS_HOTBAR_SLOTS: u32 = 1u32 << 18u32
+/// `Ui.set_hud_suppress` bit: suppress only the vanilla held-item name above the hotbar (`Hud.extractSelectedItemName`). Its `toolHighlightTimer` keeps ticking in `Hud.tick()`, so clearing the bit shows any remaining fade as usual.
+pub const HUD_SUPPRESS_HELD_ITEM_NAME: u32 = 1u32 << 19u32
+/// `Ui.set_hud_suppress` bit: suppress only the vanilla overlay/actionbar message above the hotbar (`Hud.extractOverlayMessage`). Its `overlayMessageTime` keeps ticking in `Hud.tick()`, and `Ui.client_message_next` still reports `MSG_KIND_ACTIONBAR`.
+pub const HUD_SUPPRESS_OVERLAY_MESSAGE: u32 = 1u32 << 20u32
 /// Bitmask of all supported `Ui.set_hud_suppress` bits.
-pub const HUD_SUPPRESS_VALID_MASK: u32 = HUD_SUPPRESS_DEBUG_TEXT | HUD_SUPPRESS_DEBUG_CROSSHAIR | HUD_SUPPRESS_BOSSBAR | HUD_SUPPRESS_SIDEBAR | HUD_SUPPRESS_TEXTURE_OVERLAY | HUD_SUPPRESS_CROSSHAIR | HUD_SUPPRESS_HOTBAR | HUD_SUPPRESS_ALL_VANILLA | HUD_SUPPRESS_INVENTORY_EFFECTS | HUD_SUPPRESS_HEALTH | HUD_SUPPRESS_ARMOR | HUD_SUPPRESS_FOOD | HUD_SUPPRESS_AIR | HUD_SUPPRESS_VEHICLE_HEALTH | HUD_SUPPRESS_XP | HUD_SUPPRESS_ATTACK_INDICATOR | HUD_SUPPRESS_TITLES | HUD_SUPPRESS_SCREEN | HUD_SUPPRESS_HOTBAR_SLOTS
+pub const HUD_SUPPRESS_VALID_MASK: u32 = HUD_SUPPRESS_DEBUG_TEXT | HUD_SUPPRESS_DEBUG_CROSSHAIR | HUD_SUPPRESS_BOSSBAR | HUD_SUPPRESS_SIDEBAR | HUD_SUPPRESS_TEXTURE_OVERLAY | HUD_SUPPRESS_CROSSHAIR | HUD_SUPPRESS_HOTBAR | HUD_SUPPRESS_ALL_VANILLA | HUD_SUPPRESS_INVENTORY_EFFECTS | HUD_SUPPRESS_HEALTH | HUD_SUPPRESS_ARMOR | HUD_SUPPRESS_FOOD | HUD_SUPPRESS_AIR | HUD_SUPPRESS_VEHICLE_HEALTH | HUD_SUPPRESS_XP | HUD_SUPPRESS_ATTACK_INDICATOR | HUD_SUPPRESS_TITLES | HUD_SUPPRESS_SCREEN | HUD_SUPPRESS_HOTBAR_SLOTS | HUD_SUPPRESS_HELD_ITEM_NAME | HUD_SUPPRESS_OVERLAY_MESSAGE
 
 /// `Ui.set_hud_inset` target: shift vanilla `BossHealthOverlay` downward by `+offset_px`.
 pub const HUD_INSET_BOSSBAR_TOP: u8 = 0u8

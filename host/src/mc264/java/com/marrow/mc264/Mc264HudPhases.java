@@ -1274,6 +1274,16 @@ public final class Mc264HudPhases {
         return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_TITLES) != 0;
     }
 
+    /** {@code HEAD_VETO} on {@code Hud.extractSelectedItemName(GuiGraphicsExtractor)}. */
+    public static boolean shouldSuppressHeldItemName() {
+        return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_HELD_ITEM_NAME) != 0;
+    }
+
+    /** {@code HEAD_VETO} on {@code Hud.extractOverlayMessage(GuiGraphicsExtractor)}. */
+    public static boolean shouldSuppressOverlayMessage() {
+        return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_OVERLAY_MESSAGE) != 0;
+    }
+
     /**
      * Returns {@code true} when {@link HudPhaseCodec#SUPPRESS_SCREEN} is active and a replacement
      * {@code HOOK_HUD_2D} UI can safely draw. Fails open to vanilla when no {@code HOOK_HUD_2D}

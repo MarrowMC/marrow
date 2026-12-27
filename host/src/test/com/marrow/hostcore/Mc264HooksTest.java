@@ -6200,6 +6200,10 @@ public final class Mc264HooksTest {
             "Hud.extractVehicleHealth HEAD_VETO shouldSuppressVehicleHealth");
         check(hasHudHook(hudHooks, "extractTitle", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressTitles"),
             "Hud.extractTitle HEAD_VETO shouldSuppressTitles");
+        check(hasHudHook(hudHooks, "extractSelectedItemName", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressHeldItemName"),
+            "i1731: Hud.extractSelectedItemName HEAD_VETO shouldSuppressHeldItemName");
+        check(hasHudHook(hudHooks, "extractOverlayMessage", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressOverlayMessage"),
+            "i1731: Hud.extractOverlayMessage HEAD_VETO shouldSuppressOverlayMessage");
         check(hasHudHook(Mc264Hooks.hooksFor(Mc264Hooks.CLS_LOADING_OVERLAY, false, false, false),
                 "extractRenderState", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressOverlay"),
             "LoadingOverlay.extractRenderState HEAD_VETO shouldSuppressOverlay");
@@ -6642,6 +6646,26 @@ public final class Mc264HooksTest {
         check(invokesBefore(patched, "extractTitle", dExt,
                 hp + ".shouldSuppressTitles", Mc264Hooks.CLS_HUD + ".getFont"),
             "patched 26.4.1 Hud.extractTitle checks shouldSuppressTitles at HEAD");
+        check(invokesBefore(patched, "extractSelectedItemName", dExt,
+                hp + ".shouldSuppressHeldItemName", "net/minecraft/world/item/ItemStack.isEmpty"),
+            "i1731: patched 26.4.1 Hud.extractSelectedItemName checks shouldSuppressHeldItemName at HEAD");
+        check(invokesBefore(patched, "extractOverlayMessage", dExt,
+                hp + ".shouldSuppressOverlayMessage", Mc264Hooks.CLS_HUD + ".getFont"),
+            "i1731: patched 26.4.1 Hud.extractOverlayMessage checks shouldSuppressOverlayMessage at HEAD");
+        // Verify toolHighlightTimer and overlayMessageTime are never mutated inside extract* (timers live in Hud.tick).
+        for (var mm : ClassFile.of().parse(raw).methods()) {
+            String mn = mm.methodName().stringValue();
+            if (("extractSelectedItemName".equals(mn) || "extractOverlayMessage".equals(mn)) && mm.code().isPresent()) {
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                        && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD) {
+                        String fn = fi.name().stringValue();
+                        check(!"toolHighlightTimer".equals(fn) && !"overlayMessageTime".equals(fn),
+                            "i1731: Hud." + mn + " must not write " + fn);
+                    }
+                }
+            }
+        }
 
         String dArmor = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;IIII)V";
         String dHearts = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;IIIIFIIIZ)V";
