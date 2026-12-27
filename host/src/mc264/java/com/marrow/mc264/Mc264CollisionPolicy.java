@@ -229,6 +229,7 @@ public final class Mc264CollisionPolicy {
         Mc264EntityCarrier.resetRemoteClient();
         Mc264BlockEntityNbt.resetRemoteClient();
         Mc264LargeContainers.clearPendingOpens();
+        Mc264WorldOps.resetRemoteItemDefaults();
     }
 
     static int handleHostCall(Mc264Adapter ad, int op, byte[] in, int inLen, byte[] out, int outCap) {
@@ -1234,6 +1235,7 @@ public final class Mc264CollisionPolicy {
         }
         Mc264DynamicShapes.syncAllToPlayer(player);
         Mc264EnchantRules.syncAllToPlayer(player);
+        Mc264WorldOps.syncItemDefaultsToPlayer(player);
         List<Mc264BlockLifecycle.FlagOverrideSnapshot> fos = Mc264BlockLifecycle.snapshotFlagOverrides();
         for (int i = 0; i < fos.size(); i++) {
             Mc264BlockLifecycle.FlagOverrideSnapshot f = fos.get(i);
@@ -1338,6 +1340,13 @@ public final class Mc264CollisionPolicy {
 
     /** Applies an inbound S2C {@code marrow:block_sync} ({@code MBS1}) frame on a remote client. */
     public static boolean onClientPayload(Mc264Adapter ad, byte[] data) {
+        return onClientPayload(ad, data, null);
+    }
+
+    /** Applies an inbound S2C {@code marrow:block_sync} ({@code MBS1}) frame on a remote client with optional registries. */
+    public static boolean onClientPayload(
+        Mc264Adapter ad, byte[] data, net.minecraft.core.HolderLookup.Provider clientRegistries
+    ) {
         if (data == null || data.length < MBS1_HEADER_BYTES) return false;
         if (HostCallCodec.getLe32(data, 0) != HostCallCodec.MBS1_MAGIC
             || HostCallCodec.getLe16(data, 4) != HostCallCodec.MBS1_VERSION) {
@@ -1505,6 +1514,9 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_OPEN_LARGE_MENU -> {
                 return Mc264LargeContainers.onClientOpenFrame(data);
+            }
+            case HostCallCodec.MBS1_ITEM_DEFAULTS_SET -> {
+                return Mc264WorldOps.applyRemoteItemDefaultsFrame(ad, data, clientRegistries);
             }
             default -> {
                 return false;

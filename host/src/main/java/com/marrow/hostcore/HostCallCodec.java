@@ -1168,6 +1168,20 @@ public final class HostCallCodec {
     public static final int MBS1_ENCHANT_FRAME_RESET_FIRST = 1 << 0;
     /** Bitmask of valid {@code MBS1_ENCHANT_*_SET} frame flags. */
     public static final int MBS1_ENCHANT_FRAME_FLAGS_MASK = MBS1_ENCHANT_FRAME_RESET_FIRST;
+    /** Batched S2C {@code WorldWrite.item_set_default_components} overrides ({@code 12 B} header + {@code count * 20 B}). */
+    public static final int MBS1_ITEM_DEFAULTS_SET = 13;
+    /** Fixed header byte size of {@link #MBS1_ITEM_DEFAULTS_SET}. */
+    public static final int MBS1_ITEM_DEFAULTS_HDR_BYTES = 12;
+    /** Fixed record byte size of {@link #MBS1_ITEM_DEFAULTS_SET}. */
+    public static final int MBS1_ITEM_DEFAULTS_REC_BYTES = 20;
+    /** Maximum records per {@link #MBS1_ITEM_DEFAULTS_SET} frame. */
+    public static final int MBS1_ITEM_DEFAULTS_SYNC_CHUNK = 1024;
+    /** Maximum tracked item default-component overrides (server and remote client). */
+    public static final int MBS1_ITEM_DEFAULTS_MAX_ITEMS = 16_384;
+    /** {@link #MBS1_ITEM_DEFAULTS_SET} frame flag: restore and clear existing remote overrides before applying. */
+    public static final int MBS1_ITEM_DEFAULTS_FLAG_RESET_FIRST = 1 << 0;
+    /** Bitmask of valid {@link #MBS1_ITEM_DEFAULTS_SET} frame flags. */
+    public static final int MBS1_ITEM_DEFAULTS_FLAGS_MASK = MBS1_ITEM_DEFAULTS_FLAG_RESET_FIRST;
 
     /** Returns {@code true} when {@code channel} is the reserved {@link #CHANNEL_BLOCK_SYNC} channel. */
     public static boolean isReservedChannel(String channel) {

@@ -4,7 +4,13 @@ import com.google.gson.JsonElement;
 import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostAbi;
+import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
+import java.lang.invoke.VarHandle;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.function.LongFunction;
 import com.marrow.hostcore.PlayerOpsCodec;
 import com.marrow.hostcore.WorldMetaCodec;
 import com.marrow.hostcore.Xxh64;
@@ -139,9 +145,88 @@ public final class Mc264WorldOps {
     private static final ThreadLocal<CraftContext> ACTIVE_CRAFT = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> SUPPRESS_MARROW_CRAFT_DISPATCH = new ThreadLocal<>();
 
+    /** Merged {@code WorldWrite.item_set_default_components} state for one item (synced via {@code MBS1_ITEM_DEFAULTS_SET}). */
+    record ItemDefaultOverride(
+        long itemHash,
+        int mask,
+        int maxStack,
+        int nutrition,
+        float saturation,
+        boolean canAlwaysEat
+    ) {
+        ItemDefaultOverride {
+            if (saturation == 0.0f) saturation = 0.0f;
+        }
+
+        /** Merges a validated delta onto {@code prev}, returning {@code null} when all overrides are cleared. */
+        static ItemDefaultOverride merge(
+            ItemDefaultOverride prev,
+            long itemHash,
+            int mask,
+            int maxStack,
+            int nutrition,
+            float saturation,
+            boolean canAlwaysEat
+        ) {
+            if (mask == 0) {
+                return null;
+            }
+            int nextMask = prev != null ? prev.mask : 0;
+            int nextStack = prev != null ? prev.maxStack : 0;
+            int nextNutr = prev != null ? prev.nutrition : 0;
+            float nextSat = prev != null ? prev.saturation : 0.0f;
+            boolean nextAlways = prev != null && prev.canAlwaysEat;
+            if ((mask & PlayerOpsCodec.ITEM_DEFAULT_CLEAR_EQUIPPABLE) != 0) {
+                nextMask = (nextMask & ~PlayerOpsCodec.ITEM_DEFAULT_RESTORE_EQUIPPABLE)
+                    | PlayerOpsCodec.ITEM_DEFAULT_CLEAR_EQUIPPABLE;
+            } else if ((mask & PlayerOpsCodec.ITEM_DEFAULT_RESTORE_EQUIPPABLE) != 0) {
+                nextMask &= ~(PlayerOpsCodec.ITEM_DEFAULT_CLEAR_EQUIPPABLE
+                    | PlayerOpsCodec.ITEM_DEFAULT_RESTORE_EQUIPPABLE);
+            }
+            if ((mask & PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE) != 0) {
+                nextMask = (nextMask & ~PlayerOpsCodec.ITEM_DEFAULT_CLEAR_FIRE_IMMUNE)
+                    | PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE;
+            } else if ((mask & PlayerOpsCodec.ITEM_DEFAULT_CLEAR_FIRE_IMMUNE) != 0) {
+                nextMask = (nextMask & ~PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE)
+                    | PlayerOpsCodec.ITEM_DEFAULT_CLEAR_FIRE_IMMUNE;
+            }
+            if ((mask & PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK) != 0) {
+                nextMask |= PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK;
+                nextStack = maxStack;
+            }
+            if ((mask & PlayerOpsCodec.ITEM_DEFAULT_FOOD) != 0) {
+                nextMask |= PlayerOpsCodec.ITEM_DEFAULT_FOOD;
+                nextNutr = nutrition;
+                nextSat = saturation == 0.0f ? 0.0f : saturation;
+                nextAlways = canAlwaysEat;
+            }
+            if (nextMask == 0) {
+                return null;
+            }
+            if ((nextMask & PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK) == 0) nextStack = 0;
+            if ((nextMask & PlayerOpsCodec.ITEM_DEFAULT_FOOD) == 0) {
+                nextNutr = 0;
+                nextSat = 0.0f;
+                nextAlways = false;
+            }
+            return new ItemDefaultOverride(itemHash, nextMask, nextStack, nextNutr, nextSat, nextAlways);
+        }
+    }
+
     private static final Object OVERRIDE_LOCK = new Object();
+    // Server-owned item default-component snapshots and merged S2C sync state (guarded by OVERRIDE_LOCK).
     private static final Map<Item, DataComponentMap> ORIGINAL_ITEM_COMPONENTS = new IdentityHashMap<>();
     private static final Map<Integer, Set<Item>> SNBT_ITEMS_BY_SLOT = new java.util.HashMap<>();
+    private static final LinkedHashMap<Long, ItemDefaultOverride> SERVER_ITEM_DEFAULTS = new LinkedHashMap<>();
+    private static final LinkedHashSet<Long> DIRTY_ITEM_DEFAULTS = new LinkedHashSet<>();
+    private static boolean dirtyItemDefaultsFull;
+    private static volatile boolean itemDefaultsSyncDirty;
+    private static volatile boolean hasServerItemDefaults;
+    // Strictly separate remote-client S2C-mirrored overrides so disconnect/inbound packets never
+    // touch an integrated server's shared BuiltInRegistries.ITEM overrides.
+    private static final Map<Item, DataComponentMap> REMOTE_ORIGINAL_ITEM_COMPONENTS = new IdentityHashMap<>();
+    private static final HashMap<Long, ItemDefaultOverride> REMOTE_ITEM_DEFAULTS = new HashMap<>();
+    private static volatile boolean pendingRemoteFireTag;
     private static final Set<Item> MODIFIED_RUNTIME_ITEMS = ConcurrentHashMap.newKeySet();
     private static final Set<MarrowBlock> MODIFIED_SHAPE_BLOCKS = ConcurrentHashMap.newKeySet();
 
@@ -489,11 +574,14 @@ public final class Mc264WorldOps {
     static void resetAll() {
         Mc264CropQueryOps.reset();
         synchronized (OVERRIDE_LOCK) {
+            restoreRemoteItemDefaultsLocked();
+            boolean restored = false;
             for (Map.Entry<Item, DataComponentMap> e : ORIGINAL_ITEM_COMPONENTS.entrySet()) {
                 try {
                     Holder.Reference<Item> ref = itemHolder(e.getKey());
                     if (ref != null && ref.isBound()) {
                         ref.bindComponents(e.getValue());
+                        restored = true;
                     }
                 } catch (RuntimeException ignored) {
                     // Best-effort restore during shutdown/unload.
@@ -501,6 +589,14 @@ public final class Mc264WorldOps {
             }
             ORIGINAL_ITEM_COMPONENTS.clear();
             SNBT_ITEMS_BY_SLOT.clear();
+            SERVER_ITEM_DEFAULTS.clear();
+            DIRTY_ITEM_DEFAULTS.clear();
+            dirtyItemDefaultsFull = false;
+            itemDefaultsSyncDirty = false;
+            hasServerItemDefaults = false;
+            if (restored) {
+                VarHandle.fullFence();
+            }
         }
         for (Item item : MODIFIED_RUNTIME_ITEMS) {
             if (item instanceof MarrowItem mi) {
@@ -955,8 +1051,21 @@ public final class Mc264WorldOps {
             out[0] = 0;
             return 1;
         }
+        if (mask != 0) {
+            synchronized (OVERRIDE_LOCK) {
+                if (!SERVER_ITEM_DEFAULTS.containsKey(Long.valueOf(itemHash))
+                    && SERVER_ITEM_DEFAULTS.size() >= HostCallCodec.MBS1_ITEM_DEFAULTS_MAX_ITEMS) {
+                    out[0] = 0;
+                    return 1;
+                }
+            }
+        }
         HolderLookup.Provider regs = srv != null ? srv.registryAccess() : null;
-        out[0] = (byte) (applyItemDefaultComponents(item, mask, maxStack, nutrition, saturation, alwaysEat != 0, regs) ? 1 : 0);
+        boolean ok = applyItemDefaultComponents(item, mask, maxStack, nutrition, saturation, alwaysEat != 0, regs);
+        if (ok) {
+            recordServerItemDefault(itemHash, mask, maxStack, nutrition, saturation, alwaysEat != 0);
+        }
+        out[0] = (byte) (ok ? 1 : 0);
         return 1;
     }
 
@@ -1052,8 +1161,452 @@ public final class Mc264WorldOps {
                     } catch (RuntimeException ignored) {
                         // Best-effort restore on mod unload/quarantine.
                     }
+                    clearServerItemDefaultForItemLocked(item);
                 }
             }
+        }
+    }
+
+    // ---- S2C sync for item_set_default_components (MBS1_ITEM_DEFAULTS_SET) ----
+
+    private static void clearServerItemDefaultForItemLocked(Item item) {
+        if (SERVER_ITEM_DEFAULTS.isEmpty() || item == null) return;
+        Identifier key = BuiltInRegistries.ITEM.getKey(item);
+        if (key == null) return;
+        long h = Xxh64.hash(key.toString());
+        if (h != 0L && SERVER_ITEM_DEFAULTS.remove(Long.valueOf(h)) != null) {
+            hasServerItemDefaults = !SERVER_ITEM_DEFAULTS.isEmpty();
+            markItemDefaultDirtyLocked(h);
+        }
+    }
+
+    private static void markItemDefaultDirtyLocked(long itemHash) {
+        if (!dirtyItemDefaultsFull) {
+            if (DIRTY_ITEM_DEFAULTS.size() >= HostCallCodec.MBS1_ITEM_DEFAULTS_MAX_ITEMS) {
+                DIRTY_ITEM_DEFAULTS.clear();
+                dirtyItemDefaultsFull = true;
+            } else {
+                DIRTY_ITEM_DEFAULTS.add(Long.valueOf(itemHash));
+            }
+        }
+        itemDefaultsSyncDirty = true;
+    }
+
+    /** Records a merged server-side override and queues it for coalesced end-of-tick S2C broadcast. */
+    static void recordServerItemDefault(
+        long itemHash, int mask, int maxStack, int nutrition, float saturation, boolean canAlwaysEat
+    ) {
+        if (itemHash == 0L || !isValidItemDefaultMask(mask)) return;
+        Long key = Long.valueOf(itemHash);
+        synchronized (OVERRIDE_LOCK) {
+            ItemDefaultOverride prev = SERVER_ITEM_DEFAULTS.get(key);
+            ItemDefaultOverride next = ItemDefaultOverride.merge(
+                prev, itemHash, mask, maxStack, nutrition, saturation, canAlwaysEat);
+            if (java.util.Objects.equals(prev, next)) {
+                return;
+            }
+            if (next == null) {
+                SERVER_ITEM_DEFAULTS.remove(key);
+            } else if (prev != null || SERVER_ITEM_DEFAULTS.size() < HostCallCodec.MBS1_ITEM_DEFAULTS_MAX_ITEMS) {
+                SERVER_ITEM_DEFAULTS.put(key, next);
+            } else {
+                return;
+            }
+            hasServerItemDefaults = !SERVER_ITEM_DEFAULTS.isEmpty();
+            markItemDefaultDirtyLocked(itemHash);
+        }
+    }
+
+    static int serverItemDefaultCount() {
+        synchronized (OVERRIDE_LOCK) { return SERVER_ITEM_DEFAULTS.size(); }
+    }
+
+    static int remoteItemDefaultCount() {
+        synchronized (OVERRIDE_LOCK) { return REMOTE_ITEM_DEFAULTS.size(); }
+    }
+
+    static int remoteModifiedItemCount() {
+        synchronized (OVERRIDE_LOCK) { return REMOTE_ORIGINAL_ITEM_COMPONENTS.size(); }
+    }
+
+    static boolean hasPendingRemoteFireTag() {
+        return pendingRemoteFireTag;
+    }
+
+    /** Flushes coalesced {@code item_set_default_components} deltas to remote players once per server tick. */
+    static void onServerTickAfter(Mc264Adapter ad, MinecraftServer srv) {
+        if (!itemDefaultsSyncDirty) return;
+        if (ad == null || srv == null || !srv.isSameThread()) return;
+        if (!Mc264CollisionPolicy.hasRemotePlayers(ad, srv)) {
+            synchronized (OVERRIDE_LOCK) {
+                DIRTY_ITEM_DEFAULTS.clear();
+                dirtyItemDefaultsFull = false;
+                itemDefaultsSyncDirty = false;
+            }
+            return;
+        }
+        List<byte[]> frames = drainPendingItemDefaultFrames();
+        if (frames.isEmpty()) return;
+        for (int i = 0; i < frames.size(); i++) {
+            Mc264CollisionPolicy.broadcastToRemote(ad, srv, frames.get(i));
+        }
+        // Re-send open/inventory menu contents so existing client ItemStacks pick up the new prototype.
+        boolean dedicated = ad.runtime().isDedicatedServer();
+        for (ServerPlayer sp : srv.getPlayerList().getPlayers()) {
+            if (sp == null || sp.connection == null) continue;
+            if (!dedicated && srv.isSingleplayerOwner(sp.nameAndId())) continue;
+            if (sp.inventoryMenu != null) {
+                sp.inventoryMenu.sendAllDataToRemote();
+            }
+            if (sp.containerMenu != null && sp.containerMenu != sp.inventoryMenu) {
+                sp.containerMenu.sendAllDataToRemote();
+            }
+        }
+    }
+
+    /** Sends all active {@code item_set_default_components} overrides to a newly joined remote {@code player}. */
+    static void syncItemDefaultsToPlayer(ServerPlayer player) {
+        if (player == null || player.connection == null || !hasServerItemDefaults) return;
+        List<byte[]> frames = encodeItemDefaultsSnapshotFrames();
+        if (frames.isEmpty()) return;
+        for (int i = 0; i < frames.size(); i++) {
+            Mc264CollisionPolicy.sendOne(player, frames.get(i));
+        }
+        // PlayerList.placeNewPlayer sends initial inventory contents before the tail onPlayerJoin hook;
+        // resend after MBS1_ITEM_DEFAULTS_SET so already-held stacks are decoded with the updated prototype.
+        if (player.inventoryMenu != null) {
+            player.inventoryMenu.sendAllDataToRemote();
+        }
+    }
+
+    /** Encodes all active server overrides into chunked {@link HostCallCodec#MBS1_ITEM_DEFAULTS_SET} frames. */
+    static List<byte[]> encodeItemDefaultsSnapshotFrames() {
+        synchronized (OVERRIDE_LOCK) {
+            if (SERVER_ITEM_DEFAULTS.isEmpty()) {
+                return List.of();
+            }
+            ArrayList<byte[]> out = new ArrayList<>();
+            appendItemDefaultSnapshotLocked(out, true);
+            return out;
+        }
+    }
+
+    /** Drains and encodes coalesced dirty server overrides into bounded {@code MBS1} frames. */
+    static List<byte[]> drainPendingItemDefaultFrames() {
+        synchronized (OVERRIDE_LOCK) {
+            if (!itemDefaultsSyncDirty) return List.of();
+            ArrayList<byte[]> out = new ArrayList<>();
+            if (dirtyItemDefaultsFull) {
+                appendItemDefaultSnapshotLocked(out, true);
+            } else if (!DIRTY_ITEM_DEFAULTS.isEmpty()) {
+                ItemDefaultOverride[] recs = new ItemDefaultOverride[DIRTY_ITEM_DEFAULTS.size()];
+                int i = 0;
+                for (Long h : DIRTY_ITEM_DEFAULTS) {
+                    ItemDefaultOverride cur = SERVER_ITEM_DEFAULTS.get(h);
+                    recs[i++] = cur != null ? cur : new ItemDefaultOverride(h.longValue(), 0, 0, 0, 0.0f, false);
+                }
+                appendItemDefaultChunks(out, recs, false);
+            }
+            DIRTY_ITEM_DEFAULTS.clear();
+            dirtyItemDefaultsFull = false;
+            itemDefaultsSyncDirty = false;
+            return out;
+        }
+    }
+
+    private static void appendItemDefaultSnapshotLocked(ArrayList<byte[]> out, boolean resetFirst) {
+        int n = SERVER_ITEM_DEFAULTS.size();
+        if (n == 0) {
+            if (resetFirst) {
+                out.add(encodeItemDefaultsFrame(new ItemDefaultOverride[0], 0, 0, true));
+            }
+            return;
+        }
+        ItemDefaultOverride[] recs = SERVER_ITEM_DEFAULTS.values().toArray(new ItemDefaultOverride[0]);
+        appendItemDefaultChunks(out, recs, resetFirst);
+    }
+
+    private static void appendItemDefaultChunks(ArrayList<byte[]> out, ItemDefaultOverride[] recs, boolean resetFirst) {
+        int chunk = HostCallCodec.MBS1_ITEM_DEFAULTS_SYNC_CHUNK;
+        for (int off = 0; off < recs.length; off += chunk) {
+            int len = Math.min(chunk, recs.length - off);
+            out.add(encodeItemDefaultsFrame(recs, off, len, resetFirst && off == 0));
+        }
+    }
+
+    static byte[] encodeItemDefaultsFrame(ItemDefaultOverride[] recs, int off, int len, boolean resetFirst) {
+        int hdr = HostCallCodec.MBS1_ITEM_DEFAULTS_HDR_BYTES;
+        int stride = HostCallCodec.MBS1_ITEM_DEFAULTS_REC_BYTES;
+        byte[] b = new byte[hdr + len * stride];
+        HostCallCodec.putLe32(b, 0, HostCallCodec.MBS1_MAGIC);
+        HostCallCodec.putLe16(b, 4, HostCallCodec.MBS1_VERSION);
+        HostCallCodec.putLe16(b, 6, HostCallCodec.MBS1_ITEM_DEFAULTS_SET);
+        HostCallCodec.putLe16(b, 8, len);
+        HostCallCodec.putLe16(b, 10, resetFirst ? HostCallCodec.MBS1_ITEM_DEFAULTS_FLAG_RESET_FIRST : 0);
+        for (int i = 0; i < len; i++) {
+            ItemDefaultOverride r = recs[off + i];
+            int at = hdr + i * stride;
+            boolean hasStack = (r.mask() & PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK) != 0;
+            boolean hasFood = (r.mask() & PlayerOpsCodec.ITEM_DEFAULT_FOOD) != 0;
+            HostCallCodec.putLe64(b, at, r.itemHash());
+            HostCallCodec.putLe32(b, at + 8, hasFood ? r.nutrition() : 0);
+            HostCallCodec.putLe32(b, at + 12, hasFood ? Float.floatToRawIntBits(r.saturation() == 0.0f ? 0.0f : r.saturation()) : 0);
+            b[at + 16] = (byte) r.mask();
+            b[at + 17] = (byte) (hasStack ? r.maxStack() : 0);
+            b[at + 18] = (byte) (hasFood && r.canAlwaysEat() ? 1 : 0);
+            b[at + 19] = 0;
+        }
+        return b;
+    }
+
+    /** Strictly validates an {@link HostCallCodec#MBS1_ITEM_DEFAULTS_SET} frame without touching Minecraft registries. */
+    static boolean isValidItemDefaultsFrame(byte[] data) {
+        int hdr = HostCallCodec.MBS1_ITEM_DEFAULTS_HDR_BYTES;
+        int stride = HostCallCodec.MBS1_ITEM_DEFAULTS_REC_BYTES;
+        if (data == null || data.length < hdr) return false;
+        if (HostCallCodec.getLe32(data, 0) != HostCallCodec.MBS1_MAGIC
+            || HostCallCodec.getLe16(data, 4) != HostCallCodec.MBS1_VERSION
+            || HostCallCodec.getLe16(data, 6) != HostCallCodec.MBS1_ITEM_DEFAULTS_SET) {
+            return false;
+        }
+        int count = HostCallCodec.getLe16(data, 8);
+        int frameFlags = HostCallCodec.getLe16(data, 10);
+        if ((frameFlags & ~HostCallCodec.MBS1_ITEM_DEFAULTS_FLAGS_MASK) != 0) return false;
+        boolean resetFirst = (frameFlags & HostCallCodec.MBS1_ITEM_DEFAULTS_FLAG_RESET_FIRST) != 0;
+        if (count > HostCallCodec.MBS1_ITEM_DEFAULTS_SYNC_CHUNK
+            || (count == 0 && !resetFirst)
+            || data.length != hdr + count * stride) {
+            return false;
+        }
+        for (int i = 0; i < count; i++) {
+            int at = hdr + i * stride;
+            long itemHash = HostCallCodec.getLe64(data, at);
+            int nutrition = HostCallCodec.getLe32(data, at + 8);
+            int satBits = HostCallCodec.getLe32(data, at + 12);
+            int mask = data[at + 16] & 0xFF;
+            int maxStack = data[at + 17] & 0xFF;
+            int alwaysEat = data[at + 18] & 0xFF;
+            int pad = data[at + 19] & 0xFF;
+            if (itemHash == 0L || pad != 0 || !isValidItemDefaultMask(mask) || alwaysEat > 1) {
+                return false;
+            }
+            if ((mask & PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK) != 0) {
+                if (maxStack < 1 || maxStack > PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK_CAP) return false;
+            } else if (maxStack != 0) {
+                return false;
+            }
+            if ((mask & PlayerOpsCodec.ITEM_DEFAULT_FOOD) != 0) {
+                float sat = Float.intBitsToFloat(satBits);
+                if (nutrition < 0 || nutrition > PlayerOpsCodec.ITEM_DEFAULT_MAX_NUTRITION
+                    || !Float.isFinite(sat) || sat < 0.0f || sat > PlayerOpsCodec.ITEM_DEFAULT_MAX_SATURATION) {
+                    return false;
+                }
+            } else if (nutrition != 0 || satBits != 0 || alwaysEat != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Atomically validates and applies an inbound {@link HostCallCodec#MBS1_ITEM_DEFAULTS_SET} frame on a remote client. */
+    static boolean applyRemoteItemDefaultsFrame(Mc264Adapter ad, byte[] data, HolderLookup.Provider registries) {
+        if (ad != null && (ad.server() != null || ad.runtime().isDedicatedServer())) {
+            return false;
+        }
+        HolderLookup.Provider regs = registries != null
+            ? registries
+            : (ad != null ? ad.resolveLiveRegistryAccess() : null);
+        return applyRemoteItemDefaultsFrame(data, ad != null ? ad::resolveItemByHash : null, regs);
+    }
+
+    static boolean applyRemoteItemDefaultsFrame(
+        byte[] data, LongFunction<Item> itemResolver, HolderLookup.Provider registries
+    ) {
+        if (!isValidItemDefaultsFrame(data)) {
+            return false;
+        }
+        int hdr = HostCallCodec.MBS1_ITEM_DEFAULTS_HDR_BYTES;
+        int stride = HostCallCodec.MBS1_ITEM_DEFAULTS_REC_BYTES;
+        int count = HostCallCodec.getLe16(data, 8);
+        boolean resetFirst = (HostCallCodec.getLe16(data, 10) & HostCallCodec.MBS1_ITEM_DEFAULTS_FLAG_RESET_FIRST) != 0;
+        synchronized (OVERRIDE_LOCK) {
+            if (!resetFirst && REMOTE_ITEM_DEFAULTS.size() + count > HostCallCodec.MBS1_ITEM_DEFAULTS_MAX_ITEMS) {
+                HashMap<Long, Boolean> staged = new HashMap<>(REMOTE_ITEM_DEFAULTS.size() + count);
+                for (Long k : REMOTE_ITEM_DEFAULTS.keySet()) staged.put(k, Boolean.TRUE);
+                for (int i = 0; i < count; i++) {
+                    int at = hdr + i * stride;
+                    Long k = Long.valueOf(HostCallCodec.getLe64(data, at));
+                    int mask = data[at + 16] & 0xFF;
+                    if (mask == 0) staged.remove(k);
+                    else staged.put(k, Boolean.TRUE);
+                }
+                if (staged.size() > HostCallCodec.MBS1_ITEM_DEFAULTS_MAX_ITEMS) {
+                    return false;
+                }
+            }
+            if (resetFirst) {
+                restoreRemoteItemDefaultsLocked();
+            }
+            boolean mutated = false;
+            DamageResistant cachedFireRes = null;
+            boolean fireResChecked = false;
+            for (int i = 0; i < count; i++) {
+                int at = hdr + i * stride;
+                long itemHash = HostCallCodec.getLe64(data, at);
+                int nutrition = HostCallCodec.getLe32(data, at + 8);
+                float saturation = Float.intBitsToFloat(HostCallCodec.getLe32(data, at + 12));
+                int mask = data[at + 16] & 0xFF;
+                int maxStack = data[at + 17] & 0xFF;
+                boolean alwaysEat = (data[at + 18] & 0xFF) != 0;
+                Long key = Long.valueOf(itemHash);
+                Item item = itemResolver != null ? itemResolver.apply(itemHash) : null;
+                if (mask == 0) {
+                    REMOTE_ITEM_DEFAULTS.remove(key);
+                    if (item != null && restoreSingleRemoteItemLocked(item)) {
+                        mutated = true;
+                    }
+                    continue;
+                }
+                ItemDefaultOverride ov = new ItemDefaultOverride(itemHash, mask, maxStack, nutrition, saturation, alwaysEat);
+                REMOTE_ITEM_DEFAULTS.put(key, ov);
+                if (item == null || item == Items.AIR) {
+                    continue;
+                }
+                if ((mask & PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE) != 0 && !fireResChecked) {
+                    cachedFireRes = resolveFireResistant(registries);
+                    fireResChecked = true;
+                }
+                if (bindRemoteItemDefaultLocked(item, ov, cachedFireRes)) {
+                    mutated = true;
+                }
+            }
+            if (mutated) {
+                VarHandle.fullFence();
+            }
+            return true;
+        }
+    }
+
+    private static DamageResistant resolveFireResistant(HolderLookup.Provider registries) {
+        if (registries == null) return null;
+        Optional<? extends HolderLookup.RegistryLookup<DamageType>> dtLookup = registries.lookup(Registries.DAMAGE_TYPE);
+        if (dtLookup.isEmpty()) return null;
+        Optional<HolderSet.Named<DamageType>> fireTag = dtLookup.get().get(DamageTypeTags.IS_FIRE);
+        return fireTag.isPresent() ? new DamageResistant(fireTag.get()) : null;
+    }
+
+    private static boolean bindRemoteItemDefaultLocked(Item item, ItemDefaultOverride ov, DamageResistant fireRes) {
+        // Never overwrite an integrated server's own override on the shared JVM registry.
+        if (ORIGINAL_ITEM_COMPONENTS.containsKey(item)) {
+            return false;
+        }
+        Holder.Reference<Item> ref = itemHolder(item);
+        if (ref == null || !ref.isBound() || !ref.areComponentsBound()) {
+            return false;
+        }
+        DataComponentMap orig = REMOTE_ORIGINAL_ITEM_COMPONENTS.get(item);
+        DataComponentMap base = orig != null ? orig : ref.components();
+        int mask = ov.mask();
+        if ((mask & PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK) != 0
+            && ov.maxStack() > 1 && base.has(DataComponents.MAX_DAMAGE)) {
+            return false;
+        }
+        DataComponentMap.Builder b = DataComponentMap.builder().addAll(base);
+        if ((mask & PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK) != 0) {
+            b.set(DataComponents.MAX_STACK_SIZE, Integer.valueOf(ov.maxStack()));
+        }
+        if ((mask & PlayerOpsCodec.ITEM_DEFAULT_FOOD) != 0) {
+            b.set(DataComponents.FOOD, new FoodProperties(ov.nutrition(), ov.saturation(), ov.canAlwaysEat()));
+        }
+        if ((mask & PlayerOpsCodec.ITEM_DEFAULT_CLEAR_EQUIPPABLE) != 0) {
+            b.set(DataComponents.EQUIPPABLE, null);
+        }
+        if ((mask & PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE) != 0) {
+            if (fireRes != null) {
+                b.set(DataComponents.DAMAGE_RESISTANT, fireRes);
+            } else {
+                pendingRemoteFireTag = true;
+            }
+        } else if ((mask & PlayerOpsCodec.ITEM_DEFAULT_CLEAR_FIRE_IMMUNE) != 0) {
+            b.set(DataComponents.DAMAGE_RESISTANT, null);
+        }
+        if (orig == null) {
+            REMOTE_ORIGINAL_ITEM_COMPONENTS.put(item, base);
+        }
+        ref.bindComponents(b.build());
+        return true;
+    }
+
+    private static boolean restoreSingleRemoteItemLocked(Item item) {
+        DataComponentMap orig = REMOTE_ORIGINAL_ITEM_COMPONENTS.remove(item);
+        if (orig == null) return false;
+        try {
+            Holder.Reference<Item> ref = itemHolder(item);
+            if (ref != null && ref.isBound()) {
+                ref.bindComponents(orig);
+                return true;
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort restore on remote delta/disconnect.
+        }
+        return false;
+    }
+
+    /** Re-applies deferred remote {@code ITEM_DEFAULT_FIRE_IMMUNE} overrides once client tags are bound. */
+    static void reapplyPendingRemoteItemDefaults(Mc264Adapter ad) {
+        if (!pendingRemoteFireTag || ad == null || ad.server() != null || ad.runtime().isDedicatedServer()) {
+            return;
+        }
+        reapplyPendingRemoteItemDefaults(ad::resolveItemByHash, ad.resolveLiveRegistryAccess());
+    }
+
+    static void reapplyPendingRemoteItemDefaults(LongFunction<Item> itemResolver, HolderLookup.Provider registries) {
+        if (!pendingRemoteFireTag || itemResolver == null) return;
+        DamageResistant fireRes = resolveFireResistant(registries);
+        if (fireRes == null) return;
+        synchronized (OVERRIDE_LOCK) {
+            boolean mutated = false;
+            pendingRemoteFireTag = false;
+            for (ItemDefaultOverride ov : REMOTE_ITEM_DEFAULTS.values()) {
+                if ((ov.mask() & PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE) == 0) continue;
+                Item item = itemResolver.apply(ov.itemHash());
+                if (item != null && item != Items.AIR && bindRemoteItemDefaultLocked(item, ov, fireRes)) {
+                    mutated = true;
+                }
+            }
+            if (mutated) {
+                VarHandle.fullFence();
+            }
+        }
+    }
+
+    /** Restores only remote-client S2C-mirrored item default components (disconnect, world leave, rollback). */
+    public static void resetRemoteItemDefaults() {
+        synchronized (OVERRIDE_LOCK) {
+            restoreRemoteItemDefaultsLocked();
+        }
+    }
+
+    private static void restoreRemoteItemDefaultsLocked() {
+        boolean restored = false;
+        if (!REMOTE_ORIGINAL_ITEM_COMPONENTS.isEmpty()) {
+            for (Map.Entry<Item, DataComponentMap> e : REMOTE_ORIGINAL_ITEM_COMPONENTS.entrySet()) {
+                try {
+                    Holder.Reference<Item> ref = itemHolder(e.getKey());
+                    if (ref != null && ref.isBound()) {
+                        ref.bindComponents(e.getValue());
+                        restored = true;
+                    }
+                } catch (RuntimeException ignored) {
+                    // Best-effort restore on disconnect/rollback/shutdown.
+                }
+            }
+            REMOTE_ORIGINAL_ITEM_COMPONENTS.clear();
+        }
+        REMOTE_ITEM_DEFAULTS.clear();
+        pendingRemoteFireTag = false;
+        if (restored) {
+            VarHandle.fullFence();
         }
     }
 
@@ -1101,6 +1654,7 @@ public final class Mc264WorldOps {
                 DataComponentMap orig = ORIGINAL_ITEM_COMPONENTS.remove(item);
                 if (orig != null) {
                     ref.bindComponents(orig);
+                    clearServerItemDefaultForItemLocked(item);
                 }
                 Set<Item> owned = SNBT_ITEMS_BY_SLOT.get(Integer.valueOf(modSlot));
                 if (owned != null) {

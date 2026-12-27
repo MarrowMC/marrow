@@ -627,6 +627,7 @@ public final class Mc264RegistrySwap {
         rollbackRegistryToVanilla(primary, BuiltInRegistries.BLOCK, snap.block());
         runRollbackStep(primary,
             () -> requireIdMapperReset(Block.BLOCK_STATE_REGISTRY).marrow$truncate(snap.blockStateCount()));
+        runRollbackStep(primary, Mc264WorldOps::resetRemoteItemDefaults);
         rollbackRegistryToVanilla(primary, BuiltInRegistries.ITEM, snap.item());
         runRollbackStep(primary,
             () -> requireListReset(BuiltInRegistries.DATA_COMPONENT_INITIALIZERS)
@@ -684,6 +685,7 @@ public final class Mc264RegistrySwap {
     private static void revertSharedToVanilla(VanillaSnapshot snap) {
         Item.BY_BLOCK.keySet().retainAll(snap.byBlockKeys());
         revertAndUnfreeze(BuiltInRegistries.BLOCK, snap.block());
+        Mc264WorldOps.resetRemoteItemDefaults();
         revertAndUnfreeze(BuiltInRegistries.ITEM, snap.item());
         revertAndUnfreeze(BuiltInRegistries.ENTITY_TYPE, snap.entityType());
         Mc264FlowerPots.revertToVanilla();

@@ -6749,9 +6749,13 @@ pub shareable service WorldWrite {
     /// callback, or if invalid.
     fn item_crafted_set_meta(meta_id: u32) -> bool
     /// Reversibly overrides default `MAX_STACK_SIZE` (`ITEM_DEFAULT_MAX_STACK`, `1..=99`, rejected on
-    /// damageable items when `> 1`) and/or `FOOD` (`ITEM_DEFAULT_FOOD`, where `saturation` is total
-    /// saturation restored, i.e. `nutrition * modifier * 2.0`) on any registered item. Pass `mask = 0` to
-    /// restore the captured original defaults; all overrides are also restored on server stop.
+    /// damageable items when `> 1`), `FOOD` (`ITEM_DEFAULT_FOOD`, where `saturation` is total
+    /// saturation restored, i.e. `nutrition * modifier * 2.0`), `EQUIPPABLE`
+    /// (`ITEM_DEFAULT_CLEAR_EQUIPPABLE` / `ITEM_DEFAULT_RESTORE_EQUIPPABLE`), and/or `DAMAGE_RESISTANT`
+    /// (`ITEM_DEFAULT_FIRE_IMMUNE` / `ITEM_DEFAULT_CLEAR_FIRE_IMMUNE`) on any registered item (up to
+    /// `16384` items). Active overrides sync to connected remote Marrow clients on join and (coalesced
+    /// once per server tick) on change over `marrow:block_sync`, skipping the singleplayer host, and
+    /// restore on `mask = 0`, disconnect, world leave, pack-swap rollback, and server stop.
     fn item_set_default_components(item_hash: u64, mask: u8, max_stack_size: u8, nutrition: i32, saturation: f32, can_always_eat: bool) -> bool
     /// Sets (up to `BLOCK_SHAPE_MAX_BOXES` north-oriented boxes, auto-rotated for horizontal `facing`) or
     /// clears (empty `boxes`) a runtime `VoxelShape` override on a Marrow block. Restored on server stop.
@@ -6944,7 +6948,9 @@ pub shareable service WorldWrite {
     /// Rebinds only the item holder's default map, so updates and restores apply only to newly created
     /// or reloaded `ItemStack`s. Existing in-memory `ItemStack`s (such as stacks already in an online
     /// player's inventory) keep the `PatchedDataComponentMap` prototype captured at construction until
-    /// reconstructed or reloaded.
+    /// reconstructed or reloaded. Unlike `item_set_default_components`, arbitrary SNBT patches apply
+    /// only in the server process and are not synced to remote clients (passing `""` also clears any
+    /// synced `item_set_default_components` override for `item_hash`).
     fn item_set_default_components_snbt(item_hash: u64, snbt: str) -> bool
     /// Triggers a normal Minecraft explosion at `(x, y, z)` in `dim` with blast `power` and
     /// `EXPLODE_*` `flags` (`EXPLODE_BLOCKS`, `EXPLODE_FIRE`, `EXPLODE_DROPS`).

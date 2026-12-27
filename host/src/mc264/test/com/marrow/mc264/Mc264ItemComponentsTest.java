@@ -554,6 +554,105 @@ public final class Mc264ItemComponentsTest {
                 check(origEq.equals(Items.LEATHER_CHESTPLATE.components().get(DataComponents.EQUIPPABLE)), "equippable restored");
                 Mc264WorldOps.resetAll();
 
+                // 6e. Issue #1380: S2C MBS1_ITEM_DEFAULTS_SET sync, remote restore on disconnect, and singleplayer isolation.
+                {
+                    DataComponentMap origPotion = Items.POTION.components();
+                    DataComponentMap origChest = Items.LEATHER_CHESTPLATE.components();
+                    DataComponentMap origSword = Items.DIAMOND_SWORD.components();
+                    DataComponentMap origNeth = Items.NETHERITE_INGOT.components();
+                    DataComponentMap origApple = Items.APPLE.components();
+                    long hPotion = hashOf(Items.POTION);
+                    long hChest = hashOf(Items.LEATHER_CHESTPLATE);
+                    long hSword = hashOf(Items.DIAMOND_SWORD);
+                    long hNeth = hashOf(Items.NETHERITE_INGOT);
+                    long hApple = hashOf(Items.APPLE);
+                    java.util.function.LongFunction<Item> resolver = h -> {
+                        if (h == hPotion) return Items.POTION;
+                        if (h == hChest) return Items.LEATHER_CHESTPLATE;
+                        if (h == hSword) return Items.DIAMOND_SWORD;
+                        if (h == hNeth) return Items.NETHERITE_INGOT;
+                        if (h == hApple) return Items.APPLE;
+                        return null;
+                    };
+                    try {
+                        // Simulate server recording overrides and encoding join snapshot.
+                        Mc264WorldOps.recordServerItemDefault(hPotion,
+                            com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 16, 0, 0f, false);
+                        Mc264WorldOps.recordServerItemDefault(hPotion,
+                            com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_FOOD, 0, 4, 2.5f, true);
+                        Mc264WorldOps.recordServerItemDefault(hChest,
+                            com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_CLEAR_EQUIPPABLE, 0, 0, 0f, false);
+                        Mc264WorldOps.recordServerItemDefault(hNeth,
+                            com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_CLEAR_FIRE_IMMUNE, 0, 0, 0f, false);
+                        Mc264WorldOps.recordServerItemDefault(hApple,
+                            com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE
+                                | com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 32, 0, 0f, false);
+                        List<byte[]> joinFrames = Mc264WorldOps.encodeItemDefaultsSnapshotFrames();
+                        Mc264WorldOps.drainPendingItemDefaultFrames();
+                        checkEq(1, joinFrames.size(), "i1380 join snapshot 1 frame");
+
+                        // Apply on remote client with null registries first (tests deferred FIRE_IMMUNE).
+                        check(Mc264WorldOps.applyRemoteItemDefaultsFrame(joinFrames.get(0), resolver, null),
+                            "i1380 apply join snapshot");
+                        checkEq(16, new ItemStack(Items.POTION).getMaxStackSize(), "i1380 potion stacks to 16 on client");
+                        var potFood = Items.POTION.components().get(DataComponents.FOOD);
+                        check(potFood != null && potFood.nutrition() == 4 && potFood.saturation() == 2.5f
+                            && potFood.canAlwaysEat(), "i1380 potion food synced");
+                        check(Items.LEATHER_CHESTPLATE.components().get(DataComponents.EQUIPPABLE) == null,
+                            "i1380 chestplate equippable cleared on client");
+                        check(Items.NETHERITE_INGOT.components().get(DataComponents.DAMAGE_RESISTANT) == null,
+                            "i1380 netherite fire immunity cleared on client");
+                        checkEq(32, new ItemStack(Items.APPLE).getMaxStackSize(), "i1380 apple max stack 32");
+                        check(Mc264WorldOps.hasPendingRemoteFireTag(), "i1380 deferred FIRE_IMMUNE flagged");
+
+                        // Damageable item with maxStack > 1 is refused without corrupting its components.
+                        byte[] badSword = Mc264WorldOps.encodeItemDefaultsFrame(
+                            new Mc264WorldOps.ItemDefaultOverride[] {
+                                new Mc264WorldOps.ItemDefaultOverride(hSword,
+                                    com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 16, 0, 0f, false)
+                            }, 0, 1, false);
+                        check(Mc264WorldOps.applyRemoteItemDefaultsFrame(badSword, resolver, lookup),
+                            "i1380 frame parsed");
+                        check(Items.DIAMOND_SWORD.components() == origSword, "i1380 damageable sword untouched");
+
+                        // Delta: RESTORE_EQUIPPABLE on chestplate and mask=0 on potion restore exact originals.
+                        Mc264WorldOps.recordServerItemDefault(hChest,
+                            com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_RESTORE_EQUIPPABLE, 0, 0, 0f, false);
+                        Mc264WorldOps.recordServerItemDefault(hPotion, 0, 0, 0, 0f, false);
+                        for (byte[] df : Mc264WorldOps.drainPendingItemDefaultFrames()) {
+                            check(Mc264WorldOps.applyRemoteItemDefaultsFrame(df, resolver, lookup), "i1380 apply delta");
+                        }
+                        check(Items.POTION.components() == origPotion, "i1380 potion restored by mask=0 delta");
+                        check(Items.LEATHER_CHESTPLATE.components() == origChest, "i1380 chestplate restored by delta");
+
+                        // Disconnect (Mc264CollisionPolicy.resetRemoteClient) restores remaining remote overrides.
+                        Mc264CollisionPolicy.resetRemoteClient();
+                        check(Items.NETHERITE_INGOT.components() == origNeth, "i1380 netherite restored on disconnect");
+                        check(Items.APPLE.components() == origApple, "i1380 apple restored on disconnect");
+                        checkEq(0, Mc264WorldOps.remoteModifiedItemCount(), "i1380 zero remote modified items");
+                        check(!Mc264WorldOps.hasPendingRemoteFireTag(), "i1380 pending fire flag cleared");
+
+                        // Singleplayer isolation: server-owned override is never overwritten by remote frame
+                        // and never cleared by resetRemoteClient(), only by resetAll().
+                        Mc264WorldOps.resetAll();
+                        check(Mc264WorldOps.applyItemDefaultComponents(Items.POTION,
+                            com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 8, 0, 0f, false, lookup),
+                            "i1380 server potion=8");
+                        byte[] remote16 = Mc264WorldOps.encodeItemDefaultsFrame(
+                            new Mc264WorldOps.ItemDefaultOverride[] {
+                                new Mc264WorldOps.ItemDefaultOverride(hPotion,
+                                    com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 16, 0, 0f, false)
+                            }, 0, 1, false);
+                        Mc264WorldOps.applyRemoteItemDefaultsFrame(remote16, resolver, lookup);
+                        checkEq(8, new ItemStack(Items.POTION).getMaxStackSize(), "i1380 server potion not clobbered");
+                        Mc264CollisionPolicy.resetRemoteClient();
+                        checkEq(8, new ItemStack(Items.POTION).getMaxStackSize(), "i1380 resetRemoteClient keeps server potion");
+                    } finally {
+                        Mc264WorldOps.resetAll();
+                    }
+                    check(Items.POTION.components() == origPotion, "i1380 resetAll restores server potion");
+                }
+
                 // 7. Atomic container extraction (shulker box + dyed bundle, preserves siblings & refuses loot/count>1).
                 checkEq(15, ic.extractFromContainerStack(box, hashOf(Items.STONE), 0, 15), "extract 15 stone from shulker");
                 checkEq("Builder Box", box.get(DataComponents.CUSTOM_NAME).getString(), "shulker name preserved");

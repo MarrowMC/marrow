@@ -9387,7 +9387,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      * dedicated server), or {@code null} when neither is loaded yet so callers fall back to
      * built-in registries without crashing.
      */
-    private HolderLookup.Provider resolveLiveRegistryAccess() {
+    HolderLookup.Provider resolveLiveRegistryAccess() {
         MinecraftServer srv = this.server;
         if (srv != null) {
             return srv.registryAccess();
@@ -10116,6 +10116,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if (ad.server == null) {
                 ad.dynamicRegistryIdsDirty = true;
+                Mc264WorldOps.reapplyPendingRemoteItemDefaults(ad);
             }
         }
     }
@@ -10912,6 +10913,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.clientHadSession = false;
         Mc264CreativeVariants.reset();
         Mc264VanillaBlockLight.reset();
+        Mc264WorldOps.resetRemoteItemDefaults();
         ad.resetVcatPublishState();
         ad.stopActiveSoundVoices();
         ad.closeWorldItemText();
@@ -15030,6 +15032,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             Mc264EntityCarrier.onServerTick(ad, srv);
             Mc264EnchantRules.onServerTickAfter(ad, srv);
+            Mc264WorldOps.onServerTickAfter(ad, srv);
             ad.publishedContainers.onServerTickAfter();
             ad.bulkNet.onServerTickAfter(srv);
             ad.lossyNet.onServerTickAfter(srv);
@@ -16364,7 +16367,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (com.marrow.hostcore.HostCallCodec.CHANNEL_BLOCK_SYNC.equals(channel)) {
             if (ad.server == null) {
-                Mc264CollisionPolicy.onClientPayload(ad, data);
+                HolderLookup.Provider regs = listener instanceof ClientPacketListener cpl
+                    ? cpl.registryAccess()
+                    : null;
+                Mc264CollisionPolicy.onClientPayload(ad, data, regs);
             }
             return true;
         }

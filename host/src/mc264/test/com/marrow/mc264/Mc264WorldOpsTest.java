@@ -55,6 +55,132 @@ public final class Mc264WorldOpsTest {
         check(Math.abs(exp - got) < 1e-5f, msg + " (expected=" + exp + " got=" + got + ")");
     }
 
+    private static void testItemDefaultsSyncCodec() {
+        Mc264WorldOps.resetAll();
+        try {
+            checkEq(13, com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_SET, "MBS1_ITEM_DEFAULTS_SET == 13");
+            checkEq(12, com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_HDR_BYTES, "MBS1_ITEM_DEFAULTS_HDR_BYTES");
+            checkEq(20, com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_REC_BYTES, "MBS1_ITEM_DEFAULTS_REC_BYTES");
+
+            long hPot = 0x1111L;
+            long hChest = 0x2222L;
+            // Merge all ITEM_DEFAULT_* flags and -0.0f normalization.
+            Mc264WorldOps.ItemDefaultOverride o1 = Mc264WorldOps.ItemDefaultOverride.merge(
+                null, hPot, PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 16, 0, 0.0f, false);
+            Mc264WorldOps.ItemDefaultOverride o2 = Mc264WorldOps.ItemDefaultOverride.merge(
+                o1, hPot, PlayerOpsCodec.ITEM_DEFAULT_FOOD | PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE, 0, 4, -0.0f, true);
+            check(o2 != null && o2.mask() == (PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK
+                | PlayerOpsCodec.ITEM_DEFAULT_FOOD | PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE), "merge combined mask");
+            checkEq(16, o2.maxStack(), "merge keeps maxStack");
+            checkEq(0, Float.floatToRawIntBits(o2.saturation()), "merge normalizes -0.0f");
+            Mc264WorldOps.ItemDefaultOverride o3 = Mc264WorldOps.ItemDefaultOverride.merge(
+                o2, hPot, PlayerOpsCodec.ITEM_DEFAULT_CLEAR_FIRE_IMMUNE, 0, 0, 0.0f, false);
+            check(o3 != null && (o3.mask() & PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE) == 0
+                && (o3.mask() & PlayerOpsCodec.ITEM_DEFAULT_CLEAR_FIRE_IMMUNE) != 0, "clear fire replaces fire immune");
+            Mc264WorldOps.ItemDefaultOverride eq1 = Mc264WorldOps.ItemDefaultOverride.merge(
+                null, hChest, PlayerOpsCodec.ITEM_DEFAULT_CLEAR_EQUIPPABLE, 0, 0, 0.0f, false);
+            check(Mc264WorldOps.ItemDefaultOverride.merge(
+                eq1, hChest, PlayerOpsCodec.ITEM_DEFAULT_RESTORE_EQUIPPABLE, 0, 0, 0.0f, false) == null,
+                "restore equippable clears sole override -> null");
+            check(Mc264WorldOps.ItemDefaultOverride.merge(o3, hPot, 0, 0, 0, 0.0f, false) == null,
+                "mask 0 clears -> null");
+
+            // Coalescing multiple edits to the same item in one tick into 1 record.
+            Mc264WorldOps.recordServerItemDefault(hPot, PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 8, 0, 0f, false);
+            Mc264WorldOps.recordServerItemDefault(hPot, PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 16, 0, 0f, false);
+            Mc264WorldOps.recordServerItemDefault(hPot, PlayerOpsCodec.ITEM_DEFAULT_FOOD, 0, 6, 3.5f, false);
+            java.util.List<byte[]> delta = Mc264WorldOps.drainPendingItemDefaultFrames();
+            checkEq(1, delta.size(), "coalesced into 1 frame");
+            checkEq(12 + 20, delta.get(0).length, "coalesced into 1 record");
+            check(Mc264WorldOps.isValidItemDefaultsFrame(delta.get(0)), "delta frame valid");
+            check(Mc264WorldOps.drainPendingItemDefaultFrames().isEmpty(), "second drain empty");
+
+            // Apply via Mc264CollisionPolicy.onClientPayload (null adapter -> pure remote table test).
+            check(Mc264CollisionPolicy.onClientPayload(null, delta.get(0)), "onClientPayload accepts valid frame");
+            checkEq(1, Mc264WorldOps.remoteItemDefaultCount(), "remote count == 1");
+
+            // Reject malformed frames atomically without mutating remote state.
+            byte[] emptyNoReset = Mc264WorldOps.encodeItemDefaultsFrame(new Mc264WorldOps.ItemDefaultOverride[0], 0, 0, false);
+            check(!Mc264WorldOps.isValidItemDefaultsFrame(emptyNoReset), "empty without RESET_FIRST rejected");
+            byte[] emptyReset = Mc264WorldOps.encodeItemDefaultsFrame(new Mc264WorldOps.ItemDefaultOverride[0], 0, 0, true);
+            check(Mc264WorldOps.isValidItemDefaultsFrame(emptyReset), "empty with RESET_FIRST valid");
+
+            byte[] base = delta.get(0);
+            byte[] badFlags = base.clone();
+            badFlags[10] = 2;
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badFlags, null, null), "unknown frame flag rejected");
+            byte[] badLen = java.util.Arrays.copyOf(base, base.length - 1);
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badLen, null, null), "truncated frame rejected");
+            byte[] badPad = base.clone();
+            badPad[12 + 19] = 1;
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badPad, null, null), "non-zero pad rejected");
+            byte[] badHash = base.clone();
+            com.marrow.hostcore.HostCallCodec.putLe64(badHash, 12, 0L);
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badHash, null, null), "zero itemHash rejected");
+            byte[] badStack = base.clone();
+            badStack[12 + 17] = 100;
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badStack, null, null), "maxStack 100 rejected");
+            byte[] badNutr = base.clone();
+            com.marrow.hostcore.HostCallCodec.putLe32(badNutr, 12 + 8, 101);
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badNutr, null, null), "nutrition 101 rejected");
+            byte[] badSat = base.clone();
+            com.marrow.hostcore.HostCallCodec.putLe32(badSat, 12 + 12, Float.floatToRawIntBits(Float.NaN));
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badSat, null, null), "NaN saturation rejected");
+            byte[] badEat = base.clone();
+            badEat[12 + 18] = 2;
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badEat, null, null), "alwaysEat=2 rejected");
+            byte[] badMask = base.clone();
+            badMask[12 + 16] = (byte) (PlayerOpsCodec.ITEM_DEFAULT_CLEAR_EQUIPPABLE | PlayerOpsCodec.ITEM_DEFAULT_RESTORE_EQUIPPABLE);
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badMask, null, null), "conflicting mask rejected");
+            byte[] badUnused = Mc264WorldOps.encodeItemDefaultsFrame(
+                new Mc264WorldOps.ItemDefaultOverride[] { new Mc264WorldOps.ItemDefaultOverride(hChest, 0, 0, 0, 0f, false) },
+                0, 1, false);
+            badUnused[12 + 17] = 16;
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(badUnused, null, null), "non-zero unused maxStack rejected");
+            checkEq(1, Mc264WorldOps.remoteItemDefaultCount(), "rejected frames did not mutate remote state");
+
+            // Chunking > 1024 records: RESET_FIRST only on chunk 0.
+            Mc264WorldOps.resetAll();
+            int n = com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_SYNC_CHUNK + 5;
+            for (int i = 1; i <= n; i++) {
+                Mc264WorldOps.recordServerItemDefault(i, PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 16, 0, 0f, false);
+            }
+            java.util.List<byte[]> snap = Mc264WorldOps.encodeItemDefaultsSnapshotFrames();
+            checkEq(2, snap.size(), "1029 items split into 2 frames");
+            checkEq(1, com.marrow.hostcore.HostCallCodec.getLe16(snap.get(0), 10), "chunk 0 has RESET_FIRST");
+            checkEq(0, com.marrow.hostcore.HostCallCodec.getLe16(snap.get(1), 10), "chunk 1 clears RESET_FIRST");
+            for (byte[] f : snap) {
+                check(Mc264WorldOps.applyRemoteItemDefaultsFrame(f, null, null), "snapshot chunk applied");
+            }
+            checkEq(n, Mc264WorldOps.remoteItemDefaultCount(), "remote count == 1029");
+
+            // Remote cap (16384) enforced atomically.
+            Mc264WorldOps.resetAll();
+            int cap = com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_MAX_ITEMS;
+            int chunk = com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_SYNC_CHUNK;
+            Mc264WorldOps.ItemDefaultOverride[] buf = new Mc264WorldOps.ItemDefaultOverride[chunk];
+            for (int off = 0; off < cap; off += chunk) {
+                for (int i = 0; i < chunk; i++) {
+                    buf[i] = new Mc264WorldOps.ItemDefaultOverride(off + i + 1L, PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 16, 0, 0f, false);
+                }
+                check(Mc264WorldOps.applyRemoteItemDefaultsFrame(
+                    Mc264WorldOps.encodeItemDefaultsFrame(buf, 0, chunk, off == 0), null, null), "fill cap chunk " + off);
+            }
+            byte[] over = Mc264WorldOps.encodeItemDefaultsFrame(
+                new Mc264WorldOps.ItemDefaultOverride[] {
+                    new Mc264WorldOps.ItemDefaultOverride(cap + 1L, PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 16, 0, 0f, false)
+                }, 0, 1, false);
+            check(!Mc264WorldOps.applyRemoteItemDefaultsFrame(over, null, null), "exceeding 16384 remote cap rejected");
+            checkEq(cap, Mc264WorldOps.remoteItemDefaultCount(), "remote count remains at cap");
+
+            // Empty RESET_FIRST clears remote state.
+            check(Mc264WorldOps.applyRemoteItemDefaultsFrame(emptyReset, null, null), "empty RESET_FIRST applied");
+            checkEq(0, Mc264WorldOps.remoteItemDefaultCount(), "remote cleared by RESET_FIRST");
+        } finally {
+            Mc264WorldOps.resetAll();
+        }
+    }
+
     public static void main(String[] args) {
         // 1. Additive BLK_* and EV_FLAG_ITEM_CRAFTED bits are disjoint.
         checkEq(1 << 18, McntDefs.BLK_UNBREAKABLE_WHEN_ACTIVE, "BLK_UNBREAKABLE_WHEN_ACTIVE");
@@ -236,6 +362,9 @@ public final class Mc264WorldOpsTest {
             PlayerOpsCodec.ITEM_DEFAULT_FIRE_IMMUNE | PlayerOpsCodec.ITEM_DEFAULT_CLEAR_FIRE_IMMUNE),
             "fire+clear fire rejected");
         check(!Mc264WorldOps.isValidItemDefaultMask(1 << 6), "unknown item default bit rejected");
+
+        // 11a. Issue #1380: MBS1_ITEM_DEFAULTS_SET merge, coalescing, chunking, and strict frame validation.
+        testItemDefaultsSyncCodec();
 
         checkEq(0L, Mc264WorldOps.parseTimeSetTicks("0"), "time 0");
         checkEq(6000L, Mc264WorldOps.parseTimeSetTicks("6000"), "time 6000");
