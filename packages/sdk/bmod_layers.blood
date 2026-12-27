@@ -11214,6 +11214,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_player_sprint_blocked_req(mut req, player_id, blocked) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_SPRINT_BLOCKED, req)
     }
+    fn play_sound_to_player(player_id: u32, sound_hash: u64, pos: Vec3d, volume: f32, pitch: f32, flags: u16) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || !play_sound_to_player_args_valid(player_id, sound_hash, pos, volume, pitch, flags)
+        {
+            return false
+        }
+        let req: [u8; 48] = [0u8; 48]
+        if !encode_play_sound_to_player_req(mut req, player_id, sound_hash, pos, volume, pitch, flags) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAY_SOUND_TO_PLAYER, req)
+    }
     fn player_set_wear_scale(player_id: u32, items: u64, scale: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 || !player_wear_scale_valid(scale) {
             return false

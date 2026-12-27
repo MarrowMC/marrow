@@ -7662,6 +7662,16 @@ pub shareable service WorldWrite {
     /// world load, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and
     /// `remote_session`).
     fn player_set_sprint_blocked(player_id: u32, blocked: bool) -> bool
+    /// Plays a one-shot sound that only `player_id` hears (works on vanilla clients, no Marrow
+    /// client needed). `sound_hash` is `xxh64("ns:path", 0)` of a registered vanilla or mod
+    /// `SoundEvent` (`false` if unknown). `flags` uses `encode_client_sound_flags(source, relative)`
+    /// (or legacy `0` / `wire.SOUND_UI_2D` / `wire.SOUND_SRC_PLAYERS` / `SOUND_SRC_RECORDS`);
+    /// loop/update/stop and unknown bits are rejected. When `relative` (`wire.SOUND_UI_2D`) is set,
+    /// `pos` (still required finite) is ignored and a `ClientboundSoundEntityPacket` bound to the
+    /// player is sent; otherwise a `ClientboundSoundPacket` is sent at `pos`. Requires finite
+    /// `volume >= 0.0` and `pitch >= 0.0`. Rate-limited to `128` packets per server tick.
+    /// Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn play_sound_to_player(player_id: u32, sound_hash: u64, pos: Vec3d, volume: f32, pitch: f32, flags: u16) -> bool
     /// Scales positive item durability loss in `ItemStack.processDurabilityChange` for `player_id`.
     /// `items` is `0` for all items, or `xxh64("ns:path", 0)` of an item ID or item tag (refreshed
     /// on tag reload). `scale` is finite `0.0..=100.0` (`0.0` stops wear, `1.0` removes the rule).

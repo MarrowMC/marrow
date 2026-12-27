@@ -1161,6 +1161,79 @@ public final class Mc264PillarOPr1Test {
         return b;
     }
 
+    private static void testIssue1740PlaySoundToPlayer() {
+        Mc264ServerPolicy.reset();
+        try {
+            // Flags validation.
+            check(ServerPolicyCodec.isValidPlaySoundToPlayerFlags(0), "i1740: flags 0 valid");
+            check(ServerPolicyCodec.isValidPlaySoundToPlayerFlags(com.marrow.hostcore.HostAbi.SOUND_UI_2D), "i1740: UI_2D valid");
+            check(ServerPolicyCodec.isValidPlaySoundToPlayerFlags(com.marrow.hostcore.HostAbi.SOUND_SRC_PLAYERS), "i1740: SRC_PLAYERS valid");
+            for (int ord = 0; ord < com.marrow.hostcore.HudPhaseCodec.SOUND_SOURCE_COUNT; ord++) {
+                int fl = com.marrow.hostcore.HostAbi.SOUND_HAS_SOURCE
+                    | (ord << com.marrow.hostcore.HostAbi.SOUND_SOURCE_SHIFT)
+                    | com.marrow.hostcore.HostAbi.SOUND_UI_2D;
+                check(ServerPolicyCodec.isValidPlaySoundToPlayerFlags(fl), "i1740: ord " + ord + " valid");
+            }
+            int badOrd = com.marrow.hostcore.HostAbi.SOUND_HAS_SOURCE | (11 << com.marrow.hostcore.HostAbi.SOUND_SOURCE_SHIFT);
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerFlags(badOrd), "i1740: ord 11 invalid");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerFlags(1 << com.marrow.hostcore.HostAbi.SOUND_SOURCE_SHIFT), "i1740: stray ord without HAS_SOURCE");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerFlags(1), "i1740: SOUND_LOOP rejected");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerFlags(2), "i1740: SOUND_UPDATE rejected");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerFlags(4), "i1740: SOUND_STOP rejected");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerFlags(0x8000), "i1740: high bit rejected");
+
+            // Args validation.
+            check(ServerPolicyCodec.isValidPlaySoundToPlayerArgs(0, 64, 0, 1.0f, 1.2f, 0), "i1740: basic valid");
+            check(ServerPolicyCodec.isValidPlaySoundToPlayerArgs(0, 0, 0, 0.0f, 0.0f, 0), "i1740: zero vol/pitch valid");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerArgs(Double.NaN, 0, 0, 1.0f, 1.0f, 0), "i1740: NaN x");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerArgs(0, Double.POSITIVE_INFINITY, 0, 1.0f, 1.0f, 0), "i1740: Inf y");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerArgs(0, 0, 0, -0.1f, 1.0f, 0), "i1740: neg vol");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerArgs(0, 0, 0, 1.0f, -0.1f, 0), "i1740: neg pitch");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerArgs(0, 0, 0, Float.NaN, 1.0f, 0), "i1740: NaN vol");
+            check(!ServerPolicyCodec.isValidPlaySoundToPlayerArgs(0, 0, 0, 1.0f, Float.POSITIVE_INFINITY, 0), "i1740: Inf pitch");
+
+            // Wire validation via handleSyncCall (null adapter).
+            byte[] req = new byte[48];
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, req, 47, out, 1),
+                "i1740: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, req, 48, out, 0),
+                "i1740: small out");
+            HostCallCodec.putLe32(req, 0, 7);
+            HostCallCodec.putLe64(req, 4, 0x1234L);
+            HostCallCodec.putLe32(req, 36, Float.floatToRawIntBits(1.0f));
+            HostCallCodec.putLe32(req, 40, Float.floatToRawIntBits(1.2f));
+            req[46] = 1;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, req, 48, out, 1),
+                "i1740: nonzero pad");
+            req[46] = 0;
+            req[44] = 1; // SOUND_LOOP
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, req, 48, out, 1),
+                "i1740: bad flag req");
+            req[44] = (byte) com.marrow.hostcore.HostAbi.SOUND_UI_2D;
+            out[0] = 9;
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, req, 48, out, 1),
+                "i1740: null adapter ok=0");
+            checkEq(0, out[0], "i1740: null adapter out=0");
+
+            // Per-tick rate limit (128/tick), resets on next tick and on reset().
+            for (int i = 0; i < ServerPolicyCodec.PLAY_SOUND_TO_PLAYER_MAX_PER_TICK; i++) {
+                if (!Mc264ServerPolicy.tryConsumePlayerSoundSlot(null, 10)) {
+                    check(false, "i1740: budget slot " + i);
+                }
+            }
+            check(!Mc264ServerPolicy.tryConsumePlayerSoundSlot(null, 10), "i1740: 129th in tick 10 rejected");
+            check(Mc264ServerPolicy.tryConsumePlayerSoundSlot(null, 11), "i1740: tick 11 resets budget");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1701PlayerSprintBlocked() {
         Mc264ServerPolicy.reset();
         try {
@@ -4066,6 +4139,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1631PlayerWearScale();
         testIssue1637BoatFriction();
         testIssue1701PlayerSprintBlocked();
+        testIssue1740PlaySoundToPlayer();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

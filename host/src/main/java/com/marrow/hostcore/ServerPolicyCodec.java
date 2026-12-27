@@ -607,6 +607,33 @@ public final class ServerPolicyCodec {
     /** Host-call request byte size for {@link #SYNC_OP_PLAYER_SET_SPRINT_BLOCKED}. */
     public static final int PLAYER_SPRINT_BLOCKED_HC_REQ_BYTES = 9;
 
+    /** {@code WorldWrite.play_sound_to_player}: {@code player_id:u32@0, sound_hash:u64@4, x:f64@12, y:f64@20, z:f64@28, volume:f32@36, pitch:f32@40, flags:u16@44, pad:u16@46 -> ok:u8}. */
+    public static final int SYNC_OP_PLAY_SOUND_TO_PLAYER = 934;
+    /** Exact request byte size for {@link #SYNC_OP_PLAY_SOUND_TO_PLAYER}. */
+    public static final int PLAY_SOUND_TO_PLAYER_REQ_BYTES = 48;
+    /** Maximum {@link #SYNC_OP_PLAY_SOUND_TO_PLAYER} packets sent per server tick. */
+    public static final int PLAY_SOUND_TO_PLAYER_MAX_PER_TICK = 128;
+    /** Valid {@code flags} bitmask for {@link #SYNC_OP_PLAY_SOUND_TO_PLAYER} (matches {@code encode_client_sound_flags} and legacy one-shot bits). */
+    public static final int PLAY_SOUND_TO_PLAYER_FLAGS_MASK =
+        HostAbi.SOUND_UI_2D | HostAbi.SOUND_SRC_PLAYERS | HostAbi.SOUND_HAS_SOURCE | HostAbi.SOUND_SOURCE_MASK;
+    /** Returns {@code true} when {@code flags} has no unknown bits and a valid {@code SoundSource} ordinal when {@code SOUND_HAS_SOURCE} is set. */
+    public static boolean isValidPlaySoundToPlayerFlags(int flags) {
+        if ((flags & ~PLAY_SOUND_TO_PLAYER_FLAGS_MASK) != 0) {
+            return false;
+        }
+        if ((flags & HostAbi.SOUND_HAS_SOURCE) != 0) {
+            return HudPhaseCodec.decodeSoundSourceOrdinal(flags) >= 0;
+        }
+        return (flags & HostAbi.SOUND_SOURCE_MASK) == 0;
+    }
+    /** Returns {@code true} when {@code (x, y, z, volume, pitch, flags)} satisfies {@link #SYNC_OP_PLAY_SOUND_TO_PLAYER} bounds. */
+    public static boolean isValidPlaySoundToPlayerArgs(double x, double y, double z, float volume, float pitch, int flags) {
+        return Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z)
+            && Float.isFinite(volume) && volume >= 0.0f
+            && Float.isFinite(pitch) && pitch >= 0.0f
+            && isValidPlaySoundToPlayerFlags(flags);
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

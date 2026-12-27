@@ -306,6 +306,12 @@ pub struct SimBlockPolicyState {
     pub exhaustion_scales: Vec<SimPlayerExhaustionScale>
     /// Active per-slot `WorldWrite.player_set_sprint_blocked` entries.
     pub sprint_blocked: Vec<SimPlayerSprintBlocked>
+    /// Recorded `WorldWrite.play_sound_to_player` calls.
+    pub player_sounds: Vec<SimPlayerSound>
+    /// Frame index of the current `player_sounds_this_frame` rate-limit counter.
+    pub player_sounds_frame: u64
+    /// Accepted `WorldWrite.play_sound_to_player` calls in `player_sounds_frame`.
+    pub player_sounds_this_frame: u32
     /// Active per-slot `WorldWrite.player_set_wear_scale` rules.
     pub wear_scales: Vec<SimPlayerWearScale>
     /// Active per-slot `WorldWrite.set_boat_friction` overrides.
@@ -650,6 +656,9 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         hunger_rules_off: Vec.new<SimPlayerHungerRules>(),
         exhaustion_scales: Vec.new<SimPlayerExhaustionScale>(),
         sprint_blocked: Vec.new<SimPlayerSprintBlocked>(),
+        player_sounds: Vec.new<SimPlayerSound>(),
+        player_sounds_frame: 0u64,
+        player_sounds_this_frame: 0u32,
         wear_scales: Vec.new<SimPlayerWearScale>(),
         boat_frictions: Vec.new<SimBoatFriction>(),
         map_scans: Vec.new<SimMapScan>(),
@@ -5334,5 +5343,159 @@ pub fn sim_player_set_sprint_blocked_locked(
 pub fn sim_player_sprint_blocked(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
         sim_player_sprint_blocked_locked(st.block_policy, player_id)
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.play_sound_to_player` (`48` bytes).
+pub const PLAY_SOUND_TO_PLAYER_REQ_BYTES: u64 = 48u64
+/// Maximum `WorldWrite.play_sound_to_player` packets sent per server tick.
+pub const PLAY_SOUND_TO_PLAYER_MAX_PER_TICK: u32 = 128u32
+/// Valid `flags` bitmask for `WorldWrite.play_sound_to_player` (matches `encode_client_sound_flags` and legacy one-shot bits).
+pub const PLAY_SOUND_TO_PLAYER_FLAGS_MASK: u16 =
+    wire.SOUND_UI_2D | wire.SOUND_SRC_PLAYERS | wire.SOUND_HAS_SOURCE | wire.SOUND_SOURCE_MASK
+
+/// Recorded `WorldWrite.play_sound_to_player` call in `SimHost`.
+@derive(Copy)
+pub struct SimPlayerSound {
+    /// Target player ID.
+    pub player_id: u32
+    /// Sound event ID hash (`xxh64("ns:path", 0)`).
+    pub sound_hash: u64
+    /// World-space position (ignored when `flags` includes `wire.SOUND_UI_2D`).
+    pub pos: Vec3d
+    /// Sound volume (`>= 0.0`, finite).
+    pub volume: f32
+    /// Sound pitch (`>= 0.0`, finite).
+    pub pitch: f32
+    /// Encoded sound category and relative (`wire.SOUND_UI_2D`) flags; see `encode_client_sound_flags`.
+    pub flags: u16
+}
+
+/// Returns `true` when `flags` contains only valid one-shot `play_sound_to_player` bits and a valid `SoundSource` ordinal.
+@budget(max_heap_allocs: 0)
+pub fn play_sound_to_player_flags_valid(flags: u16) -> bool {
+    if (flags & (0xFFFFu16 ^ PLAY_SOUND_TO_PLAYER_FLAGS_MASK)) != 0u16 {
+        return false
+    }
+    if (flags & wire.SOUND_HAS_SOURCE) != 0u16 {
+        let ord: u16 = (flags & wire.SOUND_SOURCE_MASK) >> wire.SOUND_SOURCE_SHIFT
+        return ord < SOUND_SOURCE_COUNT.to_u16()
+    }
+    (flags & wire.SOUND_SOURCE_MASK) == 0u16
+}
+
+/// Returns `true` when `(player_id, sound_hash, pos, volume, pitch, flags)` satisfies `WorldWrite.play_sound_to_player` bounds.
+@budget(max_heap_allocs: 0)
+pub fn play_sound_to_player_args_valid(
+    player_id: u32,
+    sound_hash: u64,
+    pos: Vec3d,
+    volume: f32,
+    pitch: f32,
+    flags: u16,
+) -> bool {
+    player_id != 0u32
+        && sound_hash != 0u64
+        && std.f64.is_finite(pos.x)
+        && std.f64.is_finite(pos.y)
+        && std.f64.is_finite(pos.z)
+        && std.f32.is_finite(volume)
+        && volume >= 0.0f32
+        && std.f32.is_finite(pitch)
+        && pitch >= 0.0f32
+        && play_sound_to_player_flags_valid(flags)
+}
+
+/// Encodes a 48-byte little-endian `WorldWrite.play_sound_to_player` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_play_sound_to_player_req(
+    mut out: [u8],
+    player_id: u32,
+    sound_hash: u64,
+    pos: Vec3d,
+    volume: f32,
+    pitch: f32,
+    flags: u16,
+) -> bool {
+    if out.len() < PLAY_SOUND_TO_PLAYER_REQ_BYTES
+        || !play_sound_to_player_args_valid(player_id, sound_hash, pos, volume, pitch, flags)
+    {
+        return false
+    }
+    let nv: f32 = if volume == 0.0f32 { 0.0f32 } else { volume }
+    let np: f32 = if pitch == 0.0f32 { 0.0f32 } else { pitch }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u64_le(mut out, 4u64, sound_hash)
+    wire.put_u64_le(mut out, 12u64, pos.x.to_bits())
+    wire.put_u64_le(mut out, 20u64, pos.y.to_bits())
+    wire.put_u64_le(mut out, 28u64, pos.z.to_bits())
+    wire.put_u32_le(mut out, 36u64, nv.to_bits())
+    wire.put_u32_le(mut out, 40u64, np.to_bits())
+    wire.put_u16_le(mut out, 44u64, flags)
+    wire.put_u16_le(mut out, 46u64, 0u16)
+    true
+}
+
+/// Decodes and validates an exact 48-byte `WorldWrite.play_sound_to_player` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_play_sound_to_player_req(raw: [u8]) -> Option<SimPlayerSound> {
+    if raw.len() != PLAY_SOUND_TO_PLAYER_REQ_BYTES { return .None }
+    if wire.get_u16_le(raw, 46u64) != 0u16 { return .None }
+    let player_id: u32 = wire.get_u32_le(raw, 0u64)
+    let sound_hash: u64 = wire.get_u64_le(raw, 4u64)
+    let pos: Vec3d = Vec3d {
+        x: std.f64.from_bits(wire.get_u64_le(raw, 12u64)),
+        y: std.f64.from_bits(wire.get_u64_le(raw, 20u64)),
+        z: std.f64.from_bits(wire.get_u64_le(raw, 28u64)),
+    }
+    let volume: f32 = std.f32.from_bits(wire.get_u32_le(raw, 36u64))
+    let pitch: f32 = std.f32.from_bits(wire.get_u32_le(raw, 40u64))
+    let flags: u16 = wire.get_u16_le(raw, 44u64)
+    if !play_sound_to_player_args_valid(player_id, sound_hash, pos, volume, pitch, flags) {
+        return .None
+    }
+    let nv: f32 = if volume == 0.0f32 { 0.0f32 } else { volume }
+    let np: f32 = if pitch == 0.0f32 { 0.0f32 } else { pitch }
+    .Some(SimPlayerSound { player_id, sound_hash, pos, volume: nv, pitch: np, flags })
+}
+
+/// Applies `WorldWrite.play_sound_to_player` on a locked `SimState` (enforcing the `128`/frame rate limit).
+pub fn sim_play_sound_to_player_locked(
+    mut st: SimState,
+    player_id: u32,
+    sound_hash: u64,
+    pos: Vec3d,
+    volume: f32,
+    pitch: f32,
+    flags: u16,
+) -> bool {
+    if !play_sound_to_player_args_valid(player_id, sound_hash, pos, volume, pitch, flags) {
+        return false
+    }
+    if find_player_idx(st, player_id).is_none() { return false }
+    if st.block_policy.player_sounds_frame != st.frame {
+        st.block_policy.player_sounds_frame = st.frame
+        st.block_policy.player_sounds_this_frame = 0u32
+    }
+    if st.block_policy.player_sounds_this_frame >= PLAY_SOUND_TO_PLAYER_MAX_PER_TICK {
+        return false
+    }
+    st.block_policy.player_sounds_this_frame += 1u32
+    let nv: f32 = if volume == 0.0f32 { 0.0f32 } else { volume }
+    let np: f32 = if pitch == 0.0f32 { 0.0f32 } else { pitch }
+    st.block_policy.player_sounds.push(SimPlayerSound { player_id, sound_hash, pos, volume: nv, pitch: np, flags })
+    true
+}
+
+/// Returns a copy of all `WorldWrite.play_sound_to_player` calls accepted by `SimHost`.
+pub fn sim_player_sounds(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimPlayerSound> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimPlayerSound>>(s, |mut st: SimState| -> Vec<SimPlayerSound> {
+        let out: Vec<SimPlayerSound> = Vec.with_capacity<SimPlayerSound>(st.block_policy.player_sounds.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.player_sounds.len() {
+            out.push(st.block_policy.player_sounds[i])
+            i += 1u64
+        }
+        out
     })
 }

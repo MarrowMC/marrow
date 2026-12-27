@@ -1497,3 +1497,46 @@ test "issue_1701_player_sprint_blocked_codec_and_simhost" {
     })
     assert !sim_player_sprint_blocked(s, pid)
 }
+
+test "issue_1740_play_sound_to_player_codec_and_simhost" {
+    let chime: u64 = std.hash.xxh64("minecraft:block.note_block.chime", 0u64)
+    let .Some(fl_rel) = encode_client_sound_flags(SOUND_SOURCE_PLAYERS, true) else { assert false; return }
+    let z: Vec3d = Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
+    let buf: [u8; 48] = [0u8; 48]
+    assert !encode_play_sound_to_player_req(mut buf, 0u32, chime, z, 1.0f32, 1.0f32, fl_rel)
+    assert !encode_play_sound_to_player_req(mut buf, 7u32, 0u64, z, 1.0f32, 1.0f32, fl_rel)
+    assert !encode_play_sound_to_player_req(mut buf, 7u32, chime, z, -0.1f32, 1.0f32, fl_rel)
+    assert !encode_play_sound_to_player_req(mut buf, 7u32, chime, z, 1.0f32, std.f32.NAN, fl_rel)
+    assert !encode_play_sound_to_player_req(mut buf, 7u32, chime, Vec3d { x: std.f64.INFINITY, y: 0.0f64, z: 0.0f64 }, 1.0f32, 1.0f32, fl_rel)
+    assert !encode_play_sound_to_player_req(mut buf, 7u32, chime, z, 1.0f32, 1.0f32, wire.SOUND_LOOP)
+    assert !encode_play_sound_to_player_req(mut buf, 7u32, chime, z, 1.0f32, 1.0f32, wire.SOUND_HAS_SOURCE | (11u16 << wire.SOUND_SOURCE_SHIFT))
+    assert !encode_play_sound_to_player_req(mut buf, 7u32, chime, z, 1.0f32, 1.0f32, 1u16 << wire.SOUND_SOURCE_SHIFT)
+
+    assert encode_play_sound_to_player_req(mut buf, 7u32, chime, Vec3d { x: 1.5f64, y: 64.0f64, z: -2.5f64 }, 1.0f32, 1.2f32, fl_rel)
+    let .Some(dec) = decode_play_sound_to_player_req(buf) else { assert false; return }
+    assert dec.player_id == 7u32 && dec.sound_hash == chime && dec.pos.x == 1.5f64 && dec.volume == 1.0f32 && dec.pitch == 1.2f32 && dec.flags == fl_rel
+    buf[46u64] = 1u8
+    assert decode_play_sound_to_player_req(buf).is_none()
+    assert decode_play_sound_to_player_req(buf[0u64..47u64]).is_none()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pid: u32 = 7u32
+    let _pe: ai.EntityId = sim_add_player(s, pid, 0i32, z)
+    provide { SimHost(s) } {
+        assert !WorldWrite.play_sound_to_player(999u32, chime, z, 1.0f32, 1.2f32, fl_rel)
+        let i: u32 = 0u32
+        while i < PLAY_SOUND_TO_PLAYER_MAX_PER_TICK {
+            assert WorldWrite.play_sound_to_player(pid, chime, z, 1.0f32, 1.2f32, fl_rel)
+            i += 1u32
+        }
+        assert !WorldWrite.play_sound_to_player(pid, chime, z, 1.0f32, 1.2f32, fl_rel)
+    }
+    assert sim_player_sounds(s).len() == 128u64
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert WorldWrite.play_sound_to_player(pid, chime, z, 0.5f32, 1.0f32, 0u16)
+    }
+    let rec: Vec<SimPlayerSound> = sim_player_sounds(s)
+    assert rec.len() == 129u64 && rec[128u64].volume == 0.5f32 && rec[128u64].flags == 0u16
+}

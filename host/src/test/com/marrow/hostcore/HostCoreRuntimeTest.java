@@ -20573,7 +20573,11 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-944.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9438ECFFB45843EAL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1714: prior 944-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 290, "i1714: at least 290 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-945.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF61E058D64D1BC52L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1740: prior 945-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 291, "i1740: at least 291 compatible ABI v4 hashes");
+        checkEq(934, ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER, "i1740: sync op");
         checkEq(554, CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY, "i1733: SYNC_OP_LOCAL_PLAYER_ENTITY == 554");
         checkEq(58, HostQueryCodec.OP_EFFECT_INFO, "i1718: HostQueryCodec.OP_EFFECT_INFO == 58");
         checkEq(553, CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER, "i1715: SYNC_OP_ENTITY_LEASH_HOLDER == 553");

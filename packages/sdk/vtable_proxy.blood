@@ -12440,6 +12440,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_set_sprint_blocked_locked(mut st, slot, player_id, blocked)
         })
     }
+    fn play_sound_to_player(player_id: u32, sound_hash: u64, pos: Vec3d, volume: f32, pitch: f32, flags: u16) -> bool {
+        if !play_sound_to_player_args_valid(player_id, sound_hash, pos, volume, pitch, flags) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_play_sound_to_player_locked(mut st, player_id, sound_hash, pos, volume, pitch, flags)
+        })
+    }
     fn player_set_wear_scale(player_id: u32, items: u64, scale: f32) -> bool {
         if player_id == 0u32 || !player_wear_scale_valid(scale) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

@@ -717,6 +717,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetExhaustionScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_SPRINT_BLOCKED ->
                 hcPlayerSetSprintBlocked(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAY_SOUND_TO_PLAYER ->
+                hcPlaySoundToPlayer(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->
@@ -2605,6 +2607,100 @@ public final class Mc264ServerPolicy {
     }
 
     // =========================================================================
+    // #1740: server-only one-shot WorldWrite.play_sound_to_player (vanilla-safe)
+    // =========================================================================
+
+    private static final Object PLAYER_SOUND_LOCK = new Object();
+    private static java.lang.ref.WeakReference<MinecraftServer> lastPlayerSoundServerRef;
+    private static int lastPlayerSoundTick = Integer.MIN_VALUE;
+    private static int playerSoundsThisTick;
+
+    /** Consumes one slot from the per-server-tick {@code play_sound_to_player} budget ({@code 128}/tick). */
+    static boolean tryConsumePlayerSoundSlot(MinecraftServer srv, int tick) {
+        synchronized (PLAYER_SOUND_LOCK) {
+            MinecraftServer prev = lastPlayerSoundServerRef != null ? lastPlayerSoundServerRef.get() : null;
+            if (prev != srv || lastPlayerSoundTick != tick) {
+                lastPlayerSoundServerRef = srv != null ? new java.lang.ref.WeakReference<>(srv) : null;
+                lastPlayerSoundTick = tick;
+                playerSoundsThisTick = 0;
+            }
+            if (playerSoundsThisTick >= ServerPolicyCodec.PLAY_SOUND_TO_PLAYER_MAX_PER_TICK) {
+                return false;
+            }
+            playerSoundsThisTick++;
+            return true;
+        }
+    }
+
+    private static void resetPlayerSoundBudget() {
+        synchronized (PLAYER_SOUND_LOCK) {
+            lastPlayerSoundServerRef = null;
+            lastPlayerSoundTick = Integer.MIN_VALUE;
+            playerSoundsThisTick = 0;
+        }
+    }
+
+    private static int hcPlaySoundToPlayer(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAY_SOUND_TO_PLAYER_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        long soundHash = HostCallCodec.getLe64(in, 4);
+        double x = Double.longBitsToDouble(HostCallCodec.getLe64(in, 12));
+        double y = Double.longBitsToDouble(HostCallCodec.getLe64(in, 20));
+        double z = Double.longBitsToDouble(HostCallCodec.getLe64(in, 28));
+        float volume = Float.intBitsToFloat(HostCallCodec.getLe32(in, 36));
+        float pitch = Float.intBitsToFloat(HostCallCodec.getLe32(in, 40));
+        int flags = HostCallCodec.getLe16(in, 44);
+        int pad = HostCallCodec.getLe16(in, 46);
+        if (pad != 0 || !ServerPolicyCodec.isValidPlaySoundToPlayerArgs(x, y, z, volume, pitch, flags)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped() || playerId == 0 || soundHash == 0L) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleMovementCheckPlayer(sp) || sp.connection == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        net.minecraft.sounds.SoundEvent event = ad.resolveSoundByHash(soundHash);
+        if (event == null) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        int srcOrd = com.marrow.hostcore.HudPhaseCodec.decodeSoundSourceOrdinal(flags);
+        net.minecraft.sounds.SoundSource[] allSources = net.minecraft.sounds.SoundSource.values();
+        if (srcOrd < 0 || srcOrd >= allSources.length) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (!tryConsumePlayerSoundSlot(srv, srv.getTickCount())) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        net.minecraft.core.Holder<net.minecraft.sounds.SoundEvent> holder = net.minecraft.core.Holder.direct(event);
+        net.minecraft.sounds.SoundSource source = allSources[srcOrd];
+        float normVol = volume == 0.0f ? 0.0f : volume;
+        float normPitch = pitch == 0.0f ? 0.0f : pitch;
+        long seed = sp.level() != null ? sp.level().getRandom().nextLong() : sp.getRandom().nextLong();
+        boolean relative = (flags & com.marrow.hostcore.HostAbi.SOUND_UI_2D) != 0;
+        if (relative) {
+            sp.connection.send(new net.minecraft.network.protocol.game.ClientboundSoundEntityPacket(
+                holder, source, sp, normVol, normPitch, seed));
+        } else {
+            sp.connection.send(new net.minecraft.network.protocol.game.ClientboundSoundPacket(
+                holder, source, x, y, z, normVol, normPitch, seed));
+        }
+        out[0] = 1;
+        return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+    }
+
+    // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
 
@@ -3635,6 +3731,7 @@ public final class Mc264ServerPolicy {
         clearAllWearScales();
         clearServerBoatFriction();
         clearRemoteBoatFriction();
+        resetPlayerSoundBudget();
         synchronized (SPRINT_LOCK) {
             SPRINT_BLOCKED_BY_PLAYER.clear();
             sprintBlockedSnapshot = Set.of();
