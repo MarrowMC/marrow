@@ -1403,6 +1403,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_BIOME_MOBS_AT
         || op == SYNC_OP_ITEM_FIREWORKS_INFO
         || op == SYNC_OP_ENTITY_NAVIGATION
+        || op == SYNC_OP_TRADE_PRICE_OFFERS
         || op == SYNC_OP_ENTITY_OWNER
         || op == HC_BLOCK_ENTITY_NBT_GET
         || op == HC_BLOCK_CAN_SURVIVE
@@ -1556,6 +1557,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_PROJECTILE_SET_STATE
         || op == SYNC_OP_PLAYER_START_USING_ITEM
         || op == SYNC_OP_ANVIL_SET_RESULT
+        || op == SYNC_OP_TRADE_SET_PRICE_DIFF
         || op == SYNC_OP_TICK_BLOCK_ENTITY
         || op == SYNC_OP_ENTITY_SET_FLAGS
         || op == SYNC_OP_ENTITY_SET_TARGET

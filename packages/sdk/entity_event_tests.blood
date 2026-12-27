@@ -997,3 +997,122 @@ test "issue_1362_client_sound_msd1_codec_and_sim_host_parity" {
     }
     assert sim_event_cancelled(sim)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1375_mvp1_zero_alloc_probe() -> bool {
+    let ev: TradePricesEvent = TradePricesEvent {
+        player_id: 12u32,
+        villager: ai.EntityId.from_parts(88u32, LIVE_ENTITY_GEN),
+        dim: 0i32,
+        reputation: 120i32,
+        hero_level: 3u8,
+        offer_count: 2u32,
+    }
+    let buf: [u8; 32] = [0xAAu8; 32]
+    if !encode_trade_prices_event(mut buf, ev) { return false }
+    let .Some(dec) = decode_trade_prices_event(buf) else { return false }
+    if dec != ev { return false }
+    let of: TradePriceOffer = TradePriceOffer {
+        cost_a_hash: 0x1122_3344_5566_7788u64,
+        result_hash: 0x8877_6655_4433_2211u64,
+        demand_diff: 4i32,
+        special_diff: -12i32,
+        base_count: 20u16,
+        max_stack_size: 64u16,
+    }
+    let obuf: [u8; 32] = [0xBBu8; 32]
+    if !encode_trade_price_offer(of, mut obuf) { return false }
+    let .Some(odec) = decode_trade_price_offer(obuf) else { return false }
+    let ctx: EventContext = trade_prices_event_context(ev)
+    odec == of
+        && ctx.hook_id == HOOK_ID_TRADE_PRICES
+        && ctx.player_id == 12u32
+        && ctx.block_hash == ev.villager.bits
+        && clamp_trade_price_diff(20u16, 0i32, 64u16, -999i32) == -19i32
+        && clamp_trade_price_diff(20u16, 0i32, 64u16, 2147483647i32) == 44i32
+        && clamp_trade_price_diff(20u16, 5i32, 64u16, -2147483648i32) == -24i32
+        && clamp_trade_price_diff(64u16, 10i32, 64u16, 0i32) == 0i32
+        && clamp_trade_price_diff(1u16, 0i32, 1u16, -5i32) == 0i32
+}
+
+test "issue_1375_trade_prices_mvp1_codec_and_sim_host_parity" {
+    assert HOOK_ID_TRADE_PRICES == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_TRADE_PRICES.to_u16()
+    assert HOOK_ID_TRADE_PRICES == 1027u16
+    assert TRADE_PRICES_BYTES == 32u64 && TRADE_PRICES_BYTES <= PLAYER_LIFE_BYTES
+    assert TRADE_PRICE_MAX_OFFERS == 64u32
+    assert TRADE_PRICE_OFFER_WIRE_BYTES == 32u64
+    assert TRADE_PRICE_OFFERS_MAX_RESP_WIRE_BYTES == 2052u64
+    assert i1375_mvp1_zero_alloc_probe()
+
+    let ev: TradePricesEvent = TradePricesEvent {
+        player_id: 7u32,
+        villager: ai.EntityId.from_parts(42u32, LIVE_ENTITY_GEN),
+        dim: -1i32,
+        reputation: -30i32,
+        hero_level: 0u8,
+        offer_count: 2u32,
+    }
+    let short_b: [u8; 31] = [0u8; 31]
+    let buf: [u8; 32] = [0u8; 32]
+    assert !encode_trade_prices_event(mut short_b, ev)
+    assert !encode_trade_prices_event(mut buf, TradePricesEvent { villager: ai.ENTITY_NULL, ..ev })
+    assert encode_trade_prices_event(mut buf, ev)
+    assert decode_trade_prices_event(buf[0u64..31u64]) is .None
+    let bad: [u8; 32] = buf
+    wire.put_u32_le(mut bad, 0u64, wire.PLAYER_SLEEP_MAGIC)
+    assert decode_trade_prices_event(bad) is .None
+    bad = buf; wire.put_u16_le(mut bad, 4u64, 2u16)
+    assert decode_trade_prices_event(bad) is .None
+    bad = buf; bad[7u64] = 1u8
+    assert decode_trade_prices_event(bad) is .None
+    bad = buf; wire.put_u64_le(mut bad, 16u64, 0u64)
+    assert decode_trade_prices_event(bad) is .None
+
+    let o0: TradePriceOffer = TradePriceOffer {
+        cost_a_hash: std.hash.xxh64("minecraft:emerald", 0u64),
+        result_hash: std.hash.xxh64("minecraft:enchanted_book", 0u64),
+        demand_diff: 0i32, special_diff: -19i32, base_count: 20u16, max_stack_size: 64u16,
+    }
+    let o1: TradePriceOffer = TradePriceOffer {
+        cost_a_hash: std.hash.xxh64("minecraft:paper", 0u64),
+        result_hash: std.hash.xxh64("minecraft:emerald", 0u64),
+        demand_diff: 2i32, special_diff: -6i32, base_count: 24u16, max_stack_size: 64u16,
+    }
+    let ob: [u8; 32] = [0u8; 32]
+    assert encode_trade_price_offer(o0, mut ob)
+    wire.put_u32_le(mut ob, 28u64, 1u32)
+    assert decode_trade_price_offer(ob) is .None
+
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    // Outside .TradePrices: 0 / false.
+    provide { SimHost(sim) } {
+        let out: [TradePriceOffer; 4] = [trade_price_offer_empty(); 4]
+        assert WorldRead.trade_price_offers(mut out) == 0u32
+        assert !WorldWrite.trade_set_price_diff(0u32, -4i32)
+    }
+
+    sim_set_event_cancelled(sim, true)
+    sim_raise_trade_prices(sim, ev, [o0, o1])
+    assert !sim_event_cancelled(sim)
+    provide { SimHost(sim) } {
+        let out: [TradePriceOffer; 4] = [trade_price_offer_empty(); 4]
+        assert WorldRead.trade_price_offers(mut out) == 2u32
+        assert out[0u64] == o0 && out[1u64] == o1
+        // Limit discount to 80% of 20 -> -4; clamp huge negative on offer 1 to -(24+2-1) = -25.
+        assert WorldWrite.trade_set_price_diff(0u32, -4i32)
+        assert WorldWrite.trade_set_price_diff(1u32, -1000i32)
+        assert !WorldWrite.trade_set_price_diff(2u32, 0i32)
+        Core.cancel_event()
+    }
+    assert !sim_event_cancelled(sim)
+    assert sim_trade_price_offer(sim, 0u32) == .Some(TradePriceOffer { special_diff: -4i32, ..o0 })
+    assert sim_trade_price_offer(sim, 1u32) == .Some(TradePriceOffer { special_diff: -25i32, ..o1 })
+
+    sim_clear_trade_prices(sim)
+    provide { SimHost(sim) } {
+        let out: [TradePriceOffer; 4] = [trade_price_offer_empty(); 4]
+        assert WorldRead.trade_price_offers(mut out) == 0u32
+        assert !WorldWrite.trade_set_price_diff(0u32, 0i32)
+    }
+}

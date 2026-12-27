@@ -143,6 +143,12 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION) {
             return Mc264EntityInspect.syncEntityNavigation(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_TRADE_PRICE_OFFERS) {
+            return Mc264VillagerPoi.syncTradePriceOffers(in, inLen, out, outCap);
+        }
+        if (op == CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF) {
+            return Mc264VillagerPoi.syncTradeSetPriceDiff(in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_FIREWORK_BURST) {
             return Mc264IndustryOps.syncFireworkBurst(srv, adapter, in, inLen, out, outCap);
         }

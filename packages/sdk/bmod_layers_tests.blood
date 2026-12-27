@@ -1631,6 +1631,17 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x07D2u32 => {
+            if in_bytes.len() != TRADE_PRICE_OFFERS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let max_o: u32 = wire.get_u32_le(in_bytes, 0u64)
+            if max_o > TRADE_PRICE_MAX_OFFERS { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
+            if max_o == 0u32 { wire.put_u32_le(mut out, 0u64, 0u32); return mock_finish(lm, 4u64) }
+            wire.put_u32_le(mut out, 0u64, 1u32)
+            let of: TradePriceOffer = TradePriceOffer { cost_a_hash: 1u64, result_hash: 2u64, demand_diff: 2i32, special_diff: -15i32, base_count: 20u16, max_stack_size: 64u16 }
+            if !encode_trade_price_offer(of, mut out[4u64..36u64]) { return abi_vtable.SVC_ERR_TOO_SMALL }
+            mock_finish(lm, 36u64)
+        },
         0x07CFu32 => {
             if in_bytes.len() != ENTITY_NAV_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             let max_n: u32 = wire.get_u32_le(in_bytes, 8u64)
@@ -1950,6 +1961,13 @@ priv fn mock_dispatch(
                 return abi_vtable.SVC_ERR_BAD_ARG
             }
             let _ = encode_bool_resp(mut out, dim != 999i32)
+            mock_finish(lm, 1u64)
+        },
+        0x08BEu32 => {
+            if in_bytes.len() != TRADE_SET_PRICE_DIFF_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
+            let idx: u32 = wire.get_u32_le(in_bytes, 0u64)
+            let _ = encode_bool_resp(mut out, idx == 0u32)
             mock_finish(lm, 1u64)
         },
         0x08BAu32 => {
@@ -10609,5 +10627,46 @@ test "issue_1374_bmod_set_item_merge_rule_wire_and_gates" {
             assert !WorldWrite.set_item_merge_rule(0u64, 2.0f32, 0.0f32)
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1375_bmod_trade_prices_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_ww: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
+            let out: [TradePriceOffer; 8] = [trade_price_offer_empty(); 8]
+            assert WorldRead.trade_price_offers(mut out) == 1u32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_TRADE_PRICE_OFFERS)
+            assert wire.get_u32_le(mock_last_req(s).view_of(), 0u64) == 8u32
+            assert out[0u64].base_count == 20u16 && out[0u64].special_diff == -15i32 && out[0u64].demand_diff == 2i32
+
+            let big: [TradePriceOffer; 80] = [trade_price_offer_empty(); 80]
+            assert WorldRead.trade_price_offers(mut big) == 1u32
+            assert wire.get_u32_le(mock_last_req(s).view_of(), 0u64) == 64u32
+
+            let before: u64 = mock_call_count(s)
+            let e0: [TradePriceOffer; 0] = []
+            assert WorldRead.trade_price_offers(mut e0) == 0u32
+            assert mock_call_count(s) == before
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_ww) } {
+            assert WorldWrite.trade_set_price_diff(0u32, -4i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_TRADE_SET_PRICE_DIFF)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 8u64
+            assert wire.get_u32_le(req.view_of(), 0u64) == 0u32
+            assert wire.get_i32_le(req.view_of(), 4u64) == -4i32
+            assert !WorldWrite.trade_set_price_diff(99u32, 0i32)
+        }
+        let denied_wr: VtableCallCtx = VtableCallCtx { vtable_addr: ctx_wr.vtable_addr, host_ctx: 0u64, mod_slot: 321u32, granted_caps: abi_vtable.SVC_BIT_WORLD_READ }
+        let denied_ww: VtableCallCtx = VtableCallCtx { vtable_addr: ctx_ww.vtable_addr, host_ctx: 0u64, mod_slot: 321u32, granted_caps: abi_vtable.SVC_BIT_WORLD_WRITE }
+        provide { marrow.WorldRead = BmodWorldReadLayer(denied_wr), marrow.WorldWrite = BmodWorldWriteLayer(denied_ww) } {
+            let out: [TradePriceOffer; 2] = [trade_price_offer_empty(); 2]
+            assert WorldRead.trade_price_offers(mut out) == 0u32
+            assert !WorldWrite.trade_set_price_diff(0u32, -4i32)
+        }
     }
 }

@@ -50,6 +50,79 @@ pub const SYNC_OP_ENTITY_SET_SIZE: u32 = 517u32
 pub const SYNC_OP_ENTITY_SET_CUSTOM_NAME: u32 = 528u32
 /// Host sync opcode: read a `Mob`'s existing `PathNavigation` (`WorldRead.entity_navigation`, read-only, server-only).
 pub const SYNC_OP_ENTITY_NAVIGATION: u32 = 529u32
+/// Host sync opcode: read active `.TradePrices` offer snapshots (`WorldRead.trade_price_offers`, read-only, server-only).
+pub const SYNC_OP_TRADE_PRICE_OFFERS: u32 = 532u32
+/// Host sync opcode: set clamped `MerchantOffer.specialPriceDiff` during `.TradePrices` (`WorldWrite.trade_set_price_diff`, mutating, server-only).
+pub const SYNC_OP_TRADE_SET_PRICE_DIFF: u32 = 533u32
+
+/// Runtime implementation of server-only, read-only `WorldRead.trade_price_offers` (`SYNC_OP_TRADE_PRICE_OFFERS = 532`).
+pub fn rtw_trade_price_offers(
+    mut b: HostBridge,
+    mut out: [marrow.TradePriceOffer],
+) -> u32 needs { sys.SysC } {
+    if rt_entity_nav_denied(b) || b.current_event.hook_id != marrow.HOOK_ID_TRADE_PRICES || out.len() == 0u64 {
+        return 0u32
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return 0u32 }
+        let prev: marrow.EventContext = b.sim.current_event
+        b.sim.current_event = b.current_event
+        let n: u32 = marrow.sim_trade_price_offers_locked(b.sim, mut out)
+        b.sim.current_event = prev
+        return n
+    }
+    let max_o: u64 = marrow.TRADE_PRICE_MAX_OFFERS.to_u64()
+    let want: u64 = if out.len() < max_o { out.len() } else { max_o }
+    let req: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut req, 0u64, want.to_u32())
+    let need: u64 = 4u64 + want * marrow.TRADE_PRICE_OFFER_WIRE_BYTES
+    let resp: [u8; 2052] = [0u8; 2052]
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_TRADE_PRICE_OFFERS, req, mut resp[0u64..need])
+    if rc < 4i32 || rc.to_u64() > need {
+        return 0u32
+    }
+    let cnt: u64 = wire.get_u32_le(resp, 0u64).to_u64()
+    let avail: u64 = (rc.to_u64() - 4u64) / marrow.TRADE_PRICE_OFFER_WIRE_BYTES
+    let c0: u64 = if cnt < want { cnt } else { want }
+    let lim: u64 = if c0 < avail { c0 } else { avail }
+    let i: u64 = 0u64
+    while i < lim {
+        let at: u64 = 4u64 + i * marrow.TRADE_PRICE_OFFER_WIRE_BYTES
+        let .Some(of) = marrow.decode_trade_price_offer(resp[at..(at + marrow.TRADE_PRICE_OFFER_WIRE_BYTES)]) else {
+            return i.to_u32()
+        }
+        out[i] = of
+        i += 1u64
+    }
+    lim.to_u32()
+}
+
+/// Runtime implementation of server-only, mutating `WorldWrite.trade_set_price_diff` (`SYNC_OP_TRADE_SET_PRICE_DIFF = 533`).
+pub fn rtw_trade_set_price_diff(
+    mut b: HostBridge,
+    index: u32,
+    diff: i32,
+) -> bool needs { sys.SysC } {
+    if rt_entity_nav_denied(b)
+        || b.current_event.hook_id != marrow.HOOK_ID_TRADE_PRICES
+        || b.sim_cmd_mode != SIM_CMD_LIVE
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        let prev: marrow.EventContext = b.sim.current_event
+        b.sim.current_event = b.current_event
+        let ok: bool = marrow.sim_trade_set_price_diff_locked(mut b.sim, index, diff)
+        b.sim.current_event = prev
+        return ok
+    }
+    let req: [u8; 8] = [0u8; 8]
+    wire.put_u32_le(mut req, 0u64, index)
+    wire.put_i32_le(mut req, 4u64, diff)
+    let resp: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, SYNC_OP_TRADE_SET_PRICE_DIFF, req, mut resp) == 1i32 && resp[0u64] == 1u8
+}
 /// Synchronous host upcall opcode: read an entity's live owner ID (read-only, server and client).
 pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
 
@@ -870,6 +943,7 @@ priv fn rt_is_wr_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WR_ENTITY_SAVE_NBT
         || (op >= marrow.OP_WR_ENTITY_XP_REWARD && op <= marrow.OP_WR_ITEM_FIREWORKS_INFO)
         || op == marrow.OP_WR_ENTITY_NAVIGATION
+        || op == marrow.OP_WR_TRADE_PRICE_OFFERS
 }
 
 priv fn rt_dispatch_wr_entity_combat(
@@ -982,6 +1056,33 @@ priv fn rt_dispatch_wr_entity_combat(
     if op >= marrow.OP_WR_ENTITY_XP_REWARD && op <= marrow.OP_WR_ITEM_FIREWORKS_INFO {
         return rt_dispatch_wr_industry(bh, op, in_bytes, out_ptr, out_cap)
     }
+    if op == marrow.OP_WR_TRADE_PRICE_OFFERS {
+        if in_bytes.len() != marrow.TRADE_PRICE_OFFERS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req_max: u32 = wire.get_u32_le(in_bytes, 0u64)
+        let want: u64 = if req_max > marrow.TRADE_PRICE_MAX_OFFERS { marrow.TRADE_PRICE_MAX_OFFERS.to_u64() } else { req_max.to_u64() }
+        let need: u64 = 4u64 + want * marrow.TRADE_PRICE_OFFER_WIRE_BYTES
+        if out_cap.to_u64() < need { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_entity_nav_denied(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let tmp: [marrow.TradePriceOffer; 64] = [marrow.trade_price_offer_empty(); 64]
+        let cnt: u32 = rtw_trade_price_offers(mut b_sl[0u64], mut tmp[0u64..want])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let buf: [u8; 2052] = [0u8; 2052]
+        wire.put_u32_le(mut buf, 0u64, cnt)
+        let i: u64 = 0u64
+        while i < cnt.to_u64() {
+            let at: u64 = 4u64 + i * marrow.TRADE_PRICE_OFFER_WIRE_BYTES
+            let _ = marrow.encode_trade_price_offer(tmp[i], mut buf[at..(at + marrow.TRADE_PRICE_OFFER_WIRE_BYTES)])
+            i += 1u64
+        }
+        let total: u64 = 4u64 + cnt.to_u64() * marrow.TRADE_PRICE_OFFER_WIRE_BYTES
+        return svc_reply_bytes(out_ptr, out_cap, buf[0u64..total])
+    }
     if op == marrow.OP_WR_ENTITY_NAVIGATION {
         if in_bytes.len() != marrow.ENTITY_NAV_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
         let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
@@ -1077,6 +1178,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_EFFECT_APPLY_SET_RESULT
         || (op >= marrow.OP_WW_ENTITY_SHEAR && op <= marrow.OP_WW_PLAYER_SPIN_ATTACK)
         || op == marrow.OP_WW_ENTITY_SET_CUSTOM_NAME
+        || op == marrow.OP_WW_TRADE_SET_PRICE_DIFF
         || op == marrow.OP_WW_FIREWORK_BURST
         || op == marrow.OP_WW_LOOT_ENTITIES
 }
@@ -1567,6 +1669,22 @@ priv fn rt_dispatch_ww_entity_combat(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_item_pickup_set_consumed(mut b_sl[0u64], cnt)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_TRADE_SET_PRICE_DIFF {
+        if in_bytes.len() != marrow.TRADE_SET_PRICE_DIFF_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let idx: u32 = wire.get_u32_le(in_bytes, 0u64)
+        let diff: i32 = wire.get_i32_le(in_bytes, 4u64)
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_entity_nav_denied(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let ok: bool = rtw_trade_set_price_diff(mut b_sl[0u64], idx, diff)
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }

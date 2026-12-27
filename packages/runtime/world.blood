@@ -6265,6 +6265,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_entity_target(mut b_sl[0u64], entity)
     }
+    fn trade_price_offers(mut out: [marrow.TradePriceOffer]) -> u32 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_trade_price_offers(mut b_sl[0u64], mut out)
+    }
     fn entity_navigation(entity: ai.EntityId, mut nodes: [marrow.Vec3i]) -> Option<marrow.EntityNavigation> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
@@ -8863,6 +8869,12 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_anvil_set_result(mut b_sl[0u64], result, xp_cost, material_cost)
+    }
+    fn trade_set_price_diff(index: u32, diff: i32) -> bool {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_trade_set_price_diff(mut b_sl[0u64], index, diff)
     }
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

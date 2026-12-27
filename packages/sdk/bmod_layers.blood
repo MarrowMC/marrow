@@ -6983,6 +6983,35 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_u64_le(mut req, 0u64, entity.bits)
         ai.EntityId { bits: bmod_call_u64(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_TARGET, req) }
     }
+    fn trade_price_offers(mut out: [TradePriceOffer]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.len() == 0u64 {
+            return 0u32
+        }
+        let max_o: u64 = TRADE_PRICE_MAX_OFFERS.to_u64()
+        let want: u64 = if out.len() < max_o { out.len() } else { max_o }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, want.to_u32())
+        let need: u64 = 4u64 + want * TRADE_PRICE_OFFER_WIRE_BYTES
+        let resp: [u8; 2052] = [0u8; 2052]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_TRADE_PRICE_OFFERS, req, mut resp[0u64..need]) else {
+            return 0u32
+        }
+        if n < 4u64 { return 0u32 }
+        let cnt: u64 = wire.get_u32_le(resp, 0u64).to_u64()
+        let avail: u64 = (n - 4u64) / TRADE_PRICE_OFFER_WIRE_BYTES
+        let c0: u64 = if cnt < want { cnt } else { want }
+        let lim: u64 = if c0 < avail { c0 } else { avail }
+        let i: u64 = 0u64
+        while i < lim {
+            let at: u64 = 4u64 + i * TRADE_PRICE_OFFER_WIRE_BYTES
+            let .Some(of) = decode_trade_price_offer(resp[at..(at + TRADE_PRICE_OFFER_WIRE_BYTES)]) else {
+                return i.to_u32()
+            }
+            out[i] = of
+            i += 1u64
+        }
+        lim.to_u32()
+    }
     fn entity_navigation(entity: ai.EntityId, mut nodes: [Vec3i]) -> Option<EntityNavigation> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) {
             return .None
@@ -11967,6 +11996,13 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_i32_le(mut req, 16u64, xp_cost)
         wire.put_i32_le(mut req, 20u64, material_cost)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ANVIL_SET_RESULT, req)
+    }
+    fn trade_set_price_diff(index: u32, diff: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u32_le(mut req, 0u64, index)
+        wire.put_i32_le(mut req, 4u64, diff)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_TRADE_SET_PRICE_DIFF, req)
     }
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || ai.EntityId.is_null(entity)

@@ -479,6 +479,9 @@ pub const HOOK_ID_FARMLAND_TRAMPLE: u16 = 1025u16
 /// `getVolume()` and before `notifyListeners` (subtitles) or playback, only for sounds registered
 /// by the mod via `Ui.sound_watch`. Calling `Core.cancel_event()` returns `SoundEngine.PlayResult.NOT_STARTED`.
 pub const HOOK_ID_CLIENT_SOUND: u16 = 1026u16
+/// Extended hook identifier of `.TradePrices` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_TRADE_PRICES`) stored in `EventContext.hook_id`.
+/// Fires on the server inside `Villager.updateSpecialPrices` after the pricing loop and before syncing offers; `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_TRADE_PRICES: u16 = 1027u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
@@ -4647,6 +4650,12 @@ pub shareable service WorldRead {
     /// Server-only: calling from a live client hook or `remote_session` is denied on the vtable
     /// (`SVC_ERR_DENIED`) and returns `.None` through `WorldRead`.
     fn entity_navigation(entity: ai.EntityId, mut nodes: [Vec3i]) -> Option<EntityNavigation>
+    /// Copies up to `min(out.len(), TRADE_PRICE_MAX_OFFERS)` (`64`) offer snapshots for the active
+    /// `.TradePrices` (`on_trade_prices`) dispatch into `out` and returns the count written.
+    ///
+    /// Returns `0` outside `.TradePrices` or when `out` is empty. Server-only: calling from a live
+    /// client hook or `remote_session` is denied on the vtable (`SVC_ERR_DENIED`) and returns `0`.
+    fn trade_price_offers(mut out: [TradePriceOffer]) -> u32
     /// Returns the active `XpOrbEvent` during `HOOK_XP_ORB`, or `.None` outside `HOOK_XP_ORB`.
     fn xp_orb_event() -> Option<XpOrbEvent>
     /// Reads live `ExperienceOrb` `value`, `count`, `age`, and `health` for `entity`.
@@ -7256,6 +7265,13 @@ pub shareable service WorldWrite {
     /// output (`cost = 0`, `repairItemCountCost = 0`); a veto is sticky and beats any non-empty
     /// override in the same dispatch. Other empty, zero-count, or non-zero-cost empty tuples return `false`.
     fn anvil_set_result(result: StackHandle, xp_cost: i32, material_cost: i32) -> bool
+    /// Sets `MerchantOffer.specialPriceDiff` for offer `index` during the active `.TradePrices`
+    /// (`on_trade_prices`) dispatch, clamped via `clamp_trade_price_diff` so the modified cost
+    /// stays within `1..=max_stack_size` without 32-bit overflow.
+    ///
+    /// Returns `false` outside `.TradePrices`, when `index >= offer_count`, or when timeline
+    /// simulation suppresses mutations. Server-only (`SVC_ERR_DENIED` on client / `remote_session`).
+    fn trade_set_price_diff(index: u32, diff: i32) -> bool
     /// Sets the size (`1..=127`) of a live `AbstractCubeMob` (vanilla slime/magma cube or `ENT_BASE_SLIME`),
     /// optionally resetting health to the new size's max health. Server-only.
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool

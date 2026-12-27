@@ -364,6 +364,8 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "block_placement_state_ex routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_MENU_DATA), "player_menu_data routed to hostCall");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "entity_navigation routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_TRADE_PRICE_OFFERS), "trade_price_offers routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF), "trade_set_price_diff routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "entity_set_custom_name routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "entity_owner routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
@@ -515,6 +517,8 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("HC_BLOCK_PLACEMENT_STATE_EX"), "block_placement_state_ex must stay read-only");
         check(readOnlyOps.contains("HC_PLAYER_MENU_DATA"), "player_menu_data must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_NAVIGATION"), "entity_navigation must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_TRADE_PRICE_OFFERS"), "trade_price_offers must stay read-only");
+        check(mutatingOps.contains("SYNC_OP_TRADE_SET_PRICE_DIFF"), "trade_set_price_diff must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_EVENTS"), "client_damage_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_BLOCK_EVENTS"), "client_block_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_ENTITY_EVENTS"), "client_entity_events is a read-only ring read");

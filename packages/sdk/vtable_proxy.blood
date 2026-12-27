@@ -2832,6 +2832,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_ITEM_PICKUP_TAKEN
                 && hid != HOOK_ID_CLIENT_ITEM_PICKUP
                 && hid != HOOK_ID_PLAYER_SLEEP
+                && hid != HOOK_ID_TRADE_PRICES
             {
                 st.event_cancelled = true
             }
@@ -6072,6 +6073,26 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
             sim_entity_target_locked(st, entity)
         })
+    }
+    fn trade_price_offers(mut out: [TradePriceOffer]) -> u32 {
+        if out.len() == 0u64 { return 0u32 }
+        let max_o: u64 = TRADE_PRICE_MAX_OFFERS.to_u64()
+        let want: u64 = if out.len() < max_o { out.len() } else { max_o }
+        let (cnt, buf): (u32, [TradePriceOffer; 64]) = std.sync.Shared.with_mutex<SimState, (u32, [TradePriceOffer; 64])>(
+            s,
+            |mut st: SimState| -> (u32, [TradePriceOffer; 64]) {
+                let tmp: [TradePriceOffer; 64] = [trade_price_offer_empty(); 64]
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                    return (0u32, tmp)
+                }
+                let n: u32 = sim_trade_price_offers_locked(st, mut tmp[0u64..want])
+                (n, tmp)
+            },
+        )
+        let lim: u64 = cnt.to_u64()
+        let i: u64 = 0u64
+        while i < lim { out[i] = buf[i]; i += 1u64 }
+        cnt
     }
     fn entity_navigation(entity: ai.EntityId, mut nodes: [Vec3i]) -> Option<EntityNavigation> {
         if ai.EntityId.is_null(entity) {
@@ -11339,6 +11360,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             sim_anvil_set_result_locked(mut st, result, xp_cost, material_cost)
+        })
+    }
+    fn trade_set_price_diff(index: u32, diff: i32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_trade_set_price_diff_locked(mut st, index, diff)
         })
     }
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool {

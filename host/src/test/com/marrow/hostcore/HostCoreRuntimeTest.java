@@ -132,6 +132,7 @@ public final class HostCoreRuntimeTest {
             testIssue1348PlayerSleepDispatch(tmp);
             testIssue1322InventoryAddDispatch(tmp);
             testIssue1379FarmlandTrampleDispatch(tmp);
+            testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
@@ -18494,7 +18495,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-829.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB8559D8A86EC4802L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1374: prior 829-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 203, "i1374: at least 203 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-830.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF2BA9DEC01477B7BL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1375: prior 830-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 204, "i1375: at least 204 compatible ABI v4 hashes");
         checkEq(901, ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE, "i1374: SYNC_OP_SET_ITEM_MERGE_RULE == 901");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE), "i1374: 901 in range");
         checkEq(16, ServerPolicyCodec.ITEM_MERGE_RULE_SDK_REQ_BYTES, "i1374: sdk req == 16");
@@ -19438,6 +19442,81 @@ public final class HostCoreRuntimeTest {
             checkEq(0, sCalls.get(), "i1059: dedicated server never calls get_bool");
         } finally {
             sRt.shutdown();
+        }
+    }
+
+    private static void testIssue1375TradePricesDispatch(Path tmp) throws Exception {
+        checkEq(27, HostCoreRuntime.EXT_HOOK_ID_TRADE_PRICES, "i1375: ext hook id 27");
+        checkEq(0x3150_564D, HostCoreRuntime.TRADE_PRICES_MAGIC, "i1375: MVP1 magic");
+        checkEq(1, HostCoreRuntime.TRADE_PRICES_VERSION, "i1375: MVP1 version");
+        checkEq(32, HostCoreRuntime.TRADE_PRICES_BYTES, "i1375: MVP1 bytes");
+        checkEq(1L << 26, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_TRADE_PRICES), "i1375: bit 26");
+        checkEq(-19, CombatEntityCodec.clampTradePriceDiff(20, 0, 64, Integer.MIN_VALUE), "i1375: clamp min");
+        checkEq(44, CombatEntityCodec.clampTradePriceDiff(20, 0, 64, Integer.MAX_VALUE), "i1375: clamp max");
+        checkEq(-24, CombatEntityCodec.clampTradePriceDiff(20, 5, 64, -999), "i1375: clamp with demand");
+        checkEq(0, CombatEntityCodec.clampTradePriceDiff(64, 10, 64, 0), "i1375: keep 0 when over maxStack");
+        checkEq(0, CombatEntityCodec.clampTradePriceDiff(1, 0, 1, -5), "i1375: 1/1 clamp");
+
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_TRADE_PRICES;
+        final long tpBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_TRADE_PRICES);
+        final long deathBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH);
+        final long vid = (1L << 32) | 88L;
+
+        for (boolean dedi : new boolean[] { false, true }) {
+            MockBackend be = new MockBackend();
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve(dedi ? "i1375-ded" : "i1375-int")),
+                HostAbi.MC_26_4_1, true, false, dedi);
+            try {
+                check(rt.init(0L), "i1375: init dedi=" + dedi);
+                OffHeapRegion frame = rt.hostFrame();
+                long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                int before = be.dispatchedHooks.size();
+                rt.dispatchTradePrices(7, 7L, 0, vid, 100, 2, 5);
+                checkEq(before, be.dispatchedHooks.size(), "i1375: unsub skips");
+
+                be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.extHooksMaskRegion().storeLongRelease(0L, deathBit);
+                rt.syncHooksMask();
+                rt.dispatchTradePrices(7, 7L, 0, vid, 100, 2, 5);
+                checkEq(before, be.dispatchedHooks.size(), "i1375: unrelated ext hook skips");
+
+                rt.extHooksMaskRegion().storeLongRelease(0L, tpBit);
+                rt.syncHooksMask();
+                rt.dispatchTradePrices(7, 7L, 0, 0L, 100, 2, 5);
+                rt.dispatchTradePrices(7, 7L, 0, vid, 100, 2, -1);
+                checkEq(before, be.dispatchedHooks.size(), "i1375: invalid args skip");
+
+                for (int i = 0; i < 6; i++) frame.putLong(base + i * 8L, 0x5500_0000_0000_0000L | i);
+                AtomicInteger seen = new AtomicInteger();
+                be.onDispatchHook = (fa, hb) -> {
+                    if (hb == word) {
+                        seen.incrementAndGet();
+                        checkEq(HostCoreRuntime.TRADE_PRICES_MAGIC, frame.getInt(base), "i1375: magic");
+                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1375: ver");
+                        checkEq(255, frame.getByte(base + 6L) & 0xFF, "i1375: hero clamped");
+                        checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1375: res0");
+                        checkEq(7, frame.getInt(base + 8L), "i1375: playerId");
+                        checkEq(-1, frame.getInt(base + 12L), "i1375: dim");
+                        checkEq(vid, frame.getLong(base + 16L), "i1375: villagerId");
+                        checkEq(-42, frame.getInt(base + 24L), "i1375: reputation");
+                        checkEq(5, frame.getInt(base + 28L), "i1375: offerCount");
+                        checkEq(0x5500_0000_0000_0004L, frame.getLong(base + 32L), "i1375: past 32 B untouched");
+                        rt.dispatchTradePrices(99, 99L, 0, vid, 0, 0, 1);
+                        checkEq(7, frame.getInt(base + 8L), "i1375: re-entry skipped");
+                        return HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+                    }
+                    return 0L;
+                };
+                rt.dispatchTradePrices(7, (1L << 32) | 7L, -1, vid, -42, 999, 5);
+                checkEq(1, seen.get(), "i1375: dispatched once dedi=" + dedi);
+                for (int i = 0; i < 6; i++) {
+                    checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1375: restored " + i);
+                }
+            } finally {
+                rt.shutdown();
+            }
         }
     }
 

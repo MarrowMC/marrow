@@ -316,6 +316,8 @@ pub struct SimEntityCombatState {
     pub last_entity_size: Option<SimEntitySize>
     /// Last simulated `effect_apply_set_result`.
     pub last_effect_apply_result: Option<SimEffectApplyResult>
+    /// Active simulated `.TradePrices` offer list (up to `TRADE_PRICE_MAX_OFFERS`).
+    pub trade_price_offers: Vec<TradePriceOffer>
 }
 
 /// Creates an empty `SimEntityCombatState`.
@@ -345,6 +347,7 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         last_anvil_result: .None
         last_entity_size: .None
         last_effect_apply_result: .None
+        trade_price_offers: Vec.new<TradePriceOffer>()
     }
 }
 

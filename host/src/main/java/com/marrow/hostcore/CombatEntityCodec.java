@@ -74,6 +74,36 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_ENTITY_NAVIGATION = 529;
     /** Common, read-only: resolve an entity's live owner ID (8 B -> 1 B absent or 9 B present + u64). */
     public static final int SYNC_OP_ENTITY_OWNER = 531;
+    /** Server-only, read-only: read active {@code .TradePrices} offers (4 B -> 4 + 32*N B, N <= 64). */
+    public static final int SYNC_OP_TRADE_PRICE_OFFERS = 532;
+    /** Server-only, mutating: set clamped {@code MerchantOffer.specialPriceDiff} during {@code .TradePrices} (8 B -> 1 B bool). */
+    public static final int SYNC_OP_TRADE_SET_PRICE_DIFF = 533;
+
+    // --- .TradePrices offer read/write wire bounds ---
+    public static final int TRADE_PRICE_MAX_OFFERS = 64;
+    public static final int TRADE_PRICE_OFFER_BYTES = 32;
+    public static final int TRADE_PRICE_OFFERS_REQ_BYTES = 4;
+    public static final int TRADE_PRICE_OFFERS_MAX_RESP_BYTES = 4 + TRADE_PRICE_MAX_OFFERS * TRADE_PRICE_OFFER_BYTES;
+    public static final int TRADE_SET_PRICE_DIFF_REQ_BYTES = 8;
+
+    /**
+     * Clamps {@code diff} so {@code baseCount + demandDiff + diff} cannot overflow 32-bit
+     * {@code int} or drop below {@code 1} in Minecraft {@code 26.4.1}
+     * {@code MerchantOffer.getModifiedCostCount}, and stays at most {@code maxStackSize}
+     * (preserving {@code 0} when {@code baseCount + demandDiff} already exceeds
+     * {@code maxStackSize}).
+     */
+    public static int clampTradePriceDiff(int baseCount, int demandDiff, int maxStackSize, int diff) {
+        long base = Math.max(1, baseCount);
+        long dem = Math.max(0, demandDiff);
+        long maxStack = Math.max(1, maxStackSize);
+        long bpd = base + dem;
+        long minDiff = 1L - bpd;
+        long rawMax = maxStack - bpd;
+        long maxDiff = (bpd <= Integer.MAX_VALUE && rawMax < 0L) ? 0L : rawMax;
+        long clamped = Math.clamp((long) diff, minDiff, maxDiff);
+        return Math.clamp(clamped, Integer.MIN_VALUE, Integer.MAX_VALUE);
+    }
 
     /** Exact request byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code entity: u64} LE). */
     public static final int ENTITY_OWNER_REQ_BYTES = 8;

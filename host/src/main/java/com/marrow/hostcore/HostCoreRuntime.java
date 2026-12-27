@@ -795,6 +795,14 @@ public final class HostCoreRuntime {
     /** Bitmask of all valid {@code MSD1} flag bits. */
     public static final int CLIENT_SOUND_FLAGS_MASK =
         CLIENT_SOUND_FLAG_FROM_SERVER | CLIENT_SOUND_FLAG_RELATIVE;
+    /** 1-based extended hook ID for server-side {@code .TradePrices} ({@code on_trade_prices}). */
+    public static final int EXT_HOOK_ID_TRADE_PRICES = 27;
+    /** Little-endian {@code "MVP1"} magic for {@code .TradePrices} mailbox payloads (32 B). */
+    public static final int TRADE_PRICES_MAGIC = 0x3150_564D;
+    /** Wire format version for {@code MVP1} mailbox payloads. */
+    public static final int TRADE_PRICES_VERSION = 1;
+    /** Fixed byte size of one {@code MVP1} mailbox payload ({@code 32} bytes). */
+    public static final int TRADE_PRICES_BYTES = 32;
     private static final int BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META = 1 << 4;
     private static final int BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT = 8;
     /** Result returned by {@link #dispatchEffectApply}. */
@@ -8164,7 +8172,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_ITEM_PICKUP_TAKEN
             || id == EXT_HOOK_ID_PLAYER_SLEEP
             || id == EXT_HOOK_ID_INVENTORY_ADD
-            || id == EXT_HOOK_ID_FARMLAND_TRAMPLE;
+            || id == EXT_HOOK_ID_FARMLAND_TRAMPLE
+            || id == EXT_HOOK_ID_TRADE_PRICES;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10733,6 +10742,61 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 32L, s4);
                 frame.putLong(base + 40L, s5);
             }
+        }
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .TradePrices} extended hook
+     * ({@link #EXT_HOOK_ID_TRADE_PRICES}, {@code MVP1}, 32 B) inside
+     * {@code Villager.updateSpecialPrices(Player)} after the vanilla pricing loop and before
+     * {@code MerchantMenu.updateSellItem()} / {@code Player.sendMerchantOffers(...)}.
+     * Saves and restores the 32-byte mailbox slice in {@code finally} with zero allocation.
+     */
+    public void dispatchTradePrices(
+        int playerId, long playerActorId, int dim, long villagerId,
+        int reputation, int heroLevel, int offerCount
+    ) {
+        if (villagerId == 0L || offerCount < 0
+            || shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_TRADE_PRICES)) {
+            return;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_TRADE_PRICES", EXT_HOOK_ACTIVE_BIT)) {
+            return;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        final int clampedHero = Math.clamp(heroLevel, 0, 255);
+        boolean dispatched;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_TRADE_PRICES)) {
+                return;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            try {
+                frame.putInt(base, TRADE_PRICES_MAGIC);
+                frame.putShort(base + 4L, (short) TRADE_PRICES_VERSION);
+                frame.putByte(base + 6L, (byte) clampedHero);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, dim);
+                frame.putLong(base + 16L, villagerId);
+                frame.putInt(base + 24L, reputation);
+                frame.putInt(base + 28L, offerCount);
+                // Non-cancellable hook: ignore returned OUT_CANCEL_* bits.
+                dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_TRADE_PRICES);
+                dispatched = true;
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+            }
+        }
+        if (dispatched) {
+            drainServerCommandsForActor(playerActorId);
         }
     }
 

@@ -1609,6 +1609,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_cs_ok, ".Hud", ".ClientSound", "namespace demo\npub fn on_client_sound(_ev: marrow.ClientSoundPlayEvent) needs { marrow.Core, marrow.Ui } {}\n")
         assert check_mod_dir_manifest_hooks(d_cs_ok) is .Ok
 
+        // 9f8. .TradePrices (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
+        let d_tp_nc: str = pjoin(base, "tp-nocap")
+        mpf_write_case(d_tp_nc, ".WorldRead", ".TradePrices", "namespace demo\npub fn on_trade_prices(_ev: marrow.TradePricesEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_tp_nc) is .Err
+        let d_tp_ar: str = pjoin(base, "tp-arity")
+        mpf_write_case(d_tp_ar, ".WorldWrite", ".TradePrices", "namespace demo\npub fn on_trade_prices() {}\n")
+        assert check_mod_dir_manifest_hooks(d_tp_ar) is .Err
+        let d_tp_ui: str = pjoin(base, "tp-ui")
+        mpf_write_case(d_tp_ui, ".WorldWrite, .Hud", ".TradePrices", "namespace demo\npub fn on_trade_prices(_ev: marrow.TradePricesEvent) needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_tp_ui) is .Err
+        let d_tp_ok: str = pjoin(base, "tp-ok")
+        mpf_write_case(d_tp_ok, ".WorldRead, .WorldWrite", ".TradePrices", "namespace demo\npub fn on_trade_prices(_ev: marrow.TradePricesEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_tp_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

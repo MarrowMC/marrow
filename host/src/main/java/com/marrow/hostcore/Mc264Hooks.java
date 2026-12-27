@@ -1303,7 +1303,17 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/player/Player;)V",
                 InvokeMatch.first(CLS_VILLAGER, "getPlayerReputation", "(Lnet/minecraft/world/entity/player/Player;)I"),
                 ENTITY_TRAITS, "getVillagerReputation",
-                "(Lnet/minecraft/world/entity/npc/villager/Villager;Lnet/minecraft/world/entity/player/Player;)I")
+                "(Lnet/minecraft/world/entity/npc/villager/Villager;Lnet/minecraft/world/entity/player/Player;)I"),
+            // Fire opt-in, non-cancellable .TradePrices after the vanilla pricing loop in
+            // Villager.updateSpecialPrices and before getTradingPlayer() / updateSellItem() /
+            // sendMerchantOffers() so both screen-open and mid-trade refreshes send modified prices.
+            Hook.beforeInvoke(
+                "updateSpecialPrices",
+                "(Lnet/minecraft/world/entity/player/Player;)V",
+                InvokeMatch.first(CLS_VILLAGER, "getTradingPlayer", "()Lnet/minecraft/world/entity/player/Player;"),
+                VILLAGER_POI, "onUpdateSpecialPrices",
+                "(Lnet/minecraft/world/entity/npc/villager/Villager;Lnet/minecraft/world/entity/player/Player;)V",
+                Arg.THIS, Arg.aload(1))
         )),
         Map.entry(CLS_CREEPER, List.of(
             Hook.tail(

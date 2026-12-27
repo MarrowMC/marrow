@@ -1,8 +1,11 @@
 package com.marrow.mc264;
 
 import com.google.common.collect.ImmutableSet;
+import com.marrow.hostcore.CombatEntityCodec;
+import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.McntExtDir;
+import com.marrow.hostcore.PlayerOpsCodec;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -24,6 +27,16 @@ import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.villager.VillagerData;
 import net.minecraft.world.entity.npc.villager.VillagerProfession;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.trading.MerchantOffer;
+import net.minecraft.world.item.trading.MerchantOffers;
 import net.minecraft.world.item.trading.TradeSet;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -275,5 +288,156 @@ public final class Mc264VillagerPoi {
             map.put(lvl, ResourceKey.create(Registries.TRADE_SET, tsId));
         }
         return map.isEmpty() ? Int2ObjectMaps.emptyMap() : Int2ObjectMaps.unmodifiable(map);
+    }
+
+    private static final ThreadLocal<MerchantOffers> ACTIVE_TRADE_OFFERS = new ThreadLocal<>();
+
+    /**
+     * {@code beforeInvoke} on {@code Villager.getTradingPlayer()} inside
+     * {@code Villager.updateSpecialPrices(Player)} (right after the vanilla reputation and Hero of
+     * the Village loop, and right before {@code MerchantMenu.updateSellItem()} /
+     * {@code Player.sendMerchantOffers(...)}). Zero-allocation fast path when unsubscribed.
+     */
+    public static void onUpdateSpecialPrices(Villager villager, Player player) {
+        handleUpdateSpecialPrices(Mc264Adapter.activeAdapter(), villager, player);
+    }
+
+    static void handleUpdateSpecialPrices(Mc264Adapter ad, Villager villager, Player player) {
+        if (ad == null || villager == null || !(player instanceof ServerPlayer sp)) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_TRADE_PRICES)
+            || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return;
+        }
+        if (ACTIVE_TRADE_OFFERS.get() != null) {
+            return;
+        }
+        if (villager.isRemoved() || !villager.isAlive()
+            || sp.isRemoved() || !sp.isAlive() || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return;
+        }
+        if (!(villager.level() instanceof ServerLevel sl)) {
+            return;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread() || ad.isServerStoppingOrStopped()) {
+            return;
+        }
+        MerchantOffers offers = villager.getOffers();
+        if (offers == null) {
+            return;
+        }
+        int rep = Mc264EntityTraits.getVillagerReputation(villager, sp);
+        MobEffectInstance hero = sp.getEffect(MobEffects.HERO_OF_THE_VILLAGE);
+        int heroLevel = hero == null ? 0 : Math.clamp(hero.getAmplifier() + 1, 1, 255);
+        int playerId = sp.getId();
+        long playerActorId = Mc264Adapter.liveEntityId(playerId);
+        long villagerId = Mc264Adapter.liveEntityId(villager.getId());
+        int dim = Mc264Adapter.dimensionId(sl);
+        Mc264Adapter.refreshActingPlayer(sp);
+        ACTIVE_TRADE_OFFERS.set(offers);
+        try {
+            rt.dispatchTradePrices(playerId, playerActorId, dim, villagerId, rep, heroLevel, offers.size());
+        } finally {
+            ACTIVE_TRADE_OFFERS.remove();
+        }
+    }
+
+    /** Mirrors {@code MerchantOffer.getModifiedCostCount}'s demand surcharge on Minecraft {@code 26.4.1}. */
+    static int computeDemandDiff(MerchantOffer offer) {
+        if (offer == null) return 0;
+        int base = offer.getBaseCostA().getCount();
+        return Math.max(0, Mth.floor((float) (base * offer.getDemand()) * offer.getPriceMultiplier()));
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_TRADE_PRICE_OFFERS} ({@code 4 B -> 4 + 32*N B},
+     * {@code N <= 64}). Returns {@code 0} offers outside an active {@code .TradePrices} dispatch.
+     */
+    static int syncTradePriceOffers(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null || inLen != CombatEntityCodec.TRADE_PRICE_OFFERS_REQ_BYTES
+            || in.length < CombatEntityCodec.TRADE_PRICE_OFFERS_REQ_BYTES || outCap < 4) {
+            return -2;
+        }
+        int reqMaxRaw = PlayerOpsCodec.le32(in, 0);
+        int want = reqMaxRaw < 0
+            ? CombatEntityCodec.TRADE_PRICE_MAX_OFFERS
+            : Math.min(reqMaxRaw, CombatEntityCodec.TRADE_PRICE_MAX_OFFERS);
+        int minCap = 4 + want * CombatEntityCodec.TRADE_PRICE_OFFER_BYTES;
+        if (outCap < minCap || out.length < minCap) {
+            return -2;
+        }
+        MerchantOffers offers = ACTIVE_TRADE_OFFERS.get();
+        if (offers == null || want == 0) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        int written = Math.min(offers.size(), want);
+        PlayerOpsCodec.putLe32(out, 0, written);
+        for (int i = 0; i < written; i++) {
+            MerchantOffer offer = offers.get(i);
+            int at = 4 + i * CombatEntityCodec.TRADE_PRICE_OFFER_BYTES;
+            if (offer == null) {
+                PlayerOpsCodec.putLe64(out, at, 0L);
+                PlayerOpsCodec.putLe64(out, at + 8, 0L);
+                PlayerOpsCodec.putLe32(out, at + 16, 0);
+                PlayerOpsCodec.putLe32(out, at + 20, 0);
+                PlayerOpsCodec.putLe32(out, at + 24, 0);
+                PlayerOpsCodec.putLe32(out, at + 28, 0);
+                continue;
+            }
+            ItemStack base = offer.getBaseCostA();
+            ItemStack res = offer.getResult();
+            long costHash = (base == null || base.isEmpty()) ? 0L : Mc264PortBeOps.itemHashOf(base.getItem());
+            long resHash = (res == null || res.isEmpty()) ? 0L : Mc264PortBeOps.itemHashOf(res.getItem());
+            int baseCount = base == null ? 0 : Math.clamp(base.getCount(), 0, 0xFFFF);
+            int maxStack = base == null ? 1 : Math.clamp(base.getMaxStackSize(), 1, 0xFFFF);
+            PlayerOpsCodec.putLe64(out, at, costHash);
+            PlayerOpsCodec.putLe64(out, at + 8, resHash);
+            PlayerOpsCodec.putLe32(out, at + 16, computeDemandDiff(offer));
+            PlayerOpsCodec.putLe32(out, at + 20, offer.getSpecialPriceDiff());
+            out[at + 24] = (byte) baseCount;
+            out[at + 25] = (byte) (baseCount >>> 8);
+            out[at + 26] = (byte) maxStack;
+            out[at + 27] = (byte) (maxStack >>> 8);
+            PlayerOpsCodec.putLe32(out, at + 28, 0);
+        }
+        return 4 + written * CombatEntityCodec.TRADE_PRICE_OFFER_BYTES;
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_TRADE_SET_PRICE_DIFF} ({@code 8 B -> 1 B bool}).
+     * Valid only during an active {@code .TradePrices} dispatch on the calling thread.
+     */
+    static int syncTradeSetPriceDiff(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null || inLen != CombatEntityCodec.TRADE_SET_PRICE_DIFF_REQ_BYTES
+            || in.length < CombatEntityCodec.TRADE_SET_PRICE_DIFF_REQ_BYTES || outCap < 1 || out.length < 1) {
+            return -2;
+        }
+        MerchantOffers offers = ACTIVE_TRADE_OFFERS.get();
+        if (offers == null) {
+            out[0] = 0;
+            return 1;
+        }
+        int index = PlayerOpsCodec.le32(in, 0);
+        int diff = PlayerOpsCodec.le32(in, 4);
+        if (Integer.compareUnsigned(index, offers.size()) >= 0) {
+            out[0] = 0;
+            return 1;
+        }
+        MerchantOffer offer = offers.get(index);
+        if (offer == null) {
+            out[0] = 0;
+            return 1;
+        }
+        ItemStack base = offer.getBaseCostA();
+        int baseCount = base == null ? 1 : base.getCount();
+        int maxStack = base == null ? 1 : base.getMaxStackSize();
+        int clamped = CombatEntityCodec.clampTradePriceDiff(baseCount, computeDemandDiff(offer), maxStack, diff);
+        offer.setSpecialPriceDiff(clamped);
+        out[0] = 1;
+        return 1;
     }
 }

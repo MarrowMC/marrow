@@ -37,8 +37,10 @@ public final class Mc264PillarPPr4Test {
         testMblxFlagsHi();
         testDestroyStageAndGuards();
         testEntityNavigationContract();
+        testTradePricesContract();
         if (hasRuntimeCp()) {
             EntityNavBootstrapChecks.run();
+            TradePricesBootstrapChecks.run();
         }
         testFireworkBurstGuardsAndBudgets();
         if (hasBootstrapRuntimeDeps()) {
@@ -654,5 +656,306 @@ public final class Mc264PillarPPr4Test {
             setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", true);
             check(!Mc264IndustryOps.isEligibleFireworkViewer(sp, sl, 0.0, 64.0, 0.0, 192.0 * 192.0), "i1357: disconnected skipped");
         }
+    }
+
+    private static void testTradePricesContract() {
+        checkEq(532, CombatEntityCodec.SYNC_OP_TRADE_PRICE_OFFERS, "i1375: 532");
+        checkEq(533, CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF, "i1375: 533");
+        check(CombatEntityCodec.isCombatEntitySyncOp(532) && CombatEntityCodec.isCombatEntitySyncOp(533), "i1375: in range");
+        checkEq(64, CombatEntityCodec.TRADE_PRICE_MAX_OFFERS, "i1375: max offers");
+        checkEq(32, CombatEntityCodec.TRADE_PRICE_OFFER_BYTES, "i1375: offer bytes");
+        checkEq(2052, CombatEntityCodec.TRADE_PRICE_OFFERS_MAX_RESP_BYTES, "i1375: max resp bytes");
+
+        byte[] rIn = new byte[4];
+        byte[] rOut = new byte[CombatEntityCodec.TRADE_PRICE_OFFERS_MAX_RESP_BYTES];
+        byte[] wIn = new byte[8];
+        byte[] wOut = new byte[1];
+        int opR = CombatEntityCodec.SYNC_OP_TRADE_PRICE_OFFERS;
+        int opW = CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF;
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opR, null, 4, rOut, 4), "i1375: r null in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opR, rIn, 3, rOut, 4), "i1375: r short in");
+        PlayerOpsCodec.putLe32(rIn, 0, 2);
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opR, rIn, 4, rOut, 67), "i1375: r short out");
+        checkEq(4, Mc264EntityCombat.handleSyncCall(null, null, opR, rIn, 4, rOut, 68), "i1375: r outside hook");
+        checkEq(0, PlayerOpsCodec.le32(rOut, 0), "i1375: r outside count 0");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opW, wIn, 7, wOut, 1), "i1375: w short in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, opW, wIn, 8, wOut, 0), "i1375: w short out");
+        wOut[0] = 9;
+        checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, opW, wIn, 8, wOut, 1), "i1375: w outside hook");
+        checkEq(0, wOut[0], "i1375: w outside false");
+
+        // Bytecode audit of Mc264VillagerPoi .TradePrices methods: zero reflection, zero client refs.
+        try (var in = Mc264PillarPPr4Test.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/Mc264VillagerPoi.class")) {
+            check(in != null, "i1375: Mc264VillagerPoi.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+            int audited = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"onUpdateSpecialPrices".equals(mn) && !"handleUpdateSpecialPrices".equals(mn)
+                    && !"syncTradePriceOffers".equals(mn) && !"syncTradeSetPriceDiff".equals(mn)) continue;
+                audited++;
+                for (var ce : mm.code().orElseThrow()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1375: no reflect in " + mn);
+                        check(!owner.startsWith("java/lang/invoke/"), "i1375: no invoke in " + mn);
+                        check(!owner.startsWith("net/minecraft/client/"), "i1375: no client in " + mn);
+                    }
+                }
+            }
+            checkEq(4, audited, "i1375: audited 4 TradePrices methods");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("i1375: read classfile failed", ex);
+        }
+    }
+
+    /** Lazy full-runtime checks against real bootstrapped Minecraft 26.4.1 Villager/MerchantOffer/GossipContainer. */
+    private static final class TradePricesBootstrapChecks {
+        private static void setField(Object obj, Class<?> cls, String name, Object val) throws Exception {
+            var f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(obj, val);
+        }
+
+        private static Class<?> defineAliveSubclass(String name, String superName, boolean synth) throws Exception {
+            var desc = java.lang.constant.ClassDesc.of(name);
+            var superDesc = java.lang.constant.ClassDesc.of(superName);
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(superDesc);
+                if (synth) {
+                    cb.withInterfaceSymbols(java.lang.constant.ClassDesc.of("com.marrow.mc264.Mc264FakePlayer$SynthAccess"));
+                    cb.withMethodBody("marrow$setAttackStrengthTicker",
+                        java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"),
+                        java.lang.classfile.ClassFile.ACC_PUBLIC, c -> c.return_());
+                }
+                cb.withField("testAlive", java.lang.constant.ConstantDescs.CD_boolean, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("isAlive", java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(desc, "testAlive", java.lang.constant.ConstantDescs.CD_boolean).ireturn());
+            });
+            return java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        }
+
+        static void run() {
+            try { runChecked(); } catch (Exception ex) { throw new AssertionError("i1375: bootstrap failed", ex); }
+        }
+
+        private static void runChecked() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var reloadable = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+            for (net.minecraft.core.component.DataComponentInitializers.PendingComponents<?> pc : net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) { pc.apply(); }
+
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            var uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = uc.getMethod("allocateInstance", Class.class);
+
+            var srv = (net.minecraft.server.dedicated.DedicatedServer)
+                alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+
+            var sl = (net.minecraft.server.level.ServerLevel)
+                alloc.invoke(unsafe, net.minecraft.server.level.ServerLevel.class);
+            setField(sl, net.minecraft.server.level.ServerLevel.class, "server", srv);
+            setField(sl, net.minecraft.world.level.Level.class, "isClientSide", false);
+            setField(sl, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+            Class<?> vCls = defineAliveSubclass("com.marrow.mc264.I1375Villager",
+                "net.minecraft.world.entity.npc.villager.Villager", false);
+            Class<?> pCls = defineAliveSubclass("com.marrow.mc264.I1375Player",
+                "net.minecraft.server.level.ServerPlayer", false);
+            Class<?> sCls = defineAliveSubclass("com.marrow.mc264.I1375SynthPlayer",
+                "net.minecraft.server.level.ServerPlayer", true);
+
+            java.util.UUID pUuid = new java.util.UUID(1375L, 1L);
+            var sp = (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, pCls);
+            setField(sp, net.minecraft.world.entity.Entity.class, "id", 21);
+            setField(sp, net.minecraft.world.entity.Entity.class, "uuid", pUuid);
+            setField(sp, net.minecraft.world.entity.Entity.class, "level", sl);
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            java.util.Map<net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>, net.minecraft.world.effect.MobEffectInstance> effs =
+                new java.util.HashMap<>();
+            effs.put(net.minecraft.world.effect.MobEffects.HERO_OF_THE_VILLAGE,
+                new net.minecraft.world.effect.MobEffectInstance(net.minecraft.world.effect.MobEffects.HERO_OF_THE_VILLAGE, 600, 1));
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "activeEffects", effs);
+            pCls.getField("testAlive").setBoolean(sp, true);
+
+            var synth = (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, sCls);
+            setField(synth, net.minecraft.world.entity.Entity.class, "id", 22);
+            setField(synth, net.minecraft.world.entity.Entity.class, "level", sl);
+            setField(synth, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            sCls.getField("testAlive").setBoolean(synth, true);
+
+            var vill = (net.minecraft.world.entity.npc.villager.Villager) alloc.invoke(unsafe, vCls);
+            setField(vill, net.minecraft.world.entity.Entity.class, "id", 31);
+            setField(vill, net.minecraft.world.entity.Entity.class, "level", sl);
+            setField(vill, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            var gossips = new net.minecraft.world.entity.ai.gossip.GossipContainer();
+            gossips.add(pUuid, net.minecraft.world.entity.ai.gossip.GossipType.MAJOR_POSITIVE, 20);
+            setField(vill, net.minecraft.world.entity.npc.villager.Villager.class, "gossips", gossips);
+            vCls.getField("testAlive").setBoolean(vill, true);
+
+            var offers = new net.minecraft.world.item.trading.MerchantOffers();
+            var o0 = new net.minecraft.world.item.trading.MerchantOffer(
+                new net.minecraft.world.item.trading.ItemCost(net.minecraft.world.item.Items.EMERALD, 20),
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.BOOK, 1),
+                12, 5, 0.2f);
+            o0.setSpecialPriceDiff(-19);
+            var o1 = new net.minecraft.world.item.trading.MerchantOffer(
+                new net.minecraft.world.item.trading.ItemCost(net.minecraft.world.item.Items.PAPER, 24),
+                java.util.Optional.empty(),
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.EMERALD, 1),
+                0, 16, 2, 0.05f, 4);
+            // demand=4, base=24, mult=0.05 -> floor(96 * 0.05) = 4
+            offers.add(o0);
+            offers.add(o1);
+            setField(vill, net.minecraft.world.entity.npc.villager.AbstractVillager.class, "offers", offers);
+
+            final long word = com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_DISPATCH_TAG
+                | com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_ID_TRADE_PRICES;
+            final long tpBit = com.marrow.hostcore.HostCoreRuntime.extHookBit(
+                com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_ID_TRADE_PRICES);
+            final long emeraldHash = Xxh64.hash("minecraft:emerald");
+            final long bookHash = Xxh64.hash("minecraft:book");
+
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-i1375-");
+            var be = new StubTradeBackend(com.marrow.hostcore.NativeBackend.create());
+            var rt = new com.marrow.hostcore.HostCoreRuntime(
+                be, tmp, com.marrow.hostcore.HostAbi.MC_26_4_1, true, false, true);
+            try {
+                check(rt.init(0L), "i1375/bs: init");
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                final int[] calls = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb != word) return 0;
+                    calls[0]++;
+                    var f = rt.hostFrame();
+                    long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                    checkEq(2, f.getByte(base + 6L) & 0xFF, "i1375/bs: hero_level = amp(1)+1 = 2");
+                    checkEq(21, f.getInt(base + 8L), "i1375/bs: playerId");
+                    checkEq(Mc264Adapter.liveEntityId(31), f.getLong(base + 16L), "i1375/bs: villagerId");
+                    checkEq(100, f.getInt(base + 24L), "i1375/bs: rep = 20*5 = 100");
+                    checkEq(2, f.getInt(base + 28L), "i1375/bs: offer_count = 2");
+
+                    // Read offers via sync op 530.
+                    byte[] rIn = new byte[4];
+                    PlayerOpsCodec.putLe32(rIn, 0, 8);
+                    byte[] rOut = new byte[4 + 8 * 32];
+                    checkEq(68, Mc264EntityCombat.handleSyncCall(srv, ad,
+                        CombatEntityCodec.SYNC_OP_TRADE_PRICE_OFFERS, rIn, 4, rOut, rOut.length), "i1375/bs: read len");
+                    checkEq(2, PlayerOpsCodec.le32(rOut, 0), "i1375/bs: read cnt");
+                    checkEq(emeraldHash, PlayerOpsCodec.le64(rOut, 4), "i1375/bs: o0 costA");
+                    checkEq(bookHash, PlayerOpsCodec.le64(rOut, 12), "i1375/bs: o0 result");
+                    checkEq(0, PlayerOpsCodec.le32(rOut, 20), "i1375/bs: o0 demand");
+                    checkEq(-19, PlayerOpsCodec.le32(rOut, 24), "i1375/bs: o0 special");
+                    checkEq(20, (rOut[28] & 0xFF) | ((rOut[29] & 0xFF) << 8), "i1375/bs: o0 base");
+                    checkEq(64, (rOut[30] & 0xFF) | ((rOut[31] & 0xFF) << 8), "i1375/bs: o0 maxStack");
+                    checkEq(4, PlayerOpsCodec.le32(rOut, 36 + 16), "i1375/bs: o1 demand=4");
+
+                    // Cap o0 discount to -4 (80% of 20 = 16); push o1 to Integer.MIN_VALUE -> clamped to -27 (cost 1).
+                    byte[] wIn = new byte[8];
+                    byte[] wOut = new byte[1];
+                    PlayerOpsCodec.putLe32(wIn, 0, 0);
+                    PlayerOpsCodec.putLe32(wIn, 4, -4);
+                    checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad,
+                        CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF, wIn, 8, wOut, 1), "i1375/bs: set o0");
+                    checkEq(1, wOut[0], "i1375/bs: set o0 ok");
+                    PlayerOpsCodec.putLe32(wIn, 0, 1);
+                    PlayerOpsCodec.putLe32(wIn, 4, Integer.MIN_VALUE);
+                    checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad,
+                        CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF, wIn, 8, wOut, 1), "i1375/bs: set o1");
+                    checkEq(1, wOut[0], "i1375/bs: set o1 ok");
+                    PlayerOpsCodec.putLe32(wIn, 0, 2);
+                    checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad,
+                        CombatEntityCodec.SYNC_OP_TRADE_SET_PRICE_DIFF, wIn, 8, wOut, 1), "i1375/bs: oob");
+                    checkEq(0, wOut[0], "i1375/bs: oob false");
+
+                    // Re-entrant call is ignored.
+                    Mc264VillagerPoi.handleUpdateSpecialPrices(ad, vill, sp);
+                    return 0;
+                };
+
+                // Unsubscribed -> skip.
+                Mc264VillagerPoi.handleUpdateSpecialPrices(ad, vill, sp);
+                checkEq(0, calls[0], "i1375/bs: unsub skipped");
+
+                // Subscribe and verify rejection gates.
+                rt.hostFrame().putLong(com.marrow.hostcore.HostAbi.HF_ACTIVE_HOOKS_MASK,
+                    com.marrow.hostcore.HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.extHooksMaskRegion().storeLongRelease(0L, tpBit);
+                rt.syncHooksMask();
+
+                Mc264VillagerPoi.handleUpdateSpecialPrices(ad, vill, synth);
+                pCls.getField("testAlive").setBoolean(sp, false);
+                Mc264VillagerPoi.handleUpdateSpecialPrices(ad, vill, sp);
+                pCls.getField("testAlive").setBoolean(sp, true);
+                setField(sp, net.minecraft.world.entity.Entity.class, "removalReason",
+                    net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                Mc264VillagerPoi.handleUpdateSpecialPrices(ad, vill, sp);
+                setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+                setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", new Thread("other"));
+                Mc264VillagerPoi.handleUpdateSpecialPrices(ad, vill, sp);
+                setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+                checkEq(0, calls[0], "i1375/bs: all invalid gates skipped");
+
+                // Valid dispatch updates real MerchantOffer.getCostA() and clears ACTIVE_TRADE_OFFERS afterwards.
+                Mc264VillagerPoi.handleUpdateSpecialPrices(ad, vill, sp);
+                checkEq(1, calls[0], "i1375/bs: dispatched once");
+                checkEq(-4, o0.getSpecialPriceDiff(), "i1375/bs: o0 diff == -4");
+                checkEq(16, o0.getCostA().getCount(), "i1375/bs: o0 costA == 16");
+                checkEq(-27, o1.getSpecialPriceDiff(), "i1375/bs: o1 diff == -27");
+                checkEq(1, o1.getCostA().getCount(), "i1375/bs: o1 costA == 1 (no overflow)");
+
+                byte[] afterOut = new byte[1];
+                checkEq(1, Mc264VillagerPoi.syncTradeSetPriceDiff(new byte[8], 8, afterOut, 1), "i1375/bs: cleared after");
+                checkEq(0, afterOut[0], "i1375/bs: cleared false");
+            } finally {
+                rt.shutdown();
+                try (var walk = java.nio.file.Files.walk(tmp)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+                    });
+                }
+            }
+        }
+    }
+
+    private static final class StubTradeBackend implements com.marrow.hostcore.NativeBackend {
+        private final com.marrow.hostcore.NativeBackend delegate;
+        java.util.function.LongToIntFunction onDispatch = hb -> 0;
+        StubTradeBackend(com.marrow.hostcore.NativeBackend delegate) { this.delegate = delegate; }
+        @Override public String backendName() { return delegate.backendName(); }
+        @Override public long hostCapBit() { return delegate.hostCapBit(); }
+        @Override public boolean bind(String absDllPath) { return true; }
+        @Override public boolean isBound() { return true; }
+        @Override public com.marrow.hostcore.OffHeapRegion allocAligned(long bytes, long align) { return delegate.allocAligned(bytes, align); }
+        @Override public int abiVersion() { return com.marrow.hostcore.HostAbi.ABI_VERSION; }
+        @Override public int init(long frameAddr, long glLoaderAddr) { return 0; }
+        @Override public void shutdown() {}
+        @Override public int dispatch(long frameAddr, long hookBit) { return onDispatch.applyAsInt(hookBit); }
+        @Override public int pollControl(long frameAddr) { return 0; }
+        @Override public void onResize(long frameAddr, int width, int height) {}
+        @Override public long mmapClot(long slot, String clotPath) { return 0L; }
+        @Override public int reloadMod(long slot, String dllPath, String shadowDir) { return 0; }
+        @Override public int setConfig(long flags, String key, String val) { return 0; }
+        @Override public long query(long kind, long arg, long outAddr, long outCap) {
+            if (kind == com.marrow.hostcore.HostCoreRuntime.QUERY_ABI_SCHEMA_HASH && outAddr != 0L && outCap >= 8L) {
+                delegate.storeLongRelease(outAddr, com.marrow.hostcore.HostAbi.ABI_SCHEMA_HASH);
+                return 8L;
+            }
+            return -1L;
+        }
+        @Override public int threadEnter() { return 0; }
+        @Override public void threadLeave() {}
+        @Override public int lastTrap() { return 0; }
+        @Override public void releaseFence() { delegate.releaseFence(); }
+        @Override public void acquireFence() { delegate.acquireFence(); }
+        @Override public long loadLongAcquire(long addr) { return delegate.loadLongAcquire(addr); }
+        @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
     }
 }

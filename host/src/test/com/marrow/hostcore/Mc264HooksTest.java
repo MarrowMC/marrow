@@ -12447,6 +12447,10 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/world/entity/player/Player;)V")
                                 .contains(Mc264Hooks.ENTITY_TRAITS + ".getVillagerReputation"),
                             "patched 26.4.1 Villager keeps getVillagerReputation redirect");
+                        check(methodInvokes(patched, "updateSpecialPrices",
+                                "(Lnet/minecraft/world/entity/player/Player;)V")
+                                .contains(Mc264Hooks.VILLAGER_POI + ".onUpdateSpecialPrices"),
+                            "patched 26.4.1 Villager.updateSpecialPrices calls onUpdateSpecialPrices");
                         check(ClassFileHooker.implementFieldAccessors(
                                 patched,
                                 Mc264Hooks.IFACE_VILLAGER_ACCESS,
@@ -12466,6 +12470,10 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/world/entity/player/Player;)V")
                                 .contains(Mc264Hooks.ENTITY_TRAITS + ".getVillagerReputation"),
                             "dedicated-server 26.4.1 Villager keeps getVillagerReputation redirect");
+                        check(methodInvokes(srvPatched, "updateSpecialPrices",
+                                "(Lnet/minecraft/world/entity/player/Player;)V")
+                                .contains(Mc264Hooks.VILLAGER_POI + ".onUpdateSpecialPrices"),
+                            "dedicated-server 26.4.1 Villager.updateSpecialPrices calls onUpdateSpecialPrices");
                         check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
                             "dedicated-server patched 26.4.1 Villager passes ClassFile.verify");
                     } else if (Mc264Hooks.CLS_MOB_EFFECT_INSTANCE.equals(internal)) {

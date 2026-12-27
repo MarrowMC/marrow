@@ -629,3 +629,254 @@ pub fn sim_add_potion(s: std.sync.Shared<std.sync.Mutex<SimState>>, id: str, inf
         st.entity_combat.potion_ids.push(id.clone())
     })
 }
+
+/// Fixed little-endian byte size of one `MVP1` `.TradePrices` mailbox payload (`32` bytes).
+pub const TRADE_PRICES_BYTES: u64 = wire.TRADE_PRICES_BYTES
+/// Maximum number of `TradePriceOffer` entries returned by one `WorldRead.trade_price_offers` call (`64`).
+pub const TRADE_PRICE_MAX_OFFERS: u32 = 64u32
+/// Fixed little-endian wire size of one `TradePriceOffer` record (`32` bytes).
+pub const TRADE_PRICE_OFFER_WIRE_BYTES: u64 = 32u64
+/// Fixed request wire size for `OP_WR_TRADE_PRICE_OFFERS` / `SYNC_OP_TRADE_PRICE_OFFERS` (`4` bytes: `max_offers: u32`).
+pub const TRADE_PRICE_OFFERS_REQ_WIRE_BYTES: u64 = 4u64
+/// Maximum response wire size for `OP_WR_TRADE_PRICE_OFFERS` (`4 + 64 * 32 = 2052` bytes).
+pub const TRADE_PRICE_OFFERS_MAX_RESP_WIRE_BYTES: u64 = 2052u64
+/// Fixed request wire size for `OP_WW_TRADE_SET_PRICE_DIFF` / `SYNC_OP_TRADE_SET_PRICE_DIFF` (`8` bytes: `index: u32, diff: i32`).
+pub const TRADE_SET_PRICE_DIFF_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Typed server-side event passed to `pub fn on_trade_prices(ev: marrow.TradePricesEvent)`.
+///
+/// Fired on the server thread inside `Villager.updateSpecialPrices(Player)` immediately after
+/// vanilla computes reputation and Hero of the Village discounts, and before
+/// `MerchantMenu.updateSellItem()` / `Player.sendMerchantOffers(...)` runs (covering both opening
+/// the trading screen and mid-trade refreshes). Read offers with `WorldRead.trade_price_offers` and
+/// adjust `MerchantOffer.specialPriceDiff` with `WorldWrite.trade_set_price_diff`.
+/// `Core.cancel_event()` is a no-op.
+@derive(Copy, Eq)
+pub struct TradePricesEvent {
+    /// Trading player's numeric entity ID.
+    pub player_id: u32
+    /// `Villager` entity handle whose special prices were just computed.
+    pub villager: ai.EntityId
+    /// Dimension ID of the villager (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Effective player reputation with this villager (includes `TRAIT_STAT_VILLAGER_REPUTATION`).
+    pub reputation: i32
+    /// Hero of the Village level (`0` when absent, `1..=255` = `amplifier + 1`).
+    pub hero_level: u8
+    /// Full number of offers on the villager (`MerchantOffers.size()`).
+    pub offer_count: u32
+}
+
+/// One villager trade offer snapshot returned by `WorldRead.trade_price_offers` during `.TradePrices`.
+@derive(Copy, Eq)
+pub struct TradePriceOffer {
+    /// `xxh64("ns:path", 0)` of `MerchantOffer.getBaseCostA().getItem()`.
+    pub cost_a_hash: u64
+    /// `xxh64("ns:path", 0)` of `MerchantOffer.getResult().getItem()`.
+    pub result_hash: u64
+    /// Vanilla demand surcharge (`max(0, floor(base_count * demand * price_multiplier))`).
+    pub demand_diff: i32
+    /// Current `MerchantOffer.getSpecialPriceDiff()` (reflects earlier `trade_set_price_diff` calls).
+    pub special_diff: i32
+    /// Unmodified `MerchantOffer.getBaseCostA().getCount()`.
+    pub base_count: u16
+    /// `MerchantOffer.getBaseCostA().getMaxStackSize()` (at least `1`).
+    pub max_stack_size: u16
+}
+
+/// Returns an all-zero `TradePriceOffer` (with `max_stack_size = 64`) for initializing output buffers.
+@budget(max_heap_allocs: 0)
+pub fn trade_price_offer_empty() -> TradePriceOffer {
+    TradePriceOffer {
+        cost_a_hash: 0u64,
+        result_hash: 0u64,
+        demand_diff: 0i32,
+        special_diff: 0i32,
+        base_count: 0u16,
+        max_stack_size: 64u16,
+    }
+}
+
+/// Clamps `diff` so `base_count + demand_diff + diff` cannot overflow 32-bit `int` or drop below `1`
+/// in Minecraft `26.4.1` `MerchantOffer.getModifiedCostCount`, and stays at most `max_stack_size`
+/// (preserving `0` when `base_count + demand_diff` already exceeds `max_stack_size`).
+@budget(max_heap_allocs: 0)
+pub fn clamp_trade_price_diff(base_count: u16, demand_diff: i32, max_stack_size: u16, diff: i32) -> i32 {
+    let base: i64 = if base_count == 0u16 { 1i64 } else { base_count.to_i64() }
+    let dem: i64 = if demand_diff < 0i32 { 0i64 } else { demand_diff.to_i64() }
+    let max_s: i64 = if max_stack_size == 0u16 { 1i64 } else { max_stack_size.to_i64() }
+    let bpd: i64 = base + dem
+    let min_d: i64 = 1i64 - bpd
+    let raw_max: i64 = max_s - bpd
+    let max_d: i64 = if bpd <= 2147483647i64 && raw_max < 0i64 { 0i64 } else { raw_max }
+    let d: i64 = diff.to_i64()
+    let c0: i64 = if d < min_d { min_d } else if d > max_d { max_d } else { d }
+    if c0 < -2147483648i64 { -2147483648i32 } else if c0 > 2147483647i64 { 2147483647i32 } else { c0.to_i32() }
+}
+
+/// Encodes `ev` as a 32-byte little-endian `MVP1` `.TradePrices` mailbox payload.
+/// Returns `false` without writing when `out.len() < TRADE_PRICES_BYTES` or `ev.villager` is null.
+@budget(max_heap_allocs: 0)
+pub fn encode_trade_prices_event(mut out: [u8], ev: TradePricesEvent) -> bool {
+    if out.len() < TRADE_PRICES_BYTES || ai.EntityId.is_null(ev.villager) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.TRADE_PRICES_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.TRADE_PRICES_VERSION)
+    out[6u64] = ev.hero_level
+    out[7u64] = 0u8
+    wire.put_u32_le(mut out, 8u64, ev.player_id)
+    wire.put_i32_le(mut out, 12u64, ev.dim)
+    wire.put_u64_le(mut out, 16u64, ev.villager.bits)
+    wire.put_i32_le(mut out, 24u64, ev.reputation)
+    wire.put_u32_le(mut out, 28u64, ev.offer_count)
+    true
+}
+
+/// Decodes and validates a 32-byte little-endian `MVP1` `.TradePrices` mailbox payload.
+/// Returns `.None` on truncated input, wrong magic or version, non-zero reserved byte, or null `villager`.
+@budget(max_heap_allocs: 0)
+pub fn decode_trade_prices_event(src: [u8]) -> Option<TradePricesEvent> {
+    if src.len() < TRADE_PRICES_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.TRADE_PRICES_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.TRADE_PRICES_VERSION
+        || src[7u64] != 0u8
+    {
+        return .None
+    }
+    let vbits: u64 = wire.get_u64_le(src, 16u64)
+    if vbits == 0u64 {
+        return .None
+    }
+    .Some(TradePricesEvent {
+        player_id: wire.get_u32_le(src, 8u64),
+        villager: ai.EntityId { bits: vbits },
+        dim: wire.get_i32_le(src, 12u64),
+        reputation: wire.get_i32_le(src, 24u64),
+        hero_level: src[6u64],
+        offer_count: wire.get_u32_le(src, 28u64),
+    })
+}
+
+/// Encodes one `TradePriceOffer` as 32 little-endian bytes. Returns `false` if `out.len() < 32`.
+@budget(max_heap_allocs: 0)
+pub fn encode_trade_price_offer(offer: TradePriceOffer, mut out: [u8]) -> bool {
+    if out.len() < TRADE_PRICE_OFFER_WIRE_BYTES {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, offer.cost_a_hash)
+    wire.put_u64_le(mut out, 8u64, offer.result_hash)
+    wire.put_i32_le(mut out, 16u64, offer.demand_diff)
+    wire.put_i32_le(mut out, 20u64, offer.special_diff)
+    wire.put_u16_le(mut out, 24u64, offer.base_count)
+    wire.put_u16_le(mut out, 26u64, offer.max_stack_size)
+    wire.put_u32_le(mut out, 28u64, 0u32)
+    true
+}
+
+/// Decodes and validates one 32-byte little-endian `TradePriceOffer`. Returns `.None` if truncated
+/// or if the trailing reserved `u32` is non-zero.
+@budget(max_heap_allocs: 0)
+pub fn decode_trade_price_offer(src: [u8]) -> Option<TradePriceOffer> {
+    if src.len() < TRADE_PRICE_OFFER_WIRE_BYTES || wire.get_u32_le(src, 28u64) != 0u32 {
+        return .None
+    }
+    .Some(TradePriceOffer {
+        cost_a_hash: wire.get_u64_le(src, 0u64),
+        result_hash: wire.get_u64_le(src, 8u64),
+        demand_diff: wire.get_i32_le(src, 16u64),
+        special_diff: wire.get_i32_le(src, 20u64),
+        base_count: wire.get_u16_le(src, 24u64),
+        max_stack_size: wire.get_u16_le(src, 26u64),
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_trade_prices` runs.
+@budget(max_heap_allocs: 0)
+pub fn trade_prices_event_context(ev: TradePricesEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_TRADE_PRICES
+    ctx.dim = ev.dim
+    ctx.player_id = ev.player_id
+    ctx.block_hash = ev.villager.bits
+    ctx
+}
+
+/// Installs a simulated `.TradePrices` `EventContext` and offer list (up to `TRADE_PRICE_MAX_OFFERS`)
+/// on `SimHost`, clearing `event_cancelled`. While active, `Core.cancel_event()` is a no-op,
+/// `WorldRead.trade_price_offers` reads these offers, and `WorldWrite.trade_set_price_diff` updates them.
+pub fn sim_raise_trade_prices(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: TradePricesEvent,
+    offers: [TradePriceOffer],
+) {
+    let max_o: u64 = TRADE_PRICE_MAX_OFFERS.to_u64()
+    let keep: u64 = if offers.len() < max_o { offers.len() } else { max_o }
+    let tmp: [TradePriceOffer; 64] = [trade_price_offer_empty(); 64]
+    let i: u64 = 0u64
+    while i < keep { tmp[i] = offers[i]; i += 1u64 }
+    let next_ev: EventContext = trade_prices_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.entity_combat.trade_price_offers.clear()
+        let j: u64 = 0u64
+        while j < keep {
+            st.entity_combat.trade_price_offers.push(tmp[j])
+            j += 1u64
+        }
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
+
+/// Clears the active simulated `.TradePrices` offer list and resets `current_event` if it is `HOOK_ID_TRADE_PRICES`.
+pub fn sim_clear_trade_prices(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.entity_combat.trade_price_offers.clear()
+        if st.current_event.hook_id == HOOK_ID_TRADE_PRICES {
+            st.current_event = event_context_empty()
+        }
+    })
+}
+
+/// Reads simulated `.TradePrices` offer `index` (including any `trade_set_price_diff` update) for assertions.
+pub fn sim_trade_price_offer(s: std.sync.Shared<std.sync.Mutex<SimState>>, index: u32) -> Option<TradePriceOffer> {
+    std.sync.Shared.with_mutex<SimState, Option<TradePriceOffer>>(s, |mut st: SimState| -> Option<TradePriceOffer> {
+        let i: u64 = index.to_u64()
+        if i >= st.entity_combat.trade_price_offers.len() { .None } else { .Some(st.entity_combat.trade_price_offers[i]) }
+    })
+}
+
+/// Locked `SimHost` handler for `WorldRead.trade_price_offers`. Returns `0` outside `.TradePrices`.
+pub fn sim_trade_price_offers_locked(st: SimState, mut out: [TradePriceOffer]) -> u32 {
+    if st.current_event.hook_id != HOOK_ID_TRADE_PRICES || out.len() == 0u64 {
+        return 0u32
+    }
+    let max_o: u64 = TRADE_PRICE_MAX_OFFERS.to_u64()
+    let avail: u64 = st.entity_combat.trade_price_offers.len()
+    let c0: u64 = if out.len() < max_o { out.len() } else { max_o }
+    let lim: u64 = if avail < c0 { avail } else { c0 }
+    let i: u64 = 0u64
+    while i < lim {
+        out[i] = st.entity_combat.trade_price_offers[i]
+        i += 1u64
+    }
+    lim.to_u32()
+}
+
+/// Locked `SimHost` handler for `WorldWrite.trade_set_price_diff`.
+/// Returns `false` outside `.TradePrices` or when `index` is out of range.
+pub fn sim_trade_set_price_diff_locked(mut st: SimState, index: u32, diff: i32) -> bool {
+    if st.current_event.hook_id != HOOK_ID_TRADE_PRICES {
+        return false
+    }
+    let i: u64 = index.to_u64()
+    if i >= st.entity_combat.trade_price_offers.len() {
+        return false
+    }
+    let cur: TradePriceOffer = st.entity_combat.trade_price_offers[i]
+    let clamped: i32 = clamp_trade_price_diff(cur.base_count, cur.demand_diff, cur.max_stack_size, diff)
+    st.entity_combat.trade_price_offers[i] = TradePriceOffer { special_diff: clamped, ..cur }
+    true
+}

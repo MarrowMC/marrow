@@ -1818,7 +1818,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 26u64
+pub const EXT_HOOK_COUNT: u64 = 27u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1898,6 +1898,9 @@ pub const EXT_HOOK_ID_FARMLAND_TRAMPLE: u32 = 25u32
 /// 1-based extended hook ID for client-side `.ClientSound` (`on_client_sound`).
 pub const EXT_HOOK_ID_CLIENT_SOUND: u32 = 26u32
 
+/// 1-based extended hook ID for server-side `.TradePrices` (`on_trade_prices`).
+pub const EXT_HOOK_ID_TRADE_PRICES: u32 = 27u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -1975,6 +1978,9 @@ pub const EXT_HOOK_FARMLAND_TRAMPLE: u64 = 1u64 << 24u64
 
 /// Extended hook subscription bit (`25`) for client-side `.ClientSound` (`on_client_sound`).
 pub const EXT_HOOK_CLIENT_SOUND: u64 = 1u64 << 25u64
+
+/// Extended hook subscription bit (`26`) for server-side `.TradePrices` (`on_trade_prices`).
+pub const EXT_HOOK_TRADE_PRICES: u64 = 1u64 << 26u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2191,6 +2197,13 @@ pub const FARMLAND_TRAMPLE_MAGIC: u32 = 0x3154_464Du32
 pub const FARMLAND_TRAMPLE_VERSION: u16 = 1u16
 /// Fixed little-endian byte size of one `MFT1` payload (`<= PLAYER_LIFE_BYTES`).
 pub const FARMLAND_TRAMPLE_BYTES: u64 = 40u64
+
+/// Little-endian FourCC magic (`"MVP1"`) for `.TradePrices` mailbox payloads.
+pub const TRADE_PRICES_MAGIC: u32 = 0x3150_564Du32
+/// Wire format version for `MVP1` `.TradePrices` mailbox payloads.
+pub const TRADE_PRICES_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MVP1` payload (`<= PLAYER_LIFE_BYTES`).
+pub const TRADE_PRICES_BYTES: u64 = 32u64
 
 /// Little-endian FourCC magic (`"MSD1"`) for `.ClientSound` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const CLIENT_SOUND_MAGIC: u32 = 0x3144_534Du32
