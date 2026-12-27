@@ -33,6 +33,7 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.inventory.SlotWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.tooltip.BelowOrAboveWidgetTooltipPositioner;
+import net.minecraft.client.gui.screens.inventory.tooltip.ClientTextTooltip;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner;
 import net.minecraft.client.gui.screens.inventory.tooltip.DefaultTooltipPositioner;
@@ -41,10 +42,12 @@ import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FormattedText;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.chat.TextColor;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Unit;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
@@ -236,6 +239,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     /** Clears all transient tooltip state, caches, and any active slot lock (for example on disconnect). */
     void reset() {
         OffsetState.reset();
+        MaxWidthState.reset();
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.getRunningThread() != null && Thread.currentThread() != mc.getRunningThread()) {
             lockActive = false;
@@ -2336,5 +2340,221 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         int nx = Math.clamp((long) base.x() + dx, Integer.MIN_VALUE, Integer.MAX_VALUE);
         int ny = Math.clamp((long) base.y() + dy, Integer.MIN_VALUE, Integer.MAX_VALUE);
         return new org.joml.Vector2i(nx, ny);
+    }
+
+    /**
+     * Pure {@code java.base} per-mod-slot tooltip max-width table for
+     * {@code Ui.tooltip_set_max_width}
+     * ({@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_TOOLTIP_SET_MAX_WIDTH}). Kept in a static
+     * nested class so {@link Mc264ClientParticles#reset()} and
+     * {@link Mc264ClientParticles#clearSlot(int)} never trigger
+     * {@link Mc264TooltipBridge}'s class initializer on compile-only 18-JAR classpaths.
+     */
+    static final class MaxWidthState {
+        private static final Object LOCK = new Object();
+        private static final HashMap<Integer, Integer> BY_SLOT = new HashMap<>();
+        /** Smallest active non-zero limit in scaled GUI pixels, or {@code 0} when inactive. */
+        static volatile int effectiveMaxWidth;
+
+        private MaxWidthState() {}
+
+        static int syncSet(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+            if (in == null || inLen != com.marrow.hostcore.ClientVfxCodec.TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES
+                || in.length < com.marrow.hostcore.ClientVfxCodec.TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES
+                || out == null || outCap < 1 || out.length < 1) {
+                return -1;
+            }
+            if (mc != null && !mc.isSameThread()) {
+                out[0] = 0;
+                return 1;
+            }
+            int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+            int width = com.marrow.hostcore.PlayerOpsCodec.le32(in, 4);
+            out[0] = (byte) (setMaxWidth(slot, width) ? 1 : 0);
+            return 1;
+        }
+
+        static boolean setMaxWidth(int slot, int width) {
+            if (slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MAX_MOD_SLOTS
+                || !com.marrow.hostcore.ClientVfxCodec.isValidTooltipMaxWidth(width)) {
+                return false;
+            }
+            Integer key = Integer.valueOf(slot);
+            synchronized (LOCK) {
+                if (width == 0) {
+                    if (BY_SLOT.remove(key) != null) {
+                        recomputeLocked();
+                    }
+                    return true;
+                }
+                BY_SLOT.put(key, Integer.valueOf(width));
+                recomputeLocked();
+                return true;
+            }
+        }
+
+        static void clearSlot(int slot) {
+            if (effectiveMaxWidth == 0 || slot < 0
+                || slot >= com.marrow.hostcore.ClientVfxCodec.TOOLTIP_OFFSET_MAX_MOD_SLOTS) {
+                return;
+            }
+            synchronized (LOCK) {
+                if (BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                    recomputeLocked();
+                }
+            }
+        }
+
+        static void reset() {
+            if (effectiveMaxWidth == 0) {
+                return;
+            }
+            synchronized (LOCK) {
+                BY_SLOT.clear();
+                effectiveMaxWidth = 0;
+            }
+        }
+
+        private static void recomputeLocked() {
+            int best = 0;
+            for (Integer v : BY_SLOT.values()) {
+                int w = v.intValue();
+                if (w > 0 && (best == 0 || w < best)) {
+                    best = w;
+                }
+            }
+            effectiveMaxWidth = best;
+        }
+    }
+
+    private static boolean wrappingTooltip;
+
+    record WrappedTooltip(List<ClientTooltipComponent> components, int linesBeforeExtraSpace) {}
+
+    /**
+     * Reconstructs a {@link FormattedText} from a {@link FormattedCharSequence}, coalescing
+     * contiguous code points that share the same {@link Style} so {@link Font#split} preserves
+     * per-run formatting across wrapped lines.
+     */
+    static FormattedText toFormattedText(FormattedCharSequence seq) {
+        if (seq == null) {
+            return FormattedText.EMPTY;
+        }
+        ArrayList<FormattedText> parts = new ArrayList<>(2);
+        StringBuilder sb = new StringBuilder();
+        Style[] cur = new Style[1];
+        seq.accept((idx, style, cp) -> {
+            Style s = style != null ? style : Style.EMPTY;
+            if (sb.length() > 0 && !s.equals(cur[0])) {
+                parts.add(FormattedText.of(sb.toString(), cur[0]));
+                sb.setLength(0);
+            }
+            cur[0] = s;
+            sb.appendCodePoint(cp);
+            return true;
+        });
+        if (sb.length() > 0) {
+            parts.add(FormattedText.of(sb.toString(), cur[0]));
+        }
+        if (parts.isEmpty()) {
+            return FormattedText.EMPTY;
+        }
+        return parts.size() == 1 ? parts.get(0) : FormattedText.composite(parts);
+    }
+
+    /**
+     * Wraps {@link ClientTextTooltip} entries wider than {@code maxWidth} using
+     * {@link Font#split}, leaving non-text components untouched and shifting
+     * {@code linesBeforeExtraSpace} when a header line splits. Returns {@code null} with zero
+     * allocation when no text component exceeds {@code maxWidth} (or none actually splits).
+     */
+    static WrappedTooltip wrapTooltipComponents(
+        Font font,
+        List<ClientTooltipComponent> components,
+        int maxWidth,
+        int linesBeforeExtraSpace
+    ) {
+        int n = components.size();
+        ArrayList<ClientTooltipComponent> out = null;
+        int extraHeader = 0;
+        for (int i = 0; i < n; i++) {
+            ClientTooltipComponent c = components.get(i);
+            if (c instanceof ClientTextTooltip
+                && c instanceof ClientTextTooltipAccess acc
+                && c.getWidth(font) > maxWidth) {
+                FormattedCharSequence seq = acc.marrow$getText();
+                if (seq != null) {
+                    List<FormattedCharSequence> split = font.split(toFormattedText(seq), maxWidth);
+                    if (split.size() > 1) {
+                        if (out == null) {
+                            out = new ArrayList<>(n + split.size());
+                            for (int j = 0; j < i; j++) {
+                                out.add(components.get(j));
+                            }
+                        }
+                        for (int k = 0; k < split.size(); k++) {
+                            out.add(ClientTooltipComponent.create(split.get(k)));
+                        }
+                        if (i < linesBeforeExtraSpace) {
+                            extraHeader += split.size() - 1;
+                        }
+                        continue;
+                    }
+                }
+            }
+            if (out != null) {
+                out.add(c);
+            }
+        }
+        if (out == null) {
+            return null;
+        }
+        return new WrappedTooltip(out, linesBeforeExtraSpace + extraHeader);
+    }
+
+    /**
+     * {@code HEAD_VETO} on {@code GuiGraphicsExtractor.tooltip}. When
+     * {@code Ui.tooltip_set_max_width} is active and at least one {@link ClientTextTooltip} splits,
+     * re-invokes {@code gge.tooltip} with the wrapped list <em>before</em> width/height measurement
+     * and {@code ClientTooltipPositioner.positionTooltip} so flipping left of the cursor uses the
+     * wrapped width. Covers every tooltip (item and non-item).
+     */
+    public static boolean onTooltipHead(
+        GuiGraphicsExtractor gge,
+        Font font,
+        List<ClientTooltipComponent> components,
+        int x,
+        int y,
+        ClientTooltipPositioner positioner,
+        Identifier style,
+        int linesBeforeExtraSpace
+    ) {
+        int maxW = MaxWidthState.effectiveMaxWidth;
+        if (maxW <= 0 || wrappingTooltip || gge == null || font == null
+            || components == null || components.isEmpty()) {
+            return false;
+        }
+        WrappedTooltip wt = wrapTooltipComponents(font, components, maxW, linesBeforeExtraSpace);
+        if (wt == null) {
+            return false;
+        }
+        Mc264TooltipBridge b = activeInstance;
+        if (b != null) {
+            Long sk = b.pendingTooltipKeys.remove(components);
+            if (sk != null) {
+                b.pendingTooltipKeys.put(wt.components(), sk);
+            }
+            int[] zt = b.zeroTrackers.remove(components);
+            if (zt != null) {
+                b.zeroTrackers.put(wt.components(), zt);
+            }
+        }
+        wrappingTooltip = true;
+        try {
+            gge.tooltip(font, wt.components(), x, y, positioner, style, wt.linesBeforeExtraSpace());
+        } finally {
+            wrappingTooltip = false;
+        }
+        return true;
     }
 }

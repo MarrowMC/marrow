@@ -1628,6 +1628,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_HURT_TILT
         || op == SYNC_OP_ENTITY_HITBOXES
         || op == SYNC_OP_TOOLTIP_SET_OFFSET
+        || op == SYNC_OP_TOOLTIP_SET_MAX_WIDTH
         || op == SYNC_OP_BLOCK_SCENE_DRAW_POSED
         || op == SYNC_OP_BLOCK_SCENE_HOME
         || op == SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY

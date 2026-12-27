@@ -17838,7 +17838,7 @@ public final class HostCoreRuntimeTest {
         checkEq(426, ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS, "i1070: SYNC_OP_ENTITY_AGE_TICKS == 426");
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1070: ENTITY_HIDDEN_MAX_PER_SLOT == 256");
-        check(!ClientVfxCodec.isClientSyncOp(442) && !ClientVfxCodec.isCommonSyncOp(442), "i1070: 442 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(443) && !ClientVfxCodec.isCommonSyncOp(443), "i1070: 443 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -18212,7 +18212,7 @@ public final class HostCoreRuntimeTest {
         checkEq(425, ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS, "i1078: SYNC_OP_CLIENT_SOUND_EVENTS == 425");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 is client sync op");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 not common sync op");
-        check(!ClientVfxCodec.isClientSyncOp(442), "i1078: 442 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(443), "i1078: 443 unassigned");
         byte[] sndRec = new byte[ClientVfxCodec.CLIENT_SND_EVENT_BYTES];
         java.util.Arrays.fill(sndRec, (byte) 0x7F);
         long shieldHash = Xxh64.hash("minecraft:item.shield.break");
@@ -18857,7 +18857,11 @@ public final class HostCoreRuntimeTest {
         checkEq(20, ClientVfxCodec.BLOCK_SCENE_HOME_SYNC_BYTES, "i1436: BLOCK_SCENE_HOME_SYNC_BYTES == 20");
         checkEq(438, ClientVfxCodec.SYNC_OP_CLIENT_EXPLOSIONS, "i1493: SYNC_OP_CLIENT_EXPLOSIONS == 438");
         check(ClientVfxCodec.isClientSyncOp(438) && !ClientVfxCodec.isCommonSyncOp(438), "i1493: client-only 438");
-        check(!ClientVfxCodec.isClientSyncOp(442) && !ClientVfxCodec.isCommonSyncOp(442), "i1493: 442 unassigned");
+        checkEq(442, ClientVfxCodec.SYNC_OP_TOOLTIP_SET_MAX_WIDTH, "i1584: SYNC_OP_TOOLTIP_SET_MAX_WIDTH == 442");
+        check(ClientVfxCodec.isClientSyncOp(442) && !ClientVfxCodec.isCommonSyncOp(442), "i1584: client-only 442");
+        checkEq(8, ClientVfxCodec.TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES, "i1584: sync bytes == 8");
+        check(ClientVfxCodec.isValidTooltipMaxWidth(0) && !ClientVfxCodec.isValidTooltipMaxWidth(15) && ClientVfxCodec.isValidTooltipMaxWidth(16) && ClientVfxCodec.isValidTooltipMaxWidth(8192) && !ClientVfxCodec.isValidTooltipMaxWidth(8193), "i1584: width bounds");
+        check(!ClientVfxCodec.isClientSyncOp(443) && !ClientVfxCodec.isCommonSyncOp(443), "i1584: 443 unassigned");
         checkEq(4, ClientVfxCodec.FILTER_SCOPE_EXPLOSION, "i1493: FILTER_SCOPE_EXPLOSION == 4");
         checkEq(7, ClientVfxCodec.FILTER_SCOPE_MASK, "i1493: FILTER_SCOPE_MASK == 7");
         checkEq(64, ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP, "i1493: ring cap 64");
@@ -20217,6 +20221,10 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA0FC447F1CF87763L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1563: prior 887-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 245, "i1563: at least 245 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-888.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xDA1ECEFD90CE3E3EL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1584: prior 888-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 246, "i1584: at least 246 compatible ABI v4 hashes");
         checkEq(917, ServerPolicyCodec.SYNC_OP_PLAYER_SET_RESPAWN, "i1564: 917");
         checkEq(5, ServerPolicyCodec.PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES, "i1564: clear 5");
         checkEq(30, ServerPolicyCodec.PLAYER_SET_RESPAWN_SET_REQ_BYTES, "i1564: set 30");

@@ -2212,6 +2212,23 @@ pub shareable service Ui {
     /// swap, disconnect, client close, and shutdown. Client-only (requires `.Hud`; denied with
     /// `SVC_ERR_DENIED` on server hooks, dedicated servers, and remote server-pushed mods).
     fn tooltip_set_offset(dx: i32, dy: i32) -> bool
+    /// Sets or clears the calling mod slot's maximum text-line width (in scaled GUI pixels) for
+    /// **every** vanilla tooltip drawn through `GuiGraphicsExtractor.tooltip` (item and non-item).
+    ///
+    /// Pass `0` to clear only the calling mod slot's limit. Non-zero values must be in
+    /// `16..=8192` (`TOOLTIP_MAX_WIDTH_MIN..=TOOLTIP_MAX_WIDTH_MAX`); `1..=15` and `> 8192` return
+    /// `false` without changing the slot's prior limit. Across multiple active mod slots, the
+    /// **smallest** non-zero width wins.
+    ///
+    /// Wrapping runs **before** `ClientTooltipPositioner.positionTooltip` so flipping left of the
+    /// cursor and clamping use the wrapped width and height. Each `ClientTextTooltip` wider than
+    /// the limit is split via `Font.split` while preserving per-run `Style`; non-text components
+    /// (such as bundle previews and mod components) are left untouched, and header-line spacing is
+    /// shifted when a title line wraps. Persists across screens and tooltips until cleared with
+    /// `0`, or on mod disable, reload, unload, quarantine, pack swap, disconnect, client close,
+    /// or shutdown. Client-only (requires `.Hud`; denied with `SVC_ERR_DENIED` on server hooks,
+    /// dedicated servers, and remote server-pushed mods).
+    fn tooltip_set_max_width(width: u32) -> bool
     /// Queries vanilla `Screen.getTooltipFromItem` lines for `(item_hash, meta_id)` with `HOOK_ITEM_TOOLTIP`
     /// suppressed (line 0 is `getStyledHoverName()`). Writes a 4-byte header plus complete line records
     /// (decode via `decode_tooltip_lines_header` and `decode_tooltip_line_at`), setting

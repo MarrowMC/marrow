@@ -1251,6 +1251,10 @@ pub struct SimTooltipState {
     pub offsets: Vec<SimTooltipOffset>
     /// Clamped summed `(dx, dy)` tooltip offset across active mod slots.
     pub offset_sum: (i32, i32)
+    /// Active per-mod-slot `Ui.tooltip_set_max_width` limits.
+    pub max_widths: Vec<SimTooltipMaxWidth>
+    /// Effective smallest non-zero tooltip max width across active mod slots (`0` when unset).
+    pub max_width_eff: u32
     /// Most recent `Ui.tooltip_show_item` request, if any.
     pub show_req: Option<SimTooltipShowReq>
     /// Injected `Ui.item_tooltip_lines` fixtures.
@@ -1280,6 +1284,8 @@ pub fn sim_tooltip_state_new() -> SimTooltipState {
         },
         offsets: Vec.new<SimTooltipOffset>(),
         offset_sum: (0i32, 0i32),
+        max_widths: Vec.new<SimTooltipMaxWidth>(),
+        max_width_eff: 0u32,
         show_req: .None,
         fixtures: [],
         stack_click_ctx: .None,
@@ -1786,5 +1792,124 @@ pub fn sim_tooltip_offset(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (i32,
 pub fn sim_clear_tooltip_offsets(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         sim_clear_tooltip_offsets_locked(mut st)
+    })
+}
+
+/// Exact little-endian wire size of `OP_UI_TOOLTIP_SET_MAX_WIDTH` (`width: u32`).
+pub const TOOLTIP_MAX_WIDTH_REQ_WIRE_BYTES: u64 = 4u64
+/// Minimum non-zero `Ui.tooltip_set_max_width` limit in scaled GUI pixels (`16`).
+pub const TOOLTIP_MAX_WIDTH_MIN: u32 = 16u32
+/// Maximum `Ui.tooltip_set_max_width` limit in scaled GUI pixels (`8192`).
+pub const TOOLTIP_MAX_WIDTH_MAX: u32 = 8192u32
+
+/// Simulated per-mod-slot `Ui.tooltip_set_max_width` limit stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimTooltipMaxWidth {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Non-zero maximum width in scaled GUI pixels (`16..=8192`).
+    pub width: u32
+}
+
+/// Returns `true` when `width` is `0` (clear) or inside `TOOLTIP_MAX_WIDTH_MIN..=TOOLTIP_MAX_WIDTH_MAX`.
+@budget(max_heap_allocs: 0)
+pub fn tooltip_max_width_valid(width: u32) -> bool {
+    width == 0u32 || (width >= TOOLTIP_MAX_WIDTH_MIN && width <= TOOLTIP_MAX_WIDTH_MAX)
+}
+
+/// Encodes a 4-byte little-endian `OP_UI_TOOLTIP_SET_MAX_WIDTH` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_tooltip_max_width_req(mut dst: [u8], width: u32) -> bool {
+    if dst.len() < TOOLTIP_MAX_WIDTH_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, width)
+    true
+}
+
+/// Decodes an exact 4-byte `OP_UI_TOOLTIP_SET_MAX_WIDTH` request (without range-filtering `width`).
+@budget(max_heap_allocs: 0)
+pub fn decode_tooltip_max_width_req(src: [u8]) -> Option<u32> {
+    if src.len() != TOOLTIP_MAX_WIDTH_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some(wire.get_u32_le(src, 0u64))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_tooltip_max_width_locked(mut st: SimState) {
+    let best: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.tooltip.max_widths.len() {
+        let w: u32 = st.tooltip.max_widths[i].width
+        if w != 0u32 && (best == 0u32 || w < best) {
+            best = w
+        }
+        i += 1u64
+    }
+    st.tooltip.max_width_eff = best
+}
+
+/// Applies `Ui.tooltip_set_max_width(width)` for `slot` on a locked `SimState`.
+/// `0` clears `slot`; `1..=15` and `> 8192` return `false` without altering `slot`'s prior value.
+/// Across active slots, the smallest non-zero `width` wins.
+pub fn sim_tooltip_set_max_width_locked(mut st: SimState, slot: u32, width: u32) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !tooltip_max_width_valid(width) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.tooltip.max_widths.len() {
+        if st.tooltip.max_widths[i].slot == slot {
+            if width == 0u32 {
+                let _rm: SimTooltipMaxWidth = st.tooltip.max_widths.swap_remove(i)
+                    ?? SimTooltipMaxWidth { slot: 0u32, width: 0u32 }
+            } else {
+                st.tooltip.max_widths[i] = SimTooltipMaxWidth { slot: slot, width: width }
+            }
+            sim_recompute_tooltip_max_width_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    if width != 0u32 {
+        st.tooltip.max_widths.push(SimTooltipMaxWidth { slot: slot, width: width })
+        sim_recompute_tooltip_max_width_locked(mut st)
+    }
+    true
+}
+
+/// Removes one mod slot's simulated tooltip max width and recomputes the effective minimum.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_tooltip_max_width_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.tooltip.max_widths.len() {
+        if st.tooltip.max_widths[i].slot == slot {
+            let _rm: SimTooltipMaxWidth = st.tooltip.max_widths.swap_remove(i)
+                ?? SimTooltipMaxWidth { slot: 0u32, width: 0u32 }
+            sim_recompute_tooltip_max_width_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Clears all simulated tooltip max-width limits on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_tooltip_max_widths_locked(mut st: SimState) {
+    st.tooltip.max_widths.clear()
+    st.tooltip.max_width_eff = 0u32
+}
+
+/// Returns the effective simulated tooltip max width (`0` when unset; smallest non-zero across slots).
+pub fn sim_tooltip_max_width(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.tooltip.max_width_eff
+    })
+}
+
+/// Clears all simulated tooltip max-width limits in `SimHost`.
+pub fn sim_clear_tooltip_max_widths(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_tooltip_max_widths_locked(mut st)
     })
 }

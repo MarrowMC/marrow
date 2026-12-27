@@ -2372,6 +2372,7 @@ public final class Mc264PackSyncClient {
         Mc264EntityGlow.resetNameTagHidden();
         Mc264EntityTextures.reset();
         Mc264TooltipBridge.OffsetState.reset();
+        Mc264TooltipBridge.MaxWidthState.reset();
         Mc264PosedBlockScene.reset();
         Mc264ClientBlockCollider.reset();
         Mc264ItemMarks.resetAll();

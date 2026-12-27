@@ -130,6 +130,19 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_ENTITY_LAYERS_SET = 440;
     /** Set or reset one block entity's NBT inside a retained block scene ({@code Gpu.block_scene_block_entity}). */
     public static final int SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY = 441;
+    /** Set or clear one mod slot's vanilla tooltip max line width ({@code Ui.tooltip_set_max_width}). */
+    public static final int SYNC_OP_TOOLTIP_SET_MAX_WIDTH = 442;
+    /** Fixed byte size of a {@link #SYNC_OP_TOOLTIP_SET_MAX_WIDTH} request ({@code slot: u32, width: u32}). */
+    public static final int TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES = 8;
+    /** Minimum non-zero {@code Ui.tooltip_set_max_width} limit in scaled GUI pixels. */
+    public static final int TOOLTIP_MAX_WIDTH_MIN = 16;
+    /** Maximum {@code Ui.tooltip_set_max_width} limit in scaled GUI pixels. */
+    public static final int TOOLTIP_MAX_WIDTH_MAX = 8192;
+
+    /** Returns {@code true} when {@code width} is {@code 0} (clear) or in {@code 16..=8192}. */
+    public static boolean isValidTooltipMaxWidth(int width) {
+        return width == 0 || (width >= TOOLTIP_MAX_WIDTH_MIN && width <= TOOLTIP_MAX_WIDTH_MAX);
+    }
     /** Fixed header byte size of a {@link #SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY} request ({@code slot: u32, scene_id: u32, x/y/z: i32}). */
     public static final int BLOCK_SCENE_BE_SYNC_HEADER_BYTES = 20;
     /** Maximum uncompressed binary NBT payload size for {@link #SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY}. */
@@ -221,7 +234,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_TOOLTIP_SET_MAX_WIDTH);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

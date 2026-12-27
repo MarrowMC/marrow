@@ -144,6 +144,8 @@ public final class Mc264Hooks {
     public static final String BLOCK_OPS_CLIENT = "com/marrow/mc264/Mc264BlockOpsClient";
     public static final String TOOLTIP_BRIDGE = "com/marrow/mc264/Mc264TooltipBridge";
     public static final String GUI_GRAPHICS_TOOLTIP_ACCESS = "com/marrow/hostcore/GuiGraphicsTooltipAccess";
+    public static final String CLIENT_TEXT_TOOLTIP_ACCESS = "com/marrow/mc264/ClientTextTooltipAccess";
+    public static final String CLS_CLIENT_TEXT_TOOLTIP = "net/minecraft/client/gui/screens/inventory/tooltip/ClientTextTooltip";
     public static final String GUI_GRAPHICS_BLIT_ACCESS = "com/marrow/mc264/GuiGraphicsBlitAccess";
     public static final String LECTERN = "com/marrow/mc264/Mc264Lectern";
     public static final String LECTERN_ACCESS = "com/marrow/mc264/LecternAccess";
@@ -5480,6 +5482,12 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;ZI)Z",
                 Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.iload(3), Arg.iload(4),
                 Arg.aload(5), Arg.aload(6), Arg.iload(7), Arg.iload(8)),
+            Hook.headVeto(
+                "tooltip",
+                "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V",
+                TOOLTIP_BRIDGE, "onTooltipHead",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)Z",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.iload(3), Arg.iload(4), Arg.aload(5), Arg.aload(6), Arg.iload(7)),
             Hook.redirectInvoke(
                 "tooltip",
                 "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V",
@@ -5700,6 +5708,7 @@ public final class Mc264Hooks {
         cli.add(CLS_PLAYER_TAB_OVERLAY);
         cli.add(CLS_LIVING_ENTITY_RENDER_STATE);
         cli.add(CLS_BLOCK_ENTITY_RENDER_STATE);
+        cli.add(CLS_CLIENT_TEXT_TOOLTIP);
         cli.add(CLS_OPTIONS_SUB_SCREEN);
         cli.add(CLS_ABSTRACT_MOUNT_INVENTORY_SCREEN);
         cli.add(CLS_CHAT_SCREEN);
@@ -5895,6 +5904,15 @@ public final class Mc264Hooks {
         }
         if (!dedicatedServer && CLS_LIVING_ENTITY_RENDER_STATE.equals(internalName)) {
             return patchLivingEntityRenderStateAccess(classBytes, resolver);
+        }
+        if (!dedicatedServer && CLS_CLIENT_TEXT_TOOLTIP.equals(internalName)) {
+            return ClassFileHooker.implementFieldAccessors(
+                classBytes,
+                CLIENT_TEXT_TOOLTIP_ACCESS,
+                List.of(new ClassFileHooker.FieldAccessor(
+                    "text", "Lnet/minecraft/util/FormattedCharSequence;", "marrow$getText", null)),
+                resolver
+            );
         }
         if (!dedicatedServer && CLS_BLOCK_ENTITY_RENDER_STATE.equals(internalName)) {
             return ClassFileHooker.implementFieldAccessors(

@@ -54,6 +54,8 @@ pub const SYNC_OP_SET_HURT_TILT: u32 = 430u32
 pub const SYNC_OP_ENTITY_HITBOXES: u32 = 431u32
 /// Host sync opcode: set or clear one mod slot's post-placement vanilla tooltip offset.
 pub const SYNC_OP_TOOLTIP_SET_OFFSET: u32 = 432u32
+/// Host sync opcode: set or clear one mod slot's vanilla tooltip max line width.
+pub const SYNC_OP_TOOLTIP_SET_MAX_WIDTH: u32 = 442u32
 /// Host sync opcode: hide or show placed blocks on this client (`Gpu.set_blocks_hidden`, mutating, client-only).
 pub const SYNC_OP_SET_BLOCKS_HIDDEN: u32 = 437u32
 /// Host sync opcode: read bounded server-sent client explosion events after `after_seq` (read-only, client-only).
@@ -92,6 +94,8 @@ pub struct ClientVfxBridgeState {
     pub active_entity_hitboxes: [u64; 16]
     /// 1024-bit mask of mod slots with an active `Ui.tooltip_set_offset` contribution.
     pub active_tooltip_offset: [u64; 16]
+    /// 1024-bit mask of mod slots with an active `Ui.tooltip_set_max_width` limit.
+    pub active_tooltip_max_width: [u64; 16]
     /// Bitset of mod slots with a non-zero `Ui.set_screen_offset` contribution.
     pub active_screen_offset: [u64; 16]
     /// 1024-bit mask of mod slots with active client-side hidden entity name-tag overrides.
@@ -117,6 +121,7 @@ pub fn client_vfx_bridge_state_new() -> ClientVfxBridgeState {
         active_hurt_tilt: [0u64; 16],
         active_entity_hitboxes: [0u64; 16],
         active_tooltip_offset: [0u64; 16],
+        active_tooltip_max_width: [0u64; 16],
         active_screen_offset: [0u64; 16],
         active_name_tag_hidden: [0u64; 16],
         pending_clear_filters: [0u64; 16],
@@ -134,10 +139,11 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_hurt_tilt_slot_locked(mut b.sim, slot)
     marrow.sim_clear_entity_hitboxes_slot_locked(mut b.sim, slot)
     marrow.sim_clear_tooltip_offset_slot_locked(mut b.sim, slot)
+    marrow.sim_clear_tooltip_max_width_slot_locked(mut b.sim, slot)
     marrow.sim_clear_screen_offset_slot_locked(mut b.sim, slot)
     let w: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
-    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_screen_offset[w] | b.client_vfx.active_name_tag_hidden[w] | b.client_vfx.active_blocks_hidden[w] | b.client_vfx.active_entity_textures[w]) & bit) != 0u64 {
+    if ((b.client_vfx.active_filters[w] | b.client_vfx.active_weather[w] | b.client_vfx.active_scenes[w] | b.client_vfx.active_block_tints[w] | b.client_vfx.active_entity_glow[w] | b.client_vfx.active_entity_hidden[w] | b.client_vfx.active_entity_invisible[w] | b.client_vfx.active_entity_visible[w] | b.client_vfx.active_hurt_tilt[w] | b.client_vfx.active_entity_hitboxes[w] | b.client_vfx.active_tooltip_offset[w] | b.client_vfx.active_tooltip_max_width[w] | b.client_vfx.active_screen_offset[w] | b.client_vfx.active_name_tag_hidden[w] | b.client_vfx.active_blocks_hidden[w] | b.client_vfx.active_entity_textures[w]) & bit) != 0u64 {
         b.client_vfx.active_filters[w] = b.client_vfx.active_filters[w] & (~bit)
         b.client_vfx.active_weather[w] = b.client_vfx.active_weather[w] & (~bit)
         b.client_vfx.active_scenes[w] = b.client_vfx.active_scenes[w] & (~bit)
@@ -149,6 +155,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
         b.client_vfx.active_hurt_tilt[w] = b.client_vfx.active_hurt_tilt[w] & (~bit)
         b.client_vfx.active_entity_hitboxes[w] = b.client_vfx.active_entity_hitboxes[w] & (~bit)
         b.client_vfx.active_tooltip_offset[w] = b.client_vfx.active_tooltip_offset[w] & (~bit)
+        b.client_vfx.active_tooltip_max_width[w] = b.client_vfx.active_tooltip_max_width[w] & (~bit)
         b.client_vfx.active_screen_offset[w] = b.client_vfx.active_screen_offset[w] & (~bit)
         b.client_vfx.active_name_tag_hidden[w] = b.client_vfx.active_name_tag_hidden[w] & (~bit)
         b.client_vfx.active_blocks_hidden[w] = b.client_vfx.active_blocks_hidden[w] & (~bit)

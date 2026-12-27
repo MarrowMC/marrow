@@ -1326,6 +1326,12 @@ priv fn mock_dispatch(
             let _c: u64 = copy_bytes_into(sample[0u64..fit], mut out[4u64..(4u64 + fit)])
             mock_finish(lm, 4u64 + fit)
         },
+        0x05A1u32 => {
+            let .Some(w) = decode_tooltip_max_width_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, tooltip_max_width_valid(w))
+            mock_finish(lm, 1u64)
+        },
         0x05A0u32 => {
             if in_bytes.len() == 0u64 || in_bytes.len() > CHAT_MAX_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -10220,6 +10226,11 @@ test "issue_1395_bmod_ui_client_message_key_wire_and_gates" {
             assert Ui.tooltip_set_offset(-99_999i32, 42i32)
             assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_TOOLTIP_SET_OFFSET)
             assert decode_tooltip_offset_req(mock_last_req(s).view_of()) == .Some((-8192i32, 42i32))
+            assert !Ui.tooltip_set_max_width(15u32)
+            assert !Ui.tooltip_set_max_width(8193u32)
+            assert Ui.tooltip_set_max_width(220u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_TOOLTIP_SET_MAX_WIDTH)
+            assert decode_tooltip_max_width_req(mock_last_req(s).view_of()) == .Some(220u32)
 
             assert Ui.client_message_key(10u64, mut empty) == 21i64
 
@@ -10238,6 +10249,7 @@ test "issue_1395_bmod_ui_client_message_key_wire_and_gates" {
         provide { marrow.Ui = BmodUiLayer(ctx_no) } {
             assert Ui.client_message_key(10u64, mut buf) == -1i64
             assert !Ui.tooltip_set_offset(0i32, 24i32)
+            assert !Ui.tooltip_set_max_width(220u32)
         }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert Ui.client_message_key(10u64, mut buf) == -1i64 }
         assert mock_call_count(s) == before_no

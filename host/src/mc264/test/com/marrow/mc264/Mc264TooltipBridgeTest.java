@@ -71,12 +71,12 @@ public final class Mc264TooltipBridgeTest {
     }
 
     public static void main(String[] args) throws Exception {
-        int pure = PureClientTextChecks.run() + PureTooltipOffsetChecks.run();
+        int pure = PureClientTextChecks.run() + PureTooltipOffsetChecks.run() + PureTooltipMaxWidthChecks.run();
         if (!hasBootstrapRuntimeDeps()) {
             System.out.println("[Mc264TooltipBridgeTest] PASS (" + pure + " pure checks; bootstrap skipped on compile-only MARROW_MC264_CP)");
             return;
         }
-        int passed = pure + Runner.runAll();
+        int passed = pure + Runner.runAll() + TooltipWrapRuntimeChecks.run();
         System.out.println("[Mc264TooltipBridgeTest] PASS (" + passed + " checks)");
     }
 
@@ -107,6 +107,120 @@ public final class Mc264TooltipBridgeTest {
                 new String(font, StandardCharsets.UTF_8), new String(text, StandardCharsets.UTF_8)));
         }
         return out;
+    }
+
+    /** Pure {@link Mc264TooltipBridge.MaxWidthState} checks safe on the 18-JAR compile-only {@code MARROW_MC264_CP}. */
+    private static final class PureTooltipMaxWidthChecks {
+        private static int checks;
+
+        private static void check(boolean cond, String msg) {
+            checks++;
+            if (!cond) {
+                throw new AssertionError("FAIL: " + msg);
+            }
+        }
+
+        private static byte[] req(int slot, int width) {
+            byte[] b = new byte[com.marrow.hostcore.ClientVfxCodec.TOOLTIP_SET_MAX_WIDTH_SYNC_BYTES];
+            ByteBuffer bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+            bb.putInt(0, slot);
+            bb.putInt(4, width);
+            return b;
+        }
+
+        static int run() {
+            checks = 0;
+            Mc264TooltipBridge.MaxWidthState.reset();
+            try {
+                check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 0, "mw initially 0");
+                byte[] out = new byte[1];
+                check(Mc264TooltipBridge.MaxWidthState.syncSet(null, new byte[7], 7, out, 1) == -1, "mw reject short");
+                check(Mc264TooltipBridge.MaxWidthState.syncSet(null, new byte[9], 9, out, 1) == -1, "mw reject long");
+                check(Mc264TooltipBridge.MaxWidthState.syncSet(null, req(0, 100), 8, out, 0) == -1, "mw reject 0 outCap");
+                check(Mc264TooltipBridge.MaxWidthState.syncSet(null, req(-1, 100), 8, out, 1) == 1 && out[0] == 0, "mw reject neg slot");
+                check(Mc264TooltipBridge.MaxWidthState.syncSet(null, req(1024, 100), 8, out, 1) == 1 && out[0] == 0, "mw reject slot 1024");
+
+                // Bounds: 16..=8192 accepted; 1..=15 and >8192 (including unsigned negative int) rejected without wiping.
+                check(Mc264TooltipBridge.MaxWidthState.syncSet(null, req(1, 240), 8, out, 1) == 1 && out[0] == 1, "mw set 240");
+                check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 240, "mw eff 240");
+                for (int bad : new int[] { 1, 15, 8193, -1, Integer.MIN_VALUE }) {
+                    check(Mc264TooltipBridge.MaxWidthState.syncSet(null, req(1, bad), 8, out, 1) == 1 && out[0] == 0, "mw reject " + bad);
+                    check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 240, "mw keeps 240 after " + bad);
+                }
+
+                // Smallest non-zero across slots wins.
+                check(Mc264TooltipBridge.MaxWidthState.setMaxWidth(2, 160), "mw slot 2 = 160");
+                check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 160, "mw min 160");
+                check(Mc264TooltipBridge.MaxWidthState.setMaxWidth(3, 16), "mw slot 3 = 16");
+                check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 16, "mw min 16");
+                check(Mc264TooltipBridge.MaxWidthState.setMaxWidth(3, 8192), "mw slot 3 = 8192");
+                check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 160, "mw min back to 160");
+
+                // Per-slot clear via Mc264ClientParticles.clearSlot and 0.
+                Mc264ClientParticles.clearSlot(2);
+                check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 240, "mw clearSlot(2) -> 240");
+                check(Mc264TooltipBridge.MaxWidthState.setMaxWidth(1, 0), "mw slot 1 = 0");
+                check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 8192, "mw slot 3 remains 8192");
+
+                // Reset via Mc264ClientParticles.reset() without triggering Mc264TooltipBridge.<clinit>.
+                Mc264ClientParticles.reset();
+                check(Mc264TooltipBridge.MaxWidthState.effectiveMaxWidth == 0, "mw reset -> 0");
+            } finally {
+                Mc264TooltipBridge.MaxWidthState.reset();
+            }
+            return checks;
+        }
+    }
+
+    /** Full-runtime {@link Mc264TooltipBridge#toFormattedText} style-preservation and splitting checks. */
+    private static final class TooltipWrapRuntimeChecks {
+        private static int checks;
+
+        private static void check(boolean cond, String msg) {
+            checks++;
+            if (!cond) {
+                throw new AssertionError("FAIL: " + msg);
+            }
+        }
+
+        static int run() {
+            checks = 0;
+            net.minecraft.network.chat.Style redBold =
+                net.minecraft.network.chat.Style.EMPTY.withColor(0xFF0000).withBold(true);
+            net.minecraft.network.chat.Style blueItalic =
+                net.minecraft.network.chat.Style.EMPTY.withColor(0x0000FF).withItalic(true);
+            net.minecraft.util.FormattedCharSequence seq =
+                net.minecraft.util.FormattedCharSequence.composite(
+                    net.minecraft.util.FormattedCharSequence.forward("hello ", redBold),
+                    net.minecraft.util.FormattedCharSequence.forward("world!", blueItalic));
+            net.minecraft.network.chat.FormattedText ft = Mc264TooltipBridge.toFormattedText(seq);
+            List<String> texts = new ArrayList<>();
+            List<net.minecraft.network.chat.Style> styles = new ArrayList<>();
+            ft.visitUnbounded((st, s) -> {
+                styles.add(st);
+                texts.add(s);
+                return java.util.Optional.empty();
+            }, net.minecraft.network.chat.Style.EMPTY);
+            check(texts.equals(List.of("hello ", "world!")), "coalesced runs: " + texts);
+            check(styles.equals(List.of(redBold, blueItalic)), "preserved per-run styles: " + styles);
+
+            // Split with a fixed 6px-per-char StringSplitter at width 36 (6 chars/line).
+            net.minecraft.client.StringSplitter splitter =
+                new net.minecraft.client.StringSplitter((cp, st) -> 6.0f);
+            List<net.minecraft.network.chat.FormattedText> lines =
+                splitter.splitLines(ft, 36, net.minecraft.network.chat.Style.EMPTY);
+            check(lines.size() == 2, "expected 2 wrapped lines, got " + lines.size());
+            List<net.minecraft.network.chat.Style> line1Styles = new ArrayList<>();
+            lines.get(1).visitUnbounded((st, s) -> {
+                if (!s.isEmpty()) line1Styles.add(st);
+                return java.util.Optional.empty();
+            }, net.minecraft.network.chat.Style.EMPTY);
+            check(!line1Styles.isEmpty() && line1Styles.get(0).equals(blueItalic),
+                "wrapped line 2 preserves blueItalic style: " + line1Styles);
+            check(Mc264TooltipBridge.toFormattedText(net.minecraft.util.FormattedCharSequence.EMPTY)
+                == net.minecraft.network.chat.FormattedText.EMPTY, "empty seq -> EMPTY");
+            return checks;
+        }
     }
 
     /** Pure {@link Mc264TooltipBridge.OffsetState} checks safe on the 18-JAR compile-only {@code MARROW_MC264_CP}. */

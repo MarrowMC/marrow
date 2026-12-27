@@ -10112,13 +10112,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 299,
-            "expected 299 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 300,
+            "expected 300 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 300,
-            "expected 300 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 301,
+            "expected 301 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 301, "expected 301 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 302, "expected 302 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -10574,6 +10574,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_ITEM_IN_HAND_LAYER,
             Mc264Hooks.CLS_PLAYER_ITEM_IN_HAND_LAYER,
             Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_STATE,
+            Mc264Hooks.CLS_CLIENT_TEXT_TOOLTIP,
             Mc264Hooks.CLS_CHEST_RENDERER,
             Mc264Hooks.CLS_SHULKER_BOX_RENDERER,
             Mc264Hooks.CLS_BLOCK_ENTITY_RENDERERS,
@@ -14191,6 +14192,10 @@ public final class Mc264HooksTest {
                             "LivingEntityRenderState EntityRenderStateAccess patch is idempotent");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 LivingEntityRenderState");
+                    } else if (Mc264Hooks.CLS_CLIENT_TEXT_TOOLTIP.equals(internal)) {
+                        check(ClassFile.of().parse(patched).interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.CLIENT_TEXT_TOOLTIP_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 ClientTextTooltip implements ClientTextTooltipAccess");
                     } else if (Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_STATE.equals(internal)) {
                         ClassModel bers = ClassFile.of().parse(patched);
                         check(bers.interfaces().stream()
@@ -14455,6 +14460,11 @@ public final class Mc264HooksTest {
                         check(ttInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onPositionTooltip")
                                 && !ttInv.contains("net/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner.positionTooltip"),
                             "patched 26.4.1 GuiGraphicsExtractor.tooltip redirects positionTooltip: " + ttInv);
+                        check(invokesBefore(patched, "tooltip",
+                                "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V",
+                                Mc264Hooks.TOOLTIP_BRIDGE + ".onTooltipHead",
+                                Mc264Hooks.TOOLTIP_BRIDGE + ".onPositionTooltip"),
+                            "patched 26.4.1 GuiGraphicsExtractor.tooltip runs onTooltipHead before onPositionTooltip");
                         check(methodInvokes(patched, "extractDeferredElements", "()V")
                                 .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onBeforeExtractDeferredElements"),
                             "patched 26.4.1 GuiGraphicsExtractor.extractDeferredElements hooked");

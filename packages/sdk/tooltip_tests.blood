@@ -393,3 +393,54 @@ test "issue_1388_tooltip_set_offset_codec_and_sim_host" {
     assert sim_tooltip_offset(s) == (0i32, 0i32)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_tooltip_max_width_codec_zero_alloc() -> bool {
+    let buf: [u8; 4] = [0u8; 4]
+    let short_b: [u8; 3] = [0u8; 3]
+    let long_b: [u8; 5] = [0u8; 5]
+    if encode_tooltip_max_width_req(mut short_b, 200u32) { return false }
+    if !encode_tooltip_max_width_req(mut buf, 200u32) { return false }
+    if decode_tooltip_max_width_req(buf) != .Some(200u32) { return false }
+    if decode_tooltip_max_width_req(short_b).is_some() || decode_tooltip_max_width_req(long_b).is_some() { return false }
+    tooltip_max_width_valid(0u32)
+        && !tooltip_max_width_valid(1u32)
+        && !tooltip_max_width_valid(15u32)
+        && tooltip_max_width_valid(16u32)
+        && tooltip_max_width_valid(8192u32)
+        && !tooltip_max_width_valid(8193u32)
+}
+
+test "issue_1584_tooltip_set_max_width_codec_and_sim_host" {
+    assert TOOLTIP_MAX_WIDTH_REQ_WIRE_BYTES == 4u64
+    assert check_tooltip_max_width_codec_zero_alloc()
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    assert sim_tooltip_max_width(s) == 0u32
+    provide { SimHost(s) } {
+        assert Ui.tooltip_set_max_width(240u32)
+        assert sim_tooltip_max_width(s) == 240u32
+        // Invalid values return false without wiping the prior limit.
+        assert !Ui.tooltip_set_max_width(15u32)
+        assert !Ui.tooltip_set_max_width(8193u32)
+        assert sim_tooltip_max_width(s) == 240u32
+        // Smallest non-zero across slots wins.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert Ui.tooltip_set_max_width(160u32)
+        assert sim_tooltip_max_width(s) == 160u32
+        assert Ui.tooltip_set_max_width(300u32)
+        assert sim_tooltip_max_width(s) == 240u32
+        assert Ui.tooltip_set_max_width(0u32)
+        assert sim_tooltip_max_width(s) == 240u32
+        // Server domain and missing .Hud denied.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Ui.tooltip_set_max_width(100u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.active_state_domain = STATE_DOMAIN_CLIENT
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+        })
+        assert !Ui.tooltip_set_max_width(100u32)
+    }
+    sim_clear_tooltip_max_widths(s)
+    assert sim_tooltip_max_width(s) == 0u32
+    std.sync.Shared.release_mutex<SimState>(move s)
+}
