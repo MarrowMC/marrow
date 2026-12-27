@@ -1418,6 +1418,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES -> Mc264EntityGlow.syncSetEntityInvisibleOverrides(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW -> Mc264EntityGlow.syncEntityUseItemShow(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN -> Mc264EntityGlow.syncEntityNameTagSetHidden(ad, mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX -> Mc264EntityGlow.syncEntityNameTagSetSuffix(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_BLOCKS_HIDDEN -> Mc264HiddenBlocks.syncSetBlocksHidden(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET -> Mc264EntityTextures.syncEntityTextureSet(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET -> Mc264EntityTextures.syncEntityLayersSet(ad, mc, in, inLen, out, outCap);

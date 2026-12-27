@@ -180,6 +180,7 @@ pub fn rt_client_vfx_clear_slot(mut b: HostBridge, slot: u32) {
     marrow.sim_clear_entity_hidden_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_invisible_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_name_tag_hidden_slot_locked(mut b.sim.expl_animal, slot)
+    marrow.sim_clear_entity_name_tag_suffix_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_entity_textures_slot_locked(mut b.sim.expl_animal, slot)
     marrow.sim_clear_blocks_hidden_slot_locked(mut b.sim.client_vfx, slot)
 }

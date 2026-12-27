@@ -47,6 +47,14 @@ pub const ENTITY_NAME_TAG_SET_HIDDEN_REQ_BYTES: u64 = 16u64
 pub const ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT: u64 = 256u64
 /// Maximum total `(slot, entity)` hidden name-tag entries across all mod slots in `Gpu.entity_name_tag_set_hidden`.
 pub const ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL: u64 = 1024u64
+/// Fixed vtable request header byte length for `OP_GPU_ENTITY_NAME_TAG_SET_SUFFIX` (`entity: u64, rgba: u32, text_len: u8, reserved: u8[3]`).
+pub const ENTITY_NAME_TAG_SET_SUFFIX_HDR_BYTES: u64 = 16u64
+/// Maximum UTF-8 byte length of `text` in `Gpu.entity_name_tag_set_suffix`.
+pub const ENTITY_NAME_TAG_SUFFIX_MAX_BYTES: u64 = 32u64
+/// Maximum name-tag suffix entries per mod slot in `Gpu.entity_name_tag_set_suffix`.
+pub const ENTITY_NAME_TAG_SUFFIX_MAX_PER_SLOT: u64 = 256u64
+/// Maximum total `(slot, entity)` name-tag suffix entries across all mod slots.
+pub const ENTITY_NAME_TAG_SUFFIX_MAX_GLOBAL: u64 = 1024u64
 /// Maximum ASCII byte length of a strict `ns:path` entity texture ID.
 pub const ENTITY_TEXTURE_MAX_BYTES: u64 = 256u64
 /// Maximum extra layers per `(slot, entity)` in `Gpu.entity_layers_set`.
@@ -219,6 +227,8 @@ pub struct SimExplosionAnimalState {
     pub use_item_states: Vec<SimEntityUseItemEntry>
     /// Per-slot client hidden entity name-tag overrides (`Gpu.entity_name_tag_set_hidden`).
     pub name_tag_hidden_slots: Vec<SimGlowSlot>
+    /// Per-`(slot, entity)` client name-tag suffixes (`Gpu.entity_name_tag_set_suffix`).
+    pub name_tag_suffixes: Vec<SimNameTagSuffix>
     /// Monotonic sequence counter for last-writer-wins entity texture/layer overrides.
     pub entity_tex_seq: u64
     /// Per-`(slot, entity)` client base texture overrides (`Gpu.entity_texture_set`).
@@ -245,6 +255,7 @@ pub fn sim_explosion_animal_state_new() -> SimExplosionAnimalState {
         force_visible_slots: Vec.new<SimGlowSlot>(),
         use_item_states: Vec.new<SimEntityUseItemEntry>(),
         name_tag_hidden_slots: Vec.new<SimGlowSlot>(),
+        name_tag_suffixes: Vec.new<SimNameTagSuffix>(),
         entity_tex_seq: 0u64,
         entity_textures: Vec.new<SimEntityTextureEntry>(),
         entity_layers: Vec.new<SimEntityLayersEntry>(),
@@ -1209,6 +1220,183 @@ pub fn sim_entity_name_tag_is_hidden(s: std.sync.Shared<std.sync.Mutex<SimState>
     })
 }
 
+
+/// Owned `SimHost` entry for one `(slot, entity)` `Gpu.entity_name_tag_set_suffix` override.
+pub struct SimNameTagSuffix {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Resolved entity ID bits.
+    pub entity_bits: u64
+    /// Validated UTF-8 suffix bytes (`1..=ENTITY_NAME_TAG_SUFFIX_MAX_BYTES`).
+    pub text: Vec<u8>
+    /// Color in `0xRRGGBBAA` order (`0` inherits the name tag's style; non-zero with alpha `0` skips).
+    pub rgba: u32
+}
+
+/// Returns `true` when `raw` is strict UTF-8 of length `0..=32` with no NUL/C0 controls (including
+/// newlines), DEL (`0x7F`), C1 controls (`U+0080..=U+009F`), or section sign `§` (`U+00A7`).
+@budget(max_heap_allocs: 0)
+pub fn entity_name_tag_suffix_bytes_valid(raw: [u8]) -> bool {
+    if raw.len() > ENTITY_NAME_TAG_SUFFIX_MAX_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b < 0x20u8 || b == 0x7Fu8 {
+            return false
+        }
+        if b == 0xC2u8 && i + 1u64 < raw.len() {
+            let b1: u8 = raw[i + 1u64]
+            if (b1 >= 0x80u8 && b1 <= 0x9Fu8) || b1 == 0xA7u8 {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes an `OP_GPU_ENTITY_NAME_TAG_SET_SUFFIX` vtable request into `dst`, returning the written
+/// byte length (`16 + text.len()`), or `0` on null `entity`, invalid `text`, or short `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_name_tag_set_suffix_req(mut dst: [u8], entity: ai.EntityId, text: str, rgba: u32) -> u64 {
+    if ai.EntityId.is_null(entity) { return 0u64 }
+    let tb: [u8] = text
+    if !entity_name_tag_suffix_bytes_valid(tb) { return 0u64 }
+    let total: u64 = ENTITY_NAME_TAG_SET_SUFFIX_HDR_BYTES + tb.len()
+    if dst.len() < total { return 0u64 }
+    wire.put_u64_le(mut dst, 0u64, entity.bits)
+    wire.put_u32_le(mut dst, 8u64, rgba)
+    dst[12u64] = tb.len().to_u8()
+    dst[13u64] = 0u8
+    dst[14u64] = 0u8
+    dst[15u64] = 0u8
+    let i: u64 = 0u64
+    while i < tb.len() {
+        dst[ENTITY_NAME_TAG_SET_SUFFIX_HDR_BYTES + i] = tb[i]
+        i += 1u64
+    }
+    total
+}
+
+/// Locked `SimExplosionAnimalState` implementation of `Gpu.entity_name_tag_set_suffix` (empty `text` clears).
+pub fn sim_set_entity_name_tag_suffix_bytes_locked(
+    mut ea: SimExplosionAnimalState,
+    slot: u32,
+    entity: ai.EntityId,
+    text: [u8],
+    rgba: u32,
+) -> bool {
+    if ai.EntityId.is_null(entity) || !entity_name_tag_suffix_bytes_valid(text) { return false }
+    let found: Option<u64> = .None
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ea.name_tag_suffixes.len() {
+        if ea.name_tag_suffixes[i].slot == slot {
+            slot_count += 1u64
+            if ea.name_tag_suffixes[i].entity_bits == entity.bits {
+                found = .Some(i)
+            }
+        }
+        i += 1u64
+    }
+    if text.len() == 0u64 {
+        if found is .Some(fi) {
+            let _rm = ea.name_tag_suffixes.swap_remove(fi)
+                ?? SimNameTagSuffix { slot: 0u32, entity_bits: 0u64, text: Vec.new<u8>(), rgba: 0u32 }
+        }
+        return true
+    }
+    if found is .Some(fi) {
+        ea.name_tag_suffixes[fi].text = et_copy_bytes(text)
+        ea.name_tag_suffixes[fi].rgba = rgba
+        return true
+    }
+    if slot_count >= ENTITY_NAME_TAG_SUFFIX_MAX_PER_SLOT || ea.name_tag_suffixes.len() >= ENTITY_NAME_TAG_SUFFIX_MAX_GLOBAL {
+        return false
+    }
+    ea.name_tag_suffixes.push(SimNameTagSuffix {
+        slot,
+        entity_bits: entity.bits,
+        text: et_copy_bytes(text),
+        rgba,
+    })
+    true
+}
+
+/// Zero-allocation slot clear for simulated client entity name-tag suffixes.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_entity_name_tag_suffix_slot_locked(mut ea: SimExplosionAnimalState, slot: u32) {
+    let i: u64 = 0u64
+    while i < ea.name_tag_suffixes.len() {
+        if ea.name_tag_suffixes[i].slot == slot {
+            let _rm = ea.name_tag_suffixes.swap_remove(i)
+                ?? SimNameTagSuffix { slot: 0u32, entity_bits: 0u64, text: Vec.new<u8>(), rgba: 0u32 }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Returns `true` when `slot` owns at least one simulated entity name-tag suffix.
+@budget(max_heap_allocs: 0)
+pub fn sim_slot_has_entity_name_tag_suffix_locked(ea: SimExplosionAnimalState, slot: u32) -> bool {
+    let i: u64 = 0u64
+    while i < ea.name_tag_suffixes.len() {
+        if ea.name_tag_suffixes[i].slot == slot { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns simulated name-tag suffixes for `entity` in ascending `slot` order (empty if none).
+pub fn sim_entity_name_tag_suffixes_locked(ea: SimExplosionAnimalState, entity: ai.EntityId) -> Vec<SimNameTagSuffix> {
+    let out: Vec<SimNameTagSuffix> = Vec.new<SimNameTagSuffix>()
+    if ai.EntityId.is_null(entity) { return out }
+    let i: u64 = 0u64
+    while i < ea.name_tag_suffixes.len() {
+        if ea.name_tag_suffixes[i].entity_bits == entity.bits {
+            out.push(SimNameTagSuffix {
+                slot: ea.name_tag_suffixes[i].slot,
+                entity_bits: ea.name_tag_suffixes[i].entity_bits,
+                text: et_copy_bytes(ea.name_tag_suffixes[i].text.view_of()),
+                rgba: ea.name_tag_suffixes[i].rgba,
+            })
+        }
+        i += 1u64
+    }
+    // Insertion sort by ascending slot (small N).
+    let a: u64 = 1u64
+    while a < out.len() {
+        let b: u64 = a
+        while b > 0u64 && out[b - 1u64].slot > out[b].slot {
+            let tmp_slot: u32 = out[b - 1u64].slot
+            let tmp_eb: u64 = out[b - 1u64].entity_bits
+            let tmp_rgba: u32 = out[b - 1u64].rgba
+            let tmp_txt: Vec<u8> = std.mem.replace<Vec<u8>>(mut out[b - 1u64].text, Vec.new<u8>())
+            out[b - 1u64].slot = out[b].slot
+            out[b - 1u64].entity_bits = out[b].entity_bits
+            out[b - 1u64].rgba = out[b].rgba
+            out[b - 1u64].text = std.mem.replace<Vec<u8>>(mut out[b].text, move tmp_txt)
+            out[b].slot = tmp_slot
+            out[b].entity_bits = tmp_eb
+            out[b].rgba = tmp_rgba
+            b -= 1u64
+        }
+        a += 1u64
+    }
+    out
+}
+
+/// Returns simulated name-tag suffixes for `entity` on `SimHost` in ascending `slot` order.
+pub fn sim_entity_name_tag_suffixes(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId) -> Vec<SimNameTagSuffix> {
+    if ai.EntityId.is_null(entity) { return Vec.new<SimNameTagSuffix>() }
+    std.sync.Shared.with_mutex<SimState, Vec<SimNameTagSuffix>>(s, |mut st: SimState| -> Vec<SimNameTagSuffix> {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        sim_entity_name_tag_suffixes_locked(st.expl_animal, resolved)
+    })
+}
 /// One extra texture layer drawn over a living entity's own model by `Gpu.entity_layers_set`.
 pub struct EntityLayer {
     /// Strict `ns:path` texture ID (`<= 256` ASCII bytes, resolved to `ns:textures/<path>.png`).

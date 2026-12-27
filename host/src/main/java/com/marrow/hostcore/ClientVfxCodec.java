@@ -138,6 +138,16 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_WATCH_ANIMATED_BLOCKS = 444;
     /** Client-only read-only: read one mod slot's buffered animated blocks from the latest {@code animateTick} ({@code Gpu.animated_blocks}). */
     public static final int SYNC_OP_ANIMATED_BLOCKS = 445;
+    /** Set or clear one mod slot's short client-side suffix appended behind an entity's visible name tag ({@code Gpu.entity_name_tag_set_suffix}). */
+    public static final int SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX = 446;
+    /** Header byte size of {@link #SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX} ({@code entity: u64, slot: u32, rgba: u32, text_len: u8, reserved: u8[3]}). */
+    public static final int ENTITY_NAME_TAG_SET_SUFFIX_SYNC_HDR_BYTES = 20;
+    /** Maximum UTF-8 byte length of a name-tag suffix. */
+    public static final int ENTITY_NAME_TAG_SUFFIX_MAX_BYTES = 32;
+    /** Maximum name-tag suffix entries per mod slot. */
+    public static final int ENTITY_NAME_TAG_SUFFIX_MAX_PER_SLOT = 256;
+    /** Maximum total {@code (slot, entity)} name-tag suffix entries across all mod slots. */
+    public static final int ENTITY_NAME_TAG_SUFFIX_MAX_GLOBAL = 1024;
     /** Maximum {@code AnimatedBlockWatch} entries one mod slot may register. */
     public static final int ANIMATED_BLOCK_WATCH_MAX_PER_SLOT = 64;
     /** Maximum {@code AnimatedBlockWatch} entries across all mod slots. */
@@ -266,7 +276,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ANIMATED_BLOCKS);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

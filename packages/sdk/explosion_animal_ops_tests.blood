@@ -757,6 +757,60 @@ test "issue_1397_entity_use_item_show_sim_host_parity" {
     assert sim_entity_has_use_item(sim, main_user)
 }
 
+
+test "issue_1646_entity_name_tag_set_suffix_sim_host_parity" {
+    assert OP_GPU_ENTITY_NAME_TAG_SET_SUFFIX == 0x066Eu32
+    assert ENTITY_NAME_TAG_SUFFIX_MAX_BYTES == 32u64
+    assert ENTITY_NAME_TAG_SUFFIX_MAX_PER_SLOT == 256u64
+    assert ENTITY_NAME_TAG_SUFFIX_MAX_GLOBAL == 1024u64
+
+    assert entity_name_tag_suffix_bytes_valid("")
+    assert entity_name_tag_suffix_bytes_valid(" -2")
+    assert entity_name_tag_suffix_bytes_valid(" ★3")
+    let bad_nul: [u8; 2] = ['a', 0u8]
+    let bad_nl: [u8; 2] = ['a', 0x0Au8]
+    let bad_del: [u8; 2] = ['a', 0x7Fu8]
+    let bad_c1: [u8; 2] = [0xC2u8, 0x85u8]
+    let bad_sec: [u8; 3] = [0xC2u8, 0xA7u8, 'c']
+    let bad_utf8: [u8; 2] = [0xFFu8, 0xFEu8]
+    let ok32: [u8; 32] = ['x'; 32]
+    let bad33: [u8; 33] = ['x'; 33]
+    assert !entity_name_tag_suffix_bytes_valid(bad_nul)
+    assert !entity_name_tag_suffix_bytes_valid(bad_nl)
+    assert !entity_name_tag_suffix_bytes_valid(bad_del)
+    assert !entity_name_tag_suffix_bytes_valid(bad_c1)
+    assert !entity_name_tag_suffix_bytes_valid(bad_sec)
+    assert !entity_name_tag_suffix_bytes_valid(bad_utf8)
+    assert entity_name_tag_suffix_bytes_valid(ok32)
+    assert !entity_name_tag_suffix_bytes_valid(bad33)
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 10u64 }
+
+    // Insert slot 3 then slot 1 -> returned in ascending slot order (1, 3).
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(sim) } {
+        assert !Gpu.entity_name_tag_set_suffix(ai.ENTITY_NULL, " -1", 0xFF55_55FFu32)
+        assert !Gpu.entity_name_tag_set_suffix(e1, "§c-1", 0xFF55_55FFu32)
+        assert Gpu.entity_name_tag_set_suffix(e1, " [B]", 0x00FF_00FFu32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(sim) } {
+        assert Gpu.entity_name_tag_set_suffix(e1, " -2", 0xFF55_55FFu32)
+    }
+    let got: Vec<SimNameTagSuffix> = sim_entity_name_tag_suffixes(sim, e1)
+    assert got.len() == 2u64
+    assert got[0u64].slot == 1u32 && got[0u64].rgba == 0xFF55_55FFu32
+    assert got[1u64].slot == 3u32 && got[1u64].rgba == 0x00FF_00FFu32
+
+    provide { SimHost(sim) } { assert Gpu.entity_name_tag_set_suffix(e1, "", 0u32) }
+    assert sim_entity_name_tag_suffixes(sim, e1).len() == 1u64
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        sim_clear_entity_name_tag_suffix_slot_locked(mut st.expl_animal, 3u32)
+    })
+    assert sim_entity_name_tag_suffixes(sim, e1).len() == 0u64
+}
 test "issue_1426_entity_name_tag_set_hidden_sim_host_parity" {
     assert ENTITY_NAME_TAG_HIDDEN_MAX_PER_SLOT == 256u64
     assert ENTITY_NAME_TAG_HIDDEN_MAX_GLOBAL == 1024u64

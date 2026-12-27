@@ -5246,6 +5246,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_entity_name_tag_hidden_locked(mut st.expl_animal, slot, resolved, hidden)
         })
     }
+    fn entity_name_tag_set_suffix(entity: ai.EntityId, text: str, rgba: u32) -> bool {
+        if ai.EntityId.is_null(entity) { return false }
+        let tb: [u8] = text
+        if !entity_name_tag_suffix_bytes_valid(tb) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+            sim_set_entity_name_tag_suffix_bytes_locked(mut st.expl_animal, slot, resolved, tb, rgba)
+        })
+    }
     fn entity_texture_set(entity: ai.EntityId, texture: str) -> bool {
         if ai.EntityId.is_null(entity) { return false }
         let tb: [u8] = texture

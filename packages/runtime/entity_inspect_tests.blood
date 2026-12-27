@@ -1993,6 +1993,59 @@ test "issue_1491_entity_texture_and_layers_runtime_dispatch" {
         assert rt_dispatch_gpu_entity_layers_set_raw(bh, 3u32, p_in, 26u32, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1646_entity_name_tag_set_suffix_runtime_dispatch" {
+    assert SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX == 446u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX)
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(64u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 88u64 }
+        let req: [u8; 48] = [0u8; 48]
+        let n: u64 = marrow.encode_entity_name_tag_set_suffix_req(mut req, e1, " -2", 0xFF55_55FFu32)
+        assert n == 19u64
+        sys.SysC.msys_mem_write(p_in, req[0u64..n])
+        let op: u32 = marrow.OP_GPU_ENTITY_NAME_TAG_SET_SUFFIX
+        let rbuf: [u8; 1] = [0u8; 1]
+
+        assert rt_dispatch_gpu_entity_name_tag_set_suffix_raw(0u64, 3u32, p_in, 19u32, p_out, 1u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_gpu_entity_name_tag_set_suffix_raw(bh, 3u32, p_in, 18u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_gpu_entity_name_tag_set_suffix_raw(bh, 3u32, p_in, 19u32, p_out, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 3u32, op, p_in, 19u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 3u32, op, p_in, 19u32, p_out, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert rbuf[0u64] == 1u8
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert (sl[0u64].client_vfx.active_name_tag_hidden[0u64] & (1u64 << 3u64)) != 0u64
+            assert marrow.sim_entity_name_tag_suffixes_locked(sl[0u64].sim.expl_animal, e1).len() == 1u64
+            rt_client_vfx_clear_slot(mut sl[0u64], 3u32)
+            assert (sl[0u64].client_vfx.active_name_tag_hidden[0u64] & (1u64 << 3u64)) == 0u64
+            assert marrow.sim_entity_name_tag_suffixes_locked(sl[0u64].sim.expl_animal, e1).len() == 0u64
+            sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_gpu_entity_name_tag_set_suffix_raw(bh, 3u32, p_in, 19u32, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_gpu_entity_name_tag_set_suffix_raw(bh, 3u32, p_in, 19u32, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}
 test "issue_1426_entity_name_tag_set_hidden_runtime_dispatch" {
     assert SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN == 434u32
     assert rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN)

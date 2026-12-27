@@ -4304,6 +4304,26 @@ pub shareable service Gpu {
     /// `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers; suppressed outside
     /// `SIM_CMD_LIVE`).
     fn entity_name_tag_set_hidden(entity: ai.EntityId, hidden: bool) -> bool
+    /// Appends a short client-side text suffix behind `entity`'s visible name tag (for example,
+    /// `" -2"` for a totem counter) for the calling mod slot. Passing `""` removes the calling
+    /// slot's suffix.
+    ///
+    /// `text` must be strict UTF-8 of at most `ENTITY_NAME_TAG_SUFFIX_MAX_BYTES` (`32`) bytes, with
+    /// no NUL, C0 controls (including newlines), DEL (`0x7F`), C1 controls (`U+0080..=U+009F`), or
+    /// legacy section sign `§` (`U+00A7`). `rgba` is `0xRRGGBBAA` (Minecraft `TextColor` uses the
+    /// 24-bit RGB channels; `0` inherits the name tag's style, and non-zero RGB with alpha `0` is
+    /// skipped). Preserves vanilla's name tag style and team colors via `nameTag.copy().append(...)`.
+    ///
+    /// **Never reveals a hidden name tag:** suffixes are appended only when `state.nameTag != null`
+    /// and the tag is not hidden by `entity_name_tag_set_hidden`. Across mod slots, suffixes for the
+    /// same entity are appended in ascending `mod_slot` order. Bounded to
+    /// `ENTITY_NAME_TAG_SUFFIX_MAX_PER_SLOT` (`256`) per slot and
+    /// `ENTITY_NAME_TAG_SUFFIX_MAX_GLOBAL` (`1024`) total (in-place updates and clears succeed at
+    /// cap; null/unresolved entities return `false`). Auto-cleared on entity removal, world change,
+    /// disconnect, slot clear, pack swap, client close, and shutdown. Client-only (requires
+    /// `.Render`; denied with `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers; suppressed
+    /// outside `SIM_CMD_LIVE`).
+    fn entity_name_tag_set_suffix(entity: ai.EntityId, text: str, rgba: u32) -> bool
     /// Draws a living `entity` with another base texture on this client for the calling mod slot.
     /// Passing an empty `texture` (`""`) clears the calling slot's override.
     ///

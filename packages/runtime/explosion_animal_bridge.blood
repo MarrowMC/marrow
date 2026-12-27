@@ -36,6 +36,8 @@ pub const SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES: u32 = 429u32
 pub const SYNC_OP_ENTITY_USE_ITEM_SHOW: u32 = 433u32
 /// Host sync opcode: hide or unhide one entity's name tag and below-name score line for one mod slot on this client.
 pub const SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN: u32 = 434u32
+/// Host sync opcode: set or clear one mod slot's short client-side suffix behind an entity's visible name tag.
+pub const SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX: u32 = 446u32
 /// Host sync opcode: set or clear one mod slot's client-side base texture override on a living entity.
 pub const SYNC_OP_ENTITY_TEXTURE_SET: u32 = 439u32
 /// Host sync opcode: set or clear one mod slot's client-side extra model layers on a living entity.
@@ -653,7 +655,8 @@ pub fn rt_dispatch_gpu_entity_name_tag_set_hidden_raw(
         if rt_bridge_uses_live_world(b_sl[0u64]) { return svc_reply_u8(out_ptr, out_cap, 0u8) }
         let resolved: ai.EntityId = marrow.sim_resolve_entity_locked(b_sl[0u64].sim, eid)
         let ok: bool = marrow.sim_set_entity_name_tag_hidden_locked(mut b_sl[0u64].sim.expl_animal, mod_slot, resolved, hidden)
-        if marrow.sim_slot_has_entity_name_tag_hidden_locked(b_sl[0u64].sim.expl_animal, mod_slot) {
+        if marrow.sim_slot_has_entity_name_tag_hidden_locked(b_sl[0u64].sim.expl_animal, mod_slot)
+            || marrow.sim_slot_has_entity_name_tag_suffix_locked(b_sl[0u64].sim.expl_animal, mod_slot) {
             b_sl[0u64].client_vfx.active_name_tag_hidden[w] = b_sl[0u64].client_vfx.active_name_tag_hidden[w] | bit
         } else {
             b_sl[0u64].client_vfx.active_name_tag_hidden[w] = b_sl[0u64].client_vfx.active_name_tag_hidden[w] & (~bit)
@@ -673,6 +676,79 @@ pub fn rt_dispatch_gpu_entity_name_tag_set_hidden_raw(
     svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
 }
 
+
+/// Raw-pointer dispatcher for `OP_GPU_ENTITY_NAME_TAG_SET_SUFFIX` (`SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX`).
+pub fn rt_dispatch_gpu_entity_name_tag_set_suffix_raw(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if mod_slot >= MAX_MOD_SLOTS || mod_slot >= CVFX_MAX_SLOTS { return abi_vtable.SVC_ERR_BAD_ARG }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let il: u64 = in_len.to_u64()
+    if in_ptr == 0u64 || il < marrow.ENTITY_NAME_TAG_SET_SUFFIX_HDR_BYTES
+        || il > marrow.ENTITY_NAME_TAG_SET_SUFFIX_HDR_BYTES + marrow.ENTITY_NAME_TAG_SUFFIX_MAX_BYTES {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let raw: [u8; 48] = [0u8; 48]
+    sys.SysC.msys_mem_copy(in_ptr, mut raw[0u64..il])
+    let tlen: u64 = raw[12u64].to_u64()
+    if raw[13u64] != 0u8 || raw[14u64] != 0u8 || raw[15u64] != 0u8
+        || il != marrow.ENTITY_NAME_TAG_SET_SUFFIX_HDR_BYTES + tlen {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let txt: [u8] = raw[16u64..il]
+    if !marrow.entity_name_tag_suffix_bytes_valid(txt) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let bits: u64 = wire.get_u64_le(raw, 0u64)
+    let rgba: u32 = wire.get_u32_le(raw, 8u64)
+    let eid: ai.EntityId = ai.EntityId { bits: bits }
+    if ai.EntityId.is_null(eid) {
+        return svc_reply_u8(out_ptr, out_cap, 0u8)
+    }
+    let w: u64 = (mod_slot / 64u32).to_u64()
+    let bit: u64 = 1u64 << (mod_slot % 64u32).to_u64()
+    if b_sl[0u64].host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b_sl[0u64]) { return svc_reply_u8(out_ptr, out_cap, 0u8) }
+        let resolved: ai.EntityId = marrow.sim_resolve_entity_locked(b_sl[0u64].sim, eid)
+        let ok: bool = marrow.sim_set_entity_name_tag_suffix_bytes_locked(mut b_sl[0u64].sim.expl_animal, mod_slot, resolved, txt, rgba)
+        if marrow.sim_slot_has_entity_name_tag_hidden_locked(b_sl[0u64].sim.expl_animal, mod_slot)
+            || marrow.sim_slot_has_entity_name_tag_suffix_locked(b_sl[0u64].sim.expl_animal, mod_slot) {
+            b_sl[0u64].client_vfx.active_name_tag_hidden[w] = b_sl[0u64].client_vfx.active_name_tag_hidden[w] | bit
+        } else {
+            b_sl[0u64].client_vfx.active_name_tag_hidden[w] = b_sl[0u64].client_vfx.active_name_tag_hidden[w] & (~bit)
+        }
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if !rt_host_sync_mut_allowed(b_sl[0u64]) { return svc_reply_u8(out_ptr, out_cap, 0u8) }
+    let req: [u8; 52] = [0u8; 52]
+    wire.put_u64_le(mut req, 0u64, bits)
+    wire.put_u32_le(mut req, 8u64, mod_slot)
+    wire.put_u32_le(mut req, 12u64, rgba)
+    req[16u64] = tlen.to_u8()
+    let i: u64 = 0u64
+    while i < tlen {
+        req[20u64 + i] = raw[16u64 + i]
+        i += 1u64
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let ok: bool = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX, req[0u64..(20u64 + tlen)], mut out) == 1i32 && out[0u64] == 1u8
+    if ok && tlen > 0u64 {
+        b_sl[0u64].client_vfx.active_name_tag_hidden[w] = b_sl[0u64].client_vfx.active_name_tag_hidden[w] | bit
+    }
+    svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+}
 /// Raw-pointer dispatcher for `OP_GPU_ENTITY_TEXTURE_SET` (`SYNC_OP_ENTITY_TEXTURE_SET`).
 pub fn rt_dispatch_gpu_entity_texture_set_raw(
     bh: u64,

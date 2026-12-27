@@ -112,7 +112,7 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(446), "!isClientSyncOp 446");
+        check(!ClientVfxCodec.isClientSyncOp(447), "!isClientSyncOp 447");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "SYNC_OP_ENTITY_USE_ITEM_SHOW");
         check(ClientVfxCodec.isClientSyncOp(433), "isClientSyncOp 433");
@@ -1141,6 +1141,54 @@ public final class Mc264PillarOPr4Test {
             checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntS1A, 16, r, 1), "nt before worldSwap");
             Mc264ClientParticles.onWorldSwap();
             check(!Mc264EntityGlow.hasAnyNameTagHidden(), "nt cleared onWorldSwap");
+            // #1646: Mc264EntityGlow name-tag suffix validation, ascending-slot ordering, caps, and lifecycle.
+            check(!Mc264EntityGlow.hasAnyNameTagSuffix(), "nts initially inactive");
+            check(" -2".equals(Mc264EntityGlow.decodeNameTagSuffix(" -2".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, 3)), "nts valid ascii");
+            check(Mc264EntityGlow.decodeNameTagSuffix(new byte[]{'a', 0}, 0, 2) == null, "nts reject NUL");
+            check(Mc264EntityGlow.decodeNameTagSuffix(new byte[]{'a', '\n'}, 0, 2) == null, "nts reject LF");
+            check(Mc264EntityGlow.decodeNameTagSuffix(new byte[]{'a', 0x7F}, 0, 2) == null, "nts reject DEL");
+            check(Mc264EntityGlow.decodeNameTagSuffix(new byte[]{(byte) 0xC2, (byte) 0x85}, 0, 2) == null, "nts reject C1");
+            check(Mc264EntityGlow.decodeNameTagSuffix(new byte[]{(byte) 0xC2, (byte) 0xA7, 'c'}, 0, 3) == null, "nts reject section sign");
+            check(Mc264EntityGlow.decodeNameTagSuffix(new byte[]{(byte) 0xFF, (byte) 0xFE}, 0, 2) == null, "nts reject invalid UTF-8");
+            check(Mc264EntityGlow.decodeNameTagSuffix(new byte[33], 0, 33) == null, "nts reject >32B");
+
+            byte[] ns3 = buildNameTagSuffixReq((1L << 32) | 42L, 3, 0x00FF_00FF, " [B]");
+            byte[] ns1 = buildNameTagSuffixReq((1L << 32) | 42L, 1, 0xFF55_55FF, " -2");
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, ns3, ns3.length, r, 1), "nts s3 set");
+            checkEq(1, r[0], "nts s3 ok");
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, ns1, ns1.length, r, 1), "nts s1 set");
+            checkEq(1, r[0], "nts s1 ok");
+            var gotNs = Mc264EntityGlow.lookupNameTagSuffixes(42);
+            checkEq(2, gotNs.length, "nts len 2");
+            check(" -2".equals(gotNs[0].text()) && " [B]".equals(gotNs[1].text()), "nts ascending slot order");
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, buildNameTagSuffixReq(0L, 1, 0, "x"), 21, r, 1), "nts null eid");
+            checkEq(0, r[0], "nts null eid -> false");
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffix(null, null, ns1, ns1.length, r, 1), "nts null mc");
+            checkEq(0, r[0], "nts null mc -> false");
+            Mc264HeldItemTint.onEntityRemoved(42);
+            check(!Mc264EntityGlow.hasAnyNameTagSuffix(), "nts pruned onEntityRemoved");
+
+            for (int sl = 0; sl < 4; sl++) {
+                for (int k = 1; k <= 256; k++) {
+                    byte[] rq = buildNameTagSuffixReq((1L << 32) | (sl * 1000L + k), sl, 0xFFFF_FFFF, "x");
+                    checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, rq, rq.length, r, 1), "nts fill");
+                    checkEq(1, r[0], "nts fill ok");
+                }
+                byte[] over = buildNameTagSuffixReq((1L << 32) | (sl * 1000L + 999L), sl, 0xFFFF_FFFF, "x");
+                checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, over, over.length, r, 1), "nts over slot");
+                checkEq(0, r[0], "nts over slot -> false");
+                byte[] upd = buildNameTagSuffixReq((1L << 32) | (sl * 1000L + 1L), sl, 0xFFFF_FFFF, "y");
+                checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, upd, upd.length, r, 1), "nts upd at cap");
+                checkEq(1, r[0], "nts upd ok");
+            }
+            checkEq(1024, Mc264EntityGlow.activeNameTagSuffixEntryCount(), "nts global 1024");
+            byte[] overG = buildNameTagSuffixReq((1L << 32) | 99999L, 9, 0xFFFF_FFFF, "x");
+            checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, overG, overG.length, r, 1), "nts over global");
+            checkEq(0, r[0], "nts over global -> false");
+            Mc264EntityGlow.clearSlot(0);
+            checkEq(768, Mc264EntityGlow.activeNameTagSuffixEntryCount(), "nts clearSlot 0 -> 768");
+            Mc264ClientParticles.onWorldSwap();
+            check(!Mc264EntityGlow.hasAnyNameTagSuffix() && Mc264EntityGlow.activeNameTagSuffixEntryCount() == 0, "nts cleared onWorldSwap");
             // #1491: Mc264EntityTextures validation, resolution, last-writer-wins, caps, lifecycle, and bytecode.
             check(!Mc264EntityTextures.hasAny(), "et initially inactive");
             checkEq(0x7812_3456, Mc264EntityTextures.rgbaToArgb(0x1234_5678), "et rgbaToArgb (18-JAR)");
@@ -1975,6 +2023,14 @@ public final class Mc264PillarOPr4Test {
     }
 
 
+    private static byte[] buildNameTagSuffixReq(long entityBits, int slot, int rgba, String text) {
+        byte[] tb = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return ByteBuffer.allocate(ClientVfxCodec.ENTITY_NAME_TAG_SET_SUFFIX_SYNC_HDR_BYTES + tb.length)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .putLong(entityBits).putInt(slot).putInt(rgba).put((byte) tb.length).put((byte) 0).put((byte) 0).put((byte) 0).put(tb)
+            .array();
+    }
+
     private static byte[] buildNameTagReq(long entityBits, int slot, boolean hidden) {
         return ByteBuffer.allocate(ClientVfxCodec.ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES)
             .order(ByteOrder.LITTLE_ENDIAN)
@@ -2258,6 +2314,29 @@ public final class Mc264PillarOPr4Test {
                 checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntShow, 16, r, 1), "nt rt: unhide stand");
                 Mc264EntityGlow.onAfterExtractNameTags(stand, rs);
                 check(rs.nameTag == null && rs.scoreText == null, "nt rt: hide-only never restores null tag");
+
+                // #1646: suffix NEVER reveals a null or hidden nameTag; preserves base style and appends in ascending slot order.
+                byte[] sfx3 = buildNameTagSuffixReq((1L << 32) | 202L, 3, 0x00FF_00FF, " [VIP]");
+                byte[] sfx1 = buildNameTagSuffixReq((1L << 32) | 202L, 1, 0xFF55_55FF, " -2");
+                checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, sfx3, sfx3.length, r, 1), "nts rt: s3");
+                checkEq(1, Mc264EntityGlow.syncEntityNameTagSetSuffixUnchecked(null, sfx1, sfx1.length, r, 1), "nts rt: s1");
+                Mc264EntityGlow.onAfterExtractNameTags(stand, rs);
+                check(rs.nameTag == null, "nts rt: never reveals null nameTag");
+
+                var baseTag = net.minecraft.network.chat.Component.literal("Steve").withColor(0x55FFFF);
+                rs.nameTag = baseTag;
+                Mc264EntityGlow.onAfterExtractNameTags(stand, rs);
+                check("Steve -2 [VIP]".equals(rs.nameTag.getString()), "nts rt: appended in ascending slot order: " + rs.nameTag.getString());
+                check(rs.nameTag.getStyle().getColor() != null && rs.nameTag.getStyle().getColor().getValue() == 0x55FFFF, "nts rt: base team color preserved");
+                check("Steve".equals(baseTag.getString()), "nts rt: original Component not mutated");
+                check(rs.nameTag.getSiblings().get(0).getStyle().getColor().getValue() == 0xFF5555, "nts rt: s1 rgb 0xFF5555");
+                check(rs.nameTag.getSiblings().get(1).getStyle().getColor().getValue() == 0x00FF00, "nts rt: s3 rgb 0x00FF00");
+
+                // Hidden via entity_name_tag_set_hidden -> still null even with suffix!
+                checkEq(1, Mc264EntityGlow.syncEntityNameTagSetHiddenUnchecked(null, ntHide, 16, r, 1), "nts rt: hide");
+                rs.nameTag = baseTag;
+                Mc264EntityGlow.onAfterExtractNameTags(stand, rs);
+                check(rs.nameTag == null, "nts rt: hidden suppresses suffix");
             } finally {
                 Mc264EntityGlow.reset();
             }

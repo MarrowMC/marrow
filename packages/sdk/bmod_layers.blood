@@ -5973,6 +5973,13 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         req[8u64] = if hidden { 1u8 } else { 0u8 }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_NAME_TAG_SET_HIDDEN, req)
     }
+    fn entity_name_tag_set_suffix(entity: ai.EntityId, text: str, rgba: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        let req: [u8; 48] = [0u8; 48]
+        let n: u64 = encode_entity_name_tag_set_suffix_req(mut req, entity, text, rgba)
+        if n == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_NAME_TAG_SET_SUFFIX, req[0u64..n])
+    }
     fn entity_texture_set(entity: ai.EntityId, texture: str) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
         let req: [u8; 268] = [0u8; 268]

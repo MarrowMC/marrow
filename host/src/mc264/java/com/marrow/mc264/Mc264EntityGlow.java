@@ -4,8 +4,15 @@ import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.TreeMap;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
@@ -48,6 +55,14 @@ public final class Mc264EntityGlow {
     private static final OverrideSet NAME_TAG_HIDDEN = new OverrideSet(NAME_TAG_LOCK);
     private static int nameTagHiddenTotalEntries;
     private static volatile boolean hasAnyNameTagHidden;
+    private static final HashMap<Integer, TreeMap<Integer, SuffixEntry>> NAME_TAG_SUFFIX_BY_ENTITY = new HashMap<>();
+    private static final HashMap<Integer, Integer> NAME_TAG_SUFFIX_COUNT_BY_SLOT = new HashMap<>();
+    private static int nameTagSuffixTotalEntries;
+    private static final SuffixSnapshot EMPTY_SUFFIX_SNAPSHOT = new SuffixSnapshot(new int[0], new SuffixEntry[0][]);
+    private static volatile SuffixSnapshot suffixSnapshot = EMPTY_SUFFIX_SNAPSHOT;
+    private static volatile boolean hasAnyNameTagSuffix;
+    /** Combined single {@code volatile boolean} fast path for {@link #onAfterExtractNameTags}. */
+    private static volatile boolean hasAnyNameTagOverride;
 
     private Mc264EntityGlow() {}
 
@@ -271,12 +286,37 @@ public final class Mc264EntityGlow {
      * {@code ENTITY_FLAG_NAME_TAG_HIDDEN} untouched.
      */
     public static void onAfterExtractNameTags(Entity entity, EntityRenderState state) {
-        if (!hasAnyNameTagHidden || entity == null || state == null) {
+        if (!hasAnyNameTagOverride || entity == null || state == null) {
             return;
         }
-        if (NAME_TAG_HIDDEN.containsId(entity.getId())) {
+        int id = entity.getId();
+        if (hasAnyNameTagHidden && NAME_TAG_HIDDEN.containsId(id)) {
             state.nameTag = null;
             state.scoreText = null;
+            return;
+        }
+        if (hasAnyNameTagSuffix && state.nameTag != null) {
+            SuffixEntry[] suffixes = lookupNameTagSuffixes(id);
+            if (suffixes != null && suffixes.length > 0) {
+                MutableComponent combined = null;
+                for (SuffixEntry se : suffixes) {
+                    int rgba = se.rgba();
+                    if (rgba != 0 && (rgba & 0xFF) == 0) {
+                        continue;
+                    }
+                    if (combined == null) {
+                        combined = state.nameTag.copy();
+                    }
+                    MutableComponent part = Component.literal(se.text());
+                    if (rgba != 0) {
+                        part = part.withColor(rgba >>> 8);
+                    }
+                    combined.append(part);
+                }
+                if (combined != null) {
+                    state.nameTag = combined;
+                }
+            }
         }
     }
 
@@ -367,6 +407,7 @@ public final class Mc264EntityGlow {
                     nameTagHiddenTotalEntries++;
                     NAME_TAG_HIDDEN.rebuildLocked();
                     hasAnyNameTagHidden = NAME_TAG_HIDDEN.hasAny;
+                    hasAnyNameTagOverride = hasAnyNameTagHidden || hasAnyNameTagSuffix;
                     ok = true;
                 }
             } else {
@@ -384,6 +425,7 @@ public final class Mc264EntityGlow {
                         nameTagHiddenTotalEntries--;
                         NAME_TAG_HIDDEN.rebuildLocked();
                         hasAnyNameTagHidden = NAME_TAG_HIDDEN.hasAny;
+                    hasAnyNameTagOverride = hasAnyNameTagHidden || hasAnyNameTagSuffix;
                     }
                 }
                 ok = true;
@@ -402,12 +444,219 @@ public final class Mc264EntityGlow {
             NAME_TAG_HIDDEN.resetLocked();
             nameTagHiddenTotalEntries = 0;
             hasAnyNameTagHidden = false;
+            hasAnyNameTagOverride = hasAnyNameTagSuffix;
         }
     }
 
+    /** Immutable name-tag suffix entry ({@code rgba} in {@code 0xRRGGBBAA} order). */
+    record SuffixEntry(String text, int rgba) {}
+
+    private record SuffixSnapshot(int[] ids, SuffixEntry[][] entries) {}
+
+    static boolean hasAnyNameTagSuffix() {
+        return hasAnyNameTagSuffix;
+    }
+
+    static int activeNameTagSuffixEntryCount() {
+        synchronized (NAME_TAG_LOCK) {
+            return nameTagSuffixTotalEntries;
+        }
+    }
+
+    /** Lock-free lookup of ascending-slot-ordered suffixes for {@code mcEntityId}, or {@code null}. */
+    static SuffixEntry[] lookupNameTagSuffixes(int mcEntityId) {
+        if (!hasAnyNameTagSuffix || mcEntityId == 0) {
+            return null;
+        }
+        SuffixSnapshot s = suffixSnapshot;
+        int idx = Arrays.binarySearch(s.ids, mcEntityId);
+        return idx >= 0 ? s.entries[idx] : null;
+    }
+
+    /**
+     * Strictly decodes a {@code 0..=32}-byte UTF-8 name-tag suffix, rejecting malformed UTF-8,
+     * NUL/C0 controls (including newlines), DEL ({@code 0x7F}), C1 controls ({@code U+0080..U+009F}),
+     * and the legacy formatting section sign ({@code U+00A7}).
+     */
+    static String decodeNameTagSuffix(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len < 0 || len > ClientVfxCodec.ENTITY_NAME_TAG_SUFFIX_MAX_BYTES
+            || off + len > buf.length) {
+            return null;
+        }
+        if (len == 0) {
+            return "";
+        }
+        final String decoded;
+        try {
+            decoded = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(buf, off, len))
+                .toString();
+        } catch (CharacterCodingException ex) {
+            return null;
+        }
+        for (int i = 0; i < decoded.length(); i++) {
+            char c = decoded.charAt(i);
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F) || c == '\u00A7') {
+                return null;
+            }
+        }
+        return decoded;
+    }
+
+    /** Handles {@link ClientVfxCodec#SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX}. */
+    static int syncEntityNameTagSetSuffix(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        int hdr = ClientVfxCodec.ENTITY_NAME_TAG_SET_SUFFIX_SYNC_HDR_BYTES;
+        if (in == null || inLen < hdr || in.length < inLen || out == null || outCap < 1) {
+            return -1;
+        }
+        int slot = HostCallCodec.getLe32(in, 8);
+        int textLen = in[16] & 0xFF;
+        if (slot < 0 || textLen > ClientVfxCodec.ENTITY_NAME_TAG_SUFFIX_MAX_BYTES
+            || in[17] != 0 || in[18] != 0 || in[19] != 0 || inLen != hdr + textLen) {
+            return -1;
+        }
+        if (mc == null || !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        return syncEntityNameTagSetSuffixUnchecked(ad, in, inLen, out, outCap);
+    }
+
+    /**
+     * Thread-check-free handler for {@link ClientVfxCodec#SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX}.
+     * Wire layout: {@code entity: u64, slot: u32, rgba: u32, text_len: u8 (0..=32), reserved: u8[3] (0), text: u8[text_len]}.
+     */
+    static int syncEntityNameTagSetSuffixUnchecked(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        int hdr = ClientVfxCodec.ENTITY_NAME_TAG_SET_SUFFIX_SYNC_HDR_BYTES;
+        if (in == null || inLen < hdr || in.length < inLen || out == null || outCap < 1) {
+            return -1;
+        }
+        int slot = HostCallCodec.getLe32(in, 8);
+        int rgba = HostCallCodec.getLe32(in, 12);
+        int textLen = in[16] & 0xFF;
+        if (slot < 0 || textLen > ClientVfxCodec.ENTITY_NAME_TAG_SUFFIX_MAX_BYTES
+            || in[17] != 0 || in[18] != 0 || in[19] != 0 || inLen != hdr + textLen) {
+            return -1;
+        }
+        String text = decodeNameTagSuffix(in, hdr, textLen);
+        if (text == null) {
+            return -1;
+        }
+        long bits = HostCallCodec.getLe64(in, 0);
+        if (bits == 0L) {
+            out[0] = 0;
+            return 1;
+        }
+        long gen = bits >>> 32;
+        int mcId = 0;
+        if (gen == 1L) {
+            mcId = (int) bits;
+        } else if (gen != 0L && ad != null) {
+            Entity resolved = ad.resolveClientEntityForGlow(bits);
+            if (resolved != null) mcId = resolved.getId();
+        }
+        if (mcId == 0) {
+            out[0] = 0;
+            return 1;
+        }
+        boolean ok;
+        synchronized (NAME_TAG_LOCK) {
+            Integer eKey = Integer.valueOf(mcId);
+            Integer sKey = Integer.valueOf(slot);
+            TreeMap<Integer, SuffixEntry> bySlot = NAME_TAG_SUFFIX_BY_ENTITY.get(eKey);
+            if (text.isEmpty()) {
+                if (bySlot != null && bySlot.remove(sKey) != null) {
+                    if (bySlot.isEmpty()) {
+                        NAME_TAG_SUFFIX_BY_ENTITY.remove(eKey);
+                    }
+                    decSuffixSlotCountLocked(sKey);
+                    nameTagSuffixTotalEntries--;
+                    rebuildSuffixSnapshotLocked();
+                }
+                ok = true;
+            } else {
+                boolean exists = bySlot != null && bySlot.containsKey(sKey);
+                if (!exists) {
+                    int sc = NAME_TAG_SUFFIX_COUNT_BY_SLOT.getOrDefault(sKey, 0);
+                    if (sc >= ClientVfxCodec.ENTITY_NAME_TAG_SUFFIX_MAX_PER_SLOT
+                        || nameTagSuffixTotalEntries >= ClientVfxCodec.ENTITY_NAME_TAG_SUFFIX_MAX_GLOBAL) {
+                        ok = false;
+                    } else {
+                        if (bySlot == null) {
+                            bySlot = new TreeMap<>();
+                            NAME_TAG_SUFFIX_BY_ENTITY.put(eKey, bySlot);
+                        }
+                        bySlot.put(sKey, new SuffixEntry(text, rgba));
+                        NAME_TAG_SUFFIX_COUNT_BY_SLOT.put(sKey, sc + 1);
+                        nameTagSuffixTotalEntries++;
+                        rebuildSuffixSnapshotLocked();
+                        ok = true;
+                    }
+                } else {
+                    bySlot.put(sKey, new SuffixEntry(text, rgba));
+                    rebuildSuffixSnapshotLocked();
+                    ok = true;
+                }
+            }
+        }
+        out[0] = (byte) (ok ? 1 : 0);
+        return 1;
+    }
+
+    /** Clears all mod slots' name-tag suffixes (also called on client pack swap). */
+    static void resetNameTagSuffixes() {
+        if (!hasAnyNameTagSuffix) {
+            return;
+        }
+        synchronized (NAME_TAG_LOCK) {
+            NAME_TAG_SUFFIX_BY_ENTITY.clear();
+            NAME_TAG_SUFFIX_COUNT_BY_SLOT.clear();
+            nameTagSuffixTotalEntries = 0;
+            suffixSnapshot = EMPTY_SUFFIX_SNAPSHOT;
+            hasAnyNameTagSuffix = false;
+            hasAnyNameTagOverride = hasAnyNameTagHidden;
+        }
+    }
+
+    private static void decSuffixSlotCountLocked(Integer sKey) {
+        Integer cur = NAME_TAG_SUFFIX_COUNT_BY_SLOT.get(sKey);
+        if (cur == null || cur <= 1) {
+            NAME_TAG_SUFFIX_COUNT_BY_SLOT.remove(sKey);
+        } else {
+            NAME_TAG_SUFFIX_COUNT_BY_SLOT.put(sKey, cur - 1);
+        }
+    }
+
+    private static void rebuildSuffixSnapshotLocked() {
+        int n = NAME_TAG_SUFFIX_BY_ENTITY.size();
+        if (n == 0) {
+            suffixSnapshot = EMPTY_SUFFIX_SNAPSHOT;
+            hasAnyNameTagSuffix = false;
+            hasAnyNameTagOverride = hasAnyNameTagHidden;
+            return;
+        }
+        int[] ids = new int[n];
+        int i = 0;
+        for (Integer k : NAME_TAG_SUFFIX_BY_ENTITY.keySet()) {
+            ids[i++] = k.intValue();
+        }
+        Arrays.sort(ids);
+        SuffixEntry[][] vals = new SuffixEntry[n][];
+        for (int j = 0; j < n; j++) {
+            TreeMap<Integer, SuffixEntry> m = NAME_TAG_SUFFIX_BY_ENTITY.get(Integer.valueOf(ids[j]));
+            vals[j] = m.values().toArray(new SuffixEntry[0]);
+        }
+        suffixSnapshot = new SuffixSnapshot(ids, vals);
+        hasAnyNameTagSuffix = true;
+        hasAnyNameTagOverride = true;
+    }
+
+
     /** Prunes a removed client entity from all slots' hidden name-tag overrides (called from {@code ClientLevel.removeEntity}). */
     static void onEntityRemoved(int mcEntityId) {
-        if (!hasAnyNameTagHidden || mcEntityId == 0) {
+        if (!hasAnyNameTagOverride || mcEntityId == 0) {
             return;
         }
         synchronized (NAME_TAG_LOCK) {
@@ -432,6 +681,15 @@ public final class Mc264EntityGlow {
             if (changed) {
                 NAME_TAG_HIDDEN.rebuildLocked();
                 hasAnyNameTagHidden = NAME_TAG_HIDDEN.hasAny;
+                hasAnyNameTagOverride = hasAnyNameTagHidden || hasAnyNameTagSuffix;
+            }
+            TreeMap<Integer, SuffixEntry> sRemoved = NAME_TAG_SUFFIX_BY_ENTITY.remove(Integer.valueOf(mcEntityId));
+            if (sRemoved != null) {
+                for (Integer sKey : sRemoved.keySet()) {
+                    decSuffixSlotCountLocked(sKey);
+                }
+                nameTagSuffixTotalEntries -= sRemoved.size();
+                rebuildSuffixSnapshotLocked();
             }
         }
     }
@@ -451,6 +709,23 @@ public final class Mc264EntityGlow {
                 nameTagHiddenTotalEntries -= removed.length;
                 NAME_TAG_HIDDEN.rebuildLocked();
                 hasAnyNameTagHidden = NAME_TAG_HIDDEN.hasAny;
+                    hasAnyNameTagOverride = hasAnyNameTagHidden || hasAnyNameTagSuffix;
+            }
+        }
+        if (hasAnyNameTagSuffix) {
+            synchronized (NAME_TAG_LOCK) {
+                Integer sKey = Integer.valueOf(slot);
+                if (NAME_TAG_SUFFIX_COUNT_BY_SLOT.remove(sKey) != null) {
+                    var it = NAME_TAG_SUFFIX_BY_ENTITY.entrySet().iterator();
+                    while (it.hasNext()) {
+                        TreeMap<Integer, SuffixEntry> m = it.next().getValue();
+                        if (m.remove(sKey) != null) {
+                            nameTagSuffixTotalEntries--;
+                            if (m.isEmpty()) it.remove();
+                        }
+                    }
+                    rebuildSuffixSnapshotLocked();
+                }
             }
         }
         clearEntityHitboxesSlot(slot);
@@ -466,6 +741,7 @@ public final class Mc264EntityGlow {
             hasAnyInvisibleOverride = false;
         }
         resetNameTagHidden();
+        resetNameTagSuffixes();
     }
 
     static int activeUnionSize() {

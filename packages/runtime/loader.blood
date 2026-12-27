@@ -12482,6 +12482,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_ENTITY_NAME_TAG_SET_HIDDEN {
         return rt_dispatch_gpu_entity_name_tag_set_hidden_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_ENTITY_NAME_TAG_SET_SUFFIX {
+        return rt_dispatch_gpu_entity_name_tag_set_suffix_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_ENTITY_TEXTURE_SET {
         return rt_dispatch_gpu_entity_texture_set_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
