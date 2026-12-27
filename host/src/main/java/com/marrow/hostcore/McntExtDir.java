@@ -263,6 +263,16 @@ public final class McntExtDir {
     public static final int BLOCK_COMPARATOR_PROPS_MAX_LEVELS = 256;
     public static final int BLOCK_COMPARATOR_MAX_LEVEL = 15;
 
+    /** Little-endian {@code "MBSP"} magic word ({@code 0x5053424D}) for state-property redstone signal tables. */
+    public static final int MBSP_MAGIC = 0x5053_424D;
+    public static final int MBSP_VERSION = 1;
+    public static final int STRIDE_BLOCK_SIGNAL_PROP = 32;
+    public static final int BLOCK_SIGNAL_PROPS_MAX_COUNT = 8_192;
+    public static final int BLOCK_SIGNAL_PROPS_MAX_PROP_BYTES = 64;
+    public static final int BLOCK_SIGNAL_PROPS_MAX_VALUES = 256;
+    public static final int BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES = 1_536;
+    public static final int BLOCK_SIGNAL_MAX_LEVEL = 15;
+
     /** Little-endian {@code "MESD"} magic word ({@code 0x4453454D}) for per-entity-type hurt/death sounds. */
     public static final int MESD_MAGIC = 0x4453_454D;
     public static final int MESD_VERSION = 1;
@@ -805,6 +815,27 @@ public final class McntExtDir {
         }
     }
 
+    /**
+     * Decoded 32-byte {@code MBSP} declarative state-property sided weak/strong redstone signal table.
+     * {@code weak} has length {@code 6 * valueCount} (north-oriented, {@code 0..15}); {@code strong}
+     * is either empty (all-zero) or length {@code 6 * valueCount}.
+     */
+    public record BlockSignalPropDef(long blockHash, String propName, byte[] weak, byte[] strong) {
+        public BlockSignalPropDef {
+            propName = propName == null ? "" : propName;
+            weak = weak == null ? new byte[0] : weak.clone();
+            strong = strong == null ? new byte[0] : strong.clone();
+        }
+        @Override
+        public byte[] weak() {
+            return weak.clone();
+        }
+        @Override
+        public byte[] strong() {
+            return strong.clone();
+        }
+    }
+
     /** Decoded 32-byte {@code MESD} per-entity-type hurt/death sound hash entry ({@code 0} = default/silent). */
     public record EntitySoundDef(long entityHash, long hurtHash, long deathHash) {}
 
@@ -893,7 +924,8 @@ public final class McntExtDir {
         BlockComparatorPropDef[] blockComparatorProps,
         EntitySoundDef[] entitySounds,
         EntityAddDef[] entityAdds,
-        TrimMaterialIconDef[] trimMaterialIcons
+        TrimMaterialIconDef[] trimMaterialIcons,
+        BlockSignalPropDef[] blockSignalProps
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -903,7 +935,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1151,10 +1183,14 @@ public final class McntExtDir {
         EntityAddDef[] entityAdds = mead != null ? parseEntityAdds(mcnt, mead, (int) poolOff, (int) poolLen) : new EntityAddDef[0];
         DirEntry mtmi = entries.get(Integer.valueOf(MTMI_MAGIC));
         TrimMaterialIconDef[] trimMaterialIcons = mtmi != null ? parseTrimMaterialIcons(mcnt, mtmi, (int) poolOff, (int) poolLen) : new TrimMaterialIconDef[0];
+        DirEntry mbsp = entries.get(Integer.valueOf(MBSP_MAGIC));
+        BlockSignalPropDef[] blockSignalProps = mbsp != null
+            ? parseBlockSignalProps(mcnt, mbsp, (int) poolOff, (int) poolLen)
+            : new BlockSignalPropDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1163,7 +1199,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -2253,6 +2289,70 @@ public final class McntExtDir {
                 levels[li] = (byte) lv;
             }
             out[i] = new BlockComparatorPropDef(h, prop, levels);
+            prevHash = h;
+        }
+        return out;
+    }
+
+    private static byte[] decodeMbspHex(String hex, int expectedLen, int recIdx, String field) {
+        if (hex.length() != expectedLen) {
+            throw new IllegalArgumentException("MBSP non-ASCII " + field + " at " + recIdx);
+        }
+        byte[] out = new byte[expectedLen];
+        for (int li = 0; li < expectedLen; li++) {
+            char c = hex.charAt(li);
+            int lv;
+            if (c >= '0' && c <= '9') {
+                lv = c - '0';
+            } else if (c >= 'a' && c <= 'f') {
+                lv = 10 + (c - 'a');
+            } else {
+                throw new IllegalArgumentException("MBSP invalid " + field + " hex digit at " + recIdx + "[" + li + "]");
+            }
+            out[li] = (byte) lv;
+        }
+        return out;
+    }
+
+    private static BlockSignalPropDef[] parseBlockSignalProps(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MBSP_VERSION) {
+            throw new IllegalArgumentException("unsupported MBSP version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MBSP_MAGIC, STRIDE_BLOCK_SIGNAL_PROP, MBSP_VERSION, BLOCK_SIGNAL_PROPS_MAX_COUNT, "MBSP");
+        BlockSignalPropDef[] out = new BlockSignalPropDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_BLOCK_SIGNAL_PROP;
+            long h = le64(mcnt, at);
+            if (h == 0L) throw new IllegalArgumentException("MBSP zero block_hash at " + i);
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MBSP block_hash unsorted or duplicate at " + i);
+            }
+            int pOff = Xxh64.le32(mcnt, at + 8);
+            int pLen = Xxh64.le32(mcnt, at + 12);
+            int wOff = Xxh64.le32(mcnt, at + 16);
+            int wLen = le16u(mcnt, at + 20);
+            int sLen = le16u(mcnt, at + 22);
+            int sOff = Xxh64.le32(mcnt, at + 24);
+            int flags = Xxh64.le32(mcnt, at + 28);
+            if (pLen < 1 || pLen > BLOCK_SIGNAL_PROPS_MAX_PROP_BYTES
+                || wLen < 6 || (wLen % 6) != 0 || wLen > BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES
+                || (sLen != 0 && sLen != wLen)
+                || (sLen == 0 && sOff != 0)
+                || flags != 0) {
+                throw new IllegalArgumentException("MBSP invalid record at " + i);
+            }
+            String prop = readUtf8(mcnt, poolOff, poolLen, pOff, pLen);
+            if (!isValidBlockClonePropName(prop)) {
+                throw new IllegalArgumentException("MBSP invalid property name at " + i);
+            }
+            byte[] weak = decodeMbspHex(readUtf8(mcnt, poolOff, poolLen, wOff, wLen), wLen, i, "weak");
+            byte[] strong = sLen == 0
+                ? new byte[0]
+                : decodeMbspHex(readUtf8(mcnt, poolOff, poolLen, sOff, sLen), sLen, i, "strong");
+            out[i] = new BlockSignalPropDef(h, prop, weak, strong);
             prevHash = h;
         }
         return out;

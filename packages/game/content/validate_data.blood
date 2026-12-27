@@ -206,6 +206,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BLOCK_MODELS_MAGIC
         || tag == ITEM_MODELS_MAGIC
         || tag == BLOCK_COMPARATOR_PROPS_MAGIC
+        || tag == BLOCK_SIGNAL_PROPS_MAGIC
         || tag == ENTITY_SOUNDS_MAGIC
         || tag == TRIM_MATERIAL_ICONS_MAGIC
         || tag == TOOL_CHANGES_MAGIC
@@ -2836,6 +2837,72 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += bcpc.to_u64()
+
+    // MBSP (declarative state-property sided weak/strong redstone signal tables; block-owned).
+    let bspc: u32 = view.block_signal_props_count()
+    if bspc.to_u64() > BLOCK_SIGNAL_PROPS_MAX_COUNT {
+        return .Err("MBSP record count ${bspc} exceeds limit of ${BLOCK_SIGNAL_PROPS_MAX_COUNT}")
+    }
+    let prev_bsp_h: u64 = 0u64
+    i = 0u32
+    while i < bspc {
+        let .Some(d) = view.block_signal_prop_at(raw, i) else { return .Err("MBSP[${i}]: unreadable") }
+        if d.block_hash == 0u64 || (i > 0u32 && d.block_hash <= prev_bsp_h) {
+            return .Err("MBSP[${i}]: zero, duplicate, or unsorted block_hash")
+        }
+        if d.flags != 0u32 {
+            return .Err("MBSP[${i}]: non-zero reserved flags")
+        }
+        let blk_idx_opt: Option<u32> = if bcp_blk_span.count == 0u64 { .None } else { lower_bound_hash(raw, bcp_blk_span, d.block_hash) }
+        let .Some(blk_idx) = blk_idx_opt else {
+            return .Err("MBSP[${i}]: block_hash must reference a block defined in this content.mcnt")
+        }
+        if view.block_base(raw, blk_idx) is .Some(bb) {
+            if bb.kind != BLOCK_BASE_NONE {
+                return .Err("MBSP[${i}]: block uses vanilla block base kind ${bb.kind}; signal_prop requires a standard MarrowBlock")
+            }
+        }
+        let ps: [u8] = match vd_check_opt_span(raw, view, d.prop_off, d.prop_len, BLOCK_SIGNAL_PROPS_MAX_PROP_BYTES, mut expanded, "MBSP[${i}].prop") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if !mbci_is_valid_prop_name(ps) {
+            return .Err("MBSP[${i}].prop: invalid property name")
+        }
+        let ws: [u8] = match vd_check_opt_span(raw, view, d.weak_off, d.weak_len.to_u32(), BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES, mut expanded, "MBSP[${i}].weak") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if !mbsp_is_valid_table_hex(ws) {
+            return .Err("MBSP[${i}].weak: must be 6..=${BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES} (multiple of 6) lowercase hex digits (0..=f)")
+        }
+        if d.strong_len == 0u16 {
+            if d.strong_off != 0u32 {
+                return .Err("MBSP[${i}].strong: non-zero offset with empty length")
+            }
+        } else {
+            if d.strong_len != d.weak_len {
+                return .Err("MBSP[${i}].strong: length (${d.strong_len}) must be 0 or match weak length (${d.weak_len})")
+            }
+            let ss: [u8] = match vd_check_opt_span(raw, view, d.strong_off, d.strong_len.to_u32(), BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES, mut expanded, "MBSP[${i}].strong") {
+                .Ok { value } => value,
+                .Err { error } => return .Err(move error),
+            }
+            if !mbsp_is_valid_table_hex(ss) {
+                return .Err("MBSP[${i}].strong: must be lowercase hex digits (0..=f)")
+            }
+        }
+        let .Some(card) = mbcp_block_prop_cardinality(raw, view, blk_idx, ps) else {
+            return .Err("MBSP[${i}].prop: property not found on target block (or not a supported bool/int/enum/axis property)")
+        }
+        let rows: u64 = d.weak_len.to_u64() / 6u64
+        if rows != card {
+            return .Err("MBSP[${i}].weak: row count (${rows}) does not match property value count (${card})")
+        }
+        prev_bsp_h = d.block_hash
+        i += 1u32
+    }
+    total_recs += bspc.to_u64()
 
     // MBTC (declarative axe/shovel/hoe block transformations; sorted by (from_hash, tool)).
     let btcc: u32 = view.tool_changes_count()

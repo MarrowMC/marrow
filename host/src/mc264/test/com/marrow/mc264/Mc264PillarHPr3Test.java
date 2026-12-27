@@ -2748,7 +2748,7 @@ public final class Mc264PillarHPr3Test {
                     ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
                     ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
                     ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
-                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(), ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons()));
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(), ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps()));
 
                 var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
                     McntDefs.PROP_INT, 5, 26, 0, 0, List.of());
@@ -2819,7 +2819,7 @@ public final class Mc264PillarHPr3Test {
                         ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
                         ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
                         ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
-                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs, ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons()));
+                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs, ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps()));
                     var bitesPropDef = new McntDefs.StatePropDef(4, "lb_test:bites", "bites", Xxh64.hash("lb_test:bites"),
                         McntDefs.PROP_INT, 3, 7, 0, 0, List.of());
                     MarrowBlock cakeBlk = (MarrowBlock) adapter.registerBlockDef(
@@ -2876,6 +2876,104 @@ public final class Mc264PillarHPr3Test {
                             net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT, false)) == 0
                         && lampBlk.comparatorPropSignal(lampBlk.defaultBlockState().setValue(
                             net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT, true)) == 9, "i1765: built-in STATE_LIT");
+                }
+
+                // #1884: MEXT/MBSP state-property sided weak/strong redstone signal tables on MarrowBlock.
+                {
+                    // Verify unrotateFaceToNorth matches Msh2ShapeReader.rotateFacing for all 6x6 (facing, localFace) pairs.
+                    double[][] faceSlabs = {
+                        { 0.25, 0.0, 0.25, 0.75, 0.125, 0.75 }, // DOWN (0)
+                        { 0.25, 0.875, 0.25, 0.75, 1.0, 0.75 }, // UP (1)
+                        { 0.25, 0.25, 0.0, 0.75, 0.75, 0.125 }, // NORTH (2)
+                        { 0.25, 0.25, 0.875, 0.75, 0.75, 1.0 }, // SOUTH (3)
+                        { 0.0, 0.25, 0.25, 0.125, 0.75, 0.75 }, // WEST (4)
+                        { 0.875, 0.25, 0.25, 1.0, 0.75, 0.75 }, // EAST (5)
+                    };
+                    for (int facing = 0; facing < 6; facing++) {
+                        for (int lf = 0; lf < 6; lf++) {
+                            double[] rot = com.marrow.hostcore.Msh2ShapeReader.rotateFacing(faceSlabs[lf], 2, facing);
+                            int wf = -1;
+                            if (rot[1] == 0.0) wf = 0;
+                            else if (rot[4] == 1.0) wf = 1;
+                            else if (rot[2] == 0.0) wf = 2;
+                            else if (rot[5] == 1.0) wf = 3;
+                            else if (rot[0] == 0.0) wf = 4;
+                            else if (rot[3] == 1.0) wf = 5;
+                            check(wf >= 0 && MarrowBlock.unrotateFaceToNorth(wf, facing) == lf,
+                                "i1884: unrotateFaceToNorth matches Msh2ShapeReader for facing=" + facing + " lf=" + lf);
+                        }
+                    }
+
+                    String torchId = "lb_test:mbsp_torch";
+                    String dir6Id = "lb_test:mbsp_dir6";
+                    String badSigId = "lb_test:mbsp_badlen";
+                    long hTorch = Xxh64.hash(torchId);
+                    long hDir6 = Xxh64.hash(dir6Id);
+                    long hBadSig = Xxh64.hash(badSigId);
+                    // lit=false -> all 0; lit=true -> weak: [D=1, U=2, N=15, S=4, W=5, E=6], strong: [0, 0, 12, 0, 0, 0] (front=NORTH).
+                    byte[] wk = { 0, 0, 0, 0, 0, 0, 1, 2, 15, 4, 5, 6 };
+                    byte[] st = { 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0 };
+                    var spDefs = new com.marrow.hostcore.McntExtDir.BlockSignalPropDef[] {
+                        new com.marrow.hostcore.McntExtDir.BlockSignalPropDef(hTorch, "lit", wk, st),
+                        new com.marrow.hostcore.McntExtDir.BlockSignalPropDef(hDir6, "lit", wk, st),
+                        new com.marrow.hostcore.McntExtDir.BlockSignalPropDef(hBadSig, "lit", new byte[18], new byte[0]),
+                    };
+                    rt.mergeExtBlockDefs(new com.marrow.hostcore.McntExtDir.Parsed(
+                        ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
+                        ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
+                        ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
+                        ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
+                        ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
+                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(),
+                        ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), spDefs));
+                    MarrowBlock torchBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(673, torchId, hTorch, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0,
+                            McntDefs.STATE_LIT | McntDefs.STATE_FACING, McntDefs.BLK_TICKLESS, 0, 0, 0,
+                            McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(torchId), null, local);
+                    MarrowBlock dir6Blk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(674, dir6Id, hDir6, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0,
+                            McntDefs.STATE_LIT | McntDefs.STATE_FACING_6, McntDefs.BLK_TICKLESS, 0, 0, 0,
+                            McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(dir6Id), null, local);
+                    MarrowBlock badSigBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(675, badSigId, hBadSig, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0,
+                            McntDefs.STATE_LIT, McntDefs.BLK_TICKLESS, 0, 0, 0,
+                            McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(badSigId), null, local);
+
+                    check(torchBlk.hasSignalProp() && torchBlk.hasStrongSignalProp() && torchBlk.defaultBlockState().isSignalSource(),
+                        "i1884: isSignalSource true without BLK_EMITS_REDSTONE");
+                    check(!badSigBlk.hasSignalProp() && !badSigBlk.defaultBlockState().isSignalSource(),
+                        "i1884: mismatched MBSP row count ignored");
+
+                    var litP = net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT;
+                    var hfP = net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING;
+                    var f6P = net.minecraft.world.level.block.state.properties.BlockStateProperties.FACING;
+                    var tOff = torchBlk.defaultBlockState().setValue(litP, false).setValue(hfP, net.minecraft.core.Direction.EAST);
+                    var tEast = torchBlk.defaultBlockState().setValue(litP, true).setValue(hfP, net.minecraft.core.Direction.EAST);
+                    check(torchBlk.ownSignal(tOff, null, null) == 0 && torchBlk.ownSignal(tEast, null, null) == 15, "i1884: ownSignal");
+                    // Neighbor to the EAST queries with direction=WEST (from neighbor toward this block).
+                    check(torchBlk.getSignal(tEast, null, null, net.minecraft.core.Direction.WEST) == 15, "i1884: EAST-facing front weak=15");
+                    check(torchBlk.getDirectSignal(tEast, null, null, net.minecraft.core.Direction.WEST) == 12, "i1884: EAST-facing front strong=12");
+                    check(torchBlk.getSignal(tEast, null, null, net.minecraft.core.Direction.NORTH) == 6, "i1884: EAST-facing right(SOUTH) weak=6");
+                    check(torchBlk.strongWorldFaceMask(tEast) == (1 << net.minecraft.core.Direction.EAST.get3DDataValue()), "i1884: strong mask EAST");
+
+                    // 6-way facing DOWN (e.g. ceiling torch): local NORTH -> world DOWN (neighbor below queries with UP).
+                    var dDown = dir6Blk.defaultBlockState().setValue(litP, true).setValue(f6P, net.minecraft.core.Direction.DOWN);
+                    check(dir6Blk.getSignal(dDown, null, null, net.minecraft.core.Direction.UP) == 15, "i1884: DOWN-facing front weak=15");
+                    check(dir6Blk.getDirectSignal(dDown, null, null, net.minecraft.core.Direction.UP) == 12, "i1884: DOWN-facing front strong=12");
+                    check(dir6Blk.strongWorldFaceMask(dDown) == (1 << net.minecraft.core.Direction.DOWN.get3DDataValue()), "i1884: strong mask DOWN");
+
+                    // Explicit emittedRedstone override wins while non-zero (even for 0 faces), clearing restores MBSP.
+                    long ov = com.marrow.hostcore.HostCallCodec.packRedstoneSided(
+                        new byte[] { 0, 0, 0, 0, 0, 3 }, 0, new byte[] { 0, 0, 0, 0, 0, 0 }, 0);
+                    rt.setEmittedRedstoneSided(0, 10, 64, 10, ov);
+                    check(torchBlk.resolveRedstoneSignal(tEast, 0, 10, 64, 10, 5, false) == 3, "i1884: override weak wins");
+                    check(torchBlk.resolveRedstoneSignal(tEast, 0, 10, 64, 10, 5, true) == 0, "i1884: override strong=0 wins");
+                    rt.setEmittedRedstoneSided(0, 10, 64, 10, 0L);
+                    check(torchBlk.resolveRedstoneSignal(tEast, 0, 10, 64, 10, 5, false) == 15
+                        && torchBlk.resolveRedstoneSignal(tEast, 0, 10, 64, 10, 5, true) == 12, "i1884: cleared override restores MBSP");
                 }
                 var fp = (net.minecraft.world.level.block.state.properties.IntegerProperty) potBlk.getStateDefinition().getProperty("flower");
                 var lp = (net.minecraft.world.level.block.state.properties.IntegerProperty) shiftBlk.getStateDefinition().getProperty("level");

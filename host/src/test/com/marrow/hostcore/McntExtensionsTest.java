@@ -80,6 +80,7 @@ public final class McntExtensionsTest {
         testMibkItemBreaks();
         testMimdItemModels();
         testMbcpBlockComparatorProps();
+        testMbspBlockSignalProps();
         testMesdEntitySounds();
         testMeadEntityAdds();
         testMtmiTrimMaterialIcons();
@@ -3559,6 +3560,87 @@ public final class McntExtensionsTest {
         checkThrows(() -> McntExtDir.parse(badBoth), "MESD both sounds zero");
         byte[] badRsv = raw.clone(); ByteBuffer.wrap(badRsv).order(ByteOrder.LITTLE_ENDIAN).putLong(r0 + 24, 1L);
         checkThrows(() -> McntExtDir.parse(badRsv), "MESD reserved != 0");
+    }
+
+    private static void testMbspBlockSignalProps() {
+        check(McntExtDir.MBSP_MAGIC == 0x5053_424D && McntExtDir.MBSP_VERSION == 1
+            && McntExtDir.STRIDE_BLOCK_SIGNAL_PROP == 32
+            && McntExtDir.BLOCK_SIGNAL_PROPS_MAX_COUNT == 8_192
+            && McntExtDir.BLOCK_SIGNAL_PROPS_MAX_PROP_BYTES == 64
+            && McntExtDir.BLOCK_SIGNAL_PROPS_MAX_VALUES == 256
+            && McntExtDir.BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES == 1_536
+            && McntExtDir.BLOCK_SIGNAL_MAX_LEVEL == 15, "MBSP constants");
+        byte[] prop = "lit".getBytes(StandardCharsets.UTF_8);
+        byte[] weak = "0000000fffff".getBytes(StandardCharsets.UTF_8);
+        byte[] strong = "0000000f0000".getBytes(StandardCharsets.UTF_8);
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolLen = prop.length + weak.length + strong.length;
+        int off = align8(poolOff + poolLen);
+        int len = 16 + McntExtDir.STRIDE_BLOCK_SIGNAL_PROP;
+        int mextOff = align8(off + len);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolLen);
+        System.arraycopy(prop, 0, raw, poolOff, prop.length);
+        System.arraycopy(weak, 0, raw, poolOff + prop.length, weak.length);
+        System.arraycopy(strong, 0, raw, poolOff + prop.length + weak.length, strong.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MBSP_MAGIC);
+        bb.putInt(off + 4, 1);
+        bb.putInt(off + 8, McntExtDir.STRIDE_BLOCK_SIGNAL_PROP);
+        bb.putInt(off + 12, McntExtDir.MBSP_VERSION);
+        int r0 = off + 16;
+        bb.putLong(r0, Xxh64.hash("ember:torch"));
+        bb.putInt(r0 + 8, 0);
+        bb.putInt(r0 + 12, prop.length);
+        bb.putInt(r0 + 16, prop.length);
+        bb.putShort(r0 + 20, (short) weak.length);
+        bb.putShort(r0 + 22, (short) strong.length);
+        bb.putInt(r0 + 24, prop.length + weak.length);
+        bb.putInt(r0 + 28, 0);
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBSP_MAGIC);
+        bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len);
+        bb.putShort(mextOff + 28, (short) 1);
+        McntExtDir.Parsed p = McntExtDir.parse(raw);
+        check(p.blockSignalProps().length == 1
+            && "lit".equals(p.blockSignalProps()[0].propName())
+            && p.blockSignalProps()[0].weak().length == 12
+            && p.blockSignalProps()[0].weak()[6] == 0
+            && p.blockSignalProps()[0].weak()[7] == 15
+            && p.blockSignalProps()[0].strong()[7] == 15
+            && p.blockSignalProps()[0].strong()[8] == 0, "MBSP roundtrip");
+
+        // All-zero strong encoded as strong_len=0, strong_off=0 succeeds; non-zero strong_off fails.
+        byte[] noStrong = raw.clone();
+        ByteBuffer.wrap(noStrong).order(ByteOrder.LITTLE_ENDIAN).putShort(r0 + 22, (short) 0).putInt(r0 + 24, 0);
+        check(McntExtDir.parse(noStrong).blockSignalProps()[0].strong().length == 0, "MBSP empty strong");
+
+        byte[] badStrongOff = noStrong.clone();
+        ByteBuffer.wrap(badStrongOff).order(ByteOrder.LITTLE_ENDIAN).putInt(r0 + 24, 1);
+        checkThrows(() -> McntExtDir.parse(badStrongOff), "MBSP non-zero strong_off when empty");
+
+        byte[] badFlags = raw.clone();
+        ByteBuffer.wrap(badFlags).order(ByteOrder.LITTLE_ENDIAN).putInt(r0 + 28, 1);
+        checkThrows(() -> McntExtDir.parse(badFlags), "MBSP non-zero flags");
+
+        byte[] badUpper = raw.clone();
+        badUpper[poolOff + prop.length + 7] = 'F';
+        checkThrows(() -> McntExtDir.parse(badUpper), "MBSP uppercase hex rejected");
+
+        byte[] badLen = raw.clone();
+        ByteBuffer.wrap(badLen).order(ByteOrder.LITTLE_ENDIAN).putShort(r0 + 22, (short) 6);
+        checkThrows(() -> McntExtDir.parse(badLen), "MBSP strong_len != weak_len rejected");
     }
 
     private static void testMbcpBlockComparatorProps() {

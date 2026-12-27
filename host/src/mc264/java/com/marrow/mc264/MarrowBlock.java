@@ -94,6 +94,20 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     private volatile Property<?> comparatorProp;
     private volatile BoundProp comparatorBoundProp;
     private volatile byte[] comparatorLevels;
+    private volatile Property<?> signalProp;
+    private volatile BoundProp signalBoundProp;
+    private volatile byte[] signalWeak;
+    private volatile byte[] signalStrong;
+    private volatile int signalStrongLocalMask;
+    /** Inverse of {@code Msh2ShapeReader.rotateFromNorth}: {@code UNROTATE_TO_NORTH[facing][worldFace] = localFace}. */
+    private static final byte[][] UNROTATE_TO_NORTH = {
+        { 2, 3, 1, 0, 4, 5 }, // facing DOWN (0)
+        { 3, 2, 0, 1, 4, 5 }, // facing UP (1)
+        { 0, 1, 2, 3, 4, 5 }, // facing NORTH (2)
+        { 0, 1, 3, 2, 5, 4 }, // facing SOUTH (3)
+        { 0, 1, 5, 4, 2, 3 }, // facing WEST (4)
+        { 0, 1, 4, 5, 3, 2 }, // facing EAST (5)
+    };
     private volatile boolean faceClickedOutward;
     private volatile boolean axisFromLook;
     private volatile boolean alwaysWaterlogged;
@@ -1586,18 +1600,27 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         if (ce != null && state != null) {
             return Boolean.TRUE.equals(state.getValue(ce));
         }
-        return signalSource || dynamicSignalSource;
+        return signalSource || dynamicSignalSource || signalWeak != null;
     }
 
     @Override
     protected int getSignal(BlockState state, BlockGetter level, BlockPos pos, Direction direction) {
-        if (!(level instanceof Level lvl) || pos == null || direction == null) {
+        if (direction == null) {
             return 0;
         }
-        if (runtime != null) {
-            int outFace = direction.getOpposite().get3DDataValue();
-            int sig = runtime.getEmittedRedstoneWeak(Mc264Adapter.dimensionId(lvl), pos.getX(), pos.getY(), pos.getZ(), outFace);
-            if (sig != 0) return sig;
+        int outFace = direction.getOpposite().get3DDataValue();
+        if (level instanceof Level lvl && pos != null && runtime != null) {
+            long packed = runtime.getEmittedRedstonePacked(Mc264Adapter.dimensionId(lvl), pos.getX(), pos.getY(), pos.getZ());
+            if (packed != 0L) {
+                return com.marrow.hostcore.HostCallCodec.unpackRedstoneWeak(packed, outFace);
+            }
+        }
+        if (signalWeak != null) {
+            int ps = signalPropValue(state, outFace, false);
+            if (ps != 0) return ps;
+        }
+        if (!(level instanceof Level lvl) || pos == null) {
+            return 0;
         }
         return Mc264BlockExtras.hasAnyImitates()
             ? Mc264BlockExtras.resolveImitateSignal(this, lvl, pos, direction, false)
@@ -1606,13 +1629,22 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
 
     @Override
     protected int getDirectSignal(BlockState state, BlockGetter level, BlockPos pos, Direction direction) {
-        if (!(level instanceof Level lvl) || pos == null || direction == null) {
+        if (direction == null) {
             return 0;
         }
-        if (runtime != null) {
-            int outFace = direction.getOpposite().get3DDataValue();
-            int sig = runtime.getEmittedRedstoneStrong(Mc264Adapter.dimensionId(lvl), pos.getX(), pos.getY(), pos.getZ(), outFace);
-            if (sig != 0) return sig;
+        int outFace = direction.getOpposite().get3DDataValue();
+        if (level instanceof Level lvl && pos != null && runtime != null) {
+            long packed = runtime.getEmittedRedstonePacked(Mc264Adapter.dimensionId(lvl), pos.getX(), pos.getY(), pos.getZ());
+            if (packed != 0L) {
+                return com.marrow.hostcore.HostCallCodec.unpackRedstoneStrong(packed, outFace);
+            }
+        }
+        if (signalStrong != null) {
+            int ps = signalPropValue(state, outFace, true);
+            if (ps != 0) return ps;
+        }
+        if (!(level instanceof Level lvl) || pos == null) {
+            return 0;
         }
         return Mc264BlockExtras.hasAnyImitates()
             ? Mc264BlockExtras.resolveImitateSignal(this, lvl, pos, direction, true)
@@ -1623,10 +1655,204 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     protected int ownSignal(BlockState state, BlockGetter level, BlockPos pos) {
         int sig = emittedSignal(level, pos);
         if (sig != 0) return sig;
+        if (signalWeak != null) {
+            int ps = signalPropOwnMax(state);
+            if (ps != 0) return ps;
+        }
         if (Mc264BlockExtras.hasAnyImitates() && level instanceof Level lvl) {
             return Mc264BlockExtras.resolveImitateOwnSignal(this, lvl, pos);
         }
         return 0;
+    }
+
+    /**
+     * Binds (or clears when {@code def == null}) a declarative {@code MEXT}/{@code MBSP}
+     * state-property sided weak/strong redstone signal table on this block. Marks
+     * {@link #isSignalSource} {@code true} automatically when valid; warns and ignores on missing
+     * property or mismatched row count.
+     */
+    void configureSignalProp(
+        String blockId,
+        com.marrow.hostcore.McntExtDir.BlockSignalPropDef def,
+        HostCoreRuntime rt
+    ) {
+        if (def == null) {
+            this.signalProp = null;
+            this.signalBoundProp = null;
+            this.signalWeak = null;
+            this.signalStrong = null;
+            this.signalStrongLocalMask = 0;
+            return;
+        }
+        Property<?> prop = this.getStateDefinition().getProperty(def.propName());
+        if (prop == null) {
+            if (rt != null && rt.diagnostics() != null) {
+                rt.diagnostics().warn("MBSP_PROP",
+                    "Block '" + blockId + "' has no state property '" + def.propName() + "' for MBSP signal table");
+            }
+            return;
+        }
+        byte[] weak = def.weak();
+        byte[] strong = def.strong();
+        int valCount = prop.getPossibleValues().size();
+        int expected = valCount * 6;
+        if (weak.length != expected || (strong.length != 0 && strong.length != expected)) {
+            if (rt != null && rt.diagnostics() != null) {
+                rt.diagnostics().warn("MBSP_LEN",
+                    "Block '" + blockId + "' MBSP table for '" + def.propName() + "' has " + (weak.length / 6)
+                        + " rows (strong " + strong.length + " B), expected " + valCount + "; ignoring");
+            }
+            return;
+        }
+        BoundProp matched = null;
+        for (BoundProp bp : customProps) {
+            if (bp.property == prop) {
+                matched = bp;
+                break;
+            }
+        }
+        int strongMask = 0;
+        for (int i = 0; i < strong.length; i++) {
+            if ((strong[i] & 0x0F) != 0) {
+                strongMask |= 1 << (i % 6);
+            }
+        }
+        this.signalProp = prop;
+        this.signalBoundProp = matched;
+        this.signalWeak = weak;
+        this.signalStrong = strongMask != 0 ? strong : null;
+        this.signalStrongLocalMask = strongMask;
+        this.dynamicSignalSource = true;
+    }
+
+    /** Returns {@code true} when a valid {@code MEXT}/{@code MBSP} signal table is bound. */
+    boolean hasSignalProp() {
+        return signalWeak != null;
+    }
+
+    /** Returns {@code true} when any entry in the bound {@code MBSP} table emits strong power. */
+    boolean hasStrongSignalProp() {
+        return signalStrongLocalMask != 0;
+    }
+
+    /** Maps a world outward face ({@code 0..5}) to the north-oriented local face for {@code facing}. */
+    static int unrotateFaceToNorth(int worldFace, int facing) {
+        if (worldFace < 0 || worldFace > 5 || facing < 0 || facing > 5) {
+            return worldFace;
+        }
+        return UNROTATE_TO_NORTH[facing][worldFace];
+    }
+
+    private static int resolveSignalFacing(BlockState state) {
+        if (state != null) {
+            if (state.hasProperty(BlockStateProperties.FACING)) {
+                return state.getValue(BlockStateProperties.FACING).get3DDataValue();
+            }
+            if (state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+                return state.getValue(BlockStateProperties.HORIZONTAL_FACING).get3DDataValue();
+            }
+        }
+        return Direction.NORTH.get3DDataValue();
+    }
+
+    private static int resolveTablePropIndex(Property<?> prop, BoundProp bp, BlockState state) {
+        if (prop instanceof BooleanProperty boolProp) {
+            return state.getValue(boolProp).booleanValue() ? 1 : 0;
+        }
+        if (bp != null && bp.kind != McntDefs.PROP_DIR) {
+            return bp.indexOf(state);
+        }
+        return comparatorInternalIndex(prop, state);
+    }
+
+    /** Zero-allocation lookup of the {@code MEXT}/{@code MBSP} weak or strong signal on world outward {@code outFace}. */
+    int signalPropValue(BlockState state, int outFace, boolean strong) {
+        byte[] table = strong ? this.signalStrong : this.signalWeak;
+        Property<?> prop = this.signalProp;
+        if (table == null || prop == null || state == null || outFace < 0 || outFace > 5 || !state.hasProperty(prop)) {
+            return 0;
+        }
+        int idx = resolveTablePropIndex(prop, this.signalBoundProp, state);
+        int base = idx * 6;
+        if (idx < 0 || base + 6 > table.length) {
+            return 0;
+        }
+        int localFace = unrotateFaceToNorth(outFace, resolveSignalFacing(state));
+        return table[base + localFace] & 0x0F;
+    }
+
+    /** Zero-allocation max of weak and strong {@code MEXT}/{@code MBSP} signals across all 6 faces for {@code state}. */
+    int signalPropOwnMax(BlockState state) {
+        byte[] weak = this.signalWeak;
+        Property<?> prop = this.signalProp;
+        if (weak == null || prop == null || state == null || !state.hasProperty(prop)) {
+            return 0;
+        }
+        int idx = resolveTablePropIndex(prop, this.signalBoundProp, state);
+        int base = idx * 6;
+        if (idx < 0 || base + 6 > weak.length) {
+            return 0;
+        }
+        byte[] strong = this.signalStrong;
+        int max = 0;
+        for (int f = 0; f < 6; f++) {
+            int w = weak[base + f] & 0x0F;
+            if (w > max) max = w;
+            if (strong != null && base + f < strong.length) {
+                int s = strong[base + f] & 0x0F;
+                if (s > max) max = s;
+            }
+        }
+        return max;
+    }
+
+    /**
+     * Resolves the server-side redstone signal for {@code (state, dim, x, y, z, outFace, strong)}:
+     * a non-zero {@code emittedRedstone} entry wins; otherwise falls back to {@link #signalPropValue}.
+     */
+    int resolveRedstoneSignal(BlockState state, int dim, int x, int y, int z, int outFace, boolean strong) {
+        if (runtime != null) {
+            long packed = runtime.getEmittedRedstonePacked(dim, x, y, z);
+            if (packed != 0L) {
+                return strong
+                    ? com.marrow.hostcore.HostCallCodec.unpackRedstoneStrong(packed, outFace)
+                    : com.marrow.hostcore.HostCallCodec.unpackRedstoneWeak(packed, outFace);
+            }
+        }
+        return signalPropValue(state, outFace, strong);
+    }
+
+    /** Bitmask of world outward faces ({@code 0..5}) that can emit strong {@code MBSP} power for {@code state}'s facing. */
+    int strongWorldFaceMask(BlockState state) {
+        int localMask = this.signalStrongLocalMask;
+        if (localMask == 0) {
+            return 0;
+        }
+        int facing = resolveSignalFacing(state);
+        if (facing == Direction.NORTH.get3DDataValue()) {
+            return localMask;
+        }
+        int out = 0;
+        for (int wf = 0; wf < 6; wf++) {
+            if ((localMask & (1 << UNROTATE_TO_NORTH[facing][wf])) != 0) {
+                out |= 1 << wf;
+            }
+        }
+        return out;
+    }
+
+    private void notifyStrongFaceMask(Level level, BlockPos pos, int worldFaceMask) {
+        if (worldFaceMask == 0) {
+            return;
+        }
+        for (Direction dir : Direction.values()) {
+            if ((worldFaceMask & (1 << dir.get3DDataValue())) != 0) {
+                BlockPos nb = pos.relative(dir);
+                if (level.hasChunk(nb.getX() >> 4, nb.getZ() >> 4)) {
+                    level.updateNeighborsAt(nb, this, null);
+                }
+            }
+        }
     }
 
     /**
@@ -1742,6 +1968,13 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     @Override
     protected void onPlace(BlockState state, Level level, BlockPos pos, BlockState oldState, boolean movedByPiston) {
         super.onPlace(state, level, pos, oldState, movedByPiston);
+        if (signalStrongLocalMask != 0 && !level.isClientSide() && (oldState == null || !oldState.equals(state))) {
+            int mask = strongWorldFaceMask(state);
+            if (oldState != null && oldState.is(this)) {
+                mask |= strongWorldFaceMask(oldState);
+            }
+            notifyStrongFaceMask(level, pos, mask);
+        }
         if (runtime != null && !level.isClientSide()) {
             int dim = Mc264Adapter.dimensionId(level);
             if (runtime.isWorldReadActive()) {
@@ -2025,6 +2258,8 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
                         level.updateNeighborsAt(nb, this, null);
                     }
                 }
+            } else if (!movedByPiston && signalStrongLocalMask != 0) {
+                notifyStrongFaceMask(level, pos, strongWorldFaceMask(state));
             }
             if (runtime.setEmittedComparator(dim, pos.getX(), pos.getY(), pos.getZ(), 0) != 0
                 || comparatorLevels != null) {

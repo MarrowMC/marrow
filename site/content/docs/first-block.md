@@ -234,6 +234,12 @@ assert pack.set_block_comparator_prop(
 )
 ```
 
+For weak and strong redstone power driven by one block-state property (such as a torch, lever, button, or sensor), call `set_block_signal_prop` (one 6-face north-oriented row per value, rotating with 4-way or 6-way `facing`) or `set_block_signal_prop_all` (same level on all 6 faces). Stored in `MEXT`/`MBSP` v1 (up to `8192` blocks per pack, `256` property values, levels `0..=15`), it turns on `isSignalSource` automatically, notifies 2-hop neighbors for strong faces on place, state change, and removal, and survives restarts without per-position state. A live non-zero `WorldWrite.redstone_set_sided` override still wins at that position, and setting all faces to `0` returns to the table:
+
+```blood
+assert pack.set_block_signal_prop_all("ember", "lamp", "lit", [0u8, 15u8], [0u8, 0u8])
+```
+
 :::details Show manifest, package.blood, model, blockstate & lang JSON
 ```text title="ember/marrow.blood, package.blood & assets/ember/ JSON files"
 // ember/marrow.blood

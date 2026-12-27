@@ -1,0 +1,704 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBSP` v1: declarative per-block state-property sided weak/strong
+// redstone output tables (`ContentPackBuilder.set_block_signal_prop` and
+// `ContentPackBuilder.set_block_signal_prop_all`).
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBSP" (0x5053424D)
+//   4..8   count    u32  0..=8192 (BLOCK_SIGNAL_PROPS_MAX_COUNT)
+//   8..12  stride   u32  32 (STRIDE_BLOCK_SIGNAL_PROP)
+//   12..16 version  u32  1 (BLOCK_SIGNAL_PROPS_VERSION)
+//
+// Record layout (32 B, LE, sorted strictly ascending by unsigned `block_hash`):
+//   0..8   block_hash  u64  xxh64("ns:path", 0), non-zero, must match a standard block in `TBL_BLOCK`
+//   8..12  prop_off    u32  UTF-8 string-pool offset of state property name
+//   12..16 prop_len    u32  byte length of property name (1..=64, strict `[a-z0-9_]+`)
+//   16..20 weak_off    u32  UTF-8 string-pool offset of lowercase hex weak table (`6 * value_count` chars)
+//   20..22 weak_len    u16  byte length of weak hex (`6..=1536`, multiple of 6)
+//   22..24 strong_len  u16  `0` when all-zero, otherwise equal to `weak_len`
+//   24..28 strong_off  u32  UTF-8 string-pool offset of lowercase hex strong table (`0` when `strong_len == 0`)
+//   28..32 flags       u32  reserved, must be 0
+//
+// Each row of 6 faces is north-oriented in `prim.FACE_*` order (`0=down, 1=up, 2=north, 3=south,
+// 4=west, 5=east`) and rotates with the block state's `facing` property (4-way or 6-way), matching
+// `quarter_box_rotate_facing` / `Msh2ShapeReader.rotateFacing`. Value ordering matches `MBCP`.
+
+/// Declarative per-block state-property sided redstone signal table in `MEXT`/`MBSP` v1 (`32` bytes).
+@derive(Copy, Eq)
+pub struct BlockSignalPropDef {
+    /// Target block `xxh64("ns:path", 0)` lookup key.
+    pub block_hash: u64
+    /// Byte offset of the UTF-8 block-state property name in the `MCNT` string pool.
+    pub prop_off: u32
+    /// Byte length of the UTF-8 block-state property name (`1..=64`, `[a-z0-9_]+`).
+    pub prop_len: u32
+    /// Byte offset of the lowercase hex-encoded weak signal table (`6 * value_count` chars).
+    pub weak_off: u32
+    /// Byte length of the weak hex table (`6..=1536`, multiple of `6`).
+    pub weak_len: u16
+    /// Byte length of the strong hex table (`0` for all-zero, otherwise equal to `weak_len`).
+    pub strong_len: u16
+    /// Byte offset of the lowercase hex-encoded strong signal table (`0` when `strong_len == 0`).
+    pub strong_off: u32
+    /// Reserved flags (`0`).
+    pub flags: u32
+}
+
+@derive(Copy)
+priv struct BlockSignalPropEntry {
+    pub seq: u64
+    pub has_strong: bool
+    pub def: BlockSignalPropDef
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbsp_is_valid_table_hex(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n == 0u64 || (n % 6u64) != 0u64 || n > BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = raw[i]
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbsp_is_all_zero_hex(raw: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < raw.len() {
+        if raw[i] != '0' {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn mbsp_encode_rows_hex(rows: [[u8; 6]], collapse_zero: bool) -> Option<str> {
+    let n: u64 = rows.len()
+    if n == 0u64 || n > BLOCK_SIGNAL_PROPS_MAX_VALUES {
+        return .None
+    }
+    let any_nz: bool = false
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n * 6u64)
+    let i: u64 = 0u64
+    while i < n {
+        let f: u64 = 0u64
+        while f < 6u64 {
+            let lv: u8 = rows[i][f]
+            if lv > BLOCK_SIGNAL_MAX_LEVEL {
+                return .None
+            }
+            if lv != 0u8 {
+                any_nz = true
+            }
+            let ch: u8 = if lv < 10u8 { '0' + lv } else { 'a' + (lv - 10u8) }
+            buf.push_byte(ch)
+            f += 1u64
+        }
+        i += 1u64
+    }
+    if collapse_zero && !any_nz {
+        return .Some("")
+    }
+    let s: str = try { std.text.from_utf8_slice(buf.view_of())? } catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(s.clone())
+}
+
+priv fn upsert_block_signal_prop_hash(
+    mut b: ContentPackBuilder,
+    block_hash: u64,
+    prop: str,
+    weak_hex: str,
+    strong_hex: str,
+    keep_first: bool,
+) -> bool {
+    if block_hash == 0u64 {
+        return false
+    }
+    let pb: [u8] = prop
+    let wb: [u8] = weak_hex
+    let sb: [u8] = strong_hex
+    if !mbci_is_valid_prop_name(pb) || !mbsp_is_valid_table_hex(wb) {
+        return false
+    }
+    let has_strong: bool = if sb.len() == 0u64 {
+        false
+    } else {
+        if sb.len() != wb.len() || !mbsp_is_valid_table_hex(sb) {
+            return false
+        }
+        !mbsp_is_all_zero_hex(sb)
+    }
+    let existing_idx: Option<u64> = try {
+        .Some(b.block_signal_props_map.get(block_hash)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    if existing_idx is .Some(idx) {
+        if !keep_first {
+            let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, prop)
+            let wid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, weak_hex)
+            let sid: u32 = if has_strong { intern_string(mut b.pool_strs, mut b.pool_map, strong_hex) } else { 0u32 }
+            b.block_signal_props[idx].has_strong = has_strong
+            b.block_signal_props[idx].def.prop_off = pid
+            b.block_signal_props[idx].def.prop_len = 0u32
+            b.block_signal_props[idx].def.weak_off = wid
+            b.block_signal_props[idx].def.weak_len = 0u16
+            b.block_signal_props[idx].def.strong_off = sid
+            b.block_signal_props[idx].def.strong_len = 0u16
+            b.block_signal_props[idx].def.flags = 0u32
+        }
+        return true
+    }
+    if b.block_signal_props.len() >= BLOCK_SIGNAL_PROPS_MAX_COUNT {
+        return false
+    }
+    let pid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, prop)
+    let wid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, weak_hex)
+    let sid: u32 = if has_strong { intern_string(mut b.pool_strs, mut b.pool_map, strong_hex) } else { 0u32 }
+    let idx: u64 = b.block_signal_props.len()
+    b.block_signal_props.push(BlockSignalPropEntry {
+        seq: idx
+        has_strong: has_strong
+        def: BlockSignalPropDef {
+            block_hash: block_hash
+            prop_off: pid
+            prop_len: 0u32
+            weak_off: wid
+            weak_len: 0u16
+            strong_len: 0u16
+            strong_off: sid
+            flags: 0u32
+        }
+    })
+    b.block_signal_props_map.insert(block_hash, idx)
+    true
+}
+
+/// Declares a stateless sided weak/strong redstone output table (`0..=15`) driven by one
+/// block-state property `prop` of an already-added standard `MarrowBlock` `ns:path` (stored in
+/// `MEXT`/`MBSP` v1).
+///
+/// `weak` and `strong` must have the same length (`1..=256`, matching `prop`'s exact value count),
+/// with one row of 6 north-oriented faces (`prim.FACE_DOWN..=prim.FACE_EAST`) per value in the same
+/// order as `set_block_comparator_prop` (`bool`, `int`, `enum`, `axis`, or built-in `half`). Faces
+/// rotate automatically with the state's `facing` property (4-way or 6-way), matching shape
+/// rotation. `isSignalSource` turns on automatically (even without `BLK_EMITS_REDSTONE`), strong
+/// faces notify 2-hop neighbors on place, state change, and removal, and an explicit non-zero
+/// `WorldWrite.redstone_set` / `redstone_set_sided` override at a position still wins (setting all
+/// faces to `0` clears the override back to this table).
+///
+/// Calling this again for the same block replaces the previous table (last call wins). Returns
+/// `false` on invalid `ns`/`path`/`prop`, missing block, empty or `> 256` rows, `weak.len() !=
+/// strong.len()`, any level `> 15`, or exceeding `BLOCK_SIGNAL_PROPS_MAX_COUNT` (`8192`).
+pub fn ContentPackBuilder.set_block_signal_prop(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    prop: str,
+    weak: [[u8; 6]],
+    strong: [[u8; 6]],
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    if !mbci_is_valid_prop_name(prop) || weak.len() != strong.len() {
+        return false
+    }
+    let .Some(w_hex) = mbsp_encode_rows_hex(weak, false) else {
+        return false
+    }
+    let .Some(s_hex) = mbsp_encode_rows_hex(strong, true) else {
+        return false
+    }
+    if find_latest_block_seq(b, ns, path) is .None {
+        return false
+    }
+    upsert_block_signal_prop_hash(mut b, id_hash(ns, path), prop, w_hex, s_hex, false)
+}
+
+/// Convenience wrapper around `ContentPackBuilder.set_block_signal_prop` that broadcasts each
+/// `weak[i]` and `strong[i]` level (`0..=15`) to all 6 faces.
+pub fn ContentPackBuilder.set_block_signal_prop_all(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    prop: str,
+    weak: [u8],
+    strong: [u8],
+) -> bool {
+    let n: u64 = weak.len()
+    if n == 0u64 || n > BLOCK_SIGNAL_PROPS_MAX_VALUES || n != strong.len() {
+        return false
+    }
+    let w_rows: Vec<[u8; 6]> = Vec.with_capacity<[u8; 6]>(n)
+    let s_rows: Vec<[u8; 6]> = Vec.with_capacity<[u8; 6]>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let w: u8 = weak[i]
+        let s: u8 = strong[i]
+        if w > BLOCK_SIGNAL_MAX_LEVEL || s > BLOCK_SIGNAL_MAX_LEVEL {
+            return false
+        }
+        w_rows.push([w, w, w, w, w, w])
+        s_rows.push([s, s, s, s, s, s])
+        i += 1u64
+    }
+    b.set_block_signal_prop(ns, path, prop, w_rows.view_of(), s_rows.view_of())
+}
+
+priv fn append_mbsp_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.block_signal_props.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > BLOCK_SIGNAL_PROPS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let e: BlockSignalPropEntry = b.block_signal_props[i]
+        let d: BlockSignalPropDef = e.def
+        if d.block_hash == 0u64 || d.flags != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        let psp: StrSpan = resolve_span(spans, d.prop_off)
+        let po: u64 = psp.off.to_u64()
+        let pl: u64 = psp.len.to_u64()
+        if po > pool_view.len() || pl > pool_view.len() - po {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !mbci_is_valid_prop_name(pool_view[po..po + pl]) {
+            return .Err(.MalformedPacket)
+        }
+        let wsp: StrSpan = resolve_span(spans, d.weak_off)
+        let wo: u64 = wsp.off.to_u64()
+        let wl: u64 = wsp.len.to_u64()
+        if wo > pool_view.len() || wl > pool_view.len() - wo {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !mbsp_is_valid_table_hex(pool_view[wo..wo + wl]) {
+            return .Err(.MalformedPacket)
+        }
+        let s_off: u32 = 0u32
+        let s_len: u16 = 0u16
+        if e.has_strong {
+            let ssp: StrSpan = resolve_span(spans, d.strong_off)
+            let so: u64 = ssp.off.to_u64()
+            let sl: u64 = ssp.len.to_u64()
+            if so > pool_view.len() || sl > pool_view.len() - so {
+                return .Err(.PoolOutOfBounds)
+            }
+            if sl != wl || !mbsp_is_valid_table_hex(pool_view[so..so + sl]) {
+                return .Err(.MalformedPacket)
+            }
+            s_off = ssp.off
+            s_len = ssp.len.to_u16()
+        }
+        b.block_signal_props[i].def.prop_off = psp.off
+        b.block_signal_props[i].def.prop_len = psp.len
+        b.block_signal_props[i].def.weak_off = wsp.off
+        b.block_signal_props[i].def.weak_len = wsp.len.to_u16()
+        b.block_signal_props[i].def.strong_off = s_off
+        b.block_signal_props[i].def.strong_len = s_len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.block_signal_props.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: BlockSignalPropEntry, c: BlockSignalPropEntry| -> Ordering {
+            if a.def.block_hash < c.def.block_hash { .Less }
+            else if a.def.block_hash > c.def.block_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.block_signal_props[i - 1u64].def.block_hash >= b.block_signal_props[i].def.block_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(BLOCK_SIGNAL_PROPS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_BLOCK_SIGNAL_PROP)
+    out.push_u32_le(BLOCK_SIGNAL_PROPS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: BlockSignalPropDef = b.block_signal_props[i].def
+        out.push_u64_le(d.block_hash)
+        out.push_u32_le(d.prop_off)
+        out.push_u32_le(d.prop_len)
+        out.push_u32_le(d.weak_off)
+        out.push_u16_le(d.weak_len)
+        out.push_u16_le(d.strong_len)
+        out.push_u32_le(d.strong_off)
+        out.push_u32_le(0u32)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: BLOCK_SIGNAL_PROPS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: BLOCK_SIGNAL_PROPS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbsp_at(raw: [u8], at: u64) -> BlockSignalPropDef {
+    BlockSignalPropDef {
+        block_hash: wire.get_u64_le(raw, at)
+        prop_off: wire.get_u32_le(raw, at + 8u64)
+        prop_len: wire.get_u32_le(raw, at + 12u64)
+        weak_off: wire.get_u32_le(raw, at + 16u64)
+        weak_len: wire.get_u16_le(raw, at + 20u64)
+        strong_len: wire.get_u16_le(raw, at + 22u64)
+        strong_off: wire.get_u32_le(raw, at + 24u64)
+        flags: wire.get_u32_le(raw, at + 28u64)
+    }
+}
+
+priv fn validate_mext_block_signal_props_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mbsp {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mbsp.count {
+        let at: u64 = spans.mbsp.off + i * spans.mbsp.stride
+        let d: BlockSignalPropDef = read_mbsp_at(raw, at)
+        if d.block_hash == 0u64 || (i > 0u64 && d.block_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if d.flags != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        let p_o: u64 = d.prop_off.to_u64()
+        let p_l: u64 = d.prop_len.to_u64()
+        if p_l == 0u64 || p_l > BLOCK_SIGNAL_PROPS_MAX_PROP_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, p_o, p_l) is .Err(e) {
+            return .Err(e)
+        }
+        if !mbci_is_valid_prop_name(raw[po + p_o..po + p_o + p_l]) {
+            return .Err(.MalformedPacket)
+        }
+        let w_o: u64 = d.weak_off.to_u64()
+        let w_l: u64 = d.weak_len.to_u64()
+        if w_l == 0u64 || (w_l % 6u64) != 0u64 || w_l > BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, w_o, w_l) is .Err(e) {
+            return .Err(e)
+        }
+        if !mbsp_is_valid_table_hex(raw[po + w_o..po + w_o + w_l]) {
+            return .Err(.MalformedPacket)
+        }
+        let s_l: u64 = d.strong_len.to_u64()
+        if s_l == 0u64 {
+            if d.strong_off != 0u32 {
+                return .Err(.MalformedPacket)
+            }
+        } else {
+            if s_l != w_l {
+                return .Err(.MalformedPacket)
+            }
+            let s_o: u64 = d.strong_off.to_u64()
+            if check_pool_span(raw, po, pl, s_o, s_l) is .Err(e) {
+                return .Err(e)
+            }
+            if !mbsp_is_valid_table_hex(raw[po + s_o..po + s_o + s_l]) {
+                return .Err(.MalformedPacket)
+            }
+        }
+        prev_h = d.block_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_block_signal_props_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.block_signal_props_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.block_signal_prop_at(raw, i) is .Some(d) {
+            if strict && b.block_signal_props_map.contains(d.block_hash) {
+                return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TBL_BLOCK.to_u32(), id_hash: d.block_hash })
+            }
+            let pb: [u8] = view.read_str(raw, d.prop_off, d.prop_len)
+            let ps: str = try { std.text.from_utf8_slice(pb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            let wb: [u8] = view.read_str(raw, d.weak_off, d.weak_len.to_u32())
+            let ws: str = try { std.text.from_utf8_slice(wb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            let ss: str = if d.strong_len == 0u16 {
+                ""
+            } else {
+                let sb: [u8] = view.read_str(raw, d.strong_off, d.strong_len.to_u32())
+                try { std.text.from_utf8_slice(sb)? } catch {
+                    std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+                }
+            }
+            if !upsert_block_signal_prop_hash(mut b, d.block_hash, ps, ws, ss, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Maps a world outward face (`0..=5`) back to the north-oriented local face (`0..=5`) for a block
+/// whose `facing` property is `facing` (`0..=5`, default `prim.FACE_NORTH = 2`), matching the
+/// inverse of `quarter_box_rotate_facing` / `Msh2ShapeReader.rotateFacing` from `NORTH`.
+@budget(max_heap_allocs: 0)
+pub fn unrotate_face_to_north(world_face: u8, facing: u8) -> u8 {
+    if world_face >= 6u8 || facing >= 6u8 || facing == prim.FACE_NORTH {
+        return world_face
+    }
+    let wf: u64 = world_face.to_u64()
+    if facing == prim.FACE_DOWN {
+        let t: [u8; 6] = [2u8, 3u8, 1u8, 0u8, 4u8, 5u8]
+        t[wf]
+    } else if facing == prim.FACE_UP {
+        let t: [u8; 6] = [3u8, 2u8, 0u8, 1u8, 4u8, 5u8]
+        t[wf]
+    } else if facing == prim.FACE_SOUTH {
+        let t: [u8; 6] = [0u8, 1u8, 3u8, 2u8, 5u8, 4u8]
+        t[wf]
+    } else if facing == prim.FACE_WEST {
+        let t: [u8; 6] = [0u8, 1u8, 5u8, 4u8, 2u8, 3u8]
+        t[wf]
+    } else {
+        // FACE_EAST
+        let t: [u8; 6] = [0u8, 1u8, 4u8, 5u8, 3u8, 2u8]
+        t[wf]
+    }
+}
+
+/// Returns the number of `BlockSignalPropDef` records in this view's `MEXT`/`MBSP` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_signal_props_count(v: ContentPackView) -> u32 {
+    v.block_signal_props.count.to_u32()
+}
+
+/// Returns the `BlockSignalPropDef` at sorted index `idx` from this view's `MEXT`/`MBSP` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_signal_prop_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<BlockSignalPropDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.block_signal_props.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbsp_at(raw, v.block_signal_props.off + i * v.block_signal_props.stride))
+}
+
+/// Looks up the `BlockSignalPropDef` for `block_hash` in this view's sorted `MEXT`/`MBSP` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_signal_prop_for(v: ContentPackView, raw: [u8], block_hash: u64) -> Option<BlockSignalPropDef> {
+    if v.block_signal_props.count == 0u64 || raw.len() < v.total_bytes || block_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.block_signal_props.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.block_signal_props.off + mid * v.block_signal_props.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == block_hash {
+            return .Some(read_mbsp_at(raw, at))
+        }
+        if h < block_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+/// Returns `(weak, strong)` (`0..=15`) at 0-based property value index `idx` and north-oriented
+/// `local_face` (`0..=5`) for `def`.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_signal_level(
+    v: ContentPackView,
+    raw: [u8],
+    def: BlockSignalPropDef,
+    idx: u64,
+    local_face: u8,
+) -> Option<(u8, u8)> {
+    if local_face >= 6u8 {
+        return .None
+    }
+    let wl: u64 = def.weak_len.to_u64()
+    if idx >= wl / 6u64 {
+        return .None
+    }
+    let pos: u64 = idx * 6u64 + local_face.to_u64()
+    let whex: [u8] = v.read_str(raw, def.weak_off, def.weak_len.to_u32())
+    if pos >= whex.len() {
+        return .None
+    }
+    let wc: u8 = whex[pos]
+    let wv: u8 = if wc >= '0' && wc <= '9' {
+        wc - '0'
+    } else if wc >= 'a' && wc <= 'f' {
+        10u8 + (wc - 'a')
+    } else {
+        return .None
+    }
+    if def.strong_len == 0u16 {
+        return .Some((wv, 0u8))
+    }
+    let shex: [u8] = v.read_str(raw, def.strong_off, def.strong_len.to_u32())
+    if pos >= shex.len() {
+        return .None
+    }
+    let sc: u8 = shex[pos]
+    let sv: u8 = if sc >= '0' && sc <= '9' {
+        sc - '0'
+    } else if sc >= 'a' && sc <= 'f' {
+        10u8 + (sc - 'a')
+    } else {
+        return .None
+    }
+    .Some((wv, sv))
+}
+
+/// Resolves the `MEXT`/`MBSP` `(weak, strong)` redstone signal (`0..=15`) for `block_hash`,
+/// serialized property value token `prop_val` (empty selects the declared default), block `facing`
+/// (`0..=5`, pass `prim.FACE_NORTH` when absent), and world outward `face` (`0..=5`, or
+/// `prim.FACE_NONE` for the per-channel max across all 6 faces).
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_signal_for_value(
+    v: ContentPackView,
+    raw: [u8],
+    block_hash: u64,
+    prop_val: [u8],
+    facing: u8,
+    face: u8,
+) -> Option<(u8, u8)> {
+    let .Some(def) = v.block_signal_prop_for(raw, block_hash) else {
+        return .None
+    }
+    let blk_span: TableSpan = TableSpan {
+        off: v.tab_off[TBL_BLOCK].to_u64()
+        count: v.tab_count[TBL_BLOCK].to_u64()
+        stride: v.tab_stride[TBL_BLOCK].to_u64()
+    }
+    if blk_span.count == 0u64 {
+        return .None
+    }
+    let .Some(blk_idx) = lower_bound_hash(raw, blk_span, block_hash) else {
+        return .None
+    }
+    let prop_name: [u8] = v.read_str(raw, def.prop_off, def.prop_len)
+    if prop_name.len() == 0u64 {
+        return .None
+    }
+    let idx_opt: Option<u64> = if mbcp_find_linked_prop(raw, v, blk_idx, prop_name) is .Some(sp) {
+        if prop_val.len() == 0u64 {
+            .Some(sp.default_val.to_u64())
+        } else if sp.kind == PROP_BOOL {
+            mbcp_bool_index(prop_val)
+        } else if sp.kind == PROP_INT {
+            if sp.min_val < 0i16 {
+                .None
+            } else if mbcp_parse_uint(prop_val) is .Some(n) {
+                let mn: u64 = sp.min_val.to_u64()
+                if n >= mn { .Some(n - mn) } else { .None }
+            } else {
+                .None
+            }
+        } else if sp.kind == PROP_ENUM {
+            mbcp_csv_index(v.read_str(raw, sp.values_off, sp.values_len), prop_val)
+        } else if sp.kind == PROP_AXIS {
+            mbcp_axis_index(prop_val)
+        } else {
+            .None
+        }
+    } else {
+        let bits: u16 = wire.get_u16_le(raw, blk_span.off + blk_idx.to_u64() * blk_span.stride + 30u64)
+        if mbcp_builtin_prop_cardinality(bits, prop_name) is .None {
+            .None
+        } else if std.bytes.eq(prop_name, "tier") {
+            if prop_val.len() == 0u64 { .Some(0u64) } else { mbcp_parse_uint(prop_val) }
+        } else if std.bytes.eq(prop_name, "axis") {
+            if prop_val.len() == 0u64 { .Some(1u64) } else { mbcp_axis_index(prop_val) }
+        } else if std.bytes.eq(prop_name, "half") {
+            if prop_val.len() == 0u64 { .Some(1u64) }
+            else if std.bytes.eq(prop_val, "upper") { .Some(0u64) }
+            else if std.bytes.eq(prop_val, "lower") { .Some(1u64) }
+            else { .None }
+        } else {
+            if prop_val.len() == 0u64 { .Some(0u64) } else { mbcp_bool_index(prop_val) }
+        }
+    }
+    let .Some(idx) = idx_opt else {
+        return .None
+    }
+    if face == prim.FACE_NONE {
+        let mw: u8 = 0u8
+        let ms: u8 = 0u8
+        let f: u8 = 0u8
+        while f < 6u8 {
+            let .Some((wv, sv)) = v.block_signal_level(raw, def, idx, f) else {
+                return .None
+            }
+            if wv > mw { mw = wv }
+            if sv > ms { ms = sv }
+            f += 1u8
+        }
+        return .Some((mw, ms))
+    }
+    let lf: u8 = unrotate_face_to_north(face, facing)
+    v.block_signal_level(raw, def, idx, lf)
+}

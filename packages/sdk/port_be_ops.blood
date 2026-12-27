@@ -2665,29 +2665,78 @@ pub fn sim_beacon_level_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -
     -1i32
 }
 
+priv fn sim_parse_facing_token(tok: [u8]) -> u8 {
+    if std.bytes.eq(tok, "down") { prim.FACE_DOWN }
+    else if std.bytes.eq(tok, "up") { prim.FACE_UP }
+    else if std.bytes.eq(tok, "south") { prim.FACE_SOUTH }
+    else if std.bytes.eq(tok, "west") { prim.FACE_WEST }
+    else if std.bytes.eq(tok, "east") { prim.FACE_EAST }
+    else { prim.FACE_NORTH }
+}
+
+/// Resolves any `MEXT`/`MBSP` state-property redstone signal `(weak, strong)` mounted via
+/// `sim_set_content_pack` for the block state at `(dim, x, y, z)` and outward `face`.
+pub fn sim_mbsp_signal_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, face: u8) -> (u8, u8) {
+    let raw: [u8] = st.content_pack.view_of()
+    if raw.len() == 0u64 { return (0u8, 0u8) }
+    let state_id: u32 = get_block_locked(st, dim, x, y, z)
+    let .Some(sid) = sim_resolve_block_state_locked(st, state_id) else { return (0u8, 0u8) }
+    let .Some(name) = st.block_state_names.get_view(sid) else { return (0u8, 0u8) }
+    let nb: [u8] = name
+    let id_end: u64 = 0u64
+    while id_end < nb.len() && nb[id_end] != '[' {
+        id_end += 1u64
+    }
+    if id_end == 0u64 { return (0u8, 0u8) }
+    let block_hash: u64 = std.hash.xxh64(nb[0u64..id_end], 0u64)
+    let .Ok { value: v } = content.ContentPackView.open_fast(raw) else { return (0u8, 0u8) }
+    let .Some(def) = v.block_signal_prop_for(raw, block_hash) else { return (0u8, 0u8) }
+    let prop_name: [u8] = v.read_str(raw, def.prop_off, def.prop_len)
+    if prop_name.len() == 0u64 { return (0u8, 0u8) }
+    let val_buf: [u8; 64] = [0u8; 64]
+    let n: i32 = sim_block_state_prop_bytes_locked(st, state_id, prop_name, mut val_buf)
+    let val_len: u64 = if n > 0i32 && n <= 64i32 { n.to_u64() } else { 0u64 }
+    let f_buf: [u8; 16] = [0u8; 16]
+    let fn_len: i32 = sim_block_state_prop_bytes_locked(st, state_id, "facing", mut f_buf)
+    let facing: u8 = if fn_len > 0i32 && fn_len <= 16i32 {
+        sim_parse_facing_token(f_buf[0u64..fn_len.to_u64()])
+    } else {
+        prim.FACE_NORTH
+    }
+    v.block_signal_for_value(raw, block_hash, val_buf[0u64..val_len], facing, face) ?? (0u8, 0u8)
+}
+
 /// Locked `SimHost` implementation of `WorldRead.redstone_signal`.
+///
+/// Checks explicit `redstone_set_sided` / `sim_set_redstone_signal` and non-zero `redstone_set`
+/// overrides first, then falls back to any `MEXT`/`MBSP` state-property signal table mounted via
+/// `sim_set_content_pack`.
 pub fn sim_redstone_signal_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, face: u8) -> (u8, u8) {
     if !port_be_valid_face(face) { return (0u8, 0u8) }
     if spbe_find_rs(st.port_be, dim, x, y, z) is .Some(i) {
         let e: SimRedstoneSidedEntry = st.port_be.redstone_sided[i]
-        if face == prim.FACE_NONE {
-            let mw: u8 = 0u8
-            let ms: u8 = 0u8
-            let f: u64 = 0u64
-            while f < 6u64 {
-                if e.weak[f] > mw { mw = e.weak[f] }
-                if e.strong[f] > ms { ms = e.strong[f] }
-                f += 1u64
-            }
-            return (mw, ms)
+        let mw: u8 = 0u8
+        let ms: u8 = 0u8
+        let f: u64 = 0u64
+        while f < 6u64 {
+            if e.weak[f] > mw { mw = e.weak[f] }
+            if e.strong[f] > ms { ms = e.strong[f] }
+            f += 1u64
         }
-        return (e.weak[face.to_u64()], e.strong[face.to_u64()])
+        if mw != 0u8 || ms != 0u8 {
+            if face == prim.FACE_NONE {
+                return (mw, ms)
+            }
+            return (e.weak[face.to_u64()], e.strong[face.to_u64()])
+        }
     }
     if find_dim_idx(st, dim) is .Some(di) {
         let v: u8 = st.dims[di].redstone.lookup(pack_block_pos(x, y, z)) ?? 0u8
-        return (v, v)
+        if v != 0u8 {
+            return (v, v)
+        }
     }
-    (0u8, 0u8)
+    sim_mbsp_signal_locked(st, dim, x, y, z, face)
 }
 
 /// Locked `SimHost` implementation of `WorldRead.comparator_signal`.

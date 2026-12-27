@@ -2792,3 +2792,79 @@ test "issue_1885_mext_mbap_v5_tinted_roundtrip_merge_and_validation" {
     wire.put_u32_le(mut bad_sc, v.block_anim_particles.off + 68u64, (4.5f32).to_bits())
     assert ContentPackView.open_fast(bad_sc.view_of()) is .Err(.MalformedPacket)
 }
+
+test "mext_mbsp_block_signal_props_roundtrip_lww_merge_and_validation" {
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    let z6: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert !b1.set_block_signal_prop("ember", "missing", "lit", [z6, z6], [z6, z6])
+    let lit_def: BlockDef = bb_plain_def()
+    lit_def.state_bits = STATE_LIT | STATE_FACING_6
+    b1.add_block("ember", "torch", lit_def)
+    let lamp_def: BlockDef = bb_plain_def()
+    lamp_def.state_bits = STATE_LIT
+    b1.add_block("ember", "lamp", lamp_def)
+
+    // Builder-level rejections: bad prop, empty, length mismatch, level > 15.
+    assert !b1.set_block_signal_prop("ember", "torch", "Lit", [z6, z6], [z6, z6])
+    assert !b1.set_block_signal_prop("ember", "torch", "lit", [], [])
+    assert !b1.set_block_signal_prop("ember", "torch", "lit", [z6, z6], [z6])
+    assert !b1.set_block_signal_prop("ember", "torch", "lit", [z6, [0u8, 0u8, 16u8, 0u8, 0u8, 0u8]], [z6, z6])
+    assert !b1.set_block_signal_prop_all("ember", "lamp", "lit", [0u8, 15u8], [0u8])
+    assert !b1.set_block_signal_prop_all("ember", "lamp", "lit", [0u8, 16u8], [0u8, 0u8])
+
+    // Last-write-wins on torch; all-zero strong collapses to strong_len == 0 on lamp.
+    assert b1.set_block_signal_prop_all("ember", "torch", "lit", [0u8, 1u8], [0u8, 0u8])
+    assert b1.set_block_signal_prop(
+        "ember", "torch", "lit",
+        [z6, [1u8, 2u8, 15u8, 4u8, 5u8, 6u8]],
+        [z6, [0u8, 0u8, 12u8, 0u8, 0u8, 0u8]],
+    )
+    assert b1.set_block_signal_prop_all("ember", "lamp", "lit", [0u8, 9u8], [0u8, 0u8])
+    let .Ok(raw1) = ContentPackBuilder.finish_checked(move b1) else { assert false; return }
+    assert validate_data_only_mcnt(raw1.view_of(), ["ember"], true, false) is .Ok
+    let .Ok { value: v1 } = ContentPackView.open_fast(raw1.view_of()) else { assert false; return }
+    assert v1.block_signal_props_count() == 2u32
+    let .Some(ld) = v1.block_signal_prop_for(raw1.view_of(), id_hash("ember", "lamp")) else { assert false; return }
+    assert ld.strong_len == 0u16 && ld.strong_off == 0u32 && ld.weak_len == 12u16
+    assert v1.block_signal_for_value(raw1.view_of(), id_hash("ember", "lamp"), "true", prim.FACE_NORTH, prim.FACE_UP) == .Some((9u8, 0u8))
+    // Rotation: facing EAST sends local NORTH (15, 12) to world EAST, local EAST (6, 0) to world SOUTH.
+    let th: u64 = id_hash("ember", "torch")
+    assert v1.block_signal_for_value(raw1.view_of(), th, "false", prim.FACE_EAST, prim.FACE_EAST) == .Some((0u8, 0u8))
+    assert v1.block_signal_for_value(raw1.view_of(), th, "true", prim.FACE_EAST, prim.FACE_EAST) == .Some((15u8, 12u8))
+    assert v1.block_signal_for_value(raw1.view_of(), th, "true", prim.FACE_EAST, prim.FACE_SOUTH) == .Some((6u8, 0u8))
+    assert v1.block_signal_for_value(raw1.view_of(), th, "true", prim.FACE_DOWN, prim.FACE_DOWN) == .Some((15u8, 12u8))
+    assert v1.block_signal_for_value(raw1.view_of(), th, "true", prim.FACE_UP, prim.FACE_UP) == .Some((15u8, 12u8))
+    assert v1.block_signal_for_value(raw1.view_of(), th, "true", prim.FACE_EAST, prim.FACE_NONE) == .Some((15u8, 12u8))
+
+    // Canonical second pack + strict merge.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    let lit2: BlockDef = bb_plain_def()
+    lit2.state_bits = STATE_POWERED
+    b2.add_block("ember", "relay", lit2)
+    assert b2.set_block_signal_prop_all("ember", "relay", "powered", [0u8, 12u8], [0u8, 12u8])
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(raw2.view_of(), ["ember"], true, true) is .Ok
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.block_signal_props_count() == 3u32
+    assert vm.block_signal_prop_for(merged.view_of(), id_hash("ember", "relay")).is_some()
+
+    // validate_data_only_mcnt rejects row-count mismatch, missing prop, and unsupported facing prop.
+    let b_len: ContentPackBuilder = ContentPackBuilder.new()
+    b_len.add_block("ember", "lamp", lamp_def)
+    assert b_len.set_block_signal_prop_all("ember", "lamp", "lit", [0u8, 5u8, 10u8], [0u8, 0u8, 0u8])
+    let .Ok(r_len) = b_len.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(r_len.view_of(), ["ember"], true, true) is .Err
+
+    let b_miss: ContentPackBuilder = ContentPackBuilder.new()
+    b_miss.add_block("ember", "lamp", lamp_def)
+    assert b_miss.set_block_signal_prop_all("ember", "lamp", "nope", [0u8, 15u8], [0u8, 0u8])
+    let .Ok(r_miss) = b_miss.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(r_miss.view_of(), ["ember"], true, true) is .Err
+
+    let b_dir: ContentPackBuilder = ContentPackBuilder.new()
+    b_dir.add_block("ember", "torch", lit_def)
+    assert b_dir.set_block_signal_prop_all("ember", "torch", "facing", [0u8, 1u8, 2u8, 3u8, 4u8, 5u8], [0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    let .Ok(r_dir) = b_dir.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(r_dir.view_of(), ["ember"], true, true) is .Err
+}

@@ -8513,6 +8513,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if (runtime != null) {
                 mb.configureComparatorProp(bd.id(), runtime.blockComparatorProp(blkHash), runtime);
+                mb.configureSignalProp(bd.id(), runtime.blockSignalProp(blkHash), runtime);
             }
             mb.applyExtraFlags(bd.flags());
             if (ext2 != null && ext2.lightDampenFull()) {
@@ -8559,6 +8560,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             && runtime.diagnostics() != null) {
             runtime.diagnostics().warn("MBCP_BASE",
                 "Ignoring MBCP comparator_prop on block " + bd.id() + " (unsupported base kind " + bd.base().kind() + ")");
+        }
+        if (!(blk instanceof MarrowBlock) && runtime != null && runtime.blockSignalProp(hash) != null
+            && runtime.diagnostics() != null) {
+            runtime.diagnostics().warn("MBSP_BASE",
+                "Ignoring MBSP signal_prop on block " + bd.id() + " (unsupported base kind " + bd.base().kind() + ")");
         }
         Mc264CraftBlockOps.registerBlockCloneItems(blk, hash, bd.id(), runtime);
         Mc264BlockPolish.registerBlock(blk, hash, runtime);

@@ -246,6 +246,8 @@ pub struct ContentPackBuilder {
     priv item_models_map: Map<u64, u64>
     priv block_comparator_props: Vec<BlockComparatorPropEntry>
     priv block_comparator_props_map: Map<u64, u64>
+    priv block_signal_props: Vec<BlockSignalPropEntry>
+    priv block_signal_props_map: Map<u64, u64>
     priv entity_sounds: Vec<EntitySoundEntry>
     priv entity_adds: Vec<EntityAddEntry>
     priv trim_material_icons: Vec<TrimMaterialIconEntry>
@@ -315,6 +317,7 @@ pub struct ContentPackView {
     priv block_models: TableSpan
     priv item_models: TableSpan
     priv block_comparator_props: TableSpan
+    priv block_signal_props: TableSpan
     priv entity_sounds: TableSpan
     priv entity_adds: TableSpan
     priv trim_material_icons: TableSpan
@@ -575,6 +578,8 @@ pub fn ContentPackBuilder.new() -> ContentPackBuilder {
         item_models_map: Map.new<u64, u64>()
         block_comparator_props: Vec.new<BlockComparatorPropEntry>()
         block_comparator_props_map: Map.new<u64, u64>()
+        block_signal_props: Vec.new<BlockSignalPropEntry>()
+        block_signal_props_map: Map.new<u64, u64>()
         entity_sounds: Vec.new<EntitySoundEntry>()
         entity_adds: Vec.new<EntityAddEntry>()
         trim_material_icons: Vec.new<TrimMaterialIconEntry>()
@@ -5473,6 +5478,7 @@ priv fn populate_view(raw: [u8], trailing: TrailingSpans) -> ContentPackView {
         block_models: trailing.mext.mbmd
         item_models: trailing.mext.mimd
         block_comparator_props: trailing.mext.mbcp
+        block_signal_props: trailing.mext.mbsp
         entity_sounds: trailing.mext.mesd
         entity_adds: trailing.mext.mead
         trim_material_icons: trailing.mext.mtmi

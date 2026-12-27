@@ -2488,6 +2488,7 @@ public final class HostCoreRuntime {
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.BlockComparatorPropDef> blockComparatorPropsByHash = Collections.emptyMap();
+    private volatile Map<Long, McntExtDir.BlockSignalPropDef> blockSignalPropsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.EntitySoundDef> entitySoundsByEntityHash = Collections.emptyMap();
     private volatile McntExtDir.ToolChangeDef[] toolChangeDefs = new McntExtDir.ToolChangeDef[0];
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
@@ -6600,6 +6601,7 @@ public final class HostCoreRuntime {
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
         this.blockComparatorPropsByHash = Collections.emptyMap();
+        this.blockSignalPropsByHash = Collections.emptyMap();
         this.entitySoundsByEntityHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
@@ -6918,6 +6920,7 @@ public final class HostCoreRuntime {
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
         this.blockComparatorPropsByHash = Collections.emptyMap();
+        this.blockSignalPropsByHash = Collections.emptyMap();
         this.entitySoundsByEntityHash = Collections.emptyMap();
         this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
@@ -18564,6 +18567,8 @@ public final class HostCoreRuntime {
     public McntExtDir.ItemModelDef itemModel(long itemHash) { return itemModelsByHash.get(Long.valueOf(itemHash)); }
     /** Returns the {@code MEXT}/{@code MBCP} state-property comparator table for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockComparatorPropDef blockComparatorProp(long blockHash) { return blockComparatorPropsByHash.get(Long.valueOf(blockHash)); }
+    /** Returns the {@code MEXT}/{@code MBSP} state-property redstone signal table for {@code blockHash}, or {@code null}. */
+    public McntExtDir.BlockSignalPropDef blockSignalProp(long blockHash) { return blockSignalPropsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the merged {@code MEXT}/{@code MBTC} tool-change definitions (sorted by unsigned {@code fromHash}, then {@code tool}). */
     public McntExtDir.ToolChangeDef[] toolChangeDefs() { return toolChangeDefs.clone(); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
@@ -19373,6 +19378,36 @@ public final class HostCoreRuntime {
                 m.put(key, d);
             }
             this.blockComparatorPropsByHash = Collections.unmodifiableMap(m);
+        }
+        McntExtDir.BlockSignalPropDef[] addMbsp = ext.blockSignalProps();
+        if (addMbsp.length > 0) {
+            HashMap<Long, McntExtDir.BlockSignalPropDef> m = new HashMap<>(this.blockSignalPropsByHash);
+            for (McntExtDir.BlockSignalPropDef d : addMbsp) {
+                if (d == null || d.blockHash() == 0L || !McntExtDir.isValidBlockClonePropName(d.propName())) continue;
+                byte[] wk = d.weak();
+                byte[] st = d.strong();
+                if (wk.length < 6 || (wk.length % 6) != 0 || wk.length > McntExtDir.BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES) continue;
+                if (st.length != 0 && st.length != wk.length) continue;
+                boolean ok = true;
+                for (byte lv : wk) {
+                    if (lv < 0 || lv > McntExtDir.BLOCK_SIGNAL_MAX_LEVEL) { ok = false; break; }
+                }
+                if (ok) {
+                    for (byte lv : st) {
+                        if (lv < 0 || lv > McntExtDir.BLOCK_SIGNAL_MAX_LEVEL) { ok = false; break; }
+                    }
+                }
+                if (!ok) continue;
+                Long key = Long.valueOf(d.blockHash());
+                if (m.containsKey(key)) continue;
+                if (m.size() >= McntExtDir.BLOCK_SIGNAL_PROPS_MAX_COUNT) {
+                    diagRing.warn("MBSP_LIMIT", "Ignoring signal prop for hash 0x" + Long.toHexString(d.blockHash())
+                        + ": exceeds cap of " + McntExtDir.BLOCK_SIGNAL_PROPS_MAX_COUNT);
+                    continue;
+                }
+                m.put(key, d);
+            }
+            this.blockSignalPropsByHash = Collections.unmodifiableMap(m);
         }
         McntExtDir.EntitySoundDef[] addMesd = ext.entitySounds();
         if (addMesd.length > 0) {

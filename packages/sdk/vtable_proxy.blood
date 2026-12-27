@@ -5916,7 +5916,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let .Some(idx) = find_dim_idx(st, dim) else {
                 return 0u8
             }
-            st.dims[idx].redstone.lookup(pack_block_pos(x, y, z)) ?? 0u8
+            let v: u8 = st.dims[idx].redstone.lookup(pack_block_pos(x, y, z)) ?? 0u8
+            if v != 0u8 {
+                return v
+            }
+            let (mw, ms): (u8, u8) = sim_mbsp_signal_locked(st, dim, x, y, z, prim.FACE_NONE)
+            if mw >= ms { mw } else { ms }
         })
     }
     fn entity_query_box(dim: i32, min_p: Vec3d, max_p: Vec3d, mut out: [ai.EntityId]) -> u32 {

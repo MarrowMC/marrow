@@ -769,6 +769,23 @@ pub const BLOCK_COMPARATOR_PROPS_MAX_LEVELS: u64 = 256u64
 /// Maximum comparator analog output signal level (`15`).
 pub const BLOCK_COMPARATOR_MAX_LEVEL: u8 = 15u8
 
+/// Little-endian 4-byte magic word (`"MBSP"`, `0x5053424D`) for the `MEXT` state-property redstone signal sub-table.
+pub const BLOCK_SIGNAL_PROPS_MAGIC: u32 = 0x5053_424Du32
+/// Binary format version of the `MBSP` sub-table (`1`).
+pub const BLOCK_SIGNAL_PROPS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MBSP` record (`32` bytes).
+pub const STRIDE_BLOCK_SIGNAL_PROP: u32 = 32u32
+/// Maximum total `MBSP` records in one sub-table (`8192`).
+pub const BLOCK_SIGNAL_PROPS_MAX_COUNT: u64 = 8_192u64
+/// Maximum UTF-8 byte length of a block-state property name in an `MBSP` record (`64`).
+pub const BLOCK_SIGNAL_PROPS_MAX_PROP_BYTES: u64 = 64u64
+/// Maximum number of property values in one `MBSP` record (`256`).
+pub const BLOCK_SIGNAL_PROPS_MAX_VALUES: u64 = 256u64
+/// Maximum lowercase hex byte length of a weak or strong `MBSP` table (`6 * 256 = 1536`).
+pub const BLOCK_SIGNAL_PROPS_MAX_HEX_BYTES: u64 = 1_536u64
+/// Maximum redstone output signal level (`15`).
+pub const BLOCK_SIGNAL_MAX_LEVEL: u8 = 15u8
+
 /// Little-endian 4-byte magic word (`"MESD"`, `0x4453454D`) for the `MEXT` entity hurt/death sounds sub-table.
 pub const ENTITY_SOUNDS_MAGIC: u32 = 0x4453_454Du32
 /// Binary format version of the `MESD` sub-table (`1`).

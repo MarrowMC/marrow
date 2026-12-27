@@ -151,6 +151,8 @@ priv struct MextSpans {
     pub mimd: TableSpan
     pub has_mbcp: bool
     pub mbcp: TableSpan
+    pub has_mbsp: bool
+    pub mbsp: TableSpan
     pub has_mesd: bool
     pub mesd: TableSpan
     pub has_mead: bool
@@ -225,6 +227,8 @@ priv fn empty_mext_spans() -> MextSpans {
         mimd: empty_span()
         has_mbcp: false
         mbcp: empty_span()
+        has_mbsp: false
+        mbsp: empty_span()
         has_mesd: false
         mesd: empty_span()
         has_mead: false
@@ -564,6 +568,10 @@ priv fn append_mext_tables(
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
     match append_mbcp_subtable(mut b, spans, pool_view, mut out) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => { if value is .Some(r) { recs.push(r) } },
+    }
+    match append_mbsp_subtable(mut b, spans, pool_view, mut out) {
         .Err { error } => return .Err(error),
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
@@ -958,6 +966,12 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mbcp = true; spans.mbcp = value },
                 }
+            } else if tag == BLOCK_SIGNAL_PROPS_MAGIC {
+                if e_ver.to_u32() != BLOCK_SIGNAL_PROPS_VERSION { return .Err(.BadVersion) }
+                match validate_fixed_subtable_header(raw, e_off, e_len, BLOCK_SIGNAL_PROPS_MAGIC, STRIDE_BLOCK_SIGNAL_PROP, BLOCK_SIGNAL_PROPS_VERSION, BLOCK_SIGNAL_PROPS_MAX_COUNT) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { spans.has_mbsp = true; spans.mbsp = value },
+                }
             } else if tag == ENTITY_SOUNDS_MAGIC {
                 if e_ver.to_u32() != ENTITY_SOUNDS_VERSION { return .Err(.BadVersion) }
                 match validate_fixed_subtable_header(raw, e_off, e_len, ENTITY_SOUNDS_MAGIC, STRIDE_ENTITY_SOUND, ENTITY_SOUNDS_VERSION, ENTITY_SOUNDS_MAX_COUNT) {
@@ -1071,6 +1085,7 @@ priv fn validate_mext_body(raw: [u8], layout: DirLayout, spans: MextSpans) -> Re
     if validate_mext_item_breaks_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_item_models_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_block_comparator_props_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
+    if validate_mext_block_signal_props_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_entity_sounds_body(raw, spans) is .Err(e) { return .Err(e) }
     if validate_mext_entity_adds_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     validate_mext_trim_material_icons_body(raw, po, pl, spans)

@@ -1387,3 +1387,50 @@ test "issue_1780_sim_entity_set_sounds_override_and_revert" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "sim_redstone_signal_mbsp_table_rotation_and_override" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    let bd: content.BlockDef = content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 0.5f32, blast_res: 0.5f32, light_level: 0u8, min_tool_tier: 0u8,
+        tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID, flags: 0u32,
+        state_bits: content.STATE_LIT | content.STATE_FACING_6, model_id: 0u32, loot_table_id: 0u32, map_color: 0xFF888888u32,
+    }
+    b.add_block("ember", "torch", bd)
+    let z6: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert b.set_block_signal_prop(
+        "ember", "torch", "lit",
+        [z6, [0u8, 0u8, 15u8, 3u8, 0u8, 0u8]],
+        [z6, [0u8, 0u8, 11u8, 0u8, 0u8, 0u8]],
+    )
+    let .Ok(mcnt) = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_content_pack(s, move mcnt)
+    sim_register_block_state(s, 200u32, "ember:torch[facing=east,lit=false]", true, 0u32, 0.5f32, [])
+    sim_register_block_state(s, 201u32, "ember:torch[facing=east,lit=true]", true, 0u32, 0.5f32, [])
+    sim_register_block_state(s, 202u32, "ember:torch[facing=down,lit=true]", true, 0u32, 0.5f32, [])
+
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 200u32)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_EAST) == (0u8, 0u8)
+        assert WorldRead.redstone_get(0i32, 1i32, 64i32, 1i32) == 0u8
+
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 201u32)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_EAST) == (15u8, 11u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_WEST) == (3u8, 0u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == (15u8, 11u8)
+        assert WorldRead.redstone_get(0i32, 1i32, 64i32, 1i32) == 15u8
+
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 202u32)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_DOWN) == (15u8, 11u8)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) == (3u8, 0u8)
+
+        // Explicit redstone_set_sided override wins; clearing (all zero) restores MBSP.
+        WorldWrite.redstone_set_sided(0i32, 1i32, 64i32, 1i32, [2u8, 0u8, 0u8, 0u8, 0u8, 0u8], z6)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_DOWN) == (2u8, 0u8)
+        WorldWrite.redstone_set_sided(0i32, 1i32, 64i32, 1i32, z6, z6)
+        assert WorldRead.redstone_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_DOWN) == (15u8, 11u8)
+    }
+}

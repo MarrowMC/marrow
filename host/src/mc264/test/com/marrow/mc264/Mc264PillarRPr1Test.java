@@ -620,7 +620,7 @@ public final class Mc264PillarRPr1Test {
                 },
                 empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
                 empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
-                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges(), empty.raiders(), empty.villagerThreats(), empty.itemUses(), empty.itemBreaks(), empty.itemModels(), empty.blockComparatorProps(), empty.entitySounds(), empty.entityAdds(), empty.trimMaterialIcons()));
+                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges(), empty.raiders(), empty.villagerThreats(), empty.itemUses(), empty.itemBreaks(), empty.itemModels(), empty.blockComparatorProps(), empty.entitySounds(), empty.entityAdds(), empty.trimMaterialIcons(), empty.blockSignalProps()));
 
             record Emitted(ParticleOptions opts, double x, double y, double z) {}
             BlockPos pos = new BlockPos(10, 64, -20);
@@ -692,7 +692,7 @@ public final class Mc264PillarRPr1Test {
                 },
                 empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
                 empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
-                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges(), empty.raiders(), empty.villagerThreats(), empty.itemUses(), empty.itemBreaks(), empty.itemModels(), empty.blockComparatorProps(), empty.entitySounds(), empty.entityAdds(), empty.trimMaterialIcons()));
+                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges(), empty.raiders(), empty.villagerThreats(), empty.itemUses(), empty.itemBreaks(), empty.itemModels(), empty.blockComparatorProps(), empty.entitySounds(), empty.entityAdds(), empty.trimMaterialIcons(), empty.blockSignalProps()));
 
             BlockState furnaceBase = net.minecraft.world.level.block.Blocks.FURNACE.defaultBlockState();
             for (Direction dir : horiz) {
@@ -737,7 +737,7 @@ public final class Mc264PillarRPr1Test {
                 },
                 empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
                 empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
-                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges(), empty.raiders(), empty.villagerThreats(), empty.itemUses(), empty.itemBreaks(), empty.itemModels(), empty.blockComparatorProps(), empty.entitySounds(), empty.entityAdds(), empty.trimMaterialIcons()));
+                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges(), empty.raiders(), empty.villagerThreats(), empty.itemUses(), empty.itemBreaks(), empty.itemModels(), empty.blockComparatorProps(), empty.entitySounds(), empty.entityAdds(), empty.trimMaterialIcons(), empty.blockSignalProps()));
             List<Emitted> tintOut = new ArrayList<>();
             Mc264BlockLifecycle.dispatchAnimParticles(rt, rtHash, furnaceBase, null, pos, cr,
                 (o, x, y, z) -> tintOut.add(new Emitted(o, x, y, z)));
