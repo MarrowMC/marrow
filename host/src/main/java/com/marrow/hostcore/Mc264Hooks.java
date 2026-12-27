@@ -29,6 +29,7 @@ public final class Mc264Hooks {
     public static final String CAMERA_OPS = "com/marrow/mc264/Mc264CameraOps";
     public static final String ITEM_TOOLTIPS = "com/marrow/mc264/Mc264ItemTooltips";
     public static final String DEBUG_SCREEN = "com/marrow/mc264/Mc264DebugScreen";
+    public static final String SCREENSHOT_CLIPBOARD = "com/marrow/mc264/Mc264ScreenshotClipboard";
     public static final String CONTAINER_SCREEN_ACCESS = "com/marrow/hostcore/ContainerScreenAccess";
     public static final String CREATIVE_SCREEN_ACCESS = "com/marrow/hostcore/CreativeScreenAccess";
     public static final String SLOT_WRAPPER_ACCESS = "com/marrow/hostcore/SlotWrapperAccess";
@@ -543,6 +544,7 @@ public final class Mc264Hooks {
         "net/minecraft/client/gui/screens/worldselection/WorldCreationUiState";
     public static final String CLS_OPTIONS_SUB_SCREEN = "net/minecraft/client/gui/screens/options/OptionsSubScreen";
     public static final String CLS_CLIENT_BRAND_RETRIEVER = "net/minecraft/client/ClientBrandRetriever";
+    public static final String CLS_SCREENSHOT = "net/minecraft/client/Screenshot";
     public static final String CLS_KEY_MAPPING = "net/minecraft/client/KeyMapping";
     public static final String CLS_TOGGLE_KEY_MAPPING = "net/minecraft/client/ToggleKeyMapping";
     public static final String CLS_LOCAL_PLAYER = "net/minecraft/client/player/LocalPlayer";
@@ -4088,6 +4090,15 @@ public final class Mc264Hooks {
                 HELD_CANVAS, "onSubmitItemFrameItem",
                 "(Lnet/minecraft/client/renderer/item/ItemStackRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;IIILnet/minecraft/client/renderer/entity/state/ItemFrameRenderState;)V",
                 Arg.aload(1))
+        )),
+        // .ScreenshotSaved + Ui.clipboard_set_screenshot: observe completed PNG writes on Util.ioPool().
+        Map.entry(CLS_SCREENSHOT, List.of(
+            Hook.redirectInvoke(
+                "lambda$grab$3",
+                "(Lcom/mojang/blaze3d/platform/NativeImage;Ljava/io/File;Ljava/util/function/Consumer;)V",
+                InvokeMatch.first("com/mojang/blaze3d/platform/NativeImage", "writeToFile", "(Ljava/io/File;)V"),
+                SCREENSHOT_CLIPBOARD, "onWriteScreenshot",
+                "(Lcom/mojang/blaze3d/platform/NativeImage;Ljava/io/File;)V")
         )),
         // MEXT/MBEF v1: display extra beacon effects and compact/wrap overflowing rows in BeaconScreen.
         Map.entry(CLS_BEACON_SCREEN, List.of(

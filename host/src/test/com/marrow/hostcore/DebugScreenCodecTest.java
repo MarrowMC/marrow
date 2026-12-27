@@ -43,8 +43,8 @@ public final class DebugScreenCodecTest {
     }
 
     private static void testFlagsAndSoundParser() {
-        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(217), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(218) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(218), "sync op range");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(219) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -326,6 +326,7 @@ public final class DebugScreenCodecTest {
         checkEq(0, Float.floatToRawIntBits(DebugScreenCodec.clampScreenOffset(-0.0f)), "fold -0.0");
         check(DebugScreenCodec.clampScreenOffsetSum(5000.0) == 4096.0f, "clamp sum +4096");
         check(DebugScreenCodec.clampScreenOffsetSum(-5000.0) == -4096.0f, "clamp sum -4096");
+        checkEq(218, DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT, "SYNC_OP_CLIPBOARD_SET_SCREENSHOT");
         checkEq(32, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_PER_SLOT, "max per slot");
         checkEq(128, DebugScreenCodec.DEBUG_HIDE_LINE_MAX_BYTES, "max line bytes");
         checkEq(4096, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_TOTAL_BYTES, "max total bytes");

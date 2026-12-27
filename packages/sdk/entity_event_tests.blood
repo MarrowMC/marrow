@@ -1490,3 +1490,95 @@ test "chat_message_mcm1_codec_json_validator_and_sim_host_parity" {
         assert WorldRead.chat_message_text(mut empty) == -1i64
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ee_t_screenshot_codec_zero_alloc(ev: ScreenshotSavedEvent) -> bool {
+    let buf: [u8; 152] = [0u8; 152]
+    if !encode_screenshot_saved_event(mut buf, ev) { return false }
+    let .Some(dec) = decode_screenshot_saved_event(buf) else { return false }
+    dec.id == ev.id && dec.width == ev.width && dec.height == ev.height && dec.name_len == ev.name_len
+        && std.bytes.eq(dec.name_bytes[0u64..dec.name_len.to_u64()], ev.name_bytes[0u64..ev.name_len.to_u64()])
+        && !screenshot_basename_bytes_valid("a/b.png")
+        && !screenshot_basename_bytes_valid("a\\b.png")
+        && !screenshot_basename_bytes_valid("C:b.png")
+        && !screenshot_basename_bytes_valid(".")
+        && !screenshot_basename_bytes_valid("..")
+        && !screenshot_basename_bytes_valid([0x61u8, 0x00u8])
+        && !screenshot_basename_bytes_valid([0x61u8, 0x0Au8])
+        && !screenshot_basename_bytes_valid([0xC2u8, 0x85u8])
+        && !screenshot_basename_bytes_valid([0xFFu8])
+}
+
+test "issue_1488_screenshot_saved_codec_basename_and_sim_host" {
+    assert SCREENSHOT_RING_CAP == 2u64
+    assert SCREENSHOT_NAME_MAX_BYTES == 128u64
+    assert SCREENSHOT_SAVED_BYTES == 152u64
+    assert SCREENSHOT_MAX_TOTAL_BYTES == 67_108_864u64
+    assert HOOK_ID_SCREENSHOT_SAVED == 1034u16
+
+    let ev_win: ScreenshotSavedEvent = screenshot_saved_event(1u32, 1920u32, 1080u32, "D:\\games\\mc\\screenshots\\2026-12-27_18.00.00.png")
+    assert screenshot_saved_name(ev_win) == "2026-12-27_18.00.00.png"
+    let ev_nix: ScreenshotSavedEvent = screenshot_saved_event(2u32, 854u32, 480u32, "/home/player/.minecraft/screenshots/shot.png")
+    assert screenshot_saved_name(ev_nix) == "shot.png"
+    let ev_dot: ScreenshotSavedEvent = screenshot_saved_event(3u32, 10u32, 10u32, "../..")
+    assert screenshot_saved_name(ev_dot) == ""
+    assert ee_t_screenshot_codec_zero_alloc(ev_win)
+
+    let buf: [u8; 152] = [0u8; 152]
+    assert encode_screenshot_saved_event(mut buf, ev_win)
+    assert decode_screenshot_saved_event(buf[0u64..151u64]).is_none()
+    let bad: [u8; 152] = buf
+    wire.put_u32_le(mut bad, 0u64, 0u32)
+    assert decode_screenshot_saved_event(bad).is_none()
+    bad = buf
+    wire.put_u16_le(mut bad, 4u64, 2u16)
+    assert decode_screenshot_saved_event(bad).is_none()
+    bad = buf
+    wire.put_u32_le(mut bad, 8u64, 0u32)
+    assert decode_screenshot_saved_event(bad).is_none()
+    bad = buf
+    wire.put_u32_le(mut bad, 12u64, 0u32)
+    assert decode_screenshot_saved_event(bad).is_none()
+    bad = buf
+    wire.put_u32_le(mut bad, 16u64, 0u32)
+    assert decode_screenshot_saved_event(bad).is_none()
+    bad = buf
+    wire.put_u32_le(mut bad, 20u64, 1u32)
+    assert decode_screenshot_saved_event(bad).is_none()
+    bad = buf
+    bad[151u64] = 1u8
+    assert decode_screenshot_saved_event(bad).is_none()
+    bad = buf
+    bad[24u64] = '/'
+    assert decode_screenshot_saved_event(bad).is_none()
+
+    // SimHost last-2 ring, non-cancellable event, availability, and .Hud cap gate.
+    let sim = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    let r1: ScreenshotSavedEvent = sim_record_screenshot(sim, 640u32, 360u32, "/tmp/dir/one.png")
+    let r2: ScreenshotSavedEvent = sim_record_screenshot(sim, 1280u32, 720u32, "two.png")
+    let r3: ScreenshotSavedEvent = sim_record_screenshot(sim, 1920u32, 1080u32, "three.png")
+    assert r1.id == 1u32 && screenshot_saved_name(r1) == "one.png"
+    assert r2.id == 2u32 && r3.id == 3u32
+    sim_raise_screenshot_saved(sim, r3)
+    provide { SimHost(sim) } {
+        assert Core.event_context() == screenshot_saved_event_context(r3)
+        Core.cancel_event()
+        assert !Ui.clipboard_set_screenshot(0u32)
+        assert !Ui.clipboard_set_screenshot(r1.id)
+        assert Ui.clipboard_set_screenshot(r2.id)
+        assert Ui.clipboard_set_screenshot(r3.id)
+    }
+    assert !sim_event_cancelled(sim)
+    assert sim_last_copied_screenshot_id(sim) == r3.id
+    sim_set_screenshot_clipboard_available(sim, false)
+    provide { SimHost(sim) } {
+        assert !Ui.clipboard_set_screenshot(r3.id)
+    }
+    sim_set_screenshot_clipboard_available(sim, true)
+    sim_clear_screenshots(sim)
+    assert sim_last_copied_screenshot_id(sim) == 0u32
+    provide { SimHost(sim) } {
+        assert !Ui.clipboard_set_screenshot(r3.id)
+    }
+}

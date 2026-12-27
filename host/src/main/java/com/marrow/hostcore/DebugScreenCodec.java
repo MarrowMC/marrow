@@ -60,6 +60,12 @@ public final class DebugScreenCodec {
     public static final int SCREEN_OFFSET_MAX_MOD_SLOTS = 1024;
     /** Maximum absolute per-slot and summed {@code Ui.set_screen_offset} delta in scaled GUI pixels. */
     public static final float SCREEN_OFFSET_MAX_PX = 4096.0f;
+    /** Client-only: queue copying a retained session screenshot (by host-assigned {@code id: u32}) to the OS clipboard (4 B -> 1 B bool). */
+    public static final int SYNC_OP_CLIPBOARD_SET_SCREENSHOT = 218;
+    /** Exact request byte length for {@link #SYNC_OP_CLIPBOARD_SET_SCREENSHOT} ({@code id: u32}). */
+    public static final int CLIPBOARD_SET_SCREENSHOT_REQ_BYTES = 4;
+    /** Exact response byte length for {@link #SYNC_OP_CLIPBOARD_SET_SCREENSHOT} ({@code ok: u8}). */
+    public static final int CLIPBOARD_SET_SCREENSHOT_RESP_BYTES = 1;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
@@ -82,7 +88,7 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_SCREEN_OFFSET;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_CLIPBOARD_SET_SCREENSHOT;
     }
 
     /** Clamps a finite {@code Ui.set_screen_offset} component to {@code [-4096, 4096]} and folds {@code -0.0f} to {@code +0.0f}. */

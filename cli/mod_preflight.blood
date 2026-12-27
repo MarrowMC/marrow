@@ -1874,6 +1874,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_cs_ok, ".Hud", ".ClientSound", "namespace demo\npub fn on_client_sound(_ev: marrow.ClientSoundPlayEvent) needs { marrow.Core, marrow.Ui } {}\n")
         assert check_mod_dir_manifest_hooks(d_cs_ok) is .Ok
 
+        // 9f10. .ScreenshotSaved (client) requires .Hud, 1-arg ScreenshotSavedEvent signature, and client-scoped services.
+        let d_ss_nc: str = pjoin(base, "ss-nocap")
+        mpf_write_case(d_ss_nc, ".WorldRead", ".ScreenshotSaved", "namespace demo\npub fn on_screenshot_saved(_ev: marrow.ScreenshotSavedEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_ss_nc) is .Err
+        let d_ss_ar: str = pjoin(base, "ss-arity")
+        mpf_write_case(d_ss_ar, ".Hud", ".ScreenshotSaved", "namespace demo\npub fn on_screenshot_saved() {}\n")
+        assert check_mod_dir_manifest_hooks(d_ss_ar) is .Err
+        let d_ss_ww: str = pjoin(base, "ss-ww")
+        mpf_write_case(d_ss_ww, ".Hud, .WorldWrite", ".ScreenshotSaved", "namespace demo\npub fn on_screenshot_saved(_ev: marrow.ScreenshotSavedEvent) needs { marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_ss_ww) is .Err
+        let d_ss_ok: str = pjoin(base, "ss-ok")
+        mpf_write_case(d_ss_ok, ".Hud", ".ScreenshotSaved", "namespace demo\npub fn on_screenshot_saved(_ev: marrow.ScreenshotSavedEvent) needs { marrow.Core, marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_ss_ok) is .Ok
+
         // 9f9. .MonsterPreventsRest (server) requires .WorldWrite, 1-arg -> bool signature, and server-scoped services.
         let d_mr_nc: str = pjoin(base, "mr-nocap")
         mpf_write_case(d_mr_nc, ".WorldRead", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool { ev.prevents }\n")

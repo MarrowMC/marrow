@@ -1818,7 +1818,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 33u64
+pub const EXT_HOOK_COUNT: u64 = 34u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1919,6 +1919,9 @@ pub const EXT_HOOK_ID_ANIMAL_BREED: u32 = 32u32
 /// 1-based extended hook ID for server-side `.ChatMessage` (`on_chat_message`).
 pub const EXT_HOOK_ID_CHAT_MESSAGE: u32 = 33u32
 
+/// 1-based extended hook ID for client-side `.ScreenshotSaved` (`on_screenshot_saved`).
+pub const EXT_HOOK_ID_SCREENSHOT_SAVED: u32 = 34u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -2017,6 +2020,9 @@ pub const EXT_HOOK_ANIMAL_BREED: u64 = 1u64 << 31u64
 
 /// Extended hook subscription bit (`32`) for server-side `.ChatMessage` (`on_chat_message`).
 pub const EXT_HOOK_CHAT_MESSAGE: u64 = 1u64 << 32u64
+
+/// Extended hook subscription bit (`33`, `BMH1` word 1 bit `1`) for client-side `.ScreenshotSaved` (`on_screenshot_saved`).
+pub const EXT_HOOK_SCREENSHOT_SAVED: u64 = 1u64 << 33u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2274,6 +2280,15 @@ pub const BLOCK_RANDOM_TICK_MAGIC: u32 = 0x3152_424Du32
 pub const BLOCK_RANDOM_TICK_VERSION: u16 = 1u16
 /// Fixed little-endian byte size of one `MBR1` payload (`<= PLAYER_LIFE_BYTES`).
 pub const BLOCK_RANDOM_TICK_BYTES: u64 = 40u64
+
+/// Little-endian FourCC magic (`"MSS1"`) for `.ScreenshotSaved` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
+pub const SCREENSHOT_SAVED_MAGIC: u32 = 0x3153_534Du32
+/// Wire format version for `MSS1` `.ScreenshotSaved` mailbox payloads.
+pub const SCREENSHOT_SAVED_VERSION: u16 = 1u16
+/// Maximum inline UTF-8 basename byte length inside an `MSS1` `.ScreenshotSaved` payload.
+pub const SCREENSHOT_NAME_MAX_BYTES: u64 = 128u64
+/// Fixed little-endian byte size of one `MSS1` payload (`24 + 128 = 152 <= HF_COMBAT_LOOT_MAILBOX_BYTES`).
+pub const SCREENSHOT_SAVED_BYTES: u64 = 152u64
 
 /// Little-endian FourCC magic (`"MSD1"`) for `.ClientSound` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const CLIENT_SOUND_MAGIC: u32 = 0x3144_534Du32

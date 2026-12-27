@@ -77,3 +77,128 @@ test "builder_ops vtable capability, side, active-screen, and operator-BE gating
         assert svc_dispatch_with_handles(ui_s, abi_vtable.SVC_BIT_UI, fl, 0u64, 0u32, marrow.OP_UI_SET_CLIPBOARD_LARGE, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1488_clipboard_set_screenshot_dispatch_gates" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let b: HostBridge = HostBridge.new()
+        b.sim.host_caps_mask = abi_vtable.SVC_BIT_UI
+        b.mods.push(cst_make_mod_meta(1u32, "shot_local"))
+        b.mods.push(cst_make_mod_meta(4u32, "shot_remote"))
+        let dm: ModMeta = cst_make_mod_meta(3u32, "shot_off")
+        dm.enabled = false
+        b.mods.push(move dm)
+        let e1: marrow.ScreenshotSavedEvent = marrow.sim_record_screenshot_locked(mut b.sim, 800u32, 600u32, "a.png")
+        let e2: marrow.ScreenshotSavedEvent = marrow.sim_record_screenshot_locked(mut b.sim, 800u32, 600u32, "b.png")
+        let e3: marrow.ScreenshotSavedEvent = marrow.sim_record_screenshot_locked(mut b.sim, 800u32, 600u32, "c.png")
+        assert e1.id == 1u32 && e2.id == 2u32 && e3.id == 3u32
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let ui: u64 = abi_vtable.SVC_BIT_UI
+        let op: u32 = marrow.OP_UI_CLIPBOARD_SET_SCREENSHOT
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let req: [u8; 4] = [0u8; 4]
+        let out: [u8; 1] = [0u8]
+        wire.put_u32_le(mut req, 0u64, 2u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        assert SYNC_OP_CLIPBOARD_SET_SCREENSHOT == 218u32
+        assert rt_host_sync_op_is_mutating(SYNC_OP_CLIPBOARD_SET_SCREENSHOT)
+        assert !rt_host_sync_op_is_read_only(SYNC_OP_CLIPBOARD_SET_SCREENSHOT)
+
+        // Null handle, missing cap, unregistered, disabled.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, 0u64) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, 0u64, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 2u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 3u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Bad lengths / out_cap before out_ptr / null ptrs.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 3u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 5u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, 0u64, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, 0u64, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, 0u64, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Evicted id=1 -> false, id=0 -> false, retained id=2 -> true.
+        wire.put_u32_le(mut req, 0u64, 1u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        wire.put_u32_le(mut req, 0u64, 0u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        wire.put_u32_le(mut req, 0u64, 2u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+
+        // Non-live sim_cmd_mode suppresses.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.builder_ops.last_copied_screenshot_id == 2u32
+            sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        wire.put_u32_le(mut req, 0u64, 3u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        // Remote server-pushed mod denied; retained local mod allowed.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            sl[0u64].mod_cfg.remote_session = true
+            let _i: bool = sl[0u64].mod_cfg.server_mod_ids.insert("shot_remote")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 4u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 1u8
+
+        // Live headless returns false; .Server hook and dedicated server denied.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_headless_sim = false
+            sl[0u64].frame_addr = in_addr
+            sl[0u64].host_flags = wire.HOST_FLAG_HEADLESS
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == 0u8
+
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = false
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

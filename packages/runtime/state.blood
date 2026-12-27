@@ -1825,6 +1825,8 @@ pub struct RuntimeCore {
     pub active_caps_mask: u64
     /// Optional 8-byte aligned off-heap address receiving `compute_active_ext_hooks` (`0` when unset).
     pub ext_hooks_mask_addr: u64
+    /// `true` when `.ScreenshotSaved` is subscribed only by non-local/remote-pushed slots, hiding it from the host mask so zero screenshot RAM is retained.
+    pub screenshot_hook_blocked: bool
     /// Total loaded mod count (`>= BUILTIN_MOD_COUNT`).
     pub mod_count: u32
     /// 512-bit bitmap of currently held keys.
@@ -3582,6 +3584,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         active_hooks_mask: 0u64,
         active_caps_mask: 0u64,
         ext_hooks_mask_addr: 0u64,
+        screenshot_hook_blocked: false,
         mod_count: BUILTIN_MOD_COUNT,
         keys_down: [0u64; 8],
         keys_tapped_tick: [0u64; 8],
@@ -11729,10 +11732,15 @@ pub fn rt_has_pending_dirty_saves(core: RuntimeCore) -> bool {
 /// Computes the effective 64-bit extended-hook subscription mask for the current host side,
 /// masking out client-only extended hooks on dedicated servers.
 pub fn compute_active_ext_hooks(core: RuntimeCore) -> u64 {
-    if (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32 {
+    let base: u64 = if (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32 {
         core.loader.active_ext_hooks_mask
     } else {
         core.loader.active_ext_hooks_mask & (~manifest.EXT_HOOK_CLIENT_MASK)
+    }
+    if core.screenshot_hook_blocked {
+        base & (~wire.EXT_HOOK_SCREENSHOT_SAVED)
+    } else {
+        base
     }
 }
 
@@ -11969,6 +11977,25 @@ pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
         i += 1u64
     }
     loader_rebuild_hook_subscribers(mut core.loader)
+    if (core.loader.active_ext_hooks_mask & wire.EXT_HOOK_SCREENSHOT_SAVED) != 0u64 {
+        let has_local_ss: bool = false
+        let si: u64 = 0u64
+        while si < core.loader.slots.len() {
+            if core.loader.slots[si].active
+                && core.loader.slots[si].enabled
+                && !core.loader.slots[si].quarantined
+                && (core.loader.slots[si].ext_hooks_mask & wire.EXT_HOOK_SCREENSHOT_SAVED) != 0u64
+                && rt_client_session_slot_allowed(bridge, si.to_u32())
+            {
+                has_local_ss = true
+                break
+            }
+            si += 1u64
+        }
+        core.screenshot_hook_blocked = !has_local_ss
+    } else {
+        core.screenshot_hook_blocked = false
+    }
 }
 
 /// Clamps `v` into `[lo, hi]` using `math.clamp_f32` (keeps `math` dependency live).

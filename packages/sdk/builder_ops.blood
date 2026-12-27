@@ -37,6 +37,197 @@ pub const CLIPBOARD_ERR_DENIED: i64 = -1i64
 /// Return code from `Ui.get_clipboard`: clipboard UTF-8 exceeds `CLIPBOARD_LARGE_MAX_BYTES`.
 pub const CLIPBOARD_ERR_TOO_LARGE: i64 = -2i64
 
+/// Maximum number of recent saved screenshots retained by the host for `Ui.clipboard_set_screenshot`.
+pub const SCREENSHOT_RING_CAP: u64 = 2u64
+/// Maximum combined retained PNG byte size across the screenshot ring (`64 MiB`).
+pub const SCREENSHOT_MAX_TOTAL_BYTES: u64 = 67_108_864u64
+/// Maximum inline UTF-8 basename byte length in `ScreenshotSavedEvent`.
+pub const SCREENSHOT_NAME_MAX_BYTES: u64 = 128u64
+/// Fixed little-endian byte size of an `MSS1` `.ScreenshotSaved` mailbox payload.
+pub const SCREENSHOT_SAVED_BYTES: u64 = 152u64
+
+/// Client-only, non-cancellable event passed to `on_screenshot_saved(ev: marrow.ScreenshotSavedEvent)`
+/// after Minecraft finishes writing a screenshot PNG to disk.
+///
+/// Contains only the host-assigned session `id`, pixel dimensions, and the file basename (never a
+/// directory path and never raw pixels). Pass `ev.id` to `Ui.clipboard_set_screenshot` while it
+/// remains in the last `SCREENSHOT_RING_CAP` (`2`) screenshots.
+@derive(Copy)
+pub struct ScreenshotSavedEvent {
+    /// Host-assigned session screenshot ID (`>= 1`).
+    pub id: u32
+    /// Saved screenshot width in pixels (`>= 1`).
+    pub width: u32
+    /// Saved screenshot height in pixels (`>= 1`).
+    pub height: u32
+    /// Valid UTF-8 byte length inside `name_bytes` (`0..=SCREENSHOT_NAME_MAX_BYTES`).
+    pub name_len: u16
+    /// Inline UTF-8 file basename (never a directory path; use `screenshot_saved_name(ev)` for `str`).
+    pub name_bytes: [u8; 128]
+}
+
+/// Returns `true` when `raw` is a valid UTF-8 screenshot basename (`<= 128` B) with no path
+/// separators (`/`, `\\`), drive/stream colon (`:`), NUL, C0/C1 control, or DEL characters, and is
+/// neither `"."` nor `".."`.
+@budget(max_heap_allocs: 0)
+pub fn screenshot_basename_bytes_valid(raw: [u8]) -> bool {
+    if raw.len() > SCREENSHOT_NAME_MAX_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    if raw.len() == 1u64 && raw[0u64] == '.' {
+        return false
+    }
+    if raw.len() == 2u64 && raw[0u64] == '.' && raw[1u64] == '.' {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b < 0x20u8 || b == 0x7Fu8 || b == '/' || b == '\\' || b == ':' {
+            return false
+        }
+        if b == 0xC2u8 && i + 1u64 < raw.len() {
+            let b1: u8 = raw[i + 1u64]
+            if b1 >= 0x80u8 && b1 <= 0x9Fu8 {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns the UTF-8 file basename from a `ScreenshotSavedEvent` (`""` when empty or invalid).
+pub fn screenshot_saved_name(ev: ScreenshotSavedEvent) -> str {
+    let n: u64 = ev.name_len.to_u64()
+    if n == 0u64 || n > SCREENSHOT_NAME_MAX_BYTES { return "" }
+    let sl: [u8] = ev.name_bytes[0u64..n]
+    if !screenshot_basename_bytes_valid(sl) { return "" }
+    try { std.text.from_utf8_slice(sl)? } catch { std.Malformed { .. } => "" }
+}
+
+/// Constructs a `ScreenshotSavedEvent`, stripping any directory/drive prefix from `name` and
+/// truncating on a UTF-8 boundary to `SCREENSHOT_NAME_MAX_BYTES` bytes.
+pub fn screenshot_saved_event(id: u32, width: u32, height: u32, name: str) -> ScreenshotSavedEvent {
+    let raw: [u8] = name
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b == '/' || b == '\\' || b == ':' {
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    let tail: [u8] = raw[start..raw.len()]
+    let cut: u64 = if tail.len() > SCREENSHOT_NAME_MAX_BYTES {
+        let c: u64 = SCREENSHOT_NAME_MAX_BYTES
+        while c > 0u64 && (tail[c] & 0xC0u8) == 0x80u8 {
+            c -= 1u64
+        }
+        c
+    } else {
+        tail.len()
+    }
+    let nb: [u8; 128] = [0u8; 128]
+    let nlen: u16 = if cut > 0u64 && screenshot_basename_bytes_valid(tail[0u64..cut]) {
+        let k: u64 = 0u64
+        while k < cut {
+            nb[k] = tail[k]
+            k += 1u64
+        }
+        cut.to_u16()
+    } else {
+        0u16
+    }
+    ScreenshotSavedEvent { id, width, height, name_len: nlen, name_bytes: nb }
+}
+
+/// Encodes `ev` as a 152-byte little-endian `MSS1` `.ScreenshotSaved` mailbox payload.
+/// Returns `false` without writing when `out` is short, `id`/`width`/`height` is `0`, or the basename is invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_screenshot_saved_event(mut out: [u8], ev: ScreenshotSavedEvent) -> bool {
+    let n: u64 = ev.name_len.to_u64()
+    if out.len() < SCREENSHOT_SAVED_BYTES
+        || ev.id == 0u32
+        || ev.width == 0u32
+        || ev.height == 0u32
+        || n > SCREENSHOT_NAME_MAX_BYTES
+        || !screenshot_basename_bytes_valid(ev.name_bytes[0u64..n])
+    {
+        return false
+    }
+    let z: u64 = 0u64
+    while z < SCREENSHOT_SAVED_BYTES {
+        out[z] = 0u8
+        z += 1u64
+    }
+    wire.put_u32_le(mut out, 0u64, wire.SCREENSHOT_SAVED_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.SCREENSHOT_SAVED_VERSION)
+    wire.put_u16_le(mut out, 6u64, ev.name_len)
+    wire.put_u32_le(mut out, 8u64, ev.id)
+    wire.put_u32_le(mut out, 12u64, ev.width)
+    wire.put_u32_le(mut out, 16u64, ev.height)
+    wire.put_u32_le(mut out, 20u64, 0u32)
+    let i: u64 = 0u64
+    while i < n {
+        out[24u64 + i] = ev.name_bytes[i]
+        i += 1u64
+    }
+    true
+}
+
+/// Decodes a 152-byte little-endian `MSS1` `.ScreenshotSaved` mailbox payload, returning `.None`
+/// on invalid magic, version, zero `id`/`width`/`height`, non-zero reserved/padding bytes, or an invalid basename.
+@budget(max_heap_allocs: 0)
+pub fn decode_screenshot_saved_event(src: [u8]) -> Option<ScreenshotSavedEvent> {
+    if src.len() < SCREENSHOT_SAVED_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.SCREENSHOT_SAVED_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.SCREENSHOT_SAVED_VERSION
+        || wire.get_u32_le(src, 20u64) != 0u32
+    {
+        return .None
+    }
+    let nlen: u16 = wire.get_u16_le(src, 6u64)
+    let n: u64 = nlen.to_u64()
+    let id: u32 = wire.get_u32_le(src, 8u64)
+    let width: u32 = wire.get_u32_le(src, 12u64)
+    let height: u32 = wire.get_u32_le(src, 16u64)
+    if n > SCREENSHOT_NAME_MAX_BYTES || id == 0u32 || width == 0u32 || height == 0u32 {
+        return .None
+    }
+    if !screenshot_basename_bytes_valid(src[24u64..(24u64 + n)]) {
+        return .None
+    }
+    let p: u64 = 24u64 + n
+    while p < SCREENSHOT_SAVED_BYTES {
+        if src[p] != 0u8 {
+            return .None
+        }
+        p += 1u64
+    }
+    let nb: [u8; 128] = [0u8; 128]
+    let i: u64 = 0u64
+    while i < n {
+        nb[i] = src[24u64 + i]
+        i += 1u64
+    }
+    .Some(ScreenshotSavedEvent { id, width, height, name_len: nlen, name_bytes: nb })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` during `.ScreenshotSaved`.
+@budget(max_heap_allocs: 0)
+pub fn screenshot_saved_event_context(ev: ScreenshotSavedEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_SCREENSHOT_SAVED
+    ctx.flags = ev.id
+    ctx.x = if ev.width > 0x7FFF_FFFFu32 { 0x7FFF_FFFFi32 } else { ev.width.to_i32() }
+    ctx.y = if ev.height > 0x7FFF_FFFFu32 { 0x7FFF_FFFFi32 } else { ev.height.to_i32() }
+    ctx
+}
+
 /// `WorldRead.block_can_survive` result bit: `(x, y, z)` is inside valid world bounds.
 pub const BLOCK_CHECK_IN_BOUNDS: u32 = 1u32 << 0u32
 /// `WorldRead.block_can_survive` result bit: owning chunk at `(x, z)` is loaded.
@@ -330,6 +521,14 @@ pub struct SimBuilderOpsState {
     pub enchant_allow_pairs: Vec<SimEnchantAllowPair>
     /// When `true`, `SimHost` allows `Ui.get_clipboard` even without an open screen (default `true` for unit tests; set `false` to test denial).
     pub allow_clipboard_read: bool
+    /// Simulated retained screenshot ring (at most `SCREENSHOT_RING_CAP` = `2` entries; no pixels stored).
+    pub screenshots: Vec<ScreenshotSavedEvent>
+    /// Next host-assigned simulated screenshot ID (starts at `1`).
+    pub next_screenshot_id: u32
+    /// Most recent screenshot ID accepted by `Ui.clipboard_set_screenshot` (`0` when none).
+    pub last_copied_screenshot_id: u32
+    /// When `true`, `SimHost` accepts `Ui.clipboard_set_screenshot` for retained IDs (set `false` to simulate headless/unsupported/rate-limited).
+    pub screenshot_clipboard_available: bool
 }
 
 /// Creates a fresh `SimBuilderOpsState`.
@@ -345,7 +544,83 @@ pub fn sim_builder_ops_state_new() -> SimBuilderOpsState {
         enchant_allow_items: Vec.new<SimEnchantAllowItem>(),
         enchant_allow_pairs: Vec.new<SimEnchantAllowPair>(),
         allow_clipboard_read: true,
+        screenshots: Vec.new<ScreenshotSavedEvent>(),
+        next_screenshot_id: 1u32,
+        last_copied_screenshot_id: 0u32,
+        screenshot_clipboard_available: true,
     }
+}
+
+/// Records a simulated saved screenshot in the last-2 ring on a locked `SimState` and returns its event.
+pub fn sim_record_screenshot_locked(mut st: SimState, width: u32, height: u32, name: str) -> ScreenshotSavedEvent {
+    let id: u32 = if st.builder_ops.next_screenshot_id == 0u32 { 1u32 } else { st.builder_ops.next_screenshot_id }
+    st.builder_ops.next_screenshot_id = if id == 0xFFFF_FFFFu32 { 1u32 } else { id + 1u32 }
+    let ev: ScreenshotSavedEvent = screenshot_saved_event(id, width, height, name)
+    while st.builder_ops.screenshots.len() >= SCREENSHOT_RING_CAP {
+        let n: u64 = st.builder_ops.screenshots.len()
+        let i: u64 = 1u64
+        while i < n {
+            st.builder_ops.screenshots[i - 1u64] = st.builder_ops.screenshots[i]
+            i += 1u64
+        }
+        let _ = try { let _d: ScreenshotSavedEvent = st.builder_ops.screenshots.pop()?; () } catch { NotFound { .. } => () }
+    }
+    st.builder_ops.screenshots.push(ev)
+    ev
+}
+
+/// Simulates `Ui.clipboard_set_screenshot(id)` on a locked `SimState`.
+pub fn sim_clipboard_set_screenshot_locked(mut st: SimState, id: u32) -> bool {
+    if id == 0u32 || !st.builder_ops.screenshot_clipboard_available {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.builder_ops.screenshots.len() {
+        if st.builder_ops.screenshots[i].id == id {
+            st.builder_ops.last_copied_screenshot_id = id
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Records a simulated saved screenshot (basename-only, last-2 ring) on `SimHost` and returns its `ScreenshotSavedEvent`.
+pub fn sim_record_screenshot(s: std.sync.Shared<std.sync.Mutex<SimState>>, width: u32, height: u32, name: str) -> ScreenshotSavedEvent {
+    std.sync.Shared.with_mutex<SimState, ScreenshotSavedEvent>(s, |mut st: SimState| -> ScreenshotSavedEvent {
+        sim_record_screenshot_locked(mut st, width, height, name)
+    })
+}
+
+/// Installs a simulated `.ScreenshotSaved` `EventContext` on `SimHost` and clears `event_cancelled`.
+pub fn sim_raise_screenshot_saved(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: ScreenshotSavedEvent) {
+    let next_ev: EventContext = screenshot_saved_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
+
+/// Returns the most recent screenshot ID copied via `Ui.clipboard_set_screenshot` on `SimHost` (`0` when none).
+pub fn sim_last_copied_screenshot_id(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.builder_ops.last_copied_screenshot_id
+    })
+}
+
+/// Sets whether `SimHost` accepts `Ui.clipboard_set_screenshot` (set `false` to test headless or missing-tool denial).
+pub fn sim_set_screenshot_clipboard_available(s: std.sync.Shared<std.sync.Mutex<SimState>>, available: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.builder_ops.screenshot_clipboard_available = available
+    })
+}
+
+/// Clears retained simulated screenshots and `last_copied_screenshot_id` on `SimHost`.
+pub fn sim_clear_screenshots(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.builder_ops.screenshots.clear()
+        st.builder_ops.last_copied_screenshot_id = 0u32
+    })
 }
 
 /// Sets or replaces a simulated `BlockEntity` NBT blob at `(dim, x, y, z)`.

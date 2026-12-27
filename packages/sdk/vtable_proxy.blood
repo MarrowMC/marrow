@@ -2895,6 +2895,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_BLOCK_BREAK_COMMITTED
                 && hid != HOOK_ID_ITEM_LOST
                 && (hid != HOOK_ID_CHAT_MESSAGE || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64)
+                && hid != HOOK_ID_SCREENSHOT_SAVED
             {
                 st.event_cancelled = true
             }
@@ -2948,6 +2949,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             st.clipboard = text.clone()
             true
+        })
+    }
+    fn clipboard_set_screenshot(id: u32) -> bool {
+        if id == 0u32 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64
+                && sim_clipboard_set_screenshot_locked(mut st, id)
         })
     }
     fn block_scene(id: str, scene_id: u32, rect: Rect, yaw_deg: f32, pitch_deg: f32, pan_x: f32, pan_y: f32, zoom: f32, flags: u32) -> bool {

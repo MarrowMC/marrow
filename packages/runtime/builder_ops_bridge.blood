@@ -25,13 +25,17 @@ pub const HC_ITEM_SET_ENCHANT_FILTER: u32 = 129u32
 pub const SYNC_OP_CLIPBOARD_GET: u32 = 211u32
 /// Synchronous client-only host-call opcode: `Ui.set_clipboard_large` (chunked, up to 2 MiB).
 pub const SYNC_OP_CLIPBOARD_SET: u32 = 212u32
+/// Synchronous client-only host-call opcode: `Ui.clipboard_set_screenshot` (queues retained session screenshot copy).
+pub const SYNC_OP_CLIPBOARD_SET_SCREENSHOT: u32 = 218u32
 
 /// Per-upcall chunk size (`256 KiB`), strictly below `FfmNativeBackend.SYNC_MAX_BYTES` (`1 MiB`).
 priv const BUILDER_SYNC_CHUNK_BYTES: u64 = 262_144u64
 
 /// Returns `true` when `op` is a Pillar L PR 2 `Ui` clipboard opcode.
 pub fn rt_is_ui_builder_op(op: u32) -> bool {
-    op == marrow.OP_UI_GET_CLIPBOARD || op == marrow.OP_UI_SET_CLIPBOARD_LARGE
+    op == marrow.OP_UI_GET_CLIPBOARD
+        || op == marrow.OP_UI_SET_CLIPBOARD_LARGE
+        || op == marrow.OP_UI_CLIPBOARD_SET_SCREENSHOT
 }
 
 /// Returns `true` when `op` is a Pillar L PR 2 `WorldRead` opcode.
@@ -466,6 +470,41 @@ priv fn rt_dispatch_ui_builder_raw(
             off += cw
         }
         return svc_reply_bool(out_ptr, out_cap, true)
+    }
+    if op == marrow.OP_UI_CLIPBOARD_SET_SCREENSHOT {
+        if svc_recipes_is_dedicated_server(b_sl[0u64])
+            || !rt_client_session_slot_allowed(b_sl[0u64], mod_slot)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if in_len != 4u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let id: u32 = wire.get_u32_le(req, 0u64)
+        if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        if id == 0u32 {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        if (b_sl[0u64].host_flags & wire.HOST_FLAG_HEADLESS) != 0u32
+            && (fn_addr != 0u64 || rt_bridge_uses_live_world(b_sl[0u64]))
+        {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        if fn_addr == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) {
+                return svc_reply_bool(out_ptr, out_cap, false)
+            }
+            let ok: bool = marrow.sim_clipboard_set_screenshot_locked(mut b_sl[0u64].sim, id)
+            return svc_reply_bool(out_ptr, out_cap, ok)
+        }
+        let ack: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_CLIPBOARD_SET_SCREENSHOT, req, mut ack)
+        return svc_reply_bool(out_ptr, out_cap, rc >= 1i32 && ack[0u64] != 0u8)
     }
     abi_vtable.SVC_ERR_UNKNOWN_OP
 }

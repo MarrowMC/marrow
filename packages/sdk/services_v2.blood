@@ -515,6 +515,9 @@ pub const HOOK_ID_ANIMAL_BREED: u16 = 1032u16
 /// Extended hook identifier of `.ChatMessage` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CHAT_MESSAGE`) stored in `EventContext.hook_id`.
 /// Fires on the server thread before a player chat message is broadcast; `Core.cancel_event()` (requires `.WorldWrite`) drops the message.
 pub const HOOK_ID_CHAT_MESSAGE: u16 = 1033u16
+/// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
+/// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
@@ -1520,6 +1523,22 @@ pub shareable service Ui {
     /// clipboard on the client render thread via chunked sync transfer (preserving the `16 KiB` cap
     /// on `set_clipboard`).
     fn set_clipboard_large(text: str) -> bool
+    /// Copies a screenshot saved during this client session (identified by the host-assigned `id`
+    /// from `.ScreenshotSaved`) to the OS clipboard as a full-size picture, off the render thread.
+    ///
+    /// Mods never receive screenshot pixels and cannot place arbitrary images on the clipboard. The
+    /// host retains at most the last `SCREENSHOT_RING_CAP` (`2`) saved screenshots (bounded to
+    /// `SCREENSHOT_MAX_TOTAL_BYTES` = `64 MiB` total, only while a locally installed mod subscribes
+    /// to `.ScreenshotSaved`), cleared on client close and uninstall. On Windows this publishes both
+    /// `PNG` and `CF_DIBV5` (BGRA); on macOS it publishes `public.png` to `NSPasteboard`; on Linux
+    /// it pipes `image/png` to `wl-copy` (Wayland) or `xclip` (X11).
+    ///
+    /// Returns `true` when `id` is still retained and the copy was queued on the background worker,
+    /// or `false` for `id == 0`, unknown/evicted `id`, headless mode, rate-limiting (max `4`/sec),
+    /// non-live simulation, or an unsupported OS / missing clipboard tool. Client-only (`.Hud`):
+    /// denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers, unregistered/disabled/
+    /// quarantined slots, and remote server-pushed mods.
+    fn clipboard_set_screenshot(id: u32) -> bool
     /// Sends `text` as the local player, as if typed into the chat box: spaces are collapsed, and a leading `/` runs
     /// the rest as a command with the player's own permissions. The game signs it.
     /// Returns `false` for a line `chat_sendable` rejects or when `CHAT_MAX_PENDING` lines are waiting. `true` means

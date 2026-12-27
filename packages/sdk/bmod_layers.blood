@@ -3489,6 +3489,14 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_CLIPBOARD_LARGE, raw)
     }
+    fn clipboard_set_screenshot(id: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) || id == 0u32 {
+            return false
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, id)
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_CLIPBOARD_SET_SCREENSHOT, req)
+    }
     fn block_scene(id: str, scene_id: u32, rect: Rect, yaw_deg: f32, pitch_deg: f32, pan_x: f32, pan_y: f32, zoom: f32, flags: u32) -> bool {
         let _id_len: u64 = id.len()
         if !bmod_can_call(ctx, abi_vtable.SVC_UI)

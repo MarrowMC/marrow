@@ -8264,6 +8264,18 @@ priv fn rt_sync_after_dyn_quarantine(mut core: RuntimeCore, frame_addr: u64) nee
     rt_audio_tick_sync_desired(core)
 }
 
+priv fn rt_client_session_slot_allowed_boxed(slot: u32) -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let ok: bool = rt_client_session_slot_allowed(b_sl[0u64], slot)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    ok
+}
+
 priv fn dispatch_dynamic_ext_mods_with(
     mut core: RuntimeCore,
     frame_addr: u64,
@@ -8296,6 +8308,7 @@ priv fn dispatch_dynamic_ext_mods_with(
     let ext_order: [u16; 1024] = [0u16; 1024]
     let ext_ranks: [u32; 1024] = [0u32; 1024]
     let is_cli_sound: bool = ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND
+    let is_screenshot: bool = ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
     let cli_sound_hash: u64 = if is_cli_sound {
         wire.get_u64_le(core.frame.bytes, wire.HF_COMBAT_LOOT_MAILBOX + 8u64)
     } else {
@@ -8320,6 +8333,7 @@ priv fn dispatch_dynamic_ext_mods_with(
             && (core.loader.slots[cl].ext_hooks_mask & ext_bit) != 0u64
             && (!is_cli_sound || rt_sound_watch_slot_matches_boxed(cs, cli_sound_hash))
             && (!is_blk_rt || rt_random_tick_watch_slot_matches_boxed(cs, blk_rt_hash))
+            && (!is_screenshot || rt_client_session_slot_allowed_boxed(cs))
         {
             let rk: u32 = sb_norm_rank(cs, core.loader.slots[cl].topo_rank)
             let ins: u64 = ext_n
@@ -8499,7 +8513,8 @@ priv fn rt_dispatch_ext_hook_with_core(
     }
     if (ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP
         || ext_id == wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT
-        || ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND)
+        || ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND
+        || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED)
         && (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32
     {
         return 0u32
@@ -8681,6 +8696,12 @@ priv fn rt_dispatch_ext_hook_with_core(
         }
     } else if ext_id == wire.EXT_HOOK_ID_CHAT_MESSAGE {
         marrow.decode_chat_message_event_context(mbox)
+    } else if ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED {
+        let smbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.SCREENSHOT_SAVED_BYTES)]
+        match marrow.decode_screenshot_saved_event(smbox) {
+            .Some(ev) => .Some(marrow.screenshot_saved_event_context(ev)),
+            .None => .None,
+        }
     } else {
         .None
     }
@@ -8704,6 +8725,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED
         || ext_id == wire.EXT_HOOK_ID_ITEM_LOST
         || ext_id == wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST
+        || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {

@@ -97,6 +97,7 @@ public final class DedicatedServerTest {
         "Mc264FrameReadback",
         "Mc264WeatherControl",
         "Mc264Clipboard",
+        "Mc264ScreenshotClipboard",
         "Mc264DetachedCamera",
         "Mc264EntityItemRenderer",
         "Mc264PatternedRenderer",

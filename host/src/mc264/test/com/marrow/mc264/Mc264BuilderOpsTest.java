@@ -239,13 +239,197 @@ public final class Mc264BuilderOpsTest {
         }
     }
 
+    private static void testScreenshotClipboardContract() throws IOException {
+        // Never touches the real OS clipboard: uses an injected fake ClipboardSink.
+        Mc264ScreenshotClipboard.resetForTest();
+        try {
+            byte[] pngA = new byte[] { (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4 };
+            byte[] pngB = new byte[] { (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 5, 6, 7, 8 };
+            byte[] pngC = new byte[] { (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 9, 10, 11, 12 };
+            check(!Mc264ScreenshotClipboard.hasPngSignature(new byte[] { 1, 2, 3 }), "i1488: bad sig");
+            check(Mc264ScreenshotClipboard.retainForTest(10, 10, "bad.png", new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, 1024) == null,
+                "i1488: reject non-PNG");
+            check(Mc264ScreenshotClipboard.retainForTest(10, 10, "big.png", pngA, 8) == null,
+                "i1488: reject > maxTotalBytes");
+
+            // Last-2 ring eviction and basename-only sanitization.
+            var e1 = Mc264ScreenshotClipboard.retainForTest(100, 50, "D:\\secret\\dir\\one.png", pngA, 1024);
+            var e2 = Mc264ScreenshotClipboard.retainForTest(200, 60, "/home/alice/screenshots/two.png", pngB, 1024);
+            var e3 = Mc264ScreenshotClipboard.retainForTest(300, 70, "C:three.png", pngC, 1024);
+            check(e1 != null && e1.id() == 1 && "one.png".equals(e1.basename()), "i1488: e1 basename");
+            check(e2 != null && e2.id() == 2 && "two.png".equals(e2.basename()), "i1488: e2 basename");
+            check(e3 != null && e3.id() == 3 && "three.png".equals(e3.basename()), "i1488: e3 basename");
+            checkEq(2, Mc264ScreenshotClipboard.retainedCount(), "i1488: ring cap 2");
+            check(Mc264ScreenshotClipboard.lookup(1) == null, "i1488: e1 evicted");
+            check(Mc264ScreenshotClipboard.lookup(2) != null && Mc264ScreenshotClipboard.lookup(3) != null, "i1488: e2/e3 kept");
+
+            // Total-byte cap evicts both older entries when needed.
+            byte[] pngBig = new byte[20];
+            System.arraycopy(pngA, 0, pngBig, 0, 8);
+            var e4 = Mc264ScreenshotClipboard.retainForTest(400, 80, "four.png", pngBig, 24);
+            check(e4 != null && e4.id() == 4, "i1488: e4 retained");
+            checkEq(1, Mc264ScreenshotClipboard.retainedCount(), "i1488: byte cap evicted older");
+            checkEq(20L, Mc264ScreenshotClipboard.retainedBytes(), "i1488: retainedBytes == 20");
+
+            // readBoundedPng checks.
+            java.nio.file.Path tmpPng = java.nio.file.Files.createTempFile("marrow-i1488-", ".png");
+            try {
+                java.nio.file.Files.write(tmpPng, pngA);
+                check(Mc264ScreenshotClipboard.readBoundedPng(tmpPng, 12).length == 12, "i1488: readBoundedPng ok");
+                check(Mc264ScreenshotClipboard.readBoundedPng(tmpPng, 11) == null, "i1488: readBoundedPng over cap");
+                java.nio.file.Files.write(tmpPng, new byte[] { 'n', 'o', 't', 'p', 'n', 'g', '!', '!' });
+                check(Mc264ScreenshotClipboard.readBoundedPng(tmpPng, 64) == null, "i1488: readBoundedPng bad sig");
+            } finally {
+                java.nio.file.Files.deleteIfExists(tmpPng);
+            }
+
+            // Headless, unknown ID, unavailable sink, and 4/sec sliding-window rate limit.
+            java.util.concurrent.atomic.AtomicInteger writes = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicBoolean avail = new java.util.concurrent.atomic.AtomicBoolean(false);
+            Mc264ScreenshotClipboard.ClipboardSink fake = new Mc264ScreenshotClipboard.ClipboardSink() {
+                @Override public boolean isAvailable() { return avail.get(); }
+                @Override public boolean write(Mc264ScreenshotClipboard.Entry e) { writes.incrementAndGet(); return true; }
+            };
+            long t0 = 10_000_000_000L;
+            check(!Mc264ScreenshotClipboard.requestCopy(4, true, t0, fake, null, false), "i1488: headless rejected");
+            check(!Mc264ScreenshotClipboard.requestCopy(0, false, t0, fake, null, false), "i1488: id 0 rejected");
+            check(!Mc264ScreenshotClipboard.requestCopy(1, false, t0, fake, null, false), "i1488: evicted id rejected");
+            check(!Mc264ScreenshotClipboard.requestCopy(4, false, t0, fake, null, false), "i1488: unavailable sink rejected");
+            avail.set(true);
+            for (int i = 0; i < 4; i++) {
+                check(Mc264ScreenshotClipboard.requestCopy(4, false, t0 + i * 100_000_000L, fake, null, false),
+                    "i1488: rate allow " + i);
+            }
+            check(!Mc264ScreenshotClipboard.requestCopy(4, false, t0 + 500_000_000L, fake, null, false),
+                "i1488: 5th within 1s rate-limited");
+            check(Mc264ScreenshotClipboard.requestCopy(4, false, t0 + 1_000_000_000L, fake, null, false),
+                "i1488: allowed after 1s window slides");
+            checkEq(5, writes.get(), "i1488: exact 5 fake writes");
+
+            // Async daemon worker dispatch (off caller thread, still fake sink).
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicReference<String> threadName = new java.util.concurrent.atomic.AtomicReference<>();
+            Mc264ScreenshotClipboard.ClipboardSink asyncFake = new Mc264ScreenshotClipboard.ClipboardSink() {
+                @Override public boolean isAvailable() { return true; }
+                @Override public boolean write(Mc264ScreenshotClipboard.Entry e) {
+                    threadName.set(Thread.currentThread().getName());
+                    latch.countDown();
+                    return true;
+                }
+            };
+            check(Mc264ScreenshotClipboard.requestCopy(4, false, t0 + 5_000_000_000L, asyncFake, null, true),
+                "i1488: async queued");
+            try {
+                check(latch.await(5, java.util.concurrent.TimeUnit.SECONDS), "i1488: async worker ran");
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("i1488: interrupted waiting for worker", ie);
+            }
+            check("marrow-screenshot-clipboard".equals(threadName.get()), "i1488: ran on daemon worker");
+
+            // handleSyncCall bounds and null adapter fail-closed.
+            byte[] out = new byte[1];
+            checkEq(-1, Mc264ScreenshotClipboard.handleSyncCall(null, null, new byte[3], 3, out, 1), "i1488: short req");
+            checkEq(-1, Mc264ScreenshotClipboard.handleSyncCall(null, null, new byte[4], 4, out, 0), "i1488: short out");
+            checkEq(1, Mc264ScreenshotClipboard.handleSyncCall(null, null, new byte[4], 4, out, 1), "i1488: null ad len");
+            checkEq(0, out[0], "i1488: null ad false");
+
+            // CF_DIBV5 124-byte BITMAPV5HEADER + bottom-up BGRA pixel encoding.
+            // 2x2 top-down ARGB: row0=[red, green], row1=[blue, semi-white].
+            int[] px = { 0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0x80112233 };
+            byte[] dib = Mc264ScreenshotClipboard.encodeDibV5(2, 2, px);
+            check(dib != null && dib.length == 124 + 16, "i1488: dib length");
+            checkEq(124, HostCallCodec.getLe32(dib, 0), "i1488: bV5Size");
+            checkEq(2, HostCallCodec.getLe32(dib, 4), "i1488: bV5Width");
+            checkEq(2, HostCallCodec.getLe32(dib, 8), "i1488: bV5Height bottom-up");
+            checkEq(1, HostCallCodec.getLe16(dib, 12), "i1488: bV5Planes");
+            checkEq(32, HostCallCodec.getLe16(dib, 14), "i1488: bV5BitCount");
+            checkEq(3, HostCallCodec.getLe32(dib, 16), "i1488: BI_BITFIELDS");
+            checkEq(16, HostCallCodec.getLe32(dib, 20), "i1488: bV5SizeImage");
+            checkEq(0x00FF0000, HostCallCodec.getLe32(dib, 40), "i1488: R mask");
+            checkEq(0x0000FF00, HostCallCodec.getLe32(dib, 44), "i1488: G mask");
+            checkEq(0x000000FF, HostCallCodec.getLe32(dib, 48), "i1488: B mask");
+            checkEq(0xFF000000, HostCallCodec.getLe32(dib, 52), "i1488: A mask");
+            checkEq(0x73524742, HostCallCodec.getLe32(dib, 56), "i1488: LCS_sRGB");
+            checkEq(4, HostCallCodec.getLe32(dib, 108), "i1488: LCS_GM_IMAGES");
+            // Bottom row first (row1): blue (FF,00,00,FF), then 0x80112233 (33,22,11,80).
+            checkEq(0xFF, dib[124] & 0xFF, "i1488: r1c0 B");
+            checkEq(0x00, dib[125] & 0xFF, "i1488: r1c0 G");
+            checkEq(0x00, dib[126] & 0xFF, "i1488: r1c0 R");
+            checkEq(0xFF, dib[127] & 0xFF, "i1488: r1c0 A");
+            checkEq(0x33, dib[128] & 0xFF, "i1488: r1c1 B");
+            checkEq(0x22, dib[129] & 0xFF, "i1488: r1c1 G");
+            checkEq(0x11, dib[130] & 0xFF, "i1488: r1c1 R");
+            checkEq(0x80, dib[131] & 0xFF, "i1488: r1c1 A");
+            // Top row second (row0): red (00,00,FF,FF), green (00,FF,00,FF).
+            checkEq(0xFF, dib[134] & 0xFF, "i1488: r0c0 R");
+            checkEq(0xFF, dib[137] & 0xFF, "i1488: r0c1 G");
+            check(Mc264ScreenshotClipboard.encodeDibV5(0, 2, px) == null, "i1488: dib zero w");
+            check(Mc264ScreenshotClipboard.encodeDibV5(2, 2, new int[3]) == null, "i1488: dib short px");
+            check(Mc264ScreenshotClipboard.encodeDibV5(100_000, 100_000, px) == null, "i1488: dib overflow");
+
+            // Linux & macOS explicit argv resolution (zero shell interpolation).
+            var wl = Mc264ScreenshotClipboard.resolveLinuxCommand(
+                java.util.Map.of("WAYLAND_DISPLAY", "wayland-0", "DISPLAY", ":0"),
+                n -> "wl-copy".equals(n) ? java.nio.file.Path.of("/usr/bin/wl-copy") : null);
+            check(wl != null && wl.size() == 3 && "--type".equals(wl.get(1)) && "image/png".equals(wl.get(2)),
+                "i1488: wayland wl-copy argv");
+            var x11 = Mc264ScreenshotClipboard.resolveLinuxCommand(
+                java.util.Map.of("WAYLAND_DISPLAY", "wayland-0", "DISPLAY", ":0"),
+                n -> "xclip".equals(n) ? java.nio.file.Path.of("/usr/bin/xclip") : null);
+            check(x11 != null && x11.size() == 6 && "-selection".equals(x11.get(1)) && "image/png".equals(x11.get(4)),
+                "i1488: x11 xclip fallback argv");
+            check(Mc264ScreenshotClipboard.resolveLinuxCommand(java.util.Map.of("DISPLAY", ":0"), n -> null) == null,
+                "i1488: missing linux tool -> null");
+            check(Mc264ScreenshotClipboard.resolveLinuxCommand(java.util.Map.of(), n -> java.nio.file.Path.of("/usr/bin/xclip")) == null,
+                "i1488: no display -> null");
+            var macArgv = Mc264ScreenshotClipboard.buildMacOsCommand("/usr/bin/osascript", java.nio.file.Path.of("a'b;c.png"));
+            check("--".equals(macArgv.get(macArgv.size() - 2)), "i1488: macos -- separator");
+            check(macArgv.get(macArgv.size() - 1).endsWith("a'b;c.png"), "i1488: macos path in argv only");
+            for (int i = 0; i < macArgv.size() - 2; i++) {
+                check(!macArgv.get(i).contains("a'b;c.png"), "i1488: macos path never interpolated");
+            }
+
+            // On Windows, verify FFM downcall bindings resolve without touching the clipboard.
+            if (Mc264ScreenshotClipboard.isWindows()) {
+                check(Mc264ScreenshotClipboard.isWin32FfmAvailable(), "i1488: Win32 FFM symbols bound");
+            }
+
+            // Bytecode audit: zero java.awt, zero reflection, zero OpenGL, zero /bin/sh.
+            try (java.io.InputStream is = Mc264ScreenshotClipboard.class.getResourceAsStream("Mc264ScreenshotClipboard.class")) {
+                check(is != null, "i1488: class readable");
+                var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+                for (var entry : cm.constantPool()) {
+                    if (entry instanceof java.lang.classfile.constantpool.ClassEntry ce) {
+                        String in = ce.asInternalName();
+                        check(!in.startsWith("java/awt/") && !in.startsWith("javax/imageio/")
+                            && !in.startsWith("java/lang/reflect/") && !in.startsWith("org/lwjgl/opengl/"),
+                            "i1488: forbidden class ref " + in);
+                    } else if (entry instanceof java.lang.classfile.constantpool.Utf8Entry ue) {
+                        String s = ue.stringValue();
+                        check(!"/bin/sh".equals(s) && !"cmd.exe".equals(s), "i1488: no shell string " + s);
+                    }
+                }
+            }
+
+            Mc264ScreenshotClipboard.reset();
+            checkEq(0, Mc264ScreenshotClipboard.retainedCount(), "i1488: reset clears ring");
+            checkEq(0L, Mc264ScreenshotClipboard.retainedBytes(), "i1488: reset clears bytes");
+        } finally {
+            Mc264ScreenshotClipboard.resetForTest();
+        }
+    }
+
     private static void testChatInputContract() throws IOException {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_GET), "213 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_SET), "214 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_DEBUG_HIDE_LINES), "215 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_OPEN_CHAT), "216 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(218), "218 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_SCREEN_OFFSET), "217 in debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT), "218 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(219), "219 outside debug sync range");
         testDebugHideLinesContract();
+        testScreenshotClipboardContract();
         checkEq(net.minecraft.SharedConstants.MAX_CHAT_LENGTH,
             com.marrow.hostcore.HudBridgeCodec.CHAT_INPUT_MAX_CHARS, "MAX_CHAT_LENGTH == 256");
 

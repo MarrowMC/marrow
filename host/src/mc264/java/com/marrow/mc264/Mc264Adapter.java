@@ -1499,6 +1499,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264PosedBlockScene.close();
             Mc264MimicModels.reset();
             Mc264Clipboard.reset();
+            Mc264ScreenshotClipboard.reset();
             Mc264ClientVoices.reset();
             Mc264ClientVoices.clearAllSoundWatches();
             Mc264ClientVoices.resetMusicDelays();
@@ -11126,6 +11127,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.styledText.clearTabPingText();
             ad.styledText.closeSkins(closeMc != null && closeMc.isSameThread());
         }
+        Mc264ScreenshotClipboard.reset();
         if (ad.playerTab != null) {
             ad.playerTab.clear();
         }

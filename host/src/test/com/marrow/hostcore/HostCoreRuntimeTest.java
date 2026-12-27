@@ -135,6 +135,7 @@ public final class HostCoreRuntimeTest {
             testIssue1447MonsterPreventsRestDispatch(tmp);
             testIssue1519AnimalBreedDispatch(tmp);
             testIssue1448BlockRandomTickDispatch(tmp);
+            testIssue1488ScreenshotSavedDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -18741,7 +18742,26 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-844.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x435AE81FA15B82BFL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1426: prior 844-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 216, "i1419: at least 216 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-854.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xED12912531D6278FL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1488: prior 854-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-859.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF254AF8C6BA5AECEL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1488: prior 859-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-864.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xECEE3B0A4F5E264DL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1488: prior 864-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-870.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x362E1F003C880D6DL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1488: prior 870-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-878.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC8299E47D551518BL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1488: prior 878-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-882.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB485F4D439EA3728L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1488: prior 882-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 241, "i1488: at least 241 compatible ABI v4 hashes");
+        checkEq(218, DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT, "i1488: SYNC_OP_CLIPBOARD_SET_SCREENSHOT == 218");
         checkEq(434, ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN, "i1426: SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN == 434");
         check(ClientVfxCodec.isClientSyncOp(434) && !ClientVfxCodec.isCommonSyncOp(434), "i1426: client-only 434");
         checkEq(16, ClientVfxCodec.ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES, "i1426: sync bytes == 16");
@@ -20320,6 +20340,99 @@ public final class HostCoreRuntimeTest {
             } finally {
                 rt.shutdown();
             }
+        }
+    }
+
+    private static void testIssue1488ScreenshotSavedDispatch(Path tmp) throws Exception {
+        checkEq(34, HostCoreRuntime.EXT_HOOK_ID_SCREENSHOT_SAVED, "i1488: ext hook id 34");
+        checkEq(0x3153_534D, HostCoreRuntime.SCREENSHOT_SAVED_MAGIC, "i1488: MSS1 magic");
+        checkEq(1, HostCoreRuntime.SCREENSHOT_SAVED_VERSION, "i1488: MSS1 version");
+        checkEq(128, HostCoreRuntime.SCREENSHOT_NAME_MAX_BYTES, "i1488: max name bytes");
+        checkEq(152, HostCoreRuntime.SCREENSHOT_SAVED_BYTES, "i1488: MSS1 bytes");
+        check(HostCoreRuntime.SCREENSHOT_SAVED_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "i1488: fits mailbox");
+        checkEq(1L << 33, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_SCREENSHOT_SAVED), "i1488: bit 33");
+
+        // Basename-only sanitization.
+        check("shot.png".equals(HostCoreRuntime.sanitizeScreenshotBasename("D:\\games\\mc\\screenshots\\shot.png")), "i1488: win path");
+        check("shot.png".equals(HostCoreRuntime.sanitizeScreenshotBasename("/home/alice/.minecraft/screenshots/shot.png")), "i1488: nix path");
+        check("shot.png".equals(HostCoreRuntime.sanitizeScreenshotBasename("C:shot.png")), "i1488: drive colon");
+        check("".equals(HostCoreRuntime.sanitizeScreenshotBasename("..")), "i1488: dotdot");
+        check("".equals(HostCoreRuntime.sanitizeScreenshotBasename(".")), "i1488: dot");
+        check("ab.png".equals(HostCoreRuntime.sanitizeScreenshotBasename("a\0\nb.png")), "i1488: ctrl stripped");
+        String longUtf8 = "\u4E2D".repeat(60); // 180 UTF-8 bytes -> truncated to 126 (42 * 3)
+        String trunc = HostCoreRuntime.sanitizeScreenshotBasename("/secret/" + longUtf8);
+        checkEq(126, trunc.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, "i1488: utf8 boundary trunc");
+
+        // Dedicated server never dispatches.
+        MockBackend dbe = new MockBackend();
+        HostCoreRuntime drt = new HostCoreRuntime(dbe, Files.createDirectories(tmp.resolve("i1488-ded")),
+            HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(drt.init(0L), "i1488: ded init");
+            dbe.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            drt.extHooksMaskRegion().storeLongRelease(0L, 1L << 33);
+            drt.syncHooksMask();
+            int before = dbe.dispatchedHooks.size();
+            checkEq(0, drt.dispatchScreenshotSaved(1, 1920, 1080, "a.png"), "i1488: ded returns 0");
+            checkEq(before, dbe.dispatchedHooks.size(), "i1488: ded skipped");
+        } finally {
+            drt.shutdown();
+        }
+
+        // Client: unsub skip, MSS1 layout, basename-only, re-entry skip, cancel stripped, mailbox restored.
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("i1488-cli")),
+            HostAbi.MC_26_4_1, true, false, false);
+        try {
+            check(rt.init(0L), "i1488: cli init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            checkEq(0, rt.dispatchScreenshotSaved(1, 1920, 1080, "a.png"), "i1488: unsub skip");
+            checkEq(before, be.dispatchedHooks.size(), "i1488: unsub no call");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 33);
+            rt.syncHooksMask();
+            checkEq(0, rt.dispatchScreenshotSaved(0, 1920, 1080, "a.png"), "i1488: id 0 skip");
+            checkEq(0, rt.dispatchScreenshotSaved(1, 0, 1080, "a.png"), "i1488: w 0 skip");
+            checkEq(0, rt.dispatchScreenshotSaved(1, 1920, -1, "a.png"), "i1488: h neg skip");
+            for (int i = 0; i < 20; i++) {
+                frame.putLong(base + (long) i * 8L, 0x7700_0000_0000_0000L | i);
+            }
+            final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 34L;
+            final boolean[] saw = { false };
+            be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+            be.onDispatch = () -> {
+                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
+                if (last != word) return;
+                saw[0] = true;
+                checkEq(HostCoreRuntime.SCREENSHOT_SAVED_MAGIC, frame.getInt(base), "i1488: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1488: ver");
+                int nl = frame.getShort(base + 6L) & 0xFFFF;
+                checkEq(23, nl, "i1488: name_len");
+                checkEq(5, frame.getInt(base + 8L), "i1488: id");
+                checkEq(1920, frame.getInt(base + 12L), "i1488: w");
+                checkEq(1080, frame.getInt(base + 16L), "i1488: h");
+                checkEq(0, frame.getInt(base + 20L), "i1488: rsv");
+                byte[] nb = new byte[nl];
+                frame.getBytes(base + 24L, nb, 0, nl);
+                check("2026-12-27_18.00.00.png".equals(new String(nb, java.nio.charset.StandardCharsets.UTF_8)), "i1488: basename only");
+                checkEq(0, frame.getByte(base + 151L), "i1488: zero padded");
+                checkEq(0x7700_0000_0000_0013L, frame.getLong(base + 152L), "i1488: past 152 B untouched");
+                checkEq(0, rt.dispatchScreenshotSaved(9, 10, 10, "re.png"), "i1488: re-entry skipped");
+            };
+            int out = rt.dispatchScreenshotSaved(5, 1920, 1080, "/home/secret/screenshots/2026-12-27_18.00.00.png");
+            be.nextDispatchRc = 0;
+            check(saw[0], "i1488: dispatched");
+            checkEq(0, out & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT), "i1488: cancel stripped");
+            for (int i = 0; i < 20; i++) {
+                checkEq(0x7700_0000_0000_0000L | i, frame.getLong(base + (long) i * 8L), "i1488: restored " + i);
+            }
+        } finally {
+            rt.shutdown();
         }
     }
 

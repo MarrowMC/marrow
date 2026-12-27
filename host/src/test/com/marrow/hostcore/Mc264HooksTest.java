@@ -10096,13 +10096,15 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 295,
-            "expected 295 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 296,
+            "expected 296 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 296,
-            "expected 296 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 297,
+            "expected 297 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 297, "expected 297 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 298, "expected 298 client target classes, got " + clientTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, false, false, false), "base client targets MapItem");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MAP_ITEM, true).size() == 2, "MapItem has 2 common hooks");
@@ -14540,6 +14542,14 @@ public final class Mc264HooksTest {
                                 && methodInvokes(srvPatched, "filterEffect", "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;")
                                     .contains(Mc264Hooks.BEACON_EFFECTS + ".isValidEffect"),
                             "dedicated server patches 26.4.1 BeaconBlockEntity.filterEffect");
+                    } else if (Mc264Hooks.CLS_SCREENSHOT.equals(internal)) {
+                        Set<String> ssInv = methodInvokes(patched, "lambda$grab$3",
+                            "(Lcom/mojang/blaze3d/platform/NativeImage;Ljava/io/File;Ljava/util/function/Consumer;)V");
+                        check(ssInv.contains(Mc264Hooks.SCREENSHOT_CLIPBOARD + ".onWriteScreenshot")
+                                && !ssInv.contains("com/mojang/blaze3d/platform/NativeImage.writeToFile"),
+                            "patched 26.4.1 Screenshot.lambda$grab$3 redirects NativeImage.writeToFile: " + ssInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 Screenshot");
                     } else if (Mc264Hooks.CLS_BEACON_SCREEN.equals(internal)) {
                         Set<String> bsInv = methodInvokes(patched, "init", "()V");
                         check(bsInv.contains(Mc264Hooks.BEACON_EFFECTS + ".redirectBeaconListGet")

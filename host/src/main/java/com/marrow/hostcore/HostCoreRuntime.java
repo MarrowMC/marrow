@@ -840,6 +840,16 @@ public final class HostCoreRuntime {
         ChatMessageScope(byte[] textUtf8) { this.textUtf8 = textUtf8; }
     }
     private static final ThreadLocal<ChatMessageScope> ACTIVE_CHAT_MESSAGE = new ThreadLocal<>();
+    /** 1-based extended hook ID for client-side {@code .ScreenshotSaved} ({@code on_screenshot_saved}, local mods only). */
+    public static final int EXT_HOOK_ID_SCREENSHOT_SAVED = 34;
+    /** Little-endian {@code "MSS1"} magic for {@code .ScreenshotSaved} mailbox payloads (152 B). */
+    public static final int SCREENSHOT_SAVED_MAGIC = 0x3153_534D;
+    /** Wire format version for {@code MSS1} mailbox payloads. */
+    public static final int SCREENSHOT_SAVED_VERSION = 1;
+    /** Maximum inline UTF-8 basename byte length inside an {@code MSS1} payload. */
+    public static final int SCREENSHOT_NAME_MAX_BYTES = 128;
+    /** Fixed byte size of one {@code MSS1} mailbox payload ({@code 24 + 128 = 152} bytes). */
+    public static final int SCREENSHOT_SAVED_BYTES = 152;
     /** Little-endian {@code "MVP1"} magic for {@code .TradePrices} mailbox payloads (32 B). */
     public static final int TRADE_PRICES_MAGIC = 0x3150_564D;
     /** Wire format version for {@code MVP1} mailbox payloads. */
@@ -11166,6 +11176,108 @@ public final class HostCoreRuntime {
             return null;
         }
         return new ChatMessageOutcome(cancelled, scope.committed);
+    }
+
+    /**
+     * Extracts a sanitized, basename-only screenshot file name (stripping any directory or drive
+     * prefix, control characters, and unpaired surrogates; rejecting {@code "."} and {@code ".."};
+     * truncating on a UTF-8 boundary to {@link #SCREENSHOT_NAME_MAX_BYTES} bytes). Never leaks an
+     * OS directory path.
+     */
+    public static String sanitizeScreenshotBasename(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        int cut = Math.max(Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\')), raw.lastIndexOf(':'));
+        String sub = cut >= 0 ? raw.substring(cut + 1) : raw;
+        if (sub.isEmpty() || ".".equals(sub) || "..".equals(sub)) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(sub.length());
+        for (int i = 0, n = sub.length(); i < n; ) {
+            char ch = sub.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < n && Character.isLowSurrogate(sub.charAt(i + 1))) {
+                    sb.append(ch).append(sub.charAt(i + 1));
+                    i += 2;
+                } else {
+                    i++;
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                i++;
+            } else {
+                if (ch >= 0x20 && ch != 0x7F && !(ch >= 0x80 && ch <= 0x9F)) {
+                    sb.append(ch);
+                }
+                i++;
+            }
+        }
+        String cleaned = sb.toString();
+        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
+            return "";
+        }
+        byte[] utf8 = cleaned.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (utf8.length <= SCREENSHOT_NAME_MAX_BYTES) {
+            return cleaned;
+        }
+        int tlen = truncateUtf8Len(utf8, SCREENSHOT_NAME_MAX_BYTES);
+        return tlen <= 0 ? "" : new String(utf8, 0, tlen, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Dispatches the non-cancellable client-side {@code .ScreenshotSaved} extended hook
+     * ({@link #EXT_HOOK_ID_SCREENSHOT_SAVED}, {@code MSS1}, 152 B) on the client render thread
+     * after Minecraft finishes saving a screenshot PNG. Sanitizes {@code fileName} to a basename
+     * only (never a directory path) and never carries pixels. The native runtime skips remote
+     * server-pushed mod slots. No-op on dedicated servers or when unsubscribed.
+     */
+    public int dispatchScreenshotSaved(int id, int width, int height, String fileName) {
+        if (dedicatedServer || shutdownDone || !initialized
+            || id == 0 || width <= 0 || height <= 0
+            || !hasActiveExtHook(EXT_HOOK_ID_SCREENSHOT_SAVED)) {
+            return 0;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_SCREENSHOT_SAVED", EXT_HOOK_ACTIVE_BIT)) {
+            return 0;
+        }
+        String basename = sanitizeScreenshotBasename(fileName);
+        byte[] nbytes = basename.isEmpty()
+            ? null
+            : basename.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int nlen = nbytes != null ? truncateUtf8Len(nbytes, SCREENSHOT_NAME_MAX_BYTES) : 0;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        final int words = SCREENSHOT_SAVED_BYTES / 8; // 19
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_SCREENSHOT_SAVED)) {
+                return 0;
+            }
+            long[] saved = new long[words];
+            for (int i = 0; i < words; i++) {
+                saved[i] = frame.getLong(base + (long) i * 8L);
+            }
+            try {
+                for (int i = 0; i < words; i++) {
+                    frame.putLong(base + (long) i * 8L, 0L);
+                }
+                frame.putInt(base, SCREENSHOT_SAVED_MAGIC);
+                frame.putShort(base + 4L, (short) SCREENSHOT_SAVED_VERSION);
+                frame.putShort(base + 6L, (short) nlen);
+                frame.putInt(base + 8L, id);
+                frame.putInt(base + 12L, width);
+                frame.putInt(base + 16L, height);
+                frame.putInt(base + 20L, 0);
+                if (nlen > 0) {
+                    frame.putBytes(base + 24L, nbytes, 0, nlen);
+                }
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_SCREENSHOT_SAVED));
+                return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
+            } finally {
+                for (int i = 0; i < words; i++) {
+                    frame.putLong(base + (long) i * 8L, saved[i]);
+                }
+            }
+        }
     }
 
     /**

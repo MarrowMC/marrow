@@ -2740,7 +2740,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_WORLD_SPAWN,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 205] = [
+        let mut_ops: [u32; 206] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2893,6 +2893,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_DEBUG_HIDE_LINES,
             SYNC_OP_OPEN_CHAT,
             SYNC_OP_SET_SCREEN_OFFSET,
+            SYNC_OP_CLIPBOARD_SET_SCREENSHOT,
             SYNC_OP_EXPLODE,
             SYNC_OP_WRITE_CHUNK_SECTION,
             SYNC_OP_SET_WORLD_SPAWN,
