@@ -1771,6 +1771,13 @@ public final class CrossLangWireTest {
         }
         checkEq(3L, seenTc, "C4 MBTC v1 both records decoded accurately");
 
+        // Cross-language MBLB v1 packed FenceShape decode (#1560).
+        byte[] fsRaw = Files.readAllBytes(ioDir.resolve("c4_mblb_fence_shape.bin"));
+        McntDefs.BlockDef[] fsBlocks = McntDefs.decodeBlocksFromMcnt(fsRaw, 0);
+        checkEq(1L, fsBlocks.length, "C4 MBLB FenceShape block count == 1");
+        McntDefs.FenceShape fsDec = fsBlocks[0].base().fenceShape();
+        check(new McntDefs.FenceShape(3, 16, 2, 15, 24).equals(fsDec), "C4 MBLB FenceShape decoded: " + fsDec);
+
         // Cross-language MBLB BLOCK_BASE_FALLING (19) and optional 24-bit RGB dust color parity.
         checkEq(McntDefs.BLOCK_BASE_FALLING, meta[35] & 0xFF, "C4 BLOCK_BASE_FALLING Blood == Java");
         checkEq(McntDefs.BLOCK_BASE_MAX, meta[36] & 0xFF, "C4 BLOCK_BASE_MAX Blood == Java");
@@ -3349,6 +3356,11 @@ public final class CrossLangWireTest {
         s.append("    assert content.ContentPackBuilder.set_tool_change(mut cb_tc, \"sb\", \"stem\", content.TOOL_CHANGE_SHOVEL, \"minecraft:dirt_path\")\n");
         s.append("    let mcnt_tc: Vec<u8> = content.ContentPackBuilder.finish(move cb_tc)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mbtc_v1.bin\", mcnt_tc.view_of())?\n");
+        s.append("    let cb_fs: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fs, \"g\", \"whistlecane_fence\", bx_def, .Fence)\n");
+        s.append("    assert content.ContentPackBuilder.set_fence_shape(mut cb_fs, \"g\", \"whistlecane_fence\", content.FenceShape { post_width: 3u8, post_height: 16u8, rail_width: 2u8, rail_height: 15u8, collision_height: 24u8 })\n");
+        s.append("    let mcnt_fs: Vec<u8> = content.ContentPackBuilder.finish(move cb_fs)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mblb_fence_shape.bin\", mcnt_fs.view_of())?\n");
         s.append("    let cb_fb: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"dust\", bx_def, content.BlockBase.falling())\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"silt\", bx_def, content.BlockBase.falling_colored(0x00DBD3A0u32))\n");

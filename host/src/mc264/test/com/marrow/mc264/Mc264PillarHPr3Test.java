@@ -591,6 +591,67 @@ public final class Mc264PillarHPr3Test {
         Mc264BeaconEffectsClient.layoutButtons(List.of(), 0, 0);
     }
 
+    private static void testFenceShapeBootstrap() {
+        var fs = new McntDefs.FenceShape(3, 16, 2, 15, 24);
+        check(fs.isValid() && !fs.isDefault() && fs.equals(McntDefs.FenceShape.unpack(fs.pack())), "i1560: pack/unpack");
+        check(!McntDefs.isValidPackedFenceShape(0L)
+            && !McntDefs.isValidPackedFenceShape(1L << 26)
+            && !McntDefs.isValidPackedFenceShape(17L)
+            && !McntDefs.isValidPackedFenceShape(33L << 20), "i1560: invalid packed rejected");
+
+        var fenceKey = net.minecraft.resources.ResourceKey.create(
+            net.minecraft.core.registries.Registries.BLOCK,
+            net.minecraft.resources.Identifier.fromNamespaceAndPath("i1560", "whistlecane_fence"));
+        var fence = new MarrowBlockBases.MarrowFenceBlock(
+            0, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(fenceKey), null, fs);
+        var fPost = fence.defaultBlockState();
+        var fShape = fPost.getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
+        var fCol = fPost.getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
+        var fOcc = fence.getOcclusionShape(fPost);
+        // 3px centered post: [6.5/16, 9.5/16].
+        check(Math.abs(fShape.min(net.minecraft.core.Direction.Axis.X) - 6.5 / 16.0) < 1e-6
+            && Math.abs(fShape.max(net.minecraft.core.Direction.Axis.X) - 9.5 / 16.0) < 1e-6
+            && Math.abs(fShape.max(net.minecraft.core.Direction.Axis.Y) - 1.0) < 1e-6, "i1560: fence 3px post outline");
+        check(Math.abs(fCol.min(net.minecraft.core.Direction.Axis.X) - 6.5 / 16.0) < 1e-6
+            && Math.abs(fCol.max(net.minecraft.core.Direction.Axis.Y) - 1.5) < 1e-6, "i1560: fence 3px post col 24px");
+        check(Math.abs(fOcc.min(net.minecraft.core.Direction.Axis.X) - 6.5 / 16.0) < 1e-6, "i1560: fence 3px post occ");
+        var fNorth = fPost.setValue(net.minecraft.world.level.block.FenceBlock.NORTH, true);
+        var fnShape = fNorth.getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
+        check(Math.abs(fnShape.min(net.minecraft.core.Direction.Axis.Z)) < 1e-6, "i1560: fence north rail reaches z=0");
+
+        // Wall with 6px post, 4px rail, 12px LOW height, 32px collision height (0 = default post_height 16).
+        var ws = new McntDefs.FenceShape(6, 0, 4, 12, 32);
+        var wallKey = net.minecraft.resources.ResourceKey.create(
+            net.minecraft.core.registries.Registries.BLOCK,
+            net.minecraft.resources.Identifier.fromNamespaceAndPath("i1560", "thin_wall"));
+        var wall = new MarrowBlockBases.MarrowWallBlock(
+            1, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(wallKey), null, ws);
+        var wPost = wall.defaultBlockState();
+        var wShape = wPost.getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
+        var wCol = wPost.getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
+        check(Math.abs(wShape.min(net.minecraft.core.Direction.Axis.X) - 5.0 / 16.0) < 1e-6
+            && Math.abs(wShape.max(net.minecraft.core.Direction.Axis.X) - 11.0 / 16.0) < 1e-6
+            && Math.abs(wShape.max(net.minecraft.core.Direction.Axis.Y) - 1.0) < 1e-6, "i1560: wall 6px post");
+        check(Math.abs(wCol.max(net.minecraft.core.Direction.Axis.Y) - 2.0) < 1e-6, "i1560: wall 32px col");
+        var wLow = wPost.setValue(net.minecraft.world.level.block.WallBlock.UP, false)
+            .setValue(net.minecraft.world.level.block.WallBlock.NORTH, net.minecraft.world.level.block.state.properties.WallSide.LOW);
+        var wlShape = wLow.getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
+        check(Math.abs(wlShape.max(net.minecraft.core.Direction.Axis.Y) - 12.0 / 16.0) < 1e-6
+            && Math.abs(wlShape.min(net.minecraft.core.Direction.Axis.X) - 6.0 / 16.0) < 1e-6, "i1560: wall LOW 4x12");
+
+        // Pane with 4px post/rail (0 = default height 16, col 16).
+        var ps = new McntDefs.FenceShape(4, 0, 4, 0, 0);
+        var paneKey = net.minecraft.resources.ResourceKey.create(
+            net.minecraft.core.registries.Registries.BLOCK,
+            net.minecraft.resources.Identifier.fromNamespaceAndPath("i1560", "thick_pane"));
+        var pane = new MarrowBlockBases.MarrowPaneBlock(
+            2, net.minecraft.world.level.block.state.BlockBehaviour.Properties.of().setId(paneKey), null, ps);
+        var pShape = pane.defaultBlockState().getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, net.minecraft.core.BlockPos.ZERO);
+        check(Math.abs(pShape.min(net.minecraft.core.Direction.Axis.X) - 6.0 / 16.0) < 1e-6
+            && Math.abs(pShape.max(net.minecraft.core.Direction.Axis.X) - 10.0 / 16.0) < 1e-6
+            && Math.abs(pShape.max(net.minecraft.core.Direction.Axis.Y) - 1.0) < 1e-6, "i1560: pane 4px");
+    }
+
     private static void testToolChangesBootstrap() {
         var diag = new com.marrow.hostcore.HostDiagRing(32, 0L);
         var defs = new com.marrow.hostcore.McntExtDir.ToolChangeDef[] {
@@ -3311,6 +3372,7 @@ public final class Mc264PillarHPr3Test {
                     nullRtDef, BlockBehaviour.Properties.of().setId(nullRtKey), null, null);
                 nullRtFence.defaultBlockState().entityInside(sl, pos, entity, noop, true);
                 check(events.isEmpty(), "i1067: null runtime is a safe no-op");
+                testFenceShapeBootstrap();
             } finally {
                 rt.shutdown();
             }

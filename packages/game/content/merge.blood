@@ -64,7 +64,7 @@ priv fn copy_block(
         } else {
             ""
         }
-        let data_u32: u32 = if be.kind == BLOCK_BASE_FALLING { be.of_off } else { 0u32 }
+        let data_u32: u32 = if be.kind == BLOCK_BASE_FALLING || block_base_supports_fence_shape(be.kind) { be.of_off } else { 0u32 }
         stage_block_base_param(mut b, seq, be.kind, be.flags, be.param, of_id, data_u32)
     }
     if view.block_extras(raw, block_idx) is .Some(ex) {

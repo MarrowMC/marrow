@@ -215,6 +215,55 @@ public final class McntDefs {
     public static final int BLOCK_BASE_FALLING_DUST_COLOR_SET = 0x01;
     /** Maximum valid 24-bit RGB dust color for {@link #BLOCK_BASE_FALLING} ({@code 0x00FFFFFF}). */
     public static final int BLOCK_BASE_DUST_COLOR_MAX = 0x00FF_FFFF;
+    /** {@code MBLB} {@code param} byte bit on {@code FENCE}/{@code WALL}/{@code PANE} indicating a packed 26-bit {@link FenceShape} at offset {@code +8}. */
+    public static final int BLOCK_BASE_FENCE_SHAPE_SET = 0x01;
+    public static final int FENCE_SHAPE_MAX_WIDTH = 16;
+    public static final int FENCE_SHAPE_MAX_HEIGHT = 24;
+    public static final int FENCE_SHAPE_MAX_COLLISION_HEIGHT = 32;
+    public static final int FENCE_SHAPE_PACKED_MASK = 0x03FF_FFFF;
+
+    /** Custom post and rail dimensions in pixels ({@code 0} = keep vanilla default) for {@code Fence}, {@code Wall}, and {@code Pane}. */
+    public record FenceShape(int postWidth, int postHeight, int railWidth, int railHeight, int collisionHeight) {
+        public boolean isValid() {
+            return postWidth >= 0 && postWidth <= FENCE_SHAPE_MAX_WIDTH
+                && postHeight >= 0 && postHeight <= FENCE_SHAPE_MAX_HEIGHT
+                && railWidth >= 0 && railWidth <= FENCE_SHAPE_MAX_WIDTH
+                && railHeight >= 0 && railHeight <= FENCE_SHAPE_MAX_HEIGHT
+                && collisionHeight >= 0 && collisionHeight <= FENCE_SHAPE_MAX_COLLISION_HEIGHT;
+        }
+        public boolean isDefault() {
+            return postWidth == 0 && postHeight == 0 && railWidth == 0 && railHeight == 0 && collisionHeight == 0;
+        }
+        public int pack() {
+            return (postWidth & 0x1F)
+                | ((postHeight & 0x1F) << 5)
+                | ((railWidth & 0x1F) << 10)
+                | ((railHeight & 0x1F) << 15)
+                | ((collisionHeight & 0x3F) << 20);
+        }
+        public static FenceShape unpack(int packed) {
+            if ((packed & ~FENCE_SHAPE_PACKED_MASK) != 0) {
+                return null;
+            }
+            FenceShape s = new FenceShape(
+                packed & 0x1F,
+                (packed >>> 5) & 0x1F,
+                (packed >>> 10) & 0x1F,
+                (packed >>> 15) & 0x1F,
+                (packed >>> 20) & 0x3F);
+            return s.isValid() ? s : null;
+        }
+    }
+
+    /** Returns {@code true} when {@code MBLB} {@code kind} supports {@link FenceShape}. */
+    public static boolean blockBaseSupportsFenceShape(int kind) {
+        return kind == BLOCK_BASE_FENCE || kind == BLOCK_BASE_WALL || kind == BLOCK_BASE_PANE;
+    }
+
+    /** Returns {@code true} when {@code raw} is a valid non-zero 26-bit packed {@link FenceShape}. */
+    public static boolean isValidPackedFenceShape(long raw) {
+        return raw > 0L && raw <= FENCE_SHAPE_PACKED_MASK && FenceShape.unpack((int) raw) != null;
+    }
     /** {@code MBLB} {@code param} byte bit on {@link #BLOCK_BASE_CHEST} enabling same-block double-chest joining. */
     public static final int BLOCK_BASE_CHEST_DOUBLE = 0x01;
     /** Bit shift inside {@code MBLB} {@code param} for the 5-bit row count ({@code 0} = default 27 slots, {@code 1..28} rows) on {@link #BLOCK_BASE_CHEST} and {@link #BLOCK_BASE_BARREL}. */
@@ -455,6 +504,9 @@ public final class McntDefs {
         }
         if (kind == BLOCK_BASE_FALLING) {
             return param == 0 || param == BLOCK_BASE_FALLING_DUST_COLOR_SET;
+        }
+        if (blockBaseSupportsFenceShape(kind)) {
+            return param == 0 || param == BLOCK_BASE_FENCE_SHAPE_SET;
         }
         if (kind == BLOCK_BASE_CHEST) {
             int allowed = BLOCK_BASE_CHEST_DOUBLE | BLOCK_BASE_CONTAINER_ROWS_MASK;
@@ -746,6 +798,14 @@ public final class McntDefs {
                 return -1;
             }
             return data & BLOCK_BASE_DUST_COLOR_MAX;
+        }
+
+        /** Returns the custom {@link FenceShape} for {@code FENCE}/{@code WALL}/{@code PANE}, or {@code null} for vanilla defaults. */
+        public FenceShape fenceShape() {
+            if (!blockBaseSupportsFenceShape(kind) || (param & BLOCK_BASE_FENCE_SHAPE_SET) == 0) {
+                return null;
+            }
+            return FenceShape.unpack(data);
         }
 
         /** Returns {@code true} when this is a {@link #BLOCK_BASE_CHEST} with {@link #BLOCK_BASE_CHEST_DOUBLE} enabled. */
@@ -1851,6 +1911,20 @@ public final class McntDefs {
                 } else if (ofOff != 0L) {
                     throw new IllegalArgumentException(
                         "MBLB falling block '" + bd.id() + "' has non-zero dust color without BLOCK_BASE_FALLING_DUST_COLOR_SET");
+                }
+            } else if (blockBaseSupportsFenceShape(kind)) {
+                if (ofLen != 0L) {
+                    throw new IllegalArgumentException("MBLB fence-shape block '" + bd.id() + "' must have zero of_len");
+                }
+                if (param == BLOCK_BASE_FENCE_SHAPE_SET) {
+                    if (!isValidPackedFenceShape(ofOff)) {
+                        throw new IllegalArgumentException(
+                            "MBLB block '" + bd.id() + "' has invalid packed FenceShape: 0x" + Long.toHexString(ofOff));
+                    }
+                    data = (int) ofOff;
+                } else if (ofOff != 0L) {
+                    throw new IllegalArgumentException(
+                        "MBLB block '" + bd.id() + "' has non-zero FenceShape without BLOCK_BASE_FENCE_SHAPE_SET");
                 }
             } else if (ofOff != 0L || ofLen != 0L) {
                 throw new IllegalArgumentException("MBLB block '" + bd.id() + "' must not specify 'of'");

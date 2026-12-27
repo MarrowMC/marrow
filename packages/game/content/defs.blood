@@ -228,6 +228,16 @@ pub const BLOCK_BASE_SIGN_COLOR_SET: u8 = 0x80u8
 pub const BLOCK_BASE_FALLING_DUST_COLOR_SET: u8 = 0x01u8
 /// Maximum valid 24-bit RGB dust color for `BlockBase.Falling` (`0x00FFFFFF`).
 pub const BLOCK_BASE_DUST_COLOR_MAX: u32 = 0x00FF_FFFFu32
+/// `MBLB` `param` byte (offset `+6`) bit on `BLOCK_BASE_FENCE`, `BLOCK_BASE_WALL`, and `BLOCK_BASE_PANE` indicating a packed 26-bit `FenceShape` at offset `+8` (`of_len == 0`).
+pub const BLOCK_BASE_FENCE_SHAPE_SET: u8 = 0x01u8
+/// Maximum `post_width` or `rail_width` in pixels for `FenceShape` (`16`).
+pub const FENCE_SHAPE_MAX_WIDTH: u8 = 16u8
+/// Maximum `post_height` or `rail_height` in pixels for `FenceShape` (`24`).
+pub const FENCE_SHAPE_MAX_HEIGHT: u8 = 24u8
+/// Maximum `collision_height` in pixels for `FenceShape` (`32`).
+pub const FENCE_SHAPE_MAX_COLLISION_HEIGHT: u8 = 32u8
+/// Bitmask of the 26 used bits in a packed `FenceShape` `u32` (bits `26..=31` must be `0`).
+pub const FENCE_SHAPE_PACKED_MASK: u32 = 0x03FF_FFFFu32
 /// `MBLB` `param` byte (offset `+6`) bit on `BLOCK_BASE_CHEST` enabling double-chest joining with adjacent blocks of the exact same `Block` and `facing`.
 pub const BLOCK_BASE_CHEST_DOUBLE: u8 = 0x01u8
 /// Bit shift inside `MBLB` `param` (offset `+6`) for the 5-bit row count (`0` = default 3 rows / 27 slots, or `1..=28` rows) on `BLOCK_BASE_CHEST` and `BLOCK_BASE_BARREL`.
@@ -1256,6 +1266,9 @@ pub fn block_base_param_valid(kind: u8, param: u8, rsv_hi: u8) -> bool {
     if kind == BLOCK_BASE_FALLING {
         return param == 0u8 || param == BLOCK_BASE_FALLING_DUST_COLOR_SET
     }
+    if block_base_supports_fence_shape(kind) {
+        return param == 0u8 || param == BLOCK_BASE_FENCE_SHAPE_SET
+    }
     if kind == BLOCK_BASE_CHEST {
         let allowed: u8 = BLOCK_BASE_CHEST_DOUBLE | BLOCK_BASE_CONTAINER_ROWS_MASK
         if (param & (0xFFu8 ^ allowed)) != 0u8 { return false }
@@ -1364,6 +1377,89 @@ pub fn BlockBaseEntry.default_text_color(entry: BlockBaseEntry) -> Option<u8> {
 pub fn BlockBaseEntry.dust_color_rgb(entry: BlockBaseEntry) -> Option<u32> {
     if entry.kind == BLOCK_BASE_FALLING && (entry.param & BLOCK_BASE_FALLING_DUST_COLOR_SET) != 0u8 {
         .Some(entry.of_off)
+    } else {
+        .None
+    }
+}
+
+/// Custom post and rail dimensions in Minecraft pixels (`1/16` block) for `BlockBase.Fence`,
+/// `BlockBase.Wall`, and `BlockBase.Pane`. Set any field to `0` to keep vanilla's default for that
+/// base kind (fence: `4/16/4/16/24`, wall: `8/16/6/14/24`, pane: `2/16/2/16/16`).
+@derive(Copy, Eq)
+pub struct FenceShape {
+    /// Center post width in pixels (`0..=16`; `0` keeps vanilla's default).
+    pub post_width: u8
+    /// Center post outline height in pixels (`0..=24`; `0` keeps vanilla's default).
+    pub post_height: u8
+    /// Connecting rail/arm width in pixels (`0..=16`; `0` keeps vanilla's default).
+    pub rail_width: u8
+    /// Connecting rail/arm outline height in pixels (`0..=24`; `0` keeps vanilla's default; for walls, the `LOW` side height while `TALL` uses `post_height`).
+    pub rail_height: u8
+    /// Post and rail collision height in pixels (`0..=32`; `0` keeps vanilla's default).
+    pub collision_height: u8
+}
+
+/// Returns `true` when `MBLB` `kind` supports `ContentPackBuilder.set_fence_shape` (`Fence`, `Wall`, or `Pane`).
+@budget(max_heap_allocs: 0)
+pub fn block_base_supports_fence_shape(kind: u8) -> bool {
+    kind == BLOCK_BASE_FENCE || kind == BLOCK_BASE_WALL || kind == BLOCK_BASE_PANE
+}
+
+/// Returns `true` when every field of `s` is within its allowed pixel range.
+@budget(max_heap_allocs: 0)
+pub fn FenceShape.is_valid(s: FenceShape) -> bool {
+    s.post_width <= FENCE_SHAPE_MAX_WIDTH
+        && s.post_height <= FENCE_SHAPE_MAX_HEIGHT
+        && s.rail_width <= FENCE_SHAPE_MAX_WIDTH
+        && s.rail_height <= FENCE_SHAPE_MAX_HEIGHT
+        && s.collision_height <= FENCE_SHAPE_MAX_COLLISION_HEIGHT
+}
+
+/// Returns `true` when every field of `s` is `0` (all vanilla defaults).
+@budget(max_heap_allocs: 0)
+pub fn FenceShape.is_default(s: FenceShape) -> bool {
+    s.post_width == 0u8 && s.post_height == 0u8
+        && s.rail_width == 0u8 && s.rail_height == 0u8
+        && s.collision_height == 0u8
+}
+
+/// Packs `s` into the 26-bit `MBLB` `of_off` word (`pw:5 | ph:5 | rw:5 | rh:5 | ch:6`).
+@budget(max_heap_allocs: 0)
+pub fn FenceShape.pack(s: FenceShape) -> u32 {
+    (s.post_width.to_u32() & 0x1Fu32)
+        | ((s.post_height.to_u32() & 0x1Fu32) << 5u32)
+        | ((s.rail_width.to_u32() & 0x1Fu32) << 10u32)
+        | ((s.rail_height.to_u32() & 0x1Fu32) << 15u32)
+        | ((s.collision_height.to_u32() & 0x3Fu32) << 20u32)
+}
+
+/// Unpacks a 26-bit `MBLB` `FenceShape` word, returning `.None` if reserved bits are set or any field is out of range.
+@budget(max_heap_allocs: 0)
+pub fn FenceShape.unpack(packed: u32) -> Option<FenceShape> {
+    if (packed & (~FENCE_SHAPE_PACKED_MASK)) != 0u32 {
+        return .None
+    }
+    let s: FenceShape = FenceShape {
+        post_width: (packed & 0x1Fu32).to_u8()
+        post_height: ((packed >> 5u32) & 0x1Fu32).to_u8()
+        rail_width: ((packed >> 10u32) & 0x1Fu32).to_u8()
+        rail_height: ((packed >> 15u32) & 0x1Fu32).to_u8()
+        collision_height: ((packed >> 20u32) & 0x3Fu32).to_u8()
+    }
+    if FenceShape.is_valid(s) { .Some(s) } else { .None }
+}
+
+/// Returns `true` when `packed` is a valid non-zero 26-bit `MBLB` `FenceShape` payload.
+@budget(max_heap_allocs: 0)
+pub fn fence_shape_packed_valid(packed: u32) -> bool {
+    packed != 0u32 && (FenceShape.unpack(packed) is .Some(_))
+}
+
+/// Returns the custom `FenceShape` for a `Fence`, `Wall`, or `Pane` `BlockBaseEntry`, or `.None` when using vanilla defaults.
+@budget(max_heap_allocs: 0)
+pub fn BlockBaseEntry.fence_shape(entry: BlockBaseEntry) -> Option<FenceShape> {
+    if block_base_supports_fence_shape(entry.kind) && (entry.param & BLOCK_BASE_FENCE_SHAPE_SET) != 0u8 {
+        FenceShape.unpack(entry.of_off)
     } else {
         .None
     }

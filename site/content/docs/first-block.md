@@ -166,6 +166,15 @@ assert pack.set_tool_change(
 )
 ```
 
+
+To give a `Fence`, `Wall`, or `Pane` base custom post and rail dimensions while keeping vanilla neighbor connections, waterlogging, leads, and collision policies, call `set_fence_shape` after setting its base (packed into the existing `MBLB` v1 record, no new `MEXT` tag or schema change; blocks without a call stay byte-identical). Dimensions are in pixels (`1/16` block), and `0` keeps vanilla's default for that base kind (fence: `4/16/4/16/24`, wall: `8/16/6/14/24` with `rail_height` for `LOW` sides and `post_height` for `TALL` sides, pane: `2/16/2/16/16`). Allowed ranges are `0..=16` for widths, `0..=24` for outline heights, and `0..=32` for `collision_height`. `Slab` keeps vanilla's `bottom`/`top`/`double` half-block shapes and is rejected by `set_fence_shape`:
+
+```blood
+assert pack.set_fence_shape("gardens", "whistlecane_fence", content.FenceShape {
+    post_width: 3u8, post_height: 16u8, rail_width: 2u8, rail_height: 15u8, collision_height: 24u8,
+})
+```
+
 ### Automatic block states, models, and `set_block_model` {#auto-models}
 
 On Minecraft `26.4.1`, the host fills in simple client JSON files that your mod does not ship (explicit files in `assets/<ns>/` always win, and `marrow check` follows the same rules):

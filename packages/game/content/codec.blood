@@ -867,6 +867,49 @@ pub fn ContentPackBuilder.set_block_base(
     ContentPackBuilder.set_block_base_flags(mut b, ns, path, base, 0u8)
 }
 
+/// Sets or clears custom post and rail dimensions (in pixels, `0` = keep vanilla default) on the
+/// most recently added `Fence`, `Wall`, or `Pane` block matching `ns:path`.
+///
+/// Packed into the existing `MBLB` v1 record (`BLOCK_BASE_FENCE_SHAPE_SET` in `param` and 26-bit
+/// `FenceShape` at offset `+8`, `of_len == 0`), keeping blocks without a custom shape
+/// byte-identical. Passing an all-zero `FenceShape` clears any prior override back to vanilla
+/// defaults. Calling `set_block_base` afterward replaces the base and clears the shape.
+///
+/// Returns `false` and leaves the builder unchanged when `ns:path` has not been added, does not
+/// currently have a `Fence`, `Wall`, or `Pane` base, or any field of `shape` is out of range
+/// (`post_width`/`rail_width` in `0..=16`, `post_height`/`rail_height` in `0..=24`,
+/// `collision_height` in `0..=32`).
+pub fn ContentPackBuilder.set_fence_shape(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    shape: FenceShape,
+) -> bool {
+    if !FenceShape.is_valid(shape) {
+        return false
+    }
+    let .Some(seq) = find_latest_block_seq(b, ns, path) else {
+        return false
+    }
+    let rem: u64 = b.block_bases.len()
+    while rem > 0u64 {
+        rem -= 1u64
+        let st: BlockBaseStaged = b.block_bases[rem]
+        if st.block_seq == seq {
+            if !block_base_supports_fence_shape(st.kind) {
+                return false
+            }
+            if FenceShape.is_default(shape) {
+                stage_block_base_param(mut b, seq, st.kind, st.flags, 0u8, "", 0u32)
+            } else {
+                stage_block_base_param(mut b, seq, st.kind, st.flags, BLOCK_BASE_FENCE_SHAPE_SET, "", FenceShape.pack(shape))
+            }
+            return true
+        }
+    }
+    false
+}
+
 /// Sets or clears the vanilla `BlockBase` and `BLOCK_BASE_FLAG_*` options on the most recently
 /// added block matching `ns:path`.
 ///
@@ -2936,6 +2979,18 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
                         } else if st.data_u32 != 0u32 {
                             return .Err(.InvalidBlockBase)
                         }
+                    } else if block_base_supports_fence_shape(st.kind) {
+                        if st.of_sid != EMPTY_STR_ID {
+                            return .Err(.InvalidBlockBase)
+                        }
+                        if st.param == BLOCK_BASE_FENCE_SHAPE_SET {
+                            if !fence_shape_packed_valid(st.data_u32) {
+                                return .Err(.InvalidBlockBase)
+                            }
+                            rec_off = st.data_u32
+                        } else if st.data_u32 != 0u32 {
+                            return .Err(.InvalidBlockBase)
+                        }
                         rec_len = 0u32
                     } else if st.of_sid != EMPTY_STR_ID || st.data_u32 != 0u32 {
                         return .Err(.InvalidBlockBase)
@@ -4949,6 +5004,17 @@ priv fn validate_mblb_body(
             }
             if param == BLOCK_BASE_FALLING_DUST_COLOR_SET {
                 if of_off > BLOCK_BASE_DUST_COLOR_MAX.to_u64() {
+                    return .Err(.InvalidBlockBase)
+                }
+            } else if of_off != 0u64 {
+                return .Err(.InvalidBlockBase)
+            }
+        } else if block_base_supports_fence_shape(kind) {
+            if of_len != 0u64 {
+                return .Err(.InvalidBlockBase)
+            }
+            if param == BLOCK_BASE_FENCE_SHAPE_SET {
+                if of_off > FENCE_SHAPE_PACKED_MASK.to_u64() || !fence_shape_packed_valid(of_off.to_u32()) {
                     return .Err(.InvalidBlockBase)
                 }
             } else if of_off != 0u64 {

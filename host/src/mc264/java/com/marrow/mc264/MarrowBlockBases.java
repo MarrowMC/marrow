@@ -601,12 +601,12 @@ public final class MarrowBlockBases {
                 yield new MarrowStairBlock(defId, stairBaseState, props, runtime);
             }
             case McntDefs.BLOCK_BASE_SLAB -> new MarrowSlabBlock(defId, props, runtime);
-            case McntDefs.BLOCK_BASE_WALL -> new MarrowWallBlock(defId, props, runtime);
-            case McntDefs.BLOCK_BASE_FENCE -> new MarrowFenceBlock(defId, props, runtime);
+            case McntDefs.BLOCK_BASE_WALL -> new MarrowWallBlock(defId, props, runtime, bd.base().fenceShape());
+            case McntDefs.BLOCK_BASE_FENCE -> new MarrowFenceBlock(defId, props, runtime, bd.base().fenceShape());
             case McntDefs.BLOCK_BASE_FENCE_GATE ->
                 new MarrowFenceGateBlock(
                     defId, woodTypeFor(bd, openSounds, runtime), props, runtime, soundOverride);
-            case McntDefs.BLOCK_BASE_PANE -> new MarrowPaneBlock(defId, props, runtime);
+            case McntDefs.BLOCK_BASE_PANE -> new MarrowPaneBlock(defId, props, runtime, bd.base().fenceShape());
             case McntDefs.BLOCK_BASE_DOOR ->
                 new MarrowDoorBlock(
                     defId, blockSetTypeFor(bd, openSounds, runtime), props, runtime, soundOverride);
@@ -1693,13 +1693,53 @@ public final class MarrowBlockBases {
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
         private volatile int lightConfig;
+        private final java.util.function.Function<BlockState, VoxelShape> customShapes;
+        private final java.util.function.Function<BlockState, VoxelShape> customCollisionShapes;
         MarrowWallBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            this(defId, props, runtime, null);
+        }
+        MarrowWallBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime, McntDefs.FenceShape fs) {
             super(props); this.defId = defId; this.runtime = runtime;
+            if (fs != null && !fs.isDefault()) {
+                double pw = fs.postWidth() > 0 ? fs.postWidth() : 8.0;
+                double ph = fs.postHeight() > 0 ? fs.postHeight() : 16.0;
+                double rw = fs.railWidth() > 0 ? fs.railWidth() : 6.0;
+                double rh = fs.railHeight() > 0 ? fs.railHeight() : 14.0;
+                double ch = fs.collisionHeight() > 0 ? fs.collisionHeight() : 24.0;
+                this.customShapes = buildWallShapes(pw, ph, rw, rh);
+                this.customCollisionShapes = buildWallShapes(pw, ch, rw, ch);
+            } else {
+                this.customShapes = null;
+                this.customCollisionShapes = null;
+            }
+        }
+        private java.util.function.Function<BlockState, VoxelShape> buildWallShapes(
+            double postW, double topH, double railW, double lowH
+        ) {
+            VoxelShape post = Block.column(postW, 0.0, topH);
+            double zMax = 8.0 + railW * 0.5;
+            java.util.Map<Direction, VoxelShape> low = Shapes.rotateHorizontal(Block.boxZ(railW, 0.0, lowH, 0.0, zMax));
+            java.util.Map<Direction, VoxelShape> tall = Shapes.rotateHorizontal(Block.boxZ(railW, 0.0, topH, 0.0, zMax));
+            return this.getShapeForEachState(st -> {
+                VoxelShape acc = st.getValue(WallBlock.UP) ? post : Shapes.empty();
+                for (var e : WallBlock.PROPERTY_BY_DIRECTION.entrySet()) {
+                    acc = switch (st.getValue(e.getValue())) {
+                        case NONE -> acc;
+                        case LOW -> Shapes.or(acc, low.get(e.getKey()));
+                        case TALL -> Shapes.or(acc, tall.get(e.getKey()));
+                    };
+                }
+                return acc;
+            }, WallBlock.WATERLOGGED);
         }
         @Override public int defId() { return defId; }
         @Override public int wireDefId() { return defId + 1; }
+        @Override protected VoxelShape getShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return customShapes != null ? customShapes.apply(s) : super.getShape(s, l, p, ctx);
+        }
         @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
-            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+            VoxelShape base = customCollisionShapes != null ? customCollisionShapes.apply(s) : super.getCollisionShape(s, l, p, ctx);
+            return applyCollisionPolicy(this, l, p, ctx, base);
         }
         @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
             return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
@@ -1749,13 +1789,43 @@ public final class MarrowBlockBases {
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
         private volatile int lightConfig;
+        private final java.util.function.Function<BlockState, VoxelShape> customShapes;
+        private final java.util.function.Function<BlockState, VoxelShape> customCollisionShapes;
+        private final java.util.function.Function<BlockState, VoxelShape> customOcclusionShapes;
         MarrowFenceBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            this(defId, props, runtime, null);
+        }
+        MarrowFenceBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime, McntDefs.FenceShape fs) {
             super(props); this.defId = defId; this.runtime = runtime;
+            if (fs != null && !fs.isDefault()) {
+                float pw = fs.postWidth() > 0 ? fs.postWidth() : 4.0f;
+                float ph = fs.postHeight() > 0 ? fs.postHeight() : 16.0f;
+                float rw = fs.railWidth() > 0 ? fs.railWidth() : 4.0f;
+                float rh = fs.railHeight() > 0 ? fs.railHeight() : 16.0f;
+                float ch = fs.collisionHeight() > 0 ? fs.collisionHeight() : 24.0f;
+                float occRw = fs.railWidth() > 0 ? fs.railWidth() : 2.0f;
+                float occTop = fs.railHeight() > 0 ? fs.railHeight() : 15.0f;
+                float occBot = Math.min(6.0f, occTop);
+                this.customShapes = this.makeShapes(pw, ph, rw, 0.0f, rh);
+                this.customCollisionShapes = this.makeShapes(pw, ch, rw, 0.0f, ch);
+                this.customOcclusionShapes = this.makeShapes(pw, ph, occRw, occBot, occTop);
+            } else {
+                this.customShapes = null;
+                this.customCollisionShapes = null;
+                this.customOcclusionShapes = null;
+            }
         }
         @Override public int defId() { return defId; }
         @Override public int wireDefId() { return defId + 1; }
+        @Override protected VoxelShape getShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return customShapes != null ? customShapes.apply(s) : super.getShape(s, l, p, ctx);
+        }
+        @Override protected VoxelShape getOcclusionShape(BlockState s) {
+            return customOcclusionShapes != null ? customOcclusionShapes.apply(s) : super.getOcclusionShape(s);
+        }
         @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
-            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+            VoxelShape base = customCollisionShapes != null ? customCollisionShapes.apply(s) : super.getCollisionShape(s, l, p, ctx);
+            return applyCollisionPolicy(this, l, p, ctx, base);
         }
         @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
             return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
@@ -1866,13 +1936,34 @@ public final class MarrowBlockBases {
         private volatile long blockHash;
         private volatile boolean entityInsideEvent;
         private volatile int lightConfig;
+        private final java.util.function.Function<BlockState, VoxelShape> customShapes;
+        private final java.util.function.Function<BlockState, VoxelShape> customCollisionShapes;
         MarrowPaneBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            this(defId, props, runtime, null);
+        }
+        MarrowPaneBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime, McntDefs.FenceShape fs) {
             super(props); this.defId = defId; this.runtime = runtime;
+            if (fs != null && !fs.isDefault()) {
+                float pw = fs.postWidth() > 0 ? fs.postWidth() : 2.0f;
+                float ph = fs.postHeight() > 0 ? fs.postHeight() : 16.0f;
+                float rw = fs.railWidth() > 0 ? fs.railWidth() : 2.0f;
+                float rh = fs.railHeight() > 0 ? fs.railHeight() : 16.0f;
+                float ch = fs.collisionHeight() > 0 ? fs.collisionHeight() : 16.0f;
+                this.customShapes = this.makeShapes(pw, ph, rw, 0.0f, rh);
+                this.customCollisionShapes = this.makeShapes(pw, ch, rw, 0.0f, ch);
+            } else {
+                this.customShapes = null;
+                this.customCollisionShapes = null;
+            }
         }
         @Override public int defId() { return defId; }
         @Override public int wireDefId() { return defId + 1; }
+        @Override protected VoxelShape getShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return customShapes != null ? customShapes.apply(s) : super.getShape(s, l, p, ctx);
+        }
         @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
-            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+            VoxelShape base = customCollisionShapes != null ? customCollisionShapes.apply(s) : super.getCollisionShape(s, l, p, ctx);
+            return applyCollisionPolicy(this, l, p, ctx, base);
         }
         @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
             return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);

@@ -1042,3 +1042,69 @@ test "MBLB sized BLOCK_BASE_CHEST and BLOCK_BASE_BARREL round-trip, validation, 
     }
     assert checked_barrel
 }
+
+test "MBLB set_fence_shape round-trip, validation, clear, and merge" {
+    assert BLOCK_BASE_FENCE_SHAPE_SET == 0x01u8
+    assert FENCE_SHAPE_MAX_WIDTH == 16u8 && FENCE_SHAPE_MAX_HEIGHT == 24u8 && FENCE_SHAPE_MAX_COLLISION_HEIGHT == 32u8
+    assert block_base_supports_fence_shape(BLOCK_BASE_FENCE)
+    assert block_base_supports_fence_shape(BLOCK_BASE_WALL)
+    assert block_base_supports_fence_shape(BLOCK_BASE_PANE)
+    assert !block_base_supports_fence_shape(BLOCK_BASE_SLAB)
+    assert !block_base_supports_fence_shape(BLOCK_BASE_NONE)
+
+    let fs: FenceShape = FenceShape { post_width: 3u8, post_height: 16u8, rail_width: 2u8, rail_height: 15u8, collision_height: 24u8 }
+    let packed: u32 = FenceShape.pack(fs)
+    assert fence_shape_packed_valid(packed)
+    assert FenceShape.unpack(packed) == .Some(fs)
+    assert !fence_shape_packed_valid(0u32)
+    assert !fence_shape_packed_valid(packed | (1u32 << 26u32))
+    assert !fence_shape_packed_valid(17u32) // post_width 17
+    assert !fence_shape_packed_valid(25u32 << 5u32) // post_height 25
+    assert !fence_shape_packed_valid(33u32 << 20u32) // collision_height 33
+
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_block("g", "plain", blk)
+    b.add_block_with_base("g", "slab", blk, .Slab)
+    b.add_block_with_base("g", "fence", blk, .Fence)
+    b.add_block_with_base("g", "wall", blk, .Wall)
+    b.add_block_with_base("g", "pane", blk, .Pane)
+    b.add_block_with_base("g", "cleared", blk, .Fence)
+
+    assert !b.set_fence_shape("g", "missing", fs)
+    assert !b.set_fence_shape("g", "plain", fs)
+    assert !b.set_fence_shape("g", "slab", fs)
+    assert !b.set_fence_shape("g", "fence", FenceShape { post_width: 17u8, post_height: 0u8, rail_width: 0u8, rail_height: 0u8, collision_height: 0u8 })
+    assert !b.set_fence_shape("g", "fence", FenceShape { post_width: 0u8, post_height: 25u8, rail_width: 0u8, rail_height: 0u8, collision_height: 0u8 })
+    assert !b.set_fence_shape("g", "fence", FenceShape { post_width: 0u8, post_height: 0u8, rail_width: 17u8, rail_height: 0u8, collision_height: 0u8 })
+    assert !b.set_fence_shape("g", "fence", FenceShape { post_width: 0u8, post_height: 0u8, rail_width: 0u8, rail_height: 25u8, collision_height: 0u8 })
+    assert !b.set_fence_shape("g", "fence", FenceShape { post_width: 0u8, post_height: 0u8, rail_width: 0u8, rail_height: 0u8, collision_height: 33u8 })
+
+    let ws: FenceShape = FenceShape { post_width: 6u8, post_height: 0u8, rail_width: 4u8, rail_height: 12u8, collision_height: 32u8 }
+    let ps: FenceShape = FenceShape { post_width: 1u8, post_height: 0u8, rail_width: 1u8, rail_height: 0u8, collision_height: 0u8 }
+    let zero: FenceShape = FenceShape { post_width: 0u8, post_height: 0u8, rail_width: 0u8, rail_height: 0u8, collision_height: 0u8 }
+    assert b.set_fence_shape("g", "fence", fs)
+    assert b.set_fence_shape("g", "wall", ws)
+    assert b.set_fence_shape("g", "pane", ps)
+    assert b.set_fence_shape("g", "cleared", fs)
+    assert b.set_fence_shape("g", "cleared", zero)
+
+    let .Ok { value: raw } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let .Ok { value: canon } = validate_data_only_mcnt(raw.view_of(), ["g"], true, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), raw.view_of())
+
+    let .Some(ef) = find_block_base_by_hash(raw.view_of(), id_hash("g", "fence")) else { assert false; return }
+    assert BlockBaseEntry.fence_shape(ef) == .Some(fs)
+    let .Some(ew) = find_block_base_by_hash(raw.view_of(), id_hash("g", "wall")) else { assert false; return }
+    assert BlockBaseEntry.fence_shape(ew) == .Some(ws)
+    let .Some(ep) = find_block_base_by_hash(raw.view_of(), id_hash("g", "pane")) else { assert false; return }
+    assert BlockBaseEntry.fence_shape(ep) == .Some(ps)
+    let .Some(ec) = find_block_base_by_hash(raw.view_of(), id_hash("g", "cleared")) else { assert false; return }
+    assert ec.param == 0u8 && ec.of_off == 0u32 && BlockBaseEntry.fence_shape(ec).is_none()
+
+    // Merge preserves packed FenceShape.
+    let .Ok { value: merged } = merge_content_packs_strict([raw]) else { assert false; return }
+    let .Some(emf) = find_block_base_by_hash(merged.view_of(), id_hash("g", "fence")) else { assert false; return }
+    assert BlockBaseEntry.fence_shape(emf) == .Some(fs)
+}
