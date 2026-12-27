@@ -368,6 +368,12 @@ pub fn sim_entity_effect_ex_locked(
     }
     let eid: u64 = sim_resolve_entity_locked(st, ai.EntityId { bits: entity_id }).bits
     if eid == 0u64 { return false }
+    let replace_shorter: bool = (flags & EFFECT_APPLY_REPLACE_SHORTER) != 0u8
+    let active_changed: bool = if find_player_idx_by_entity(st, eid) is .Some(pi) {
+        sim_apply_player_active_effect_locked(mut st, pi, effect_hash, duration_ticks, amplifier, replace_shorter)
+    } else {
+        false
+    }
     let i: u64 = 0u64
     while i < st.entity_combat.entity_effects_ex.len() {
         let cur: SimEntityEffectEx = st.entity_combat.entity_effects_ex[i]
@@ -380,7 +386,7 @@ pub fn sim_entity_effect_ex_locked(
                 let _: Option<SimEntityEffectEx> = try { .Some(st.entity_combat.entity_effects_ex.pop()?) } catch { std.NotFound { .. } => .None }
                 return true
             }
-            if cur.duration_ticks > duration_ticks && (flags & EFFECT_APPLY_REPLACE_SHORTER) == 0u8 && amplifier <= cur.amplifier {
+            if cur.duration_ticks > duration_ticks && !replace_shorter && amplifier <= cur.amplifier {
                 return true
             }
             st.entity_combat.entity_effects_ex[i] = SimEntityEffectEx { entity_id: eid, effect_hash, duration_ticks, amplifier, flags }
@@ -389,7 +395,7 @@ pub fn sim_entity_effect_ex_locked(
         i += 1u64
     }
     if duration_ticks <= 0i32 {
-        return false
+        return active_changed
     }
     st.entity_combat.entity_effects_ex.push(SimEntityEffectEx { entity_id: eid, effect_hash, duration_ticks, amplifier, flags })
     true

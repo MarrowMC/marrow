@@ -4533,6 +4533,104 @@ pub fn sim_set_player_effects(
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn find_player_idx_by_entity(st: SimState, entity_bits: u64) -> Option<u64> {
+    if entity_bits == 0u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < st.players.len() {
+        if st.players[i].entity_id.bits == entity_bits {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+// Applies (`duration_ticks > 0`) or removes (`duration_ticks <= 0`) one `ActiveEffect` in `list`,
+// matching live `Mc264EntityCombat.applyEffectSync` and vanilla `MobEffectInstance.update`
+// (preserving order on removal and capping at `PLAYER_MAX_EFFECTS`). Returns `true` when modified.
+priv fn sim_upsert_active_effect_vec(
+    mut list: Vec<ActiveEffect>,
+    effect_hash: u64,
+    duration_ticks: i32,
+    amplifier: u8,
+    replace_shorter: bool,
+) -> bool {
+    if effect_hash == 0u64 {
+        return false
+    }
+    let amp: u32 = amplifier.to_u32()
+    let i: u64 = 0u64
+    while i < list.len() {
+        let cur: ActiveEffect = list[i]
+        if cur.effect_hash == effect_hash {
+            if duration_ticks <= 0i32 {
+                let j: u64 = i
+                let last: u64 = list.len() - 1u64
+                while j < last {
+                    list[j] = list[j + 1u64]
+                    j += 1u64
+                }
+                let _: Option<ActiveEffect> = try { .Some(list.pop()?) } catch { std.NotFound { .. } => .None }
+                return true
+            }
+            let cur_inf: bool = cur.duration_ticks == -1i32
+            let cur_longer: bool = cur_inf || cur.duration_ticks > duration_ticks
+            if (replace_shorter && cur_longer) || amp > cur.amplifier {
+                list[i] = ActiveEffect { effect_hash, amplifier: amp, duration_ticks }
+                return true
+            }
+            if amp == cur.amplifier && !cur_inf && duration_ticks > cur.duration_ticks {
+                list[i] = ActiveEffect { effect_hash, amplifier: amp, duration_ticks }
+                return true
+            }
+            return false
+        }
+        i += 1u64
+    }
+    if duration_ticks <= 0i32 || list.len() >= PLAYER_MAX_EFFECTS.to_u64() {
+        return false
+    }
+    list.push(ActiveEffect { effect_hash, amplifier: amp, duration_ticks })
+    true
+}
+
+// Updates `st.players[player_idx].active_effects` (and `st.local_player_effects` when the player is
+// `LOCAL_PLAYER_ID`, matching `sim_set_player_effects` and `sim_player_effects_locked`).
+priv fn sim_apply_player_active_effect_locked(
+    mut st: SimState,
+    player_idx: u64,
+    effect_hash: u64,
+    duration_ticks: i32,
+    amplifier: u8,
+    replace_shorter: bool,
+) -> bool {
+    if player_idx >= st.players.len() {
+        return false
+    }
+    let changed: bool = sim_upsert_active_effect_vec(
+        mut st.players[player_idx].active_effects,
+        effect_hash,
+        duration_ticks,
+        amplifier,
+        replace_shorter,
+    )
+    let local_changed: bool = if st.players[player_idx].id == LOCAL_PLAYER_ID {
+        sim_upsert_active_effect_vec(
+            mut st.local_player_effects,
+            effect_hash,
+            duration_ticks,
+            amplifier,
+            replace_shorter,
+        )
+    } else {
+        false
+    }
+    changed || local_changed
+}
+
 /// Most deeds that `SimHost` keeps before `WorldWrite.act` answers `.Full`.
 pub const SIM_MAX_ACTS: u64 = 1024u64
 

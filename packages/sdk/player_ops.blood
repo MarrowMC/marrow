@@ -1101,11 +1101,13 @@ pub fn sim_player_clear_effects_locked(mut st: SimState, player_id: u32) -> bool
         st.local_player_effects.clear()
     }
     let eid_bits: u64 = player_id.to_u64()
+    let backing_bits: u64 = 0u64
     if find_player_idx(st, player_id) is .Some(pi) {
         st.players[pi].active_effects.clear()
         st.players[pi].effects = combat.EffectMap.new()
         if !ai.EntityId.is_null(st.players[pi].entity_id) {
             eid_bits = st.players[pi].entity_id.bits
+            backing_bits = eid_bits
         }
     }
     let kept: Vec<SimPlayerEffect> = Vec.new<SimPlayerEffect>()
@@ -1118,6 +1120,18 @@ pub fn sim_player_clear_effects_locked(mut st: SimState, player_id: u32) -> bool
         i += 1u64
     }
     st.player_effects = move kept
+    if backing_bits != 0u64 {
+        let kept_ex: Vec<SimEntityEffectEx> = Vec.new<SimEntityEffectEx>()
+        let j: u64 = 0u64
+        while j < st.entity_combat.entity_effects_ex.len() {
+            let ee: SimEntityEffectEx = st.entity_combat.entity_effects_ex[j]
+            if ee.entity_id != backing_bits {
+                kept_ex.push(ee)
+            }
+            j += 1u64
+        }
+        st.entity_combat.entity_effects_ex = move kept_ex
+    }
     true
 }
 

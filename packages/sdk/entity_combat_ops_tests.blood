@@ -559,3 +559,166 @@ test "issue_901_anvil_eval_veto_validation_and_sim_host_parity" {
 
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_1267_sim_host_player_effects_reflect_entity_effect_ex_and_player_effect" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let p1_back: ai.EntityId = sim_add_player(s, 1u32, 0i32, pos)
+    let p2_back: ai.EntityId = sim_add_player(s, 2u32, 0i32, pos)
+    let p1_live: ai.EntityId = player_entity(1u32)
+    let mob: ai.EntityId = std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
+        sim_spawn_entity_locked(mut st, 1u32, 0i32, 2.0f64, 64.0f64, 0.0f64, 0.3f32, 1.8f32, 20.0f32)
+    })
+
+    let regen: u64 = std.hash.xxh64("minecraft:regeneration", 0u64)
+    let speed: u64 = std.hash.xxh64("minecraft:speed", 0u64)
+    let poison: u64 = std.hash.xxh64("minecraft:poison", 0u64)
+    let night: u64 = std.hash.xxh64("minecraft:night_vision", 0u64)
+    let vis_flags: u8 = EFFECT_APPLY_AMBIENT | EFFECT_APPLY_SHOW_PARTICLES | EFFECT_APPLY_SHOW_ICON
+    let out: [ActiveEffect; 8] = [active_effect_empty(); 8]
+
+    // 1. Exact #1267 repro: entity_effect_ex via player_entity(1) shows up in WorldRead.player_effects(1).
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_effect_ex(p1_live.bits, regen, 100i32, 0u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64] == ActiveEffect { effect_hash: regen, amplifier: 0u32, duration_ticks: 100i32 }
+        // Does not leak into another player or LOCAL_PLAYER_ID.
+        assert WorldRead.player_effects(2u32, mut out) == 0u32
+        assert WorldRead.player_effects(LOCAL_PLAYER_ID, mut out) == 0u32
+
+        // 2. Update/replace rules across player_entity(1) and sim_add_player backing handle.
+        // Equal amp, longer duration extends (single entry, preserves visibility flags in entity_effects_ex).
+        assert WorldWrite.entity_effect_ex(p1_back.bits, regen, 200i32, 0u8, vis_flags)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64] == ActiveEffect { effect_hash: regen, amplifier: 0u32, duration_ticks: 200i32 }
+        // Equal amp, shorter duration without REPLACE_SHORTER keeps 200.
+        assert WorldWrite.entity_effect_ex(p1_live.bits, regen, 50i32, 0u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64].duration_ticks == 200i32
+        // Equal amp, shorter duration with REPLACE_SHORTER replaces with 50.
+        assert WorldWrite.entity_effect_ex(p1_live.bits, regen, 50i32, 0u8, EFFECT_APPLY_REPLACE_SHORTER | EFFECT_APPLY_SHOW_ICON)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64] == ActiveEffect { effect_hash: regen, amplifier: 0u32, duration_ticks: 50i32 }
+        // Higher amp, shorter duration overrides.
+        assert WorldWrite.entity_effect_ex(p1_back.bits, regen, 30i32, 2u8, EFFECT_APPLY_AMBIENT)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64] == ActiveEffect { effect_hash: regen, amplifier: 2u32, duration_ticks: 30i32 }
+        // Lower amp, longer duration keeps the stronger active effect (matches MobEffectInstance.update).
+        assert WorldWrite.entity_effect_ex(p1_live.bits, regen, 500i32, 1u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64] == ActiveEffect { effect_hash: regen, amplifier: 2u32, duration_ticks: 30i32 }
+
+        // 3. Invalid inputs (zero entity, zero hash, unknown flag, unknown player) do not mutate.
+        assert !WorldWrite.entity_effect_ex(0u64, speed, 100i32, 0u8, 0u8)
+        assert !WorldWrite.entity_effect_ex(p1_live.bits, 0u64, 100i32, 0u8, 0u8)
+        assert !WorldWrite.entity_effect_ex(p1_live.bits, speed, 100i32, 0u8, 0x80u8)
+        assert !WorldWrite.player_effect(0u64, speed, 100i32, 0u8, false, true)
+        assert !WorldWrite.player_effect(p1_live.bits, 0u64, 100i32, 0u8, false, true)
+        assert !WorldWrite.player_effect(player_entity(999u32).bits, speed, 100i32, 0u8, false, true)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+
+        // 4. Non-player entities (spawned mob and raw non-player id) never pollute player_effects.
+        assert WorldWrite.entity_effect_ex(mob.bits, poison, 300i32, 0u8, vis_flags)
+        assert WorldWrite.entity_effect_ex(1u64, poison, 300i32, 0u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert WorldRead.player_effects(2u32, mut out) == 0u32
+
+        // 5. WorldWrite.player_effect updates player_effects and keeps sim_player_effect_get intact.
+        assert WorldWrite.player_effect(p1_live.bits, speed, 120i32, 0u8, true, false)
+        assert WorldWrite.player_effect(p1_back.bits, speed, 240i32, 0u8, false, true)
+        assert WorldWrite.player_effect(1u64, speed, 60i32, 0u8, false, true)
+        assert WorldRead.player_effects(1u32, mut out) == 2u32
+        assert out[0u64].effect_hash == regen
+        assert out[1u64] == ActiveEffect { effect_hash: speed, amplifier: 0u32, duration_ticks: 240i32 }
+        assert WorldWrite.player_effect(p1_live.bits, speed, 80i32, 1u8, false, true)
+        assert WorldRead.player_effects(1u32, mut out) == 2u32
+        assert out[1u64] == ActiveEffect { effect_hash: speed, amplifier: 1u32, duration_ticks: 80i32 }
+        let .Some(sp_rec) = sim_player_effect_get(s, p1_back.bits, speed) else { assert false; return }
+        assert sp_rec.duration_ticks == 80i32 && sp_rec.amplifier == 1u8 && sp_rec.show_particles
+
+        // 6. Removal with duration == 0 and duration == -1 (matches live Mc264EntityCombat.applyEffectSync),
+        //    preserving order and supporting cross-op removal.
+        assert WorldWrite.entity_effect_ex(p1_back.bits, regen, 0i32, 0u8, 0u8)
+        assert !WorldWrite.entity_effect_ex(p1_live.bits, regen, 0i32, 0u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64].effect_hash == speed
+        // Remove player_effect-applied speed via entity_effect_ex with duration == -1.
+        assert WorldWrite.entity_effect_ex(p1_live.bits, speed, -1i32, 0u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut out) == 0u32
+        // Apply via entity_effect_ex, remove via player_effect, then re-apply shorter via entity_effect_ex.
+        assert WorldWrite.entity_effect_ex(p1_live.bits, night, 400i32, 0u8, EFFECT_APPLY_SHOW_ICON)
+        assert WorldWrite.player_effect(p1_back.bits, night, 0i32, 0u8, false, false)
+        assert WorldRead.player_effects(1u32, mut out) == 0u32
+        assert WorldWrite.entity_effect_ex(p1_live.bits, night, 100i32, 0u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64] == ActiveEffect { effect_hash: night, amplifier: 0u32, duration_ticks: 100i32 }
+    }
+
+    // 7. Seeded infinite (-1) effect via sim_set_player_effects: kept unless REPLACE_SHORTER, removable by <= 0.
+    sim_set_player_effects(s, 1u32, [ActiveEffect { effect_hash: regen, amplifier: 0u32, duration_ticks: -1i32 }])
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_effect_ex(p1_live.bits, regen, 100i32, 0u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64].duration_ticks == -1i32
+        assert WorldWrite.entity_effect_ex(p1_live.bits, regen, 100i32, 0u8, EFFECT_APPLY_REPLACE_SHORTER)
+        assert WorldRead.player_effects(1u32, mut out) == 1u32
+        assert out[0u64].duration_ticks == 100i32
+    }
+    sim_set_player_effects(s, 2u32, [ActiveEffect { effect_hash: poison, amplifier: 1u32, duration_ticks: -1i32 }])
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_effect_ex(p2_back.bits, poison, 0i32, 0u8, 0u8)
+        assert WorldRead.player_effects(2u32, mut out) == 0u32
+        assert !WorldWrite.entity_effect_ex(p2_back.bits, poison, 0i32, 0u8, 0u8)
+
+        // 8. player_clear_effects clears active_effects, player_effects, and entity_effects_ex for p1 only.
+        assert WorldWrite.entity_effect_ex(p2_back.bits, speed, 90i32, 0u8, vis_flags)
+        assert WorldWrite.player_clear_effects(1u32)
+        assert WorldRead.player_effects(1u32, mut out) == 0u32
+        assert WorldRead.player_effects(2u32, mut out) == 1u32
+    }
+    let rec_ok: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let has_p1: bool = false
+        let has_p2_flags: bool = false
+        let has_mob: bool = false
+        let i: u64 = 0u64
+        while i < st.entity_combat.entity_effects_ex.len() {
+            let ee: SimEntityEffectEx = st.entity_combat.entity_effects_ex[i]
+            if ee.entity_id == p1_back.bits { has_p1 = true }
+            if ee.entity_id == p2_back.bits && ee.effect_hash == speed && ee.flags == vis_flags { has_p2_flags = true }
+            if ee.entity_id == mob.bits && ee.effect_hash == poison { has_mob = true }
+            i += 1u64
+        }
+        !has_p1 && has_p2_flags && has_mob
+    })
+    assert rec_ok
+
+    // 9. LOCAL_PLAYER_ID (0) backing handle keeps local_player_effects and players[i].active_effects aligned.
+    let p0_back: ai.EntityId = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, pos)
+    sim_set_player_effects(s, LOCAL_PLAYER_ID, [ActiveEffect { effect_hash: speed, amplifier: 0u32, duration_ticks: 200i32 }])
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_effect_ex(p0_back.bits, regen, 100i32, 0u8, EFFECT_APPLY_SHOW_ICON)
+        assert WorldRead.player_effects(LOCAL_PLAYER_ID, mut out) == 2u32
+        assert WorldWrite.player_effect(p0_back.bits, speed, 0i32, 0u8, false, false)
+        assert WorldRead.player_effects(LOCAL_PLAYER_ID, mut out) == 1u32
+        assert out[0u64] == ActiveEffect { effect_hash: regen, amplifier: 0u32, duration_ticks: 100i32 }
+        assert WorldWrite.entity_effect_ex(p0_back.bits, regen, 0i32, 0u8, 0u8)
+        assert WorldRead.player_effects(LOCAL_PLAYER_ID, mut out) == 0u32
+    }
+
+    // 10. PLAYER_MAX_EFFECTS (64) cap is honored while existing entries can still update/remove.
+    provide { SimHost(s) } {
+        let k: u64 = 1u64
+        while k <= 70u64 {
+            assert WorldWrite.entity_effect_ex(p1_live.bits, 0xE000u64 + k, 100i32, 0u8, 0u8)
+            k += 1u64
+        }
+        let big: [ActiveEffect; 64] = [active_effect_empty(); 64]
+        assert WorldRead.player_effects(1u32, mut big) == PLAYER_MAX_EFFECTS
+        assert WorldWrite.entity_effect_ex(p1_live.bits, 0xE001u64, 250i32, 1u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut big) == PLAYER_MAX_EFFECTS
+        assert big[0u64] == ActiveEffect { effect_hash: 0xE001u64, amplifier: 1u32, duration_ticks: 250i32 }
+        assert WorldWrite.entity_effect_ex(p1_live.bits, 0xE001u64, 0i32, 0u8, 0u8)
+        assert WorldRead.player_effects(1u32, mut big) == PLAYER_MAX_EFFECTS - 1u32
+    }
+}
