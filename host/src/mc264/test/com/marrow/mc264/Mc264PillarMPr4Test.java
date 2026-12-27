@@ -171,6 +171,13 @@ public final class Mc264PillarMPr4Test {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SHULKER, true), "server targets Shulker");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_THROWN_ENDERPEARL, true), "server targets ThrownEnderpearl");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TELEPORT_RANDOMLY_EFFECT, true), "server targets TeleportRandomlyConsumeEffect");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENDERMAN, true).size() == 1, "Enderman has 1 teleport hook");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SHULKER, true).size() == 2, "Shulker has 2 teleport hooks");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_THROWN_ENDERPEARL, true).size() == 1, "ThrownEnderpearl has 1 hook");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TELEPORT_RANDOMLY_EFFECT, true).size() == 2, "TeleportRandomlyConsumeEffect has 2 hooks");
+        check(!Mc264PlayerOps.shouldPreventEndermanTeleport(null, 1.0, 64.0, 1.0), "null enderman not cancelled");
+        check(!Mc264PlayerOps.shouldCancelEntityTeleport(null, 0, 1.0, 64.0, 1.0), "null entity not cancelled");
+        check(!Mc264PlayerOps.shouldPreventEnderPearlHit(null), "null pearl not cancelled");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SKULL_BLOCK_RENDERER, true), "server skips SkullBlockRenderer");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SKULL_BLOCK_RENDERER, false), "client targets SkullBlockRenderer");
 

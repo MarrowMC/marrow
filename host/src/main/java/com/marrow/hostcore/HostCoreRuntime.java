@@ -888,6 +888,26 @@ public final class HostCoreRuntime {
     public static final int CHAT_LINE_ADDED_BYTES = 24;
     /** 1-based extended hook ID for server-side non-cancellable {@code .Advancement} ({@code on_advancement}). */
     public static final int EXT_HOOK_ID_ADVANCEMENT = 39;
+    /** 1-based extended hook ID for server-side cancellable {@code .EntityTeleport} ({@code on_entity_teleport}). */
+    public static final int EXT_HOOK_ID_ENTITY_TELEPORT = 40;
+    /** Little-endian {@code "METP"} magic for {@code .EntityTeleport} mailbox payloads (72 B). */
+    public static final int ENTITY_TELEPORT_MAGIC = 0x5054_454D;
+    /** Wire format version for {@code METP} mailbox payloads. */
+    public static final int ENTITY_TELEPORT_VERSION = 1;
+    /** Fixed byte size of one {@code METP} mailbox payload ({@code 72} bytes). */
+    public static final int ENTITY_TELEPORT_BYTES = 72;
+    /** {@code EntityTeleportEvent.cause}: Enderman teleport. */
+    public static final int TELEPORT_CAUSE_ENDERMAN = 0;
+    /** {@code EntityTeleportEvent.cause}: Shulker teleport. */
+    public static final int TELEPORT_CAUSE_SHULKER = 1;
+    /** {@code EntityTeleportEvent.cause}: thrown ender pearl impact. */
+    public static final int TELEPORT_CAUSE_ENDER_PEARL = 2;
+    /** {@code EntityTeleportEvent.cause}: chorus fruit / {@code TeleportRandomlyConsumeEffect}. */
+    public static final int TELEPORT_CAUSE_CHORUS = 3;
+    /** {@code EntityTeleportEvent.cause}: mod-initiated teleport. */
+    public static final int TELEPORT_CAUSE_MOD = 4;
+    /** {@code EntityTeleportEvent.cause}: other server-side teleport. */
+    public static final int TELEPORT_CAUSE_OTHER = 5;
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -8439,7 +8459,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_CHAT_MESSAGE
             || id == EXT_HOOK_ID_HIT_BLOCKED
             || id == EXT_HOOK_ID_GRINDSTONE_EVAL
-            || id == EXT_HOOK_ID_MOB_GRIEF;
+            || id == EXT_HOOK_ID_MOB_GRIEF
+            || id == EXT_HOOK_ID_ENTITY_TELEPORT;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11196,6 +11217,76 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 32L, s4);
                 frame.putLong(base + 40L, s5);
                 frame.putLong(base + 48L, s6);
+            }
+        }
+        drainServerCommandsForActor(0L);
+        return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
+    }
+
+    /**
+     * Dispatches the cancellable server-side {@code .EntityTeleport} extended hook
+     * ({@link #EXT_HOOK_ID_ENTITY_TELEPORT}, {@code METP}, 72 B) before an entity teleports.
+     * Returns {@code true} when a subscribed mod called {@code Core.cancel_event()}.
+     */
+    public boolean dispatchEntityTeleport(
+        long entityBits, int dim, int cause,
+        double fromX, double fromY, double fromZ,
+        double toX, double toY, double toZ
+    ) {
+        if (entityBits == 0L || cause < TELEPORT_CAUSE_ENDERMAN || cause > TELEPORT_CAUSE_OTHER
+            || !Double.isFinite(fromX) || !Double.isFinite(fromY) || !Double.isFinite(fromZ)
+            || !Double.isFinite(toX) || !Double.isFinite(toY) || !Double.isFinite(toZ)
+            || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_ENTITY_TELEPORT)) {
+            return false;
+        }
+        if (cause == TELEPORT_CAUSE_MOD && (isInNativeDispatch() || isInHostCall())) {
+            return false;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_ENTITY_TELEPORT", EXT_HOOK_ACTIVE_BIT)) {
+            return false;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        int out;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ENTITY_TELEPORT)) {
+                return false;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            long s5 = frame.getLong(base + 40L);
+            long s6 = frame.getLong(base + 48L);
+            long s7 = frame.getLong(base + 56L);
+            long s8 = frame.getLong(base + 64L);
+            try {
+                frame.putInt(base, ENTITY_TELEPORT_MAGIC);
+                frame.putShort(base + 4L, (short) ENTITY_TELEPORT_VERSION);
+                frame.putByte(base + 6L, (byte) cause);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putLong(base + 8L, entityBits);
+                frame.putInt(base + 16L, dim);
+                frame.putInt(base + 20L, 0);
+                frame.putLong(base + 24L, Double.doubleToRawLongBits(fromX));
+                frame.putLong(base + 32L, Double.doubleToRawLongBits(fromY));
+                frame.putLong(base + 40L, Double.doubleToRawLongBits(fromZ));
+                frame.putLong(base + 48L, Double.doubleToRawLongBits(toX));
+                frame.putLong(base + 56L, Double.doubleToRawLongBits(toY));
+                frame.putLong(base + 64L, Double.doubleToRawLongBits(toZ));
+                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ENTITY_TELEPORT));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+                frame.putLong(base + 48L, s6);
+                frame.putLong(base + 56L, s7);
+                frame.putLong(base + 64L, s8);
             }
         }
         drainServerCommandsForActor(0L);

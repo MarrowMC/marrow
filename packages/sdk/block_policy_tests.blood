@@ -1571,4 +1571,44 @@ test "issue_1793_structure_entry_enabled_sim_host_and_bmod" {
         assert WorldWrite.set_structure_entry_enabled(bastion, true)
     }
     assert sim_structure_entry_enabled(sh, bastion)
+
+test "eio37_entity_teleport_event_codec_and_sim" {
+    assert HOOK_ID_ENTITY_TELEPORT == 1040u16
+    assert TELEPORT_CAUSE_ENDERMAN == 0u8 && TELEPORT_CAUSE_SHULKER == 1u8
+    assert TELEPORT_CAUSE_ENDER_PEARL == 2u8 && TELEPORT_CAUSE_CHORUS == 3u8
+    assert TELEPORT_CAUSE_MOD == 4u8 && TELEPORT_CAUSE_OTHER == 5u8
+
+    let ev: EntityTeleportEvent = EntityTeleportEvent {
+        entity: ai.EntityId { bits: 0x0000_0001_0000_002Au64 },
+        dim: 0i32,
+        cause: TELEPORT_CAUSE_ENDER_PEARL,
+        from: Vec3d { x: 1.5f64, y: 64.0f64, z: -2.5f64 },
+        to: Vec3d { x: 17.25f64, y: 68.0f64, z: -18.75f64 },
+    }
+    let buf: [u8; 72] = [0u8; 72]
+    assert encode_entity_teleport_event(mut buf, ev)
+    let .Some(dec) = decode_entity_teleport_event(buf) else { assert false; return }
+    assert dec.entity.bits == ev.entity.bits && dec.dim == ev.dim && dec.cause == ev.cause
+    assert dec.from.x == ev.from.x && dec.from.y == ev.from.y && dec.from.z == ev.from.z
+    assert dec.to.x == ev.to.x && dec.to.y == ev.to.y && dec.to.z == ev.to.z
+    buf[7u64] = 1u8
+    assert decode_entity_teleport_event(buf) is .None
+    let bad: EntityTeleportEvent = ev
+    bad.cause = 6u8
+    assert !encode_entity_teleport_event(mut buf, bad)
+    bad = ev; bad.entity = ai.EntityId { bits: 0u64 }
+    assert !encode_entity_teleport_event(mut buf, bad)
+    bad = ev; bad.to.x = 0.0f64 / 0.0f64
+    assert !encode_entity_teleport_event(mut buf, bad)
+
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_raise_entity_teleport(s, ev)
+    provide { SimHost(s) } {
+        let ctx: EventContext = Core.event_context()
+        assert ctx.hook_id == HOOK_ID_ENTITY_TELEPORT && ctx.dim == 0i32
+        assert ctx.x == 17i32 && ctx.y == 68i32 && ctx.z == -19i32
+        Core.cancel_event()
+    }
+    assert sim_event_cancelled(s)
 }

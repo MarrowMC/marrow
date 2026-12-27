@@ -3958,6 +3958,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         for (ServerPlayer sp : srv.getPlayerList().getPlayers()) {
             if (playerId == 0 || sp.getId() == playerId) {
+                if (Mc264PlayerOps.shouldCancelEntityTeleport(
+                    sp, HostCoreRuntime.TELEPORT_CAUSE_MOD, x, y, z)) {
+                    return false;
+                }
                 if (sp.isPassenger()) {
                     sp.stopRiding();
                 }
@@ -4421,6 +4425,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         yield true;
                     }
                     if (target instanceof ServerPlayer sp) {
+                        if (Mc264PlayerOps.shouldCancelEntityTeleport(
+                            sp, HostCoreRuntime.TELEPORT_CAUSE_MOD, x, y, z)) {
+                            yield false;
+                        }
                         yield sp.teleportTo(sp.level(), x, y, z, java.util.Set.of(), yaw, pitch, false);
                     }
                     target.setPos(x, y, z);

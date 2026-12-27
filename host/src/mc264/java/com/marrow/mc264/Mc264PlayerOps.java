@@ -333,19 +333,120 @@ public final class Mc264PlayerOps {
         return false;
     }
 
+    /** Returns {@code true} when at least one active mod subscribes to {@code .EntityTeleport}. */
+    static boolean hasActiveEntityTeleportHook() {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        return rt != null && rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ENTITY_TELEPORT);
+    }
+
     /**
-     * Zero-FFM head-veto hook for {@code ThrownEnderpearl.onHit(HitResult)}. Discards the pearl
+     * Dispatches server-only cancellable {@code .EntityTeleport} for {@code entity} moving to
+     * {@code (toX, toY, toZ)}. Single {@code hasActiveExtHook} fast path when unsubscribed.
+     */
+    static boolean shouldCancelEntityTeleport(
+        net.minecraft.world.entity.Entity entity, int cause, double toX, double toY, double toZ
+    ) {
+        if (entity == null || entity.isRemoved() || !(entity.level() instanceof ServerLevel sl)) {
+            return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ENTITY_TELEPORT)) {
+            return false;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return false;
+        }
+        return rt.dispatchEntityTeleport(
+            Mc264Adapter.liveEntityId(entity.getId()),
+            Mc264Adapter.dimensionId(sl),
+            cause,
+            entity.getX(), entity.getY(), entity.getZ(),
+            toX, toY, toZ
+        );
+    }
+
+    /** Head-veto hook for {@code Enderman.teleport(DDD)Z}: checks {@code EFF_FLAG_PREVENT_TELEPORT} then {@code .EntityTeleport}. */
+    public static boolean shouldPreventEndermanTeleport(
+        net.minecraft.world.entity.LivingEntity entity, double toX, double toY, double toZ
+    ) {
+        if (shouldPreventTeleport(entity)) {
+            return true;
+        }
+        return shouldCancelEntityTeleport(entity, HostCoreRuntime.TELEPORT_CAUSE_ENDERMAN, toX, toY, toZ);
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code BlockState.is(SHULKER_DOES_NOT_TELEPORT_TO)} in
+     * {@code Shulker.teleportSomewhere()Z}. Returns {@code true} to reject the candidate target.
+     */
+    public static boolean onShulkerTargetBlocked(
+        net.minecraft.world.level.block.state.BlockState state,
+        net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block> tag,
+        net.minecraft.world.entity.LivingEntity shulker,
+        net.minecraft.core.BlockPos target
+    ) {
+        if (state.is(tag)) {
+            return true;
+        }
+        if (target == null) {
+            return false;
+        }
+        return shouldCancelEntityTeleport(
+            shulker, HostCoreRuntime.TELEPORT_CAUSE_SHULKER,
+            target.getX() + 0.5, target.getY(), target.getZ() + 0.5
+        );
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code LivingEntity.randomTeleport} inside
+     * {@code TeleportRandomlyConsumeEffect.apply}. Returns {@code false} when cancelled by {@code .EntityTeleport}.
+     */
+    public static boolean onChorusRandomTeleport(
+        net.minecraft.world.entity.LivingEntity entity,
+        double toX, double toY, double toZ,
+        boolean broadcast,
+        net.minecraft.tags.TagKey<net.minecraft.world.level.block.Block> excluded
+    ) {
+        if (shouldCancelEntityTeleport(entity, HostCoreRuntime.TELEPORT_CAUSE_CHORUS, toX, toY, toZ)) {
+            return false;
+        }
+        return entity.randomTeleport(toX, toY, toZ, broadcast, excluded);
+    }
+
+    /**
+     * Head-veto hook for {@code ThrownEnderpearl.onHit(HitResult)}. Discards the pearl
      * server-side without teleporting, dealing fall damage, or spawning an endermite when its owner
-     * carries an active {@link McntDefs#EFF_FLAG_PREVENT_TELEPORT} effect.
+     * carries an active {@link McntDefs#EFF_FLAG_PREVENT_TELEPORT} effect or {@code .EntityTeleport} cancels it.
      */
     public static boolean shouldPreventEnderPearlHit(
         net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl pearl
     ) {
-        if (preventTeleportEffects.isEmpty() || pearl == null || pearl.level().isClientSide()) {
+        if (pearl == null || pearl.level().isClientSide()) {
             return false;
         }
-        if (pearl.getOwner() instanceof net.minecraft.world.entity.LivingEntity owner
-            && shouldPreventTeleport(owner)) {
+        if (preventTeleportEffects.isEmpty() && !hasActiveEntityTeleportHook()) {
+            return false;
+        }
+        net.minecraft.world.entity.Entity owner = pearl.getOwner();
+        if (owner == null) {
+            return false;
+        }
+        if (owner instanceof net.minecraft.world.entity.LivingEntity le && shouldPreventTeleport(le)) {
+            pearl.discard();
+            return true;
+        }
+        if (shouldCancelEntityTeleport(
+            owner, HostCoreRuntime.TELEPORT_CAUSE_ENDER_PEARL,
+            pearl.getX(), pearl.getY(), pearl.getZ())) {
             pearl.discard();
             return true;
         }

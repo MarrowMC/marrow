@@ -20919,6 +20919,12 @@ public final class HostCoreRuntimeTest {
         checkEq(24, HostCoreRuntime.CHAT_LINE_ADDED_BYTES, "i1679: MCL1 bytes");
         check(HostCoreRuntime.CHAT_LINE_ADDED_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "i1679: fits mailbox");
         checkEq(1L << 37, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CHAT_LINE_ADDED), "i1679: bit 37");
+        checkEq(40, HostCoreRuntime.EXT_HOOK_ID_ENTITY_TELEPORT, "eio37: ext hook id 40");
+        checkEq(0x5054_454D, HostCoreRuntime.ENTITY_TELEPORT_MAGIC, "eio37: METP magic");
+        checkEq(1, HostCoreRuntime.ENTITY_TELEPORT_VERSION, "eio37: METP version");
+        checkEq(72, HostCoreRuntime.ENTITY_TELEPORT_BYTES, "eio37: METP bytes");
+        check(HostCoreRuntime.ENTITY_TELEPORT_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "eio37: fits mailbox");
+        checkEq(1L << 39, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ENTITY_TELEPORT), "eio37: bit 39");
 
         // Dedicated server never dispatches.
         MockBackend dbe = new MockBackend();

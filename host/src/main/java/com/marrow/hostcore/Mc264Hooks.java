@@ -1334,16 +1334,23 @@ public final class Mc264Hooks {
         Map.entry(CLS_ENDERMAN, List.of(
             Hook.headVeto(
                 "teleport", "(DDD)Z",
-                PLAYER_OPS, "shouldPreventTeleport",
-                "(Lnet/minecraft/world/entity/LivingEntity;)Z",
-                Arg.THIS)
+                PLAYER_OPS, "shouldPreventEndermanTeleport",
+                "(Lnet/minecraft/world/entity/LivingEntity;DDD)Z",
+                Arg.THIS, Arg.dload(1), Arg.dload(3), Arg.dload(5))
         )),
         Map.entry(CLS_SHULKER, List.of(
             Hook.headVeto(
                 "teleportSomewhere", "()Z",
                 PLAYER_OPS, "shouldPreventTeleport",
                 "(Lnet/minecraft/world/entity/LivingEntity;)Z",
-                Arg.THIS)
+                Arg.THIS),
+            Hook.redirectInvoke(
+                "teleportSomewhere", "()Z",
+                InvokeMatch.first("net/minecraft/world/level/block/state/BlockState", "is",
+                    "(Lnet/minecraft/tags/TagKey;)Z"),
+                PLAYER_OPS, "onShulkerTargetBlocked",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/tags/TagKey;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/core/BlockPos;)Z",
+                Arg.THIS, Arg.aload(4))
         )),
         Map.entry(CLS_THROWN_ENDERPEARL, List.of(
             Hook.headVeto(
@@ -1358,7 +1365,14 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/LivingEntity;)Z",
                 PLAYER_OPS, "shouldPreventTeleport",
                 "(Lnet/minecraft/world/entity/LivingEntity;)Z",
-                Arg.aload(3))
+                Arg.aload(3)),
+            Hook.redirectInvoke(
+                "apply",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                InvokeMatch.first(CLS_LIVING_ENTITY, "randomTeleport",
+                    "(DDDZLnet/minecraft/tags/TagKey;)Z"),
+                PLAYER_OPS, "onChorusRandomTeleport",
+                "(Lnet/minecraft/world/entity/LivingEntity;DDDZLnet/minecraft/tags/TagKey;)Z")
         )),
         Map.entry(CLS_NODE_EVALUATOR, List.of(
             Hook.tailFilterReturn(

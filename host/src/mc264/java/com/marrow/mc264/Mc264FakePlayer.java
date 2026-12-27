@@ -1338,6 +1338,10 @@ public final class Mc264FakePlayer {
         ServerLevel dst = ad.levelForDim(dim);
         if (dst == null || !dst.getWorldBorder().isWithinBounds(x, z)) return 8;
         if (!entity.canTeleport(src, dst)) return 8;
+        if (Mc264PlayerOps.shouldCancelEntityTeleport(
+            entity, com.marrow.hostcore.HostCoreRuntime.TELEPORT_CAUSE_MOD, x, y, z)) {
+            return 8;
+        }
         Vec3 vel = (flags & HostCallCodec.ENTITY_TP_KEEP_VELOCITY) != 0 ? entity.getDeltaMovement() : Vec3.ZERO;
         float clampedPitch = Math.clamp(pitch, -90.0f, 90.0f);
         TeleportTransition transition = new TeleportTransition(

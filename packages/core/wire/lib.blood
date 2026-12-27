@@ -1826,7 +1826,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 39u64
+pub const EXT_HOOK_COUNT: u64 = 40u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1944,6 +1944,8 @@ pub const EXT_HOOK_ID_CHAT_LINE_ADDED: u32 = 38u32
 
 /// 1-based extended hook ID for server-side non-cancellable `.Advancement` (`on_advancement`).
 pub const EXT_HOOK_ID_ADVANCEMENT: u32 = 39u32
+/// 1-based extended hook ID for server-side cancellable `.EntityTeleport` (`on_entity_teleport`).
+pub const EXT_HOOK_ID_ENTITY_TELEPORT: u32 = 40u32
 
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
@@ -2061,6 +2063,8 @@ pub const EXT_HOOK_CHAT_LINE_ADDED: u64 = 1u64 << 37u64
 
 /// Extended hook subscription bit (`38`, `BMH1` word 1 bit `6`) for server-side non-cancellable `.Advancement` (`on_advancement`).
 pub const EXT_HOOK_ADVANCEMENT: u64 = 1u64 << 38u64
+/// Extended hook subscription bit (`39`, `BMH1` word 1 bit `7`) for server-side cancellable `.EntityTeleport` (`on_entity_teleport`).
+pub const EXT_HOOK_ENTITY_TELEPORT: u64 = 1u64 << 39u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2343,6 +2347,12 @@ pub const MOB_GRIEF_MAGIC: u32 = 0x3147_4D4Du32
 pub const MOB_GRIEF_VERSION: u16 = 1u16
 /// Fixed little-endian byte size of one `MMG1` payload (`<= PLAYER_LIFE_BYTES`).
 pub const MOB_GRIEF_BYTES: u64 = 56u64
+/// Little-endian FourCC magic (`"METP"`) for `.EntityTeleport` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
+pub const ENTITY_TELEPORT_MAGIC: u32 = 0x5054_454Du32
+/// Wire format version for `METP` `.EntityTeleport` mailbox payloads.
+pub const ENTITY_TELEPORT_VERSION: u16 = 1u16
+/// Fixed byte size of one `METP` `.EntityTeleport` mailbox payload (`72` bytes).
+pub const ENTITY_TELEPORT_BYTES: u64 = 72u64
 
 /// Little-endian FourCC magic (`"MCL1"`) for `.ChatLineAdded` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const CHAT_LINE_ADDED_MAGIC: u32 = 0x314C_434Du32

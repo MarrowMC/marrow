@@ -8853,6 +8853,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.hit_blocked_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_ENTITY_TELEPORT {
+        match marrow.decode_entity_teleport_event(mbox) {
+            .Some(ev) => .Some(marrow.entity_teleport_event_context(ev)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_MOB_GRIEF {
         match marrow.decode_mob_grief_event(mbox) {
             .Some(ev) => .Some(marrow.mob_grief_event_context(ev)),

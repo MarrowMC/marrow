@@ -5672,5 +5672,132 @@ pub fn sim_structure_entry_enabled_locked(st: SimBlockPolicyState, structure_has
 pub fn sim_structure_entry_enabled(s: std.sync.Shared<std.sync.Mutex<SimState>>, structure_hash: u64) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
         sim_structure_entry_enabled_locked(st.block_policy, structure_hash)
+
+// ---------------------------------------------------------------------------
+// .EntityTeleport extended hook (MarrowMC/enderio#37, EXT_HOOK_ID = 40, METP)
+// ---------------------------------------------------------------------------
+
+/// `EntityTeleportEvent.cause`: Enderman teleport (`Enderman.teleport`).
+pub const TELEPORT_CAUSE_ENDERMAN: u8 = 0u8
+/// `EntityTeleportEvent.cause`: Shulker teleport (`Shulker.teleportSomewhere`).
+pub const TELEPORT_CAUSE_SHULKER: u8 = 1u8
+/// `EntityTeleportEvent.cause`: thrown ender pearl impact (`ThrownEnderpearl.onHit`).
+pub const TELEPORT_CAUSE_ENDER_PEARL: u8 = 2u8
+/// `EntityTeleportEvent.cause`: chorus fruit / `TeleportRandomlyConsumeEffect.apply`.
+pub const TELEPORT_CAUSE_CHORUS: u8 = 3u8
+/// `EntityTeleportEvent.cause`: mod-initiated teleport (`WorldWrite.entity_teleport` / queued player teleport).
+pub const TELEPORT_CAUSE_MOD: u8 = 4u8
+/// `EntityTeleportEvent.cause`: other server-side teleport.
+pub const TELEPORT_CAUSE_OTHER: u8 = 5u8
+/// Highest valid `TELEPORT_CAUSE_*` discriminant.
+pub const TELEPORT_CAUSE_MAX: u8 = TELEPORT_CAUSE_OTHER
+/// Fixed little-endian byte size of an `METP` `.EntityTeleport` mailbox payload (`72` bytes).
+pub const ENTITY_TELEPORT_EVENT_BYTES: u64 = 72u64
+
+/// Typed, server-side, cancellable event passed to `pub fn on_entity_teleport(ev: marrow.EntityTeleportEvent)`.
+/// Call `Core.cancel_event()` to cancel the teleport.
+@derive(Copy)
+pub struct EntityTeleportEvent {
+    /// Teleporting entity handle (non-null).
+    pub entity: ai.EntityId
+    /// Source dimension ID of the teleporting entity.
+    pub dim: i32
+    /// `TELEPORT_CAUSE_*` discriminant (`0..=5`).
+    pub cause: u8
+    /// World-space origin position before teleporting.
+    pub from: Vec3d
+    /// World-space candidate destination position.
+    pub to: Vec3d
+}
+
+/// Returns `true` when `ev` has a non-null entity, valid `cause`, and finite `from`/`to` coordinates.
+@budget(max_heap_allocs: 0)
+pub fn entity_teleport_event_valid(ev: EntityTeleportEvent) -> bool {
+    ev.entity.bits != 0u64
+        && ev.cause <= TELEPORT_CAUSE_MAX
+        && ev.from.x.is_finite() && ev.from.y.is_finite() && ev.from.z.is_finite()
+        && ev.to.x.is_finite() && ev.to.y.is_finite() && ev.to.z.is_finite()
+}
+
+/// Encodes `ev` into a 72-byte little-endian `METP` `.EntityTeleport` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_teleport_event(mut out: [u8], ev: EntityTeleportEvent) -> bool {
+    if out.len() < ENTITY_TELEPORT_EVENT_BYTES || !entity_teleport_event_valid(ev) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.ENTITY_TELEPORT_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.ENTITY_TELEPORT_VERSION)
+    out[6u64] = ev.cause
+    out[7u64] = 0u8
+    wire.put_u64_le(mut out, 8u64, ev.entity.bits)
+    wire.put_i32_le(mut out, 16u64, ev.dim)
+    wire.put_u32_le(mut out, 20u64, 0u32)
+    wire.put_u64_le(mut out, 24u64, ev.from.x.to_bits())
+    wire.put_u64_le(mut out, 32u64, ev.from.y.to_bits())
+    wire.put_u64_le(mut out, 40u64, ev.from.z.to_bits())
+    wire.put_u64_le(mut out, 48u64, ev.to.x.to_bits())
+    wire.put_u64_le(mut out, 56u64, ev.to.y.to_bits())
+    wire.put_u64_le(mut out, 64u64, ev.to.z.to_bits())
+    true
+}
+
+/// Decodes a 72-byte little-endian `METP` `.EntityTeleport` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_teleport_event(src: [u8]) -> Option<EntityTeleportEvent> {
+    if src.len() < ENTITY_TELEPORT_EVENT_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.ENTITY_TELEPORT_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.ENTITY_TELEPORT_VERSION
+        || src[7u64] != 0u8
+        || wire.get_u32_le(src, 20u64) != 0u32
+    {
+        return .None
+    }
+    let ev: EntityTeleportEvent = EntityTeleportEvent {
+        entity: ai.EntityId { bits: wire.get_u64_le(src, 8u64) },
+        dim: wire.get_i32_le(src, 16u64),
+        cause: src[6u64],
+        from: Vec3d {
+            x: f64.from_bits(wire.get_u64_le(src, 24u64)),
+            y: f64.from_bits(wire.get_u64_le(src, 32u64)),
+            z: f64.from_bits(wire.get_u64_le(src, 40u64)),
+        },
+        to: Vec3d {
+            x: f64.from_bits(wire.get_u64_le(src, 48u64)),
+            y: f64.from_bits(wire.get_u64_le(src, 56u64)),
+            z: f64.from_bits(wire.get_u64_le(src, 64u64)),
+        },
+    }
+    if !entity_teleport_event_valid(ev) {
+        return .None
+    }
+    .Some(ev)
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_entity_teleport` runs.
+@budget(max_heap_allocs: 0)
+pub fn entity_teleport_event_context(ev: EntityTeleportEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_ENTITY_TELEPORT
+    ctx.dim = ev.dim
+    ctx.x = std.f64.floor(ev.to.x).to_i32()
+    ctx.y = std.f64.floor(ev.to.y).to_i32()
+    ctx.z = std.f64.floor(ev.to.z).to_i32()
+    ctx.cx = pl_floor_div16(ctx.x)
+    ctx.cz = pl_floor_div16(ctx.z)
+    ctx
+}
+
+/// Installs a simulated `.EntityTeleport` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// Calling `Core.cancel_event()` marks the teleport cancelled (inspect with `sim_event_cancelled`).
+pub fn sim_raise_entity_teleport(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: EntityTeleportEvent,
+) {
+    let next_ev: EventContext = entity_teleport_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
     })
 }
