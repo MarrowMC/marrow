@@ -721,6 +721,7 @@ test "validate_data_only_mcnt_accepts_mblx_light_bits_and_rejects_invalid_flags_
     let lex: BlockExtras = block_extras_default()
     lex.flags = MBLX_RANDOM_TICKS
     assert b.set_block_extras("doors", "legacy", lex)
+    assert b.set_block_instrument("doors", "legacy", NOTE_INSTRUMENT_BASEDRUM)
 
     let .Ok { value: good } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
     let .Ok { value: canon } = validate_data_only_mcnt(good.view_of(), ["doors"], true, true) else {
@@ -737,9 +738,20 @@ test "validate_data_only_mcnt_accepts_mblx_light_bits_and_rejects_invalid_flags_
     vdt_resign(mut stray)
     vdt_expect_err(stray.view_of(), ["doors"], true, "malformed MCNT")
 
-    // Next unassigned flags_hi bit (bit 9) fails closed.
+    // Stray instrument bits and out-of-range instrument IDs (27..=31) fail closed.
+    let stray_inst: Vec<u8> = good.clone()
+    vdt_put_u32(mut stray_inst, rec0 + 28u64, 1u32 << MBLX_HI_INSTRUMENT_SHIFT)
+    vdt_resign(mut stray_inst)
+    vdt_expect_err(stray_inst.view_of(), ["doors"], true, "malformed MCNT")
+
+    let oor_inst: Vec<u8> = good.clone()
+    vdt_put_u32(mut oor_inst, rec0 + 28u64, MBLX_HI_HAS_INSTRUMENT | (27u32 << MBLX_HI_INSTRUMENT_SHIFT))
+    vdt_resign(mut oor_inst)
+    vdt_expect_err(oor_inst.view_of(), ["doors"], true, "malformed MCNT")
+
+    // Next unassigned flags_hi bit (bit 15) fails closed.
     let next_bit: Vec<u8> = good.clone()
-    vdt_put_u32(mut next_bit, rec0 + 28u64, 1u32 << 9u32)
+    vdt_put_u32(mut next_bit, rec0 + 28u64, 1u32 << 15u32)
     vdt_resign(mut next_bit)
     vdt_expect_err(next_bit.view_of(), ["doors"], true, "malformed MCNT")
 }

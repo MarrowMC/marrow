@@ -99,6 +99,13 @@ assert pack.set_block_extras("ember", "tinted_glass_door", ex)
 assert pack.set_block_light_dampening("ember", "frosted_trapdoor", 1u8)
 ```
 
+To choose the note block instrument for a plain block or any `BlockBase`, call `pack.set_block_instrument(ns, path, instrument)` (or `ex.set_instrument(instrument)` on `BlockExtras`) with one of the 27 `content.NOTE_INSTRUMENT_*` constants (`0..=26`, stored in `MBLX` `flags_hi` bits `9..=14`). Tunable below-note-block instruments are `HARP`, `BASEDRUM`, `SNARE`, `HAT`, `BASS`, `FLUTE`, `BELL`, `GUITAR`, `CHIME`, `XYLOPHONE`, `IRON_XYLOPHONE`, `COW_BELL`, `DIDGERIDOO`, `BIT`, `BANJO`, `PLING`, `TRUMPET`, `TRUMPET_EXPOSED`, `TRUMPET_OXIDIZED`, and `TRUMPET_WEATHERED`. Above-note-block head instruments are `ZOMBIE`, `SKELETON`, `CREEPER`, `DRAGON`, `WITHER_SKELETON`, `PIGLIN`, and `CUSTOM_HEAD`. `MBLX_INSTRUMENT_BASS` stays as a short form; an explicit `set_block_instrument` call takes priority (including `NOTE_INSTRUMENT_HARP`), preserves prior staged `BlockExtras`, and returns `false` for unknown blocks or values above `NOTE_INSTRUMENT_MAX` (`26`). Calling `set_block_extras` afterward replaces it:
+
+```blood
+assert pack.set_block_instrument("ember", "pedestal", content.NOTE_INSTRUMENT_BASEDRUM)
+assert pack.set_block_instrument("ember", "tinted_glass_door", content.NOTE_INSTRUMENT_HAT)
+```
+
 To emit ambient client `animateTick` particles at a fixed point or inside a box (in `1/16`-block units, `-16.0..=32.0`, rotated from `NORTH` with `FACING` or `HORIZONTAL_FACING`), pass a `content.BlockAnimParticleBox` to `set_block_anim_particle_box` and append extra bindings (up to `16` per block, `MEXT`/`MBAP` v3) with `add_block_anim_particle_box`. Use the `*_if` variants to gate individual bindings on a boolean config key:
 
 ```blood

@@ -252,6 +252,8 @@ test "mext_mbtn_block_tint_roundtrip_merge_and_mblx_flags" {
             | MBLX_HI_BLOCKS_LIGHT
             | MBLX_HI_HAS_LIGHT_DAMPENING
             | MBLX_HI_LIGHT_DAMPENING_MASK
+            | MBLX_HI_HAS_INSTRUMENT
+            | MBLX_HI_INSTRUMENT_MASK
     )
     assert (MBLX_FLAGS_MASK & MBLX_DYNAMIC_SHAPE) == MBLX_DYNAMIC_SHAPE
     assert BLK_CROP == (1u32 << 21u32)

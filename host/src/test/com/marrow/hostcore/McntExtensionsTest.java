@@ -915,7 +915,11 @@ public final class McntExtensionsTest {
         check(McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT == 5, "MBLX_HI_LIGHT_DAMPENING_SHIFT == 5");
         check(McntDefs.MBLX_HI_LIGHT_DAMPENING_MASK == (0xF << 5), "MBLX_HI_LIGHT_DAMPENING_MASK == 0xF<<5");
         check(McntDefs.MBLX_LIGHT_DAMPENING_MAX == 15, "MBLX_LIGHT_DAMPENING_MAX == 15");
-        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x1FF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
+        check(McntDefs.MBLX_HI_HAS_INSTRUMENT == (1 << 9), "MBLX_HI_HAS_INSTRUMENT == 1<<9");
+        check(McntDefs.MBLX_HI_INSTRUMENT_SHIFT == 10, "MBLX_HI_INSTRUMENT_SHIFT == 10");
+        check(McntDefs.MBLX_HI_INSTRUMENT_MASK == (0x1F << 10), "MBLX_HI_INSTRUMENT_MASK == 0x1F<<10");
+        check(McntDefs.NOTE_INSTRUMENT_MAX == 26, "NOTE_INSTRUMENT_MAX == 26");
+        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x7FFF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
 
         // 12-arg and 13-arg constructors default flagsHi to 0; 14-arg sets flagsHi directly.
         McntDefs.BlockExtras c12 = new McntDefs.BlockExtras(0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "");
@@ -1023,6 +1027,41 @@ public final class McntExtensionsTest {
             ByteBuffer.wrap(badV2).order(ByteOrder.LITTLE_ENDIAN)
                 .putInt(v2R0 + 28, McntDefs.MBLX_HI_BLOCKS_LIGHT | stray);
             checkThrows(() -> McntDefs.decodeBlocksFromMcnt(badV2, 0), "MBLX v2 stray light_dampening " + lvl);
+        }
+
+        // Explicit 0..26 note block instrument decodes cleanly in v1 and v2; stray and 27..31 fail closed.
+        check(!c12.hasInstrument() && c12.instrument() == -1, "BlockExtras default has no instrument override");
+        for (int id = 0; id <= McntDefs.NOTE_INSTRUMENT_MAX; id++) {
+            int packed = McntDefs.MBLX_HI_HAS_INSTRUMENT | (id << McntDefs.MBLX_HI_INSTRUMENT_SHIFT);
+            check(McntDefs.isValidMblxFlagsHi(packed), "isValidMblxFlagsHi accepts instrument " + id);
+            byte[] okV1 = v1.clone();
+            ByteBuffer.wrap(okV1).order(ByteOrder.LITTLE_ENDIAN).putInt(v1R0 + 28, packed);
+            McntDefs.BlockExtras ex1 = McntDefs.decodeBlocksFromMcnt(okV1, 0)[0].extras();
+            check(ex1.hasInstrument() && ex1.instrument() == id && !ex1.hasLightDampening(),
+                "MBLX v1 instrument " + id);
+
+            int both = packed | McntDefs.MBLX_HI_HAS_LIGHT_DAMPENING | (3 << McntDefs.MBLX_HI_LIGHT_DAMPENING_SHIFT);
+            byte[] okV2 = v2.clone();
+            ByteBuffer.wrap(okV2).order(ByteOrder.LITTLE_ENDIAN).putInt(v2R0 + 28, both);
+            McntDefs.BlockExtras ex2 = McntDefs.decodeBlocksFromMcnt(okV2, 0)[0].extras();
+            check(ex2.hasInstrument() && ex2.instrument() == id && ex2.lightDampening() == 3,
+                "MBLX v2 instrument + light_dampening " + id);
+        }
+        for (int id = 1; id <= 31; id++) {
+            int stray = id << McntDefs.MBLX_HI_INSTRUMENT_SHIFT;
+            check(!McntDefs.isValidMblxFlagsHi(stray), "isValidMblxFlagsHi rejects stray instrument " + id);
+            byte[] badV1 = v1.clone();
+            ByteBuffer.wrap(badV1).order(ByteOrder.LITTLE_ENDIAN).putInt(v1R0 + 28, stray);
+            checkThrows(() -> McntDefs.decodeBlocksFromMcnt(badV1, 0), "MBLX v1 stray instrument " + id);
+            if (id > McntDefs.NOTE_INSTRUMENT_MAX) {
+                int oor = McntDefs.MBLX_HI_HAS_INSTRUMENT | stray;
+                check(!McntDefs.isValidMblxFlagsHi(oor), "isValidMblxFlagsHi rejects out-of-range instrument " + id);
+                byte[] badV2 = v2.clone();
+                ByteBuffer.wrap(badV2).order(ByteOrder.LITTLE_ENDIAN).putInt(v2R0 + 28, oor);
+                checkThrows(() -> McntDefs.decodeBlocksFromMcnt(badV2, 0), "MBLX v2 out-of-range instrument " + id);
+                McntDefs.BlockExtras rawOor = new McntDefs.BlockExtras(0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "", "", oor);
+                check(rawOor.hasInstrument() && rawOor.instrument() == -1, "BlockExtras.instrument() clamps invalid " + id + " to -1");
+            }
         }
     }
 

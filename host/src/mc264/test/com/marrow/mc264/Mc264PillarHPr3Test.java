@@ -142,7 +142,17 @@ public final class Mc264PillarHPr3Test {
             && McntDefs.MBLX_HI_LIGHT_DAMPENING_MASK == (0xF << 5)
             && McntDefs.MBLX_LIGHT_DAMPENING_MAX == 15,
             "MBLX_HI light constants");
-        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x1FF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
+        check(McntDefs.MBLX_HI_HAS_INSTRUMENT == (1 << 9)
+            && McntDefs.MBLX_HI_INSTRUMENT_SHIFT == 10
+            && McntDefs.MBLX_HI_INSTRUMENT_MASK == (0x1F << 10)
+            && McntDefs.NOTE_INSTRUMENT_MAX == 26
+            && McntDefs.isValidMblxFlagsHi(McntDefs.MBLX_HI_HAS_INSTRUMENT)
+            && McntDefs.isValidMblxFlagsHi(McntDefs.MBLX_HI_HAS_INSTRUMENT | (26 << 10))
+            && !McntDefs.isValidMblxFlagsHi(1 << 10)
+            && !McntDefs.isValidMblxFlagsHi(McntDefs.MBLX_HI_HAS_INSTRUMENT | (27 << 10))
+            && !McntDefs.isValidMblxFlagsHi(1 << 15),
+            "MBLX_HI instrument constants and validation");
+        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x7FFF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
         check(McntDefs.MBLX_VERSION == 1 && McntDefs.STRIDE_BLOCK_EXTRAS == 48, "MBLX v1 48B");
         check(McntDefs.MBLX_VERSION_V2 == 2 && McntDefs.STRIDE_BLOCK_EXTRAS_V2 == 56, "MBLX v2 56B");
         check(BlockFactsCodec.BLOCK_STURDY_DOWN == (1 << 15) && BlockFactsCodec.BLOCK_CONNECT_EXCEPTION == (1 << 23),
@@ -1386,6 +1396,83 @@ public final class Mc264PillarHPr3Test {
                 st.initCache();
             }
             checkAllStatesLight(nullRtDoor, false, 15, "i1232: null_rt_door");
+
+            // 8. #1291: every 26.4.1 NoteBlockInstrument (0..=26), BASS short form, explicit HARP override,
+            //    BlockBase coverage (slab, pane, skull override), and invalid-ID handling.
+            var allInst = net.minecraft.world.level.block.state.properties.NoteBlockInstrument.values();
+            check(allInst.length == McntDefs.NOTE_INSTRUMENT_MAX + 1,
+                "i1291: 26.4.1 NoteBlockInstrument count matches NOTE_INSTRUMENT_MAX + 1 (got " + allInst.length + ")");
+            Set<net.minecraft.world.level.block.state.properties.NoteBlockInstrument> mapped = new HashSet<>();
+            for (int id = 0; id <= McntDefs.NOTE_INSTRUMENT_MAX; id++) {
+                var want = Mc264CraftBlockOps.resolveNoteInstrument(id);
+                check(want != null && mapped.add(want), "i1291: unique mapping for instrument " + id);
+                check(want.worksAboveNoteBlock() == (id >= McntDefs.NOTE_INSTRUMENT_ZOMBIE),
+                    "i1291: worksAboveNoteBlock matches for instrument " + id + " (" + want + ")");
+                int hi = McntDefs.MBLX_HI_HAS_INSTRUMENT | (id << McntDefs.MBLX_HI_INSTRUMENT_SHIFT);
+                String bid = "lb_test:inst_" + id;
+                Block blk = adapter.registerBlockDef(
+                    lightBaseDef(600 + id, bid, McntDefs.RENDER_SOLID, 0, McntDefs.BLK_TICKLESS,
+                        McntDefs.BlockBase.NONE, 0, hi),
+                    Identifier.parse(bid), null, local);
+                check(blk.defaultBlockState().instrument() == want,
+                    "i1291: plain block instrument " + id + " == " + want);
+            }
+            check(mapped.size() == allInst.length, "i1291: explicit switch covers every 26.4.1 NoteBlockInstrument");
+            check(Mc264CraftBlockOps.resolveNoteInstrument(-1) == null
+                    && Mc264CraftBlockOps.resolveNoteInstrument(27) == null
+                    && Mc264CraftBlockOps.resolveNoteInstrument(31) == null,
+                "i1291: resolveNoteInstrument returns null for out-of-range IDs");
+
+            // Spot-check named constants, BASS short form, explicit HARP override, and BlockBase targets.
+            var NBI = net.minecraft.world.level.block.state.properties.NoteBlockInstrument.class;
+            check(Mc264CraftBlockOps.resolveNoteInstrument(McntDefs.NOTE_INSTRUMENT_BASEDRUM)
+                    == Enum.valueOf(NBI, "BASEDRUM")
+                && Mc264CraftBlockOps.resolveNoteInstrument(McntDefs.NOTE_INSTRUMENT_HAT)
+                    == Enum.valueOf(NBI, "HAT")
+                && Mc264CraftBlockOps.resolveNoteInstrument(McntDefs.NOTE_INSTRUMENT_TRUMPET)
+                    == Enum.valueOf(NBI, "TRUMPET")
+                && Mc264CraftBlockOps.resolveNoteInstrument(McntDefs.NOTE_INSTRUMENT_TRUMPET_OXIDIZED)
+                    == Enum.valueOf(NBI, "TRUMPET_OXIDIZED")
+                && Mc264CraftBlockOps.resolveNoteInstrument(McntDefs.NOTE_INSTRUMENT_TRUMPET_WEATHERED)
+                    == Enum.valueOf(NBI, "TRUMPET_WEATHERED")
+                && Mc264CraftBlockOps.resolveNoteInstrument(McntDefs.NOTE_INSTRUMENT_CUSTOM_HEAD)
+                    == Enum.valueOf(NBI, "CUSTOM_HEAD"),
+                "i1291: explicit switch matches named 26.4.1 constants");
+            Block bassShort = adapter.registerBlockDef(
+                lightBaseDef(640, "lb_test:inst_bass_short", McntDefs.RENDER_SOLID, 0, McntDefs.BLK_TICKLESS,
+                    McntDefs.BlockBase.NONE, McntDefs.MBLX_INSTRUMENT_BASS, 0),
+                Identifier.parse("lb_test:inst_bass_short"), null, local);
+            Block harpOverBass = adapter.registerBlockDef(
+                lightBaseDef(641, "lb_test:inst_harp_over_bass", McntDefs.RENDER_SOLID, 0, McntDefs.BLK_TICKLESS,
+                    McntDefs.BlockBase.NONE, McntDefs.MBLX_INSTRUMENT_BASS,
+                    McntDefs.MBLX_HI_HAS_INSTRUMENT | (McntDefs.NOTE_INSTRUMENT_HARP << McntDefs.MBLX_HI_INSTRUMENT_SHIFT)),
+                Identifier.parse("lb_test:inst_harp_over_bass"), null, local);
+            Block stoneSlab = adapter.registerBlockDef(
+                lightBaseDef(642, "lb_test:inst_slab", McntDefs.RENDER_SOLID, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""), 0,
+                    McntDefs.MBLX_HI_HAS_INSTRUMENT | (McntDefs.NOTE_INSTRUMENT_BASEDRUM << McntDefs.MBLX_HI_INSTRUMENT_SHIFT)),
+                Identifier.parse("lb_test:inst_slab"), null, local);
+            Block glassPane = adapter.registerBlockDef(
+                lightBaseDef(643, "lb_test:inst_pane", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_PANE, 0, ""), 0,
+                    McntDefs.MBLX_HI_HAS_INSTRUMENT | (McntDefs.NOTE_INSTRUMENT_HAT << McntDefs.MBLX_HI_INSTRUMENT_SHIFT)),
+                Identifier.parse("lb_test:inst_pane"), null, local);
+            Block skullDefault = adapter.registerBlockDef(
+                lightBaseDef(644, "lb_test:inst_skull_def", McntDefs.RENDER_SOLID, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SKULL, 0, ""), 0, 0),
+                Identifier.parse("lb_test:inst_skull_def"), null, local);
+            Block skullOverride = adapter.registerBlockDef(
+                lightBaseDef(645, "lb_test:inst_skull_ov", McntDefs.RENDER_SOLID, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SKULL, 0, ""), 0,
+                    McntDefs.MBLX_HI_HAS_INSTRUMENT | (McntDefs.NOTE_INSTRUMENT_ZOMBIE << McntDefs.MBLX_HI_INSTRUMENT_SHIFT)),
+                Identifier.parse("lb_test:inst_skull_ov"), null, local);
+            check(bassShort.defaultBlockState().instrument() == net.minecraft.world.level.block.state.properties.NoteBlockInstrument.BASS
+                && harpOverBass.defaultBlockState().instrument() == net.minecraft.world.level.block.state.properties.NoteBlockInstrument.HARP
+                && stoneSlab.defaultBlockState().instrument() == net.minecraft.world.level.block.state.properties.NoteBlockInstrument.BASEDRUM
+                && glassPane.defaultBlockState().instrument() == net.minecraft.world.level.block.state.properties.NoteBlockInstrument.HAT
+                && skullDefault.defaultBlockState().instrument() == net.minecraft.world.level.block.state.properties.NoteBlockInstrument.CUSTOM_HEAD
+                && skullOverride.defaultBlockState().instrument() == net.minecraft.world.level.block.state.properties.NoteBlockInstrument.ZOMBIE,
+                "i1291: BASS short form, explicit HARP override, and BlockBase instruments (slab/pane/skull)");
         } finally {
             rt.shutdown();
         }

@@ -341,8 +341,10 @@ test "MBLX flags_hi offset +28 layout, v1/v2 round-trip, and fail-closed validat
             | MBLX_HI_BLOCKS_LIGHT
             | MBLX_HI_HAS_LIGHT_DAMPENING
             | MBLX_HI_LIGHT_DAMPENING_MASK
+            | MBLX_HI_HAS_INSTRUMENT
+            | MBLX_HI_INSTRUMENT_MASK
     )
-    assert MBLX_FLAGS_HI_MASK == 0x1FFu32
+    assert MBLX_FLAGS_HI_MASK == 0x7FFFu32
     assert block_extras_default().flags_hi == 0u32
 
     // Default-omission check must treat any non-zero flags_hi as non-default.
@@ -637,5 +639,124 @@ test "MBLX_HI_BLOCKS_LIGHT and light_dampening 0..=15 round-trip, merge, and fai
         assert ContentPackView.open(t2.view_of()) is .Err(.MalformedPacket)
 
         bad_lvl += 1u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn be_instrument_zero_alloc_probe() -> bool {
+    let ex: BlockExtras = block_extras_default()
+    if ex.instrument().is_some() { return false }
+    if !ex.set_instrument(NOTE_INSTRUMENT_HARP) { return false }
+    if ex.instrument() != .Some(NOTE_INSTRUMENT_HARP) { return false }
+    if !ex.set_instrument(NOTE_INSTRUMENT_CUSTOM_HEAD) { return false }
+    if ex.instrument() != .Some(NOTE_INSTRUMENT_CUSTOM_HEAD) { return false }
+    if ex.set_instrument(27u8) { return false }
+    if ex.set_instrument(31u8) { return false }
+    if ex.set_instrument(255u8) { return false }
+    if ex.instrument() != .Some(NOTE_INSTRUMENT_CUSTOM_HEAD) { return false }
+    if !ex.set_light_dampening(3u8) { return false }
+    if !ex.set_instrument(NOTE_INSTRUMENT_BASEDRUM) { return false }
+    if ex.instrument() != .Some(NOTE_INSTRUMENT_BASEDRUM) { return false }
+    if ex.light_dampening() != .Some(3u8) { return false }
+    if !mblx_flags_hi_valid(ex.flags_hi) { return false }
+    if mblx_flags_hi_valid(1u32 << MBLX_HI_INSTRUMENT_SHIFT) { return false }
+    if mblx_flags_hi_valid(MBLX_HI_HAS_INSTRUMENT | (27u32 << MBLX_HI_INSTRUMENT_SHIFT)) { return false }
+    if mblx_flags_hi_valid(MBLX_HI_HAS_INSTRUMENT | MBLX_HI_INSTRUMENT_MASK) { return false }
+    if mblx_instrument(MBLX_HI_INSTRUMENT_MASK).is_some() { return false }
+    if mblx_instrument(MBLX_HI_HAS_INSTRUMENT | (27u32 << MBLX_HI_INSTRUMENT_SHIFT)).is_some() { return false }
+    true
+}
+
+test "MBLX note block instrument 0..=26 round-trip, merge, and fail-closed validation" {
+    assert MBLX_HI_HAS_INSTRUMENT == (1u32 << 9u32)
+    assert MBLX_HI_INSTRUMENT_SHIFT == 10u32
+    assert MBLX_HI_INSTRUMENT_MASK == (0x1Fu32 << 10u32)
+    assert NOTE_INSTRUMENT_HARP == 0u8 && NOTE_INSTRUMENT_BASEDRUM == 1u8
+    assert NOTE_INSTRUMENT_HAT == 3u8 && NOTE_INSTRUMENT_BASS == 4u8
+    assert NOTE_INSTRUMENT_TRUMPET == 16u8 && NOTE_INSTRUMENT_TRUMPET_WEATHERED == 19u8
+    assert NOTE_INSTRUMENT_ZOMBIE == 20u8 && NOTE_INSTRUMENT_CUSTOM_HEAD == 26u8
+    assert NOTE_INSTRUMENT_MAX == 26u8
+    assert be_instrument_zero_alloc_probe()
+
+    // 1. Every instrument 0..=26 round-trips in MBLX v1 (48 B), including explicit HARP (0).
+    let id: u8 = 0u8
+    while id <= NOTE_INSTRUMENT_MAX {
+        let b: ContentPackBuilder = ContentPackBuilder.new()
+        b.add_block("m", "s", be_plain_block())
+        assert b.set_block_instrument("m", "s", id)
+        let .Ok(raw) = b.finish_checked() else { assert false; return }
+        let sl: [u8] = raw.view_of()
+        let off: u64 = wire.get_u32_le(sl, MCNT_MBLX_DIR_EXT_OFF).to_u64()
+        assert wire.get_u32_le(sl, off + 8u64) == STRIDE_BLOCK_EXTRAS
+        let .Some(e) = find_block_extras_by_hash(sl, id_hash("m", "s")) else { assert false; return }
+        assert e.instrument() == .Some(id) && e.light_dampening().is_none()
+        id += 1u8
+    }
+
+    // 2. Preserves prior BlockExtras (including light_dampening and MBLX_INSTRUMENT_BASS),
+    //    rejects missing blocks and > 26 without mutating, and overwrites cleanly (26 -> 0).
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.set_block_instrument("m", "missing", NOTE_INSTRUMENT_BASEDRUM)
+    b1.add_block("m", "stone", be_plain_block())
+    let sex: BlockExtras = block_extras_default()
+    sex.flags = MBLX_INSTRUMENT_BASS
+    assert sex.set_light_dampening(5u8)
+    assert b1.set_block_extras("m", "stone", sex)
+    assert b1.set_block_instrument("m", "stone", NOTE_INSTRUMENT_CUSTOM_HEAD)
+    assert !b1.set_block_instrument("m", "stone", 27u8)
+    assert !b1.set_block_instrument("m", "stone", 255u8)
+    assert b1.set_block_instrument("m", "stone", NOTE_INSTRUMENT_HARP)
+
+    b1.add_block("m", "replaced", be_plain_block())
+    assert b1.set_block_instrument("m", "replaced", NOTE_INSTRUMENT_HAT)
+    let rex: BlockExtras = block_extras_default()
+    rex.flags = MBLX_RANDOM_TICKS
+    assert b1.set_block_extras("m", "replaced", rex)
+
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Some(es) = find_block_extras_by_hash(raw1.view_of(), id_hash("m", "stone")) else { assert false; return }
+    assert es.flags == MBLX_INSTRUMENT_BASS && es.light_dampening() == .Some(5u8) && es.instrument() == .Some(NOTE_INSTRUMENT_HARP)
+    let .Some(er) = find_block_extras_by_hash(raw1.view_of(), id_hash("m", "replaced")) else { assert false; return }
+    assert er.instrument().is_none()
+
+    // 3. v2 (with desc_key) + merge preserves instrument bits.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block("n", "window", be_plain_block())
+    let wex: BlockExtras = block_extras_default()
+    wex.desc_key = "block.n.window"
+    assert wex.set_instrument(NOTE_INSTRUMENT_HAT)
+    assert b2.set_block_extras("n", "window", wex)
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let .Ok(merged) = merge_content_packs_strict([raw1.clone(), raw2.clone()]) else { assert false; return }
+    assert find_block_extras_by_hash(merged.view_of(), id_hash("m", "stone")) is .Some(e) && e.instrument() == .Some(NOTE_INSTRUMENT_HARP)
+    assert find_block_extras_by_hash(merged.view_of(), id_hash("n", "window")) is .Some(e) && e.instrument() == .Some(NOTE_INSTRUMENT_HAT)
+
+    // 4. Stray bits (1..=31 without HAS_INSTRUMENT) and out-of-range (27..=31 with HAS_INSTRUMENT) fail closed.
+    let rec1: u64 = wire.get_u32_le(raw1.view_of(), MCNT_MBLX_DIR_EXT_OFF).to_u64() + BLOCK_EXTRAS_HEADER_BYTES
+    let rec2: u64 = wire.get_u32_le(raw2.view_of(), MCNT_MBLX_DIR_EXT_OFF).to_u64() + BLOCK_EXTRAS_HEADER_BYTES
+    let v: u32 = 1u32
+    while v <= 31u32 {
+        let stray: u32 = v << MBLX_HI_INSTRUMENT_SHIFT
+        assert !mblx_flags_hi_valid(stray)
+        let t1: Vec<u8> = raw1.clone()
+        wire.put_u32_le(mut t1, rec1 + 28u64, stray)
+        be_recompute_digest(mut t1)
+        assert ContentPackView.open(t1.view_of()) is .Err(.MalformedPacket)
+        if v > NOTE_INSTRUMENT_MAX.to_u32() {
+            let oor: u32 = MBLX_HI_HAS_INSTRUMENT | stray
+            assert !mblx_flags_hi_valid(oor)
+            let be: ContentPackBuilder = ContentPackBuilder.new()
+            be.add_block("m", "bad", be_plain_block())
+            let bad_ex: BlockExtras = block_extras_default()
+            bad_ex.flags_hi = oor
+            assert be.set_block_extras("m", "bad", bad_ex)
+            assert be.finish_checked() is .Err(.MalformedPacket)
+
+            let t2: Vec<u8> = raw2.clone()
+            wire.put_u32_le(mut t2, rec2 + 28u64, oor)
+            be_recompute_digest(mut t2)
+            assert ContentPackView.open(t2.view_of()) is .Err(.MalformedPacket)
+        }
+        v += 1u32
     }
 }

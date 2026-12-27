@@ -49,7 +49,7 @@ pub const MBLX_PROJECTILE_RELIGHT: u32 = 1u32 << 14u32
 pub const MBLX_PROJECTILE_HIT_EVENT: u32 = 1u32 << 15u32
 /// `MBLX` flag: dispatch synchronous `.BlockEvent` (`BEV_NEIGHBOR_CHANGED`) from `neighborChanged` on the server.
 pub const MBLX_NEIGHBOR_EVENT: u32 = 1u32 << 16u32
-/// `MBLX` flag: set `BlockBehaviour.Properties.instrument(NoteBlockInstrument.BASS)`.
+/// `MBLX` flag: short form for `BlockBehaviour.Properties.instrument(NoteBlockInstrument.BASS)`. An explicit `MBLX_HI_HAS_INSTRUMENT` (`set_block_instrument` / `BlockExtras.set_instrument`) takes priority when both are set.
 pub const MBLX_INSTRUMENT_BASS: u32 = 1u32 << 17u32
 /// `MBLX` flag: return `1.0f` from `MarrowBlock.getShadeBrightness` so the block casts no dark AO shadow underneath.
 pub const MBLX_FULL_SHADE_BRIGHTNESS: u32 = 1u32 << 18u32
@@ -97,8 +97,71 @@ pub const MBLX_HI_LIGHT_DAMPENING_SHIFT: u32 = 5u32
 pub const MBLX_HI_LIGHT_DAMPENING_MASK: u32 = 0xFu32 << MBLX_HI_LIGHT_DAMPENING_SHIFT
 /// Highest valid explicit `MBLX` light dampening level (`15`).
 pub const MBLX_LIGHT_DAMPENING_MAX: u8 = 15u8
+/// `MBLX` `flags_hi` bit 9: set `BlockBehaviour.Properties.instrument(...)` from the 5-bit `NOTE_INSTRUMENT_*` ID (`0..=26`) in bits `10..=14` (overrides `MBLX_INSTRUMENT_BASS` and any `BlockBase` default).
+pub const MBLX_HI_HAS_INSTRUMENT: u32 = 1u32 << 9u32
+/// Bit shift inside `MBLX` `flags_hi` for the 5-bit `NOTE_INSTRUMENT_*` override (bits `10..=14`).
+pub const MBLX_HI_INSTRUMENT_SHIFT: u32 = 10u32
+/// Bitmask inside `MBLX` `flags_hi` for the 5-bit `NOTE_INSTRUMENT_*` override (bits `10..=14`; must be `0` when `MBLX_HI_HAS_INSTRUMENT` is clear, and `<= NOTE_INSTRUMENT_MAX` when set).
+pub const MBLX_HI_INSTRUMENT_MASK: u32 = 0x1Fu32 << MBLX_HI_INSTRUMENT_SHIFT
 /// Bitmask of all defined high `MBLX` flags stored in `flags_hi` at record offset `+28` (unassigned bits fail closed).
-pub const MBLX_FLAGS_HI_MASK: u32 = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL | MBLX_HI_BLOCKS_LIGHT | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK
+pub const MBLX_FLAGS_HI_MASK: u32 = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL | MBLX_HI_BLOCKS_LIGHT | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK | MBLX_HI_HAS_INSTRUMENT | MBLX_HI_INSTRUMENT_MASK
+
+/// Note block instrument: vanilla `NoteBlockInstrument.HARP` (default, tunable below a note block).
+pub const NOTE_INSTRUMENT_HARP: u8 = 0u8
+/// Note block instrument: vanilla `NoteBlockInstrument.BASEDRUM` (stone, tunable below a note block).
+pub const NOTE_INSTRUMENT_BASEDRUM: u8 = 1u8
+/// Note block instrument: vanilla `NoteBlockInstrument.SNARE` (sand/gravel, tunable below a note block).
+pub const NOTE_INSTRUMENT_SNARE: u8 = 2u8
+/// Note block instrument: vanilla `NoteBlockInstrument.HAT` (glass, tunable below a note block).
+pub const NOTE_INSTRUMENT_HAT: u8 = 3u8
+/// Note block instrument: vanilla `NoteBlockInstrument.BASS` (wood, tunable below a note block).
+pub const NOTE_INSTRUMENT_BASS: u8 = 4u8
+/// Note block instrument: vanilla `NoteBlockInstrument.FLUTE` (clay, tunable below a note block).
+pub const NOTE_INSTRUMENT_FLUTE: u8 = 5u8
+/// Note block instrument: vanilla `NoteBlockInstrument.BELL` (gold block, tunable below a note block).
+pub const NOTE_INSTRUMENT_BELL: u8 = 6u8
+/// Note block instrument: vanilla `NoteBlockInstrument.GUITAR` (wool, tunable below a note block).
+pub const NOTE_INSTRUMENT_GUITAR: u8 = 7u8
+/// Note block instrument: vanilla `NoteBlockInstrument.CHIME` (packed ice, tunable below a note block).
+pub const NOTE_INSTRUMENT_CHIME: u8 = 8u8
+/// Note block instrument: vanilla `NoteBlockInstrument.XYLOPHONE` (bone block, tunable below a note block).
+pub const NOTE_INSTRUMENT_XYLOPHONE: u8 = 9u8
+/// Note block instrument: vanilla `NoteBlockInstrument.IRON_XYLOPHONE` (iron block, tunable below a note block).
+pub const NOTE_INSTRUMENT_IRON_XYLOPHONE: u8 = 10u8
+/// Note block instrument: vanilla `NoteBlockInstrument.COW_BELL` (soul sand, tunable below a note block).
+pub const NOTE_INSTRUMENT_COW_BELL: u8 = 11u8
+/// Note block instrument: vanilla `NoteBlockInstrument.DIDGERIDOO` (pumpkin, tunable below a note block).
+pub const NOTE_INSTRUMENT_DIDGERIDOO: u8 = 12u8
+/// Note block instrument: vanilla `NoteBlockInstrument.BIT` (emerald block, tunable below a note block).
+pub const NOTE_INSTRUMENT_BIT: u8 = 13u8
+/// Note block instrument: vanilla `NoteBlockInstrument.BANJO` (hay block, tunable below a note block).
+pub const NOTE_INSTRUMENT_BANJO: u8 = 14u8
+/// Note block instrument: vanilla `NoteBlockInstrument.PLING` (glowstone, tunable below a note block).
+pub const NOTE_INSTRUMENT_PLING: u8 = 15u8
+/// Note block instrument: vanilla `NoteBlockInstrument.TRUMPET` (copper block, tunable below a note block).
+pub const NOTE_INSTRUMENT_TRUMPET: u8 = 16u8
+/// Note block instrument: vanilla `NoteBlockInstrument.TRUMPET_EXPOSED` (exposed copper block, tunable below a note block).
+pub const NOTE_INSTRUMENT_TRUMPET_EXPOSED: u8 = 17u8
+/// Note block instrument: vanilla `NoteBlockInstrument.TRUMPET_OXIDIZED` (oxidized copper block, tunable below a note block).
+pub const NOTE_INSTRUMENT_TRUMPET_OXIDIZED: u8 = 18u8
+/// Note block instrument: vanilla `NoteBlockInstrument.TRUMPET_WEATHERED` (weathered copper block, tunable below a note block).
+pub const NOTE_INSTRUMENT_TRUMPET_WEATHERED: u8 = 19u8
+/// Note block instrument: vanilla `NoteBlockInstrument.ZOMBIE` (mob head, plays when placed above a note block).
+pub const NOTE_INSTRUMENT_ZOMBIE: u8 = 20u8
+/// Note block instrument: vanilla `NoteBlockInstrument.SKELETON` (mob head, plays when placed above a note block).
+pub const NOTE_INSTRUMENT_SKELETON: u8 = 21u8
+/// Note block instrument: vanilla `NoteBlockInstrument.CREEPER` (mob head, plays when placed above a note block).
+pub const NOTE_INSTRUMENT_CREEPER: u8 = 22u8
+/// Note block instrument: vanilla `NoteBlockInstrument.DRAGON` (mob head, plays when placed above a note block).
+pub const NOTE_INSTRUMENT_DRAGON: u8 = 23u8
+/// Note block instrument: vanilla `NoteBlockInstrument.WITHER_SKELETON` (mob head, plays when placed above a note block).
+pub const NOTE_INSTRUMENT_WITHER_SKELETON: u8 = 24u8
+/// Note block instrument: vanilla `NoteBlockInstrument.PIGLIN` (mob head, plays when placed above a note block).
+pub const NOTE_INSTRUMENT_PIGLIN: u8 = 25u8
+/// Note block instrument: vanilla `NoteBlockInstrument.CUSTOM_HEAD` (custom skull sound, plays when placed above a note block).
+pub const NOTE_INSTRUMENT_CUSTOM_HEAD: u8 = 26u8
+/// Highest valid `NOTE_INSTRUMENT_*` ID (`26`, covering all 27 Minecraft `26.4.1` `NoteBlockInstrument` values).
+pub const NOTE_INSTRUMENT_MAX: u8 = 26u8
 
 /// `BlockExtras.push_reaction`: keep the default `MarrowBlock` rule (`IMMOVEABLE` unless `BLK_TICKLESS`).
 pub const PUSH_DEFAULT: u8 = 0u8
@@ -314,12 +377,60 @@ priv fn mblx_pack_light_dampening(flags_hi: u32, level: u8) -> u32 {
         | ((level.to_u32() & 0xFu32) << MBLX_HI_LIGHT_DAMPENING_SHIFT)
 }
 
+/// Returns the explicit `NOTE_INSTRUMENT_*` ID (`0..=26`) packed in `flags_hi`, or `.None` when `MBLX_HI_HAS_INSTRUMENT` is clear or out of range.
+@budget(max_heap_allocs: 0)
+pub fn mblx_instrument(flags_hi: u32) -> Option<u8> {
+    if (flags_hi & MBLX_HI_HAS_INSTRUMENT) == 0u32 {
+        return .None
+    }
+    let id: u8 = ((flags_hi & MBLX_HI_INSTRUMENT_MASK) >> MBLX_HI_INSTRUMENT_SHIFT).to_u8()
+    if id > NOTE_INSTRUMENT_MAX { .None } else { .Some(id) }
+}
+
+/// Sets an explicit `NOTE_INSTRUMENT_*` (`0..=26`) override inside `ex.flags_hi`.
+///
+/// Returns `false` and leaves `ex` unchanged when `instrument > NOTE_INSTRUMENT_MAX` (`26`).
+/// Takes priority over `MBLX_INSTRUMENT_BASS` and any `BlockBase` default instrument when set.
+@budget(max_heap_allocs: 0)
+pub fn BlockExtras.set_instrument(mut ex: BlockExtras, instrument: u8) -> bool {
+    if instrument > NOTE_INSTRUMENT_MAX {
+        return false
+    }
+    ex.flags_hi = mblx_pack_instrument(ex.flags_hi, instrument)
+    true
+}
+
+/// Returns the explicit `NOTE_INSTRUMENT_*` override stored in `ex.flags_hi`, or `.None` when unset.
+@budget(max_heap_allocs: 0)
+pub fn BlockExtras.instrument(ex: BlockExtras) -> Option<u8> {
+    mblx_instrument(ex.flags_hi)
+}
+
+/// Returns the explicit `NOTE_INSTRUMENT_*` override stored in `e.flags_hi`, or `.None` when unset.
+@budget(max_heap_allocs: 0)
+pub fn BlockExtrasEntry.instrument(e: BlockExtrasEntry) -> Option<u8> {
+    mblx_instrument(e.flags_hi)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mblx_pack_instrument(flags_hi: u32, instrument: u8) -> u32 {
+    (flags_hi & (~MBLX_HI_INSTRUMENT_MASK))
+        | MBLX_HI_HAS_INSTRUMENT
+        | ((instrument.to_u32() & 0x1Fu32) << MBLX_HI_INSTRUMENT_SHIFT)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn mblx_flags_hi_valid(flags_hi: u32) -> bool {
     if (flags_hi & (~MBLX_FLAGS_HI_MASK)) != 0u32 { return false }
     if (flags_hi & MBLX_HI_HAS_LIGHT_DAMPENING) == 0u32
         && (flags_hi & MBLX_HI_LIGHT_DAMPENING_MASK) != 0u32
     {
+        return false
+    }
+    let inst: u32 = (flags_hi & MBLX_HI_INSTRUMENT_MASK) >> MBLX_HI_INSTRUMENT_SHIFT
+    if (flags_hi & MBLX_HI_HAS_INSTRUMENT) == 0u32 {
+        if inst != 0u32 { return false }
+    } else if inst > NOTE_INSTRUMENT_MAX.to_u32() {
         return false
     }
     true
@@ -451,6 +562,36 @@ pub fn ContentPackBuilder.set_block_light_dampening(
     }
     let ex: BlockExtras = block_extras_default()
     ex.flags_hi = mblx_pack_light_dampening(0u32, level)
+    stage_block_extras(mut b, seq, ex)
+    true
+}
+
+/// Sets an explicit `MBLX` note block instrument (`NOTE_INSTRUMENT_*`, `0..=26`) on the most recently added block matching `ns:path`.
+///
+/// Works on plain `MarrowBlock` and every `BlockBase`, overriding `MBLX_INSTRUMENT_BASS` and any `BlockBase`
+/// default (such as `CUSTOM_HEAD` on skulls). Preserves any `BlockExtras` already staged for `ns:path`
+/// (calling `set_block_extras` afterward replaces it). Returns `false` if `instrument > NOTE_INSTRUMENT_MAX`
+/// or no matching block exists.
+pub fn ContentPackBuilder.set_block_instrument(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    instrument: u8,
+) -> bool {
+    if instrument > NOTE_INSTRUMENT_MAX {
+        return false
+    }
+    let .Some(seq) = find_latest_block_seq(b, ns, path) else { return false }
+    let i: u64 = b.block_extras.len()
+    while i > 0u64 {
+        i -= 1u64
+        if b.block_extras[i].block_seq == seq {
+            b.block_extras[i].flags_hi = mblx_pack_instrument(b.block_extras[i].flags_hi, instrument)
+            return true
+        }
+    }
+    let ex: BlockExtras = block_extras_default()
+    ex.flags_hi = mblx_pack_instrument(0u32, instrument)
     stage_block_extras(mut b, seq, ex)
     true
 }

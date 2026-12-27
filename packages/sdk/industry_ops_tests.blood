@@ -35,7 +35,7 @@ test "pillar_p_pr4_codecs_constants_and_simhost" {
     assert content.MBLX_HI_STICKY_SLIME == (1u32 << 1u32)
     assert content.MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL == (1u32 << 2u32)
     assert (content.MBLX_FLAGS_HI_MASK & 7u32) == 7u32
-    assert content.MBLX_FLAGS_HI_MASK == 0x1FFu32
+    assert content.MBLX_FLAGS_HI_MASK == 0x7FFFu32
     assert content.MBX2_HAS_FRICTION == (1u32 << 6u32)
     assert ED_FLAG_SHEARABLE == (1u32 << 17u32)
     assert ind_zero_alloc_probe()

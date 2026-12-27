@@ -104,11 +104,46 @@ public final class Mc264CraftBlockOps {
         };
     }
 
+    /** Maps a stable {@code McntDefs.NOTE_INSTRUMENT_*} ID to vanilla {@code 26.4.1} {@code NoteBlockInstrument}, or {@code null} if invalid. */
+    static net.minecraft.world.level.block.state.properties.NoteBlockInstrument resolveNoteInstrument(int id) {
+        return switch (id) {
+            case McntDefs.NOTE_INSTRUMENT_HARP -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.HARP;
+            case McntDefs.NOTE_INSTRUMENT_BASEDRUM -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.BASEDRUM;
+            case McntDefs.NOTE_INSTRUMENT_SNARE -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.SNARE;
+            case McntDefs.NOTE_INSTRUMENT_HAT -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.HAT;
+            case McntDefs.NOTE_INSTRUMENT_BASS -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.BASS;
+            case McntDefs.NOTE_INSTRUMENT_FLUTE -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.FLUTE;
+            case McntDefs.NOTE_INSTRUMENT_BELL -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.BELL;
+            case McntDefs.NOTE_INSTRUMENT_GUITAR -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.GUITAR;
+            case McntDefs.NOTE_INSTRUMENT_CHIME -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.CHIME;
+            case McntDefs.NOTE_INSTRUMENT_XYLOPHONE -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.XYLOPHONE;
+            case McntDefs.NOTE_INSTRUMENT_IRON_XYLOPHONE -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.IRON_XYLOPHONE;
+            case McntDefs.NOTE_INSTRUMENT_COW_BELL -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.COW_BELL;
+            case McntDefs.NOTE_INSTRUMENT_DIDGERIDOO -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.DIDGERIDOO;
+            case McntDefs.NOTE_INSTRUMENT_BIT -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.BIT;
+            case McntDefs.NOTE_INSTRUMENT_BANJO -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.BANJO;
+            case McntDefs.NOTE_INSTRUMENT_PLING -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.PLING;
+            case McntDefs.NOTE_INSTRUMENT_TRUMPET -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.TRUMPET;
+            case McntDefs.NOTE_INSTRUMENT_TRUMPET_EXPOSED -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.TRUMPET_EXPOSED;
+            case McntDefs.NOTE_INSTRUMENT_TRUMPET_OXIDIZED -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.TRUMPET_OXIDIZED;
+            case McntDefs.NOTE_INSTRUMENT_TRUMPET_WEATHERED -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.TRUMPET_WEATHERED;
+            case McntDefs.NOTE_INSTRUMENT_ZOMBIE -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.ZOMBIE;
+            case McntDefs.NOTE_INSTRUMENT_SKELETON -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.SKELETON;
+            case McntDefs.NOTE_INSTRUMENT_CREEPER -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.CREEPER;
+            case McntDefs.NOTE_INSTRUMENT_DRAGON -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.DRAGON;
+            case McntDefs.NOTE_INSTRUMENT_WITHER_SKELETON -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.WITHER_SKELETON;
+            case McntDefs.NOTE_INSTRUMENT_PIGLIN -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.PIGLIN;
+            case McntDefs.NOTE_INSTRUMENT_CUSTOM_HEAD -> net.minecraft.world.level.block.state.properties.NoteBlockInstrument.CUSTOM_HEAD;
+            default -> null;
+        };
+    }
+
     /**
      * Applies {@code MBLX} properties (push reaction, offset, random ticks, bounce restitution,
-     * description override) to {@code props}. Marks {@link BlockBehaviour.Properties#dynamicShape()}
-     * when {@code offsetType} is {@code XZ} or {@code XYZ} and {@code canCollide} is {@code true},
-     * as required by Minecraft 26.4.1 {@code BlockStateBase.Cache} during {@code initCache()}.
+     * note block instrument, description override) to {@code props}. Marks
+     * {@link BlockBehaviour.Properties#dynamicShape()} when {@code offsetType} is {@code XZ} or
+     * {@code XYZ} and {@code canCollide} is {@code true}, as required by Minecraft 26.4.1
+     * {@code BlockStateBase.Cache} during {@code initCache()}.
      */
     static void applyBlockExtrasProperties(
         McntDefs.BlockExtras ex,
@@ -141,7 +176,12 @@ public final class Mc264CraftBlockOps {
         if (ex.hasFlag(McntDefs.MBLX_IGNITED_BY_LAVA)) {
             props.ignitedByLava();
         }
-        if (ex.hasFlag(McntDefs.MBLX_INSTRUMENT_BASS)) {
+        if (ex.hasInstrument()) {
+            var inst = resolveNoteInstrument(ex.instrument());
+            if (inst != null) {
+                props.instrument(inst);
+            }
+        } else if (ex.hasFlag(McntDefs.MBLX_INSTRUMENT_BASS)) {
             props.instrument(net.minecraft.world.level.block.state.properties.NoteBlockInstrument.BASS);
         }
         if (ex.hasFlag(McntDefs.MBLX_FORCE_SOLID_ON)) {

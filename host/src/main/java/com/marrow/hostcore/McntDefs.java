@@ -290,18 +290,62 @@ public final class McntDefs {
     public static final int MBLX_HI_LIGHT_DAMPENING_MASK = 0xF << MBLX_HI_LIGHT_DAMPENING_SHIFT;
     /** Highest valid explicit {@code MBLX} light dampening level ({@code 15}). */
     public static final int MBLX_LIGHT_DAMPENING_MAX = 15;
+    /** {@code MBLX} {@code flags_hi} bit 9: override {@code Properties.instrument} with the 5-bit {@code NOTE_INSTRUMENT_*} ID ({@code 0..26}) in bits {@code 10..14}. */
+    public static final int MBLX_HI_HAS_INSTRUMENT = 1 << 9;
+    /** Bit shift inside {@code MBLX} {@code flags_hi} for the 5-bit note block instrument override (bits {@code 10..14}). */
+    public static final int MBLX_HI_INSTRUMENT_SHIFT = 10;
+    /** Bitmask inside {@code MBLX} {@code flags_hi} for the 5-bit note block instrument override (must be {@code 0} when {@link #MBLX_HI_HAS_INSTRUMENT} is clear). */
+    public static final int MBLX_HI_INSTRUMENT_MASK = 0x1F << MBLX_HI_INSTRUMENT_SHIFT;
+    /** Stable {@code MBLX} note block instrument IDs matching {@code packages/game/content/block_extras.blood}. */
+    public static final int NOTE_INSTRUMENT_HARP = 0;
+    public static final int NOTE_INSTRUMENT_BASEDRUM = 1;
+    public static final int NOTE_INSTRUMENT_SNARE = 2;
+    public static final int NOTE_INSTRUMENT_HAT = 3;
+    public static final int NOTE_INSTRUMENT_BASS = 4;
+    public static final int NOTE_INSTRUMENT_FLUTE = 5;
+    public static final int NOTE_INSTRUMENT_BELL = 6;
+    public static final int NOTE_INSTRUMENT_GUITAR = 7;
+    public static final int NOTE_INSTRUMENT_CHIME = 8;
+    public static final int NOTE_INSTRUMENT_XYLOPHONE = 9;
+    public static final int NOTE_INSTRUMENT_IRON_XYLOPHONE = 10;
+    public static final int NOTE_INSTRUMENT_COW_BELL = 11;
+    public static final int NOTE_INSTRUMENT_DIDGERIDOO = 12;
+    public static final int NOTE_INSTRUMENT_BIT = 13;
+    public static final int NOTE_INSTRUMENT_BANJO = 14;
+    public static final int NOTE_INSTRUMENT_PLING = 15;
+    public static final int NOTE_INSTRUMENT_TRUMPET = 16;
+    public static final int NOTE_INSTRUMENT_TRUMPET_EXPOSED = 17;
+    public static final int NOTE_INSTRUMENT_TRUMPET_OXIDIZED = 18;
+    public static final int NOTE_INSTRUMENT_TRUMPET_WEATHERED = 19;
+    public static final int NOTE_INSTRUMENT_ZOMBIE = 20;
+    public static final int NOTE_INSTRUMENT_SKELETON = 21;
+    public static final int NOTE_INSTRUMENT_CREEPER = 22;
+    public static final int NOTE_INSTRUMENT_DRAGON = 23;
+    public static final int NOTE_INSTRUMENT_WITHER_SKELETON = 24;
+    public static final int NOTE_INSTRUMENT_PIGLIN = 25;
+    public static final int NOTE_INSTRUMENT_CUSTOM_HEAD = 26;
+    /** Highest valid {@code NOTE_INSTRUMENT_*} ID ({@code 26}). */
+    public static final int NOTE_INSTRUMENT_MAX = 26;
     /** Bitmask of all defined high {@code MBLX} flags stored in {@code flags_hi} at record offset {@code +28}. */
     public static final int MBLX_FLAGS_HI_MASK = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME
         | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL | MBLX_HI_BLOCKS_LIGHT
-        | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK;
+        | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK
+        | MBLX_HI_HAS_INSTRUMENT | MBLX_HI_INSTRUMENT_MASK;
 
-    /** Returns {@code true} when {@code flagsHi} uses only assigned bits and sets dampening bits only with {@link #MBLX_HI_HAS_LIGHT_DAMPENING}. */
+    /** Returns {@code true} when {@code flagsHi} uses only assigned bits and valid packed dampening/instrument fields. */
     public static boolean isValidMblxFlagsHi(int flagsHi) {
         if ((flagsHi & ~MBLX_FLAGS_HI_MASK) != 0) {
             return false;
         }
-        return (flagsHi & MBLX_HI_HAS_LIGHT_DAMPENING) != 0
-            || (flagsHi & MBLX_HI_LIGHT_DAMPENING_MASK) == 0;
+        if ((flagsHi & MBLX_HI_HAS_LIGHT_DAMPENING) == 0
+            && (flagsHi & MBLX_HI_LIGHT_DAMPENING_MASK) != 0) {
+            return false;
+        }
+        int inst = (flagsHi & MBLX_HI_INSTRUMENT_MASK) >>> MBLX_HI_INSTRUMENT_SHIFT;
+        if ((flagsHi & MBLX_HI_HAS_INSTRUMENT) == 0) {
+            return inst == 0;
+        }
+        return inst <= NOTE_INSTRUMENT_MAX;
     }
     public static final int PUSH_DEFAULT = 0;
     public static final int PUSH_PULL = 1;
@@ -617,6 +661,14 @@ public final class McntDefs {
             return hasLightDampening()
                 ? ((flagsHi & MBLX_HI_LIGHT_DAMPENING_MASK) >>> MBLX_HI_LIGHT_DAMPENING_SHIFT)
                 : -1;
+        }
+        /** Returns {@code true} when {@link #MBLX_HI_HAS_INSTRUMENT} is set. */
+        public boolean hasInstrument() { return (flagsHi & MBLX_HI_HAS_INSTRUMENT) != 0; }
+        /** Returns the explicit {@code NOTE_INSTRUMENT_*} ID ({@code 0..26}), or {@code -1} when unset or out of range. */
+        public int instrument() {
+            if (!hasInstrument()) return -1;
+            int id = (flagsHi & MBLX_HI_INSTRUMENT_MASK) >>> MBLX_HI_INSTRUMENT_SHIFT;
+            return id <= NOTE_INSTRUMENT_MAX ? id : -1;
         }
     }
 
