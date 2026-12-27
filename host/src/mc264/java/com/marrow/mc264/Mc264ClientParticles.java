@@ -1,6 +1,7 @@
 package com.marrow.mc264;
 
 import com.marrow.hostcore.ClientVfxCodec;
+import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HudPhaseCodec;
 import com.marrow.hostcore.PlayerOpsCodec;
@@ -34,13 +35,17 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
+import net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -516,6 +521,85 @@ public final class Mc264ClientParticles {
     /** Before-invoke hook on {@code LeavesBlock.randomTick} -> {@code ServerLevel.removeBlock} (client builds only). */
     public static void onLeafDecay(BlockState state, ServerLevel level, BlockPos pos) {
         Mc264BiomeClimate.onLeafDecayBeforeRemove(state, level, pos);
+    }
+
+    /**
+     * After-invoke hook on {@code ClientPacketListener.handleTakeItemEntity(ClientboundTakeItemEntityPacket)}
+     * immediately after {@code PacketUtils.ensureRunningOnSameThread}, before the client shrinks or
+     * removes the {@link ItemEntity}.
+     */
+    public static void onClientTakeItemEntity(ClientPacketListener listener, ClientboundTakeItemEntityPacket packet) {
+        if (listener == null || packet == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return;
+        }
+        ClientLevel level = listener.getLevel();
+        if (level == null) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer local = mc != null ? mc.player : null;
+        dispatchClientTakeItemEntity(ad, level, local != null ? local.getId() : 0, packet);
+    }
+
+    /**
+     * Dispatches {@code .ClientItemPickup} for {@code packet} when the target is a live non-empty
+     * {@link ItemEntity}, the collector is a {@link Player}, and {@code packet.amount() > 0}.
+     */
+    static void dispatchClientTakeItemEntity(
+        Mc264Adapter ad, Level level, int localPlayerId, ClientboundTakeItemEntityPacket packet
+    ) {
+        if (ad == null || level == null || packet == null) {
+            return;
+        }
+        int amount = packet.amount();
+        if (amount <= 0) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || rt.isDedicatedServer() || !rt.hasActiveExtHooks()
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
+            return;
+        }
+        Entity target = level.getEntity(packet.itemId());
+        if (!(target instanceof ItemEntity itemEntity) || itemEntity.isRemoved()) {
+            return;
+        }
+        Entity collector = level.getEntity(packet.playerId());
+        if (!(collector instanceof Player player)) {
+            return;
+        }
+        ItemStack stack = itemEntity.getItem();
+        if (stack == null || stack.isEmpty()) {
+            return;
+        }
+        long ih = Mc264PortBeOps.itemHashOf(stack.getItem());
+        if (ih == 0L) {
+            return;
+        }
+        int meta = stack.getComponentsPatch().isEmpty()
+            ? ComponentInternBridge.META_ID_EMPTY
+            : ad.internItemStackMeta(stack);
+        if (meta == ComponentInternBridge.META_ID_INVALID) {
+            return;
+        }
+        int remaining = Math.max(0, stack.getCount() - amount);
+        int flags = (localPlayerId != 0 && player.getId() == localPlayerId)
+            ? HostCoreRuntime.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER
+            : 0;
+        rt.dispatchClientItemPickup(
+            player.getId(),
+            Mc264Adapter.dimensionId(level),
+            Mc264Adapter.liveEntityId(itemEntity.getId()),
+            ih,
+            meta,
+            amount,
+            remaining,
+            flags
+        );
     }
 
     /**

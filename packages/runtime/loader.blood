@@ -4891,7 +4891,11 @@ priv fn svc_dispatch_core(
         if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         let b_bx26: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl26: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx26)
-        if b_sl26[0u64].current_event.hook_id == marrow.HOOK_ID_BLOCK_INTERACT_COMMITTED {
+        let cur_hid: u16 = b_sl26[0u64].current_event.hook_id
+        if cur_hid == marrow.HOOK_ID_BLOCK_INTERACT_COMMITTED
+            || cur_hid == marrow.HOOK_ID_ITEM_PICKUP_TAKEN
+            || cur_hid == marrow.HOOK_ID_CLIENT_ITEM_PICKUP
+        {
             rt_box_put<HostBridge>(bh, move b_bx26)
             return abi_vtable.SVC_ERR_OK
         }

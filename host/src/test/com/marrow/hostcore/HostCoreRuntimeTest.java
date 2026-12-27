@@ -127,6 +127,7 @@ public final class HostCoreRuntimeTest {
             testIssue981CursorStateWordAndWindowFocus(tmp);
             testIssue1059BlockAnimParticleCfgGating(tmp);
             testIssue1091BlockInteractCommittedDispatch(tmp);
+            testIssue1290ItemPickupTakenDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -18781,6 +18782,116 @@ public final class HostCoreRuntimeTest {
             checkEq(0, sCalls.get(), "i1059: dedicated server never calls get_bool");
         } finally {
             sRt.shutdown();
+        }
+    }
+
+    private static void testIssue1290ItemPickupTakenDispatch(Path tmp) throws Exception {
+        checkEq(20, HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN, "i1290: ext hook id 20");
+        checkEq(21, HostCoreRuntime.EXT_HOOK_ID_CLIENT_ITEM_PICKUP, "i1290: ext hook id 21");
+        checkEq(0x3154_504D, HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC, "i1290: MPT1 magic");
+        checkEq(1, HostCoreRuntime.ITEM_PICKUP_TAKEN_VERSION, "i1290: MPT1 version");
+        checkEq(48, HostCoreRuntime.ITEM_PICKUP_TAKEN_BYTES, "i1290: MPT1 bytes");
+        checkEq(1, HostCoreRuntime.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER, "i1290: local player flag");
+        final long srvWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN;
+        final long cliWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_CLIENT_ITEM_PICKUP;
+
+        // 1. Client/integrated runtime: unsubscribed skip, invalid skip, exact 48 B MPT1, restore, re-entrancy skip.
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1290-rt")), HostAbi.MC_26_4_1, true, false, false
+        );
+        try {
+            check(rt.init(0L), "i1290: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            rt.dispatchItemPickupTaken(7, (1L << 32) | 7L, -1, (1L << 32) | 99L, 0x1122L, 3, 20, 44);
+            rt.dispatchClientItemPickup(7, -1, (1L << 32) | 99L, 0x1122L, 3, 20, 44, 1);
+            checkEq(before, be.dispatchedHooks.size(), "i1290: unsubscribed skips both");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.syncHooksMask();
+
+            // Invalid taken / itemHash / metaId skipped.
+            rt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0x1122L, 0, 0, 44);
+            rt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0x1122L, 0, -3, 44);
+            rt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0L, 0, 5, 0);
+            rt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0x1122L, ComponentInternBridge.META_ID_INVALID, 5, 0);
+            rt.dispatchClientItemPickup(7, 0, 99L, 0x1122L, 0, 0, 0, 1);
+            rt.dispatchClientItemPickup(7, 0, 99L, 0L, 0, 1, 0, 1);
+            rt.dispatchClientItemPickup(7, 0, 99L, 0x1122L, ComponentInternBridge.META_ID_INVALID, 1, 0, 1);
+            checkEq(before, be.dispatchedHooks.size(), "i1290: invalid args skipped");
+
+            for (int i = 0; i < 6; i++) {
+                frame.putLong(base + i * 8L, 0x7700_0000_0000_0000L | i);
+            }
+            AtomicInteger srvSeen = new AtomicInteger();
+            AtomicInteger cliSeen = new AtomicInteger();
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb == srvWord) {
+                    srvSeen.incrementAndGet();
+                    checkEq(HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC, frame.getInt(base), "i1290/s: magic");
+                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1290/s: version");
+                    checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1290/s: flags==0");
+                    checkEq(7, frame.getInt(base + 8L), "i1290/s: playerId");
+                    checkEq(-1, frame.getInt(base + 12L), "i1290/s: dim");
+                    checkEq((1L << 32) | 99L, frame.getLong(base + 16L), "i1290/s: entity");
+                    checkEq(0x0123_4567_89AB_CDEFL, frame.getLong(base + 24L), "i1290/s: itemHash");
+                    checkEq(42, frame.getInt(base + 32L), "i1290/s: metaId");
+                    checkEq(20, frame.getInt(base + 36L), "i1290/s: taken");
+                    checkEq(44, frame.getInt(base + 40L), "i1290/s: remaining");
+                    checkEq(0, frame.getInt(base + 44L), "i1290/s: reserved");
+                    rt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0x1122L, 0, 1, 0);
+                    return HostAbi.OUT_CANCEL_EVENT;
+                }
+                if (hb == cliWord) {
+                    cliSeen.incrementAndGet();
+                    checkEq(HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC, frame.getInt(base), "i1290/c: magic");
+                    checkEq(HostCoreRuntime.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER,
+                        frame.getShort(base + 6L) & 0xFFFF, "i1290/c: stray flags masked");
+                    checkEq(5, frame.getInt(base + 36L), "i1290/c: taken");
+                    checkEq(0, frame.getInt(base + 40L), "i1290/c: negative remaining clamped");
+                    checkEq(0, frame.getInt(base + 44L), "i1290/c: reserved");
+                    rt.dispatchClientItemPickup(7, 0, 99L, 0x1122L, 0, 1, 0, 1);
+                    return HostAbi.OUT_CANCEL_EVENT;
+                }
+                return 0L;
+            };
+            rt.dispatchItemPickupTaken(7, (1L << 32) | 7L, -1, (1L << 32) | 99L, 0x0123_4567_89AB_CDEFL, 42, 20, 44);
+            rt.dispatchClientItemPickup(7, -1, (1L << 32) | 99L, 0x0123_4567_89AB_CDEFL, 42, 5, -9, 0xFFFF);
+            checkEq(1, srvSeen.get(), "i1290: server dispatched once (re-entry skipped)");
+            checkEq(1, cliSeen.get(), "i1290: client dispatched once (re-entry skipped)");
+            for (int i = 0; i < 6; i++) {
+                checkEq(0x7700_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1290: mailbox restored " + i);
+            }
+        } finally {
+            rt.shutdown();
+        }
+
+        // 2. Dedicated server: allows dispatchItemPickupTaken, skips dispatchClientItemPickup.
+        MockBackend dbe = new MockBackend();
+        HostCoreRuntime drt = new HostCoreRuntime(
+            dbe, Files.createDirectories(tmp.resolve("i1290-ded")), HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            check(drt.init(0L), "i1290/ded: init");
+            dbe.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            drt.syncHooksMask();
+            AtomicInteger ds = new AtomicInteger();
+            AtomicInteger dc = new AtomicInteger();
+            dbe.onDispatchHook = (fa, hb) -> {
+                if (hb == srvWord) ds.incrementAndGet();
+                if (hb == cliWord) dc.incrementAndGet();
+                return 0L;
+            };
+            drt.dispatchClientItemPickup(7, 0, 99L, 0x1122L, 0, 1, 0, 1);
+            drt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0x1122L, 0, 1, 0);
+            checkEq(0, dc.get(), "i1290/ded: client hook skipped");
+            checkEq(1, ds.get(), "i1290/ded: server hook dispatched");
+        } finally {
+            drt.shutdown();
         }
     }
 

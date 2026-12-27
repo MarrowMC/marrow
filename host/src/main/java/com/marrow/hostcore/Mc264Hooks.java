@@ -4260,6 +4260,17 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/network/PacketProcessor;)V"),
                 CLIENT_PARTICLES, "onClientSoundEntityEvent",
                 "(Lnet/minecraft/client/multiplayer/ClientPacketListener;Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V",
+                Arg.THIS, Arg.aload(1)),
+            // Dispatch .ClientItemPickup once on the client thread before ItemEntity shrinks or is removed.
+            Hook.afterInvoke(
+                "handleTakeItemEntity",
+                "(Lnet/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket;)V",
+                InvokeMatch.first(
+                    "net/minecraft/network/protocol/PacketUtils",
+                    "ensureRunningOnSameThread",
+                    "(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/network/PacketProcessor;)V"),
+                CLIENT_PARTICLES, "onClientTakeItemEntity",
+                "(Lnet/minecraft/client/multiplayer/ClientPacketListener;Lnet/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket;)V",
                 Arg.THIS, Arg.aload(1))
         )),
         Map.entry(CLS_CLIENT_RECIPE_BOOK, List.of(

@@ -452,6 +452,12 @@ pub const HOOK_ID_ENTITY_EVENT: u16 = 1003u16
 /// `EV_FLAG_COMMITTED` is always set, the server chunk mirror is flushed beforehand so
 /// `WorldRead.get_block` reads the post-click state, and `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_BLOCK_INTERACT_COMMITTED: u16 = 1019u16
+/// Extended hook identifier of `.ItemPickupTaken` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_ITEM_PICKUP_TAKEN`) stored in `EventContext.hook_id`.
+/// Fires on the server after `Inventory.add` inserts `taken > 0` items from an `ItemEntity`; `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_ITEM_PICKUP_TAKEN: u16 = 1020u16
+/// Extended hook identifier of `.ClientItemPickup` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP`) stored in `EventContext.hook_id`.
+/// Fires on the client in `ClientPacketListener.handleTakeItemEntity` before the `ItemEntity` shrinks or is removed; `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_CLIENT_ITEM_PICKUP: u16 = 1021u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).

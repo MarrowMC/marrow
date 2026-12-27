@@ -64,12 +64,17 @@ public final class Mc264PickupAnvil {
     public static boolean onItemEntityInventoryAdd(
         Inventory inv, ItemStack stack, ItemEntity self, Player player
     ) {
+        return handleItemEntityInventoryAdd(Mc264Adapter.activeAdapter(), inv, stack, self, player);
+    }
+
+    static boolean handleItemEntityInventoryAdd(
+        Mc264Adapter ad, Inventory inv, ItemStack stack, ItemEntity self, Player player
+    ) {
         if (inv == null) return false;
         if (!(player instanceof ServerPlayer sp) || self == null || self.isRemoved()
             || stack == null || stack.isEmpty()) {
             return inv.add(stack);
         }
-        Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null) return inv.add(stack);
         HostCoreRuntime rt = ad.runtime();
         if (rt == null || !rt.hasActiveExtHooks() || rt.isInNativeDispatch() || rt.isInHostCall()) {
@@ -84,17 +89,32 @@ public final class Mc264PickupAnvil {
         if (ih == 0L || meta == ComponentInternBridge.META_ID_INVALID) {
             return inv.add(stack);
         }
+        int playerId = sp.getId();
+        long playerActorId = Mc264Adapter.liveEntityId(playerId);
+        int dim = Mc264Adapter.dimensionId(sp.level());
+        long itemEntityId = Mc264Adapter.liveEntityId(self.getId());
         int consumed = rt.dispatchItemPickup(
             CombatEntityCodec.PICKUP_KIND_ITEM_ENTITY,
-            sp.getId(),
-            Mc264Adapter.liveEntityId(sp.getId()),
-            Mc264Adapter.dimensionId(sp.level()),
-            Mc264Adapter.liveEntityId(self.getId()),
+            playerId,
+            playerActorId,
+            dim,
+            itemEntityId,
             ih, meta, origCount,
             self.getX(), self.getY(), self.getZ()
         );
         if (consumed <= 0) {
-            return inv.add(stack);
+            int before = stack.isEmpty() ? 0 : stack.getCount();
+            int creativeCap = (before > 0 && sp.hasInfiniteMaterials())
+                ? (int) Mc264FakePlayer.applyPlayerInventoryDelta(
+                    inv, HostCallCodec.STORAGE_SLOT_ANY, stack, before, 0, true)
+                : before;
+            boolean added = inv.add(stack);
+            int after = stack.isEmpty() ? 0 : stack.getCount();
+            int taken = Math.min(Math.max(0, before - after), creativeCap);
+            if (taken > 0) {
+                rt.dispatchItemPickupTaken(playerId, playerActorId, dim, itemEntityId, ih, meta, taken, after);
+            }
+            return added;
         }
         if (consumed >= origCount) {
             // Returning true with an empty stack lets ItemEntity.playerTouch run take/discard/stat/onItemPickup.
@@ -102,7 +122,14 @@ public final class Mc264PickupAnvil {
             return true;
         }
         stack.shrink(consumed);
+        int before = stack.isEmpty() ? 0 : stack.getCount();
+        int creativeCap = (before > 0 && sp.hasInfiniteMaterials())
+            ? (int) Mc264FakePlayer.applyPlayerInventoryDelta(
+                inv, HostCallCodec.STORAGE_SLOT_ANY, stack, before, 0, true)
+            : before;
         boolean added = inv.add(stack);
+        int after = stack.isEmpty() ? 0 : stack.getCount();
+        int taken = Math.min(Math.max(0, before - after), creativeCap);
         if (!stack.isEmpty()) {
             self.setItem(stack.copy());
         }
@@ -110,6 +137,9 @@ public final class Mc264PickupAnvil {
             sp.take(self, consumed);
             sp.awardStat(Stats.ITEM_PICKED_UP.get(item), consumed);
             sp.onItemPickup(self);
+        }
+        if (taken > 0) {
+            rt.dispatchItemPickupTaken(playerId, playerActorId, dim, itemEntityId, ih, meta, taken, after);
         }
         return added;
     }

@@ -666,3 +666,262 @@ test "rt_block_interact_committed_dispatch_hit_ingest_cancel_noop_and_quarantine
         rt_slot_put<RuntimeCore>(ch, move cq2)
     }
 }
+
+@derive(Copy)
+priv struct IptSeen {
+    pub slot: u32
+    pub ext_id: u64
+    pub decoded: Option<marrow.ItemPickupTakenEvent>
+    pub hook_id: u16
+    pub is_server_hook: bool
+    pub has_ui_cap: bool
+    pub has_ww_cap: bool
+    pub set_consumed_ok: bool
+}
+
+priv struct IptDynState {
+    pub pre_slot: u32
+    pub srv_slot: u32
+    pub cli_slot: u32
+    pub seen: Vec<IptSeen>
+}
+
+priv layer IptDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: IptDynState = std.hot.box_take<IptDynState>(sh)
+        let pre_s: u32 = st0.pre_slot
+        let srv_s: u32 = st0.srv_slot
+        let cli_s: u32 = st0.cli_slot
+        std.hot.box_put<IptDynState>(sh, move st0)
+
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == pre_s {
+                wire.EXT_HOOK_ITEM_PICKUP
+            } else if slot == srv_s {
+                wire.EXT_HOOK_ITEM_PICKUP_TAKEN
+            } else if slot == cli_s {
+                wire.EXT_HOOK_CLIENT_ITEM_PICKUP
+            } else {
+                0u64
+            }
+            if a0 == 4u64 {
+                return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
+            }
+            if a0 == 5u64 {
+                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+            }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK {
+            return 0i64
+        }
+        let raw: [u8; 48] = [0u8; 48]
+        sys.SysC.msys_mem_copy(a0, mut raw)
+        let dec: Option<marrow.ItemPickupTakenEvent> = marrow.decode_item_pickup_taken_event(raw)
+        let vctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000_0000u64,
+            host_ctx: 0u64,
+            mod_slot: slot,
+            granted_caps: abi_vtable.SVC_ALL_MASK,
+        }
+        let in_s: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_s: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(in_s)
+        defer RtC.mrt_free(out_s)
+        let (hid, sc_ok): (u16, bool) = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.BmodCoreLayer(vctx), marrow.BmodWorldWriteLayer(vctx) } {
+                let e: marrow.EventContext = marrow.Core.event_context()
+                marrow.Core.cancel_event()
+                let ok: bool = marrow.WorldWrite.item_pickup_set_consumed(5u32)
+                (e.hook_id, ok)
+            }
+        }
+        let caps: u64 = RtC.mrt_slot_caps_get(slot)
+        let bh: u64 = bridge_handle()
+        let b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let is_srv: bool = b.is_server_hook
+        rt_slot_put<HostBridge>(bh, move b)
+
+        let st1: IptDynState = std.hot.box_take<IptDynState>(sh)
+        st1.seen.push(IptSeen {
+            slot,
+            ext_id: a1 & wire.EXT_HOOK_ID_MASK,
+            decoded: dec,
+            hook_id: hid,
+            is_server_hook: is_srv,
+            has_ui_cap: (caps & abi_vtable.SVC_BIT_UI) != 0u64,
+            has_ww_cap: (caps & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64,
+            set_consumed_ok: sc_ok,
+        })
+        std.hot.box_put<IptDynState>(sh, move st1)
+        (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT).to_i64()
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "rt_item_pickup_taken_and_client_item_pickup_dispatch_and_gates" {
+    assert marrow.HOOK_ID_ITEM_PICKUP_TAKEN == 1020u16
+    assert marrow.HOOK_ID_CLIENT_ITEM_PICKUP == 1021u16
+    assert wire.ABI_SCHEMA_HASH == wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+
+        // Integrated client+server host (no HOST_FLAG_SERVER) so both server and client ext hooks are testable.
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+
+        let pre_s: u32 = BUILTIN_MOD_COUNT
+        let srv_s: u32 = BUILTIN_MOD_COUNT + 1u32
+        let cli_s: u32 = BUILTIN_MOD_COUNT + 2u32
+        let sh: u64 = std.hot.box_new<IptDynState>(IptDynState {
+            pre_slot: pre_s,
+            srv_slot: srv_s,
+            cli_slot: cli_s,
+            seen: Vec.new<IptSeen>(),
+        })
+
+        // Load-time validation requires .WorldRead for both new hooks.
+        let ok_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "ok", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 },
+        ]
+        let bad_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "bad", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 },
+        ]
+        let pre_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "pre", caps_mask: manifest.CAP_WORLD_WRITE, hooks_mask: 0u64 },
+        ]
+        provide { IptDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(srv_s, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(srv_s, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+            assert validate_slot_run_ext_hook_caps(cli_s, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(cli_s, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+        }
+
+        let srv_word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_ITEM_PICKUP_TAKEN.to_u64()
+        let cli_word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP.to_u64()
+        provide { IptDyn(sh) } {
+            assert rt_dispatch_inner(f_addr, srv_word) == 0u32
+            assert rt_dispatch_inner(f_addr, cli_word) == 0u32
+        }
+
+        RtC.mrt_slot_caps_set(pre_s, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(srv_s, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(cli_s, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(pre_s, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(srv_s, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(cli_s, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (cli_s + 1u32).to_u64())
+        c0.mod_count = cli_s + 1u32
+        test_mount_module(mut c0, pre_s, 0u64)
+        test_mount_module(mut c0, srv_s, 0u64)
+        test_mount_module(mut c0, cli_s, 0u64)
+        provide { IptDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, pre_s, 1u32, pre_s, pre_sib)
+            apply_slot_run_job_features(mut c0.loader, srv_s, 1u32, srv_s, ok_sib)
+            apply_slot_run_job_features(mut c0.loader, cli_s, 1u32, cli_s, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[pre_s.to_u64()] = true
+        c0.agent.mod_enabled[srv_s.to_u64()] = true
+        c0.agent.mod_enabled[cli_s.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        c0.active_caps_mask = wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE
+        write_active_masks(f_addr, c0.active_hooks_mask, c0.active_caps_mask)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        let sev: marrow.ItemPickupTakenEvent = marrow.ItemPickupTakenEvent {
+            player_id: 12u32,
+            dim: -1i32,
+            entity: ai.EntityId.from_parts(55u32, 1u32),
+            item_hash: 0xDEAD_BEEF_1234_5678u64,
+            meta_id: 9u32,
+            taken: 20u32,
+            remaining: 44u32,
+            flags: 0u16,
+        }
+        let mpt: [u8; 48] = [0u8; 48]
+        assert marrow.encode_item_pickup_taken_event(mut mpt, sev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mpt)
+        provide { IptDyn(sh) } {
+            let rc: u32 = rt_dispatch_inner(f_addr, srv_word)
+            assert (rc & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)) == 0u32
+        }
+
+        // Malformed MPT1 (taken == 0) is dropped without invoking any handler.
+        let bad_mpt: [u8; 48] = mpt
+        wire.put_u32_le(mut bad_mpt, 36u64, 0u32)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad_mpt)
+        provide { IptDyn(sh) } {
+            assert rt_dispatch_inner(f_addr, srv_word) == 0u32
+            assert rt_dispatch_inner(f_addr, cli_word) == 0u32
+        }
+
+        // ClientItemPickup dispatch on client host.
+        let cev: marrow.ItemPickupTakenEvent = marrow.ItemPickupTakenEvent {
+            flags: marrow.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER,
+            taken: 5u32,
+            remaining: 0u32,
+            ..sev
+        }
+        assert marrow.encode_item_pickup_taken_event(mut mpt, cev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mpt)
+        provide { IptDyn(sh) } {
+            let rc: u32 = rt_dispatch_inner(f_addr, cli_word)
+            assert (rc & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)) == 0u32
+        }
+
+        // Dedicated server (HOST_FLAG_SERVER) suppresses .ClientItemPickup even if dispatched.
+        let cs: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        cs.host_flags = cs.host_flags | wire.HOST_FLAG_SERVER
+        rt_slot_put<RuntimeCore>(ch, move cs)
+        provide { IptDyn(sh) } {
+            assert rt_dispatch_inner(f_addr, cli_word) == 0u32
+        }
+
+        let st_chk: IptDynState = std.hot.box_take<IptDynState>(sh)
+        assert st_chk.seen.len() == 2u64
+        // Entry 0: only srv_s ran (pre_s never double-fired, cli_s never fired on server hook).
+        assert st_chk.seen[0u64].slot == srv_s && st_chk.seen[0u64].ext_id == 20u64
+        assert st_chk.seen[0u64].decoded == .Some(sev)
+        assert st_chk.seen[0u64].hook_id == marrow.HOOK_ID_ITEM_PICKUP_TAKEN
+        assert st_chk.seen[0u64].is_server_hook && !st_chk.seen[0u64].has_ui_cap && st_chk.seen[0u64].has_ww_cap
+        assert !st_chk.seen[0u64].set_consumed_ok
+        // Entry 1: only cli_s ran (client-scoped caps, no WorldWrite, no double-fire).
+        assert st_chk.seen[1u64].slot == cli_s && st_chk.seen[1u64].ext_id == 21u64
+        assert st_chk.seen[1u64].decoded == .Some(cev)
+        assert st_chk.seen[1u64].hook_id == marrow.HOOK_ID_CLIENT_ITEM_PICKUP
+        assert !st_chk.seen[1u64].is_server_hook && st_chk.seen[1u64].has_ui_cap && !st_chk.seen[1u64].has_ww_cap
+        assert !st_chk.seen[1u64].set_consumed_ok
+        std.hot.box_put<IptDynState>(sh, move st_chk)
+    }
+}

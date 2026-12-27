@@ -82,6 +82,14 @@ public final class Mc264PillarMPr4Test {
         check(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP == 13, "EXT_HOOK_ID_ITEM_PICKUP");
         check(HostCoreRuntime.EXT_HOOK_ID_ANVIL_EVAL == 14, "EXT_HOOK_ID_ANVIL_EVAL");
         check(HostCoreRuntime.ITEM_PICKUP_MAGIC == 0x3150_494D, "MIP1 magic");
+        check(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN == 20, "EXT_HOOK_ID_ITEM_PICKUP_TAKEN");
+        check(HostCoreRuntime.EXT_HOOK_ID_CLIENT_ITEM_PICKUP == 21, "EXT_HOOK_ID_CLIENT_ITEM_PICKUP");
+        check(HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC == 0x3154_504D, "MPT1 magic");
+        check(HostCoreRuntime.ITEM_PICKUP_TAKEN_BYTES == 48, "MPT1 bytes");
+        check(HostCoreRuntime.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER == 1, "MPT1 local flag");
+        check(!Mc264PickupAnvil.handleItemEntityInventoryAdd(null, null, null, null, null), "i1290: null inv");
+        Mc264ClientParticles.onClientTakeItemEntity(null, null);
+        Mc264ClientParticles.dispatchClientTakeItemEntity(null, null, 0, null);
         check(HostCoreRuntime.ANVIL_EVAL_MAGIC == 0x3156_414D, "MAV1 magic");
         check(CombatEntityCodec.SYNC_OP_ANVIL_SET_RESULT == 507, "sync 507");
         check(CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_USE_STATE == 508, "sync 508");
@@ -294,6 +302,306 @@ public final class Mc264PillarMPr4Test {
     }
 
     private static final class BootstrapRunner {
+        private record CapturedTaken(
+            int extId, int flags, int playerId, int dim, long entity, long itemHash, int metaId, int taken, int remaining
+        ) {}
+
+        private static final class PickupStubLevel extends net.minecraft.server.level.ServerLevel {
+            Map<Integer, net.minecraft.world.entity.Entity> entities;
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimKey;
+            boolean clientSide;
+            int nextId;
+
+            PickupStubLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override
+            public net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension() {
+                return dimKey;
+            }
+
+            @Override
+            public boolean isClientSide() {
+                return clientSide;
+            }
+
+            @Override
+            public net.minecraft.world.entity.Entity getEntity(int id) {
+                return entities != null ? entities.get(id) : null;
+            }
+
+            @Override
+            public int getNextEntityId() {
+                return 5000 + (++nextId);
+            }
+        }
+
+        private static void setField(Object obj, Class<?> cls, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(obj, val);
+        }
+
+        private static CapturedTaken readMpt1(OffHeapRegion frame, int extId) {
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            check(frame.getInt(base) == HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC, "i1290: MPT1 magic");
+            check((frame.getShort(base + 4L) & 0xFFFF) == HostCoreRuntime.ITEM_PICKUP_TAKEN_VERSION, "i1290: MPT1 ver");
+            check(frame.getInt(base + 44L) == 0, "i1290: MPT1 reserved==0");
+            return new CapturedTaken(
+                extId,
+                frame.getShort(base + 6L) & 0xFFFF,
+                frame.getInt(base + 8L),
+                frame.getInt(base + 12L),
+                frame.getLong(base + 16L),
+                frame.getLong(base + 24L),
+                frame.getInt(base + 32L),
+                frame.getInt(base + 36L),
+                frame.getInt(base + 40L)
+            );
+        }
+
+        private static void runIssue1290PickupChecks(Path tmp) throws Exception {
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            PickupStubLevel level = (PickupStubLevel) alloc.invoke(unsafe, PickupStubLevel.class);
+            level.entities = new java.util.HashMap<>();
+            level.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+            level.clientSide = false;
+            setField(level, net.minecraft.world.level.Level.class, "isClientSide", false);
+            setField(level, net.minecraft.world.level.Level.class, "random", net.minecraft.util.RandomSource.create(1290L));
+            setField(level, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+            net.minecraft.server.level.ServerPlayer sp =
+                (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            setField(sp, net.minecraft.world.entity.Entity.class, "id", 41);
+            setField(sp, net.minecraft.world.entity.Entity.class, "type", net.minecraft.world.entity.EntityTypes.PLAYER);
+            setField(sp, net.minecraft.world.entity.Entity.class, "level", level);
+            setField(sp, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(1, 64, 2));
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            net.minecraft.world.entity.player.PlayerEquipment eq = new net.minecraft.world.entity.player.PlayerEquipment(sp);
+            net.minecraft.world.entity.player.Inventory inv = new net.minecraft.world.entity.player.Inventory(sp, eq);
+            net.minecraft.world.entity.player.Abilities abilities = new net.minecraft.world.entity.player.Abilities();
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "equipment", eq);
+            setField(sp, net.minecraft.world.entity.player.Player.class, "inventory", inv);
+            setField(sp, net.minecraft.world.entity.player.Player.class, "abilities", abilities);
+            net.minecraft.server.level.ServerPlayerGameMode gm = new net.minecraft.server.level.ServerPlayerGameMode(sp);
+            setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                net.minecraft.world.level.GameType.SURVIVAL);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "gameMode", gm);
+
+            net.minecraft.server.level.ServerPlayer other =
+                (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            setField(other, net.minecraft.world.entity.Entity.class, "id", 42);
+            setField(other, net.minecraft.world.entity.Entity.class, "level", level);
+
+            final long preWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP;
+            final long srvWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN;
+            final long cliWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_CLIENT_ITEM_PICKUP;
+            final long dirtHash = Xxh64.hash("minecraft:dirt");
+            final long swordHash = Xxh64.hash("minecraft:diamond_sword");
+
+            StubAnvilBackend be = new StubAnvilBackend(NativeBackend.create());
+            // Integrated (dedicatedServer = false) so both server and client hooks can be exercised.
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve("i1290")), HostAbi.MC_26_4_1, true, false, false);
+            try {
+                check(rt.init(0L), "i1290/bs: init");
+                rt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.syncHooksMask();
+                Mc264Adapter ad = new Mc264Adapter(rt);
+
+                List<CapturedTaken> takenEvents = new java.util.ArrayList<>();
+                final int[] preCalls = { 0 };
+                final int[] preConsume = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb == preWord) {
+                        preCalls[0]++;
+                        if (preConsume[0] > 0) {
+                            rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, preConsume[0]);
+                        }
+                        return 0;
+                    }
+                    if (hb == srvWord) {
+                        takenEvents.add(readMpt1(rt.hostFrame(), HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN));
+                        return HostAbi.OUT_CANCEL_EVENT;
+                    }
+                    if (hb == cliWord) {
+                        takenEvents.add(readMpt1(rt.hostFrame(), HostCoreRuntime.EXT_HOOK_ID_CLIENT_ITEM_PICKUP));
+                        return HostAbi.OUT_CANCEL_EVENT;
+                    }
+                    return 0;
+                };
+
+                // 1. Full Survival pickup (64 dirt, empty inventory).
+                ItemStack s1 = new ItemStack(Items.DIRT, 64);
+                net.minecraft.world.entity.item.ItemEntity ie1 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, s1);
+                boolean a1 = Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie1.getItem(), ie1, sp);
+                check(a1 && ie1.getItem().isEmpty(), "i1290/bs: full pickup returns true and empties stack");
+                check(preCalls[0] == 1 && takenEvents.size() == 1, "i1290/bs: full pickup fires pre once + taken once");
+                CapturedTaken t1 = takenEvents.get(0);
+                check(t1.extId == 20 && t1.playerId == 41 && t1.dim == 0
+                    && t1.entity == Mc264Adapter.liveEntityId(ie1.getId())
+                    && t1.itemHash == dirtHash && t1.metaId == 0 && t1.taken == 64 && t1.remaining == 0 && t1.flags == 0,
+                    "i1290/bs: full pickup payload " + t1);
+
+                // 2. Full pickup of component-patched stack preserves item_hash and non-zero meta_id when stack empties.
+                takenEvents.clear();
+                ItemStack relic = new ItemStack(Items.DIAMOND_SWORD, 1);
+                relic.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("Relic"));
+                int expectedMeta = ad.internItemStackMeta(relic);
+                check(expectedMeta != 0 && expectedMeta != ComponentInternBridge.META_ID_INVALID,
+                    "i1290/bs: relic meta interned");
+                net.minecraft.world.entity.item.ItemEntity ie2 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, relic);
+                boolean a2 = Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie2.getItem(), ie2, sp);
+                check(a2 && ie2.getItem().isEmpty() && takenEvents.size() == 1, "i1290/bs: relic picked up");
+                CapturedTaken t2 = takenEvents.get(0);
+                check(t2.itemHash == swordHash && t2.metaId == expectedMeta && t2.taken == 1 && t2.remaining == 0,
+                    "i1290/bs: relic meta preserved after empty: " + t2);
+
+                // 3. Partial Survival pickup: 64 dirt on ground, room for 20 (slot 0 has 44 dirt, 1..35 full of stone).
+                //    Vanilla Inventory.add returns FALSE, yet 20 were inserted and 44 remain!
+                takenEvents.clear();
+                preCalls[0] = 0;
+                for (int i = 0; i < 36; i++) {
+                    inv.setItem(i, new ItemStack(Items.STONE, 64));
+                }
+                inv.setItem(0, new ItemStack(Items.DIRT, 44));
+                net.minecraft.world.entity.item.ItemEntity ie3 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 64));
+                boolean a3 = Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie3.getItem(), ie3, sp);
+                check(!a3, "i1290/bs: vanilla Inventory.add returns false on partial Survival pickup");
+                check(inv.getItem(0).getCount() == 64 && ie3.getItem().getCount() == 44,
+                    "i1290/bs: 20 inserted, 44 left on ground");
+                check(preCalls[0] == 1 && takenEvents.size() == 1, "i1290/bs: partial pickup fires taken once");
+                CapturedTaken t3 = takenEvents.get(0);
+                check(t3.taken == 20 && t3.remaining == 44 && t3.itemHash == dirtHash,
+                    "i1290/bs: partial pickup 20/44: " + t3);
+
+                // 4. Full Survival inventory: remaining 44 dirt -> 0 taken -> NO .ItemPickupTaken event!
+                takenEvents.clear();
+                boolean a4 = Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie3.getItem(), ie3, sp);
+                check(!a4 && ie3.getItem().getCount() == 44 && takenEvents.isEmpty(),
+                    "i1290/bs: full inventory emits zero taken events");
+
+                // 5. Creative mode: room for 20, 64 on ground -> reports 20 (not 64 voided); then full -> zero events.
+                abilities.instabuild = true;
+                setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                    net.minecraft.world.level.GameType.CREATIVE);
+                inv.setItem(0, new ItemStack(Items.DIRT, 44));
+                net.minecraft.world.entity.item.ItemEntity ie5 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 64));
+                boolean a5 = Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie5.getItem(), ie5, sp);
+                check(a5 && ie5.getItem().isEmpty() && takenEvents.size() == 1, "i1290/bs: creative partial");
+                check(takenEvents.get(0).taken == 20 && takenEvents.get(0).remaining == 0,
+                    "i1290/bs: creative excludes 44 voided: " + takenEvents.get(0));
+                takenEvents.clear();
+                net.minecraft.world.entity.item.ItemEntity ie5b =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 10));
+                boolean a5b = Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie5b.getItem(), ie5b, sp);
+                check(a5b && ie5b.getItem().isEmpty() && takenEvents.isEmpty(),
+                    "i1290/bs: creative full inv void emits zero taken events");
+
+                // 6. .ItemPickup pre-hook full consume (0 to Inventory.add) and partial consume (10 of 30, 20 to inv).
+                abilities.instabuild = false;
+                setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                    net.minecraft.world.level.GameType.SURVIVAL);
+                inv.setItem(0, ItemStack.EMPTY);
+                preConsume[0] = 10;
+                net.minecraft.world.entity.item.ItemEntity ie6a =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 10));
+                check(Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie6a.getItem(), ie6a, sp)
+                    && ie6a.getItem().isEmpty() && takenEvents.isEmpty(),
+                    "i1290/bs: full pre-consume skips Inventory.add and taken");
+                net.minecraft.world.entity.item.ItemEntity ie6b =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 30));
+                check(Mc264PickupAnvil.handleItemEntityInventoryAdd(ad, inv, ie6b.getItem(), ie6b, sp)
+                    && takenEvents.size() == 1 && takenEvents.get(0).taken == 20 && takenEvents.get(0).remaining == 0,
+                    "i1290/bs: partial pre-consume reports 20 inserted into inventory");
+                preConsume[0] = 0;
+
+                // 7. Client handleTakeItemEntity path (Mc264ClientParticles.dispatchClientTakeItemEntity).
+                takenEvents.clear();
+                level.clientSide = true;
+                ItemStack cRelic = new ItemStack(Items.DIAMOND_SWORD, 1);
+                cRelic.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("Relic"));
+                net.minecraft.world.entity.item.ItemEntity cItem1 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, cRelic);
+                net.minecraft.world.entity.item.ItemEntity cItem2 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 10));
+                net.minecraft.world.entity.item.ItemEntity cRemoved =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 5));
+                cRemoved.discard();
+                net.minecraft.world.entity.ExperienceOrb orb =
+                    new net.minecraft.world.entity.ExperienceOrb(level, 1, 64, 2, 7);
+                net.minecraft.world.entity.monster.zombie.Zombie zombie =
+                    (net.minecraft.world.entity.monster.zombie.Zombie) alloc.invoke(
+                        unsafe, net.minecraft.world.entity.monster.zombie.Zombie.class);
+                setField(zombie, net.minecraft.world.entity.Entity.class, "id", 5999);
+                net.minecraft.world.entity.projectile.arrow.Arrow arrow =
+                    (net.minecraft.world.entity.projectile.arrow.Arrow) alloc.invoke(
+                        unsafe, net.minecraft.world.entity.projectile.arrow.Arrow.class);
+                setField(arrow, net.minecraft.world.entity.Entity.class, "id", 5998);
+                level.entities.put(arrow.getId(), arrow);
+                level.entities.put(sp.getId(), sp);
+                level.entities.put(other.getId(), other);
+                level.entities.put(cItem1.getId(), cItem1);
+                level.entities.put(cItem2.getId(), cItem2);
+                level.entities.put(cRemoved.getId(), cRemoved);
+                level.entities.put(orb.getId(), orb);
+                level.entities.put(zombie.getId(), zombie);
+
+                // Local player full pickup with component patch (does not mutate stack before vanilla shrink).
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(cItem1.getId(), sp.getId(), 1));
+                check(takenEvents.size() == 1 && cItem1.getItem().getCount() == 1, "i1290/cli: local pickup fired, stack untouched");
+                CapturedTaken ct1 = takenEvents.get(0);
+                check(ct1.extId == 21 && ct1.playerId == 41 && ct1.itemHash == swordHash
+                    && ct1.metaId == expectedMeta && ct1.taken == 1 && ct1.remaining == 0
+                    && ct1.flags == HostCoreRuntime.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER,
+                    "i1290/cli: local payload " + ct1);
+
+                // Other player partial packet amount (4 of 10 -> remaining 6, flags 0) + over-count clamp (15 of 10 -> remaining 0).
+                takenEvents.clear();
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(cItem2.getId(), other.getId(), 4));
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(cItem2.getId(), other.getId(), 15));
+                check(takenEvents.size() == 2
+                    && takenEvents.get(0).playerId == 42 && takenEvents.get(0).taken == 4 && takenEvents.get(0).remaining == 6 && takenEvents.get(0).flags == 0
+                    && takenEvents.get(1).taken == 15 && takenEvents.get(1).remaining == 0,
+                    "i1290/cli: other player and clamp");
+
+                // Filtered out: amount <= 0, ExperienceOrb, non-Player collector, removed ItemEntity, missing entity.
+                takenEvents.clear();
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(cItem2.getId(), sp.getId(), 0));
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(cItem2.getId(), sp.getId(), -2));
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(orb.getId(), sp.getId(), 1));
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(arrow.getId(), sp.getId(), 1));
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(cItem2.getId(), zombie.getId(), 1));
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(cRemoved.getId(), sp.getId(), 1));
+                Mc264ClientParticles.dispatchClientTakeItemEntity(ad, level, sp.getId(),
+                    new net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket(999999, sp.getId(), 1));
+                check(takenEvents.isEmpty(), "i1290/cli: non-item/non-player/zero/removed filtered");
+            } finally {
+                rt.shutdown();
+            }
+        }
+
         static void run() throws Exception {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
@@ -367,6 +675,7 @@ public final class Mc264PillarMPr4Test {
                 } finally {
                     rt.shutdown();
                 }
+                runIssue1290PickupChecks(tmp);
             } finally {
                 deleteDir(tmp);
             }

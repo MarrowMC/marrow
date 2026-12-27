@@ -193,7 +193,7 @@ pub const HOOK_ENTITY_SPAWN: u64 = 1u64 << 54u64
 pub const HOOK_SCREEN_LIFECYCLE: u64 = 1u64 << 55u64
 
 /// Number of assigned extended hooks dispatched through `wire.BMOD_OP_EXT_HOOK` (0 canonical `HOOK_*` bits).
-pub const EXT_HOOK_COUNT: u32 = 19u32
+pub const EXT_HOOK_COUNT: u32 = 21u32
 /// Extended hook bit `0`: server-side player death (`on_player_death(ev: marrow.PlayerDeathEvent)`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = wire.EXT_HOOK_PLAYER_DEATH
 /// Extended hook bit `1`: server-side player respawn (`on_player_respawn(ev: marrow.PlayerRespawnEvent)`).
@@ -232,12 +232,16 @@ pub const EXT_HOOK_WORLD_SPAWN: u64 = wire.EXT_HOOK_WORLD_SPAWN
 pub const EXT_HOOK_EFFECT_APPLY: u64 = wire.EXT_HOOK_EFFECT_APPLY
 /// Extended hook bit `18`: server-side post-accept block interaction (`on_block_interact_committed()`).
 pub const EXT_HOOK_BLOCK_INTERACT_COMMITTED: u64 = wire.EXT_HOOK_BLOCK_INTERACT_COMMITTED
+/// Extended hook bit `19`: server-side post-commit item pickup (`on_item_pickup_taken(ev: marrow.ItemPickupTakenEvent)`).
+pub const EXT_HOOK_ITEM_PICKUP_TAKEN: u64 = wire.EXT_HOOK_ITEM_PICKUP_TAKEN
+/// Extended hook bit `20`: client-side item pickup packet (`on_client_item_pickup(ev: marrow.ItemPickupTakenEvent)`).
+pub const EXT_HOOK_CLIENT_ITEM_PICKUP: u64 = wire.EXT_HOOK_CLIENT_ITEM_PICKUP
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = wire.EXT_HOOK_VALID_MASK
 /// Extended hook bits whose canonical domain is `.Server`.
-pub const EXT_HOOK_SERVER_MASK: u64 = EXT_HOOK_PLAYER_DEATH | EXT_HOOK_PLAYER_RESPAWN | EXT_HOOK_ENTITY_EVENT | EXT_HOOK_ENTITY_TRACK | EXT_HOOK_PORT_IO | EXT_HOOK_CRAFT_EVAL | EXT_HOOK_BLOCK_EVENT | EXT_HOOK_DISPENSE | EXT_HOOK_REDSTONE_WIRE | EXT_HOOK_LIVING_DAMAGED | EXT_HOOK_PROJECTILE_EVENT | EXT_HOOK_ITEM_PICKUP | EXT_HOOK_ANVIL_EVAL | EXT_HOOK_FEATURE_PLACE | EXT_HOOK_EXPLOSION_DETONATE | EXT_HOOK_WORLD_SPAWN | EXT_HOOK_EFFECT_APPLY | EXT_HOOK_BLOCK_INTERACT_COMMITTED
+pub const EXT_HOOK_SERVER_MASK: u64 = EXT_HOOK_PLAYER_DEATH | EXT_HOOK_PLAYER_RESPAWN | EXT_HOOK_ENTITY_EVENT | EXT_HOOK_ENTITY_TRACK | EXT_HOOK_PORT_IO | EXT_HOOK_CRAFT_EVAL | EXT_HOOK_BLOCK_EVENT | EXT_HOOK_DISPENSE | EXT_HOOK_REDSTONE_WIRE | EXT_HOOK_LIVING_DAMAGED | EXT_HOOK_PROJECTILE_EVENT | EXT_HOOK_ITEM_PICKUP | EXT_HOOK_ANVIL_EVAL | EXT_HOOK_FEATURE_PLACE | EXT_HOOK_EXPLOSION_DETONATE | EXT_HOOK_WORLD_SPAWN | EXT_HOOK_EFFECT_APPLY | EXT_HOOK_BLOCK_INTERACT_COMMITTED | EXT_HOOK_ITEM_PICKUP_TAKEN
 /// Extended hook bits whose canonical domain is `.Client`.
-pub const EXT_HOOK_CLIENT_MASK: u64 = EXT_HOOK_CLIENT_BLOCK_BREAK
+pub const EXT_HOOK_CLIENT_MASK: u64 = EXT_HOOK_CLIENT_BLOCK_BREAK | EXT_HOOK_CLIENT_ITEM_PICKUP
 
 /// Resolves a capability variant name (with or without a single leading `.`) to its bitmask.
 pub fn cap_from_name(name: str) -> Option<u64> {
@@ -413,6 +417,10 @@ pub fn ext_hook_from_name(name: str) -> Option<u64> {
         .Some(EXT_HOOK_EFFECT_APPLY)
     } else if bytes_eq(key, "BlockInteractCommitted") {
         .Some(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
+    } else if bytes_eq(key, "ItemPickupTaken") {
+        .Some(EXT_HOOK_ITEM_PICKUP_TAKEN)
+    } else if bytes_eq(key, "ClientItemPickup") {
+        .Some(EXT_HOOK_CLIENT_ITEM_PICKUP)
     } else {
         .None
     }
@@ -440,6 +448,8 @@ pub fn ext_hook_name(bit: u32) -> str {
         16u32 => "WorldSpawn",
         17u32 => "EffectApply",
         18u32 => "BlockInteractCommitted",
+        19u32 => "ItemPickupTaken",
+        20u32 => "ClientItemPickup",
         _ => "",
     }
 }
@@ -466,6 +476,8 @@ pub fn ext_hook_fn_name(bit: u32) -> str {
         16u32 => "on_world_spawn",
         17u32 => "on_effect_apply",
         18u32 => "on_block_interact_committed",
+        19u32 => "on_item_pickup_taken",
+        20u32 => "on_client_item_pickup",
         _ => "",
     }
 }
@@ -492,6 +504,8 @@ pub fn ext_hook_param_sig(bit: u32) -> str {
         16u32 => "ev: marrow.WorldSpawnEvent",
         17u32 => "ev: marrow.EffectApplyEvent",
         18u32 => "",
+        19u32 => "ev: marrow.ItemPickupTakenEvent",
+        20u32 => "ev: marrow.ItemPickupTakenEvent",
         _ => "",
     }
 }
@@ -518,6 +532,8 @@ pub fn ext_hook_required_caps(bit: u32) -> u64 {
         16u32 => CAP_WORLD_WRITE | CAP_GEN,
         17u32 => CAP_WORLD_WRITE,
         18u32 => CAP_WORLD_READ,
+        19u32 => CAP_WORLD_READ,
+        20u32 => CAP_WORLD_READ,
         _ => 0u64,
     }
 }
@@ -525,7 +541,7 @@ pub fn ext_hook_required_caps(bit: u32) -> u64 {
 /// Returns the bitmask of extended hooks dispatched by the live host for packed Minecraft version `mc_code`.
 pub fn host_dispatched_ext_hooks_mask(mc_code: u32) -> u64 {
     if mc_code == wire.MC_26_4_1 {
-        EXT_HOOK_PLAYER_DEATH | EXT_HOOK_PLAYER_RESPAWN | EXT_HOOK_ENTITY_EVENT | EXT_HOOK_ENTITY_TRACK | EXT_HOOK_PORT_IO | EXT_HOOK_CRAFT_EVAL | EXT_HOOK_BLOCK_EVENT | EXT_HOOK_DISPENSE | EXT_HOOK_CLIENT_BLOCK_BREAK | EXT_HOOK_REDSTONE_WIRE | EXT_HOOK_LIVING_DAMAGED | EXT_HOOK_PROJECTILE_EVENT | EXT_HOOK_ITEM_PICKUP | EXT_HOOK_ANVIL_EVAL | EXT_HOOK_FEATURE_PLACE | EXT_HOOK_EXPLOSION_DETONATE | EXT_HOOK_WORLD_SPAWN | EXT_HOOK_EFFECT_APPLY | EXT_HOOK_BLOCK_INTERACT_COMMITTED
+        EXT_HOOK_PLAYER_DEATH | EXT_HOOK_PLAYER_RESPAWN | EXT_HOOK_ENTITY_EVENT | EXT_HOOK_ENTITY_TRACK | EXT_HOOK_PORT_IO | EXT_HOOK_CRAFT_EVAL | EXT_HOOK_BLOCK_EVENT | EXT_HOOK_DISPENSE | EXT_HOOK_CLIENT_BLOCK_BREAK | EXT_HOOK_REDSTONE_WIRE | EXT_HOOK_LIVING_DAMAGED | EXT_HOOK_PROJECTILE_EVENT | EXT_HOOK_ITEM_PICKUP | EXT_HOOK_ANVIL_EVAL | EXT_HOOK_FEATURE_PLACE | EXT_HOOK_EXPLOSION_DETONATE | EXT_HOOK_WORLD_SPAWN | EXT_HOOK_EFFECT_APPLY | EXT_HOOK_BLOCK_INTERACT_COMMITTED | EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP
     } else {
         0u64
     }

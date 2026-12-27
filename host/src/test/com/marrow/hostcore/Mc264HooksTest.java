@@ -10247,6 +10247,13 @@ public final class Mc264HooksTest {
                 && hook.targetOwner().equals(Mc264Hooks.CLIENT_PARTICLES)
                 && hook.targetName().equals("onClientSoundEntityEvent")),
             "client hooks ClientPacketListener.handleSoundEntityEvent after ensureRunningOnSameThread");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_PACKET_LISTENER, false).stream().anyMatch(hook ->
+            hook.methodName().equals("handleTakeItemEntity")
+                && hook.methodDesc().equals("(Lnet/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket;)V")
+                && hook.point() == ClassFileHooker.Point.AFTER_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.CLIENT_PARTICLES)
+                && hook.targetName().equals("onClientTakeItemEntity")),
+            "client hooks ClientPacketListener.handleTakeItemEntity after ensureRunningOnSameThread");
         testHudAndBlockChangeMirrors();
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LEVEL_RENDERER, false), "client targets LevelRenderer");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LEVEL_RENDERER, true), "dedicated server skips LevelRenderer");
@@ -12471,6 +12478,7 @@ public final class Mc264HooksTest {
                             { "handleEntityEvent", "(Lnet/minecraft/network/protocol/game/ClientboundEntityEventPacket;)V", "onClientEntityEvent" },
                             { "handleSoundEvent", "(Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;)V", "onClientSoundEvent" },
                             { "handleSoundEntityEvent", "(Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V", "onClientSoundEntityEvent" },
+                            { "handleTakeItemEntity", "(Lnet/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket;)V", "onClientTakeItemEntity" },
                         }) {
                             java.util.List<String> order = new java.util.ArrayList<>();
                             for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
@@ -12490,6 +12498,12 @@ public final class Mc264HooksTest {
                             check(ensureIdx >= 0 && hookIdx == ensureIdx + 1 && hookIdx == lastHookIdx,
                                 "patched 26.4.1 ClientPacketListener." + spec[0] + " calls " + spec[2]
                                     + " once immediately after ensureRunningOnSameThread: " + order);
+                            if ("handleTakeItemEntity".equals(spec[0])) {
+                                int shrinkIdx = order.indexOf("net/minecraft/world/item/ItemStack.shrink");
+                                int rmIdx = order.indexOf("net/minecraft/client/multiplayer/ClientLevel.removeEntity");
+                                check(shrinkIdx > hookIdx && rmIdx > hookIdx,
+                                    "onClientTakeItemEntity runs before ItemStack.shrink and removeEntity: " + order);
+                            }
                         }
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ClientPacketListener");

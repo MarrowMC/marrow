@@ -122,6 +122,169 @@ pub fn item_pickup_event_context(ev: ItemPickupEvent) -> EventContext {
     ctx
 }
 
+/// `ItemPickupTakenEvent.flags` bit 0: on `.ClientItemPickup`, the collecting player is the local
+/// client player (`0` on `.ItemPickupTaken` and for other players on `.ClientItemPickup`).
+pub const ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER: u16 = wire.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER
+/// Bitmask of all valid `ITEM_PICKUP_TAKEN_FLAG_*` bits.
+pub const ITEM_PICKUP_TAKEN_FLAGS_MASK: u16 = wire.ITEM_PICKUP_TAKEN_FLAGS_MASK
+
+/// Typed post-pickup event passed to `pub fn on_item_pickup_taken(ev: marrow.ItemPickupTakenEvent)`
+/// (server-only `.ItemPickupTaken`) and `pub fn on_client_item_pickup(ev: marrow.ItemPickupTakenEvent)`
+/// (client-only `.ClientItemPickup`). Both hooks are opt-in and non-cancellable (`Core.cancel_event()`
+/// is a no-op).
+///
+/// On `.ItemPickupTaken`, this fires inside `ItemEntity.playerTouch` only after `Inventory.add`
+/// actually inserts `taken > 0` items into a `ServerPlayer`'s inventory (including partial Survival
+/// pickups where vanilla `Inventory.add` returns `false` and skips `Player.take`, and excluding
+/// excess items silently voided by Creative mode). `item_hash` and `meta_id` are captured before
+/// `Inventory.add` shrinks the stack to empty.
+///
+/// On `.ClientItemPickup`, this fires on the client thread in
+/// `ClientPacketListener.handleTakeItemEntity` immediately after `ensureRunningOnSameThread`,
+/// before the client shrinks or removes the `ItemEntity`, filtered to `ItemEntity` targets collected
+/// by a `Player` with `amount > 0` (excluding `ExperienceOrb` and `AbstractArrow`). `taken` is the
+/// packet's `amount()` and `remaining` is `max(0, stack_count - amount)`. Note that on a vanilla
+/// `26.4.1` server, `ClientboundTakeItemEntityPacket` is only sent when `Inventory.add` returns
+/// `true` (full Survival pickups, where `amount()` equals the taken count, and Creative pickups,
+/// where `amount()` is the pre-pickup stack count even if excess was voided); vanilla servers do not
+/// send this packet for partial Survival pickups.
+@derive(Copy, Eq)
+pub struct ItemPickupTakenEvent {
+    /// Collecting player's numeric entity ID.
+    pub player_id: u32
+    /// Dimension ID where the pickup occurred.
+    pub dim: i32
+    /// Picked-up `ItemEntity` handle (may be discarded right after a full pickup).
+    pub entity: ai.EntityId
+    /// `xxh64("ns:path", 0)` of the stack's item, captured before the stack shrinks to empty.
+    pub item_hash: u64
+    /// Interned `MCP1` component `meta_id` (`0` when unpatched), captured before the stack shrinks to empty.
+    pub meta_id: u32
+    /// Number of items taken (`>= 1`).
+    pub taken: u32
+    /// Number of items remaining on the `ItemEntity` after the pickup (`0` when emptied).
+    pub remaining: u32
+    /// Bitmask of `ITEM_PICKUP_TAKEN_FLAG_*` bits.
+    pub flags: u16
+}
+
+/// Returns `true` when `ev` carries `ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER`.
+@budget(max_heap_allocs: 0)
+pub fn item_pickup_taken_is_local_player(ev: ItemPickupTakenEvent) -> bool {
+    (ev.flags & ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER) != 0u16
+}
+
+/// Encodes an `ItemPickupTakenEvent` into a 48-byte little-endian `MPT1` v1 payload.
+/// Rejects short buffers, `taken == 0`, `item_hash == 0`, `meta_id == META_ID_INVALID`, or unknown `flags`.
+@budget(max_heap_allocs: 0)
+pub fn encode_item_pickup_taken_event(mut dst: [u8], ev: ItemPickupTakenEvent) -> bool {
+    if dst.len() < wire.ITEM_PICKUP_TAKEN_BYTES
+        || ev.taken == 0u32
+        || ev.item_hash == 0u64
+        || ev.meta_id == META_ID_INVALID
+        || (ev.flags & (~ITEM_PICKUP_TAKEN_FLAGS_MASK)) != 0u16
+    {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, wire.ITEM_PICKUP_TAKEN_MAGIC)
+    wire.put_u16_le(mut dst, 4u64, wire.ITEM_PICKUP_TAKEN_VERSION)
+    wire.put_u16_le(mut dst, 6u64, ev.flags)
+    wire.put_u32_le(mut dst, 8u64, ev.player_id)
+    wire.put_i32_le(mut dst, 12u64, ev.dim)
+    wire.put_u64_le(mut dst, 16u64, ev.entity.bits)
+    wire.put_u64_le(mut dst, 24u64, ev.item_hash)
+    wire.put_u32_le(mut dst, 32u64, ev.meta_id)
+    wire.put_u32_le(mut dst, 36u64, ev.taken)
+    wire.put_u32_le(mut dst, 40u64, ev.remaining)
+    wire.put_u32_le(mut dst, 44u64, 0u32)
+    true
+}
+
+/// Decodes and validates a 48-byte little-endian `MPT1` v1 `ItemPickupTakenEvent`.
+@budget(max_heap_allocs: 0)
+pub fn decode_item_pickup_taken_event(src: [u8]) -> Option<ItemPickupTakenEvent> {
+    if src.len() < wire.ITEM_PICKUP_TAKEN_BYTES
+        || wire.get_u32_le(src, 0u64) != wire.ITEM_PICKUP_TAKEN_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.ITEM_PICKUP_TAKEN_VERSION
+        || wire.get_u32_le(src, 44u64) != 0u32
+    {
+        return .None
+    }
+    let flags: u16 = wire.get_u16_le(src, 6u64)
+    let item_hash: u64 = wire.get_u64_le(src, 24u64)
+    let meta_id: u32 = wire.get_u32_le(src, 32u64)
+    let taken: u32 = wire.get_u32_le(src, 36u64)
+    if (flags & (~ITEM_PICKUP_TAKEN_FLAGS_MASK)) != 0u16
+        || item_hash == 0u64
+        || meta_id == META_ID_INVALID
+        || taken == 0u32
+    {
+        return .None
+    }
+    .Some(ItemPickupTakenEvent {
+        player_id: wire.get_u32_le(src, 8u64)
+        dim: wire.get_i32_le(src, 12u64)
+        entity: ai.EntityId { bits: wire.get_u64_le(src, 16u64) }
+        item_hash
+        meta_id
+        taken
+        remaining: wire.get_u32_le(src, 40u64)
+        flags
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn item_pickup_taken_ctx_with_hook(hook_id: u16, ev: ItemPickupTakenEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = hook_id
+    ctx.dim = ev.dim
+    ctx.player_id = ev.player_id
+    let meta_flag: u32 = if ev.meta_id != 0u32 && ev.meta_id != META_ID_INVALID { EV_FLAG_ITEM_META } else { 0u32 }
+    ctx.flags = EV_FLAG_COMMITTED | meta_flag
+    ctx.meta_id = if ev.meta_id == META_ID_INVALID { 0u32 } else { ev.meta_id }
+    ctx.item_hash = ev.item_hash
+    ctx.block_hash = ev.entity.bits
+    ctx
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_item_pickup_taken` runs.
+@budget(max_heap_allocs: 0)
+pub fn item_pickup_taken_event_context(ev: ItemPickupTakenEvent) -> EventContext {
+    item_pickup_taken_ctx_with_hook(HOOK_ID_ITEM_PICKUP_TAKEN, ev)
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_client_item_pickup` runs.
+@budget(max_heap_allocs: 0)
+pub fn client_item_pickup_event_context(ev: ItemPickupTakenEvent) -> EventContext {
+    item_pickup_taken_ctx_with_hook(HOOK_ID_CLIENT_ITEM_PICKUP, ev)
+}
+
+/// Installs a simulated `.ItemPickupTaken` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// While active, `Core.cancel_event()` is a no-op.
+pub fn sim_raise_item_pickup_taken(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: ItemPickupTakenEvent,
+) {
+    let next_ev: EventContext = item_pickup_taken_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
+
+/// Installs a simulated `.ClientItemPickup` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// While active, `Core.cancel_event()` is a no-op.
+pub fn sim_raise_client_item_pickup(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: ItemPickupTakenEvent,
+) {
+    let next_ev: EventContext = client_item_pickup_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
+
 /// Typed server-side event passed to `pub fn on_anvil_eval(ev: marrow.AnvilEvalEvent)`.
 ///
 /// Call `WorldWrite.anvil_set_result(result, xp_cost, material_cost)` to supply a custom

@@ -2515,7 +2515,8 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert !has_unknown_ext_hooks(EXT_HOOK_EFFECT_APPLY)
     assert ext_hook_from_name("EffectApply") == .Some(EXT_HOOK_EFFECT_APPLY)
     assert !has_unknown_ext_hooks(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
-    assert has_unknown_ext_hooks(1u64 << 19u64)
+    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP)
+    assert has_unknown_ext_hooks(1u64 << 21u64)
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_ENTITY_EVENT) & SVC_BIT_WORLD_WRITE) != 0u64
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_ENTITY_EVENT) & SVC_BIT_UI) == 0u64
     assert unwired_host_ext_hooks(EXT_HOOK_ENTITY_EVENT, wire.MC_26_4_1) == 0u64
@@ -2550,7 +2551,7 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert ext_hook_from_name(".WorldSpawn") == .Some(EXT_HOOK_WORLD_SPAWN)
     assert ext_hook_fn_name(16u32) == "on_world_spawn" && ext_hook_required_caps(16u32) == (CAP_WORLD_WRITE | CAP_GEN)
     assert ext_hook_fn_name(17u32) == "on_effect_apply" && ext_hook_param_sig(17u32) == "ev: marrow.EffectApplyEvent" && ext_hook_required_caps(17u32) == CAP_WORLD_WRITE
-    assert format_hooks_all(0u64, 1u64 << 19u64) == "[]"
+    assert format_hooks_all(0u64, 1u64 << 21u64) == "[]"
     assert ext_hook_from_name(".RedstoneWire") == .Some(EXT_HOOK_REDSTONE_WIRE)
     assert ext_hook_fn_name(9u32) == "on_redstone_wire" && ext_hook_param_sig(9u32) == "" && ext_hook_required_caps(9u32) == CAP_WORLD_WRITE
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_REDSTONE_WIRE) & SVC_BIT_WORLD_WRITE) != 0u64
@@ -2599,7 +2600,7 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert !fused.contains("BmodUiLayer")
 
     let unk: ModManifest = make_mod("unk", CAP_WORLD_WRITE, 0u64, [])
-    unk.ext_hooks_mask = 1u64 << 19u64
+    unk.ext_hooks_mask = 1u64 << 21u64
     assert topo_err_of([unk], true) == .Some(ManifestError.Syntax { line: 0u32 })
 }
 
@@ -2656,6 +2657,83 @@ test "BlockInteractCommitted extended hook parses, requires WorldRead, round-tri
     assert !fused.contains("claims.on_block_interact_committed(")
     assert !fused.contains("couplings.on_block_interact(")
     assert !fused.contains("BmodUiLayer")
+}
+
+test "ItemPickupTaken and ClientItemPickup parse, gate WorldRead and side, and wire BMOD_OP_EXT_HOOK" {
+    assert ext_hook_from_name("ItemPickupTaken") == .Some(EXT_HOOK_ITEM_PICKUP_TAKEN)
+    assert ext_hook_from_name(".ItemPickupTaken") == .Some(EXT_HOOK_ITEM_PICKUP_TAKEN)
+    assert ext_hook_from_name("ClientItemPickup") == .Some(EXT_HOOK_CLIENT_ITEM_PICKUP)
+    assert ext_hook_from_name(".ClientItemPickup") == .Some(EXT_HOOK_CLIENT_ITEM_PICKUP)
+    assert ext_hook_from_name("..ItemPickupTaken") == .None
+    assert hook_from_name(".ItemPickupTaken") == .None
+    assert hook_from_name(".ClientItemPickup") == .None
+    assert ext_hook_name(19u32) == "ItemPickupTaken"
+    assert ext_hook_fn_name(19u32) == "on_item_pickup_taken"
+    assert ext_hook_param_sig(19u32) == "ev: marrow.ItemPickupTakenEvent"
+    assert ext_hook_required_caps(19u32) == CAP_WORLD_READ
+    assert ext_hook_name(20u32) == "ClientItemPickup"
+    assert ext_hook_fn_name(20u32) == "on_client_item_pickup"
+    assert ext_hook_param_sig(20u32) == "ev: marrow.ItemPickupTakenEvent"
+    assert ext_hook_required_caps(20u32) == CAP_WORLD_READ
+    assert (EXT_HOOK_SERVER_MASK & EXT_HOOK_ITEM_PICKUP_TAKEN) != 0u64
+    assert (EXT_HOOK_CLIENT_MASK & EXT_HOOK_ITEM_PICKUP_TAKEN) == 0u64
+    assert (EXT_HOOK_CLIENT_MASK & EXT_HOOK_CLIENT_ITEM_PICKUP) != 0u64
+    assert (EXT_HOOK_SERVER_MASK & EXT_HOOK_CLIENT_ITEM_PICKUP) == 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_ITEM_PICKUP_TAKEN) & SVC_BIT_WORLD_WRITE) != 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_ITEM_PICKUP_TAKEN) & SVC_BIT_UI) == 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_CLIENT_ITEM_PICKUP) & SVC_BIT_UI) != 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_CLIENT_ITEM_PICKUP) & SVC_BIT_WORLD_WRITE) == 0u64
+    assert unwired_host_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP, wire.MC_26_4_1) == 0u64
+    assert unwired_host_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP, wire.MC_1_21_1)
+        == (EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP)
+    assert format_hooks_all(0u64, EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP)
+        == "[.ItemPickupTaken, .ClientItemPickup]"
+    let err_msg: str = explain_of("Mod { id: \"x\", version: \"1.0.0\", hooks: [.Bogus] }")
+    assert err_msg.contains(".ItemPickupTaken") && err_msg.contains(".ClientItemPickup")
+
+    let srv_nocap: ModManifest = parse_manifest(
+        "Mod { id: \"ipt_nc\", version: \"1.0.0\", side: .Server, hooks: [.ItemPickupTaken] }",
+    )?
+    assert check_hook_caps(srv_nocap) is .Err
+    assert emit_fused_bmod_shim_checked("fp", "fp", [srv_nocap], [0u32], ["ipt_nc"]) is .Err
+    let cli_nocap: ModManifest = parse_manifest(
+        "Mod { id: \"cip_nc\", version: \"1.0.0\", side: .Client, caps: [.Hud], hooks: [.ClientItemPickup] }",
+    )?
+    assert check_hook_caps(cli_nocap) is .Err
+
+    let pre: ModManifest = parse_manifest(
+        "Mod { id: \"quiver\", version: \"1.0.0\", side: .Server, caps: [.WorldWrite], hooks: [.ItemPickup] }",
+    )?
+    let srv: ModManifest = parse_manifest(
+        "Mod { id: \"rewards\", version: \"1.0.0\", side: .Server, caps: [.WorldRead, .WorldWrite, .Hud], hooks: [.ItemPickupTaken] }",
+    )?
+    let cli: ModManifest = parse_manifest(
+        "Mod { id: \"pickup_hud\", version: \"1.0.0\", side: .Client, caps: [.WorldRead, .Hud], hooks: [.ClientItemPickup] }",
+    )?
+    assert check_hook_caps(srv) is .Ok && check_hook_caps(cli) is .Ok
+    let rt_srv: ModManifest = parse_manifest(format_manifest(srv))?
+    let rt_cli: ModManifest = parse_manifest(format_manifest(cli))?
+    assert rt_srv.ext_hooks_mask == EXT_HOOK_ITEM_PICKUP_TAKEN && rt_srv.hooks_mask == 0u64
+    assert rt_cli.ext_hooks_mask == EXT_HOOK_CLIENT_ITEM_PICKUP && rt_cli.hooks_mask == 0u64
+
+    let fused_srv: str = emit_fused_bmod_shim("fp", "fp", [pre, srv], [0u32, 1u32], ["quiver", "rewards"])
+    assert fused_srv.contains("1u64 => 0x0000000000080000u64,")
+    assert fused_srv.contains("if ext_id == 20u64 {")
+    assert fused_srv.contains("marrow.decode_item_pickup_taken_event(raw)")
+    assert fused_srv.contains("let _ = rewards.on_item_pickup_taken(ev)")
+    assert !fused_srv.contains("quiver.on_item_pickup_taken(")
+    assert !fused_srv.contains("rewards.on_item_pickup(")
+    assert !fused_srv.contains("BmodUiLayer")
+
+    let cli_ww: ModManifest = parse_manifest(
+        "Mod { id: \"pickup_hud_ww\", version: \"1.0.0\", side: .Both, caps: [.WorldRead, .WorldWrite, .Hud], hooks: [.ClientItemPickup] }",
+    )?
+    let fused_cli: str = emit_fused_bmod_shim("fp", "fp", [cli_ww], [0u32], ["pickup_hud_ww"])
+    assert fused_cli.contains("0u64 => 0x0000000000100000u64,")
+    assert fused_cli.contains("if ext_id == 21u64 {")
+    assert fused_cli.contains("let _ = pickup_hud_ww.on_client_item_pickup(ev)")
+    assert fused_cli.contains("BmodUiLayer")
+    assert !fused_cli.contains("BmodWorldWriteLayer")
 }
 
 @budget(max_heap_allocs: 0)
@@ -3625,7 +3703,8 @@ test "PlayerDeath and PlayerRespawn parse, round-trip, gate .WorldRead, and wire
     assert !has_unknown_ext_hooks(EXT_HOOK_EFFECT_APPLY)
     assert ext_hook_from_name("EffectApply") == .Some(EXT_HOOK_EFFECT_APPLY)
     assert !has_unknown_ext_hooks(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
-    assert has_unknown_ext_hooks(1u64 << 19u64)
+    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP)
+    assert has_unknown_ext_hooks(1u64 << 21u64)
     assert has_unknown_hooks(1u64 << HOOK_COUNT.to_u64())
 
     let graves: ModManifest = parse_manifest(
@@ -3664,7 +3743,7 @@ test "PlayerDeath and PlayerRespawn parse, round-trip, gate .WorldRead, and wire
 
     // Unknown ext_hooks_mask rejected by solve_pack.
     let bad_ext: ModManifest = clone_manifest(graves)
-    bad_ext.ext_hooks_mask = 1u64 << 19u64
+    bad_ext.ext_hooks_mask = 1u64 << 21u64
     assert (try solve_topo_with_allow_caps([bad_ext], 0u64)).is_err()
 
     // Namespace collision catches ext-hook-only mods.

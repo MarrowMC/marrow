@@ -8289,6 +8289,9 @@ priv fn rt_dispatch_ext_hook_with_core(
     if (core.loader.active_ext_hooks_mask & ext_bit) == 0u64 {
         return 0u32
     }
+    if ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP && (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return 0u32
+    }
     if ext_id == wire.EXT_HOOK_ID_ENTITY_EVENT {
         let .Some(ev_ctx) = rt_entity_event_from_frame(core.frame.bytes) else {
             let _d: bool = rt_emit_diag(
@@ -8397,6 +8400,16 @@ priv fn rt_dispatch_ext_hook_with_core(
             },
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_ITEM_PICKUP_TAKEN {
+        match marrow.decode_item_pickup_taken_event(mbox) {
+            .Some(ev) => .Some(marrow.item_pickup_taken_event_context(ev)),
+            .None => .None,
+        }
+    } else if ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP {
+        match marrow.decode_item_pickup_taken_event(mbox) {
+            .Some(ev) => .Some(marrow.client_item_pickup_event_context(ev)),
+            .None => .None,
+        }
     } else {
         .None
     }
@@ -8412,6 +8425,9 @@ priv fn rt_dispatch_ext_hook_with_core(
     }
     let is_srv: bool = (ext_bit & manifest.EXT_HOOK_SERVER_MASK) != 0u64
     let is_bic: bool = ext_id == wire.EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED
+    let non_cancellable: bool = is_bic
+        || ext_id == wire.EXT_HOOK_ID_ITEM_PICKUP_TAKEN
+        || ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {
@@ -8423,7 +8439,7 @@ priv fn rt_dispatch_ext_hook_with_core(
     }
     rt_set_bridge_current_event(marrow.event_context_empty())
     let merged: u32 = out_flags | flush_bridge_outputs(mut core, frame_addr)
-    if is_bic {
+    if non_cancellable {
         merged & (~(wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT))
     } else {
         merged

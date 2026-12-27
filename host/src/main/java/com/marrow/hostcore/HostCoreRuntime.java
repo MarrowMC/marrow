@@ -721,6 +721,19 @@ public final class HostCoreRuntime {
     public static final int BLOCK_INTERACT_COMMITTED_VERSION = 1;
     /** Fixed byte size of one {@code MBI1} {@code .BlockInteractCommitted} mailbox payload ({@code 64} bytes). */
     public static final int BLOCK_INTERACT_COMMITTED_BYTES = 64;
+    /** 1-based extended hook ID for server-side post-commit {@code .ItemPickupTaken} ({@code on_item_pickup_taken}). */
+    public static final int EXT_HOOK_ID_ITEM_PICKUP_TAKEN = 20;
+    /** 1-based extended hook ID for client-side {@code .ClientItemPickup} ({@code on_client_item_pickup}). */
+    public static final int EXT_HOOK_ID_CLIENT_ITEM_PICKUP = 21;
+    /** Little-endian {@code "MPT1"} magic for {@code .ItemPickupTaken} and {@code .ClientItemPickup} mailbox payloads (48 B). */
+    public static final int ITEM_PICKUP_TAKEN_MAGIC = 0x3154_504D;
+    /** Wire format version for {@code MPT1} mailbox payloads. */
+    public static final int ITEM_PICKUP_TAKEN_VERSION = 1;
+    /** Fixed byte size of one {@code MPT1} mailbox payload ({@code 48} bytes). */
+    public static final int ITEM_PICKUP_TAKEN_BYTES = 48;
+    /** {@code MPT1} flag bit 0: on {@code .ClientItemPickup}, the collector is the local client player. */
+    public static final int ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER = 1 << 0;
+    private static final int ITEM_PICKUP_TAKEN_FLAG_MASK = ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER;
     private static final int BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META = 1 << 4;
     private static final int BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT = 8;
     /** Result returned by {@link #dispatchEffectApply}. */
@@ -8031,7 +8044,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_EXPLOSION_DETONATE
             || id == EXT_HOOK_ID_WORLD_SPAWN
             || id == EXT_HOOK_ID_EFFECT_APPLY
-            || id == EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED;
+            || id == EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED
+            || id == EXT_HOOK_ID_ITEM_PICKUP_TAKEN;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10174,6 +10188,92 @@ public final class HostCoreRuntime {
         }
         drainServerCommandsForActor(playerActorId);
         return consumed;
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .ItemPickupTaken} extended hook
+     * ({@link #EXT_HOOK_ID_ITEM_PICKUP_TAKEN}, {@code MPT1}, 48 B) after {@code Inventory.add}
+     * actually inserts {@code taken > 0} items from an {@code ItemEntity}.
+     */
+    public void dispatchItemPickupTaken(
+        int playerId, long playerActorId, int dim, long entityId,
+        long itemHash, int metaId, int taken, int remaining
+    ) {
+        if (taken <= 0 || itemHash == 0L || metaId == ComponentInternBridge.META_ID_INVALID
+            || shutdownDone || !initialized || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+            return;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_ITEM_PICKUP_TAKEN", EXT_HOOK_ACTIVE_BIT)) {
+            return;
+        }
+        if (writeAndDispatchItemPickupTaken(
+            EXT_HOOK_ID_ITEM_PICKUP_TAKEN, playerId, dim, entityId, itemHash, metaId, taken, remaining, 0)) {
+            drainServerCommandsForActor(playerActorId);
+        }
+    }
+
+    /**
+     * Dispatches the non-cancellable client-side {@code .ClientItemPickup} extended hook
+     * ({@link #EXT_HOOK_ID_CLIENT_ITEM_PICKUP}, {@code MPT1}, 48 B) from
+     * {@code ClientPacketListener.handleTakeItemEntity} before the client shrinks or removes the
+     * {@code ItemEntity}. No-op on dedicated servers.
+     */
+    public void dispatchClientItemPickup(
+        int playerId, int dim, long entityId,
+        long itemHash, int metaId, int taken, int remaining, int flags
+    ) {
+        if (dedicatedServer || taken <= 0 || itemHash == 0L || metaId == ComponentInternBridge.META_ID_INVALID
+            || shutdownDone || !initialized || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+            return;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_CLIENT_ITEM_PICKUP", EXT_HOOK_ACTIVE_BIT)) {
+            return;
+        }
+        writeAndDispatchItemPickupTaken(
+            EXT_HOOK_ID_CLIENT_ITEM_PICKUP, playerId, dim, entityId,
+            itemHash, metaId, taken, remaining, flags & ITEM_PICKUP_TAKEN_FLAG_MASK);
+    }
+
+    private boolean writeAndDispatchItemPickupTaken(
+        int extHookId, int playerId, int dim, long entityId,
+        long itemHash, int metaId, int taken, int remaining, int flags
+    ) {
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+                return false;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            long s5 = frame.getLong(base + 40L);
+            try {
+                frame.putInt(base, ITEM_PICKUP_TAKEN_MAGIC);
+                frame.putShort(base + 4L, (short) ITEM_PICKUP_TAKEN_VERSION);
+                frame.putShort(base + 6L, (short) (flags & ITEM_PICKUP_TAKEN_FLAG_MASK));
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, dim);
+                frame.putLong(base + 16L, entityId);
+                frame.putLong(base + 24L, itemHash);
+                frame.putInt(base + 32L, metaId);
+                frame.putInt(base + 36L, taken);
+                frame.putInt(base + 40L, Math.max(0, remaining));
+                frame.putInt(base + 44L, 0);
+                // Non-cancellable post-pickup hook: ignore returned OUT_CANCEL_* bits.
+                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(extHookId));
+                return true;
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+            }
+        }
     }
 
     /**
