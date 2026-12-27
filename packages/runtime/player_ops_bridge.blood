@@ -36,6 +36,12 @@ pub const SYNC_OP_PLAYER_USE_BLOCK: u32 = 35u32
 /// z: i32 @ 12, yaw: f32 @ 16, pitch: f32 @ 20, forced: u8 @ 24`.
 pub const SYNC_OP_PLAYER_RESPAWN: u32 = 36u32
 
+/// Synchronous host upcall opcode: queue a coalesced, rate-limited `PlayerList.save(ServerPlayer)`
+/// paired with an immediate flush of dirty mod `Save` blobs at the end of the server tick.
+/// Request (`4 B`): `mc_id: u32 @ 0`.
+/// Response (`1 B`): `ok: u8 @ 0` (`1` queued or already queued, `0` refused).
+pub const SYNC_OP_PLAYER_SAVE: u32 = 48u32
+
 priv const SYNC_DAMAGE_REQ_BYTES: u64 = 12u64
 priv const SYNC_DAMAGE_RESP_BYTES: u64 = 36u64
 priv const SYNC_ENDER_REQ_BYTES: u64 = 8u64
@@ -46,6 +52,8 @@ priv const SYNC_USE_BLOCK_REQ_BYTES: u64 = 21u64
 priv const SYNC_USE_BLOCK_RESP_BYTES: u64 = 1u64
 priv const SYNC_PLAYER_RESPAWN_REQ_BYTES: u64 = 4u64
 priv const SYNC_PLAYER_RESPAWN_RESP_BYTES: u64 = 25u64
+priv const SYNC_PLAYER_SAVE_REQ_BYTES: u64 = 4u64
+priv const SYNC_PLAYER_SAVE_RESP_BYTES: u64 = 1u64
 
 priv fn rtp_resolve_live_player(mut b: HostBridge, player_id: u32) -> Option<(u64, u32)> needs { sys.SysC } {
     let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
@@ -563,6 +571,34 @@ pub fn rtw_player_use_block(
     marrow.sim_player_use_block_locked(mut b.sim, player_id, dim, x, y, z, face)
 }
 
+/// Runtime implementation of `WorldWrite.player_save`.
+/// Rejects `player_id == 0` (`LOCAL_PLAYER_ID`), client hooks, remote sessions, and non-live
+/// `SimCmdSink` modes, and forwards `SYNC_OP_PLAYER_SAVE` (`48`) for known live players.
+pub fn rtw_player_save(mut b: HostBridge, player_id: u32) -> bool needs { sys.SysC } {
+    if player_id == 0u32 {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || b.mod_cfg.remote_session || !rt_host_sync_mut_allowed(b) {
+            return false
+        }
+        let .Some((_eid, mc_id)) = rtp_resolve_live_player(mut b, player_id) else {
+            return false
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, mc_id)
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(
+            b,
+            SYNC_OP_PLAYER_SAVE,
+            req[0u64..SYNC_PLAYER_SAVE_REQ_BYTES],
+            mut resp,
+        )
+        return rc == SYNC_PLAYER_SAVE_RESP_BYTES.to_i32() && resp[0u64] == 1u8
+    }
+    marrow.sim_player_save_locked(mut b.sim, player_id)
+}
+
 /// Runtime implementation of `WorldWrite.player_clear_effects`.
 pub fn rtw_player_clear_effects(mut b: HostBridge, player_id: u32) -> bool needs { sys.SysC } {
     if rt_bridge_uses_live_world(b) {
@@ -1072,6 +1108,21 @@ priv fn svc_ww_player_ops(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_player_use_block(mut b_sl[0u64], pid, dim, x, y, z, face)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_WW_PLAYER_SAVE {
+        if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_bridge_uses_live_world(b_sl[0u64])
+            && (!b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let ok: bool = rtw_player_save(mut b_sl[0u64], pid)
         rt_box_put<HostBridge>(bh, move b_bx)
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_WW_PLAYER_CLEAR_EFFECTS || op == marrow.OP_WW_PLAYER_CLEAR_FIRE {

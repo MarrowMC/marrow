@@ -1589,6 +1589,8 @@ public final class HostCoreRuntime {
     public static final String CTL_PACK_AGENT_RESULT = "marrow.ctl.pack.agent_result";
     /** Server-side local {@code config/<mod>.bcfg} reload control key. */
     public static final String CTL_CFG_RELOAD_LOCAL = "marrow.ctl.cfg.reload_local";
+    /** Host-only control key that immediately flushes pending dirty mod {@code Save} blobs. */
+    public static final String CTL_SAVE_FLUSH = "marrow.ctl.save.flush";
     /** Read-only control key returning a mod-scoped {@code <mod_id>.<subkey>} boolean scalar status. */
     public static final String CTL_CFG_GET_BOOL = "marrow.ctl.cfg.get_bool";
     /** {@link #CTL_CFG_GET_BOOL} return code when the key is unset or not a valid {@code bcfg} boolean. */
@@ -7508,6 +7510,18 @@ public final class HostCoreRuntime {
     /** Handles world save using the previously configured {@code worldDir}. */
     public int onWorldSave() {
         return onWorldSave(this.worldDir);
+    }
+
+    /**
+     * Immediately flushes pending dirty mod {@code Save} blobs via {@value #CTL_SAVE_FLUSH}
+     * without waiting for the 2-second autosave debounce or dispatching {@code HOOK_WORLD_SAVE}.
+     * Refuses re-entrant calls from inside native dispatch or a synchronous host upcall.
+     */
+    public boolean flushDirtySaveBlobs() {
+        if (shutdownDone || !initialized || !backend.isBound() || isInNativeDispatch() || isInHostCall()) {
+            return false;
+        }
+        return setControl(CTL_SAVE_FLUSH, "") >= 0;
     }
 
     /** Returns {@code true} while a resource-reload deduplication window is currently open. */

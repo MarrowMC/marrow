@@ -375,6 +375,18 @@ public final class PlayerOpsTest {
         }
     }
 
+    private static void testPlayerSaveSyncCodec() {
+        checkEq(48, PlayerOpsCodec.SYNC_OP_PLAYER_SAVE, "SYNC_OP_PLAYER_SAVE == 48");
+        checkEq(4, PlayerOpsCodec.PLAYER_SAVE_REQ_BYTES, "player save req == 4");
+        checkEq(1, PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES, "player save resp == 1");
+        checkEq(1000L, PlayerOpsCodec.PLAYER_SAVE_COOLDOWN_MS, "player save cooldown ms == 1000");
+        checkEq(1_000_000_000L, PlayerOpsCodec.PLAYER_SAVE_COOLDOWN_NS, "player save cooldown ns == 1s");
+        checkEq(16, PlayerOpsCodec.PLAYER_SAVE_MAX_PER_TICK, "player save max per tick == 16");
+        checkEq(1024, PlayerOpsCodec.PLAYER_SAVE_MAX_PENDING, "player save max pending == 1024");
+        checkEq(4096, PlayerOpsCodec.PLAYER_SAVE_MAX_TRACKED, "player save max tracked == 4096");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_SAVE), "48 in player sync op range");
+    }
+
     private static void testPlayerUseBlockSyncCodec() {
         checkEq(35, PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK, "SYNC_OP_PLAYER_USE_BLOCK == 35");
         checkEq(21, PlayerOpsCodec.PLAYER_USE_BLOCK_REQ_BYTES, "player use block req == 21");
@@ -794,6 +806,7 @@ public final class PlayerOpsTest {
         testSpawnEntityNbtSyncCodec();
         testPlayerSetGameModeSyncCodec();
         testPlayerUseBlockSyncCodec();
+        testPlayerSaveSyncCodec();
         testPlayerRespawnSyncCodec();
         testVillagerSyncCodecs();
         testEntityDropTimerSyncCodec();

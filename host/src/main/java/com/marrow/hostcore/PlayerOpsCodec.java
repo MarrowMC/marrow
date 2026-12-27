@@ -460,6 +460,28 @@ public final class PlayerOpsCodec {
     /** Vanilla Minecraft 26.4.1 translation key used by {@code Mannequin.DEFAULT_DESCRIPTION}. */
     public static final String MANNEQUIN_DEFAULT_DESCRIPTION_KEY = "entity.minecraft.mannequin.label";
 
+    /**
+     * Server-only: request a coalesced, rate-limited {@code PlayerList.save(ServerPlayer)} paired
+     * with an immediate flush of dirty mod {@code Save} blobs at the end of the server tick.
+     * Request is 4 B ({@code mc_id:u32 @ 0}); response is 1 B ({@code 1} when queued or already
+     * queued to flush, {@code 0} when refused).
+     */
+    public static final int SYNC_OP_PLAYER_SAVE = 48;
+    /** Exact request byte size of {@link #SYNC_OP_PLAYER_SAVE} ({@code mc_id:u32}). */
+    public static final int PLAYER_SAVE_REQ_BYTES = 4;
+    /** Exact response byte size of {@link #SYNC_OP_PLAYER_SAVE} ({@code ok:u8}). */
+    public static final int PLAYER_SAVE_RESP_BYTES = 1;
+    /** Minimum interval in milliseconds between {@link #SYNC_OP_PLAYER_SAVE} writes for one player. */
+    public static final long PLAYER_SAVE_COOLDOWN_MS = 1000L;
+    /** Minimum interval in nanoseconds between {@link #SYNC_OP_PLAYER_SAVE} writes for one player. */
+    public static final long PLAYER_SAVE_COOLDOWN_NS = PLAYER_SAVE_COOLDOWN_MS * 1_000_000L;
+    /** Maximum number of players written per server tick by {@link #SYNC_OP_PLAYER_SAVE}. */
+    public static final int PLAYER_SAVE_MAX_PER_TICK = 16;
+    /** Maximum number of distinct players queued concurrently for {@link #SYNC_OP_PLAYER_SAVE}. */
+    public static final int PLAYER_SAVE_MAX_PENDING = 1024;
+    /** Maximum number of per-player cooldown timestamps retained (LRU-evicted). */
+    public static final int PLAYER_SAVE_MAX_TRACKED = 4096;
+
 
     /** Fixed header byte size of a {@link #SYNC_OP_SPAWN_ENTITY_NBT} request ({@code dim:i32, snbtLen:u32, x/y/z:f64, typeHash:u64}). */
     public static final int SYNC_SPAWN_ENTITY_NBT_HDR_BYTES = 40;

@@ -533,3 +533,50 @@ test "issue_1080_sim_player_respawn_and_codecs" {
 
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_1258_sim_player_save" {
+    let s = sim_new()
+    let pid: u32 = 7u32
+    let pid_dead: u32 = 8u32
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let _ = sim_add_player(s, pid_dead, 0i32, Vec3d { x: 1.5f64, y: 64.0f64, z: 0.5f64 })
+    let vd: PlayerVitals = player_vitals_empty()
+    vd.health = 0.0f32
+    vd.max_health = 20.0f32
+    vd.flags = PLAYER_FLAG_DEAD
+    sim_set_player_vitals(s, pid_dead, .Some(vd))
+    // Local-player vitals must never make player_id == 0 (LOCAL_PLAYER_ID) pass.
+    let vl: PlayerVitals = player_vitals_empty()
+    vl.health = 20.0f32
+    vl.max_health = 20.0f32
+    sim_set_player_vitals(s, LOCAL_PLAYER_ID, .Some(vl))
+
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_save(0u32)
+        assert !WorldWrite.player_save(LOCAL_PLAYER_ID)
+        assert !WorldWrite.player_save(999u32)
+        assert WorldWrite.player_save(pid)
+        assert WorldWrite.player_save(pid)
+        // Dead-but-present simulated player remains saveable (e.g. death-hook storage).
+        assert WorldWrite.player_save(pid_dead)
+    }
+    let saved: Vec<u32> = sim_player_saves(s)
+    assert saved.len() == 3u64
+    assert saved[0u64] == pid
+    assert saved[1u64] == pid
+    assert saved[2u64] == pid_dead
+
+    // Missing .WorldWrite capability fails closed without recording.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_save(pid)
+    }
+    assert sim_player_saves(s).len() == 3u64
+
+    sim_clear_player_saves(s)
+    assert sim_player_saves(s).is_empty()
+
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

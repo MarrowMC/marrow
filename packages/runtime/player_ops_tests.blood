@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 227] = [
+    let ops: [u32; 228] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -252,6 +252,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_COPPER_GOLEM_WEATHER_STATE,
         SYNC_OP_COPPER_GOLEM_IS_WAXED,
         SYNC_OP_MANNEQUIN_DESCRIPTION,
+        SYNC_OP_PLAYER_SAVE,
         // 50..99: published container slots
         SYNC_OP_CONTAINER_PUBLISH_SLOT,
         SYNC_OP_CONTAINER_UNPUBLISH,
@@ -476,6 +477,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_COPPER_GOLEM_WEATHER_STATE == 45u32
     assert SYNC_OP_COPPER_GOLEM_IS_WAXED == 46u32
     assert SYNC_OP_MANNEQUIN_DESCRIPTION == 47u32
+    assert SYNC_OP_PLAYER_SAVE == 48u32
     assert HC_CAMPFIRE_INFO == 178u32
     assert HC_BLOCK_DESTROY_INFO == 179u32
     assert HC_SIGN_IS_WAXED == 180u32
@@ -1285,5 +1287,207 @@ test "issue_1080_player_respawn_bridge_and_guards" {
             rt_box_put<HostBridge>(bh, move b_bx)
         }
         assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, marrow.OP_WR_PLAYER_RESPAWN, in_addr, 4u32, out_addr, 26u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+test "issue_1258_player_save_bridge_and_guards" {
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        rt_sim_sink_reset()
+        defer rt_sim_sink_reset()
+
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        let in_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        assert frame_addr != 0u64 && spy_mem != 0u64 && in_addr != 0u64 && out_addr != 0u64
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(spy_mem)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert spy_fn != 0u64
+
+        let b0: HostBridge = HostBridge.new()
+        b0.frame_addr = frame_addr
+        b0.world_borrowed = true
+        b0.is_headless_sim = false
+        b0.is_server_hook = true
+        b0.host_sync_call_fn = spy_fn
+
+        let eid7: u64 = (1u64 << 32u64) | 7u64
+        let eid_bad: u64 = (1u64 << 32u64) | 0xBADu64
+        assert world_mirror.upsert_player_pose(mut b0.world_mirror.players, eid7, 1u64, 2u64, 0.0f64, 64.0f64, 0.0f64, 0.0f32, 0.0f32, 0i32, 0u8, world_mirror.GAME_MODE_SURVIVAL)
+        assert world_mirror.upsert_player_pose(mut b0.world_mirror.players, eid_bad, 3u64, 4u64, 0.0f64, 64.0f64, 0.0f64, 0.0f32, 0.0f32, 0i32, 0u8, world_mirror.GAME_MODE_SURVIVAL)
+        b0.local_player_entity_id = eid7
+
+        // 1. Live sync call encodes exact 4 B LE mc_id and returns host ok.
+        tlt_spy_reset(spy_mem)
+        assert rtw_player_save(mut b0, 7u32)
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_PLAYER_SAVE)
+
+        // 2. Host refusal (mc_id == 0xBAD) returns false.
+        tlt_spy_reset(spy_mem)
+        assert !rtw_player_save(mut b0, 0xBADu32)
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_PLAYER_SAVE)
+
+        // 3. player_id == 0 (never wildcarded to local_player_entity_id) and unknown player fail closed.
+        tlt_spy_reset(spy_mem)
+        assert !rtw_player_save(mut b0, 0u32)
+        assert !rtw_player_save(mut b0, marrow.LOCAL_PLAYER_ID)
+        assert !rtw_player_save(mut b0, 999u32)
+        assert tlt_spy_read(spy_mem).0 == 0u64
+
+        // 4. Client hook, remote_session, and unbound sync fn fail closed without invoking host.
+        b0.is_server_hook = false
+        assert !rtw_player_save(mut b0, 7u32)
+        b0.is_server_hook = true
+        b0.mod_cfg.remote_session = true
+        assert !rtw_player_save(mut b0, 7u32)
+        b0.mod_cfg.remote_session = false
+        b0.host_sync_call_fn = 0u64
+        assert !rtw_player_save(mut b0, 7u32)
+        b0.host_sync_call_fn = spy_fn
+        assert tlt_spy_read(spy_mem).0 == 0u64
+
+        // 5. SimCmdSink Forecast and Coalesce suppress SYNC_OP_PLAYER_SAVE.
+        assert rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_SAVE)
+        assert !rt_host_sync_op_is_read_only(SYNC_OP_PLAYER_SAVE)
+        let modes: [u8; 2] = [SIM_CMD_FORECAST, SIM_CMD_COALESCE]
+        for mi in 0u64..2u64 {
+            rt_sim_sink_begin()
+            rt_sim_sink_enter(mut b0, modes[mi])
+            tlt_spy_reset(spy_mem)
+            assert !rtw_player_save(mut b0, 7u32)
+            assert tlt_spy_read(spy_mem).0 == 0u64
+            assert rt_sim_sink_stats().suppressed == 1u64
+            rt_sim_sink_leave(mut b0)
+        }
+
+        // 6. Vtable dispatch (OP_WW_PLAYER_SAVE) validates lengths, caps, pid 0, side, and remote_session.
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_bit: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, 7u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        let rbuf: [u8; 1] = [0u8; 1]
+
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_PLAYER_SAVE, in_addr, 3u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_PLAYER_SAVE, in_addr, 5u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_PLAYER_SAVE, in_addr, 4u32, out_addr, 0u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(ww, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 0u32, marrow.OP_WW_PLAYER_SAVE, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_PLAYER_SAVE, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut rbuf)
+        assert rbuf[0u64] == 1u8
+
+        wire.put_u32_le(mut req, 0u64, 0u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_PLAYER_SAVE, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut rbuf)
+        assert rbuf[0u64] == 0u8
+
+        wire.put_u32_le(mut req, 0u64, 7u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_PLAYER_SAVE, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            b_sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 0u32, marrow.OP_WW_PLAYER_SAVE, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+test "issue_1258_ctl_save_flush_commits_dirty_blobs_immediately" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let wdir: str = rt_test_temp_dir("msav_player_save_flush")
+        defer lt_rm_tree_quiet(wdir)
+        let .Some(paths) = save.build_world_save_journal_paths(wdir, "gravemod") else {
+            assert false
+            return
+        }
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        assert f_addr != 0u64
+        defer RtC.mrt_free(f_addr)
+
+        // Control key is host-only and blocked from mod/config/overlay writes.
+        assert rt_is_ctl_or_dev_blocked_key(CTL_SAVE_FLUSH)
+        assert rt_is_host_only_cfg_key(CTL_SAVE_FLUSH)
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.initialized = true
+        core.frame_addr = f_addr
+        core.mod_count = 1u32
+        core.shader_host_enabled = false
+        core.loader.active_hooks_mask = wire.HOOK_BLOCK_PLACE
+        core.host_flags = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        core.world_dir = wdir.clone()
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 1200i64)
+
+        // Non-empty payload is rejected.
+        let bad_payload: [u8; 1] = [1u8]
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, bad_payload) == CTL_ERR_INVALID
+
+        // Clean flush is a no-op.
+        let empty: [u8; 0] = []
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_OK
+        assert !rt_test_path_exists(paths.primary)
+
+        // Dirty blob is NOT flushed by rt_maybe_autosave_world_blobs before 2s,
+        // and IS skipped while world_borrow_mask != 0.
+        assert rt_save_blob_put(mut core, 0u32, "gravemod", 0x42u64, "grave-items-v1")
+        let empty_mods: Vec<ModMeta> = Vec.new<ModMeta>()
+        let armed: u64 = compute_active_hooks(core, empty_mods)
+        assert (armed & wire.HOOK_SERVER_TICK) != 0u64
+        core.active_hooks_mask = armed
+        write_active_mask(f_addr, armed)
+
+        assert rt_maybe_autosave_world_blobs(mut core, 1_000_000_000u64) == 0u32
+        assert core.dirty_save_since_ns == 1_000_000_000u64
+        assert !rt_test_path_exists(paths.primary)
+
+        core.world_borrow_mask = 1u8
+        assert rt_flush_dirty_world_blobs_now(mut core, 1_000_000_001u64) == 0u32
+        assert !rt_test_path_exists(paths.primary)
+        core.world_borrow_mask = 0u8
+
+        // marrow.ctl.save.flush commits immediately without waiting 2s, clears dirty_save_since_ns,
+        // and refreshes active_hooks_mask.
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_OK
+        assert rt_test_path_exists(paths.primary)
+        assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
+        assert core.dirty_save_since_ns == 0u64
+        assert (core.active_hooks_mask & wire.HOOK_SERVER_TICK) == 0u64
+        assert (core.active_hooks_mask & wire.HOOK_BLOCK_PLACE) != 0u64
+
+        // Fresh RuntimeCore reads the committed blob back after a simulated crash.
+        let fresh: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blobs(mut fresh, wdir) == 1u32
+        let buf: [u8; 32] = [0u8; 32]
+        let n: i64 = rt_save_blob_get(fresh, 0u32, 0x42u64, mut buf)
+        assert n == 14i64
+        assert bytes_to_str(buf[0u64..14u64]) == "grave-items-v1"
+
+        // Second immediate flush while clean returns 0.
+        assert rt_flush_dirty_world_blobs_now(mut core, 1_000_000_002u64) == 0u32
+
+        // Uninitialized core returns CTL_OK without touching disk.
+        let uninit: RuntimeCore = RuntimeCore.new()
+        assert rt_dispatch_ctl(mut uninit, CTL_SAVE_FLUSH, empty) == CTL_OK
     }
 }

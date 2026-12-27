@@ -6334,6 +6334,31 @@ pub shareable service WorldWrite {
     /// a block beyond `isWithinBlockInteractionRange(pos, 1.0)`, depth overflow, a client hook, a
     /// remote session, an off-thread or stopping server, or during chunk generation.
     fn player_use_block(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8) -> bool
+    /// Requests a coalesced, rate-limited save of `player_id` (`PlayerList.save`, covering player
+    /// data, stats, and advancements) paired with an immediate flush of dirty mod `Save` blobs at
+    /// the end of the server tick. Server-only.
+    ///
+    /// Runs after queued `WorldWrite` server commands (such as `set_player_slot`) drain and outside
+    /// native hook dispatch, without firing `HOOK_WORLD_SAVE`. Multiple calls for the same player in
+    /// one tick coalesce into one write. Each player is written at most once per `1000 ms`; later
+    /// calls inside the cooldown coalesce into one deferred flush once the cooldown expires. Flushes
+    /// are capped at `16` players per tick and `1024` distinct pending players. If a queued player
+    /// disconnects before the flush, vanilla's disconnect save writes the player and Marrow flushes
+    /// dirty mod blobs alongside it; on server stop, vanilla's shutdown save and `HOOK_WORLD_SAVE`
+    /// handle both.
+    ///
+    /// Durability note: `PlayerList.save` (`playerdata/<uuid>.dat`) and mod `.msav` blobs are two
+    /// separate atomic-rename files, not a cross-file two-phase-commit transaction. This shrinks
+    /// the crash window from up to 5 minutes down to back-to-back writes in the same tick (or up to
+    /// the 1-second cooldown when a player is saved repeatedly).
+    ///
+    /// Returns `true` when the save is queued (or already queued) to flush. Returns `false` for
+    /// `player_id == 0` (`LOCAL_PLAYER_ID` is never wildcarded), an unknown, removed, disconnected,
+    /// or synthetic player, a client hook, a remote session, an off-thread call, chunk generation,
+    /// a stopping or stopped server, `MinecraftServer.isCurrentlySaving()` or flush re-entrancy, or
+    /// a full pending queue. A dead player who is not yet removed (such as during a death hook)
+    /// remains eligible.
+    fn player_save(player_id: u32) -> bool
     /// Removes all active status effects from `player_id` via `LivingEntity.removeAllEffects`. Server-only.
     fn player_clear_effects(player_id: u32) -> bool
     /// Extinguishes `player_id` via `Entity.clearFire`. Server-only.

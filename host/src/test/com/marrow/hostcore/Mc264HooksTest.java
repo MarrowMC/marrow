@@ -4095,6 +4095,13 @@ public final class Mc264HooksTest {
             ClassDesc cdConn = ClassDesc.ofInternalName("net/minecraft/network/Connection");
             ClassDesc cdCookie = ClassDesc.ofInternalName("net/minecraft/server/network/CommonListenerCookie");
             ClassDesc cdPl = ClassDesc.ofInternalName(Mc264Hooks.CLS_PLAYER_LIST);
+            ClassDesc cdPlAcc = ClassDesc.ofInternalName(Mc264Hooks.PLAYER_LIST_ACCESS);
+            map.put("com.marrow.mc264.PlayerListAccess",
+                ClassFile.of().build(cdPlAcc, cb -> {
+                    cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT);
+                    cb.withMethod("marrow$save", MethodTypeDesc.of(ConstantDescs.CD_void, cdSp),
+                        ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT, mb -> {});
+                }));
             map.put("net.minecraft.world.entity.Entity$RemovalReason",
                 ClassFile.of().build(cdRr, cb -> cb.withFlags(ClassFile.ACC_PUBLIC)));
             map.put("net.minecraft.network.Connection",
@@ -4104,10 +4111,14 @@ public final class Mc264HooksTest {
             byte[] plRaw = ClassFile.of().build(cdPl, cb -> {
                 cb.withFlags(ClassFile.ACC_PUBLIC);
                 cb.withField("nextPlayer", cdSp, ClassFile.ACC_PUBLIC);
+                cb.withField("lastSaved", cdSp, ClassFile.ACC_PUBLIC);
                 cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, c ->
                     c.aload(0).invokespecial(ConstantDescs.CD_Object, "<init>", MethodTypeDesc.ofDescriptor("()V")).return_());
                 cb.withMethodBody("placeNewPlayer",
                     MethodTypeDesc.of(ConstantDescs.CD_void, cdConn, cdSp, cdCookie), ClassFile.ACC_PUBLIC, c -> c.return_());
+                cb.withMethodBody("save",
+                    MethodTypeDesc.of(ConstantDescs.CD_void, cdSp), ClassFile.ACC_PROTECTED, c ->
+                        c.aload(0).aload(1).putfield(cdPl, "lastSaved", cdSp).return_());
                 cb.withMethodBody("remove",
                     MethodTypeDesc.of(ConstantDescs.CD_void, cdSp), ClassFile.ACC_PUBLIC, c -> c.return_());
                 cb.withMethodBody("respawn",
@@ -4131,6 +4142,9 @@ public final class Mc264HooksTest {
                     && adCls.getField("lastRespawnOld").get(null) == rider
                     && adCls.getField("lastRespawnKeep").getBoolean(null),
                 "synthetic PlayerList.respawn invokes onPlayerRespawn(new, old, keep) and returns newPlayer");
+            plCls.getMethod("marrow$save", spCls).invoke(plInst, newSp);
+            check(plCls.getField("lastSaved").get(plInst) == newSp,
+                "synthetic PlayerList.marrow$save forwards to protected save(ServerPlayer)");
 
             Object storage = esCls.getConstructor().newInstance();
             Object listTag = ltCls.getConstructor().newInstance();
@@ -11484,6 +11498,38 @@ public final class Mc264HooksTest {
                             "(Lnet/minecraft/server/level/ServerPlayer;ZLnet/minecraft/world/entity/Entity$RemovalReason;)Lnet/minecraft/server/level/ServerPlayer;");
                         check(respInv.contains(Mc264Hooks.ADAPTER + ".onPlayerRespawn"),
                             "patched 26.4.1 PlayerList.respawn calls onPlayerRespawn");
+                        ClassModel plModel = ClassFile.of().parse(patched);
+                        check(plModel.interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.PLAYER_LIST_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 PlayerList implements PlayerListAccess");
+                        check(plModel.methods().stream().anyMatch(mm ->
+                                "marrow$save".equals(mm.methodName().stringValue())
+                                    && "(Lnet/minecraft/server/level/ServerPlayer;)V".equals(mm.methodType().stringValue())
+                                    && mm.code().isPresent()
+                                    && mm.code().get().elementStream().anyMatch(ce ->
+                                        ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                                            && ii.opcode() == java.lang.classfile.Opcode.INVOKEVIRTUAL
+                                            && "save".equals(ii.name().stringValue())
+                                            && "(Lnet/minecraft/server/level/ServerPlayer;)V".equals(ii.typeSymbol().descriptorString()))),
+                            "patched 26.4.1 PlayerList exposes marrow$save calling invokevirtual save(ServerPlayer)V");
+                        check(ClassFileHooker.implementFieldAccessors(
+                                patched,
+                                Mc264Hooks.PLAYER_LIST_ACCESS,
+                                List.of(),
+                                List.of(new ClassFileHooker.MethodInvoker(
+                                    "save",
+                                    "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                                    "marrow$save")),
+                                resolver) == null,
+                            "PlayerListAccess accessor injection is idempotent");
+                        byte[] srvPlPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+                        check(srvPlPatched != null && ClassFile.of().parse(srvPlPatched).interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.PLAYER_LIST_ACCESS.equals(ie.asInternalName())),
+                            "dedicated-server 26.4.1 PlayerList implements PlayerListAccess");
+                        check(srvPlPatched != null && methodInvokes(srvPlPatched, "remove",
+                                "(Lnet/minecraft/server/level/ServerPlayer;)V")
+                                .contains(Mc264Hooks.ADAPTER + ".onPlayerLeave"),
+                            "dedicated-server 26.4.1 PlayerList keeps onPlayerLeave hook");
                     } else if (Mc264Hooks.CLS_ORE_FEATURE.equals(internal)) {
                         check(methodInvokes(patched, "place",
                                 "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z")

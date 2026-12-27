@@ -1075,6 +1075,449 @@ public final class Mc264PillarKPwTest {
         }
     }
 
+    private static void testPlayerSave() {
+        check(PlayerOpsCodec.SYNC_OP_PLAYER_SAVE == 48, "SYNC_OP_PLAYER_SAVE == 48");
+        check(PlayerOpsCodec.PLAYER_SAVE_REQ_BYTES == 4, "PLAYER_SAVE_REQ_BYTES == 4");
+        check(PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES == 1, "PLAYER_SAVE_RESP_BYTES == 1");
+        check(PlayerOpsCodec.PLAYER_SAVE_COOLDOWN_MS == 1000L, "PLAYER_SAVE_COOLDOWN_MS == 1000");
+        check(PlayerOpsCodec.PLAYER_SAVE_COOLDOWN_NS == 1_000_000_000L, "PLAYER_SAVE_COOLDOWN_NS == 1s");
+        check(PlayerOpsCodec.PLAYER_SAVE_MAX_PER_TICK == 16, "PLAYER_SAVE_MAX_PER_TICK == 16");
+        check(PlayerOpsCodec.PLAYER_SAVE_MAX_PENDING == 1024, "PLAYER_SAVE_MAX_PENDING == 1024");
+        check(PlayerOpsCodec.PLAYER_SAVE_MAX_TRACKED == 4096, "PLAYER_SAVE_MAX_TRACKED == 4096");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_SAVE), "48 in player sync op range");
+
+        Mc264PlayerOps ops = new Mc264PlayerOps(null);
+        byte[] req = new byte[4];
+        PlayerOpsCodec.putLe32(req, 0, 7);
+        byte[] out = new byte[] { 9 };
+
+        // Buffer validation.
+        check(Mc264PlayerOps.syncPlayerSave(null, null, ops, null, 4, out, 1) == -1, "null in rejected");
+        check(Mc264PlayerOps.syncPlayerSave(null, null, ops, req, 3, out, 1) == -1, "short inLen rejected");
+        check(Mc264PlayerOps.syncPlayerSave(null, null, ops, new byte[5], 5, out, 1) == -1, "long inLen rejected");
+        check(Mc264PlayerOps.syncPlayerSave(null, null, ops, new byte[3], 4, out, 1) == -1, "short backing in rejected");
+        check(Mc264PlayerOps.syncPlayerSave(null, null, ops, req, 4, null, 1) == -1, "null out rejected");
+        check(Mc264PlayerOps.syncPlayerSave(null, null, ops, req, 4, out, 0) == -1, "zero outCap rejected");
+        check(Mc264PlayerOps.syncPlayerSave(null, null, ops, req, 4, new byte[0], 1) == -1, "empty out rejected");
+
+        // Null server / adapter / ops fail closed with 1B 0 (and handleSyncCall rejects null server with -1).
+        check(Mc264PlayerOps.syncPlayerSave(null, null, ops, req, 4, out, 1) == 1 && out[0] == 0,
+            "null server returns 1B 0");
+        out[0] = 9;
+        check(Mc264PlayerOps.syncPlayerSave(null, null, null, req, 4, out, 1) == 1 && out[0] == 0,
+            "null ops returns 1B 0");
+        check(ops.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_PLAYER_SAVE, req, 4, out, 1) == -1,
+            "handleSyncCall rejects null server");
+        check(!Mc264PlayerOps.isSaveablePlayer(null), "null player not saveable");
+        check(ops.flushPendingPlayerSaves(null, null) == 0, "empty flush on null server is 0");
+
+        // PlayerSaveQueue: coalescing, FIFO order, single paired blob flush, cooldown, wraparound.
+        Mc264PlayerOps.PlayerSaveQueue q = new Mc264PlayerOps.PlayerSaveQueue(
+            PlayerOpsCodec.PLAYER_SAVE_COOLDOWN_NS,
+            PlayerOpsCodec.PLAYER_SAVE_MAX_PER_TICK,
+            PlayerOpsCodec.PLAYER_SAVE_MAX_PENDING,
+            PlayerOpsCodec.PLAYER_SAVE_MAX_TRACKED
+        );
+        java.util.UUID u1 = new java.util.UUID(0L, 1L);
+        java.util.UUID u2 = new java.util.UUID(0L, 2L);
+        java.util.UUID u3 = new java.util.UUID(0L, 3L);
+        java.util.ArrayList<java.util.UUID> saved = new java.util.ArrayList<>();
+        int[] blobFlushes = new int[1];
+
+        check(!q.enqueue(null), "null uuid rejected");
+        check(q.isEmpty() && q.pendingCount() == 0, "queue starts empty");
+        check(q.drain(0L, saved::add, () -> blobFlushes[0]++) == 0 && blobFlushes[0] == 0,
+            "empty drain does not flush blobs");
+
+        // Same-tick coalescing + FIFO batching with one paired blob flush.
+        for (int i = 0; i < 5; i++) {
+            check(q.enqueue(u1), "repeat enqueue u1 returns true");
+        }
+        check(q.enqueue(u2), "enqueue u2");
+        check(q.enqueue(u1), "re-enqueue u1 stays coalesced");
+        check(q.pendingCount() == 2, "two distinct players pending");
+        long t0 = 5_000_000_000L;
+        check(q.drain(t0, saved::add, () -> blobFlushes[0]++) == 2, "both saved in one tick");
+        check(saved.equals(java.util.List.of(u1, u2)), "saved in FIFO order");
+        check(blobFlushes[0] == 1, "one paired blob flush for batch");
+        check(q.isEmpty(), "queue empty after flush");
+
+        // Cooldown: calls within 1000 ms coalesce and defer without flushing blobs; ready player u3 is not blocked.
+        saved.clear();
+        blobFlushes[0] = 0;
+        check(q.enqueue(u1), "enqueue u1 during cooldown returns true");
+        check(q.enqueue(u1), "repeat enqueue u1 during cooldown returns true");
+        check(q.drain(t0 + 1L, saved::add, () -> blobFlushes[0]++) == 0 && blobFlushes[0] == 0,
+            "u1 deferred at +1 ns");
+        check(q.drain(t0 + 999_999_999L, saved::add, () -> blobFlushes[0]++) == 0 && blobFlushes[0] == 0,
+            "u1 deferred at +999_999_999 ns");
+        check(q.enqueue(u3), "enqueue u3 behind cooling u1");
+        check(q.drain(t0 + 999_999_999L, saved::add, () -> blobFlushes[0]++) == 1,
+            "u3 saved without waiting for u1 cooldown");
+        check(saved.equals(java.util.List.of(u3)) && blobFlushes[0] == 1 && q.pendingCount() == 1,
+            "only u3 saved; u1 remains queued");
+        saved.clear();
+        blobFlushes[0] = 0;
+        check(q.drain(t0 + 1_000_000_000L, saved::add, () -> blobFlushes[0]++) == 1,
+            "u1 saved once cooldown expires at +1s");
+        check(saved.equals(java.util.List.of(u1)) && blobFlushes[0] == 1 && q.isEmpty(),
+            "u1 flushed once with paired blob flush");
+
+        // Wrap-safe System.nanoTime() subtraction across Long.MAX_VALUE -> Long.MIN_VALUE.
+        Mc264PlayerOps.PlayerSaveQueue wrapQ = new Mc264PlayerOps.PlayerSaveQueue(1_000_000_000L, 16, 16, 16);
+        long nearMax = Long.MAX_VALUE - 400_000_000L;
+        check(wrapQ.enqueue(u1), "wrap enqueue 1");
+        check(wrapQ.drain(nearMax, u -> true, null) == 1, "wrap drain 1");
+        check(wrapQ.enqueue(u1), "wrap enqueue 2");
+        check(wrapQ.drain(nearMax + 999_999_999L, u -> true, null) == 0, "wrap still on cooldown");
+        check(wrapQ.drain(nearMax + 1_000_000_000L, u -> true, null) == 1, "wrap cooldown expired");
+
+        // Global per-tick cap of 16 players in FIFO order; skipped (false) players do not consume cap or flush blobs.
+        q.clear();
+        saved.clear();
+        blobFlushes[0] = 0;
+        java.util.UUID skipped = new java.util.UUID(9L, 9L);
+        check(q.enqueue(skipped), "enqueue skipped");
+        for (int i = 0; i < 20; i++) {
+            check(q.enqueue(new java.util.UUID(1L, i)), "enqueue batch " + i);
+        }
+        check(q.drain(t0, u -> {
+            if (u.equals(skipped)) {
+                return false;
+            }
+            saved.add(u);
+            return true;
+        }, () -> blobFlushes[0]++) == 16, "capped at 16 saved per tick (skipped excluded)");
+        check(saved.get(0).equals(new java.util.UUID(1L, 0))
+                && saved.get(15).equals(new java.util.UUID(1L, 15))
+                && q.pendingCount() == 4
+                && blobFlushes[0] == 1,
+            "first 16 FIFO saved, 4 remain, 1 blob flush");
+        saved.clear();
+        blobFlushes[0] = 0;
+        check(q.drain(t0 + 50_000_000L, saved::add, () -> blobFlushes[0]++) == 4, "remaining 4 saved next tick");
+        check(saved.get(0).equals(new java.util.UUID(1L, 16))
+                && saved.get(3).equals(new java.util.UUID(1L, 19))
+                && q.isEmpty()
+                && blobFlushes[0] == 1,
+            "remaining 4 FIFO saved, 1 blob flush");
+        // Skipped player did not record cooldown and triggers no blob flush when alone.
+        blobFlushes[0] = 0;
+        check(q.enqueue(skipped), "re-enqueue skipped");
+        check(q.drain(t0 + 50_000_000L, u -> false, () -> blobFlushes[0]++) == 0 && blobFlushes[0] == 0,
+            "all-skipped drain does not flush blobs");
+        check(q.enqueue(skipped), "re-enqueue skipped 2");
+        check(q.drain(t0 + 50_000_000L, u -> true, () -> blobFlushes[0]++) == 1 && blobFlushes[0] == 1,
+            "skipped player had no cooldown recorded");
+
+        // Re-entrancy inside drain is rejected and flushing flag resets on exception.
+        boolean[] reenterOk = new boolean[3];
+        check(q.enqueue(u1), "enqueue for re-entrancy");
+        check(q.drain(t0 + 5_000_000_000L, u -> {
+            reenterOk[0] = q.isFlushing();
+            reenterOk[1] = !q.enqueue(u2) && !q.removePending(u1);
+            reenterOk[2] = q.drain(t0 + 5_000_000_000L, x -> true, null) == 0;
+            return true;
+        }, null) == 1, "outer drain completes");
+        check(reenterOk[0] && reenterOk[1] && reenterOk[2] && !q.isFlushing(),
+            "re-entrant enqueue/remove/drain blocked and flag cleared");
+        check(q.enqueue(u2), "enqueue for throw");
+        boolean threw = false;
+        try {
+            q.drain(t0 + 5_000_000_000L, u -> { throw new IllegalStateException("boom"); }, null);
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        check(threw && !q.isFlushing(), "flushing flag cleared on exception");
+
+        // Bounded pending set (1024) and bounded LRU cooldown map.
+        q.clear();
+        for (int i = 0; i < PlayerOpsCodec.PLAYER_SAVE_MAX_PENDING; i++) {
+            check(q.enqueue(new java.util.UUID(2L, i)), "fill pending " + i);
+        }
+        check(!q.enqueue(new java.util.UUID(2L, 9999)), "1025th distinct pending rejected");
+        check(q.enqueue(new java.util.UUID(2L, 0)), "already-pending uuid still coalesces when full");
+        check(q.removePending(new java.util.UUID(2L, 0)), "removePending returns true once");
+        check(!q.removePending(new java.util.UUID(2L, 0)), "removePending returns false on repeat");
+        check(q.enqueue(new java.util.UUID(2L, 9999)), "slot freed after removePending");
+
+        Mc264PlayerOps.PlayerSaveQueue lruQ = new Mc264PlayerOps.PlayerSaveQueue(1_000_000_000L, 16, 16, 2);
+        lruQ.recordSaved(u1, 100L);
+        lruQ.recordSaved(u2, 200L);
+        lruQ.recordSaved(u3, 300L);
+        check(lruQ.trackedCount() == 2, "tracked cooldown map capped at maxTracked");
+        check(lruQ.enqueue(u1) && lruQ.drain(350L, u -> true, null) == 1, "eldest u1 evicted from LRU");
+
+        // Lifecycle clears on onWorldLoad, onServerStop, and onDetach (called from uninstall).
+        check(ops.enqueuePlayerSaveForTest(u1) && ops.pendingPlayerSaveCount() == 1, "queued before onWorldLoad");
+        ops.onWorldLoad();
+        check(ops.pendingPlayerSaveCount() == 0, "onWorldLoad clears pending player saves");
+        check(ops.enqueuePlayerSaveForTest(u1) && ops.pendingPlayerSaveCount() == 1, "queued before onServerStop");
+        ops.onServerStop();
+        check(ops.pendingPlayerSaveCount() == 0, "onServerStop clears pending player saves");
+        check(ops.enqueuePlayerSaveForTest(u1) && ops.pendingPlayerSaveCount() == 1, "queued before onDetach");
+        ops.onDetach();
+        check(ops.pendingPlayerSaveCount() == 0, "onDetach clears pending player saves");
+
+        // Bytecode contract against Mc264PlayerOps, Mc264Adapter, PlayerListAccess, and 26.4.1 classes.
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "handleSyncCall",
+            "isSameThread", "syncPlayerSave"),
+            "handleSyncCall routes SYNC_OP_PLAYER_SAVE on server thread");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "syncPlayerSave",
+            "isSameThread", "isServerStoppingOrStopped", "isStopped", "isRunning",
+            "isCurrentlySaving", "isFlushing", "isInChunkGen", "getPlayerList",
+            "com/marrow/mc264/PlayerListAccess", "findPlayerByMcId", "isSaveablePlayer", "enqueue"),
+            "syncPlayerSave enforces thread, stop, saving, chunkgen, accessor, and player guards");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "isSaveablePlayer",
+            "isRemoved", "connection", "hasDisconnected", "isSyntheticPlayer", "getUUID"),
+            "isSaveablePlayer checks removed, connection, disconnected, synthetic, and UUID");
+        check(!methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "isSaveablePlayer", "isAlive"),
+            "isSaveablePlayer allows freshly dead non-removed players");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "flushPendingPlayerSaves",
+            "isSameThread", "isServerStoppingOrStopped", "isStopped", "isRunning",
+            "isCurrentlySaving", "isInNativeDispatch", "isInHostCall", "drain"),
+            "flushPendingPlayerSaves enforces guards and drains PlayerSaveQueue");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "lambda$flushPendingPlayerSaves$0",
+            "getPlayer", "isSaveablePlayer", "marrow$save"),
+            "flushPendingPlayerSaves saver invokes PlayerListAccess.marrow$save");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "onServerTick",
+            "flushPendingPlayerSaves"),
+            "Mc264Adapter.onServerTick calls flushPendingPlayerSaves");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "uninstall", "onDetach"),
+            "Mc264Adapter.uninstall calls playerOps.onDetach");
+        check(hasMethod("com/marrow/mc264/PlayerListAccess.class", "marrow$save",
+            "(Lnet/minecraft/server/level/ServerPlayer;)V"),
+            "PlayerListAccess.marrow$save descriptor present");
+        check(hasMethod("net/minecraft/server/players/PlayerList.class", "save",
+            "(Lnet/minecraft/server/level/ServerPlayer;)V"),
+            "26.4.1 PlayerList.save(ServerPlayer)V present");
+        check(hasMethod("net/minecraft/server/MinecraftServer.class", "isCurrentlySaving", "()Z"),
+            "26.4.1 MinecraftServer.isCurrentlySaving()Z present");
+        check(hasMethod("net/minecraft/server/MinecraftServer.class", "isRunning", "()Z"),
+            "26.4.1 MinecraftServer.isRunning()Z present");
+        check(hasMethod("net/minecraft/server/MinecraftServer.class", "isStopped", "()Z"),
+            "26.4.1 MinecraftServer.isStopped()Z present");
+    }
+
+    /** Isolated real-class integration checks for SYNC_OP_PLAYER_SAVE (full runtime CP only). */
+    private static final class PlayerSaveBootstrapChecks {
+        private PlayerSaveBootstrapChecks() {}
+
+        private static final class RecordingPlayerList extends net.minecraft.server.dedicated.DedicatedPlayerList
+            implements PlayerListAccess {
+            java.util.List<net.minecraft.server.level.ServerPlayer> saved;
+            boolean throwNext;
+
+            RecordingPlayerList() {
+                super(null, null, null);
+            }
+
+            @Override
+            public void marrow$save(net.minecraft.server.level.ServerPlayer player) {
+                if (throwNext) {
+                    throwNext = false;
+                    throw new IllegalStateException("simulated save failure");
+                }
+                saved.add(player);
+            }
+        }
+
+        private static <T> T alloc(Object unsafe, Class<T> cls) throws Exception {
+            java.lang.reflect.Method m = unsafe.getClass().getMethod("allocateInstance", Class.class);
+            return cls.cast(m.invoke(unsafe, cls));
+        }
+
+        private static void setField(Object target, Class<?> owner, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = owner.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(target, val);
+        }
+
+        private static net.minecraft.server.level.ServerPlayer makePlayer(
+            Object unsafe,
+            int id,
+            java.util.UUID uuid,
+            net.minecraft.server.network.ServerGamePacketListenerImpl conn
+        ) throws Exception {
+            net.minecraft.server.level.ServerPlayer sp =
+                alloc(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            setField(sp, net.minecraft.world.entity.Entity.class, "id", Integer.valueOf(id));
+            setField(sp, net.minecraft.world.entity.Entity.class, "uuid", uuid);
+            sp.connection = conn;
+            return sp;
+        }
+
+        private static int callSave(
+            net.minecraft.server.MinecraftServer srv,
+            Mc264Adapter ad,
+            Mc264PlayerOps ops,
+            int mcId
+        ) {
+            byte[] in = new byte[4];
+            PlayerOpsCodec.putLe32(in, 0, mcId);
+            byte[] out = new byte[] { 9 };
+            int rc = Mc264PlayerOps.syncPlayerSave(srv, ad, ops, in, 4, out, 1);
+            check(rc == 1, "syncPlayerSave returns 1B for mcId=" + mcId);
+            return out[0] & 0xFF;
+        }
+
+        static void run() {
+            try {
+                runInner();
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264PillarKPwTest] PlayerSaveBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runInner() throws Exception {
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+
+            net.minecraft.server.dedicated.DedicatedServer srv =
+                alloc(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+            net.minecraft.server.network.ServerGamePacketListenerImpl conn =
+                alloc(unsafe, net.minecraft.server.network.ServerGamePacketListenerImpl.class);
+
+            java.util.UUID uLive = new java.util.UUID(0L, 10L);
+            java.util.UUID uDisc = new java.util.UUID(0L, 20L);
+            java.util.UUID uRem = new java.util.UUID(0L, 30L);
+            java.util.UUID uNoConn = new java.util.UUID(0L, 40L);
+            java.util.UUID uLeave = new java.util.UUID(0L, 50L);
+
+            net.minecraft.server.level.ServerPlayer spLive = makePlayer(unsafe, 10, uLive, conn);
+            net.minecraft.server.level.ServerPlayer spDisc = makePlayer(unsafe, 20, uDisc, conn);
+            setField(spDisc, net.minecraft.server.level.ServerPlayer.class, "disconnected", Boolean.TRUE);
+            net.minecraft.server.level.ServerPlayer spRem = makePlayer(unsafe, 30, uRem, conn);
+            setField(spRem, net.minecraft.world.entity.Entity.class, "removalReason",
+                net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            net.minecraft.server.level.ServerPlayer spNoConn = makePlayer(unsafe, 40, uNoConn, null);
+            net.minecraft.server.level.ServerPlayer spLeave = makePlayer(unsafe, 50, uLeave, conn);
+
+            RecordingPlayerList plist = alloc(unsafe, RecordingPlayerList.class);
+            plist.saved = new java.util.ArrayList<>();
+            setField(plist, net.minecraft.server.players.PlayerList.class, "players",
+                java.util.List.of(spLive, spDisc, spRem, spNoConn, spLeave));
+            java.util.HashMap<java.util.UUID, net.minecraft.server.level.ServerPlayer> byUuid = new java.util.HashMap<>();
+            byUuid.put(uLive, spLive);
+            byUuid.put(uDisc, spDisc);
+            byUuid.put(uRem, spRem);
+            byUuid.put(uNoConn, spNoConn);
+            byUuid.put(uLeave, spLeave);
+            setField(plist, net.minecraft.server.players.PlayerList.class, "playersByUUID", byUuid);
+
+            setField(srv, net.minecraft.server.MinecraftServer.class, "playerList", plist);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "running", Boolean.TRUE);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "stopped", Boolean.FALSE);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "isSaving", Boolean.FALSE);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread",
+                new Thread("marrow-psave-other"));
+
+            java.nio.file.Path tmpDir = java.nio.file.Files.createTempDirectory("marrow-kpw-psave-");
+            com.marrow.hostcore.HostCoreRuntime rt = new com.marrow.hostcore.HostCoreRuntime(
+                com.marrow.hostcore.NativeBackend.create(),
+                tmpDir, com.marrow.hostcore.HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                Mc264PlayerOps ops = ad.playerOps();
+
+                // Off-thread rejected.
+                check(callSave(srv, ad, ops, 10) == 0, "boot: off-thread rejected");
+
+                // Switch to server thread.
+                setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+
+                // Invalid / ineligible players rejected.
+                check(callSave(srv, ad, ops, 0) == 0, "boot: mcId 0 rejected");
+                check(callSave(srv, ad, ops, 999) == 0, "boot: missing player rejected");
+                check(callSave(srv, ad, ops, 20) == 0, "boot: disconnected player rejected");
+                check(callSave(srv, ad, ops, 30) == 0, "boot: removed player rejected");
+                check(callSave(srv, ad, ops, 40) == 0, "boot: null connection rejected");
+
+                // Server state guards: isCurrentlySaving, !isRunning, isStopped, serverStopping.
+                setField(srv, net.minecraft.server.MinecraftServer.class, "isSaving", Boolean.TRUE);
+                check(callSave(srv, ad, ops, 10) == 0, "boot: isCurrentlySaving rejected");
+                setField(srv, net.minecraft.server.MinecraftServer.class, "isSaving", Boolean.FALSE);
+
+                setField(srv, net.minecraft.server.MinecraftServer.class, "running", Boolean.FALSE);
+                check(callSave(srv, ad, ops, 10) == 0, "boot: !isRunning rejected");
+                setField(srv, net.minecraft.server.MinecraftServer.class, "running", Boolean.TRUE);
+
+                setField(srv, net.minecraft.server.MinecraftServer.class, "stopped", Boolean.TRUE);
+                check(callSave(srv, ad, ops, 10) == 0, "boot: isStopped rejected");
+                setField(srv, net.minecraft.server.MinecraftServer.class, "stopped", Boolean.FALSE);
+
+                setField(ad, Mc264Adapter.class, "serverStopping", Boolean.TRUE);
+                check(callSave(srv, ad, ops, 10) == 0, "boot: adapter serverStopping rejected");
+                setField(ad, Mc264Adapter.class, "serverStopping", Boolean.FALSE);
+
+                // Unpatched PlayerList (not implementing PlayerListAccess) rejected.
+                net.minecraft.server.dedicated.DedicatedPlayerList unpatched =
+                    alloc(unsafe, net.minecraft.server.dedicated.DedicatedPlayerList.class);
+                if (!(unpatched instanceof PlayerListAccess)) {
+                    setField(srv, net.minecraft.server.MinecraftServer.class, "playerList", unpatched);
+                    check(callSave(srv, ad, ops, 10) == 0, "boot: unpatched PlayerList rejected");
+                    setField(srv, net.minecraft.server.MinecraftServer.class, "playerList", plist);
+                }
+
+                // Happy path: enqueue twice (coalesced) + flushPendingPlayerSaves writes once + flushes blobs.
+                check(callSave(srv, ad, ops, 10) == 1, "boot: live player queued");
+                check(callSave(srv, ad, ops, 10) == 1, "boot: live player coalesced");
+                check(ops.pendingPlayerSaveCount() == 1, "boot: 1 pending");
+
+                int[] flushes = new int[1];
+                // Flush skipped while isCurrentlySaving is true (keeps entry pending).
+                setField(srv, net.minecraft.server.MinecraftServer.class, "isSaving", Boolean.TRUE);
+                check(ops.flushPendingPlayerSaves(srv, ad, 1_000_000_000L, () -> flushes[0]++) == 0
+                        && ops.pendingPlayerSaveCount() == 1 && flushes[0] == 0,
+                    "boot: flush deferred while isCurrentlySaving");
+                setField(srv, net.minecraft.server.MinecraftServer.class, "isSaving", Boolean.FALSE);
+
+                check(ops.flushPendingPlayerSaves(srv, ad, 1_000_000_000L, () -> flushes[0]++) == 1,
+                    "boot: flush saves 1 player");
+                check(plist.saved.size() == 1 && plist.saved.get(0) == spLive && flushes[0] == 1,
+                    "boot: marrow$save called once with spLive and blob flush paired");
+
+                // RuntimeException in marrow$save is caught, logged, and does not crash or flush blobs.
+                plist.throwNext = true;
+                check(callSave(srv, ad, ops, 10) == 1, "boot: re-queue after save");
+                check(ops.flushPendingPlayerSaves(srv, ad, 2_000_000_000L, () -> flushes[0]++) == 0
+                        && flushes[0] == 1,
+                    "boot: throwing marrow$save caught cleanly");
+                check(hasDiagCode(rt.diagnostics(), "PLAYER_SAVE_FAIL"), "boot: PLAYER_SAVE_FAIL logged");
+
+                // Disconnect while pending drops the entry before flush.
+                check(callSave(srv, ad, ops, 50) == 1 && ops.pendingPlayerSaveCount() == 1, "boot: spLeave queued");
+                ops.onPlayerLeave(spLeave);
+                check(ops.pendingPlayerSaveCount() == 0, "boot: onPlayerLeave removes pending save");
+
+                // Respawn replaces ServerPlayer under the same UUID: flush writes the new instance.
+                check(callSave(srv, ad, ops, 10) == 1, "boot: queue before respawn");
+                net.minecraft.server.level.ServerPlayer spRespawned = makePlayer(unsafe, 11, uLive, conn);
+                byUuid.put(uLive, spRespawned);
+                check(ops.flushPendingPlayerSaves(srv, ad, 3_000_000_000L, () -> flushes[0]++) == 1
+                        && plist.saved.get(plist.saved.size() - 1) == spRespawned
+                        && flushes[0] == 2,
+                    "boot: flush saves respawned ServerPlayer for same UUID");
+
+                // uninstall() clears pending saves.
+                check(callSave(srv, ad, ops, 50) == 1 && ops.pendingPlayerSaveCount() == 1, "boot: queue before uninstall");
+                ad.uninstall();
+                check(ops.pendingPlayerSaveCount() == 0, "boot: uninstall clears pending saves");
+            } finally {
+                rt.shutdown();
+                try (var walk = java.nio.file.Files.walk(tmpDir)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+                    });
+                }
+            }
+        }
+    }
+
     public static void main(String[] args) {
         testPlayerTeamCodecAndFormatting();
         testCameraMatricesAndEffects();
@@ -1082,11 +1525,13 @@ public final class Mc264PillarKPwTest {
         testPlayerOpenMenuTracker();
         testPlayerSetGameMode();
         testPlayerUseBlock();
+        testPlayerSave();
         testPlayerRespawn();
         testClientJsonMessages();
         boolean ranBoot = false;
         if (hasClientJsonBootstrapDeps()) {
             ClientJsonBootstrapChecks.run();
+            PlayerSaveBootstrapChecks.run();
             ranBoot = true;
         }
         System.out.println("[Mc264PillarKPwTest] PASS (" + checks + " checks, clientJsonBootstrap=" + ranBoot + ")");

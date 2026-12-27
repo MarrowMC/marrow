@@ -17404,7 +17404,15 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-800.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x97A5A8540E053BF1L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1248: prior 800-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 177, "i1248: at least 177 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-801.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xBF0BDD19353BD848L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1258: prior 801-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 178, "i1258: at least 178 compatible ABI v4 hashes");
+        checkEq(48, PlayerOpsCodec.SYNC_OP_PLAYER_SAVE, "i1258: SYNC_OP_PLAYER_SAVE == 48");
+        check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_SAVE), "i1258: 48 in playerOps range");
+        checkEq(4, PlayerOpsCodec.PLAYER_SAVE_REQ_BYTES, "i1258: req == 4");
+        checkEq(1, PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES, "i1258: resp == 1");
+        check("marrow.ctl.save.flush".equals(HostCoreRuntime.CTL_SAVE_FLUSH), "i1258: CTL_SAVE_FLUSH key");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -18150,6 +18158,55 @@ public final class HostCoreRuntimeTest {
             } finally {
                 uRt.shutdown();
             }
+        }
+
+        // #1258: HostCoreRuntime.flushDirtySaveBlobs sends marrow.ctl.save.flush and rejects re-entrancy.
+        {
+            Path psDir = Files.createDirectories(tmp.resolve("i1258-save-flush"));
+            MockBackend psBe = new MockBackend();
+            psBe.hooksMask = HostAbi.HOOK_SERVER_TICK;
+            HostCoreRuntime psRt = new HostCoreRuntime(psBe, psDir, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                AtomicInteger inDispatchOk = new AtomicInteger(-1);
+                AtomicInteger inHostCallOk = new AtomicInteger(-1);
+                psRt.setHostSyncCallHandler((op, in, inLen, out, outCap) -> {
+                    inHostCallOk.set(psRt.flushDirtySaveBlobs() ? 1 : 0);
+                    out[0] = 1;
+                    return 1;
+                });
+                check(!psRt.flushDirtySaveBlobs(), "i1258: refused before init");
+                check(psRt.init(0L), "i1258: init");
+                psBe.configOrder.clear();
+                check(psRt.flushDirtySaveBlobs(), "i1258: flushDirtySaveBlobs succeeds when idle");
+                check(psBe.configOrder.contains(HostCoreRuntime.CTL_SAVE_FLUSH),
+                    "i1258: sent marrow.ctl.save.flush");
+                check("".equals(psBe.configs.get(HostCoreRuntime.CTL_SAVE_FLUSH)),
+                    "i1258: empty payload");
+
+                // Rejected while inside native dispatch and while inside a synchronous host call.
+                psBe.onDispatchHook = (fa, hb) -> {
+                    if (hb == HostAbi.HOOK_SERVER_TICK) {
+                        inDispatchOk.set(psRt.flushDirtySaveBlobs() ? 1 : 0);
+                    }
+                    return 0L;
+                };
+                psBe.configOrder.clear();
+                psRt.onServerTick();
+                checkEq(0, inDispatchOk.get(), "i1258: refused during native dispatch");
+                check(!psBe.configOrder.contains(HostCoreRuntime.CTL_SAVE_FLUSH),
+                    "i1258: no ctl sent during native dispatch");
+                byte[] req = new byte[4];
+                PlayerOpsCodec.putLe32(req, 0, 7);
+                byte[] resp = new byte[1];
+                checkEq(1, psBe.boundSyncHandler.onHostSyncCall(PlayerOpsCodec.SYNC_OP_PLAYER_SAVE, req, 4, resp, 1),
+                    "i1258: sync call invoked");
+                checkEq(0, inHostCallOk.get(), "i1258: refused during host sync call");
+                check(!psBe.configOrder.contains(HostCoreRuntime.CTL_SAVE_FLUSH),
+                    "i1258: no ctl sent during host sync call");
+            } finally {
+                psRt.shutdown();
+            }
+            check(!psRt.flushDirtySaveBlobs(), "i1258: refused after shutdown");
         }
 
         // #1006: HostCallCodec.HC_CHUNK_TICKET and overflow-safe argument bounds.

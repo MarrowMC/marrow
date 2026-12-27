@@ -12,6 +12,9 @@ namespace runtime
 /// Prefix identifying host-only `marrow_set_config` control calls.
 pub const CTL_KEY_PREFIX: str = "marrow.ctl."
 
+/// Host-only control key that immediately flushes pending dirty mod `Save` blobs (empty payload).
+pub const CTL_SAVE_FLUSH: str = "marrow.ctl.save.flush"
+
 /// Byte length of `CTL_KEY_PREFIX` (`"marrow.ctl."`).
 priv const CTL_KEY_PREFIX_LEN: u64 = 11u64
 
@@ -409,6 +412,21 @@ priv fn rt_dispatch_ctl_abi(
     rt_dispatch_ctl(mut core_sl[0u64], key, val_vec.view_of())
 }
 
+/// Handles `marrow.ctl.save.flush`: immediately commits pending dirty mod `Save` blobs.
+priv fn ctl_handle_save_flush(
+    mut core: RuntimeCore,
+    payload: [u8],
+) -> i32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock } {
+    if payload.len() != 0u64 {
+        return CTL_ERR_INVALID
+    }
+    if !core.initialized {
+        return CTL_OK
+    }
+    let _saved: u32 = rt_flush_dirty_world_blobs_now(mut core, std.sys.Clock.now())
+    CTL_OK
+}
+
 /// Dispatches a validated `marrow.ctl.*` key and raw binary payload with `SLOT_CORE` held.
 priv fn rt_dispatch_ctl(
     mut core: RuntimeCore,
@@ -435,6 +453,9 @@ priv fn rt_dispatch_ctl(
     }
     if key == CTL_DATA_REVISION {
         return ctl_handle_data_revision(payload)
+    }
+    if key == CTL_SAVE_FLUSH {
+        return ctl_handle_save_flush(mut core, payload)
     }
 
     // =========================================================================

@@ -137,6 +137,7 @@ public final class Mc264Hooks {
     public static final String TRAPDOOR_ACCESS = "com/marrow/mc264/TrapDoorAccess";
     public static final String FIRE_BLOCK_ACCESS = "com/marrow/mc264/FireBlockAccess";
     public static final String SERVER_GAME_NET_ACCESS = "com/marrow/mc264/ServerGameNetAccess";
+    public static final String PLAYER_LIST_ACCESS = "com/marrow/mc264/PlayerListAccess";
     public static final String HELD_CANVAS = "com/marrow/mc264/Mc264HeldCanvas";
     public static final String CLIENT_VOICES = "com/marrow/mc264/Mc264ClientVoices";
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
@@ -5133,6 +5134,20 @@ public final class Mc264Hooks {
                     "marrow$getAwaitingPositionFromClient",
                     null)),
                 List.of(),
+                resolver
+            );
+            return next != null ? next : patched;
+        }
+        if (CLS_PLAYER_LIST.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = ClassFileHooker.implementFieldAccessors(
+                base,
+                PLAYER_LIST_ACCESS,
+                List.of(),
+                List.of(new ClassFileHooker.MethodInvoker(
+                    "save",
+                    "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                    "marrow$save")),
                 resolver
             );
             return next != null ? next : patched;

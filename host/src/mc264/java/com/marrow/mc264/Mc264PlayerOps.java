@@ -33,6 +33,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -41,6 +44,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import net.minecraft.advancements.AdvancementHolder;
 import net.minecraft.advancements.AdvancementProgress;
 import net.minecraft.core.BlockPos;
@@ -129,6 +133,12 @@ public final class Mc264PlayerOps {
     private final Long2LongOpenHashMap publishedEnderChestRevs = new Long2LongOpenHashMap();
     private final Int2ObjectOpenHashMap<OpenMenuEntry> openMenus = new Int2ObjectOpenHashMap<>();
     private final ConcurrentHashMap<UUID, Long> screenPeers = new ConcurrentHashMap<>();
+    private final PlayerSaveQueue playerSaves = new PlayerSaveQueue(
+        PlayerOpsCodec.PLAYER_SAVE_COOLDOWN_NS,
+        PlayerOpsCodec.PLAYER_SAVE_MAX_PER_TICK,
+        PlayerOpsCodec.PLAYER_SAVE_MAX_PENDING,
+        PlayerOpsCodec.PLAYER_SAVE_MAX_TRACKED
+    );
     private int lastScreenToken;
     private boolean pendingUseValid;
     private int pendingUsePlayerId;
@@ -493,7 +503,13 @@ public final class Mc264PlayerOps {
         }
         int pid = player.getId();
         openMenus.remove(pid);
-        screenPeers.remove(player.getUUID());
+        UUID uuid = player.getUUID();
+        screenPeers.remove(uuid);
+        // PlayerList.remove calls save(player) right after onPlayerLeave returns, so drop the
+        // queued save and flush dirty mod blobs now to keep both writes back-to-back.
+        if (playerSaves.removePending(uuid)) {
+            flushDirtySaveBlobs();
+        }
         if (pendingUseValid && pendingUsePlayerId == pid) {
             endUseItemOn();
         }
@@ -768,6 +784,7 @@ public final class Mc264PlayerOps {
     /** Clears all tracked per-player open-menu entries across a world load. */
     void onWorldLoad() {
         openMenus.clear();
+        playerSaves.clear();
         endUseItemOn();
     }
 
@@ -849,6 +866,7 @@ public final class Mc264PlayerOps {
         enderChestRevs.clear();
         openMenus.clear();
         screenPeers.clear();
+        playerSaves.clear();
         endUseItemOn();
     }
 
@@ -2027,6 +2045,8 @@ public final class Mc264PlayerOps {
                 syncPlayerSetGameMode(srv, adapter, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK ->
                 syncPlayerUseBlock(srv, adapter, this, in, inLen, out, outCap);
+            case PlayerOpsCodec.SYNC_OP_PLAYER_SAVE ->
+                syncPlayerSave(srv, adapter, this, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_PLAYER_RESPAWN ->
                 syncPlayerRespawn(srv, adapter, in, inLen, out, outCap);
             case PlayerOpsCodec.SYNC_OP_VILLAGER_RESTOCK ->
@@ -2271,6 +2291,240 @@ public final class Mc264PlayerOps {
             InteractionResult res = sp.gameMode.useItemOn(sp, sl, ItemStack.EMPTY, InteractionHand.MAIN_HAND, hit);
             return res != null && res.consumesAction();
         });
+    }
+
+    /**
+     * Bounded, server-thread-only coalescing and rate-limiting queue for
+     * {@link PlayerOpsCodec#SYNC_OP_PLAYER_SAVE}.
+     *
+     * <p>Multiple requests for the same player UUID within one tick or within the per-player
+     * cooldown window collapse into one pending entry in FIFO order. At most {@code maxPerTick}
+     * players are written per {@link #drain} call, and each player is written at most once per
+     * {@code cooldownNs} using wrap-safe {@link System#nanoTime()} subtraction.
+     */
+    static final class PlayerSaveQueue {
+        private final long cooldownNs;
+        private final int maxPerTick;
+        private final int maxPending;
+        private final int maxTracked;
+        private final LinkedHashSet<UUID> pending = new LinkedHashSet<>();
+        private final LinkedHashMap<UUID, Long> lastSavedNanos = new LinkedHashMap<>(16, 0.75f, true);
+        private boolean flushing;
+
+        PlayerSaveQueue(long cooldownNs, int maxPerTick, int maxPending, int maxTracked) {
+            this.cooldownNs = cooldownNs;
+            this.maxPerTick = maxPerTick;
+            this.maxPending = maxPending;
+            this.maxTracked = maxTracked;
+        }
+
+        boolean enqueue(UUID uuid) {
+            if (uuid == null || flushing) {
+                return false;
+            }
+            if (pending.contains(uuid)) {
+                return true;
+            }
+            if (pending.size() >= maxPending) {
+                return false;
+            }
+            pending.add(uuid);
+            return true;
+        }
+
+        boolean removePending(UUID uuid) {
+            if (uuid == null || flushing) {
+                return false;
+            }
+            return pending.remove(uuid);
+        }
+
+        boolean isEmpty() {
+            return pending.isEmpty();
+        }
+
+        boolean isFlushing() {
+            return flushing;
+        }
+
+        int pendingCount() {
+            return pending.size();
+        }
+
+        int trackedCount() {
+            return lastSavedNanos.size();
+        }
+
+        void recordSaved(UUID uuid, long nowNanos) {
+            if (uuid == null) {
+                return;
+            }
+            lastSavedNanos.put(uuid, Long.valueOf(nowNanos));
+            while (lastSavedNanos.size() > maxTracked) {
+                Iterator<UUID> eldest = lastSavedNanos.keySet().iterator();
+                if (!eldest.hasNext()) {
+                    break;
+                }
+                eldest.next();
+                eldest.remove();
+            }
+        }
+
+        int drain(long nowNanos, Predicate<UUID> saver, Runnable afterAnySaved) {
+            if (flushing || pending.isEmpty() || saver == null) {
+                return 0;
+            }
+            flushing = true;
+            int saved = 0;
+            try {
+                Iterator<UUID> it = pending.iterator();
+                while (it.hasNext() && saved < maxPerTick) {
+                    UUID uuid = it.next();
+                    Long last = lastSavedNanos.get(uuid);
+                    if (last != null && (nowNanos - last.longValue()) < cooldownNs) {
+                        continue;
+                    }
+                    it.remove();
+                    if (saver.test(uuid)) {
+                        recordSaved(uuid, nowNanos);
+                        saved++;
+                    }
+                }
+                if (saved > 0 && afterAnySaved != null) {
+                    afterAnySaved.run();
+                }
+            } finally {
+                flushing = false;
+            }
+            return saved;
+        }
+
+        void clear() {
+            if (!flushing) {
+                pending.clear();
+            }
+            lastSavedNanos.clear();
+        }
+    }
+
+    /**
+     * Returns {@code true} when {@code sp} is a connected, non-removed, non-synthetic
+     * {@link ServerPlayer} eligible for {@link PlayerOpsCodec#SYNC_OP_PLAYER_SAVE}.
+     * Dead players who are not yet removed (for example during {@code ServerPlayer.die}) stay
+     * eligible so death-storage mods can save the emptied inventory alongside their blob.
+     */
+    static boolean isSaveablePlayer(ServerPlayer sp) {
+        return sp != null
+            && !sp.isRemoved()
+            && sp.connection != null
+            && !sp.hasDisconnected()
+            && !Mc264FakePlayer.isSyntheticPlayer(sp)
+            && sp.getUUID() != null;
+    }
+
+    /**
+     * Synchronous server-thread handler for {@link PlayerOpsCodec#SYNC_OP_PLAYER_SAVE}.
+     * Validates the server and target player and queues a coalesced save for the end of the server
+     * tick so queued {@code serverCmd} inventory edits apply first and no native lock is held
+     * while {@code PlayerList.save} and the dirty mod-blob flush run.
+     */
+    static int syncPlayerSave(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        Mc264PlayerOps ops,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != PlayerOpsCodec.PLAYER_SAVE_REQ_BYTES || in.length < inLen
+            || out == null || outCap < PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES
+            || out.length < PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES) {
+            return -1;
+        }
+        out[0] = 0;
+        if (srv == null || !srv.isSameThread() || adapter == null || ops == null
+            || adapter.isServerStoppingOrStopped() || srv.isStopped() || !srv.isRunning()
+            || srv.isCurrentlySaving() || ops.playerSaves.isFlushing()
+            || Mc264StagedChunkGen.isInChunkGen(adapter)) {
+            return PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES;
+        }
+        int mcId = PlayerOpsCodec.le32(in, 0);
+        PlayerList pl = srv.getPlayerList();
+        if (mcId == 0 || !(pl instanceof PlayerListAccess)) {
+            return PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES;
+        }
+        ServerPlayer sp = findPlayerByMcId(srv, mcId);
+        if (!isSaveablePlayer(sp)) {
+            return PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES;
+        }
+        out[0] = (byte) (ops.playerSaves.enqueue(sp.getUUID()) ? 1 : 0);
+        return PlayerOpsCodec.PLAYER_SAVE_RESP_BYTES;
+    }
+
+    /**
+     * Flushes eligible queued {@link PlayerOpsCodec#SYNC_OP_PLAYER_SAVE} players at the end of a
+     * server tick, immediately followed by {@link HostCoreRuntime#flushDirtySaveBlobs()} when at
+     * least one player was saved. Returns the number of players written.
+     */
+    int flushPendingPlayerSaves(MinecraftServer srv, Mc264Adapter adapter) {
+        if (playerSaves.isEmpty()) {
+            return 0;
+        }
+        return flushPendingPlayerSaves(srv, adapter, System.nanoTime(), this::flushDirtySaveBlobs);
+    }
+
+    /** Package-private overload with injectable monotonic clock and blob-flush callback for tests. */
+    int flushPendingPlayerSaves(MinecraftServer srv, Mc264Adapter adapter, long nowNanos, Runnable afterAnySaved) {
+        if (playerSaves.isEmpty() || playerSaves.isFlushing()
+            || srv == null || !srv.isSameThread()
+            || (adapter != null && adapter.isServerStoppingOrStopped())
+            || srv.isStopped() || !srv.isRunning() || srv.isCurrentlySaving()) {
+            return 0;
+        }
+        if (runtime != null && (runtime.isInNativeDispatch() || runtime.isInHostCall())) {
+            return 0;
+        }
+        PlayerList pl = srv.getPlayerList();
+        if (!(pl instanceof PlayerListAccess acc)) {
+            playerSaves.clear();
+            return 0;
+        }
+        return playerSaves.drain(nowNanos, uuid -> {
+            ServerPlayer sp = pl.getPlayer(uuid);
+            if (!isSaveablePlayer(sp)) {
+                return false;
+            }
+            try {
+                acc.marrow$save(sp);
+                return true;
+            } catch (RuntimeException e) {
+                playerSaves.recordSaved(uuid, nowNanos);
+                if (runtime != null) {
+                    runtime.diagnostics().warn(
+                        "PLAYER_SAVE_FAIL",
+                        "Failed to save player " + uuid + ": " + e.getMessage()
+                    );
+                }
+                return false;
+            }
+        }, afterAnySaved);
+    }
+
+    private void flushDirtySaveBlobs() {
+        if (runtime != null) {
+            runtime.flushDirtySaveBlobs();
+        }
+    }
+
+    /** Returns the number of distinct players currently queued for {@code WorldWrite.player_save}. */
+    int pendingPlayerSaveCount() {
+        return playerSaves.pendingCount();
+    }
+
+    /** Package-private enqueue hook for lifecycle tests without a full {@link MinecraftServer}. */
+    boolean enqueuePlayerSaveForTest(UUID uuid) {
+        return playerSaves.enqueue(uuid);
     }
 
     /** Synchronous server-thread handler for {@link PlayerOpsCodec#SYNC_OP_PLAYER_USE_BLOCK}. */

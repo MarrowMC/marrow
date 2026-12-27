@@ -571,6 +571,8 @@ pub struct SimPlayerOpsState {
     pub use_block_results: Vec<SimUseBlockResult>
     /// Active simulated `WorldWrite.player_use_block` nesting depth (capped at `PLAYER_USE_BLOCK_MAX_DEPTH`).
     pub use_block_depth: u32
+    /// Recorded `player_id` values accepted by `WorldWrite.player_save`.
+    pub saved_players: Vec<u32>
 }
 
 /// Creates an empty `SimPlayerOpsState` with zero heap allocations.
@@ -588,6 +590,7 @@ pub fn SimPlayerOpsState.new() -> SimPlayerOpsState {
         used_blocks: Vec.new<SimPlayerUseBlock>(),
         use_block_results: Vec.new<SimUseBlockResult>(),
         use_block_depth: 0u32,
+        saved_players: Vec.new<u32>(),
     }
 }
 
@@ -1092,6 +1095,20 @@ pub fn sim_player_use_block_locked(
     consumed
 }
 
+/// Applies simulated `WorldWrite.player_save` on a locked `SimState`.
+/// Rejects `player_id == 0`, missing `.WorldWrite` capability, and unknown players; records
+/// accepted `player_id` values in `st.player_ops.saved_players` and returns `true`.
+pub fn sim_player_save_locked(mut st: SimState, player_id: u32) -> bool {
+    if player_id == 0u32 || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+        return false
+    }
+    if find_player_idx(st, player_id).is_none() {
+        return false
+    }
+    st.player_ops.saved_players.push(player_id)
+    true
+}
+
 /// Applies simulated `WorldWrite.player_clear_effects` on a locked `SimState`.
 pub fn sim_player_clear_effects_locked(mut st: SimState, player_id: u32) -> bool {
     if !spo_player_known(st, player_id) {
@@ -1590,6 +1607,20 @@ pub fn sim_set_player_use_block_result(
 pub fn sim_player_used_blocks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimPlayerUseBlock> {
     std.sync.Shared.with_mutex<SimState, Vec<SimPlayerUseBlock>>(s, |mut st: SimState| -> Vec<SimPlayerUseBlock> {
         st.player_ops.used_blocks.clone()
+    })
+}
+
+/// Returns a copy of all `player_id` values accepted by `WorldWrite.player_save` on `s`.
+pub fn sim_player_saves(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<u32> {
+    std.sync.Shared.with_mutex<SimState, Vec<u32>>(s, |mut st: SimState| -> Vec<u32> {
+        st.player_ops.saved_players.clone()
+    })
+}
+
+/// Clears all recorded `WorldWrite.player_save` requests on `s`.
+pub fn sim_clear_player_saves(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.player_ops.saved_players.clear()
     })
 }
 

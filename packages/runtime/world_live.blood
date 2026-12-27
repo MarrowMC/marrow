@@ -1358,6 +1358,43 @@ pub fn rt_save_world_blobs(
     saved
 }
 
+/// Immediately flushes pending dirty world save blobs without waiting for `WORLD_SAVE_AUTOSAVE_NS`
+/// and without dispatching `HOOK_WORLD_SAVE`, returning the number of mod save files committed.
+///
+/// Clears `core.dirty_save_since_ns` when clean, unbound, or load-blocked, refreshes
+/// `core.active_hooks_mask` once no pending dirty saves remain, and sets `core.dirty_save_since_ns`
+/// to `now_ns` when a write fails so the periodic autosave backs off by `WORLD_SAVE_AUTOSAVE_NS`.
+pub fn rt_flush_dirty_world_blobs_now(
+    mut core: RuntimeCore,
+    now_ns: u64,
+) -> u32 needs { sys.SysC, std.sys.Fs, RtC } {
+    if core.world_borrow_mask != 0u8 {
+        return 0u32
+    }
+    if core.world_borrowed_to_bridge {
+        commit_bridge_live_world(mut core)
+    }
+    if rt_timeline_has_active_job() {
+        return 0u32
+    }
+    if !rt_has_pending_dirty_saves(core) {
+        core.dirty_save_since_ns = 0u64
+        return 0u32
+    }
+    let stamp: u64 = if now_ns == 0u64 { 1u64 } else { now_ns }
+    let wt: i64 = wire.get_i64_le(core.frame.bytes, wire.HF_WORLD_TIME_TICKS)
+    let wt_u: u64 = if wt > 0i64 { wt.to_u64() } else { 0u64 }
+    let wdir: str = core.world_dir.clone()
+    let saved: u32 = rt_save_world_blobs(mut core, wdir, wt_u)
+    if !rt_has_pending_dirty_saves(core) {
+        core.dirty_save_since_ns = 0u64
+        rt_refresh_active_hooks_mask(mut core, core.frame_addr)
+    } else {
+        core.dirty_save_since_ns = stamp
+    }
+    saved
+}
+
 /// Flushes pending dirty world save blobs once `WORLD_SAVE_AUTOSAVE_NS` of monotonic time has
 /// elapsed since the first dirty mark, returning the number of mod save files committed.
 ///

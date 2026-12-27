@@ -14882,6 +14882,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.xraySync.onServerTick(srv, ad.runtime);
             Mc264CropQueryOps.drainDeferred(ad, srv);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
+            if (!ad.timelineSidecar.isJobActive() && !ad.timelineSidecar.isFlushPending()) {
+                ad.playerOps.flushPendingPlayerSaves(srv, ad);
+            }
             ad.syncServerWorldProbes();
             if (ad.runtime.isAgentEnabled()) {
                 Mc264ServerState.publish(srv, ad.runtime, ad::lookupItemStackMeta);
