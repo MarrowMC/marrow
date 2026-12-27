@@ -46,6 +46,9 @@ public final class Mc264BlockFactsTest {
         check(BlockFactsCodec.BLOCK_OPENS_BY_HAND == (1 << 28), "BLOCK_OPENS_BY_HAND == 1<<28");
         check((BlockFactsCodec.BLOCK_OPENS_BY_HAND & 0x0FFF_FFFF) == 0,
             "BLOCK_OPENS_BY_HAND is disjoint from bits 0..27");
+        check(BlockFactsCodec.BLOCK_SIGNAL_SOURCE == (1 << 29), "BLOCK_SIGNAL_SOURCE == 1<<29");
+        check((BlockFactsCodec.BLOCK_SIGNAL_SOURCE & 0x1FFF_FFFF) == 0,
+            "BLOCK_SIGNAL_SOURCE is disjoint from bits 0..28");
         if (Mc264BlockFactsTest.class.getClassLoader().getResource("org/slf4j/LoggerFactory.class") == null) {
             System.out.println("[Mc264BlockFactsTest] PASS (bootstrap skipped, " + checks + " checks)");
             return;
@@ -54,6 +57,7 @@ public final class Mc264BlockFactsTest {
         Bootstrap.bootStrap();
         byte[] facts = testBuildBeforeTagsAreBound();
         testOpensByHandBeforeTagsAreBound(facts);
+        testSignalSourceBeforeTagsAreBound(facts);
         testConnectionExceptionsMatchVanilla();
         testMbf1PropertyReplacementMatchesVanilla();
         System.out.println("[Mc264BlockFactsTest] PASS (" + checks + " checks, trapDoorAccessWoven="
@@ -104,6 +108,111 @@ public final class Mc264BlockFactsTest {
                     BuiltInRegistries.BLOCK.getKey(copperTd) + " opens by hand without bound tags");
             }
         }
+    }
+
+    private static boolean hasSignalSource(ByteBuffer buf, BlockState state) {
+        int sid = Block.BLOCK_STATE_REGISTRY.getId(state);
+        int flags = buf.getInt(BlockFactsCodec.MBF1_HEADER_BYTES + sid * 16);
+        return (flags & BlockFactsCodec.BLOCK_SIGNAL_SOURCE) != 0;
+    }
+
+    private static void testSignalSourceBeforeTagsAreBound(byte[] facts) throws Exception {
+        ByteBuffer buf = ByteBuffer.wrap(facts).order(ByteOrder.LITTLE_ENDIAN);
+        for (Block src : List.of(
+            Blocks.REDSTONE_BLOCK,
+            Blocks.TARGET,
+            Blocks.OBSERVER,
+            Blocks.JUKEBOX,
+            Blocks.LEVER,
+            Blocks.REDSTONE_TORCH,
+            Blocks.REDSTONE_WALL_TORCH,
+            Blocks.OAK_BUTTON,
+            Blocks.STONE_PRESSURE_PLATE,
+            Blocks.REPEATER,
+            Blocks.COMPARATOR,
+            Blocks.DAYLIGHT_DETECTOR,
+            Blocks.TRAPPED_CHEST,
+            Blocks.LECTERN
+        )) {
+            check(hasSignalSource(buf, src.defaultBlockState()),
+                BuiltInRegistries.BLOCK.getKey(src) + " is a redstone signal source without bound tags");
+        }
+        for (Block rod : Blocks.LIGHTNING_ROD.asList()) {
+            check(hasSignalSource(buf, rod.defaultBlockState()),
+                BuiltInRegistries.BLOCK.getKey(rod) + " is a redstone signal source without bound tags");
+        }
+        // State-level checks: unpowered/powered lever and lit/unlit redstone torch are all signal sources.
+        check(hasSignalSource(buf, Blocks.LEVER.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.POWERED, true)),
+            "LEVER[powered=true] is a signal source");
+        check(hasSignalSource(buf, Blocks.REDSTONE_TORCH.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT, false)),
+            "REDSTONE_TORCH[lit=false] is a signal source");
+
+        for (Block nonSrc : List.of(
+            Blocks.STONE,
+            Blocks.AIR,
+            Blocks.OAK_PLANKS,
+            Blocks.CHEST,
+            Blocks.GLASS,
+            Blocks.OAK_DOOR,
+            Blocks.IRON_DOOR,
+            Blocks.HOPPER
+        )) {
+            check(!hasSignalSource(buf, nonSrc.defaultBlockState()),
+                BuiltInRegistries.BLOCK.getKey(nonSrc) + " is not a redstone signal source");
+        }
+
+        // Every state in BLOCK_STATE_REGISTRY matches BlockState.isSignalSource() without bound tags.
+        int signalStates = 0;
+        int nonSignalStates = 0;
+        for (Block block : BuiltInRegistries.BLOCK) {
+            for (BlockState state : block.getStateDefinition().getPossibleStates()) {
+                boolean expected = state.isSignalSource();
+                boolean actual = hasSignalSource(buf, state);
+                if (actual != expected) {
+                    check(false, "BLOCK_SIGNAL_SOURCE mismatch for " + state + ": expected " + expected);
+                }
+                if (expected) {
+                    signalStates++;
+                } else {
+                    nonSignalStates++;
+                }
+            }
+        }
+        check(signalStates > 50 && nonSignalStates > 1000,
+            "scanned all block states for BLOCK_SIGNAL_SOURCE (signal=" + signalStates
+                + ", nonSignal=" + nonSignalStates + ")");
+
+        // Custom MarrowBlock.isSignalSource: BLK_EMITS_REDSTONE (signalSource), dynamicSignalSource,
+        // and MBLX_SIGNAL_SOURCE_PROP (canEmitProp) without mutating frozen BuiltInRegistries.BLOCK.
+        Class<?> uc = Class.forName("sun.misc.Unsafe");
+        Field uf = uc.getDeclaredField("theUnsafe");
+        uf.setAccessible(true);
+        Object unsafe = uf.get(null);
+        MarrowBlock mb = (MarrowBlock) uc.getMethod("allocateInstance", Class.class).invoke(unsafe, MarrowBlock.class);
+        Field fSig = MarrowBlock.class.getDeclaredField("signalSource");
+        Field fDyn = MarrowBlock.class.getDeclaredField("dynamicSignalSource");
+        Field fProp = MarrowBlock.class.getDeclaredField("canEmitProp");
+        fSig.setAccessible(true);
+        fDyn.setAccessible(true);
+        fProp.setAccessible(true);
+
+        BlockState leverOff = Blocks.LEVER.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.POWERED, false);
+        BlockState leverOn = Blocks.LEVER.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.POWERED, true);
+        check(!mb.isSignalSource(leverOff), "MarrowBlock default is not a signal source");
+        fSig.setBoolean(mb, true);
+        check(mb.isSignalSource(leverOff), "MarrowBlock with BLK_EMITS_REDSTONE is a signal source");
+        fSig.setBoolean(mb, false);
+        mb.markDynamicSignalSource();
+        check(mb.isSignalSource(leverOff), "MarrowBlock after markDynamicSignalSource is a signal source");
+        fDyn.setBoolean(mb, false);
+        fSig.setBoolean(mb, true);
+        fProp.set(mb, net.minecraft.world.level.block.state.properties.BlockStateProperties.POWERED);
+        check(!mb.isSignalSource(leverOff), "MarrowBlock can_emit=false is not a signal source");
+        check(mb.isSignalSource(leverOn), "MarrowBlock can_emit=true is a signal source");
     }
 
     private static void testConnectionExceptionsMatchVanilla() throws Exception {

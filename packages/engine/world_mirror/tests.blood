@@ -3549,6 +3549,21 @@ test "mbf1_parse_lookup_mod_map_fluid_raycast_and_validation" {
     wire.put_u32_le(mut bad_open.view_of_mut(), MBF1_HEADER_BYTES + 16u64, BLOCK_OPENS_BY_HAND)
     assert parse_block_facts_mbf1(move bad_open) is .None
 
+    // BLOCK_SIGNAL_SOURCE (bit 29) preserved when BLOCK_KNOWN is set, rejected without BLOCK_KNOWN (#1313).
+    assert BLOCK_SIGNAL_SOURCE == (1u32 << 29u32)
+    assert (BLOCK_SIGNAL_SOURCE & 0x1FFF_FFFFu32) == 0u32
+    let sig_raw: Vec<u8> = raw.clone()
+    wire.put_u32_le(mut sig_raw.view_of_mut(), MBF1_HEADER_BYTES + 16u64, BLOCK_KNOWN | BLOCK_OPENS_BY_HAND | BLOCK_SIGNAL_SOURCE)
+    let .Some(sig_tbl) = parse_block_facts_mbf1(move sig_raw) else {
+        assert false
+        return
+    }
+    assert get_block_facts(sig_tbl, 1u32).flags == (BLOCK_KNOWN | BLOCK_OPENS_BY_HAND | BLOCK_SIGNAL_SOURCE)
+    assert (get_block_facts(sig_tbl, 0u32).flags & BLOCK_SIGNAL_SOURCE) == 0u32
+    let bad_sig: Vec<u8> = raw.clone()
+    wire.put_u32_le(mut bad_sig.view_of_mut(), MBF1_HEADER_BYTES + 16u64, BLOCK_SIGNAL_SOURCE)
+    assert parse_block_facts_mbf1(move bad_sig) is .None
+
     let bad_box: Vec<u8> = raw.clone()
     wire.put_u32_le(mut bad_box.view_of_mut(), MBF1_HEADER_BYTES + 16u64 + 12u64, 99u32)
     assert parse_block_facts_mbf1(move bad_box) is .None

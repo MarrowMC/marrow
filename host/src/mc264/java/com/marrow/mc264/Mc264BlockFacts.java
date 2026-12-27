@@ -358,6 +358,9 @@ final class Mc264BlockFacts {
             if (opensByHand(block)) {
                 flags |= BlockFactsCodec.BLOCK_OPENS_BY_HAND;
             }
+            if (state.isSignalSource()) {
+                flags |= BlockFactsCodec.BLOCK_SIGNAL_SOURCE;
+            }
             try {
                 if (state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, net.minecraft.core.Direction.DOWN)) flags |= BlockFactsCodec.BLOCK_STURDY_DOWN;
                 if (state.isFaceSturdy(EmptyBlockGetter.INSTANCE, BlockPos.ZERO, net.minecraft.core.Direction.UP)) flags |= BlockFactsCodec.BLOCK_STURDY_UP;

@@ -3340,6 +3340,33 @@ test "world_read_block_facts_and_get_blocks_sim_host" {
         assert WorldRead.block_facts([12u32], mut df) == 1u32
         assert df[0u64].flags == 0u32
     }
+    // BLOCK_SIGNAL_SOURCE (bit 29) codec and SimHost parity (#1313).
+    assert BLOCK_SIGNAL_SOURCE == (1u32 << 29u32)
+    assert (BLOCK_SIGNAL_SOURCE & 0x1FFF_FFFFu32) == 0u32
+    let f_sig: BlockFacts = BlockFacts { flags: BLOCK_KNOWN | BLOCK_SIGNAL_SOURCE, hardness: 5.0f32, first_box: 0u32, box_count: 1u32 }
+    let enc_sig: [u8; 16] = [0u8; 16]
+    assert encode_block_facts(mut enc_sig, f_sig)
+    assert decode_block_facts(enc_sig) == .Some(f_sig)
+    sim_register_block_state(s, 13u32, "minecraft:redstone_block", true, BLOCK_SIGNAL_SOURCE, 5.0f32, cube)
+    sim_register_block_state(s, 14u32, "minecraft:stone", true, BLOCK_NEEDS_TOOL, 1.5f32, cube)
+    sim_set_block_facts(s, 15u32, f_sig)
+    sim_set_mod_block_state(s, 10u32, 13u32)
+    sim_set_mod_block_state(s, 11u32, 14u32)
+    provide { SimHost(s) } {
+        let sf: [BlockFacts; 5] = [block_facts_empty(); 5]
+        assert WorldRead.block_facts([13u32, 14u32, 15u32, mod_block_state(10u32), mod_block_state(11u32)], mut sf) == 5u32
+        assert (sf[0u64].flags & BLOCK_SIGNAL_SOURCE) != 0u32
+        assert (sf[1u64].flags & BLOCK_SIGNAL_SOURCE) == 0u32
+        assert sf[2u64] == f_sig
+        assert (sf[3u64].flags & BLOCK_SIGNAL_SOURCE) != 0u32
+        assert (sf[4u64].flags & BLOCK_SIGNAL_SOURCE) == 0u32
+    }
+    sim_set_block_facts(s, 15u32, BlockFacts { flags: BLOCK_SIGNAL_SOURCE, hardness: 5.0f32, first_box: 0u32, box_count: 0u32 })
+    provide { SimHost(s) } {
+        let sf: [BlockFacts; 1] = [f_sig]
+        assert WorldRead.block_facts([15u32], mut sf) == 1u32
+        assert sf[0u64].flags == 0u32
+    }
     sim_clear_block_registry(s)
     provide { SimHost(s) } {
         assert WorldRead.block_state_id("minecraft:oak_stairs") is .None

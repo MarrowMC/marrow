@@ -96,6 +96,8 @@ public final class BlockFactsCodec {
     public static final int BLOCK_VISUAL_OUTLINE = 1 << 27;
     /** {@code BlockFacts.flags} bit 28: door, trapdoor, or fence gate that opens by hand ({@code BlockSetType.canOpenByHand()} for doors/trapdoors, or any {@code FenceGateBlock}). */
     public static final int BLOCK_OPENS_BY_HAND = 1 << 28;
+    /** {@code BlockFacts.flags} bit 29: {@code BlockState.isSignalSource()} is {@code true} (state can emit redstone signal, captured when {@code MBF1} is built). */
+    public static final int BLOCK_SIGNAL_SOURCE = 1 << 29;
     /** Sentinel block-state ID for unloaded sections or coordinates outside build height. */
     public static final int BLOCK_UNLOADED = 0xFFFF_FFFF;
 

@@ -5235,6 +5235,25 @@ public final class HostCoreRuntimeTest {
             Xxh64.le32(doorMbf, BlockFactsCodec.MBF1_HEADER_BYTES + 16), "i1104: iron_door omits BLOCK_OPENS_BY_HAND");
         checkEq(0, Xxh64.le32(doorMbf, BlockFactsCodec.MBF1_HEADER_BYTES + 32),
             "i1104: unknown state without BLOCK_KNOWN clears flags");
+
+        // #1313: BLOCK_SIGNAL_SOURCE is bit 29, disjoint from bits 0..28, and preserved only with BLOCK_KNOWN.
+        checkEq(1 << 29, BlockFactsCodec.BLOCK_SIGNAL_SOURCE, "i1313: BLOCK_SIGNAL_SOURCE bit 29");
+        checkEq(0, BlockFactsCodec.BLOCK_SIGNAL_SOURCE & 0x1FFF_FFFF, "i1313: disjoint from bits 0..28");
+        byte[] sigMbf = BlockFactsCodec.encodeMbf1(3, Arrays.asList(
+            new BlockFactsCodec.StateEntry(
+                BlockFactsCodec.BLOCK_KNOWN | BlockFactsCodec.BLOCK_SIGNAL_SOURCE, 5.0f, 0, cubeA, "minecraft:redstone_block", true),
+            new BlockFactsCodec.StateEntry(
+                BlockFactsCodec.BLOCK_KNOWN | BlockFactsCodec.BLOCK_NEEDS_TOOL, 1.5f, 1, cubeA, "minecraft:stone", true),
+            new BlockFactsCodec.StateEntry(
+                BlockFactsCodec.BLOCK_SIGNAL_SOURCE, 5.0f, 2, cubeA, "minecraft:unknown_source", true)
+        ), Map.of());
+        check(sigMbf != null, "i1313: signal-source MBF1 encoded");
+        checkEq(BlockFactsCodec.BLOCK_KNOWN | BlockFactsCodec.BLOCK_SIGNAL_SOURCE,
+            Xxh64.le32(sigMbf, BlockFactsCodec.MBF1_HEADER_BYTES), "i1313: redstone_block keeps BLOCK_SIGNAL_SOURCE");
+        checkEq(BlockFactsCodec.BLOCK_KNOWN | BlockFactsCodec.BLOCK_NEEDS_TOOL,
+            Xxh64.le32(sigMbf, BlockFactsCodec.MBF1_HEADER_BYTES + 16), "i1313: stone omits BLOCK_SIGNAL_SOURCE");
+        checkEq(0, Xxh64.le32(sigMbf, BlockFactsCodec.MBF1_HEADER_BYTES + 32),
+            "i1313: unknown state without BLOCK_KNOWN clears flags");
     }
 
     private static void testIssue228BlockFactsAndToolTableRegions(Path tmp) throws Exception {
