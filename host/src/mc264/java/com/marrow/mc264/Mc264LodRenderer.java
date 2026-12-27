@@ -102,6 +102,8 @@ public final class Mc264LodRenderer implements AutoCloseable {
     private static final int PIPE_MODE_VANILLA = 0;
     private static final int PIPE_MODE_BS_GBUF = 1;
     private static final int PIPE_MODE_BS_TRANS = 2;
+    private static final int PIPE_MODE_ZIP_FWD = 3;
+    private static final int PIPE_MODE_EXTERNAL = 4;
     private static final long MEM_QUERY_INTERVAL_NS = 250_000_000L;
     private static final int INITIAL_REGION_CAP = 256;
     private static final int INITIAL_QUAD_IBO_QUADS = 16_384;
@@ -116,6 +118,8 @@ public final class Mc264LodRenderer implements AutoCloseable {
     private static final Supplier<String> DBG_TRANSLUCENT_OIT = () -> "marrow:lod_translucent_oit";
     private static final Supplier<String> DBG_BS_GBUF = () -> "marrow:lod_bs_gbuf";
     private static final Supplier<String> DBG_BS_TRANSLUCENT = () -> "marrow:lod_bs_translucent";
+    private static final Supplier<String> DBG_ZIP_BUILTIN = () -> "marrow:lod_zip_builtin";
+    private static final Supplier<String> DBG_ZIP_CUSTOM = () -> "marrow:lod_zip_dh";
 
     // Precompiled Vulkan 1.0 SPIR-V from host/src/mc264/shaders/lod_v16.{vert,frag},
     // compiled with `glslc --target-env=vulkan1.0 -O -Werror`, validated with `spirv-val`,
@@ -488,6 +492,9 @@ public final class Mc264LodRenderer implements AutoCloseable {
     private RenderPassLayout.Subpass bsTransSubpass;
     private final CompiledRenderPipeline[] bsTransPipelines = new CompiledRenderPipeline[2];
     private boolean bsCompileFailed;
+    private RenderPassLayout.Subpass zipFwdSubpass;
+    private final CompiledRenderPipeline[] zipFwdPipelines = new CompiledRenderPipeline[VARIANT_COUNT];
+    private boolean zipCompileFailed;
     private final Mc264SeamMask seamMask = new Mc264SeamMask();
 
     // Reusable CPU staging buffers (allocated lazily on first use).
@@ -800,7 +807,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
             if (seamView != null) {
                 rp.setUniform(UNIFORM_SEAM_MASK, seamView, seamSampler);
             }
-            drawVariantRange(device, rp, subpass, PIPE_MODE_VANILLA, vStart, vEnd, instBuf, indBuf, seamView != null);
+            drawVariantRange(device, rp, subpass, PIPE_MODE_VANILLA, vStart, vEnd, 1, instBuf, indBuf, seamView != null);
         } catch (RuntimeException ex) {
             if (!warnedRenderFail) {
                 warnedRenderFail = true;
@@ -883,7 +890,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
             rp.setUniform(UNIFORM_SEAM_MASK, seamView, seamSampler);
             drawVariantRange(
                 device, rp, subpass, PIPE_MODE_BS_GBUF,
-                VAR_OPAQUE_CULL, VAR_OPAQUE_DITHER_DOUBLE, instBuf, indBuf, true);
+                VAR_OPAQUE_CULL, VAR_OPAQUE_DITHER_DOUBLE, 1, instBuf, indBuf, true);
         } catch (RuntimeException ex) {
             if (!warnedRenderFail) {
                 warnedRenderFail = true;
@@ -937,11 +944,179 @@ public final class Mc264LodRenderer implements AutoCloseable {
             rp.setUniform(UNIFORM_SEAM_MASK, seamView, seamSampler);
             drawVariantRange(
                 device, rp, subpass, PIPE_MODE_BS_TRANS,
-                VAR_TRANS_CULL, VAR_TRANS_DOUBLE, instBuf, indBuf, true);
+                VAR_TRANS_CULL, VAR_TRANS_DOUBLE, 1, instBuf, indBuf, true);
         } catch (RuntimeException ex) {
             if (!warnedRenderFail) {
                 warnedRenderFail = true;
                 System.err.println("[Marrow] WARN: LOD_BS_TRANS_FAIL: " + ex);
+            }
+        } finally {
+            rp.setVertexBuffer(1, null);
+            rp.popDebugGroup();
+        }
+    }
+
+    /** Returns {@code true} when at least one opaque LOD region is prepared for the current frame. */
+    public boolean hasPreparedOpaque() {
+        return framePrepared && preparedOpaqueCount > 0;
+    }
+
+    /** Returns {@code true} when at least one translucent LOD region is prepared for the current frame. */
+    public boolean hasPreparedTranslucent() {
+        return framePrepared && preparedTranslucentCount > 0;
+    }
+
+    /** Returns {@code true} when prepared buckets exist for {@code passKind} and {@code doubleSided}. */
+    public boolean hasPreparedVariants(int passKind, boolean doubleSided) {
+        if (!framePrepared || preparedHeapCount <= 0) {
+            return false;
+        }
+        int vStart = passKind == LodBridgeCodec.PASS_OPAQUE
+            ? (doubleSided ? VAR_OPAQUE_DOUBLE : VAR_OPAQUE_CULL)
+            : (doubleSided ? VAR_TRANS_DOUBLE : VAR_TRANS_CULL);
+        int vEnd = passKind == LodBridgeCodec.PASS_OPAQUE
+            ? (doubleSided ? VAR_OPAQUE_DITHER_DOUBLE : VAR_OPAQUE_DITHER_CULL)
+            : vStart;
+        int heapCnt = preparedHeapCount;
+        for (int variant = vStart; variant <= vEnd; variant += 2) {
+            for (int fmt = 0; fmt < FORMAT_COUNT; fmt++) {
+                int base = (variant * FORMAT_COUNT + fmt) * heapCnt;
+                for (int h = 0; h < heapCnt; h++) {
+                    if (bucketCounts[base + h] > 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Returns the live {@code 128x256} {@code RGBA8_UNORM} {@code MRS2} seam-mask view, or {@code null}. */
+    public GpuTextureView seamMaskTextureView() {
+        return seamMask.textureView();
+    }
+
+    /**
+     * Writes {@code marrow_LodSeamOriginRel} ({@code out8[0..3]}) and {@code marrow_LodSeamParams}
+     * ({@code out8[4..7]}) using {@code f64} camera-relative subtraction.
+     *
+     * @return {@code true} when the seam mask is active for the current frame.
+     */
+    public boolean fillSeamUniforms(Vec3 camPos, float[] out8) {
+        if (out8 == null || out8.length < 8) {
+            return false;
+        }
+        if (seamMask.isActive() && camPos != null) {
+            out8[0] = (float) (camPos.x - (double) seamMask.originCx() * 16.0);
+            out8[1] = (float) (camPos.y - (double) seamMask.minSectionY() * 16.0);
+            out8[2] = (float) (camPos.z - (double) seamMask.originCz() * 16.0);
+            out8[3] = 1.0f;
+            out8[4] = (float) seamMask.sectionCount();
+            out8[5] = (float) seamMask.radius();
+            out8[6] = 0.0f;
+            out8[7] = 0.0f;
+            return true;
+        }
+        Arrays.fill(out8, 0, 8, 0.0f);
+        return false;
+    }
+
+    /**
+     * Writes a {@link #FRAME_UBO_BYTES}-byte {@code MarrowLodFrame} UBO into {@code dst} using a
+     * forward-Z {@code [0, 1]} {@code viewProj} matrix for {@code BSZP} built-in LOD passes.
+     */
+    public void writeForwardZFrameUbo(ByteBuffer dst, Matrix4fc fwdViewProj, FogData fog, Vec3 camPos) {
+        fillFrameUbo(dst, fwdViewProj, fog, camPos, false);
+    }
+
+    /**
+     * Issues prepared LOD draws for {@code passKind} and {@code doubleSided} using the caller's
+     * already-bound {@code BSZP} {@code dh_terrain} or {@code dh_water} pipeline and uniforms.
+     */
+    public void renderPreparedCustom(RenderPass rp, int passKind, boolean doubleSided) {
+        if (!framePrepared || rp == null) {
+            return;
+        }
+        int passCount = passKind == LodBridgeCodec.PASS_OPAQUE ? preparedOpaqueCount : preparedTranslucentCount;
+        if (passCount <= 0) {
+            return;
+        }
+        GpuBuffer instBuf = instanceBufs[preparedFrameSlot];
+        if (instBuf == null || instBuf.isClosed()) {
+            return;
+        }
+        GpuBuffer indBuf = preparedUseMdi ? indirectBufs[preparedFrameSlot] : null;
+        if (preparedUseMdi && (indBuf == null || indBuf.isClosed())) {
+            return;
+        }
+        int vStart = passKind == LodBridgeCodec.PASS_OPAQUE
+            ? (doubleSided ? VAR_OPAQUE_DOUBLE : VAR_OPAQUE_CULL)
+            : (doubleSided ? VAR_TRANS_DOUBLE : VAR_TRANS_CULL);
+        int vEnd = passKind == LodBridgeCodec.PASS_OPAQUE
+            ? (doubleSided ? VAR_OPAQUE_DITHER_DOUBLE : VAR_OPAQUE_DITHER_CULL)
+            : vStart;
+        rp.pushDebugGroup(DBG_ZIP_CUSTOM);
+        try {
+            drawVariantRange(activeDevice, rp, null, PIPE_MODE_EXTERNAL, vStart, vEnd, 2, instBuf, indBuf, true);
+        } finally {
+            rp.setVertexBuffer(1, null);
+            rp.popDebugGroup();
+        }
+    }
+
+    /**
+     * Draws prepared LOD regions with the built-in {@code lod_v16} shader into an open forward-Z
+     * {@code BSZP} {@code colortex0} + {@code depthtex0} {@link RenderPass} when the active pack
+     * omits {@code dh_terrain} or {@code dh_water}.
+     */
+    public void renderZipBuiltin(Minecraft mc, RenderPass rp, int passKind, GpuBufferSlice fwdFrameUbo) {
+        if (!framePrepared || zipCompileFailed || rp == null || fwdFrameUbo == null
+            || mc == null || mc.gameRenderer == null) {
+            return;
+        }
+        int passCount = passKind == LodBridgeCodec.PASS_OPAQUE ? preparedOpaqueCount : preparedTranslucentCount;
+        if (passCount <= 0) {
+            return;
+        }
+        GpuDevice device = activeDevice;
+        GpuTextureView lightmap = mc.gameRenderer.levelLightmap();
+        if (device == null || lightmap == null || lightmap.isClosed()) {
+            return;
+        }
+        GpuBuffer instBuf = instanceBufs[preparedFrameSlot];
+        if (instBuf == null || instBuf.isClosed()) {
+            return;
+        }
+        GpuBuffer indBuf = preparedUseMdi ? indirectBufs[preparedFrameSlot] : null;
+        if (preparedUseMdi && (indBuf == null || indBuf.isClosed())) {
+            return;
+        }
+        RenderPassLayout.Subpass subpass = rp.activeSubpass();
+        if (subpass == null) {
+            return;
+        }
+        if (zipFwdSubpass != null && !zipFwdSubpass.equals(subpass)) {
+            closePipelineArray(zipFwdPipelines);
+        }
+        zipFwdSubpass = subpass;
+        int vStart = passKind == LodBridgeCodec.PASS_OPAQUE ? VAR_OPAQUE_CULL : VAR_TRANS_CULL;
+        int vEnd = passKind == LodBridgeCodec.PASS_OPAQUE ? VAR_OPAQUE_DITHER_DOUBLE : VAR_TRANS_DOUBLE;
+        GpuSampler lmSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
+        GpuTextureView seamView = seamMask.textureView();
+        GpuSampler seamSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+
+        rp.pushDebugGroup(DBG_ZIP_BUILTIN);
+        try {
+            rp.setUniform(UNIFORM_FRAME, fwdFrameUbo);
+            rp.setUniform(UNIFORM_LIGHTMAP, lightmap, lmSampler);
+            if (seamView != null) {
+                rp.setUniform(UNIFORM_SEAM_MASK, seamView, seamSampler);
+            }
+            drawVariantRange(device, rp, subpass, PIPE_MODE_ZIP_FWD, vStart, vEnd, 1, instBuf, indBuf, seamView != null);
+        } catch (RuntimeException ex) {
+            if (!warnedRenderFail) {
+                warnedRenderFail = true;
+                System.err.println("[Marrow] WARN: LOD_ZIP_BUILTIN_FAIL: " + ex);
             }
         } finally {
             rp.setVertexBuffer(1, null);
@@ -956,6 +1131,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
         int pipeMode,
         int vStart,
         int vEnd,
+        int vStep,
         GpuBuffer instBuf,
         GpuBuffer indBuf,
         boolean hasSeamView
@@ -969,8 +1145,10 @@ public final class Mc264LodRenderer implements AutoCloseable {
         int lastBoundHeap = -1;
         CompiledRenderPipeline lastPipe = null;
         int heapCnt = preparedHeapCount;
-        for (int variant = vStart; variant <= vEnd; variant++) {
-            boolean needsSeam = pipeMode != PIPE_MODE_VANILLA || variant >= VAR_OPAQUE_DITHER_CULL;
+        for (int variant = vStart; variant <= vEnd; variant += vStep) {
+            boolean isLodV16 = pipeMode == PIPE_MODE_VANILLA || pipeMode == PIPE_MODE_ZIP_FWD;
+            boolean needsSeam = pipeMode != PIPE_MODE_EXTERNAL
+                && (!isLodV16 || variant >= VAR_OPAQUE_DITHER_CULL);
             if (needsSeam && !hasSeamView) {
                 continue;
             }
@@ -990,13 +1168,15 @@ public final class Mc264LodRenderer implements AutoCloseable {
                     if (heap == null || heap.buffer == null || heap.buffer.isClosed()) {
                         continue;
                     }
-                    CompiledRenderPipeline pipe = resolvePipeline(device, subpass, pipeMode, variant);
-                    if (pipe == null) {
-                        return;
-                    }
-                    if (pipe != lastPipe) {
-                        rp.setPipeline(pipe);
-                        lastPipe = pipe;
+                    if (pipeMode != PIPE_MODE_EXTERNAL) {
+                        CompiledRenderPipeline pipe = resolvePipeline(device, subpass, pipeMode, variant);
+                        if (pipe == null) {
+                            return;
+                        }
+                        if (pipe != lastPipe) {
+                            rp.setPipeline(pipe);
+                            lastPipe = pipe;
+                        }
                     }
                     if (lastBoundHeap != h) {
                         rp.setVertexBuffer(0, heap.buffer.slice());
@@ -2082,45 +2262,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
             frameUboScratch = ByteBuffer.allocateDirect(FRAME_UBO_BYTES).order(ByteOrder.LITTLE_ENDIAN);
         }
         frameUboScratch.clear();
-        viewProjScratch.get(mat16Scratch);
-        for (int i = 0; i < 16; i++) {
-            frameUboScratch.putFloat(mat16Scratch[i]);
-        }
-        if (fog != null && fog.color != null) {
-            frameUboScratch.putFloat(fog.color.x);
-            frameUboScratch.putFloat(fog.color.y);
-            frameUboScratch.putFloat(fog.color.z);
-            frameUboScratch.putFloat(fog.color.w);
-        } else {
-            frameUboScratch.putFloat(0.0f).putFloat(0.0f).putFloat(0.0f).putFloat(0.0f);
-        }
-        if (fog != null) {
-            frameUboScratch.putFloat(fog.environmentalStart);
-            frameUboScratch.putFloat(fog.environmentalEnd);
-            frameUboScratch.putFloat(fog.renderDistanceStart);
-            frameUboScratch.putFloat(fog.renderDistanceEnd);
-        } else {
-            frameUboScratch.putFloat(Float.MAX_VALUE).putFloat(Float.MAX_VALUE)
-                .putFloat(Float.MAX_VALUE).putFloat(Float.MAX_VALUE);
-        }
-        // Exact vanilla Minecraft cardinal face shading: (up, down, north/south Z, east/west X).
-        frameUboScratch.putFloat(1.0f).putFloat(0.5f).putFloat(0.8f).putFloat(0.6f);
-        // miscParams: (skyEnd, cloudEnd, linearOut, 0).
-        frameUboScratch.putFloat(fog != null ? fog.skyEnd : Float.MAX_VALUE);
-        frameUboScratch.putFloat(fog != null ? fog.cloudEnd : Float.MAX_VALUE);
-        frameUboScratch.putFloat(bsNativeActive ? 1.0f : 0.0f).putFloat(0.0f);
-        // seamOriginRel (f64-subtracted on CPU for exact precision at +-30M blocks) and seamParams.
-        if (seamMask.isActive() && camPos != null) {
-            double relX = camPos.x - (double) seamMask.originCx() * 16.0;
-            double relY = camPos.y - (double) seamMask.minSectionY() * 16.0;
-            double relZ = camPos.z - (double) seamMask.originCz() * 16.0;
-            frameUboScratch.putFloat((float) relX).putFloat((float) relY).putFloat((float) relZ).putFloat(1.0f);
-            frameUboScratch.putFloat((float) seamMask.sectionCount()).putFloat((float) seamMask.radius())
-                .putFloat(0.0f).putFloat(0.0f);
-        } else {
-            frameUboScratch.putFloat(0.0f).putFloat(0.0f).putFloat(0.0f).putFloat(0.0f);
-            frameUboScratch.putFloat(0.0f).putFloat(0.0f).putFloat(0.0f).putFloat(0.0f);
-        }
+        fillFrameUbo(frameUboScratch, viewProjScratch, fog, camPos, bsNativeActive);
         frameUboScratch.flip();
 
         GpuBuffer ubo = ensureRingBuffer(
@@ -2151,14 +2293,58 @@ public final class Mc264LodRenderer implements AutoCloseable {
         return fresh;
     }
 
-    private static List<CreateInfo.VertexBuffer> lodVertexBuffers() {
+    private void fillFrameUbo(ByteBuffer dst, Matrix4fc viewProj, FogData fog, Vec3 camPos, boolean linearOut) {
+        viewProj.get(mat16Scratch);
+        for (int i = 0; i < 16; i++) {
+            dst.putFloat(mat16Scratch[i]);
+        }
+        if (fog != null && fog.color != null) {
+            dst.putFloat(fog.color.x);
+            dst.putFloat(fog.color.y);
+            dst.putFloat(fog.color.z);
+            dst.putFloat(fog.color.w);
+        } else {
+            dst.putFloat(0.0f).putFloat(0.0f).putFloat(0.0f).putFloat(0.0f);
+        }
+        if (fog != null) {
+            dst.putFloat(fog.environmentalStart);
+            dst.putFloat(fog.environmentalEnd);
+            dst.putFloat(fog.renderDistanceStart);
+            dst.putFloat(fog.renderDistanceEnd);
+        } else {
+            dst.putFloat(Float.MAX_VALUE).putFloat(Float.MAX_VALUE)
+                .putFloat(Float.MAX_VALUE).putFloat(Float.MAX_VALUE);
+        }
+        // Exact vanilla Minecraft cardinal face shading: (up, down, north/south Z, east/west X).
+        dst.putFloat(1.0f).putFloat(0.5f).putFloat(0.8f).putFloat(0.6f);
+        // miscParams: (skyEnd, cloudEnd, linearOut, 0).
+        dst.putFloat(fog != null ? fog.skyEnd : Float.MAX_VALUE);
+        dst.putFloat(fog != null ? fog.cloudEnd : Float.MAX_VALUE);
+        dst.putFloat(linearOut ? 1.0f : 0.0f).putFloat(0.0f);
+        // seamOriginRel (f64-subtracted on CPU for exact precision at +-30M blocks) and seamParams.
+        if (seamMask.isActive() && camPos != null) {
+            double relX = camPos.x - (double) seamMask.originCx() * 16.0;
+            double relY = camPos.y - (double) seamMask.minSectionY() * 16.0;
+            double relZ = camPos.z - (double) seamMask.originCz() * 16.0;
+            dst.putFloat((float) relX).putFloat((float) relY).putFloat((float) relZ).putFloat(1.0f);
+            dst.putFloat((float) seamMask.sectionCount()).putFloat((float) seamMask.radius())
+                .putFloat(0.0f).putFloat(0.0f);
+        } else {
+            dst.putFloat(0.0f).putFloat(0.0f).putFloat(0.0f).putFloat(0.0f);
+            dst.putFloat(0.0f).putFloat(0.0f).putFloat(0.0f).putFloat(0.0f);
+        }
+    }
+
+    /** Returns the canonical {@code LodVertex16} (slot 0) and per-region instance (slot 1) bindings. */
+    public static List<CreateInfo.VertexBuffer> lodVertexBuffers() {
         return List.of(
             new CreateInfo.VertexBuffer(0, VERTEX_STRIDE, 0),
             new CreateInfo.VertexBuffer(1, INSTANCE_STRIDE, 1)
         );
     }
 
-    private static List<CreateInfo.AttribBinding> lodAttribBindings() {
+    /** Returns the canonical {@code LodVertex16} vertex attribute layout ({@code location = 0..2}). */
+    public static List<CreateInfo.AttribBinding> lodAttribBindings() {
         return List.of(
             new CreateInfo.AttribBinding(0, 0, 0, GpuFormat.RGBA32_UINT),
             new CreateInfo.AttribBinding(1, 1, 0, GpuFormat.RGBA32_FLOAT),
@@ -2175,13 +2361,14 @@ public final class Mc264LodRenderer implements AutoCloseable {
         if (pipeMode == PIPE_MODE_BS_TRANS) {
             return getOrCompileBsTransPipeline(device, subpass, (variant & 1) != 0);
         }
-        return getOrCompilePipeline(device, subpass, variant);
+        return getOrCompileLodV16Pipeline(device, subpass, variant, pipeMode == PIPE_MODE_ZIP_FWD);
     }
 
-    private CompiledRenderPipeline getOrCompilePipeline(
-        GpuDevice device, RenderPassLayout.Subpass subpass, int variant
+    private CompiledRenderPipeline getOrCompileLodV16Pipeline(
+        GpuDevice device, RenderPassLayout.Subpass subpass, int variant, boolean forwardZ
     ) {
-        CompiledRenderPipeline cached = pipelines[variant];
+        CompiledRenderPipeline[] cache = forwardZ ? zipFwdPipelines : pipelines;
+        CompiledRenderPipeline cached = cache[variant];
         if (cached != null) {
             return cached;
         }
@@ -2189,7 +2376,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
         boolean dither = variant == VAR_OPAQUE_DITHER_CULL || variant == VAR_OPAQUE_DITHER_DOUBLE;
         boolean useSeam = translucent || dither;
         boolean doubleSided = (variant & 1) != 0;
-        String name = "marrow:lod_v16_"
+        String name = (forwardZ ? "marrow:lod_v16_fwd_" : "marrow:lod_v16_")
             + (translucent ? "trans" : (dither ? "dither" : "opaque"))
             + (doubleSided ? "_ds" : "");
         byte[] fragBytes = translucent ? lodV16TransFragSpv() : (dither ? lodV16DitherFragSpv() : lodV16FragSpv());
@@ -2209,7 +2396,8 @@ public final class Mc264LodRenderer implements AutoCloseable {
                     new CreateInfo.Uniform(UNIFORM_FRAME, 0, 0, UniformType.UNIFORM_BUFFER, null),
                     new CreateInfo.Uniform(UNIFORM_LIGHTMAP, 0, 1, UniformType.COMBINED_IMAGE_SAMPLER, null)
                 );
-            DepthStencilState ds = new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, !translucent);
+            CompareOp cmp = forwardZ ? CompareOp.LESS_THAN_OR_EQUAL : CompareOp.GREATER_THAN_OR_EQUAL;
+            DepthStencilState ds = new DepthStencilState(cmp, !translucent);
             ColorTargetState ct = translucent
                 ? new ColorTargetState(BlendFunction.TRANSLUCENT)
                 : ColorTargetState.DEFAULT;
@@ -2218,10 +2406,14 @@ public final class Mc264LodRenderer implements AutoCloseable {
                 PolygonMode.FILL, !doubleSided, List.of(ct), PrimitiveTopology.TRIANGLES, subpass
             );
             CompiledRenderPipeline compiled = device.compilePipeline(ci).finishCompile();
-            pipelines[variant] = compiled;
+            cache[variant] = compiled;
             return compiled;
         } catch (ShaderCompileException | RuntimeException ex) {
-            compileFailed = true;
+            if (forwardZ) {
+                zipCompileFailed = true;
+            } else {
+                compileFailed = true;
+            }
             if (!warnedCompileFail) {
                 warnedCompileFail = true;
                 System.err.println("[Marrow] WARN: LOD_PIPELINE_COMPILE_FAIL (" + name + "): " + ex);
@@ -2330,6 +2522,8 @@ public final class Mc264LodRenderer implements AutoCloseable {
         bsGbufSubpass = null;
         closePipelineArray(bsTransPipelines);
         bsTransSubpass = null;
+        closePipelineArray(zipFwdPipelines);
+        zipFwdSubpass = null;
     }
 
     private void closeGpuResources() {

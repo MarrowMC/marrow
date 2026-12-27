@@ -9,6 +9,13 @@ priv fn vbt_zero_alloc_tags_and_modes() -> bool {
         && VkVertexInputMode.for_stage("shadow_solid", .Shadow) == .TerrainPull264
         && VkVertexInputMode.for_stage("shadow_cutout", .Shadow) == .TerrainPull264
         && VkVertexInputMode.for_stage("shadow_water", .Shadow) == .TerrainPull264
+        && VkVertexInputMode.for_stage("dh_terrain", .Gbuffers) == .LodVertex16
+        && VkVertexInputMode.for_stage("dh_water", .Gbuffers) == .LodVertex16
+        && is_dh_stage("dh_terrain")
+        && is_dh_stage("dh_water")
+        && !is_dh_stage("gbuffers_terrain")
+        && stage_fallback_name("dh_terrain") is .None
+        && stage_fallback_name("dh_water") is .None
         && VkVertexInputMode.for_stage("gbuffers_entities", .Gbuffers) == .Standard
         && VkVertexInputMode.for_stage("setup", .Prepare) == .FullscreenQuad
         && VkVertexInputMode.for_stage("begin1", .Prepare) == .FullscreenQuad
@@ -19,7 +26,9 @@ priv fn vbt_zero_alloc_tags_and_modes() -> bool {
         && VkVertexInputMode.from_tag(0u8) == .Some(.Standard)
         && VkVertexInputMode.from_tag(1u8) == .Some(.TerrainPull264)
         && VkVertexInputMode.from_tag(2u8) == .Some(.FullscreenQuad)
-        && VkVertexInputMode.from_tag(3u8) == .None
+        && VkVertexInputMode.from_tag(3u8) == .Some(.LodVertex16)
+        && VkVertexInputMode.tag(.LodVertex16) == 3u8
+        && VkVertexInputMode.from_tag(4u8) == .None
         && VkSamplerKind.from_tag(0u8) == .Some(.Sampler2D)
         && VkSamplerKind.from_tag(1u8) == .Some(.ISampler2D)
         && VkSamplerKind.from_tag(2u8) == .Some(.USampler2D)
@@ -408,4 +417,402 @@ test "bsuv pack_custom_uniform_values and zero-alloc write_custom_uniforms_to_ub
         },
         .Err(_) => assert false,
     }
+}
+
+priv fn vbt_block_comment(body: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body.len() + 6u64)
+    b.push_byte(47u8)
+    b.push_byte(42u8)
+    b.push_byte(32u8)
+    b.push_str(body)
+    b.push_byte(32u8)
+    b.push_byte(42u8)
+    b.push_byte(47u8)
+    bytes_buf_to_str(b)
+}
+
+priv fn vbt_make_dh_zip(entries: [(str, str)]) -> Vec<u8> {
+    let zw: zip.ZipWriter = zip.ZipWriter.new()
+    let base_v: str = "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_MultiTexCoord0.xy; gl_Position = ftransform(); }\n"
+    let base_f: str = "#version 120\nuniform sampler2D gtexture;\nvarying vec2 uv;\nvoid main() { gl_FragData[0] = texture2D(gtexture, uv); }\n"
+    let fin_f: str = "#version 120\nuniform sampler2D colortex0;\nvarying vec2 uv;\nvoid main() { gl_FragData[0] = texture2D(colortex0, uv); }\n"
+    let ok: bool = try {
+        zw.add_file("shaders/gbuffers_terrain.vsh", base_v, false)?
+        zw.add_file("shaders/gbuffers_terrain.fsh", base_f, false)?
+        zw.add_file("shaders/final.vsh", base_v, false)?
+        zw.add_file("shaders/final.fsh", fin_f, false)?
+        let i: u64 = 0u64
+        while i < entries.len() {
+            zw.add_file(entries[i].0, entries[i].1, false)?
+            i += 1u64
+        }
+        true
+    } catch {
+        _ => false,
+    }
+    assert ok
+    zip.ZipWriter.finish(move zw)
+}
+
+priv fn vbt_has_sampler(samplers: [BszpSampler], name: str) -> bool {
+    let i: u64 = 0u64
+    while i < samplers.len() {
+        if samplers[i].name == name { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn vbt_has_field(fields: [BszpUniformField], name: str) -> bool {
+    let i: u64 = 0u64
+    while i < fields.len() {
+        if fields[i].name == name { return true }
+        i += 1u64
+    }
+    false
+}
+
+priv fn vbt_build_dh_skip(entries: [(str, str)]) -> Result<BszpBuildResult, BszpBuildError> {
+    let zb: Vec<u8> = vbt_make_dh_zip(entries)
+    let opts: BszpBuildOpts = BszpBuildOpts.defaults()
+    opts.is_iris = true
+    opts.max_color_attachments = VK_RENDERPEARL_MAX_COLOR_ATTACHMENTS
+    opts.skip_failed_passes = true
+    let no_ov: Vec<OptionOverride> = Vec.new<OptionOverride>()
+    build_bszp_from_zip(zb.view_of(), "dh-test", 0i32, "", no_ov.view_of(), opts)
+}
+
+test "vk450 LodVertex16 unpacks attributes, implicit dhMaterialId, DH macros, and MRS2 seam wrapper" {
+    let vs: std.bytes.Bytes = std.bytes.Bytes.new()
+    vs.push_str("#version 450 core\n")
+    vs.push_str("in vec3 vaPosition;\n")
+    vs.push_str("in vec4 vaColor;\n")
+    vs.push_str("in ivec2 vaUV2;\n")
+    vs.push_str("in vec3 vaNormal;\n")
+    vs.push_str("in vec4 at_tangent;\n")
+    vs.push_str("in vec4 mc_Entity;\n")
+    vs.push_str("in vec4 at_midBlock;\n")
+    vs.push_str("in float marrow_LodAo;\n")
+    vs.push_str("in float marrow_LodEmissive;\n")
+    vs.push_str("in uint marrow_LodMatKind;\n")
+    vs.push_str("in uint marrow_LodFlags;\n")
+    vs.push_str("in float marrow_LodLevel;\n")
+    vs.push_str("in float marrow_LodFade;\n")
+    vs.push_str("in uint marrow_LodInstFlags;\n")
+    vs.push_str("in uvec4 inVert;\n")
+    vs.push_str("in vec4 inOriginScaleXz;\n")
+    vs.push_str("in uvec4 inInstParam;\n")
+    vs.push_str("in vec3 at_velocity;\n") // unreferenced: stripped cleanly
+    vs.push_str("uniform mat4 dhProjection;\n")
+    vs.push_str("uniform mat4 gbufferModelView;\n")
+    vs.push_str("out vec4 vCol;\n")
+    vs.push_str("flat out int vMat;\n")
+    vs.push_str("void main() {\n")
+    vs.push_str("#ifdef DISTANT_HORIZONS\n")
+    vs.push_str("    vMat = dhMaterialId == DH_BLOCK_WATER ? 1 : int(marrow_LodMatKind);\n")
+    vs.push_str("#else\n")
+    vs.push_str("    #error DISTANT_HORIZONS must be defined\n")
+    vs.push_str("#endif\n")
+    vs.push_str("    float extra = marrow_LodAo + marrow_LodEmissive + marrow_LodLevel + marrow_LodFade + float(marrow_LodFlags + marrow_LodInstFlags + inVert.x + inInstParam.w) + inOriginScaleXz.w;\n")
+    vs.push_str("    vCol = vaColor + vec4(vaNormal, extra) + vec4(vec2(vaUV2), at_tangent.x, mc_Entity.x + at_midBlock.w);\n")
+    vs.push_str("    gl_Position = dhProjection * (gbufferModelView * vec4(vaPosition, 1.0));\n")
+    vs.push_str("}\n")
+    let fs: str = "#version 450 core\nuniform float dhNearPlane;\nuniform float dhFarPlane;\nuniform int dhRenderDistance;\nuniform vec4 marrow_LodFogParams;\nuniform vec4 marrow_LodFogMisc;\nuniform sampler2D dhDepthTex0;\nin vec4 vCol;\nflat in int vMat;\nout vec4 o;\nvoid main() {\n    float d = texture(dhDepthTex0, vec2(0.5)).r;\n    o = vCol + vec4(dhNearPlane, dhFarPlane, float(dhRenderDistance + vMat), d) + marrow_LodFogParams + marrow_LodFogMisc;\n}\n"
+
+    let opts: VkLowerOpts = VkLowerOpts.defaults()
+    opts.vertex_input_mode = .LodVertex16
+    opts.old_lighting = true
+    opts.separate_ao = true
+    let p: VkLoweredProgram = vkt_lower_ok(bytes_buf_to_str(vs), fs, opts)
+
+    assert p.layout.vertex_input_mode == .LodVertex16
+    assert p.layout.terrain_vbuf_binding is .None
+    assert p.layout.block_id_lut_binding is .None
+    assert p.layout.vertex_inputs.len() == 3u64
+    assert p.layout.vertex_inputs[0u64].name == "marrow_LodVert" && p.layout.vertex_inputs[0u64].location == 0u32 && p.layout.vertex_inputs[0u64].type_name == "uvec4"
+    assert p.layout.vertex_inputs[1u64].name == "marrow_LodOriginScaleXz" && p.layout.vertex_inputs[1u64].location == 1u32 && p.layout.vertex_inputs[1u64].type_name == "vec4"
+    assert p.layout.vertex_inputs[2u64].name == "marrow_LodInstParam" && p.layout.vertex_inputs[2u64].location == 2u32 && p.layout.vertex_inputs[2u64].type_name == "uvec4"
+    assert p.vertex_src.contains("int dhMaterialId;\n")
+    assert p.vertex_src.contains("#define DH_BLOCK_WATER 12\n")
+    assert p.vertex_src.contains("marrow_pull_lod_vertex();\n    marrow_user_main();")
+    assert p.vertex_src.contains("marrow_Cardinal.y : marrow_Cardinal.x")
+    assert p.vertex_src.contains("lod_rgba.a * lod_ao")
+    assert !p.vertex_src.contains("at_velocity")
+    assert p.fragment_src.contains("uniform sampler2D marrow_LodSeamMask;")
+    assert p.fragment_src.contains("marrow_LodSeamOriginRel")
+    assert p.fragment_src.contains("marrow_LodSeamParams")
+    assert p.fragment_src.contains("if (marrow_lod_should_discard()) { discard; }\n    marrow_user_main();")
+}
+
+test "bszp build_bszp_from_zip supports both, single-slot, and omitted dh_terrain/dh_water" {
+    let dh_v: str = "#version 130\nin int dhMaterialId;\nout vec4 vCol;\nout vec2 vLm;\nflat out int vMat;\nvoid main() {\n    vCol = gl_Color;\n    vLm = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;\n    vMat = dhMaterialId;\n    gl_Position = ftransform();\n}\n"
+    let dh_tf: str = "#version 130\nuniform sampler2D lightmap;\nuniform float dhFarPlane;\nuniform vec3 fogColor;\nin vec4 vCol;\nin vec2 vLm;\nflat in int vMat;\nvoid main() {\n    vec3 lit = vCol.rgb * texture2D(lightmap, vLm).rgb;\n    if (vMat == DH_BLOCK_LEAVES) lit *= 1.05;\n    gl_FragData[0] = vec4(mix(lit, fogColor, clamp(1.0 / max(dhFarPlane, 1.0), 0.0, 1.0)), vCol.a);\n}\n"
+    let dh_wf: str = "#version 130\nuniform sampler2D dhDepthTex1;\nin vec4 vCol;\nin vec2 vLm;\nflat in int vMat;\nvoid main() {\n    float od = texture2D(dhDepthTex1, vLm).r;\n    gl_FragData[0] = vec4(vCol.rgb, vMat == DH_BLOCK_WATER ? max(vCol.a, od * 0.1) : vCol.a);\n}\n"
+    let def_v: str = "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_MultiTexCoord0.xy; gl_Position = ftransform(); }\n"
+    let def_f: str = "#version 120\nuniform sampler2D colortex0;\nvarying vec2 uv;\nvoid main() { gl_FragData[0] = texture2D(colortex0, uv); }\n"
+    let props: str = "#ifdef DISTANT_HORIZONS\nblend.dh_water = SRC_ALPHA ONE_MINUS_SRC_ALPHA ONE ONE_MINUS_SRC_ALPHA\n#endif\n"
+
+    // 1. Both slots + canonical order + #ifdef DISTANT_HORIZONS in shaders.properties.
+    let both_e: Vec<(str, str)> = Vec.new<(str, str)>()
+    both_e.push(("shaders/shaders.properties", props.clone()))
+    both_e.push(("shaders/dh_terrain.vsh", dh_v.clone()))
+    both_e.push(("shaders/dh_terrain.fsh", dh_tf.clone()))
+    both_e.push(("shaders/deferred.vsh", def_v.clone()))
+    both_e.push(("shaders/deferred.fsh", def_f.clone()))
+    both_e.push(("shaders/dh_water.vsh", dh_v.clone()))
+    both_e.push(("shaders/dh_water.fsh", dh_wf.clone()))
+    both_e.push(("shaders/gbuffers_water.vsh", def_v.clone()))
+    both_e.push(("shaders/gbuffers_water.fsh", def_f.clone()))
+    match vbt_build_dh_skip(both_e.view_of()) {
+        .Ok(built) => {
+            assert built.skipped_passes.is_empty()
+            assert (built.bundle.header.flags & BSZP_FLAG_HAS_DH_TERRAIN) != 0u32
+            assert (built.bundle.header.flags & BSZP_FLAG_HAS_DH_WATER) != 0u32
+            assert built.bundle.passes.len() == 6u64
+            assert built.bundle.passes[0u64].name == "gbuffers_terrain"
+            assert built.bundle.passes[1u64].name == "dh_terrain"
+            assert built.bundle.passes[2u64].name == "deferred"
+            assert built.bundle.passes[3u64].name == "dh_water"
+            assert built.bundle.passes[4u64].name == "gbuffers_water"
+            assert built.bundle.passes[5u64].name == "final"
+            let dt: BszpPass = built.bundle.passes[1u64]
+            let dw: BszpPass = built.bundle.passes[3u64]
+            assert dt.kind == BSZP_KIND_GBUFFER && dt.vertex_mode == VkVertexInputMode.tag(.LodVertex16)
+            assert dw.kind == BSZP_KIND_GBUFFER && dw.vertex_mode == VkVertexInputMode.tag(.LodVertex16)
+            assert dt.terrain_vbuf_binding == -1i32 && dt.block_id_lut_binding == -1i32
+            assert dt.vs_inputs.len() == 3u64 && dw.vs_inputs.len() == 3u64
+            assert vbt_has_sampler(dt.samplers.view_of(), VK_LOD_SEAM_MASK_NAME)
+            assert vbt_has_sampler(dw.samplers.view_of(), "dhDepthTex1")
+            assert vbt_has_field(dt.uniform_fields.view_of(), "marrow_LodSeamOriginRel")
+            assert vbt_has_field(dt.uniform_fields.view_of(), "marrow_LodSeamParams")
+            assert dw.blend_state == BSZP_BLEND_ENABLED
+            assert dw.blend_src_rgb == BLEND_SRC_ALPHA && dw.blend_dst_rgb == BLEND_ONE_MINUS_SRC_ALPHA
+            match decode_bszp(built.bytes.view_of()) {
+                .Ok(dec) => {
+                    let re: Vec<u8> = encode_bszp(dec)
+                    assert std.bytes.eq(re.view_of(), built.bytes.view_of())
+                },
+                .Err(_) => assert false,
+            }
+        },
+        .Err(_) => assert false,
+    }
+
+    // 2. Single-slot: dh_terrain only.
+    let t_only: Vec<(str, str)> = Vec.new<(str, str)>()
+    t_only.push(("shaders/dh_terrain.vsh", dh_v.clone()))
+    t_only.push(("shaders/dh_terrain.fsh", dh_tf.clone()))
+    match vbt_build_dh_skip(t_only.view_of()) {
+        .Ok(b) => {
+            assert (b.bundle.header.flags & BSZP_FLAG_HAS_DH_TERRAIN) != 0u32
+            assert (b.bundle.header.flags & BSZP_FLAG_HAS_DH_WATER) == 0u32
+            assert b.bundle.passes.len() == 3u64
+            assert b.bundle.passes[1u64].name == "dh_terrain"
+        },
+        .Err(_) => assert false,
+    }
+
+    // 3. Single-slot: dh_water only.
+    let w_only: Vec<(str, str)> = Vec.new<(str, str)>()
+    w_only.push(("shaders/dh_water.vsh", dh_v.clone()))
+    w_only.push(("shaders/dh_water.fsh", dh_wf.clone()))
+    match vbt_build_dh_skip(w_only.view_of()) {
+        .Ok(b) => {
+            assert (b.bundle.header.flags & BSZP_FLAG_HAS_DH_TERRAIN) == 0u32
+            assert (b.bundle.header.flags & BSZP_FLAG_HAS_DH_WATER) != 0u32
+            assert b.bundle.passes.len() == 3u64
+            assert b.bundle.passes[1u64].name == "dh_water"
+        },
+        .Err(_) => assert false,
+    }
+
+    // 4. Omitted: neither flag set and DISTANT_HORIZONS stays undefined.
+    let none_e: Vec<(str, str)> = Vec.new<(str, str)>()
+    none_e.push(("shaders/composite.vsh", def_v.clone()))
+    none_e.push(("shaders/composite.fsh", "#version 120\n#ifdef DISTANT_HORIZONS\n#error unexpected DISTANT_HORIZONS\n#endif\nvoid main() { gl_FragData[0] = vec4(1.0); }\n"))
+    match vbt_build_dh_skip(none_e.view_of()) {
+        .Ok(b) => {
+            assert b.skipped_passes.is_empty()
+            assert (b.bundle.header.flags & (BSZP_FLAG_HAS_DH_TERRAIN | BSZP_FLAG_HAS_DH_WATER)) == 0u32
+            assert b.bundle.passes.len() == 3u64
+        },
+        .Err(_) => assert false,
+    }
+}
+
+test "bszp fails closed on incomplete or invalid dh_terrain and dh_water shaders" {
+    let ok_v: str = "#version 130\nvoid main() { gl_Position = ftransform(); }\n"
+    let ok_f: str = "#version 130\nvoid main() { gl_FragData[0] = vec4(1.0); }\n"
+
+    // .vsh without .fsh
+    let e1: Vec<(str, str)> = [("shaders/dh_terrain.vsh", ok_v.clone())]
+    assert vbt_build_dh_skip(e1.view_of()) is .Err(.Pack { err: .InvalidProgram { .. } })
+
+    // .fsh without .vsh
+    let e2: Vec<(str, str)> = [("shaders/dh_water.fsh", ok_f.clone())]
+    assert vbt_build_dh_skip(e2.view_of()) is .Err(.Pack { err: .InvalidProgram { .. } })
+
+    // .gsh geometry shader rejected
+    let e3: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", ok_v.clone()),
+        ("shaders/dh_terrain.fsh", ok_f.clone()),
+        ("shaders/dh_terrain.gsh", "#version 150\nvoid main() {}\n"),
+    ]
+    assert vbt_build_dh_skip(e3.view_of()) is .Err(.Pack { err: .InvalidProgram { .. } })
+
+    // Empty fragment source rejected
+    let e4: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", ok_v.clone()),
+        ("shaders/dh_terrain.fsh", "   \n\t\n"),
+    ]
+    assert vbt_build_dh_skip(e4.view_of()) is .Err(.Pack { err: .InvalidProgram { .. } })
+
+    // Missing main() in VS and in FS (even with skip_failed_passes = true)
+    let e5: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", "#version 130\nfloat x = 1.0;\n"),
+        ("shaders/dh_terrain.fsh", ok_f.clone()),
+    ]
+    match vbt_build_dh_skip(e5.view_of()) {
+        .Err(.Lower { stage, err }) => assert stage == "dh_terrain" && err.kind == .MissingMain,
+        _ => assert false,
+    }
+    let e6: Vec<(str, str)> = [
+        ("shaders/dh_water.vsh", ok_v.clone()),
+        ("shaders/dh_water.fsh", "#version 130\nfloat y = 2.0;\n"),
+    ]
+    match vbt_build_dh_skip(e6.view_of()) {
+        .Err(.Lower { stage, err }) => assert stage == "dh_water" && err.kind == .MissingMain,
+        _ => assert false,
+    }
+
+    // Bad vertex attributes: unknown, wrong type, array, referenced non-LOD, reserved name.
+    let bad_vs: [str; 5] = [
+        "#version 330 core\nin vec3 bogusAttr;\nvoid main() { gl_Position = vec4(bogusAttr, 1.0); }\n",
+        "#version 330 core\nin vec4 dhMaterialId;\nvoid main() { gl_Position = dhMaterialId; }\n",
+        "#version 330 core\nin vec3 vaPosition[2];\nvoid main() { gl_Position = vec4(vaPosition[0], 1.0); }\n",
+        "#version 330 core\nin vec3 at_velocity;\nvoid main() { gl_Position = vec4(at_velocity, 1.0); }\n",
+        "#version 330 core\nin uvec4 marrow_LodVert;\nvoid main() { gl_Position = vec4(marrow_LodVert); }\n",
+    ]
+    let bi: u64 = 0u64
+    while bi < bad_vs.len() {
+        let ev: Vec<(str, str)> = [
+            ("shaders/dh_terrain.vsh", bad_vs[bi].clone()),
+            ("shaders/dh_terrain.fsh", ok_f.clone()),
+        ]
+        match vbt_build_dh_skip(ev.view_of()) {
+            .Err(.Lower { err, .. }) => assert err.kind == .UnsupportedVertexInput,
+            _ => assert false,
+        }
+        bi += 1u64
+    }
+
+    // Reserved varying, missing VS output, custom UBO block, bad dh* uniform/sampler types, sampler3D, 5-MRT.
+    let e_var: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", "#version 330 core\nout vec3 marrow_LodSeamRel;\nvoid main() { marrow_LodSeamRel = vec3(0.0); gl_Position = vec4(0.0); }\n"),
+        ("shaders/dh_terrain.fsh", ok_f.clone()),
+    ]
+    match vbt_build_dh_skip(e_var.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .UnsupportedVarying,
+        _ => assert false,
+    }
+    let e_miss: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", ok_v.clone()),
+        ("shaders/dh_terrain.fsh", "#version 330 core\nin vec3 ghost;\nout vec4 o;\nvoid main() { o = vec4(ghost, 1.0); }\n"),
+    ]
+    match vbt_build_dh_skip(e_miss.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .MissingVertexOutput,
+        _ => assert false,
+    }
+    let e_ubo: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", ok_v.clone()),
+        ("shaders/dh_terrain.fsh", "#version 330 core\nuniform BadBlock { vec4 c; };\nout vec4 o;\nvoid main() { o = c; }\n"),
+    ]
+    match vbt_build_dh_skip(e_ubo.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .UnsupportedType,
+        _ => assert false,
+    }
+    let e_uf: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", ok_v.clone()),
+        ("shaders/dh_terrain.fsh", "#version 330 core\nuniform int dhFarPlane;\nout vec4 o;\nvoid main() { o = vec4(float(dhFarPlane)); }\n"),
+    ]
+    match vbt_build_dh_skip(e_uf.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .UniformTypeMismatch,
+        _ => assert false,
+    }
+    let e_up: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", "#version 330 core\nuniform vec4 dhProjection;\nvoid main() { gl_Position = dhProjection; }\n"),
+        ("shaders/dh_terrain.fsh", ok_f.clone()),
+    ]
+    match vbt_build_dh_skip(e_up.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .UniformTypeMismatch,
+        _ => assert false,
+    }
+    let e_sd: Vec<(str, str)> = [
+        ("shaders/dh_water.vsh", ok_v.clone()),
+        ("shaders/dh_water.fsh", "#version 330 core\nuniform isampler2D dhDepthTex0;\nout vec4 o;\nvoid main() { o = vec4(texture(dhDepthTex0, vec2(0.0))); }\n"),
+    ]
+    match vbt_build_dh_skip(e_sd.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .SamplerTypeMismatch,
+        _ => assert false,
+    }
+    let e_sm: Vec<(str, str)> = [
+        ("shaders/dh_water.vsh", ok_v.clone()),
+        ("shaders/dh_water.fsh", "#version 330 core\nuniform sampler2DShadow marrow_LodSeamMask;\nout vec4 o;\nvoid main() { o = vec4(textureProj(marrow_LodSeamMask, vec4(0.5))); }\n"),
+    ]
+    match vbt_build_dh_skip(e_sm.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .SamplerTypeMismatch,
+        _ => assert false,
+    }
+    let e_s3: Vec<(str, str)> = [
+        ("shaders/dh_water.vsh", ok_v.clone()),
+        ("shaders/dh_water.fsh", "#version 130\nuniform sampler3D vol;\nvoid main() { gl_FragData[0] = texture(vol, vec3(0.5)); }\n"),
+    ]
+    match vbt_build_dh_skip(e_s3.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .UnsupportedOpaqueType,
+        _ => assert false,
+    }
+    let db5: str = vbt_block_comment("DRAWBUFFERS:01234")
+    let e_mrt: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", ok_v.clone()),
+        ("shaders/dh_terrain.fsh", "#version 130\n${db5}\nvoid main() { gl_FragData[0] = vec4(1.0); }\n"),
+    ]
+    match vbt_build_dh_skip(e_mrt.view_of()) {
+        .Err(.Lower { err, .. }) => assert err.kind == .TooManyColorAttachments,
+        _ => assert false,
+    }
+
+    // Wire-level decode_bszp rejects tampered dh_terrain vertex_mode, tvb, vs_input, and duplicate slot.
+    let ok_e: Vec<(str, str)> = [
+        ("shaders/dh_terrain.vsh", ok_v.clone()),
+        ("shaders/dh_terrain.fsh", ok_f.clone()),
+    ]
+    let .Ok(good) = vbt_build_dh_skip(ok_e.view_of()) else {
+        assert false
+        return
+    }
+    let .Ok(bad_mode) = decode_bszp(good.bytes.view_of()) else { assert false; return }
+    bad_mode.passes[1u64].vertex_mode = VkVertexInputMode.tag(.TerrainPull264)
+    assert decode_bszp(encode_bszp(bad_mode).view_of()) is .Err(.InvalidTag { .. })
+
+    let .Ok(bad_non_dh) = decode_bszp(good.bytes.view_of()) else { assert false; return }
+    bad_non_dh.passes[0u64].vertex_mode = VkVertexInputMode.tag(.LodVertex16)
+    assert decode_bszp(encode_bszp(bad_non_dh).view_of()) is .Err(.InvalidTag { .. })
+
+    let .Ok(bad_tvb) = decode_bszp(good.bytes.view_of()) else { assert false; return }
+    bad_tvb.passes[1u64].terrain_vbuf_binding = 2i32
+    assert decode_bszp(encode_bszp(bad_tvb).view_of()) is .Err(.InvalidTag { .. })
+
+    let .Ok(bad_vi) = decode_bszp(good.bytes.view_of()) else { assert false; return }
+    bad_vi.passes[1u64].vs_inputs[0u64].type_tag = VkUniformType.tag(.Vec4)
+    assert decode_bszp(encode_bszp(bad_vi).view_of()) is .Err(.InvalidTag { .. })
+
+    let .Ok(bad_dup) = decode_bszp(good.bytes.view_of()) else { assert false; return }
+    let .Ok(dup_src) = decode_bszp(good.bytes.view_of()) else { assert false; return }
+    let _fin: Result<BszpPass, NotFound> = try { .Ok(dup_src.passes.pop()?) } catch { e => .Err(e) }
+    let dup_res: Result<BszpPass, NotFound> = try { .Ok(dup_src.passes.pop()?) } catch { e => .Err(e) }
+    let .Ok(dup_pass) = move dup_res else { assert false; return }
+    assert dup_pass.name == "dh_terrain"
+    bad_dup.passes.push(move dup_pass)
+    bad_dup.header.pass_count = bad_dup.passes.len().to_u32()
+    assert decode_bszp(encode_bszp(bad_dup).view_of()) is .Err(.InvalidTag { .. })
 }

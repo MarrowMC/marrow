@@ -30,8 +30,9 @@ import org.joml.Vector4fc;
  * <p>Receives composed overrides from Blood via {@code CMD_MRHI_RESOURCE} sub-ops {@code 22..24},
  * applies them with zero overhead when unset, and publishes deduplicated unmodified
  * {@code MGM1_OP_ATMOSPHERE_INFO} ({@code 108} B) snapshots onto {@code marrow.gpu_meta_ring}.
- * External {@code BSZP} {@code .zip} shaderpacks are left on vanilla far-plane, fog, and cloud range
- * until {@code dh_terrain}/{@code dh_water} lowering lands.
+ * External {@code BSZP} {@code .zip} shaderpacks without {@code dh_terrain} or {@code dh_water}
+ * stay on vanilla far-plane, fog, and cloud range; packs declaring either program receive active
+ * distant-terrain overrides.
  */
 public final class Mc264Atmosphere {
     private volatile float activeFarPlane;
@@ -225,6 +226,7 @@ public final class Mc264Atmosphere {
 
         boolean bsNative = bs != null && bs.isNativeActive();
         boolean bsZip = bs != null && bs.isZipActive();
+        boolean bsZipBlocksAtmo = bsZip && !bs.hasZipDhPrograms();
         boolean bsAny = bsNative || bsZip;
         int rd = opts != null ? opts.renderDistance : 0;
         int vanillaCloudRange = opts != null ? opts.cloudRange : 0;
@@ -317,14 +319,14 @@ public final class Mc264Atmosphere {
 
         // Apply FogOverride (preserving fluid + blindness/darkness fog by default).
         FogOverrideSpec ov = this.activeFog;
-        if (ov.mask() != 0 && !bsZip) {
+        if (ov.mask() != 0 && !bsZipBlocksAtmo) {
             boolean mobFog = hasMobEffectFog(mc, cam);
             applyFogOverride(fogData, ov, fogType, mobFog, false);
         }
 
         // Apply cloud-range override to OptionsRenderState and mark CloudRenderer dirty only on change.
         if (opts != null) {
-            int cr = bsZip ? 0 : this.activeCloudRange;
+            int cr = bsZipBlocksAtmo ? 0 : this.activeCloudRange;
             if (cr > 0) {
                 int clamped = LodBridgeCodec.clampCloudRange(cr);
                 opts.cloudRange = clamped;

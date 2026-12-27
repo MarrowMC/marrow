@@ -1178,6 +1178,13 @@ pub fn glsl_err_to_diagnostic(err: glsl.GlslErr, fallback_path: str) -> StageDia
             line: line,
             message: "invalid GLSL preprocessor conditional: ${reason}",
         },
+        glsl.GlslErr.InvalidProgram { stage, file, reason } => StageDiagnostic {
+            stage: stage.clone(),
+            shader_kind: "program",
+            file: file.clone(),
+            line: 0u32,
+            message: "invalid program ${stage}: ${reason}",
+        },
     }
 }
 
@@ -3926,6 +3933,7 @@ pub fn format_pack_load_err(err: glsl.GlslErr) -> str {
         glsl.GlslErr.OutputTooLarge { file } => "expanded shader source exceeds size limit at ${file}",
         glsl.GlslErr.SourceMapTooLarge => "shaderpack total text size exceeds limit",
         glsl.GlslErr.BadConditional { file, line, reason } => "invalid GLSL preprocessor conditional in ${file}:${line}: ${reason}",
+        glsl.GlslErr.InvalidProgram { stage, file, reason } => "invalid program ${stage} (${file}): ${reason}",
     }
 }
 

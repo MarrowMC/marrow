@@ -22,7 +22,7 @@ pub const ATMO_FLAG_IMPROVED_FOG: u8 = 1u8
 pub const ATMO_FLAG_OIT: u8 = 2u8
 /// `AtmosphereInfo.flags` bit: native Bloodstream v2 deferred renderer is active.
 pub const ATMO_FLAG_BLOODSTREAM_V2: u8 = 4u8
-/// `AtmosphereInfo.flags` bit: an external `BSZP` `.zip` shaderpack is active (LOD and far-plane overrides skipped).
+/// `AtmosphereInfo.flags` bit: an external `BSZP` `.zip` shaderpack is active (far-plane, fog, and cloud overrides stay on vanilla unless the pack ships `dh_terrain` or `dh_water`).
 pub const ATMO_FLAG_BSZP_ZIP: u8 = 8u8
 
 /// `AtmosphereInfo.fog_type`: camera is in clear air (`FogType.NONE`).

@@ -241,6 +241,16 @@ public final class BloodstreamZipUniforms {
     private static final int U_CURRENT_PLAYER_ARMOR = 145;
     private static final int U_MAX_PLAYER_HUNGER = 146;
     private static final int U_MAX_PLAYER_ARMOR = 147;
+    private static final int U_DH_NEAR_PLANE = 148;
+    private static final int U_DH_FAR_PLANE = 149;
+    private static final int U_DH_RENDER_DIST = 150;
+    private static final int U_DH_PROJ = 151;
+    private static final int U_DH_PROJ_INV = 152;
+    private static final int U_DH_PREV_PROJ = 153;
+    private static final int U_MARROW_LOD_FOG_PARAMS = 154;
+    private static final int U_MARROW_LOD_FOG_MISC = 155;
+    private static final int U_MARROW_LOD_SEAM_ORIGIN = 156;
+    private static final int U_MARROW_LOD_SEAM_PARAMS = 157;
     private static final float MAX_PLAYER_HUNGER = 20.0f;
     private static final float MAX_PLAYER_ARMOR = 50.0f;
 
@@ -447,9 +457,21 @@ public final class BloodstreamZipUniforms {
     public float skyR = 0.47f, skyG = 0.65f, skyB = 1.0f;
     private float fogStart = 128.0f;
     private float fogEnd = 192.0f;
+    private float fogAlpha = 1.0f;
     private float fogDensity = 0.005f;
     private int fogMode = GL_LINEAR_FOG;
     private int fogShape;
+    private float dhNearPlane = Z_NEAR;
+    private float dhFarPlane = 192.0f;
+    private int dhRenderDistance = 192;
+    private float lodFogEnvStart = 128.0f;
+    private float lodFogEnvEnd = 192.0f;
+    private float lodFogRdStart = 128.0f;
+    private float lodFogRdEnd = 192.0f;
+    private float lodFogSkyEnd = 192.0f;
+    private float lodFogCloudEnd = 192.0f;
+    private float lodSeamOx, lodSeamOy, lodSeamOz, lodSeamActive;
+    private float lodSeamSecCount, lodSeamRadius;
     private int heldBlockLightValue;
     private int heldBlockLightValue2;
     private int heldItemId = -1;
@@ -584,6 +606,17 @@ public final class BloodstreamZipUniforms {
         this.aspectRatio = this.viewWidth / this.viewHeight;
         this.near = Z_NEAR;
         this.far = 192.0f;
+        this.dhNearPlane = Z_NEAR;
+        this.dhFarPlane = 192.0f;
+        this.dhRenderDistance = 192;
+        this.fogAlpha = 1.0f;
+        this.lodFogEnvStart = 128.0f;
+        this.lodFogEnvEnd = 192.0f;
+        this.lodFogRdStart = 128.0f;
+        this.lodFogRdEnd = 192.0f;
+        this.lodFogSkyEnd = 192.0f;
+        this.lodFogCloudEnd = 192.0f;
+        clearLodSeamUniforms();
         this.gbufferProjection.setPerspective((float) Math.toRadians(70.0), aspectRatio, near, far, false);
         this.gbufferProjectionInverse.set(gbufferProjection).invert();
         this.gbufferModelView.identity();
@@ -621,7 +654,45 @@ public final class BloodstreamZipUniforms {
 
     public float shadowDistance() { return shadowDistance; }
     public int shadowMapRes() { return shadowMapRes; }
+    /** Updates distant-terrain near/far clip uniforms (used by offline validation and tests). */
+    public void setDistantTerrainClip(float nearClip, float farClip) {
+        if (Float.isFinite(nearClip) && nearClip > 0.0f) {
+            this.dhNearPlane = nearClip;
+        }
+        if (Float.isFinite(farClip) && farClip > 0.0f) {
+            this.dhFarPlane = Math.max(this.far, farClip);
+            this.dhRenderDistance = Math.round(this.dhFarPlane);
+        }
+    }
+
+    /** Copies 8 {@code MRS2} seam-mask floats from {@code Mc264LodRenderer.fillSeamUniforms}. */
+    public void setLodSeamUniforms(float[] seam8) {
+        if (seam8 == null || seam8.length < 8) {
+            clearLodSeamUniforms();
+            return;
+        }
+        this.lodSeamOx = safeFloat(seam8[0]);
+        this.lodSeamOy = safeFloat(seam8[1]);
+        this.lodSeamOz = safeFloat(seam8[2]);
+        this.lodSeamActive = seam8[3] >= 0.5f ? 1.0f : 0.0f;
+        this.lodSeamSecCount = safeFloat(seam8[4]);
+        this.lodSeamRadius = safeFloat(seam8[5]);
+    }
+
+    /** Clears {@code MRS2} seam-mask uniforms to inactive ({@code w = 0}). */
+    public void clearLodSeamUniforms() {
+        this.lodSeamOx = 0.0f;
+        this.lodSeamOy = 0.0f;
+        this.lodSeamOz = 0.0f;
+        this.lodSeamActive = 0.0f;
+        this.lodSeamSecCount = 0.0f;
+        this.lodSeamRadius = 0.0f;
+    }
+
     public float far() { return far; }
+    public float dhNearPlane() { return dhNearPlane; }
+    public float dhFarPlane() { return dhFarPlane; }
+    public int dhRenderDistance() { return dhRenderDistance; }
     public int moonPhase() { return moonPhase; }
     public float rainStrength() { return rainStrength; }
     public float frameTime() { return frameTime; }
@@ -797,6 +868,10 @@ public final class BloodstreamZipUniforms {
         // Near/far & fog/sky colors (sRGB [0, 1] per OptiFine/Iris convention).
         this.near = Z_NEAR;
         this.far = Math.max(16.0f, opts.renderDistance * 16.0f);
+        this.dhNearPlane = this.near;
+        float camFar = cam.depthFar;
+        this.dhFarPlane = (Float.isFinite(camFar) && camFar > this.far) ? camFar : this.far;
+        this.dhRenderDistance = Math.round(this.dhFarPlane);
         this.isEyeInWater = mapFogType(cam.fogType);
         this.isFirstPerson = cam.isFirstPerson;
         this.cloudHeight = Float.isFinite(lrs.cloudHeight) ? lrs.cloudHeight : 192.0f;
@@ -821,17 +896,32 @@ public final class BloodstreamZipUniforms {
                 this.fogR = clamp01(fc.x);
                 this.fogG = clamp01(fc.y);
                 this.fogB = clamp01(fc.z);
+                this.fogAlpha = clamp01(fc.w);
             } else {
                 this.fogR = skyR; this.fogG = skyG; this.fogB = skyB;
+                this.fogAlpha = 1.0f;
             }
             float fs = Math.min(fd.environmentalStart, fd.renderDistanceStart);
             float fe = Math.min(fd.environmentalEnd, fd.renderDistanceEnd);
             this.fogStart = Float.isFinite(fs) ? fs : far * 0.75f;
             this.fogEnd = Float.isFinite(fe) ? Math.max(this.fogStart + 0.01f, fe) : far;
+            this.lodFogEnvStart = Float.isFinite(fd.environmentalStart) ? fd.environmentalStart : Float.MAX_VALUE;
+            this.lodFogEnvEnd = Float.isFinite(fd.environmentalEnd) ? fd.environmentalEnd : Float.MAX_VALUE;
+            this.lodFogRdStart = Float.isFinite(fd.renderDistanceStart) ? fd.renderDistanceStart : Float.MAX_VALUE;
+            this.lodFogRdEnd = Float.isFinite(fd.renderDistanceEnd) ? fd.renderDistanceEnd : Float.MAX_VALUE;
+            this.lodFogSkyEnd = Float.isFinite(fd.skyEnd) ? fd.skyEnd : Float.MAX_VALUE;
+            this.lodFogCloudEnd = Float.isFinite(fd.cloudEnd) ? fd.cloudEnd : Float.MAX_VALUE;
         } else {
             this.fogR = skyR; this.fogG = skyG; this.fogB = skyB;
+            this.fogAlpha = 1.0f;
             this.fogStart = far * 0.75f;
             this.fogEnd = far;
+            this.lodFogEnvStart = Float.MAX_VALUE;
+            this.lodFogEnvEnd = Float.MAX_VALUE;
+            this.lodFogRdStart = Float.MAX_VALUE;
+            this.lodFogRdEnd = Float.MAX_VALUE;
+            this.lodFogSkyEnd = Float.MAX_VALUE;
+            this.lodFogCloudEnd = Float.MAX_VALUE;
         }
         this.fogMode = isEyeInWater == 0 ? GL_LINEAR_FOG : GL_EXP_FOG;
         this.fogDensity = isEyeInWater == 1 ? 0.05f : (isEyeInWater == 2 ? 2.0f : (isEyeInWater == 3 ? 1.0f : 0.005f));
@@ -959,6 +1049,15 @@ public final class BloodstreamZipUniforms {
         outGl.m12(revZ.m13() - 2.0f * revZ.m12());
         outGl.m22(revZ.m23() - 2.0f * revZ.m22());
         outGl.m32(revZ.m33() - 2.0f * revZ.m32());
+    }
+
+    /** Converts a classic {@code [-1, 1]} projection matrix to Vulkan/Metal forward-Z {@code [0, 1]}. */
+    public static void glToForwardZProjection(Matrix4fc glProj, Matrix4f outFwd) {
+        outFwd.set(glProj);
+        outFwd.m02(0.5f * (glProj.m02() + glProj.m03()));
+        outFwd.m12(0.5f * (glProj.m12() + glProj.m13()));
+        outFwd.m22(0.5f * (glProj.m22() + glProj.m23()));
+        outFwd.m32(0.5f * (glProj.m32() + glProj.m33()));
     }
 
     private void updateCelestialAndShadow(float celestialRad) {
@@ -1148,11 +1247,15 @@ public final class BloodstreamZipUniforms {
                  U_MARROW_PROJ, U_MARROW_PROJ_INV, U_TEX_MAT_SINGLE,
                  U_GBUF_PROJ, U_GBUF_PROJ_INV, U_GBUF_MV, U_GBUF_MV_INV,
                  U_GBUF_PREV_PROJ, U_GBUF_PREV_MV,
+                 U_DH_PROJ, U_DH_PROJ_INV, U_DH_PREV_PROJ,
                  U_SHADOW_MV, U_SHADOW_MV_INV, U_SHADOW_PROJ, U_SHADOW_PROJ_INV ->
                 tag == BszpBundle.TYPE_MAT4 ? 64 : -1;
             case U_MARROW_NORMAL ->
                 tag == BszpBundle.TYPE_MAT3 ? 48 : -1;
-            case U_MARROW_CAM_OFFSET, U_MARROW_CARDINAL, U_ENTITY_COLOR, U_COLOR_MODULATOR ->
+            case U_MARROW_CAM_OFFSET, U_MARROW_CARDINAL,
+                 U_MARROW_LOD_FOG_PARAMS, U_MARROW_LOD_FOG_MISC,
+                 U_MARROW_LOD_SEAM_ORIGIN, U_MARROW_LOD_SEAM_PARAMS,
+                 U_ENTITY_COLOR, U_COLOR_MODULATOR ->
                 tag == BszpBundle.TYPE_VEC4 ? 16 : -1;
             case U_MARROW_CAM_BLOCK ->
                 tag == BszpBundle.TYPE_IVEC4 ? 16 : -1;
@@ -1269,6 +1372,16 @@ public final class BloodstreamZipUniforms {
                     Math.round(eyeBrightSmoothBlock), Math.round(eyeBrightSmoothSky));
                 case U_NEAR -> putScalar(dst, off, tag, near);
                 case U_FAR -> putScalar(dst, off, tag, far);
+                case U_DH_NEAR_PLANE -> putScalar(dst, off, tag, dhNearPlane);
+                case U_DH_FAR_PLANE -> putScalar(dst, off, tag, dhFarPlane);
+                case U_DH_RENDER_DIST -> putIntOrFloat(dst, off, tag, dhRenderDistance);
+                case U_DH_PROJ -> putMat4(dst, off, gbufferProjection);
+                case U_DH_PROJ_INV -> putMat4(dst, off, gbufferProjectionInverse);
+                case U_DH_PREV_PROJ -> putMat4(dst, off, gbufferPreviousProjection);
+                case U_MARROW_LOD_FOG_PARAMS -> putVec4(dst, off, lodFogEnvStart, lodFogEnvEnd, lodFogRdStart, lodFogRdEnd);
+                case U_MARROW_LOD_FOG_MISC -> putVec4(dst, off, lodFogSkyEnd, lodFogCloudEnd, fogAlpha, dhFarPlane);
+                case U_MARROW_LOD_SEAM_ORIGIN -> putVec4(dst, off, lodSeamOx, lodSeamOy, lodSeamOz, lodSeamActive);
+                case U_MARROW_LOD_SEAM_PARAMS -> putVec4(dst, off, lodSeamSecCount, lodSeamRadius, 0.0f, 0.0f);
                 case U_VIEW_WIDTH -> putScalar(dst, off, tag, viewWidth);
                 case U_VIEW_HEIGHT -> putScalar(dst, off, tag, viewHeight);
                 case U_ASPECT_RATIO -> putScalar(dst, off, tag, aspectRatio);
@@ -2049,6 +2162,9 @@ public final class BloodstreamZipUniforms {
                     case U_IS_EYE_IN_WATER -> isEyeInWater;
                     case U_NEAR -> near;
                     case U_FAR -> far;
+                    case U_DH_NEAR_PLANE -> dhNearPlane;
+                    case U_DH_FAR_PLANE -> dhFarPlane;
+                    case U_DH_RENDER_DIST -> dhRenderDistance;
                     case U_VIEW_WIDTH -> viewWidth;
                     case U_VIEW_HEIGHT -> viewHeight;
                     case U_ASPECT_RATIO -> aspectRatio;
@@ -2139,11 +2255,11 @@ public final class BloodstreamZipUniforms {
 
     private static int matrixId(String name) {
         return switch (name) {
-            case "gbufferProjection" -> M_GBUF_PROJ;
-            case "gbufferProjectionInverse" -> M_GBUF_PROJ_INV;
+            case "gbufferProjection", "dhProjection" -> M_GBUF_PROJ;
+            case "gbufferProjectionInverse", "dhProjectionInverse" -> M_GBUF_PROJ_INV;
             case "gbufferModelView" -> M_GBUF_MV;
             case "gbufferModelViewInverse" -> M_GBUF_MV_INV;
-            case "gbufferPreviousProjection" -> M_GBUF_PREV_PROJ;
+            case "gbufferPreviousProjection", "dhPreviousProjection" -> M_GBUF_PREV_PROJ;
             case "gbufferPreviousModelView" -> M_GBUF_PREV_MV;
             case "shadowProjection" -> M_SHADOW_PROJ;
             case "shadowProjectionInverse" -> M_SHADOW_PROJ_INV;
@@ -2795,6 +2911,18 @@ public final class BloodstreamZipUniforms {
         m.put("marrow_CamBlockPos", U_MARROW_CAM_BLOCK);
         m.put("marrow_CamOffset", U_MARROW_CAM_OFFSET);
         m.put("marrow_Cardinal", U_MARROW_CARDINAL);
+        m.put("marrow_LodFogParams", U_MARROW_LOD_FOG_PARAMS);
+        m.put("marrow_LodFogMisc", U_MARROW_LOD_FOG_MISC);
+        m.put("marrow_LodSeamOriginRel", U_MARROW_LOD_SEAM_ORIGIN);
+        m.put("marrow_LodSeamParams", U_MARROW_LOD_SEAM_PARAMS);
+        m.put("dhNearPlane", U_DH_NEAR_PLANE);
+        m.put("dhNearClipDistance", U_DH_NEAR_PLANE);
+        m.put("dhFarPlane", U_DH_FAR_PLANE);
+        m.put("dhFarClipDistance", U_DH_FAR_PLANE);
+        m.put("dhRenderDistance", U_DH_RENDER_DIST);
+        m.put("dhProjection", U_DH_PROJ);
+        m.put("dhProjectionInverse", U_DH_PROJ_INV);
+        m.put("dhPreviousProjection", U_DH_PREV_PROJ);
         m.put("marrow_AlphaTestRef", U_ALPHA_TEST_REF);
         m.put("alphaTestRef", U_ALPHA_TEST_REF);
         m.put("gbufferProjection", U_GBUF_PROJ);

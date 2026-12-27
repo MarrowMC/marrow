@@ -1163,7 +1163,7 @@ priv fn bszp_hash_key_half(
     profile: str,
 ) -> u64 {
     let h: std.hash.Xxh64 = std.hash.Xxh64.new(seed)
-    let tag: [u8] = "marrow-bszp-cache-v2|iris=1|skip=core|draw=push|cq=1"
+    let tag: [u8] = "marrow-bszp-cache-v3|iris=1|skip=core|draw=push|cq=1|dh=1"
     h.update(tag)
     let nums: [u8; 32] = [0u8; 32]
     wire.put_u32_le(mut nums, 0u64, glsl.BSZP_VERSION)
@@ -1294,6 +1294,10 @@ pub fn sh_build_or_load_bszp_cached(
         if bszp_is_core_pass(sp_name) {
             let sp_msg: str = built.skipped_passes[si].1.message
             return .Err("core pass '${sp_name}' failed to lower: ${sp_msg}")
+        }
+        if glsl.is_dh_stage(sp_name) {
+            let sp_msg: str = built.skipped_passes[si].1.message
+            return .Err("distant-terrain pass '${sp_name}' failed to lower: ${sp_msg}")
         }
         si += 1u64
     }

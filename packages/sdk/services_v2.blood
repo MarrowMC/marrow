@@ -3075,7 +3075,8 @@ pub shareable service Gpu {
     /// Pass `0.0` to clear the calling mod's override. Rejects `NaN`, infinities, negative values,
     /// and values above `FAR_PLANE_MAX_BLOCKS` (`32,768.0`), returning `false`. The host applies
     /// `max(vanilla_depth_far, max_across_active_mods)` and clears overrides on mod disable, reload,
-    /// quarantine, world leave, or shutdown. Skipped while an external `BSZP` `.zip` pack is active.
+    /// quarantine, world leave, or shutdown. Skipped while an external `BSZP` `.zip` pack without
+    /// `dh_terrain` or `dh_water` is active.
     fn set_far_plane(far_blocks: f32) -> bool
     /// Returns the latest unmodified vanilla fog, sky, cloud, and far-clip snapshot.
     fn atmosphere_info() -> AtmosphereInfo

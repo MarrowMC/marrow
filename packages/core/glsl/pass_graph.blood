@@ -407,6 +407,21 @@ pub fn is_begin_stage(stage: str) -> bool {
     is_numbered_stage_prefix(stage, "begin")
 }
 
+/// Returns `true` when `stage` is an optional distant-terrain LOD program (`dh_terrain` or `dh_water`).
+pub fn is_dh_stage(stage: str) -> bool {
+    stage == "dh_terrain" || stage == "dh_water"
+}
+
+/// Returns `true` when `files` declares any `dh_terrain` or `dh_water` shader file in `dim_prefix` or `shaders/`.
+priv fn has_any_dh_stage_file(files: SourceMap, dim_prefix: str) -> bool {
+    pick_stage_file(files, dim_prefix, "dh_terrain", ".vsh") is .Some(_)
+        || pick_stage_file(files, dim_prefix, "dh_terrain", ".fsh") is .Some(_)
+        || pick_stage_file(files, dim_prefix, "dh_terrain", ".gsh") is .Some(_)
+        || pick_stage_file(files, dim_prefix, "dh_water", ".vsh") is .Some(_)
+        || pick_stage_file(files, dim_prefix, "dh_water", ".fsh") is .Some(_)
+        || pick_stage_file(files, dim_prefix, "dh_water", ".gsh") is .Some(_)
+}
+
 /// Returns the immediate parent stage in the canonical OptiFine/Iris inheritance chain,
 /// or `.None` for root stages (`gbuffers_basic`, `shadow`, `shadowcomp*`, `prepare*`,
 /// `deferred*`, `composite*`, `final`).
@@ -543,9 +558,11 @@ priv fn canonical_stage_order(files: SourceMap, dim_prefix: str) -> Vec<StageCan
     out.push(StageCandidate { name: "gbuffers_particles", kind: .Gbuffers })
     out.push(StageCandidate { name: "gbuffers_particles_translucent", kind: .Gbuffers })
     out.push(StageCandidate { name: "gbuffers_text", kind: .Gbuffers })
+    out.push(StageCandidate { name: "dh_terrain", kind: .Gbuffers })
 
     push_numbered_stages(files, dim_prefix, "deferred", .Deferred, mut out)
 
+    out.push(StageCandidate { name: "dh_water", kind: .Gbuffers })
     out.push(StageCandidate { name: "gbuffers_water", kind: .Gbuffers })
     out.push(StageCandidate { name: "gbuffers_weather", kind: .Gbuffers })
     out.push(StageCandidate { name: "gbuffers_hand", kind: .Gbuffers })
@@ -626,9 +643,12 @@ priv fn record_sampler_ident(ident: [u8], in_sampler_ctx: bool, mut masks: Sampl
                 masks.shadow = masks.shadow | (1u8 << (2u8 + idx.to_u8()))
             }
         }
-    } else if std.bytes.eq(ident, "depthtex0") {
+    } else if std.bytes.eq(ident, "depthtex0")
+        || std.bytes.eq(ident, "dhDepthTex0")
+        || std.bytes.eq(ident, "dhDepthTex")
+    {
         masks.depth = masks.depth | DEPTH_TEX0_BIT
-    } else if std.bytes.eq(ident, "depthtex1") {
+    } else if std.bytes.eq(ident, "depthtex1") || std.bytes.eq(ident, "dhDepthTex1") {
         masks.depth = masks.depth | DEPTH_TEX1_BIT
     } else if std.bytes.eq(ident, "depthtex2") {
         masks.depth = masks.depth | DEPTH_TEX2_BIT
@@ -2265,6 +2285,30 @@ pub fn build_pass_graph_with_env(
         let kind: PassKind = candidates[ci].kind
         let v_opt: Option<ResolvedStageFile> = pick_stage_file(files, dim_prefix, stage, ".vsh")
         let f_opt: Option<ResolvedStageFile> = pick_stage_file(files, dim_prefix, stage, ".fsh")
+        let is_dh: bool = is_dh_stage(stage)
+        if is_dh {
+            if pick_stage_file(files, dim_prefix, stage, ".gsh") is .Some(gf) {
+                return .Err(.InvalidProgram {
+                    stage: stage.clone(),
+                    file: gf.path,
+                    reason: "geometry shader ${stage}.gsh is not supported for distant-terrain programs",
+                })
+            }
+            if v_opt is .Some(vf) && f_opt is .None {
+                return .Err(.InvalidProgram {
+                    stage: stage.clone(),
+                    file: vf.path.clone(),
+                    reason: "missing matching ${stage}.fsh (both .vsh and .fsh are required)",
+                })
+            }
+            if v_opt is .None && f_opt is .Some(ff) {
+                return .Err(.InvalidProgram {
+                    stage: stage.clone(),
+                    file: ff.path.clone(),
+                    reason: "missing matching ${stage}.vsh (both .vsh and .fsh are required)",
+                })
+            }
+        }
         if v_opt is .Some(vf) {
             if f_opt is .Some(ff) {
                 let g_opt: Option<ResolvedStageFile> = pick_stage_file(files, dim_prefix, stage, ".gsh")
@@ -2280,6 +2324,22 @@ pub fn build_pass_graph_with_env(
                 }
                 let v_src: str = apply_option_overrides(v_pre.output.source, overrides)
                 let f_src: str = apply_option_overrides(f_pre.output.source, overrides)
+                if is_dh {
+                    if v_src.trim().is_empty() {
+                        return .Err(.InvalidProgram {
+                            stage: stage.clone(),
+                            file: vf.path.clone(),
+                            reason: "vertex shader source is empty",
+                        })
+                    }
+                    if f_src.trim().is_empty() {
+                        return .Err(.InvalidProgram {
+                            stage: stage.clone(),
+                            file: ff.path.clone(),
+                            reason: "fragment shader source is empty",
+                        })
+                    }
+                }
 
                 let g_path: Option<str> = .None
                 let g_src: Option<str> = .None

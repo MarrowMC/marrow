@@ -722,11 +722,173 @@ public final class BszpBundleTest {
             return false;
         }
     }
+    private static void writeDhHeader(Writer w, int flags, int passCount) {
+        w.u32(BszpBundle.BSZP_MAGIC);
+        w.u32(BszpBundle.BSZP_VERSION);
+        w.u32(0);
+        w.u32(flags);
+        w.u32(passCount);
+        w.u32(0);
+        w.u32(0);
+        w.u32(0);
+        w.str("dh-pack");
+        w.str("");
+        w.u32(1024); w.f32(128.0f); w.f32(0.0f); w.f32(2.0f); w.f32(0.8f);
+        w.f32(600.0f); w.f32(200.0f); w.f32(10.0f); w.f32(1.0f); w.u32(64);
+        for (int i = 0; i < 16; i++) w.u16(BszpBundle.FMT_RGBA8);
+        w.u16(0xFFFF);
+        w.u16(0);
+        for (int i = 0; i < 16; i++) { w.f32(0); w.f32(0); w.f32(0); w.f32(1); }
+        w.u16(BszpBundle.FMT_RGBA8);
+        w.u16(BszpBundle.FMT_RGBA8);
+        for (int i = 0; i < 16; i++) { w.u8(BszpBundle.SIZE_FULL); w.u8(0); w.u8(0); w.u8(0); w.u32(0); w.u32(0); }
+    }
+
+    private static void writeDhPass(
+        Writer w, String name, int kind, int vertexMode, int tvb, int blb,
+        String samplerName, int samplerBinding, int samplerKind, boolean samplerShadow,
+        int[] vsLocs, int[] vsTypes
+    ) {
+        w.str(name);
+        w.u8(kind);
+        w.u8(vertexMode);
+        w.u8(1);
+        w.u8(0);
+        for (int i = 1; i < 8; i++) w.u8(0xFF);
+        w.u16(0);
+        w.u8(BszpBundle.BLEND_DEFAULT);
+        w.u16(0); w.u16(0); w.u16(0); w.u16(0);
+        w.u8(BszpBundle.ALPHA_OFF);
+        w.f32(0.0f);
+        w.u32(0); w.u32(32); w.u8(BszpBundle.STAGE_VERTEX | BszpBundle.STAGE_FRAGMENT);
+        w.u8(BszpBundle.DRAW_NONE); w.u32(-1); w.u32(0); w.u8(0);
+        w.u32(tvb); w.u32(blb); w.u32(2); w.u8(0);
+        w.u32(0); // uniform_fields
+        w.u32(0); // draw_fields
+        w.u32(1); // samplers
+        w.str(samplerName);
+        w.u32(samplerBinding);
+        w.u8(samplerKind);
+        w.u8(samplerShadow ? 1 : 0);
+        w.u8(BszpBundle.STAGE_FRAGMENT);
+        w.u32(vsLocs.length);
+        for (int i = 0; i < vsLocs.length; i++) {
+            w.str("in" + i);
+            w.u32(vsLocs[i]);
+            w.u32(1);
+            w.u8(vsTypes[i]);
+            w.u32(1);
+        }
+        w.str("#version 450\nvoid main() {}\n");
+        w.str("#version 450\nvoid main() {}\n");
+    }
+
+    private static byte[] singleDhBundle(
+        String name, int kind, int vertexMode, int tvb, int blb,
+        String samplerName, int samplerBinding, int samplerKind, boolean samplerShadow,
+        int[] vsLocs, int[] vsTypes
+    ) {
+        Writer w = new Writer();
+        int flags = "dh_terrain".equals(name) ? BszpBundle.FLAG_HAS_DH_TERRAIN
+            : ("dh_water".equals(name) ? BszpBundle.FLAG_HAS_DH_WATER : 0);
+        writeDhHeader(w, flags, 1);
+        writeDhPass(w, name, kind, vertexMode, tvb, blb, samplerName, samplerBinding, samplerKind, samplerShadow, vsLocs, vsTypes);
+        return w.finishBszp();
+    }
+
+    private static void testDhPrograms() {
+        check(BszpBundle.isDhPassName("dh_terrain"), "isDhPassName dh_terrain");
+        check(BszpBundle.isDhPassName("dh_water"), "isDhPassName dh_water");
+        check(!BszpBundle.isDhPassName("gbuffers_terrain"), "!isDhPassName gbuffers_terrain");
+        check(!BszpBundle.isDhPassName(null), "!isDhPassName null");
+
+        int[] okLocs = { 0, 1, 2 };
+        int[] okTypes = { BszpBundle.TYPE_UVEC4, BszpBundle.TYPE_VEC4, BszpBundle.TYPE_UVEC4 };
+
+        // Both dh_terrain and dh_water.
+        Writer both = new Writer();
+        writeDhHeader(both, BszpBundle.FLAG_HAS_DH_TERRAIN | BszpBundle.FLAG_HAS_DH_WATER, 2);
+        writeDhPass(both, "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes);
+        writeDhPass(both, "dh_water", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "dhDepthTex1", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes);
+        BszpBundle parsedBoth = BszpBundle.parse(both.finishBszp());
+        check(parsedBoth.header().hasFlag(BszpBundle.FLAG_HAS_DH_TERRAIN), "FLAG_HAS_DH_TERRAIN");
+        check(parsedBoth.header().hasFlag(BszpBundle.FLAG_HAS_DH_WATER), "FLAG_HAS_DH_WATER");
+        check(parsedBoth.passes().size() == 2, "both dh passes decoded");
+        check(parsedBoth.passes().get(0).vertexMode() == BszpBundle.VERTEX_MODE_LOD_V16, "dh_terrain vertexMode");
+        check(parsedBoth.passes().get(1).vertexMode() == BszpBundle.VERTEX_MODE_LOD_V16, "dh_water vertexMode");
+
+        // Single-slot dh_terrain and single-slot dh_water.
+        BszpBundle tOnly = BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes));
+        check(tOnly.header().hasFlag(BszpBundle.FLAG_HAS_DH_TERRAIN)
+            && !tOnly.header().hasFlag(BszpBundle.FLAG_HAS_DH_WATER), "dh_terrain-only flags");
+        BszpBundle wOnly = BszpBundle.parse(singleDhBundle(
+            "dh_water", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "dhDepthTex0", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes));
+        check(!wOnly.header().hasFlag(BszpBundle.FLAG_HAS_DH_TERRAIN)
+            && wOnly.header().hasFlag(BszpBundle.FLAG_HAS_DH_WATER), "dh_water-only flags");
+
+        // Existing bundle omitting both keeps DH flags clear.
+        BszpBundle legacy = BszpBundle.parse(buildSampleBundle(minimalPngHeader(4, 4), 64, 0, 4, 16));
+        check(!legacy.header().hasFlag(BszpBundle.FLAG_HAS_DH_TERRAIN)
+            && !legacy.header().hasFlag(BszpBundle.FLAG_HAS_DH_WATER), "legacy bundle has no DH flags");
+
+        // Fail-closed rejections.
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, 4, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes)), "unknown vertex_mode 4");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_TERRAIN_PULL_264, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes)), "dh_terrain wrong vertex_mode");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "gbuffers_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes)), "non-dh with LOD_V16");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_water", BszpBundle.KIND_COMPOSITE, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes)), "dh_water wrong kind");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, 2, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes)), "dh_terrain with tvb");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 0, BszpBundle.SAMPLER_2D, false, okLocs, okTypes)), "dh_terrain binding collision");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_water", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "dhDepthTex0", 1, BszpBundle.SAMPLER_I2D, false, okLocs, okTypes)), "dhDepthTex0 isampler2D");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, true, okLocs, okTypes)), "seam mask shadow sampler");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false,
+            new int[] { 0, 1, 3 }, okTypes)), "bad vs_input location 3");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false,
+            okLocs, new int[] { BszpBundle.TYPE_VEC4, BszpBundle.TYPE_VEC4, BszpBundle.TYPE_UVEC4 })), "bad vs_input type at loc 0");
+        expectReject(() -> BszpBundle.parse(singleDhBundle(
+            "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false,
+            new int[] { 0, 0 }, new int[] { BszpBundle.TYPE_UVEC4, BszpBundle.TYPE_UVEC4 })), "duplicate vs_input loc 0");
+
+        Writer dup = new Writer();
+        writeDhHeader(dup, BszpBundle.FLAG_HAS_DH_TERRAIN, 2);
+        writeDhPass(dup, "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes);
+        writeDhPass(dup, "dh_terrain", BszpBundle.KIND_GBUFFER, BszpBundle.VERTEX_MODE_LOD_V16, -1, -1,
+            "marrow_LodSeamMask", 1, BszpBundle.SAMPLER_2D, false, okLocs, okTypes);
+        expectReject(() -> BszpBundle.parse(dup.finishBszp()), "duplicate dh_terrain pass");
+    }
+
     public static void main(String[] args) throws java.io.IOException {
         HostSuite.expectHostErrors();
         testValidDecode();
         testRejections();
         testSecurityBounds();
+        testDhPrograms();
         testBsuv();
         testBsznAndPathContainment();
         System.out.println("[BszpBundleTest] OK (" + checks + " checks)");

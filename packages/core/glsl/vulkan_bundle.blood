@@ -39,6 +39,10 @@ pub const BSZP_FLAG_SUN_OFF: u32 = 64u32
 pub const BSZP_FLAG_MOON_OFF: u32 = 128u32
 /// `BszpHeader.flags` bit 8: `vignette = false`.
 pub const BSZP_FLAG_VIGNETTE_OFF: u32 = 256u32
+/// `BszpHeader.flags` bit 9: bundle contains an enabled `dh_terrain` distant-terrain pass.
+pub const BSZP_FLAG_HAS_DH_TERRAIN: u32 = 512u32
+/// `BszpHeader.flags` bit 10: bundle contains an enabled `dh_water` distant-terrain pass.
+pub const BSZP_FLAG_HAS_DH_WATER: u32 = 1024u32
 
 /// `BszpPass.pass_flags` bit 0: `total_bindings > 16` (exceeds Metal 3 slot limit).
 pub const BSZP_PASS_FLAG_EXCEEDS_METAL_16: u8 = 1u8
@@ -434,7 +438,8 @@ pub struct BszpBuildOpts {
     pub vendor: BuiltinVendorTag,
     /// Optional PBR capability macros.
     pub pbr: PbrMapMacros,
-    /// When `true`, skip passes that fail lowering (recording them in `skipped_passes`) instead of aborting.
+    /// When `true`, skip non-`dh_*` passes that fail lowering (recording them in `skipped_passes`)
+    /// instead of aborting. Declared `dh_terrain` and `dh_water` passes always fail closed.
     pub skip_failed_passes: bool,
 }
 
@@ -1035,6 +1040,9 @@ pub fn decode_bszp(raw: [u8]) -> Result<BszpBundle, BszpError> {
     let pos: u64 = header.payload_offset
 
     let passes: Vec<BszpPass> = Vec.with_capacity<BszpPass>(header.pass_count.to_u64())
+    let seen_dh_terrain: bool = false
+    let seen_dh_water: bool = false
+    let lod_mode_tag: u8 = VkVertexInputMode.tag(.LodVertex16)
     let pi: u32 = 0u32
     while pi < header.pass_count {
         let name: str = bszp_read_str(raw, mut pos)?
@@ -1045,6 +1053,27 @@ pub fn decode_bszp(raw: [u8]) -> Result<BszpBundle, BszpError> {
         let vertex_mode: u8 = bszp_read_u8(raw, mut pos)?
         if VkVertexInputMode.from_tag(vertex_mode) is .None {
             return .Err(.InvalidTag { field: "pass.vertex_mode", tag: vertex_mode })
+        }
+        let is_dh: bool = is_dh_stage(name)
+        let is_lod_mode: bool = vertex_mode == lod_mode_tag
+        if is_dh != is_lod_mode {
+            return .Err(.InvalidTag { field: "pass.vertex_mode", tag: vertex_mode })
+        }
+        if is_dh {
+            if kind != BSZP_KIND_GBUFFER {
+                return .Err(.InvalidTag { field: "pass.kind", tag: kind })
+            }
+            if name == "dh_terrain" {
+                if seen_dh_terrain {
+                    return .Err(.InvalidTag { field: "pass.dh_terrain", tag: 1u8 })
+                }
+                seen_dh_terrain = true
+            } else {
+                if seen_dh_water {
+                    return .Err(.InvalidTag { field: "pass.dh_water", tag: 1u8 })
+                }
+                seen_dh_water = true
+            }
         }
         let db_cnt: u8 = bszp_read_u8(raw, mut pos)?
         if db_cnt > 8u8 {
@@ -1082,6 +1111,9 @@ pub fn decode_bszp(raw: [u8]) -> Result<BszpBundle, BszpError> {
         let draw_stage_mask: u8 = bszp_read_u8(raw, mut pos)?
         let tvb: i32 = bszp_read_i32(raw, mut pos)?
         let blb: i32 = bszp_read_i32(raw, mut pos)?
+        if is_lod_mode && (tvb != -1i32 || blb != -1i32) {
+            return .Err(.InvalidTag { field: "pass.lod_terrain_binding", tag: vertex_mode })
+        }
         let total_bindings: u32 = bszp_read_u32(raw, mut pos)?
         let pass_flags: u8 = bszp_read_u8(raw, mut pos)?
 
@@ -1128,6 +1160,7 @@ pub fn decode_bszp(raw: [u8]) -> Result<BszpBundle, BszpError> {
             return .Err(.CountTooLarge { field: "vs_input_count", count: vc })
         }
         let vs_inputs: Vec<BszpVsInput> = Vec.with_capacity<BszpVsInput>(vc.to_u64())
+        let lod_loc_mask: u32 = 0u32
         let vi: u32 = 0u32
         while vi < vc {
             let vn: str = bszp_read_str(raw, mut pos)?
@@ -1138,6 +1171,13 @@ pub fn decode_bszp(raw: [u8]) -> Result<BszpBundle, BszpError> {
                 return .Err(.InvalidTag { field: "vs_input.type_tag", tag: vt })
             }
             let ve: u32 = bszp_read_u32(raw, mut pos)?
+            if is_lod_mode {
+                let want_tag: u8 = if vl == 1u32 { VkUniformType.tag(.Vec4) } else { VkUniformType.tag(.UVec4) }
+                if vl > 2u32 || vs_ != 1u32 || ve != 1u32 || vt != want_tag || (lod_loc_mask & (1u32 << vl)) != 0u32 {
+                    return .Err(.InvalidTag { field: "pass.lod_vs_input", tag: vt })
+                }
+                lod_loc_mask = lod_loc_mask | (1u32 << vl)
+            }
             vs_inputs.push(BszpVsInput { name: move vn, location: vl, slots: vs_, type_tag: vt, elem_count: ve })
             vi += 1u32
         }
@@ -1580,8 +1620,8 @@ priv fn bszp_extract_custom_textures(
     .Ok(move out)
 }
 
-/// Loads, compiles, lowers (with `.TerrainPull264` / `.FullscreenQuad` / `.Standard`), and encodes
-/// an OptiFine/Iris shaderpack `.zip` archive into a `BSZP` v1 bundle.
+/// Loads, compiles, lowers (with `.TerrainPull264` / `.FullscreenQuad` / `.LodVertex16` / `.Standard`),
+/// and encodes an OptiFine/Iris shaderpack `.zip` archive into a `BSZP` v1 bundle.
 pub fn build_bszp_from_zip(
     zip_bytes: [u8],
     pack_id: str,
@@ -1603,6 +1643,10 @@ pub fn build_bszp_from_zip(
     cfg.specular_map = opts.pbr.specular_map
     let macro_env: Map<str, str> = Map.new<str, str>()
     seed_builtin_macros(mut macro_env, cfg)
+    let dim_prefix: str = concat3(concat_str_i32("shaders/world", dim_id), "", "/")
+    if has_any_dh_stage_file(files, dim_prefix) {
+        seed_dh_macros(mut macro_env)
+    }
     macro_env.insert("__VERSION__", "450")
 
     // Discover default shader options in sorted path order to seed `props_env`.
@@ -1693,6 +1737,8 @@ pub fn build_bszp_from_zip(
     let passes: Vec<BszpPass> = Vec.with_capacity<BszpPass>(graph.passes.len())
     let skipped: Vec<(str, VkLowerError)> = Vec.new<(str, VkLowerError)>()
     let has_shadow: bool = false
+    let has_dh_terrain: bool = false
+    let has_dh_water: bool = false
 
     let pi: u64 = 0u64
     while pi < graph.passes.len() {
@@ -1708,6 +1754,20 @@ pub fn build_bszp_from_zip(
         if !enabled {
             pi += 1u64
             continue
+        }
+        let is_dh: bool = is_dh_stage(stg)
+        if is_dh && graph.passes[pi].draw_buffer_count.to_u32() > opts.max_color_attachments {
+            let dbc: u32 = graph.passes[pi].draw_buffer_count.to_u32()
+            return .Err(.Lower {
+                stage: move stg,
+                err: vk_err(
+                    .TooManyColorAttachments,
+                    .Fragment,
+                    0u32,
+                    "DRAWBUFFERS",
+                    "distant-terrain pass declares ${dbc} draw buffers, exceeding max_color_attachments ${opts.max_color_attachments}",
+                ),
+            })
         }
         let vmode: VkVertexInputMode = VkVertexInputMode.for_stage(stg, kind)
         let is_fs: bool = vmode == .FullscreenQuad
@@ -1748,6 +1808,9 @@ pub fn build_bszp_from_zip(
         vk_opts.os = opts.os
         vk_opts.vendor = opts.vendor
         vk_opts.pbr = opts.pbr
+        if is_dh {
+            vk_opts.fail_on_missing_vs_output = true
+        }
 
         match lower_program_vulkan450_with_env(v_up.source, f_src, vk_opts, macro_env) {
             .Ok(lp) => {
@@ -1759,10 +1822,15 @@ pub fn build_bszp_from_zip(
                 if kind == .Shadow {
                     has_shadow = true
                 }
+                if stg == "dh_terrain" {
+                    has_dh_terrain = true
+                } else if stg == "dh_water" {
+                    has_dh_water = true
+                }
                 passes.push(BszpPass.from_lowered(graph.passes[pi], lp))
             },
             .Err(e) => {
-                if opts.skip_failed_passes {
+                if opts.skip_failed_passes && !is_dh {
                     skipped.push((move stg, move e))
                 } else {
                     return .Err(.Lower { stage: move stg, err: move e })
@@ -1791,6 +1859,8 @@ pub fn build_bszp_from_zip(
     if graph.props.sun == .False { flags = flags | BSZP_FLAG_SUN_OFF }
     if graph.props.moon == .False { flags = flags | BSZP_FLAG_MOON_OFF }
     if graph.props.vignette == .False { flags = flags | BSZP_FLAG_VIGNETTE_OFF }
+    if has_dh_terrain { flags = flags | BSZP_FLAG_HAS_DH_TERRAIN }
+    if has_dh_water { flags = flags | BSZP_FLAG_HAS_DH_WATER }
 
     let sun_rot: f32 = if graph.consts.sun_path_rotation != 0.0f32 {
         graph.consts.sun_path_rotation

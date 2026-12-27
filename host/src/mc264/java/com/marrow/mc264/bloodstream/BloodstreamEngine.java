@@ -272,6 +272,11 @@ public final class BloodstreamEngine implements AutoCloseable {
         return !unsupportedDepthFormat && zipWanted && zipReady;
     }
 
+    /** Returns {@code true} when the active {@code BSZP} pack defines {@code dh_terrain} or {@code dh_water}. */
+    public boolean hasZipDhPrograms() {
+        return isZipActive() && zipRunner.hasDhPrograms();
+    }
+
     /** Returns {@code true} when vanilla OIT should be bypassed (Bloodstream active). */
     public boolean shouldSkipVanillaOit() {
         return isActive();
@@ -672,7 +677,7 @@ public final class BloodstreamEngine implements AutoCloseable {
             try {
                 ok = zipRunner.renderFrame(
                     mc, runtime, levelRenderer, levelRenderState, mainTarget,
-                    preparedFrame, fogBuffer, capProj);
+                    preparedFrame, fogBuffer, capProj, lodRenderer);
             } finally {
                 if (ok) {
                     if (packChanged) {

@@ -411,6 +411,8 @@ pub fn gbuffer_vertex_layout_for_stage(stage: str) -> GbufferVertexLayout {
     } else if compat_bytes_eq(raw, "gbuffers_damagedblock")
         || compat_bytes_eq(raw, "gbuffers_beaconbeam")
         || compat_bytes_eq(raw, "gbuffers_text")
+        || compat_bytes_eq(raw, "dh_terrain")
+        || compat_bytes_eq(raw, "dh_water")
     {
         .PositionColorTexLightmap
     } else if compat_bytes_eq(raw, "shadow_entities")
@@ -2089,8 +2091,10 @@ priv fn compat_is_extern_pp_macro(id: [u8]) -> bool {
         || starts_at(id, 0u64, "GL_")
         || starts_at(id, 0u64, "MC_")
         || starts_at(id, 0u64, "IRIS_FEATURE_")
+        || starts_at(id, 0u64, "DH_BLOCK_")
         || starts_at(id, 0u64, "marrow_")
         || compat_bytes_eq(id, "IS_IRIS")
+        || compat_bytes_eq(id, "DISTANT_HORIZONS")
         || compat_bytes_eq(id, "texelFetch2D")
         || compat_bytes_eq(id, "true")
         || compat_bytes_eq(id, "false")
@@ -2102,8 +2106,10 @@ priv fn compat_is_post_inject_pp_macro(id: [u8]) -> bool {
     starts_at(id, 0u64, "__")
         || starts_at(id, 0u64, "GL_")
         || starts_at(id, 0u64, "MC_")
+        || starts_at(id, 0u64, "DH_BLOCK_")
         || starts_at(id, 0u64, "marrow_")
         || compat_bytes_eq(id, "IS_IRIS")
+        || compat_bytes_eq(id, "DISTANT_HORIZONS")
         || compat_bytes_eq(id, "texelFetch2D")
 }
 

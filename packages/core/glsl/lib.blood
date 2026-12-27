@@ -103,6 +103,16 @@ pub enum GlslErr {
         /// Reason why the conditional expression could not be evaluated.
         reason: str,
     },
+    /// A declared shader program is incomplete or uses an unsupported stage file (for example
+    /// `dh_terrain.vsh` without `dh_terrain.fsh`, an empty source, or a `.gsh` geometry shader).
+    InvalidProgram {
+        /// Canonical stage name (for example `"dh_terrain"` or `"dh_water"`).
+        stage: str,
+        /// Canonical path of the offending or present stage file.
+        file: str,
+        /// Human-readable reason why the program was rejected.
+        reason: str,
+    },
 }
 
 /// Action applied to a shaderpack option macro or `const` directive.

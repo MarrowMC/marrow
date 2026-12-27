@@ -11046,8 +11046,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return vanilla;
         }
         com.marrow.mc264.bloodstream.BloodstreamEngine bs = ad.bloodstream;
-        boolean bszp = bs != null && bs.isZipActive();
-        return at.applyDepthFar(vanilla, bszp);
+        boolean bszpBlocksFar = bs != null && bs.isZipActive() && !bs.hasZipDhPrograms();
+        return at.applyDepthFar(vanilla, bszpBlocksFar);
     }
 
     /** Head hook on {@code FogRenderer.updateBuffer(FogData)} for {@code Gpu.atmosphere_info}, fog, and clouds. */

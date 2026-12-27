@@ -7,15 +7,47 @@ namespace glsl
 //   `CHUNK_DATA_INSTANCED` vertex inputs (`location = 0..2`).
 // - `FullscreenQuad`: replaces all VS `in` attributes with a vertex-less 3-vertex `[0, 1]`
 //   oversized triangle `(0, 0), (2, 0), (0, 2)` indexed by `gl_VertexIndex` (zero VBO).
+// - `LodVertex16`: unpacks Marrow's persistent 16-byte `LodVertex16` vertex stream (slot 0,
+//   `location = 0`, `uvec4`) and 32-byte per-region instance stream (slot 1, `location = 1..2`,
+//   `vec4` + `uvec4`) for optional `dh_terrain` and `dh_water` programs, and wraps the fragment
+//   entry point with 4x4 Bayer fade dithering and `MRS2` compiled-section seam-mask discard.
 
 /// Strict `RenderPassLayout.MAX_COLOR_ATTACHMENTS` limit enforced by MC 26.4.1 Renderpearl.
 pub const VK_RENDERPEARL_MAX_COLOR_ATTACHMENTS: u32 = 4u32
+
+/// Maximum `set = 0` descriptor bindings accepted by `BSZP` v1 host decoders.
+pub const VK_BSZP_MAX_TOTAL_BINDINGS: u32 = 128u32
 
 /// Texel buffer uniform name emitted for `.TerrainPull264` (`RGBA32_UINT`, `TEXEL_BUFFER`).
 pub const VK_TERRAIN_VBUF_NAME: str = "marrow_TerrainVertexBuffer"
 
 /// Atlas block-ID LUT sampler name emitted for `.TerrainPull264` (`RGBA8_UNORM`, nearest/clamp).
 pub const VK_BLOCK_ID_LUT_NAME: str = "marrow_BlockIdLut"
+
+/// Compiled-section `MRS2` seam-mask sampler name emitted for `.LodVertex16` (`RGBA8_UNORM`, nearest/clamp).
+pub const VK_LOD_SEAM_MASK_NAME: str = "marrow_LodSeamMask"
+
+/// Seeds `DISTANT_HORIZONS` and standard `DH_BLOCK_*` material ID macros (`0..=15`) into `env`
+/// without overwriting caller-supplied definitions.
+pub fn seed_dh_macros(mut env: Map<str, str>) {
+    seed_macro_if_absent(mut env, "DISTANT_HORIZONS", "1")
+    seed_macro_if_absent(mut env, "DH_BLOCK_UNKNOWN", "0")
+    seed_macro_if_absent(mut env, "DH_BLOCK_LEAVES", "1")
+    seed_macro_if_absent(mut env, "DH_BLOCK_STONE", "2")
+    seed_macro_if_absent(mut env, "DH_BLOCK_WOOD", "3")
+    seed_macro_if_absent(mut env, "DH_BLOCK_METAL", "4")
+    seed_macro_if_absent(mut env, "DH_BLOCK_DIRT", "5")
+    seed_macro_if_absent(mut env, "DH_BLOCK_LAVA", "6")
+    seed_macro_if_absent(mut env, "DH_BLOCK_DEEPSLATE", "7")
+    seed_macro_if_absent(mut env, "DH_BLOCK_SNOW", "8")
+    seed_macro_if_absent(mut env, "DH_BLOCK_SAND", "9")
+    seed_macro_if_absent(mut env, "DH_BLOCK_TERRACOTTA", "10")
+    seed_macro_if_absent(mut env, "DH_BLOCK_NETHER_STONE", "11")
+    seed_macro_if_absent(mut env, "DH_BLOCK_WATER", "12")
+    seed_macro_if_absent(mut env, "DH_BLOCK_GRASS", "13")
+    seed_macro_if_absent(mut env, "DH_BLOCK_AIR", "14")
+    seed_macro_if_absent(mut env, "DH_BLOCK_ILLUMINATED", "15")
+}
 
 /// `RGBA32_UINT` texels per packed terrain face (`32 B / 16 B = 2`).
 pub const VK_TERRAIN_PER_FACE_INCREMENT: u32 = 2u32
@@ -37,12 +69,19 @@ pub enum VkVertexInputMode {
     /// Replace all vertex `in` attributes with a vertex-less 3-vertex fullscreen triangle
     /// `(0, 0), (2, 0), (0, 2)` derived from `gl_VertexIndex` (zero vertex inputs).
     FullscreenQuad,
+    /// Replace all vertex `in` attributes with Marrow's `LodVertex16` + 32-byte per-region instance
+    /// inputs (`location = 0..2`) for optional `dh_terrain` and `dh_water` programs, and wrap the
+    /// fragment stage with 4x4 Bayer fade dithering and `MRS2` seam-mask discard.
+    LodVertex16,
 }
 
 /// Returns the canonical `VkVertexInputMode` for a shaderpack `stage` and `kind`.
 pub fn VkVertexInputMode.for_stage(stage: str, kind: PassKind) -> VkVertexInputMode {
     if kind != .Shadow && kind != .Gbuffers {
         return .FullscreenQuad
+    }
+    if kind == .Gbuffers && is_dh_stage(stage) {
+        return .LodVertex16
     }
     if stage == "gbuffers_terrain"
         || stage == "gbuffers_terrain_solid"
@@ -61,12 +100,13 @@ pub fn VkVertexInputMode.for_stage(stage: str, kind: PassKind) -> VkVertexInputM
     }
 }
 
-/// Returns the wire tag (`0` = Standard, `1` = TerrainPull264, `2` = FullscreenQuad).
+/// Returns the wire tag (`0` = Standard, `1` = TerrainPull264, `2` = FullscreenQuad, `3` = LodVertex16).
 pub fn VkVertexInputMode.tag(mode: VkVertexInputMode) -> u8 {
     match mode {
         .Standard => 0u8,
         .TerrainPull264 => 1u8,
         .FullscreenQuad => 2u8,
+        .LodVertex16 => 3u8,
     }
 }
 
@@ -75,6 +115,7 @@ pub fn VkVertexInputMode.from_tag(tag: u8) -> Option<VkVertexInputMode> {
     if tag == 0u8 { .Some(.Standard) }
     else if tag == 1u8 { .Some(.TerrainPull264) }
     else if tag == 2u8 { .Some(.FullscreenQuad) }
+    else if tag == 3u8 { .Some(.LodVertex16) }
     else { .None }
 }
 
@@ -581,5 +622,624 @@ priv fn vk_push_fullscreen_pull_fn(mut out: std.bytes.Bytes, attrs: [VkRawIo]) {
         }
         i += 1u64
     }
+    out.push_str("}\n")
+}
+
+// ============================================================================
+// `LodVertex16` synthesis & validation for optional `dh_terrain` / `dh_water`
+// ============================================================================
+
+@derive(Copy, Eq)
+priv enum VkLodAttrRole {
+    Position,
+    Color,
+    Uv0,
+    Lightmap,
+    Normal,
+    Tangent,
+    DhMaterialId,
+    McEntity,
+    MidTexCoord,
+    MidBlock,
+    FogCoord,
+    LodAo,
+    LodEmissive,
+    LodMatKind,
+    LodFlags,
+    LodLevel,
+    LodFade,
+    LodInstFlags,
+    RawVert,
+    RawOriginScaleXz,
+    RawInstParam,
+    StrippableUnused,
+    Unsupported,
+}
+
+@derive(Copy, Eq)
+priv struct VkLodPullNeeds {
+    priv need_color: bool,
+    priv need_lightmap: bool,
+    priv need_tangent: bool,
+    priv need_ao: bool,
+    priv need_emit_u: bool,
+    priv need_emit_f: bool,
+    priv need_mat_kind: bool,
+    priv need_vflags: bool,
+    priv need_level: bool,
+    priv need_dh_mat: bool,
+}
+
+priv fn vk_classify_lod_attr(name: str) -> VkLodAttrRole {
+    if name == "aPosition" || name == "vaPosition" || name == "marrow_Vertex"
+        || name == "Position" || name == "gl_Vertex"
+    {
+        .Position
+    } else if name == "aColor" || name == "vaColor" || name == "marrow_Color"
+        || name == "Color" || name == "gl_Color"
+    {
+        .Color
+    } else if name == "aUv" || name == "vaUV0" || name == "marrow_MultiTexCoord0"
+        || name == "UV0" || name == "gl_MultiTexCoord0"
+    {
+        .Uv0
+    } else if name == "aLightmap" || name == "vaUV2" || name == "marrow_MultiTexCoord1"
+        || name == "UV2" || name == "gl_MultiTexCoord1"
+        || name == "marrow_MultiTexCoord2" || name == "gl_MultiTexCoord2"
+    {
+        .Lightmap
+    } else if name == "aNormal" || name == "vaNormal" || name == "marrow_Normal"
+        || name == "Normal" || name == "gl_Normal"
+    {
+        .Normal
+    } else if name == "at_tangent" {
+        .Tangent
+    } else if name == "dhMaterialId" {
+        .DhMaterialId
+    } else if name == "mc_Entity" {
+        .McEntity
+    } else if name == "mc_midTexCoord" {
+        .MidTexCoord
+    } else if name == "at_midBlock" {
+        .MidBlock
+    } else if name == "aFogCoord" || name == "gl_FogCoord" {
+        .FogCoord
+    } else if name == "marrow_LodAo" {
+        .LodAo
+    } else if name == "marrow_LodEmissive" {
+        .LodEmissive
+    } else if name == "marrow_LodMatKind" {
+        .LodMatKind
+    } else if name == "marrow_LodFlags" {
+        .LodFlags
+    } else if name == "marrow_LodLevel" {
+        .LodLevel
+    } else if name == "marrow_LodFade" {
+        .LodFade
+    } else if name == "marrow_LodInstFlags" {
+        .LodInstFlags
+    } else if name == "inVert" {
+        .RawVert
+    } else if name == "inOriginScaleXz" {
+        .RawOriginScaleXz
+    } else if name == "inInstParam" {
+        .RawInstParam
+    } else if name == "aOverlay" || name == "vaUV1" || name == "UV1"
+        || name == "at_velocity" || name == "blockEntityId"
+        || name == "entityId" || name == "currentRenderedItemId"
+    {
+        .StrippableUnused
+    } else {
+        .Unsupported
+    }
+}
+
+priv fn vk_lod_attr_expr(role: VkLodAttrRole, ty: str) -> Option<str> {
+    match role {
+        .Position => {
+            if ty == "vec3" { .Some("lod_pos") }
+            else if ty == "vec4" { .Some("vec4(lod_pos, 1.0)") }
+            else if ty == "vec2" { .Some("lod_pos.xy") }
+            else { .None }
+        },
+        .Color => {
+            if ty == "vec4" { .Some("lod_col") }
+            else if ty == "vec3" { .Some("lod_col.rgb") }
+            else if ty == "vec2" { .Some("lod_col.rg") }
+            else if ty == "float" { .Some("lod_col.r") }
+            else { .None }
+        },
+        .Uv0 | .MidTexCoord => {
+            if ty == "vec2" { .Some("vec2(0.0)") }
+            else if ty == "vec3" { .Some("vec3(0.0)") }
+            else if ty == "vec4" { .Some("vec4(0.0, 0.0, 0.0, 1.0)") }
+            else { .None }
+        },
+        .Lightmap => {
+            if ty == "ivec2" { .Some("lod_lm") }
+            else if ty == "uvec2" { .Some("uvec2(lod_lm)") }
+            else if ty == "ivec3" { .Some("ivec3(lod_lm, 0)") }
+            else if ty == "ivec4" { .Some("ivec4(lod_lm, 0, 1)") }
+            else if ty == "vec2" { .Some("vec2(lod_lm)") }
+            else if ty == "vec3" { .Some("vec3(vec2(lod_lm), 0.0)") }
+            else if ty == "vec4" { .Some("vec4(vec2(lod_lm), 0.0, 1.0)") }
+            else { .None }
+        },
+        .Normal => {
+            if ty == "vec3" { .Some("lod_n") }
+            else if ty == "vec4" { .Some("vec4(lod_n, 0.0)") }
+            else { .None }
+        },
+        .Tangent => {
+            if ty == "vec4" { .Some("lod_tang") }
+            else if ty == "vec3" { .Some("lod_tang.xyz") }
+            else { .None }
+        },
+        .DhMaterialId => {
+            if ty == "int" { .Some("lod_dh_mat") }
+            else if ty == "uint" { .Some("uint(lod_dh_mat)") }
+            else if ty == "float" { .Some("float(lod_dh_mat)") }
+            else { .None }
+        },
+        .McEntity => {
+            if ty == "vec4" { .Some("vec4(float(lod_dh_mat), float(lod_mat_kind), 0.0, 0.0)") }
+            else if ty == "vec3" { .Some("vec3(float(lod_dh_mat), float(lod_mat_kind), 0.0)") }
+            else if ty == "vec2" { .Some("vec2(float(lod_dh_mat), float(lod_mat_kind))") }
+            else if ty == "float" { .Some("float(lod_dh_mat)") }
+            else if ty == "int" { .Some("lod_dh_mat") }
+            else if ty == "ivec2" { .Some("ivec2(lod_dh_mat, int(lod_mat_kind))") }
+            else if ty == "ivec3" { .Some("ivec3(lod_dh_mat, int(lod_mat_kind), 0)") }
+            else if ty == "ivec4" { .Some("ivec4(lod_dh_mat, int(lod_mat_kind), 0, 0)") }
+            else { .None }
+        },
+        .MidBlock => {
+            if ty == "vec3" { .Some("vec3(0.0)") }
+            else if ty == "vec4" { .Some("vec4(0.0, 0.0, 0.0, float(lod_emit_u))") }
+            else if ty == "ivec3" { .Some("ivec3(0)") }
+            else if ty == "ivec4" { .Some("ivec4(0, 0, 0, int(lod_emit_u))") }
+            else { .None }
+        },
+        .FogCoord => {
+            if ty == "float" { .Some("length(lod_pos)") } else { .None }
+        },
+        .LodAo => {
+            if ty == "float" { .Some("lod_ao") } else { .None }
+        },
+        .LodEmissive => {
+            if ty == "float" { .Some("lod_emit") } else { .None }
+        },
+        .LodMatKind => {
+            if ty == "uint" { .Some("lod_mat_kind") }
+            else if ty == "int" { .Some("int(lod_mat_kind)") }
+            else if ty == "float" { .Some("float(lod_mat_kind)") }
+            else { .None }
+        },
+        .LodFlags => {
+            if ty == "uint" { .Some("lod_vflags") }
+            else if ty == "int" { .Some("int(lod_vflags)") }
+            else { .None }
+        },
+        .LodLevel => {
+            if ty == "float" { .Some("lod_level") }
+            else if ty == "int" { .Some("int(lod_level + 0.5)") }
+            else if ty == "uint" { .Some("uint(max(lod_level, 0.0) + 0.5)") }
+            else { .None }
+        },
+        .LodFade => {
+            if ty == "float" { .Some("lod_fade") } else { .None }
+        },
+        .LodInstFlags => {
+            if ty == "uint" { .Some("lod_inst_flags") }
+            else if ty == "int" { .Some("int(lod_inst_flags)") }
+            else { .None }
+        },
+        .RawVert => {
+            if ty == "uvec4" { .Some("marrow_LodVert") } else { .None }
+        },
+        .RawOriginScaleXz => {
+            if ty == "vec4" { .Some("marrow_LodOriginScaleXz") } else { .None }
+        },
+        .RawInstParam => {
+            if ty == "uvec4" { .Some("marrow_LodInstParam") } else { .None }
+        },
+        .StrippableUnused | .Unsupported => .None,
+    }
+}
+
+priv fn vk_validate_lod_vs_attr(item: VkRawIo, is_referenced: bool, keep_unused: bool) -> Result<bool, VkLowerError> {
+    if item.is_array {
+        return .Err(vk_err(
+            .UnsupportedVertexInput,
+            .Vertex,
+            item.line,
+            item.name,
+            "array vertex input '${item.name}' is not supported in LodVertex16 distant-terrain stages",
+        ))
+    }
+    let role: VkLodAttrRole = vk_classify_lod_attr(item.name)
+    if role == .Unsupported {
+        return .Err(vk_err(
+            .UnsupportedVertexInput,
+            .Vertex,
+            item.line,
+            item.name,
+            "unsupported vertex input '${item.name}' (${item.type_name}) in LodVertex16 distant-terrain stage",
+        ))
+    }
+    if role == .StrippableUnused {
+        if is_referenced {
+            return .Err(vk_err(
+                .UnsupportedVertexInput,
+                .Vertex,
+                item.line,
+                item.name,
+                "vertex input '${item.name}' is not provided by LodVertex16 distant-terrain geometry",
+            ))
+        }
+        return .Ok(false)
+    }
+    if vk_lod_attr_expr(role, item.type_name) is .None {
+        return .Err(vk_err(
+            .UnsupportedVertexInput,
+            .Vertex,
+            item.line,
+            item.name,
+            "incompatible type '${item.type_name}' for LodVertex16 vertex input '${item.name}'",
+        ))
+    }
+    .Ok(is_referenced || keep_unused)
+}
+
+priv fn vk_inject_stage_uniform(
+    name: str,
+    ty: VkUniformType,
+    type_name: str,
+    default_val: Option<str>,
+    stage: GlslStage,
+    non_uniform_globals: Map<str, bool>,
+    mut merged: Vec<VkMergedUniform>,
+    mut index: Map<str, u64>,
+    mut stage_uniform_names: Map<str, bool>,
+) -> Result<(), VkLowerError> {
+    if !stage_uniform_names.contains_str(name) && non_uniform_globals.contains_str(name) {
+        return .Err(vk_err(
+            .UniformTypeMismatch,
+            stage,
+            0u32,
+            name,
+            "reserved LodVertex16 uniform '${name}' conflicts with a non-uniform global declaration",
+        ))
+    }
+    stage_uniform_names.insert(name.clone(), true)
+    let is_vs: bool = stage == .Vertex
+    if index.get_cloned_str(name) is .Some(slot) {
+        if merged[slot].ty != ty || merged[slot].is_array {
+            return .Err(vk_err(
+                .UniformTypeMismatch,
+                stage,
+                0u32,
+                name,
+                "synthesized LodVertex16 uniform '${name}' conflicts with shader declaration (expected ${type_name})",
+            ))
+        }
+        if is_vs { merged[slot].used_in_vertex = true } else { merged[slot].used_in_fragment = true }
+        return .Ok(())
+    }
+    let slot: u64 = merged.len()
+    index.insert(name.clone(), slot)
+    merged.push(VkMergedUniform {
+        name: name.clone(),
+        ty: ty,
+        type_name: type_name.clone(),
+        is_array: false,
+        element_count: 1u32,
+        default_value: vk_clone_opt_str(default_val),
+        is_per_draw: false,
+        used_in_vertex: is_vs,
+        used_in_fragment: !is_vs,
+    })
+    .Ok(())
+}
+
+priv fn vk_validate_lod_uniforms(merged: [VkMergedUniform]) -> Result<(), VkLowerError> {
+    let i: u64 = 0u64
+    while i < merged.len() {
+        let nm: str = merged[i].name
+        let ty: VkUniformType = merged[i].ty
+        let arr: bool = merged[i].is_array
+        let stg: GlslStage = if merged[i].used_in_vertex { .Vertex } else { .Fragment }
+        if nm == "dhNearPlane" || nm == "dhNearClipDistance"
+            || nm == "dhFarPlane" || nm == "dhFarClipDistance"
+        {
+            if arr || ty != .Float {
+                return .Err(vk_err(
+                    .UniformTypeMismatch, stg, 0u32, nm,
+                    "distant-terrain uniform '${nm}' must be declared as scalar float",
+                ))
+            }
+        } else if nm == "dhRenderDistance" {
+            if arr || (ty != .Int && ty != .UInt && ty != .Float) {
+                return .Err(vk_err(
+                    .UniformTypeMismatch, stg, 0u32, nm,
+                    "distant-terrain uniform 'dhRenderDistance' must be declared as int, uint, or float",
+                ))
+            }
+        } else if nm == "dhProjection" || nm == "dhProjectionInverse" || nm == "dhPreviousProjection" {
+            if arr || ty != .Mat4 {
+                return .Err(vk_err(
+                    .UniformTypeMismatch, stg, 0u32, nm,
+                    "distant-terrain uniform '${nm}' must be declared as mat4",
+                ))
+            }
+        } else if nm == "marrow_LodFogParams" || nm == "marrow_LodFogMisc"
+            || nm == "marrow_LodSeamOriginRel" || nm == "marrow_LodSeamParams"
+        {
+            if arr || ty != .Vec4 {
+                return .Err(vk_err(
+                    .UniformTypeMismatch, stg, 0u32, nm,
+                    "distant-terrain uniform '${nm}' must be declared as vec4",
+                ))
+            }
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn vk_validate_and_inject_lod_samplers(
+    mut samplers: Vec<VkSamplerBinding>,
+    mut s_index: Map<str, u64>,
+) -> Result<(), VkLowerError> {
+    let i: u64 = 0u64
+    while i < samplers.len() {
+        let nm: str = samplers[i].name
+        if nm == VK_LOD_SEAM_MASK_NAME || nm == "dhDepthTex0" || nm == "dhDepthTex" || nm == "dhDepthTex1" {
+            if samplers[i].kind != .Sampler2D {
+                let stg: GlslStage = if samplers[i].used_in_vertex { .Vertex } else { .Fragment }
+                return .Err(vk_err(
+                    .SamplerTypeMismatch, stg, 0u32, nm,
+                    "distant-terrain sampler '${nm}' must be declared as sampler2D",
+                ))
+            }
+        }
+        i += 1u64
+    }
+    if s_index.get_cloned_str(VK_LOD_SEAM_MASK_NAME) is .Some(slot) {
+        if samplers[slot].is_shadow {
+            return .Err(vk_err(
+                .SamplerTypeMismatch, .Fragment, 0u32, VK_LOD_SEAM_MASK_NAME,
+                "distant-terrain sampler '${VK_LOD_SEAM_MASK_NAME}' cannot be sampler2DShadow",
+            ))
+        }
+        samplers[slot].used_in_fragment = true
+    } else {
+        let slot: u64 = samplers.len()
+        s_index.insert(VK_LOD_SEAM_MASK_NAME.clone(), slot)
+        samplers.push(VkSamplerBinding {
+            name: VK_LOD_SEAM_MASK_NAME.clone(),
+            binding: 0u32,
+            kind: .Sampler2D,
+            is_shadow: false,
+            used_in_vertex: false,
+            used_in_fragment: true,
+        })
+    }
+    .Ok(())
+}
+
+priv fn vk_lod_v16_inputs() -> Vec<VkInterfaceVar> {
+    let out: Vec<VkInterfaceVar> = Vec.with_capacity<VkInterfaceVar>(3u64)
+    out.push(VkInterfaceVar {
+        name: "marrow_LodVert",
+        location: 0u32,
+        slots: 1u32,
+        type_name: "uvec4",
+        is_array: false,
+        element_count: 1u32,
+    })
+    out.push(VkInterfaceVar {
+        name: "marrow_LodOriginScaleXz",
+        location: 1u32,
+        slots: 1u32,
+        type_name: "vec4",
+        is_array: false,
+        element_count: 1u32,
+    })
+    out.push(VkInterfaceVar {
+        name: "marrow_LodInstParam",
+        location: 2u32,
+        slots: 1u32,
+        type_name: "uvec4",
+        is_array: false,
+        element_count: 1u32,
+    })
+    out
+}
+
+priv fn vk_compute_lod_needs(attrs: [VkRawIo], synth_dh_mat: bool, old_lighting: bool) -> VkLodPullNeeds {
+    let n: VkLodPullNeeds = VkLodPullNeeds {
+        need_color: false,
+        need_lightmap: false,
+        need_tangent: false,
+        need_ao: false,
+        need_emit_u: false,
+        need_emit_f: false,
+        need_mat_kind: false,
+        need_vflags: false,
+        need_level: false,
+        need_dh_mat: synth_dh_mat,
+    }
+    let i: u64 = 0u64
+    while i < attrs.len() {
+        let role: VkLodAttrRole = vk_classify_lod_attr(attrs[i].name)
+        match role {
+            .Color => {
+                n.need_color = true
+                n.need_ao = true
+                if old_lighting { n.need_vflags = true }
+            },
+            .Lightmap => { n.need_lightmap = true },
+            .Tangent => { n.need_tangent = true },
+            .DhMaterialId => { n.need_dh_mat = true },
+            .McEntity => {
+                n.need_dh_mat = true
+                n.need_mat_kind = true
+            },
+            .MidBlock => {
+                if attrs[i].type_name == "vec4" || attrs[i].type_name == "ivec4" {
+                    n.need_emit_u = true
+                }
+            },
+            .LodAo => { n.need_ao = true },
+            .LodEmissive => {
+                n.need_emit_u = true
+                n.need_emit_f = true
+            },
+            .LodMatKind => { n.need_mat_kind = true },
+            .LodFlags => { n.need_vflags = true },
+            .LodLevel => { n.need_level = true },
+            _ => (),
+        }
+        i += 1u64
+    }
+    if n.need_dh_mat {
+        n.need_mat_kind = true
+        n.need_emit_u = true
+    }
+    n
+}
+
+priv fn vk_push_lod_pull_fn(
+    mut out: std.bytes.Bytes,
+    attrs: [VkRawIo],
+    synth_dh_mat: bool,
+    old_lighting: bool,
+    separate_ao: bool,
+) {
+    let needs: VkLodPullNeeds = vk_compute_lod_needs(attrs, synth_dh_mat, old_lighting)
+    out.push_str("float marrow_lod_snorm8(uint byteVal) {\n")
+    out.push_str("    int s = int(byteVal & 0xFFu);\n")
+    out.push_str("    if (s >= 128) { s -= 256; }\n")
+    out.push_str("    return clamp(float(s) * (1.0 / 127.0), -1.0, 1.0);\n")
+    out.push_str("}\n")
+    out.push_str("vec3 marrow_lod_oct_decode(vec2 e) {\n")
+    out.push_str("    vec3 v = vec3(e.xy, 1.0 - abs(e.x) - abs(e.y));\n")
+    out.push_str("    if (v.z < 0.0) {\n")
+    out.push_str("        vec2 s = vec2(v.x >= 0.0 ? 1.0 : -1.0, v.y >= 0.0 ? 1.0 : -1.0);\n")
+    out.push_str("        v.xy = (1.0 - abs(v.yx)) * s;\n")
+    out.push_str("    }\n")
+    out.push_str("    float lenSq = dot(v, v);\n")
+    out.push_str("    return lenSq > 0.0 ? (v * inversesqrt(lenSq)) : vec3(0.0, 1.0, 0.0);\n")
+    out.push_str("}\n")
+    if needs.need_dh_mat {
+        out.push_str("int marrow_lod_dh_material(uint mk, uint emit_u) {\n")
+        out.push_str("    if (mk == 1u) return 1;\n")
+        out.push_str("    if (mk == 2u) return 12;\n")
+        out.push_str("    if (mk == 4u) return 6;\n")
+        out.push_str("    if (mk == 5u) return 8;\n")
+        out.push_str("    if (mk == 6u) return 2;\n")
+        out.push_str("    if (mk == 0u && emit_u > 0u) return 15;\n")
+        out.push_str("    return 0;\n")
+        out.push_str("}\n")
+    }
+    out.push_str("void marrow_pull_lod_vertex() {\n")
+    out.push_str("    float lod_lx = float(marrow_LodVert.x & 0xFFFFu);\n")
+    out.push_str("    float lod_ly = float((marrow_LodVert.x >> 16u) & 0xFFFFu);\n")
+    out.push_str("    float lod_lz = float(marrow_LodVert.y & 0xFFFFu);\n")
+    out.push_str("    float lod_sxz = marrow_LodOriginScaleXz.w;\n")
+    out.push_str("    float lod_sy = uintBitsToFloat(marrow_LodInstParam.x);\n")
+    out.push_str("    float lod_fade = clamp(uintBitsToFloat(marrow_LodInstParam.z), 0.0, 1.0);\n")
+    out.push_str("    uint lod_inst_flags = marrow_LodInstParam.w & 0xFFu;\n")
+    out.push_str("    vec3 lod_pos = marrow_LodOriginScaleXz.xyz + vec3(lod_lx * lod_sxz, lod_ly * lod_sy, lod_lz * lod_sxz);\n")
+    out.push_str("    vec3 lod_n = marrow_lod_oct_decode(vec2(marrow_lod_snorm8(marrow_LodVert.y >> 16u), marrow_lod_snorm8(marrow_LodVert.y >> 24u)));\n")
+    out.push_str("    marrow_LodSeamRel = lod_pos - lod_n * 0.005;\n")
+    out.push_str("    marrow_LodFadeFlags = uvec2(floatBitsToUint(lod_fade), lod_inst_flags);\n")
+    if needs.need_level {
+        out.push_str("    float lod_level = uintBitsToFloat(marrow_LodInstParam.y);\n")
+    }
+    if needs.need_lightmap {
+        out.push_str("    ivec2 lod_lm = ivec2(int(marrow_LodVert.w & 0xFu) * 16, int((marrow_LodVert.w >> 4u) & 0xFu) * 16);\n")
+    }
+    if needs.need_ao {
+        out.push_str("    float lod_ao = float((marrow_LodVert.w >> 8u) & 0xFFu) * (1.0 / 255.0);\n")
+    }
+    if needs.need_emit_u {
+        out.push_str("    uint lod_emit_u = (marrow_LodVert.w >> 16u) & 0xFu;\n")
+    }
+    if needs.need_emit_f {
+        out.push_str("    float lod_emit = float(lod_emit_u) * (1.0 / 15.0);\n")
+    }
+    if needs.need_mat_kind {
+        out.push_str("    uint lod_mat_kind = (marrow_LodVert.w >> 20u) & 0xFu;\n")
+    }
+    if needs.need_vflags {
+        out.push_str("    uint lod_vflags = (marrow_LodVert.w >> 24u) & 0xFFu;\n")
+    }
+    if needs.need_dh_mat {
+        out.push_str("    int lod_dh_mat = marrow_lod_dh_material(lod_mat_kind, lod_emit_u);\n")
+    }
+    if needs.need_tangent {
+        out.push_str("    vec3 lod_up = abs(lod_n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);\n")
+        out.push_str("    vec4 lod_tang = vec4(normalize(cross(lod_up, lod_n)), -1.0);\n")
+    }
+    if needs.need_color {
+        out.push_str("    vec4 lod_rgba = vec4(float(marrow_LodVert.z & 0xFFu), float((marrow_LodVert.z >> 8u) & 0xFFu), float((marrow_LodVert.z >> 16u) & 0xFFu), float((marrow_LodVert.z >> 24u) & 0xFFu)) * (1.0 / 255.0);\n")
+        if old_lighting {
+            out.push_str("    float lod_shade = 1.0;\n")
+            out.push_str("    if ((lod_vflags & 1u) == 0u) {\n")
+            out.push_str("        vec3 lod_n2 = lod_n * lod_n;\n")
+            out.push_str("        float lod_ys = lod_n.y >= 0.0 ? marrow_Cardinal.y : marrow_Cardinal.x;\n")
+            out.push_str("        lod_shade = lod_n2.y * lod_ys + lod_n2.z * marrow_Cardinal.z + lod_n2.x * marrow_Cardinal.w;\n")
+            out.push_str("    }\n")
+        } else {
+            out.push_str("    float lod_shade = 1.0;\n")
+        }
+        if separate_ao {
+            out.push_str("    vec4 lod_col = vec4(lod_rgba.rgb * lod_shade, lod_rgba.a * lod_ao);\n")
+        } else {
+            out.push_str("    vec4 lod_col = vec4(lod_rgba.rgb * (lod_shade * lod_ao), lod_rgba.a);\n")
+        }
+    }
+    if synth_dh_mat {
+        out.push_str("    dhMaterialId = lod_dh_mat;\n")
+    }
+    let i: u64 = 0u64
+    while i < attrs.len() {
+        let role: VkLodAttrRole = vk_classify_lod_attr(attrs[i].name)
+        if vk_lod_attr_expr(role, attrs[i].type_name) is .Some(expr) {
+            out.push_str("    ${attrs[i].name} = ${expr};\n")
+        }
+        i += 1u64
+    }
+    out.push_str("}\n")
+}
+
+priv fn vk_push_lod_fs_helpers(mut out: std.bytes.Bytes) {
+    out.push_str("float marrow_lod_bayer4x4(ivec2 p) {\n")
+    out.push_str("    int idx = ((p.y & 3) << 2) | (p.x & 3);\n")
+    out.push_str("    const int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);\n")
+    out.push_str("    return (float(m[idx]) + 0.5) * (1.0 / 16.0);\n")
+    out.push_str("}\n")
+    out.push_str("bool marrow_lod_is_seam_masked(vec3 seamRel) {\n")
+    out.push_str("    if (marrow_LodSeamOriginRel.w < 0.5) { return false; }\n")
+    out.push_str("    vec3 p = seamRel + marrow_LodSeamOriginRel.xyz;\n")
+    out.push_str("    ivec3 sec = ivec3(floor(p * (1.0 / 16.0)));\n")
+    out.push_str("    int secCount = int(marrow_LodSeamParams.x + 0.5);\n")
+    out.push_str("    if (sec.x < 0 || sec.x >= 128 || sec.z < 0 || sec.z >= 128 || sec.y < 0 || sec.y >= secCount) { return false; }\n")
+    out.push_str("    int rad = int(marrow_LodSeamParams.y + 0.5);\n")
+    out.push_str("    if (abs(sec.x - 64) > rad || abs(sec.z - 64) > rad) { return false; }\n")
+    out.push_str("    int row = (sec.z << 1) + (sec.y >= 32 ? 1 : 0);\n")
+    out.push_str("    vec4 t = texelFetch(${VK_LOD_SEAM_MASK_NAME}, ivec2(sec.x, row), 0);\n")
+    out.push_str("    uint bitInWord = uint(sec.y & 31);\n")
+    out.push_str("    uint ch = bitInWord >> 3u;\n")
+    out.push_str("    float c = (ch == 0u) ? t.r : ((ch == 1u) ? t.g : ((ch == 2u) ? t.b : t.a));\n")
+    out.push_str("    uint byteVal = uint(clamp(floor(c * 255.0 + 0.5), 0.0, 255.0));\n")
+    out.push_str("    return ((byteVal >> (bitInWord & 7u)) & 1u) != 0u;\n")
+    out.push_str("}\n")
+    out.push_str("bool marrow_lod_should_discard() {\n")
+    out.push_str("    float fade = uintBitsToFloat(marrow_LodFadeFlags.x);\n")
+    out.push_str("    if (fade < 0.999 && fade <= marrow_lod_bayer4x4(ivec2(gl_FragCoord.xy))) { return true; }\n")
+    out.push_str("    if ((marrow_LodFadeFlags.y & 2u) != 0u && marrow_lod_is_seam_masked(marrow_LodSeamRel)) { return true; }\n")
+    out.push_str("    return false;\n")
     out.push_str("}\n")
 }

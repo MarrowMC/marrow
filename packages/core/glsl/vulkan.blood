@@ -263,6 +263,9 @@ pub enum VkLowerErrorKind {
     UnsupportedType,
     /// An active interface variable uses a struct, 64-bit type, or non-zero `component` decoration.
     UnsupportedVarying,
+    /// A vertex `in` attribute is unsupported, array-typed, or has an incompatible type for the
+    /// active synthesized vertex-input mode (for example `.LodVertex16`).
+    UnsupportedVertexInput,
     /// A uniform is declared with incompatible types or array dimensions across declarations or stages.
     UniformTypeMismatch,
     /// A sampler is declared with incompatible base kinds across declarations or stages.
@@ -306,11 +309,11 @@ pub struct VkLowerOpts {
     pub remap_gl_z_to_zero_one: bool,
     /// Placement strategy for per-draw uniforms.
     pub draw_uniform_mode: VkDrawUniformMode,
-    /// Vertex-input lowering mode (`.Standard`, `.TerrainPull264`, or `.FullscreenQuad`).
+    /// Vertex-input lowering mode (`.Standard`, `.TerrainPull264`, `.FullscreenQuad`, or `.LodVertex16`).
     pub vertex_input_mode: VkVertexInputMode,
-    /// Keep vanilla cardinal face shading baked into vertex brightness in `.TerrainPull264` when `true`.
+    /// Keep vanilla cardinal face shading baked into vertex brightness in `.TerrainPull264` and `.LodVertex16` when `true`.
     pub old_lighting: bool,
-    /// Store ambient occlusion in vertex color alpha (`vec4(tint.rgb, ao)`) in `.TerrainPull264` when `true`.
+    /// Store ambient occlusion in vertex color alpha in `.TerrainPull264` and `.LodVertex16` when `true`.
     pub separate_ao: bool,
     /// Maximum permitted fragment color attachment count (locations `0..max_color_attachments`).
     pub max_color_attachments: u32,
@@ -1152,6 +1155,9 @@ priv fn vk_build_seed_env(opts: VkLowerOpts, caller_env: Map<str, str>) -> Map<s
     cfg.normal_map = opts.pbr.normal_map
     cfg.specular_map = opts.pbr.specular_map
     seed_builtin_macros(mut env, cfg)
+    if opts.vertex_input_mode == .LodVertex16 {
+        seed_dh_macros(mut env)
+    }
     seed_macro_if_absent(mut env, "__VERSION__", "450")
     seed_macro_if_absent(mut env, "VULKAN", "100")
     env
@@ -4015,6 +4021,19 @@ pub fn lower_program_vulkan450_with_env(
         if vk_inject_terrain_uniform("marrow_Cardinal", .Vec4, "vec4", .Some("vec4(0.5, 1.0, 0.8, 0.6)"), mut merged_u, mut u_index, mut vs.uniform_names) is .Err(e) {
             return .Err(move e)
         }
+    } else if opts.vertex_input_mode == .LodVertex16 {
+        if vk_validate_lod_uniforms(merged_u.view_of()) is .Err(e) {
+            return .Err(move e)
+        }
+        if vk_inject_stage_uniform("marrow_Cardinal", .Vec4, "vec4", .Some("vec4(0.5, 1.0, 0.8, 0.6)"), .Vertex, vs.non_uniform_globals, mut merged_u, mut u_index, mut vs.uniform_names) is .Err(e) {
+            return .Err(move e)
+        }
+        if vk_inject_stage_uniform("marrow_LodSeamOriginRel", .Vec4, "vec4", .Some("vec4(0.0)"), .Fragment, fs.non_uniform_globals, mut merged_u, mut u_index, mut fs.uniform_names) is .Err(e) {
+            return .Err(move e)
+        }
+        if vk_inject_stage_uniform("marrow_LodSeamParams", .Vec4, "vec4", .Some("vec4(0.0)"), .Fragment, fs.non_uniform_globals, mut merged_u, mut u_index, mut fs.uniform_names) is .Err(e) {
+            return .Err(move e)
+        }
     }
 
     let frame_raw: Vec<VkMergedUniform> = Vec.new<VkMergedUniform>()
@@ -4157,6 +4176,18 @@ pub fn lower_program_vulkan450_with_env(
         eui += 1u64
     }
 
+    if opts.vertex_input_mode == .LodVertex16 && !extra_ubos.is_empty() {
+        let eu_stage: GlslStage = if extra_ubos[0u64].used_in_vertex { .Vertex } else { .Fragment }
+        let eu_name: str = extra_ubos[0u64].name
+        return .Err(vk_err(
+            .UnsupportedType,
+            eu_stage,
+            0u32,
+            eu_name,
+            "unsupported custom uniform block '${eu_name}' in LodVertex16 distant-terrain stage; declare plain uniforms instead",
+        ))
+    }
+
     let samplers: Vec<VkSamplerBinding> = Vec.new<VkSamplerBinding>()
     let s_index: Map<str, u64> = Map.new<str, u64>()
     if vk_merge_stage_samplers(vs.samplers.view_of(), vs.refs, true, mut samplers, mut s_index) is .Err(e) {
@@ -4165,13 +4196,18 @@ pub fn lower_program_vulkan450_with_env(
     if vk_merge_stage_samplers(fs.samplers.view_of(), fs.refs, false, mut samplers, mut s_index) is .Err(e) {
         return .Err(move e)
     }
+    if opts.vertex_input_mode == .LodVertex16 {
+        if vk_validate_and_inject_lod_samplers(mut samplers, mut s_index) is .Err(e) {
+            return .Err(move e)
+        }
+    }
     let smi: u64 = 0u64
     while smi < samplers.len() {
         samplers[smi].binding = next_binding
         next_binding += 1u32
         smi += 1u64
     }
-    // 6. Resolve vertex inputs (VS `in`) and optional `.TerrainPull264` / `.FullscreenQuad` synthesis.
+    // 6. Resolve vertex inputs (VS `in`) and optional `.TerrainPull264` / `.FullscreenQuad` / `.LodVertex16` synthesis.
     let vs_in_dedup: Vec<VkRawIo> = match vk_dedup_io(vs.inputs.view_of(), .Vertex) {
         .Ok(v) => move v,
         .Err(e) => return .Err(move e),
@@ -4191,6 +4227,7 @@ pub fn lower_program_vulkan450_with_env(
         need_mid_block: false,
         need_lut: false,
     }
+    let synth_dh_mat: bool = false
     let vertex_inputs: Vec<VkInterfaceVar> = Vec.new<VkInterfaceVar>()
     let vi: u64 = 0u64
 
@@ -4243,6 +4280,41 @@ pub fn lower_program_vulkan450_with_env(
             })
             vi += 1u64
         }
+    } else if opts.vertex_input_mode == .LodVertex16 {
+        let has_dh_mat_in: bool = false
+        while vi < vs_in_dedup.len() {
+            if vs_in_dedup[vi].name == "dhMaterialId" {
+                has_dh_mat_in = true
+            }
+            let is_ref: bool = vs.refs.contains_str(vs_in_dedup[vi].name)
+            match vk_validate_lod_vs_attr(vs_in_dedup[vi], is_ref, !opts.strip_unused_vertex_inputs) {
+                .Ok(keep) => {
+                    if keep {
+                        pulled_vs_ins.push(vk_clone_raw_io(vs_in_dedup[vi]))
+                    }
+                },
+                .Err(e) => return .Err(move e),
+            }
+            vi += 1u64
+        }
+        if !has_dh_mat_in && vs.refs.contains_str("dhMaterialId")
+            && !vs.non_uniform_globals.contains_str("dhMaterialId")
+            && !vs.uniform_names.contains_str("dhMaterialId")
+        {
+            let has_dh_mat_out: bool = false
+            let oi: u64 = 0u64
+            while oi < vs.outputs.len() {
+                if vs.outputs[oi].name == "dhMaterialId" {
+                    has_dh_mat_out = true
+                    break
+                }
+                oi += 1u64
+            }
+            if !has_dh_mat_out {
+                synth_dh_mat = true
+            }
+        }
+        vertex_inputs = vk_lod_v16_inputs()
     } else {
         while vi < vs_in_dedup.len() {
             if !opts.strip_unused_vertex_inputs || vs.refs.contains_str(vs_in_dedup[vi].name) {
@@ -4266,6 +4338,15 @@ pub fn lower_program_vulkan450_with_env(
     }
 
     let total_bindings: u32 = next_binding
+    if opts.vertex_input_mode == .LodVertex16 && total_bindings > VK_BSZP_MAX_TOTAL_BINDINGS {
+        return .Err(vk_err(
+            .SyntaxError,
+            .Fragment,
+            0u32,
+            "binding",
+            "LodVertex16 program requires ${total_bindings} descriptor bindings, exceeding BSZP limit ${VK_BSZP_MAX_TOTAL_BINDINGS}",
+        ))
+    }
     let exceeds_metal: bool = total_bindings > VK_METAL_MAX_BINDINGS
 
     // 7. Resolve paired inter-stage varyings (VS `out` <-> FS `in`).
@@ -4404,6 +4485,59 @@ pub fn lower_program_vulkan450_with_env(
         fi += 1u64
     }
 
+    if opts.vertex_input_mode == .LodVertex16 {
+        vi = 0u64
+        while vi < vs_out_dedup.len() {
+            let vn: str = vs_out_dedup[vi].name
+            if vn == "marrow_LodSeamRel" || vn == "marrow_LodFadeFlags" {
+                return .Err(vk_err(
+                    .UnsupportedVarying, .Vertex, vs_out_dedup[vi].line, vn,
+                    "varying '${vn}' is reserved by LodVertex16 seam-mask lowering",
+                ))
+            }
+            vi += 1u64
+        }
+        fi = 0u64
+        while fi < fs_in_dedup.len() {
+            let fnm: str = fs_in_dedup[fi].name
+            if fnm == "marrow_LodSeamRel" || fnm == "marrow_LodFadeFlags" {
+                return .Err(vk_err(
+                    .UnsupportedVarying, .Fragment, fs_in_dedup[fi].line, fnm,
+                    "varying '${fnm}' is reserved by LodVertex16 seam-mask lowering",
+                ))
+            }
+            fi += 1u64
+        }
+        varyings.push(VkVaryingBinding {
+            name: "marrow_LodSeamRel",
+            location: next_var_loc,
+            slots: 1u32,
+            type_name: "vec3",
+            is_array: false,
+            element_count: 1u32,
+            is_flat: false,
+            is_noperspective: false,
+            is_centroid: false,
+            synthesized_in_vertex: true,
+        })
+        varying_invariant.push(false)
+        next_var_loc += 1u32
+        varyings.push(VkVaryingBinding {
+            name: "marrow_LodFadeFlags",
+            location: next_var_loc,
+            slots: 1u32,
+            type_name: "uvec2",
+            is_array: false,
+            element_count: 1u32,
+            is_flat: true,
+            is_noperspective: false,
+            is_centroid: false,
+            synthesized_in_vertex: true,
+        })
+        varying_invariant.push(false)
+        next_var_loc += 1u32
+    }
+
     // VS-only outputs that are still referenced in VS are demoted to plain private globals.
     let demoted_vs_outs: Vec<VkRawIo> = Vec.new<VkRawIo>()
     vi = 0u64
@@ -4526,8 +4660,9 @@ pub fn lower_program_vulkan450_with_env(
     }
 
     let emit_terrain_pull: bool = opts.vertex_input_mode == .TerrainPull264
+    let emit_lod_pull: bool = opts.vertex_input_mode == .LodVertex16
     let emit_fs_pull: bool = opts.vertex_input_mode == .FullscreenQuad && !pulled_vs_ins.is_empty()
-    let wrap_vs_main: bool = opts.remap_gl_z_to_zero_one || need_vs_zero_init || emit_terrain_pull || emit_fs_pull
+    let wrap_vs_main: bool = opts.remap_gl_z_to_zero_one || need_vs_zero_init || emit_terrain_pull || emit_lod_pull || emit_fs_pull
     let user_main_name: str = if !vs.refs.contains_str("marrow_user_main") {
         "marrow_user_main"
     } else {
@@ -4542,11 +4677,20 @@ pub fn lower_program_vulkan450_with_env(
         return .Err(vk_err(.MissingMain, .Vertex, 0u32, "main", "vertex shader is missing a `void main()` definition"))
     }
 
+    let wrap_fs_main: bool = emit_lod_pull
+    let fs_user_main_name: str = if !fs.refs.contains_str("marrow_user_main") {
+        "marrow_user_main"
+    } else {
+        "marrow_user_main_vk450"
+    }
     let fs_shadow_mask: u32 = 0u32
     let fs_renamed_main: bool = false
     let fs_body: std.bytes.Bytes = vk_rewrite_body(
-        fs, .Fragment, fs_edits.view_of(), false, "", mut fs_shadow_mask, mut fs_renamed_main,
+        fs, .Fragment, fs_edits.view_of(), wrap_fs_main, fs_user_main_name, mut fs_shadow_mask, mut fs_renamed_main,
     )
+    if wrap_fs_main && !fs_renamed_main {
+        return .Err(vk_err(.MissingMain, .Fragment, 0u32, "main", "fragment shader is missing a `void main()` definition"))
+    }
 
     // 10. Assemble final vertex shader.
     let vs_out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(vs_body.len() + 1024u64)
@@ -4649,8 +4793,13 @@ pub fn lower_program_vulkan450_with_env(
         vk_push_global_var_decl(mut vs_out, pulled_vs_ins[vi])
         vi += 1u64
     }
+    if synth_dh_mat {
+        vs_out.push_str("int dhMaterialId;\n")
+    }
     if emit_terrain_pull {
         vk_push_terrain_pull_fn(mut vs_out, pulled_vs_ins.view_of(), terrain_needs, opts.old_lighting, opts.separate_ao)
+    } else if emit_lod_pull {
+        vk_push_lod_pull_fn(mut vs_out, pulled_vs_ins.view_of(), synth_dh_mat, opts.old_lighting, opts.separate_ao)
     } else if emit_fs_pull {
         vk_push_fullscreen_pull_fn(mut vs_out, pulled_vs_ins.view_of())
     }
@@ -4686,6 +4835,8 @@ pub fn lower_program_vulkan450_with_env(
         }
         if emit_terrain_pull {
             vs_out.push_str("    marrow_pull_terrain_vertex();\n")
+        } else if emit_lod_pull {
+            vs_out.push_str("    marrow_pull_lod_vertex();\n")
         } else if emit_fs_pull {
             vs_out.push_str("    marrow_pull_fullscreen_vertex();\n")
         }
@@ -4775,11 +4926,25 @@ pub fn lower_program_vulkan450_with_env(
         )
         foi += 1u64
     }
+    if emit_lod_pull {
+        vk_push_lod_fs_helpers(mut fs_out)
+    }
     vk_push_shadow_helpers(mut fs_out, fs_shadow_mask)
     if opts.emit_builtin_defines {
         vk_push_seeded_defines(mut fs_out, seed_env, fs.refs)
     }
     fs_out.push_bytes(fs_body.view_of())
+    if wrap_fs_main {
+        if fs_out.len() > 0u64 && fs_out.byte(fs_out.len() - 1u64) != 10u8 {
+            fs_out.push_byte(10u8)
+        }
+        fs_out.push_str("void main() {\n")
+        fs_out.push_str("    if (marrow_lod_should_discard()) { discard; }\n")
+        fs_out.push_str("    ")
+        fs_out.push_str(fs_user_main_name)
+        fs_out.push_str("();\n")
+        fs_out.push_str("}\n")
+    }
 
     let layout: VkProgramLayout = VkProgramLayout {
         ubo_binding: ubo_binding,

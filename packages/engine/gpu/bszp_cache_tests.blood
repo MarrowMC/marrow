@@ -183,3 +183,73 @@ test "sh_build_or_load_bszp_cached fails closed when a core pass is skipped duri
         }
     }
 }
+
+test "sh_build_or_load_bszp_cached builds valid dh_* packs and fails closed on invalid dh_* shaders" {
+    provide { std.sys.MemFs() } {
+        let base_v: str = "#version 120\nvarying vec2 uv;\nvoid main() { uv = gl_MultiTexCoord0.xy; gl_Position = ftransform(); }\n"
+        let base_f: str = "#version 120\nuniform sampler2D colortex0;\nvarying vec2 uv;\nvoid main() { gl_FragData[0] = texture2D(colortex0, uv); }\n"
+        let dh_v: str = "#version 130\nout vec4 vCol;\nvoid main() { vCol = gl_Color; gl_Position = ftransform(); }\n"
+        let dh_f: str = "#version 130\nin vec4 vCol;\nvoid main() { gl_FragData[0] = vCol; }\n"
+        let bad_dh_v: str = "#version 330 core\nin vec3 nopeAttr;\nvoid main() { gl_Position = vec4(nopeAttr, 1.0); }\n"
+
+        let zw_ok: zip.ZipWriter = zip.ZipWriter.new()
+        let zw_inc: zip.ZipWriter = zip.ZipWriter.new()
+        let zw_bad: zip.ZipWriter = zip.ZipWriter.new()
+        let ok: bool = try {
+            zw_ok.add_file("shaders/gbuffers_terrain.vsh", base_v, false)?
+            zw_ok.add_file("shaders/gbuffers_terrain.fsh", base_f, false)?
+            zw_ok.add_file("shaders/dh_terrain.vsh", dh_v, false)?
+            zw_ok.add_file("shaders/dh_terrain.fsh", dh_f, false)?
+            zw_ok.add_file("shaders/dh_water.vsh", dh_v, false)?
+            zw_ok.add_file("shaders/dh_water.fsh", dh_f, false)?
+            zw_ok.add_file("shaders/final.vsh", base_v, false)?
+            zw_ok.add_file("shaders/final.fsh", base_f, false)?
+
+            zw_inc.add_file("shaders/gbuffers_terrain.vsh", base_v, false)?
+            zw_inc.add_file("shaders/gbuffers_terrain.fsh", base_f, false)?
+            zw_inc.add_file("shaders/dh_terrain.vsh", dh_v, false)?
+
+            zw_bad.add_file("shaders/gbuffers_terrain.vsh", base_v, false)?
+            zw_bad.add_file("shaders/gbuffers_terrain.fsh", base_f, false)?
+            zw_bad.add_file("shaders/dh_water.vsh", bad_dh_v, false)?
+            zw_bad.add_file("shaders/dh_water.fsh", dh_f, false)?
+            true
+        } catch {
+            _ => false,
+        }
+        assert ok
+        let wrote: bool = try {
+            std.sys.Fs.make_dir_all("/game/shaderpacks")?
+            std.sys.Fs.write("/game/shaderpacks/dh_ok.zip", zip.ZipWriter.finish(move zw_ok))?
+            std.sys.Fs.write("/game/shaderpacks/dh_inc.zip", zip.ZipWriter.finish(move zw_inc))?
+            std.sys.Fs.write("/game/shaderpacks/dh_bad.zip", zip.ZipWriter.finish(move zw_bad))?
+            true
+        } catch {
+            _ => false,
+        }
+        assert wrote
+
+        match sh_build_or_load_bszp_cached("/game", "dh-ok", "/game/shaderpacks/dh_ok.zip", 0i32, "") {
+            .Ok(out) => {
+                assert !out.cache_hit
+                assert out.pass_count == 4u32
+                assert out.skipped_count == 0u32
+            },
+            .Err(_) => assert false,
+        }
+        match sh_build_or_load_bszp_cached("/game", "dh-inc", "/game/shaderpacks/dh_inc.zip", 0i32, "") {
+            .Ok(_) => assert false,
+            .Err(msg) => {
+                assert msg.contains("dh_terrain")
+                assert msg.contains(".fsh")
+            },
+        }
+        match sh_build_or_load_bszp_cached("/game", "dh-bad", "/game/shaderpacks/dh_bad.zip", 0i32, "") {
+            .Ok(_) => assert false,
+            .Err(msg) => {
+                assert msg.contains("dh_water")
+                assert msg.contains("nopeAttr")
+            },
+        }
+    }
+}

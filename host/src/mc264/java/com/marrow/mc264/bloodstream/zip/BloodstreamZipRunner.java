@@ -2,6 +2,8 @@ package com.marrow.mc264.bloodstream.zip;
 
 import com.marrow.hostcore.BszpBundle;
 import com.marrow.hostcore.HostCoreRuntime;
+import com.marrow.hostcore.LodBridgeCodec;
+import com.marrow.mc264.Mc264LodRenderer;
 import com.marrow.mc264.RenderpearlTerrainAccel;
 import com.marrow.mc264.RenderpearlWorldBridge;
 import com.marrow.mc264.TerrainShaderAccel;
@@ -124,8 +126,10 @@ public final class BloodstreamZipRunner implements AutoCloseable {
     private static final String U_NAME_BLUT = "bsz_blut";
     private static final String U_NAME_VANILLA_ALBEDO = "Sampler0";
 
-    private static final Identifier SUN_SPRITE = Identifier.withDefaultNamespace("sun");
-    private static final Identifier[] MOON_SPRITES = buildMoonSprites();
+    private static final class CelestialSprites {
+        static final Identifier SUN = Identifier.withDefaultNamespace("sun");
+        static final Identifier[] MOONS = buildMoonSprites();
+    }
 
     private static final DepthStencilState DS_NONE = new DepthStencilState(CompareOp.ALWAYS_PASS, false);
     private static final DepthStencilState DS_DISCARD = new DepthStencilState(CompareOp.NEVER_PASS, false);
@@ -138,6 +142,9 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         new CreateInfo.AttribBinding(0, 0, 0, GpuFormat.RGB32_SINT),
         new CreateInfo.AttribBinding(0, 1, 12, GpuFormat.R32_FLOAT),
         new CreateInfo.AttribBinding(0, 2, 16, GpuFormat.RG32_SINT));
+    private static final List<CreateInfo.VertexBuffer> LOD_VBS = Mc264LodRenderer.lodVertexBuffers();
+    private static final List<CreateInfo.AttribBinding> LOD_ATTRIBS = Mc264LodRenderer.lodAttribBindings();
+    private static final int[] BUILTIN_LOD_DBS = { 0 };
 
     private static final String DISCARD_VERT = """
         #version 450
@@ -198,6 +205,8 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         // Optional cutout (alpha-discard) variant for terrain & shadow.
         CompiledRenderPipeline cutoutPipeline;
         BuiltPipelineSpec cutoutSpec;
+        // Optional unculled variant for LOD_FLAG_DOUBLE_SIDED regions in dh_terrain / dh_water.
+        CompiledRenderPipeline doubleSidedPipeline;
 
         // Per-frame transient slices (populated before opening a RenderPass).
         GpuBufferSlice frameUboSlice;
@@ -237,8 +246,8 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 int si = BloodstreamZipTargets.canonicalShadowcolorIndex(sn);
                 if (si >= 0) sm |= 1 << si;
                 switch (sn) {
-                    case "depthtex0" -> depM |= 1;
-                    case "depthtex1" -> depM |= 2;
+                    case "depthtex0", "dhDepthTex0", "dhDepthTex" -> depM |= 1;
+                    case "depthtex1", "dhDepthTex1" -> depM |= 2;
                     case "depthtex2" -> depM |= 4;
                     case "shadowtex0", "shadow", "watershadow" -> shM |= 1;
                     case "shadowtex1" -> shM |= 2;
@@ -264,6 +273,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         void close() {
             pipeline = closePipe(pipeline);
             cutoutPipeline = closePipe(cutoutPipeline);
+            doubleSidedPipeline = closePipe(doubleSidedPipeline);
             vsByMissingMask = null;
             frameUboSlice = null;
             frameDrawSlice = null;
@@ -401,6 +411,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
     private LoadedPass shadowPass, shadowSolidPass, shadowCutoutPass, shadowWaterPass;
     private LoadedPass skyBasicPass, skyTexturedPass;
     private LoadedPass terrainPass, terrainCutoutPass, waterPass;
+    private LoadedPass dhTerrainPass, dhWaterPass;
     private LoadedPass entitiesPass, entitiesTransPass, blockPass, blockTransPass;
     private LoadedPass texturedPass, basicPass, weatherPass;
     private LoadedPass beaconPass, spiderEyesPass, glintPass, lightningPass;
@@ -434,7 +445,10 @@ public final class BloodstreamZipRunner implements AutoCloseable {
     private GpuSampler frameAtlasSampler;
     private GpuTextureView frameBlockIdLutView;
     private GpuTextureView frameLightmapView;
+    private GpuTextureView frameLodSeamMaskView;
     private final Matrix4f vanillaMvScratch = new Matrix4f();
+    private final Matrix4f lodFwdViewProjScratch = new Matrix4f();
+    private final float[] lodSeamScratch = new float[8];
     private final ByteBuffer pcUploadScratch = ByteBuffer.allocateDirect(BszpBundle.MAX_PUSH_CONSTANT_BYTES)
         .order(ByteOrder.LITTLE_ENDIAN);
     private final SavedPassBlocks[] savedBlocks = {
@@ -543,6 +557,8 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                     skipped++;
                     if (firstCoreError == null && isCorePass(ps.name())) {
                         firstCoreError = "core pass '" + ps.name() + "' failed to compile: " + cp.error();
+                    } else if (firstCoreError == null && BszpBundle.isDhPassName(ps.name())) {
+                        firstCoreError = "distant-terrain pass '" + ps.name() + "' failed to compile: " + cp.error();
                     }
                     continue;
                 }
@@ -550,9 +566,11 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 LoadedPass lp = prepareLoadedPass(device, hdr, ps, cp.vsSpv(), cp.fsSpv(), GpuFormat.RGBA8_UNORM);
                 if (lp == null) {
                     skipped++;
+                    String detail = this.lastPrepareError != null ? this.lastPrepareError : "pipeline creation failed";
                     if (firstCoreError == null && isCorePass(ps.name())) {
-                        String detail = this.lastPrepareError != null ? this.lastPrepareError : "pipeline creation failed";
                         firstCoreError = "core pass '" + ps.name() + "' failed to build pipeline: " + detail;
+                    } else if (firstCoreError == null && BszpBundle.isDhPassName(ps.name())) {
+                        firstCoreError = "distant-terrain pass '" + ps.name() + "' failed to build pipeline: " + detail;
                     }
                     continue;
                 }
@@ -674,6 +692,9 @@ public final class BloodstreamZipRunner implements AutoCloseable {
     public BloodstreamZipUniforms.CustomUniformReport lastCustomUniformReport() { return lastCustomReport; }
     public boolean isCompiledCompactQuad() { return compiledCompactQuad; }
     public boolean isCloudsOff() { return bundle != null && bundle.header().hasFlag(BszpBundle.FLAG_CLOUDS_OFF); }
+    public boolean hasDhTerrain() { return loaded && dhTerrainPass != null && dhTerrainPass.pipeline != null; }
+    public boolean hasDhWater() { return loaded && dhWaterPass != null && dhWaterPass.pipeline != null; }
+    public boolean hasDhPrograms() { return hasDhTerrain() || hasDhWater(); }
     public int lastShadowSections() { return lastShadowSections; }
     public int lastShadowDraws() { return lastShadowDraws; }
 
@@ -718,6 +739,27 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         GpuBufferSlice fogBuffer,
         Matrix4fc capturedProjectionOrNull
     ) {
+        return renderFrame(
+            mc, runtime, levelRenderer, lrs, mainTarget,
+            preparedFrame, fogBuffer, capturedProjectionOrNull, null);
+    }
+
+    /**
+     * Executes the loaded {@code BSZP} v1 shaderpack for the current frame, routing prepared
+     * {@link Mc264LodRenderer} regions through {@code dh_terrain} / {@code dh_water} when declared
+     * or the built-in forward-Z {@code lod_v16} pass when omitted.
+     */
+    public boolean renderFrame(
+        Minecraft mc,
+        HostCoreRuntime runtime,
+        LevelRenderer levelRenderer,
+        LevelRenderState lrs,
+        RenderTarget mainTarget,
+        FeatureRenderDispatcher.PreparedFrame preparedFrame,
+        GpuBufferSlice fogBuffer,
+        Matrix4fc capturedProjectionOrNull,
+        Mc264LodRenderer lodRenderer
+    ) {
         if (!loaded || bundle == null || mc == null || mc.level == null || mc.gameRenderer == null
             || levelRenderer == null || lrs == null || mainTarget == null) {
             return false;
@@ -747,7 +789,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 mc, device, levelRenderer, lrs,
                 mainColorView, mainDepthView, w, h,
                 preparedFrame, fogBuffer, capturedProjectionOrNull,
-                atlasHandle, atlasView);
+                atlasHandle, atlasView, lodRenderer);
             return true;
         } catch (RuntimeException ex) {
             if (!loggedRuntimeError) {
@@ -761,6 +803,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             }
             activeRedirectSubpass = null;
             activeRedirectGroup = null;
+            frameLodSeamMaskView = null;
             return false;
         }
     }
@@ -848,7 +891,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             return null;
         }
         return switch (pass.name()) {
-            case "gbuffers_water", "gbuffers_hand_water", "gbuffers_weather",
+            case "gbuffers_water", "dh_water", "gbuffers_hand_water", "gbuffers_weather",
                  "gbuffers_entities_translucent", "gbuffers_block_translucent",
                  "gbuffers_skybasic", "gbuffers_clouds", "gbuffers_beaconbeam",
                  "gbuffers_textured", "gbuffers_textured_lit" -> BlendFunction.TRANSLUCENT;
@@ -935,6 +978,11 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             activeSamplers.add(new BoundSampler(s.name(), uName, b, s.kind(), s.isShadow()));
         }
 
+        if (pass.vertexMode() == BszpBundle.VERTEX_MODE_LOD_V16 || BszpBundle.isDhPassName(pass.name())) {
+            validateDhDescriptors(pipelineName, vsRefl, emitted);
+            validateDhDescriptors(pipelineName, fsRefl, emitted);
+        }
+
         // 2. Push-constant size (0 if stripped by shaderc -O).
         int maxReflPc = Math.max(maxPushConstantSize(vsRefl), maxPushConstantSize(fsRefl));
         int pcSize = 0;
@@ -955,6 +1003,9 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         } else if (pass.vertexMode() == BszpBundle.VERTEX_MODE_TERRAIN_PULL_264) {
             attribs = filterChunkAttribs(vsRefl);
             vbs = attribs.isEmpty() ? List.of() : CHUNK_VBS;
+        } else if (pass.vertexMode() == BszpBundle.VERTEX_MODE_LOD_V16) {
+            attribs = filterLodAttribs(pipelineName, vsRefl);
+            vbs = filterLodVertexBuffers(attribs);
         } else {
             List<SpvModule.Reflection.InterfaceVariable> ins = vsRefl != null ? vsRefl.inputs() : List.of();
             if (ins.isEmpty()) {
@@ -1114,7 +1165,8 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         GpuBufferSlice fogBuffer,
         Matrix4fc capturedProjOrNull,
         TextureHandle atlasHandle,
-        GpuTextureView atlasView
+        GpuTextureView atlasView,
+        Mc264LodRenderer lodRenderer
     ) {
         if (fogBuffer != null) {
             RenderSystem.setShaderFog(fogBuffer);
@@ -1147,6 +1199,18 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         uniforms.updateFrame(
             mc, lrs, w, h, targets.atlasWidth(), targets.atlasHeight(),
             capturedProjOrNull, resized);
+        if (lodRenderer != null) {
+            GpuTextureView smv = lodRenderer.seamMaskTextureView();
+            this.frameLodSeamMaskView = (smv != null && !smv.isClosed()) ? smv : null;
+            lodRenderer.fillSeamUniforms(lrs.cameraRenderState.pos, lodSeamScratch);
+            if (this.frameLodSeamMaskView == null) {
+                lodSeamScratch[3] = 0.0f;
+            }
+            uniforms.setLodSeamUniforms(lodSeamScratch);
+        } else {
+            this.frameLodSeamMaskView = null;
+            uniforms.clearLodSeamUniforms();
+        }
 
         long uboAlign = Math.max(256L, device.getDeviceInfo().limits().minUniformOffsetAlignment());
         DeviceFeatures features = device.getDeviceInfo().features();
@@ -1222,6 +1286,23 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             }
         }
 
+        // 4b. Opaque distant-terrain LOD: pack dh_terrain when declared, else built-in forward-Z lod_v16.
+        if (lodRenderer != null && lodRenderer.hasPreparedOpaque()) {
+            if (dhTerrainPass != null && dhTerrainPass.pipeline != null) {
+                if ((dhTerrainPass.sampledDepthMask & 3) != 0) {
+                    targets.copyDepth0To(encoder, 1);
+                }
+                float alphaRef = dhTerrainPass.spec.alphaTestFunc() != BszpBundle.ALPHA_OFF
+                    ? dhTerrainPass.spec.alphaTestRef() : 0.0f;
+                runDhPass(
+                    device, encoder, tm, uboAlign, dhTerrainPass, lodRenderer,
+                    LodBridgeCodec.PASS_OPAQUE, BloodstreamZipUniforms.STAGE_TERRAIN_SOLID, alphaRef);
+            } else {
+                runBuiltinLodPass(
+                    mc, device, encoder, tm, uboAlign, lodRenderer, lrs, camPos, w, h, LodBridgeCodec.PASS_OPAQUE);
+            }
+        }
+
         // 5. Copy depthtex0 -> depthtex1 (pre-water opaque depth) only when sampled.
         if (usesDepth1) {
             targets.copyDepth0To(encoder, 1);
@@ -1232,7 +1313,19 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             runFullscreenList(device, encoder, tm, uboAlign, deferredPasses);
         }
 
-        // 7. Translucent G-buffers: gbuffers_water (back-to-front), translucent entities/textured, weather, border.
+        // 7. Translucent G-buffers: dh_water (or built-in LOD), gbuffers_water (back-to-front), entities, weather, border.
+        if (lodRenderer != null && lodRenderer.hasPreparedTranslucent()) {
+            if (dhWaterPass != null && dhWaterPass.pipeline != null) {
+                float alphaRef = dhWaterPass.spec.alphaTestFunc() != BszpBundle.ALPHA_OFF
+                    ? dhWaterPass.spec.alphaTestRef() : 0.001f;
+                runDhPass(
+                    device, encoder, tm, uboAlign, dhWaterPass, lodRenderer,
+                    LodBridgeCodec.PASS_TRANSLUCENT, BloodstreamZipUniforms.STAGE_TERRAIN_TRANSLUCENT, alphaRef);
+            } else {
+                runBuiltinLodPass(
+                    mc, device, encoder, tm, uboAlign, lodRenderer, lrs, camPos, w, h, LodBridgeCodec.PASS_TRANSLUCENT);
+            }
+        }
         if (!gbufTransBatch.isEmpty()) {
             LoadedPass wp = waterPass != null ? waterPass : terrainPass;
             if (wp != null && wp.pipeline != null) {
@@ -1302,6 +1395,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         frameAtlasSampler = null;
         frameBlockIdLutView = null;
         frameLightmapView = null;
+        frameLodSeamMaskView = null;
         uniforms.endFrame();
     }
 
@@ -1699,10 +1793,10 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         TextureHandle atlasTex = celestials != null ? celestials.getTexture() : null;
         GpuTextureView celView = atlasTex != null ? atlasTex.textureView() : null;
         if (celView == null || celView.isClosed()) return count;
-        TextureAtlasSprite sunSp = drawSun ? celestials.getSprite(SUN_SPRITE) : null;
-        int phase = Math.floorMod(uniforms.moonPhase(), MOON_SPRITES.length);
-        TextureAtlasSprite moonSp = (drawMoon && MOON_SPRITES[phase] != null)
-            ? celestials.getSprite(MOON_SPRITES[phase]) : null;
+        TextureAtlasSprite sunSp = drawSun ? celestials.getSprite(CelestialSprites.SUN) : null;
+        int phase = Math.floorMod(uniforms.moonPhase(), CelestialSprites.MOONS.length);
+        TextureAtlasSprite moonSp = (drawMoon && CelestialSprites.MOONS[phase] != null)
+            ? celestials.getSprite(CelestialSprites.MOONS[phase]) : null;
         if (sunSp == null && moonSp == null) return count;
 
         LoadedPass lp = skyTexturedPass;
@@ -1780,6 +1874,74 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             batch.draw(pass, ps.hasTerrainVbuf() ? U_NAME_TVB : null, seqIb, seqIt, maxIndirect, nonZeroFirstInst);
         }
         markGbufferWritten(lp.drawBuffers);
+    }
+
+    private void runDhPass(
+        GpuDevice device, CommandEncoder encoder, TransientMemory tm, long uboAlign,
+        LoadedPass lp, Mc264LodRenderer lodRenderer, int passKind, int stage, float alphaRef
+    ) {
+        if (!checkSameColortexDims(lp.spec.name(), lp.drawBuffers)) {
+            throw new IllegalStateException(
+                "distant-terrain pass '" + lp.spec.name() + "' has mismatched or invalid colortex attachments");
+        }
+        boolean hasCulled = lodRenderer.hasPreparedVariants(passKind, false);
+        boolean hasDouble = lodRenderer.hasPreparedVariants(passKind, true);
+        if (!hasCulled && !hasDouble) {
+            return;
+        }
+        prepareGbufferAttachments(device, encoder, lp.drawBuffers, lp.sampledColortexMask, lp.mipNeededMask);
+        flushSampledClears(encoder, lp);
+
+        drawCtx.setMatrices(uniforms.gbufferModelView, uniforms.gbufferProjection);
+        drawCtx.resetDrawParams(stage, BszpBundle.KIND_GBUFFER, alphaRef);
+        uploadPassBlocks(tm, uboAlign, lp, lp.pipeSpec, drawCtx);
+
+        RenderPassDescriptor.Builder b = buildGbufferDescriptor("bsz:" + lp.spec.name(), lp.layout, lp.drawBuffers);
+        try (RenderPass pass = encoder.createRenderPass(b.build())) {
+            if (hasCulled) {
+                pass.setPipeline(lp.pipeline);
+                bindPassResources(pass, lp, lp.pipeSpec, targets.whiteView, targets.nearestClamp);
+                lodRenderer.renderPreparedCustom(pass, passKind, false);
+            }
+            if (hasDouble && lp.doubleSidedPipeline != null) {
+                pass.setPipeline(lp.doubleSidedPipeline);
+                bindPassResources(pass, lp, lp.pipeSpec, targets.whiteView, targets.nearestClamp);
+                lodRenderer.renderPreparedCustom(pass, passKind, true);
+            }
+        }
+        markGbufferWritten(lp.drawBuffers);
+    }
+
+    private void runBuiltinLodPass(
+        Minecraft mc, GpuDevice device, CommandEncoder encoder, TransientMemory tm, long uboAlign,
+        Mc264LodRenderer lodRenderer, LevelRenderState lrs, Vec3 camPos, int w, int h, int passKind
+    ) {
+        if (!targets.isColortexAllocated(0)
+            || targets.colortexWidth(0) != w || targets.colortexHeight(0) != h) {
+            return;
+        }
+        GpuFormat ct0Fmt = targets.colortexFormat(0);
+        if (BloodstreamZipTargets.isIntegerFormat(ct0Fmt)) {
+            warnOnce("lod_int_ct0", "skipping built-in LOD pass: colortex0 uses integer format " + ct0Fmt);
+            return;
+        }
+        BloodstreamZipUniforms.glToForwardZProjection(uniforms.gbufferProjection, lodFwdViewProjScratch);
+        lodFwdViewProjScratch.mul(uniforms.gbufferModelView);
+        GpuBufferSlice uboSlice;
+        try (GpuBufferSlice.MappedView mv = tm.allocateGpuMapped(
+                 Mc264LodRenderer.FRAME_UBO_BYTES, uboAlign, GpuBuffer.USAGE_UNIFORM)) {
+            ByteBuffer bb = mv.data().order(ByteOrder.LITTLE_ENDIAN);
+            lodRenderer.writeForwardZFrameUbo(bb, lodFwdViewProjScratch, lrs.cameraRenderState.fogData, camPos);
+            uboSlice = mv.slice();
+        }
+        RenderPassLayout layout = targets.getOrCreateLayout(List.of(ct0Fmt), GpuFormat.D32_FLOAT);
+        prepareGbufferAttachments(device, encoder, BUILTIN_LOD_DBS, 0, 0);
+        String label = passKind == LodBridgeCodec.PASS_OPAQUE ? "bsz:lod_builtin_opaque" : "bsz:lod_builtin_trans";
+        RenderPassDescriptor.Builder b = buildGbufferDescriptor(label, layout, BUILTIN_LOD_DBS);
+        try (RenderPass pass = encoder.createRenderPass(b.build())) {
+            lodRenderer.renderZipBuiltin(mc, pass, passKind, uboSlice);
+        }
+        markGbufferWritten(BUILTIN_LOD_DBS);
     }
 
     private void runRedirectGroup(
@@ -1974,6 +2136,11 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         GpuTextureView albedoView, GpuSampler albedoSampler
     ) {
         String name = s.glslName();
+        if ("marrow_LodSeamMask".equals(name)) {
+            GpuTextureView sv = frameLodSeamMaskView != null ? frameLodSeamMaskView : targets.blackView;
+            pass.setUniform(s.uniformName(), sv, targets.nearestClamp);
+            return;
+        }
         // 1. Pack-supplied custom PNG override (exact pass -> stage group -> global).
         BloodstreamZipTargets.CustomTexBinding ct = targets.resolveCustomTexture(lp.spec.name(), lp.spec.kind(), name);
         if (ct != null && s.kind() == BszpBundle.SAMPLER_2D) {
@@ -2003,15 +2170,16 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 pass.setUniform(s.uniformName(), targets.noiseView(), targets.noiseSampler());
                 return;
             }
-            case "depthtex0" -> {
+            case "depthtex0", "dhDepthTex0", "dhDepthTex" -> {
                 GpuTextureView dv = curAttachedDepth0 ? targets.depthView1 : targets.depthView0;
                 pass.setUniform(s.uniformName(), dv, targets.nearestClamp);
                 return;
             }
-            case "depthtex1" -> {
+            case "depthtex1", "dhDepthTex1" -> {
                 pass.setUniform(s.uniformName(), targets.depthView1, targets.nearestClamp);
                 return;
             }
+
             case "depthtex2" -> {
                 pass.setUniform(s.uniformName(), targets.depthView2, targets.nearestClamp);
                 return;
@@ -2089,6 +2257,24 @@ public final class BloodstreamZipRunner implements AutoCloseable {
              SpvModule fs = RenderpearlWorldBridge.createSpvModule(device, "bsz:" + ps.name() + ".frag", fsSpv, ShaderType.FRAGMENT, "main")) {
             SpvModule.Reflection vsRefl = vs.reflect();
             SpvModule.Reflection fsRefl = fs.reflect();
+            if (BszpBundle.isDhPassName(ps.name())) {
+                if (ps.drawBufferCount() > MAX_MRT) {
+                    this.lastPrepareError = "draw_buffer_count " + ps.drawBufferCount() + " exceeds MAX_MRT " + MAX_MRT;
+                    warnOnce("mrt:" + ps.name(), "rejecting " + ps.name() + ": " + this.lastPrepareError);
+                    return null;
+                }
+                if (fsRefl != null) {
+                    List<SpvModule.Reflection.InterfaceVariable> outs = fsRefl.outputs();
+                    for (int oi = 0; oi < outs.size(); oi++) {
+                        int oloc = outs.get(oi).location();
+                        if (oloc < 0 || oloc >= MAX_MRT) {
+                            this.lastPrepareError = "fragment output location " + oloc + " exceeds MAX_MRT " + MAX_MRT;
+                            warnOnce("mrt:" + ps.name(), "rejecting " + ps.name() + ": " + this.lastPrepareError);
+                            return null;
+                        }
+                    }
+                }
+            }
             int[] dbs = resolveDrawBuffers(ps, fsRefl);
             if (hasDuplicateDrawBuffers(dbs)) {
                 this.lastPrepareError = "duplicate draw_buffers";
@@ -2110,16 +2296,17 @@ public final class BloodstreamZipRunner implements AutoCloseable {
 
             boolean isFullscreen = ps.vertexMode() == BszpBundle.VERTEX_MODE_FULLSCREEN_QUAD;
             boolean isTerrain = ps.vertexMode() == BszpBundle.VERTEX_MODE_TERRAIN_PULL_264;
+            boolean isLod = ps.vertexMode() == BszpBundle.VERTEX_MODE_LOD_V16;
             boolean isSky = "gbuffers_skybasic".equals(ps.name()) || "gbuffers_skytextured".equals(ps.name());
 
-            if (isFullscreen || isTerrain || isSky) {
+            if (isFullscreen || isTerrain || isLod || isSky) {
                 DepthStencilState ds = isFullscreen ? DS_NONE : (isSky ? DS_FORWARD_NO_WRITE : DS_FORWARD_OPAQUE);
                 PrimitiveTopology topo = isTerrain ? PrimitiveTopology.QUADS : PrimitiveTopology.TRIANGLES;
                 List<VertexFormat> vfs = isSky ? List.of(DefaultVertexFormat.POSITION_COLOR_TEX_LIGHTMAP) : List.of();
                 // Vanilla MC 26.4.1 RenderPipelines.terrain culls back faces on SOLID, CUTOUT, and
                 // TRANSLUCENT: FluidRenderer emits both +N and reversed -N quads at the same plane,
                 // and cross/tinted_cross models emit both opposite faces.
-                boolean cull = isTerrain;
+                boolean cull = isTerrain || isLod;
                 BlendFunction defBlend = defaultBlendForPass(ps);
 
                 BuiltPipelineSpec spec = buildPassCreateInfo(
@@ -2132,6 +2319,13 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 }
                 lp.pipeline = finishCompile(device, spec.createInfo());
                 lp.pipeSpec = spec;
+
+                if (isLod) {
+                    BuiltPipelineSpec dsSpec = buildPassCreateInfo(
+                        "bsz:" + ps.name() + "_ds", hdr, ps, vs, fs, layout.subpass(0),
+                        dbs, dbs.length, vfs, false, false, ds, topo, defBlend);
+                    lp.doubleSidedPipeline = finishCompile(device, dsSpec.createInfo());
+                }
 
                 // Build cutout (back-face culled + optional injected alpha discard) variant for terrain & shadow.
                 if (isTerrain && ("gbuffers_terrain".equals(ps.name()) || "gbuffers_terrain_cutout".equals(ps.name())
@@ -2275,6 +2469,8 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         terrainPass = firstNonNull(passByName.get("gbuffers_terrain"), passByName.get("gbuffers_terrain_solid"));
         terrainCutoutPass = passByName.get("gbuffers_terrain_cutout");
         waterPass = passByName.get("gbuffers_water");
+        dhTerrainPass = passByName.get("dh_terrain");
+        dhWaterPass = passByName.get("dh_water");
         entitiesPass = passByName.get("gbuffers_entities");
         entitiesTransPass = passByName.get("gbuffers_entities_translucent");
         blockPass = passByName.get("gbuffers_block");
@@ -2857,6 +3053,72 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         return out;
     }
 
+    private static void validateDhDescriptors(
+        String pipelineName, SpvModule.Reflection refl, IntOpenHashSet emitted
+    ) throws ShaderCompileException {
+        if (refl == null) return;
+        List<SpvModule.Reflection.Descriptor> descs = refl.descriptors();
+        for (int i = 0, n = descs.size(); i < n; i++) {
+            SpvModule.Reflection.Descriptor d = descs.get(i);
+            if (d.descriptorSetIndex() != 0) {
+                throw new ShaderCompileException(
+                    pipelineName + ": unsupported descriptor set " + d.descriptorSetIndex()
+                        + " (binding " + d.binding() + "); only set = 0 is supported");
+            }
+            if (!emitted.contains(d.binding())) {
+                throw new ShaderCompileException(
+                    pipelineName + ": undeclared or unsupported descriptor binding " + d.binding());
+            }
+        }
+    }
+
+    private static List<CreateInfo.AttribBinding> filterLodAttribs(
+        String pipelineName, SpvModule.Reflection vsRefl
+    ) throws ShaderCompileException {
+        if (vsRefl == null) return LOD_ATTRIBS;
+        List<SpvModule.Reflection.InterfaceVariable> ins = vsRefl.inputs();
+        if (ins.isEmpty()) return List.of();
+        int mask = 0;
+        for (int i = 0; i < ins.size(); i++) {
+            SpvModule.Reflection.InterfaceVariable iv = ins.get(i);
+            int loc = iv.location();
+            if (loc < 0 || loc > 2) {
+                throw new ShaderCompileException(
+                    pipelineName + ": invalid LodVertex16 vertex input location " + loc + " (" + iv.name() + ")");
+            }
+            if (iv.type() != null) {
+                int wantKind = loc == 1 ? 0 : 2;
+                int gotKind = classifySpvcBaseType(iv.type().baseType(), -1);
+                int vecSize = iv.type().vectorSize();
+                if (gotKind != wantKind || vecSize != 4) {
+                    throw new ShaderCompileException(
+                        pipelineName + ": invalid LodVertex16 vertex input type at location " + loc
+                            + " (" + iv.name() + ", expected " + (loc == 1 ? "vec4" : "uvec4") + ")");
+                }
+            }
+            mask |= 1 << loc;
+        }
+        List<CreateInfo.AttribBinding> out = new ArrayList<>(3);
+        for (CreateInfo.AttribBinding a : LOD_ATTRIBS) {
+            if ((mask & (1 << a.location())) != 0) out.add(a);
+        }
+        return out;
+    }
+
+    private static List<CreateInfo.VertexBuffer> filterLodVertexBuffers(List<CreateInfo.AttribBinding> attribs) {
+        if (attribs.isEmpty()) return List.of();
+        int slots = 0;
+        for (int i = 0; i < attribs.size(); i++) {
+            slots |= 1 << attribs.get(i).bufferSlot();
+        }
+        if (slots == 3) return LOD_VBS;
+        List<CreateInfo.VertexBuffer> out = new ArrayList<>(2);
+        for (CreateInfo.VertexBuffer vb : LOD_VBS) {
+            if ((slots & (1 << vb.bufferSlot())) != 0) out.add(vb);
+        }
+        return out;
+    }
+
     // 0 = float, 1 = sint, 2 = uint
     private static int classifySpvcBaseType(int spvcBase, int fallbackTypeTag) {
         if (spvcBase == Spvc.SPVC_BASETYPE_INT8 || spvcBase == Spvc.SPVC_BASETYPE_INT16
@@ -3326,6 +3588,8 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         shadowPass = shadowSolidPass = shadowCutoutPass = shadowWaterPass = null;
         skyBasicPass = skyTexturedPass = null;
         terrainPass = terrainCutoutPass = waterPass = null;
+        dhTerrainPass = dhWaterPass = null;
+        frameLodSeamMaskView = null;
         entitiesPass = entitiesTransPass = blockPass = blockTransPass = null;
         texturedPass = basicPass = weatherPass = null;
         beaconPass = spiderEyesPass = glintPass = lightningPass = null;

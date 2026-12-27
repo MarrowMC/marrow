@@ -105,6 +105,8 @@ public final class BszpBundle {
     public static final int FLAG_SUN_OFF = 0x0040;
     public static final int FLAG_MOON_OFF = 0x0080;
     public static final int FLAG_VIGNETTE_OFF = 0x0100;
+    public static final int FLAG_HAS_DH_TERRAIN = 0x0200;
+    public static final int FLAG_HAS_DH_WATER = 0x0400;
 
     // Pass.passFlags bitmask.
     public static final int PASS_FLAG_EXCEEDS_METAL_16 = 0x01;
@@ -128,6 +130,12 @@ public final class BszpBundle {
     public static final int VERTEX_MODE_STANDARD = 0;
     public static final int VERTEX_MODE_TERRAIN_PULL_264 = 1;
     public static final int VERTEX_MODE_FULLSCREEN_QUAD = 2;
+    public static final int VERTEX_MODE_LOD_V16 = 3;
+
+    /** Returns {@code true} when {@code name} is an optional distant-terrain LOD program slot. */
+    public static boolean isDhPassName(String name) {
+        return "dh_terrain".equals(name) || "dh_water".equals(name);
+    }
 
     // Pass.drawMode tags.
     public static final int DRAW_NONE = 0;
@@ -731,8 +739,21 @@ public final class BszpBundle {
         // Section 1: passes.
         List<Pass> passes = new ArrayList<>(Math.min(header.passCount, 64));
         long totalGlslBytes = 0L;
+        boolean seenDhTerrain = false;
+        boolean seenDhWater = false;
         for (int i = 0; i < header.passCount; i++) {
             Pass p = readPass(r, i);
+            if ("dh_terrain".equals(p.name())) {
+                if (seenDhTerrain) {
+                    throw new IllegalArgumentException("BSZP duplicate dh_terrain pass");
+                }
+                seenDhTerrain = true;
+            } else if ("dh_water".equals(p.name())) {
+                if (seenDhWater) {
+                    throw new IllegalArgumentException("BSZP duplicate dh_water pass");
+                }
+                seenDhWater = true;
+            }
             totalGlslBytes += r.lastPassGlslBytes;
             if (totalGlslBytes > MAX_TOTAL_GLSL_BYTES) {
                 throw new IllegalArgumentException("BSZP total GLSL bytes exceed limit: " + totalGlslBytes);
@@ -1173,8 +1194,19 @@ public final class BszpBundle {
             throw new IllegalArgumentException("BSZP invalid pass.kind for " + name + ": " + kind);
         }
         int vertexMode = r.readU8();
-        if (vertexMode > VERTEX_MODE_FULLSCREEN_QUAD) {
+        if (vertexMode > VERTEX_MODE_LOD_V16) {
             throw new IllegalArgumentException("BSZP invalid pass.vertex_mode for " + name + ": " + vertexMode);
+        }
+        boolean isDh = isDhPassName(name);
+        boolean isLodMode = vertexMode == VERTEX_MODE_LOD_V16;
+        if (isDh != isLodMode) {
+            throw new IllegalArgumentException(
+                "BSZP pass " + name + " has incompatible vertex_mode " + vertexMode
+                    + " (dh_terrain/dh_water require VERTEX_MODE_LOD_V16)");
+        }
+        if (isDh && kind != KIND_GBUFFER) {
+            throw new IllegalArgumentException(
+                "BSZP distant-terrain pass " + name + " requires KIND_GBUFFER, got " + kind);
         }
         int drawBufCount = r.readU8();
         if (drawBufCount > MAX_DRAW_BUFFERS) {
@@ -1261,6 +1293,29 @@ public final class BszpBundle {
         if (blockIdLutBinding < -1 || blockIdLutBinding >= MAX_TOTAL_BINDINGS) {
             throw new IllegalArgumentException("BSZP invalid block_id_lut_binding for " + name);
         }
+        long lodBindLo = 0L;
+        long lodBindHi = 0L;
+        if (isLodMode) {
+            if (terrainVbufBinding != -1 || blockIdLutBinding != -1) {
+                throw new IllegalArgumentException(
+                    "BSZP distant-terrain pass " + name + " cannot declare terrain_vbuf or block_id_lut bindings");
+            }
+            if (uboBinding >= 0) {
+                if (uboBinding < 64) lodBindLo |= 1L << uboBinding;
+                else lodBindHi |= 1L << (uboBinding - 64);
+            }
+            if (drawMode == DRAW_UBO && drawBinding >= 0) {
+                boolean dup = drawBinding < 64
+                    ? (lodBindLo & (1L << drawBinding)) != 0L
+                    : (lodBindHi & (1L << (drawBinding - 64))) != 0L;
+                if (dup) {
+                    throw new IllegalArgumentException(
+                        "BSZP duplicate descriptor binding " + drawBinding + " in pass " + name);
+                }
+                if (drawBinding < 64) lodBindLo |= 1L << drawBinding;
+                else lodBindHi |= 1L << (drawBinding - 64);
+            }
+        }
 
         int ufCount = r.readBoundedU32(MAX_FIELDS, "pass.uniform_field_count");
         if ((long) ufCount * 33L > r.remaining()) {
@@ -1297,6 +1352,26 @@ public final class BszpBundle {
             if ((stageMask & ~(STAGE_VERTEX | STAGE_FRAGMENT)) != 0) {
                 throw new IllegalArgumentException("BSZP invalid sampler.stage_mask for " + name + "." + sName);
             }
+            if (isLodMode) {
+                boolean dup = binding < 64
+                    ? (lodBindLo & (1L << binding)) != 0L
+                    : (lodBindHi & (1L << (binding - 64))) != 0L;
+                if (dup) {
+                    throw new IllegalArgumentException(
+                        "BSZP duplicate descriptor binding " + binding + " for " + name + "." + sName);
+                }
+                if (binding < 64) lodBindLo |= 1L << binding;
+                else lodBindHi |= 1L << (binding - 64);
+                if (("marrow_LodSeamMask".equals(sName) || "dhDepthTex0".equals(sName)
+                    || "dhDepthTex".equals(sName) || "dhDepthTex1".equals(sName)) && sKind != SAMPLER_2D) {
+                    throw new IllegalArgumentException(
+                        "BSZP sampler " + name + "." + sName + " must be sampler2D, got kind " + sKind);
+                }
+                if ("marrow_LodSeamMask".equals(sName) && isShadow) {
+                    throw new IllegalArgumentException(
+                        "BSZP sampler " + name + ".marrow_LodSeamMask cannot be sampler2DShadow");
+                }
+            }
             samplers.add(new Sampler(sName, binding, sKind, isShadow, stageMask));
         }
 
@@ -1305,6 +1380,7 @@ public final class BszpBundle {
             throw new IllegalArgumentException("BSZP truncated vs_inputs for " + name);
         }
         List<VsInput> vsInputs = new ArrayList<>(viCount);
+        int lodLocMask = 0;
         for (int i = 0; i < viCount; i++) {
             String vName = r.readStr(MAX_STRING_BYTES, "vs_input.name");
             int loc = r.readBoundedU32(MAX_VS_INPUT_LOCATION, "vs_input.location");
@@ -1314,6 +1390,15 @@ public final class BszpBundle {
                 throw new IllegalArgumentException("BSZP invalid vs_input.type_tag for " + name + "." + vName);
             }
             int elemCount = r.readBoundedU32(MAX_FIELDS, "vs_input.elem_count");
+            if (isLodMode) {
+                int wantTag = loc == 1 ? TYPE_VEC4 : TYPE_UVEC4;
+                if (loc > 2 || slots != 1 || elemCount != 1 || typeTag != wantTag || (lodLocMask & (1 << loc)) != 0) {
+                    throw new IllegalArgumentException(
+                        "BSZP invalid LodVertex16 vs_input " + name + "." + vName
+                            + " (loc=" + loc + ", slots=" + slots + ", type=" + typeTag + ", elem=" + elemCount + ")");
+                }
+                lodLocMask |= 1 << loc;
+            }
             vsInputs.add(new VsInput(vName, loc, slots, typeTag, elemCount));
         }
 

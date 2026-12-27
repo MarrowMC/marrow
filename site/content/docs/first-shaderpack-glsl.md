@@ -139,7 +139,7 @@ pub fn inspect_graph(g: glsl.CompiledPassGraph) {
 
 Drop an unmodified OptiFine or Iris `.zip` into `<gameDir>/shaderpacks/` (Marrow never redistributes third-party pack files). Select it from the `B` drawer using the `Zip` filter, or set the `bloodstream.zip_pack` host config key (accepts a discovered slug, filename with `.zip`, or stem; set `""` to clear, and `bloodstream.zip_profile` for a profile).
 
-On selection, Bloodstream lowers paired stages to Vulkan GLSL `450`, writes an atomically cached `BSZP` v1 bundle under `<gameDir>/.marrow/shader-cache/bszp/`, and compiles SPIR-V in parallel with `lwjgl-shaderc` (with SHA-256 disk caching). If `gbuffers_terrain` is missing or any declared core pass (`gbuffers_terrain`, `deferred*`, `composite*`, `final`) fails to lower or compile, Bloodstream fails closed to unmodified vanilla and publishes the reason via `bloodstream.zip_status` and `bloodstream.zip_error` (mirrored in `GET /state` as `shader_zip_status` and `shader_zip_error`).
+On selection, Bloodstream lowers paired stages to Vulkan GLSL `450`, writes an atomically cached `BSZP` v1 bundle under `<gameDir>/.marrow/shader-cache/bszp/`, and compiles SPIR-V in parallel with `lwjgl-shaderc` (with SHA-256 disk caching). If `gbuffers_terrain` is missing, or any declared core pass (`gbuffers_terrain`, `deferred*`, `composite*`, `final`) or distant-terrain pass (`dh_terrain`, `dh_water`) fails to validate, lower, or compile, Bloodstream fails closed to unmodified vanilla and publishes the reason via `bloodstream.zip_status` and `bloodstream.zip_error` (mirrored in `GET /state` as `shader_zip_status` and `shader_zip_error`).
 
 | Shaderpack | Passes | Parity vs Iris `1.12.5` + Sodium `0.9.4` | `26.4.1` Vulkan status |
 |---|---|---|---|
@@ -165,6 +165,16 @@ pub fn upgrade_for_macos(legacy_fsh: str) -> glsl.UpgradeResult {
     glsl.upgrade_to_core(legacy_fsh, .Fragment, opts)
 }
 ```
+
+### Optional distant-terrain programs (`dh_terrain` and `dh_water`) {#glsl-dh-programs}
+
+`BSZP` v1 packs may optionally include `shaders/dh_terrain.{vsh,fsh}` and `shaders/dh_water.{vsh,fsh}` (including `shaders/world<dim>/` overrides) to shade persistent `LodVertex16` regions uploaded through `Gpu.lod_upsert`. Packs that omit both slots keep their existing `BSZP` v1 layout, vanilla far-plane gating, and the built-in forward-Z `lod_v16` pass. Packs may also supply only one slot; the omitted slot keeps the built-in `lod_v16` pass.
+
+- **Macros:** When a pack declares either slot, `BSZP` import seeds `DISTANT_HORIZONS` (`1`) and `DH_BLOCK_*` (`0..15`) for `shaders.properties` and shader preprocessing.
+- **Vertex attributes (`LodVertex16`):** Standard `gl_Vertex`/`vaPosition`, `gl_Color`/`vaColor`, `gl_Normal`/`vaNormal`, `gl_MultiTexCoord1`/`gl_MultiTexCoord2`/`vaUV2` (`0..240`), `gl_MultiTexCoord0`/`vaUV0`, `at_tangent`, `mc_Entity`, `at_midBlock` (emission in `.w`), `gl_FogCoord`, and `dhMaterialId` (declared as `int`/`uint`/`float` or used directly as an implicit `int`), plus `marrow_LodAo`, `marrow_LodEmissive`, `marrow_LodMatKind`, `marrow_LodFlags`, `marrow_LodLevel`, `marrow_LodFade`, `marrow_LodInstFlags`, and raw `inVert` (`uvec4`), `inOriginScaleXz` (`vec4`), `inInstParam` (`uvec4`).
+- **Uniforms and samplers:** `dhNearPlane` (`dhNearClipDistance`), `dhFarPlane` (`dhFarClipDistance`), `dhRenderDistance`, `dhProjection`, `dhProjectionInverse`, `dhPreviousProjection`, `marrow_LodFogParams`, `marrow_LodFogMisc`, `marrow_LodSeamOriginRel`, `marrow_LodSeamParams`, `dhDepthTex0` (`dhDepthTex`), and `dhDepthTex1` (backed by the shared forward-Z `depthtex0`/`depthtex1` buffers), alongside standard `BSZP` fog and frame uniforms.
+- **Seam masking and fade:** Lowering wraps the fragment `main()` with 4x4 Bayer fade dithering and `MRS2` `marrow_LodSeamMask` discard (`LOD_FLAG_AUTO_SEAM_MASK`), and compiles culled and unculled (`LOD_FLAG_DOUBLE_SIDED`) pipelines.
+- **Fail-closed validation:** Incomplete pairs (`.vsh` without `.fsh` or `.fsh` without `.vsh`), empty sources, `.gsh` geometry shaders, missing `void main()`, unsupported or wrong-typed vertex attributes, custom uniform blocks, mismatched `dh*` uniform/sampler types, missing vertex outputs, more than 4 color attachments, duplicate or unbound descriptor bindings, SPIR-V compile errors, and Metal 3 binding slots `>= 16` all reject the pack with a clear diagnostic.
 
 ## 5. Live 26.4.1 `.zip` shaderpack comparison {#glsl-visual}
 
