@@ -3881,6 +3881,389 @@ priv fn car_is_unreferenced_candidate(ctx: CarCtx, pack_path: str) -> bool {
 // Public entry point
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// `data/<ns>/worldgen/{structure,biome,structure_set}/**/*.json` 26.4.1 checks (#1919)
+// ---------------------------------------------------------------------------
+
+priv const CAR_WG_NONE: u8 = 0u8
+priv const CAR_WG_STRUCTURE: u8 = 1u8
+priv const CAR_WG_BIOME: u8 = 2u8
+priv const CAR_WG_STRUCTURE_SET: u8 = 3u8
+priv const CAR_WG_ADVANCEMENT: u8 = 4u8
+
+priv fn car_classify_worldgen_path(pack_path: str) -> u8 {
+    let .Some((_ns, rest)) = car_split_pack_ns(pack_path, "data/") else {
+        return CAR_WG_NONE
+    }
+    if !rest.ends_with(".json") {
+        return CAR_WG_NONE
+    }
+    if rest.starts_with("worldgen/structure/") && rest.len() > 24u64 {
+        return CAR_WG_STRUCTURE
+    }
+    if rest.starts_with("worldgen/biome/") && rest.len() > 20u64 {
+        return CAR_WG_BIOME
+    }
+    if rest.starts_with("worldgen/structure_set/") && rest.len() > 28u64 {
+        return CAR_WG_STRUCTURE_SET
+    }
+    if rest.starts_with("advancement/") && rest.len() > 17u64 {
+        return CAR_WG_ADVANCEMENT
+    }
+    CAR_WG_NONE
+}
+
+priv fn car_is_valid_mob_category(cat: str) -> bool {
+    cat == "monster"
+        || cat == "creature"
+        || cat == "ambient"
+        || cat == "axolotls"
+        || cat == "underground_water_creature"
+        || cat == "water_creature"
+        || cat == "water_ambient"
+        || cat == "misc"
+}
+
+priv fn car_wg_err(mut ctx: CarCtx, mut report: AssetRefReport, pack_path: str, field: str, msg: str) {
+    let prefix: str = ctx.path_prefix.clone()
+    car_push_item(mut report, prefix, true, "invalid_worldgen", pack_path, field, msg)
+}
+
+/// Validates a `26.4.1` `WeightedList.codec(MobSpawnSettings$SpawnerData.CODEC)` array.
+/// Each element is a flat object `{type, count, weight}` (`minCount`/`maxCount` were replaced by `count`).
+priv fn car_check_spawner_list(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    pack_path: str,
+    field_path: str,
+    list_node: std.json.DocNode,
+) {
+    if !list_node.is_array() {
+        car_wg_err(mut ctx, mut report, pack_path, field_path, "${field_path}: expected a JSON array of spawner entries")
+        return
+    }
+    let n: u64 = list_node.len()
+    let i: u64 = 0u64
+    while i < n {
+        let loc: str = "${field_path}[${i}]"
+        if list_node.at(i) is .Some(entry) {
+            if !entry.is_object() {
+                car_wg_err(mut ctx, mut report, pack_path, loc, "${loc}: expected a spawner JSON object")
+                i += 1u64
+                continue
+            }
+            if entry.get("type").is_none() && (entry.get("data") is .Some(dn) && dn.is_object()) {
+                car_wg_err(
+                    mut ctx, mut report, pack_path, "${loc}.data",
+                    "${loc}: spawner entry is wrapped in 'data'; 26.4.1 expects flat 'type', 'count', and 'weight' fields",
+                )
+                i += 1u64
+                continue
+            }
+            let has_min: bool = entry.get("minCount").is_some()
+            let has_max: bool = entry.get("maxCount").is_some()
+            if has_min || has_max {
+                let which: str = if has_min && has_max {
+                    "'minCount' and 'maxCount'"
+                } else if has_min {
+                    "'minCount'"
+                } else {
+                    "'maxCount'"
+                }
+                car_wg_err(
+                    mut ctx, mut report, pack_path, loc,
+                    "${loc}: legacy ${which} replaced by 'count' in 26.4.1 (use an integer or an IntProvider such as {\"type\":\"minecraft:uniform\",\"min_inclusive\":2,\"max_inclusive\":3})",
+                )
+            }
+            let type_ok: bool = match entry.get("type") {
+                .Some(tn) => match tn.as_str() {
+                    .Some(ts) => ts.len() > 0u64,
+                    .None => false,
+                },
+                .None => false,
+            }
+            if !type_ok {
+                car_wg_err(mut ctx, mut report, pack_path, "${loc}.type", "${loc}: missing required string field 'type'")
+            }
+            if !has_min && !has_max {
+                match entry.get("count") {
+                    .None => car_wg_err(
+                        mut ctx, mut report, pack_path, "${loc}.count",
+                        "${loc}: missing required field 'count' (an integer or IntProvider object in 26.4.1)",
+                    ),
+                    .Some(cn) => {
+                        let cnt_ok: bool = cn.is_object() || cn.as_i64().is_some()
+                        if !cnt_ok {
+                            car_wg_err(
+                                mut ctx, mut report, pack_path, "${loc}.count",
+                                "${loc}.count: expected an integer or IntProvider object in 26.4.1",
+                            )
+                        }
+                    },
+                }
+            }
+            match entry.get("weight") {
+                .None => car_wg_err(
+                    mut ctx, mut report, pack_path, "${loc}.weight",
+                    "${loc}: missing required non-negative integer field 'weight'",
+                ),
+                .Some(wn) => match wn.as_i64() {
+                    .Some(w) => {
+                        if w < 0i64 {
+                            car_wg_err(mut ctx, mut report, pack_path, "${loc}.weight", "${loc}.weight: must be >= 0 (got ${w})")
+                        }
+                    },
+                    .None => car_wg_err(mut ctx, mut report, pack_path, "${loc}.weight", "${loc}.weight: expected a non-negative integer"),
+                },
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn car_check_spawners_by_cat(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    pack_path: str,
+    field_path: str,
+    map_node: std.json.DocNode,
+) {
+    if !map_node.is_object() {
+        car_wg_err(mut ctx, mut report, pack_path, field_path, "${field_path}: expected a JSON object keyed by mob category")
+        return
+    }
+    let it: std.json.DocFields = map_node.fields()
+    loop {
+        let .Some(f) = it.next(map_node) else {
+            break
+        }
+        let cat: str = f.key_str()
+        let loc: str = "${field_path}.${cat}"
+        if !car_is_valid_mob_category(cat) {
+            car_wg_err(mut ctx, mut report, pack_path, loc, "${loc}: unknown 26.4.1 mob category '${cat}'")
+        }
+        car_check_spawner_list(mut ctx, mut report, pack_path, loc, f.value)
+    }
+}
+
+priv fn car_check_worldgen_file(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    pack_path: str,
+    kind: u8,
+) needs { std.sys.Fs } {
+    let .Some(raw) = car_read_bytes(ctx, pack_path) else {
+        return
+    }
+    let doc: std.json.Doc = match car_parse_json_doc(raw.view_of()) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            let prefix: str = ctx.path_prefix.clone()
+            let label: str = if kind == CAR_WG_ADVANCEMENT { "advancement" } else { "worldgen" }
+            car_push_item(mut report, prefix, true, "invalid_json", pack_path, "", "invalid ${label} JSON: ${error}")
+            return
+        },
+    }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        let prefix: str = ctx.path_prefix.clone()
+        let label: str = if kind == CAR_WG_ADVANCEMENT { "advancement" } else { "worldgen" }
+        car_push_item(mut report, prefix, true, "invalid_json", pack_path, "", "invalid ${label} JSON (expected a JSON object)")
+        return
+    }
+    if kind == CAR_WG_STRUCTURE {
+        if !(root.get("type") is .Some(tn) && tn.is_str()) {
+            car_wg_err(mut ctx, mut report, pack_path, "type", "missing required string field 'type'")
+        }
+        if root.get("biomes").is_none() {
+            car_wg_err(mut ctx, mut report, pack_path, "biomes", "missing required field 'biomes'")
+        }
+        if !(root.get("step") is .Some(sn) && sn.is_str()) {
+            car_wg_err(mut ctx, mut report, pack_path, "step", "missing required string field 'step'")
+        }
+        match root.get("spawn_overrides") {
+            .None => car_wg_err(mut ctx, mut report, pack_path, "spawn_overrides", "missing required object field 'spawn_overrides'"),
+            .Some(so) => {
+                if !so.is_object() {
+                    car_wg_err(mut ctx, mut report, pack_path, "spawn_overrides", "spawn_overrides: expected a JSON object")
+                } else {
+                    let it: std.json.DocFields = so.fields()
+                    loop {
+                        let .Some(f) = it.next(so) else {
+                            break
+                        }
+                        let cat: str = f.key_str()
+                        let loc: str = "spawn_overrides.${cat}"
+                        if !car_is_valid_mob_category(cat) {
+                            car_wg_err(mut ctx, mut report, pack_path, loc, "${loc}: unknown 26.4.1 mob category '${cat}'")
+                        }
+                        if !f.value.is_object() {
+                            car_wg_err(mut ctx, mut report, pack_path, loc, "${loc}: expected a JSON object with 'bounding_box' and 'spawns'")
+                            continue
+                        }
+                        match f.value.get("bounding_box") {
+                            .Some(bbn) => match bbn.as_str() {
+                                .Some(bbs) => {
+                                    if bbs != "piece" && bbs != "full" {
+                                        car_wg_err(mut ctx, mut report, pack_path, "${loc}.bounding_box", "${loc}.bounding_box: expected 'piece' or 'full' (got '${bbs}')")
+                                    }
+                                },
+                                .None => car_wg_err(mut ctx, mut report, pack_path, "${loc}.bounding_box", "${loc}.bounding_box: expected string 'piece' or 'full'"),
+                            },
+                            .None => car_wg_err(mut ctx, mut report, pack_path, "${loc}.bounding_box", "${loc}: missing required field 'bounding_box' ('piece' or 'full')"),
+                        }
+                        match f.value.get("spawns") {
+                            .Some(spn) => car_check_spawner_list(mut ctx, mut report, pack_path, "${loc}.spawns", spn),
+                            .None => car_wg_err(mut ctx, mut report, pack_path, "${loc}.spawns", "${loc}: missing required array field 'spawns'"),
+                        }
+                    }
+                }
+            },
+        }
+    } else if kind == CAR_WG_BIOME {
+        if !(root.get("effects") is .Some(ef) && ef.is_object()) {
+            car_wg_err(mut ctx, mut report, pack_path, "effects", "missing required object field 'effects'")
+        }
+        if root.get("attributes") is .Some(attrs) {
+            if attrs.is_object() {
+                let nms_opt: Option<std.json.DocNode> = if attrs.get("minecraft:gameplay/natural_mob_spawns") is .Some(a) {
+                    .Some(a)
+                } else {
+                    attrs.get("gameplay/natural_mob_spawns")
+                }
+                if nms_opt is .Some(nms) {
+                    if nms.is_object() {
+                        let (body, base_path): (std.json.DocNode, str) = if nms.get("argument") is .Some(arg) && arg.is_object() {
+                            (arg, "attributes.minecraft:gameplay/natural_mob_spawns.argument")
+                        } else {
+                            (nms, "attributes.minecraft:gameplay/natural_mob_spawns")
+                        }
+                        if body.get("spawns_by_category") is .Some(sbc) {
+                            car_check_spawners_by_cat(mut ctx, mut report, pack_path, "${base_path}.spawns_by_category", sbc)
+                        }
+                        if body.get("spawners") is .Some(old_sp) {
+                            car_wg_err(
+                                mut ctx, mut report, pack_path, "${base_path}.spawners",
+                                "${base_path}.spawners: 26.4.1 MobSpawnSettings renamed 'spawners' to 'spawns_by_category'",
+                            )
+                            car_check_spawners_by_cat(mut ctx, mut report, pack_path, "${base_path}.spawners", old_sp)
+                        }
+                    }
+                }
+            }
+        }
+        if root.get("spawners") is .Some(top_sp) {
+            let prefix: str = ctx.path_prefix.clone()
+            car_push_item(
+                mut report, prefix, false, "legacy_worldgen_field", pack_path, "spawners",
+                "top-level biome 'spawners' moved to attributes['minecraft:gameplay/natural_mob_spawns'].argument.spawns_by_category in 26.4.1",
+            )
+            car_check_spawners_by_cat(mut ctx, mut report, pack_path, "spawners", top_sp)
+        }
+    } else if kind == CAR_WG_STRUCTURE_SET {
+        if !(root.get("placement") is .Some(pl) && pl.is_object()) {
+            car_wg_err(mut ctx, mut report, pack_path, "placement", "missing required object field 'placement'")
+        }
+        match root.get("structures") {
+            .None => car_wg_err(mut ctx, mut report, pack_path, "structures", "missing required array field 'structures'"),
+            .Some(sts) => {
+                if !sts.is_array() {
+                    car_wg_err(mut ctx, mut report, pack_path, "structures", "structures: expected a JSON array")
+                } else {
+                    let i: u64 = 0u64
+                    while i < sts.len() {
+                        let loc: str = "structures[${i}]"
+                        if sts.at(i) is .Some(el) {
+                            if !el.is_object() {
+                                car_wg_err(mut ctx, mut report, pack_path, loc, "${loc}: expected a JSON object with 'structure' and 'weight'")
+                            } else {
+                                if el.get("structure").is_none() {
+                                    car_wg_err(mut ctx, mut report, pack_path, "${loc}.structure", "${loc}: missing required field 'structure'")
+                                }
+                                match el.get("weight") {
+                                    .None => car_wg_err(mut ctx, mut report, pack_path, "${loc}.weight", "${loc}: missing required integer field 'weight'"),
+                                    .Some(wn) => match wn.as_i64() {
+                                        .Some(w) => {
+                                            if w < 1i64 {
+                                                car_wg_err(mut ctx, mut report, pack_path, "${loc}.weight", "${loc}.weight: must be >= 1 (got ${w})")
+                                            }
+                                        },
+                                        .None => car_wg_err(mut ctx, mut report, pack_path, "${loc}.weight", "${loc}.weight: expected a positive integer"),
+                                    },
+                                }
+                            }
+                        }
+                        i += 1u64
+                    }
+                }
+            },
+        }
+    } else if kind == CAR_WG_ADVANCEMENT {
+        if root.get("criteria") is .Some(crit_map) {
+            if crit_map.is_object() {
+                let it: std.json.DocFields = crit_map.fields()
+                loop {
+                    let .Some(f) = it.next(crit_map) else {
+                        break
+                    }
+                    if !f.value.is_object() {
+                        continue
+                    }
+                    let .Some(tn) = f.value.get("trigger") else {
+                        continue
+                    }
+                    let .Some(raw_trig) = tn.as_str() else {
+                        continue
+                    }
+                    let trig: str = car_strip_mc_prefix(raw_trig)
+                    let is_crafted: bool = trig == "recipe_crafted" || trig == "crafter_recipe_crafted"
+                    let is_unlocked: bool = trig == "recipe_unlocked"
+                    if !is_crafted && !is_unlocked {
+                        continue
+                    }
+                    let cname: str = f.key_str()
+                    let loc: str = "criteria.${cname}.conditions"
+                    let prefix: str = ctx.path_prefix.clone()
+                    match f.value.get("conditions") {
+                        .None => car_push_item(
+                            mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipes",
+                            "criteria.${cname}: trigger 'minecraft:${trig}' requires 'conditions.recipes' in 26.4.1",
+                        ),
+                        .Some(conds) => {
+                            if !conds.is_object() {
+                                car_push_item(
+                                    mut report, prefix, true, "invalid_advancement", pack_path, loc,
+                                    "${loc}: expected a JSON object",
+                                )
+                            } else if conds.get("recipe_id").is_some() {
+                                car_push_item(
+                                    mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipe_id",
+                                    "${loc}.recipe_id: trigger 'minecraft:${trig}' renamed 'recipe_id' to 'recipes' in 26.4.1",
+                                )
+                            } else if is_crafted && conds.get("recipe").is_some() && conds.get("recipes").is_none() {
+                                car_push_item(
+                                    mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipe",
+                                    "${loc}.recipe: trigger 'minecraft:${trig}' expects 'recipes' in 26.4.1",
+                                )
+                            } else if is_unlocked && conds.get("recipe").is_some() && conds.get("recipes").is_none() {
+                                car_push_item(
+                                    mut report, prefix, false, "legacy_advancement_field", pack_path, "${loc}.recipe",
+                                    "${loc}.recipe: trigger 'minecraft:recipe_unlocked' renamed 'recipe' to 'recipes' in 26.4.1 (rewritten by the host at load time)",
+                                )
+                            } else if conds.get("recipes").is_none() {
+                                car_push_item(
+                                    mut report, prefix, true, "invalid_advancement", pack_path, "${loc}.recipes",
+                                    "${loc}: trigger 'minecraft:${trig}' is missing required field 'recipes' in 26.4.1",
+                                )
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Follows own-namespace `assets/` and `data/` references for one mod directory,
 /// optionally augmented by split-layer `--assets-dir` folders (raw `assets/`,
 /// `data/`, `content.mcnt`, `*.clot` images, and `*.marrow` archives), and appends diagnostics and
@@ -3902,12 +4285,14 @@ pub fn check_mod_dir_asset_refs(
         car_add_own_ns(mut ctx, mod_id_under)
     }
 
-    // Fast skip when the mod has no assets/, no content.mcnt, and no --assets-dir.
+    // Fast skip when the mod has no assets/, no data/, no content.mcnt, and no --assets-dir.
     let mod_assets: str = pjoin(mod_dir, "assets")
+    let mod_data: str = pjoin(mod_dir, "data")
     let mod_mcnt: str = pjoin(mod_dir, "content.mcnt")
     let has_mod_assets: bool = fs_is_dir(mod_assets)
+    let has_mod_data: bool = fs_is_dir(mod_data)
     let has_mod_mcnt: bool = fs_exists(mod_mcnt) && !fs_is_dir(mod_mcnt)
-    if !has_mod_assets && !has_mod_mcnt && assets_dirs.len() == 0u64 {
+    if !has_mod_assets && !has_mod_data && !has_mod_mcnt && assets_dirs.len() == 0u64 {
         return
     }
 
@@ -3926,6 +4311,17 @@ pub fn check_mod_dir_asset_refs(
     }
 
     if !ctx.has_assets_tree && !ctx.has_mcnt {
+        // Still validate data/<ns>/worldgen/{structure,biome,structure_set}/*.json for data-only mods (#1919).
+        ctx.source_files.sort()
+        let wi: u64 = 0u64
+        while wi < ctx.source_files.len() {
+            let pp: str = ctx.source_files[wi].clone()
+            let wk: u8 = car_classify_worldgen_path(pp)
+            if wk != CAR_WG_NONE {
+                car_check_worldgen_file(mut ctx, mut report, pp, wk)
+            }
+            wi += 1u64
+        }
         if report.error_count > err_before {
             report.checked_mods += 1u64
         }
@@ -3945,6 +4341,7 @@ pub fn check_mod_dir_asset_refs(
     let recipe_paths: Vec<str> = Vec.new<str>()
     let loot_paths: Vec<str> = Vec.new<str>()
     let tag_paths: Vec<str> = Vec.new<str>()
+    let worldgen_paths: Vec<str> = Vec.new<str>()
 
     let si: u64 = 0u64
     while si < ctx.source_files.len() {
@@ -3984,6 +4381,8 @@ pub fn check_mod_dir_asset_refs(
             loot_paths.push(pp)
         } else if fuse_is_tag_pack_path(pp) {
             tag_paths.push(pp)
+        } else if car_classify_worldgen_path(pp) != CAR_WG_NONE {
+            worldgen_paths.push(pp)
         }
         si += 1u64
     }
@@ -4133,6 +4532,12 @@ pub fn check_mod_dir_asset_refs(
     while ti < tag_paths.len() {
         car_check_tag(mut ctx, mut report, tag_paths[ti])
         ti += 1u64
+    }
+    let wgi: u64 = 0u64
+    while wgi < worldgen_paths.len() {
+        let wp: str = worldgen_paths[wgi].clone()
+        car_check_worldgen_file(mut ctx, mut report, wp, car_classify_worldgen_path(wp))
+        wgi += 1u64
     }
 
     if !ctx.has_mcnt && ctx.unverified_mcnt_refs > 0u64 {

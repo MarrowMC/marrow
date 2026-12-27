@@ -1164,3 +1164,77 @@ test "check_assets_warns_on_block_states_the_block_does_not_have" {
         assert bad.error_count == good.error_count
     }
 }
+
+test "issue_1919_check_assets_worldgen_structure_biome_and_set_264" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-1919-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        // 1. Valid 26.4.1 structure, biome (natural_mob_spawns), and structure_set (data-only mod, no assets/).
+        let c_ok: str = pjoin(root, "c_ok")
+        car_test_write_mod_shell(c_ok, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c_ok, "data/demo/worldgen/structure/keep.json"),
+            "{\"type\":\"minecraft:jigsaw\",\"biomes\":\"#minecraft:is_plains\",\"step\":\"surface_structures\",\"spawn_overrides\":{\"monster\":{\"bounding_box\":\"piece\",\"spawns\":[{\"type\":\"minecraft:blaze\",\"count\":{\"type\":\"minecraft:uniform\",\"min_inclusive\":2,\"max_inclusive\":3},\"weight\":10},{\"type\":\"minecraft:skeleton\",\"count\":4,\"weight\":2}]},\"axolotls\":{\"bounding_box\":\"full\",\"spawns\":[]}}}")
+        assert fs_write_text(pjoin(c_ok, "data/demo/worldgen/biome/meadow.json"),
+            "{\"effects\":{},\"attributes\":{\"minecraft:gameplay/natural_mob_spawns\":{\"modifier\":\"overlay\",\"argument\":{\"spawn_costs\":{},\"spawns_by_category\":{\"creature\":[{\"type\":\"minecraft:sheep\",\"count\":4,\"weight\":12}]}}}}}")
+        assert fs_write_text(pjoin(c_ok, "data/demo/worldgen/structure_set/keeps.json"),
+            "{\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":1,\"spacing\":20,\"separation\":8},\"structures\":[{\"structure\":\"demo:keep\",\"weight\":1}]}")
+        assert fs_write_text(pjoin(c_ok, "data/demo/advancement/craft_ok.json"),
+            "{\"criteria\":{\"a\":{\"trigger\":\"minecraft:recipe_crafted\",\"conditions\":{\"recipes\":\"demo:widget\"}},\"b\":{\"trigger\":\"minecraft:crafter_recipe_crafted\",\"conditions\":{\"recipes\":\"demo:widget\"}},\"c\":{\"trigger\":\"minecraft:recipe_unlocked\",\"conditions\":{\"recipes\":\"demo:widget\"}}}}")
+        let r_ok: AssetRefReport = car_test_run(c_ok)
+        assert r_ok.error_count == 0u64
+        assert r_ok.warning_count == 0u64
+
+        // 2. Data-only mod with legacy minCount/maxCount in structure spawn_overrides, wrapped `data`,
+        //    missing count/type/weight, bad bounding_box, and unknown mob category.
+        let c_bad: str = pjoin(root, "c_bad")
+        car_test_write_mod_shell(c_bad, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c_bad, "data/demo/worldgen/structure/old_keep.json"),
+            "{\"type\":\"minecraft:jigsaw\",\"biomes\":\"#minecraft:is_plains\",\"step\":\"surface_structures\",\"spawn_overrides\":{\"monster\":{\"bounding_box\":\"box\",\"spawns\":[{\"type\":\"minecraft:zombie\",\"minCount\":1,\"maxCount\":4,\"weight\":5},{\"data\":{\"type\":\"minecraft:skeleton\",\"count\":1},\"weight\":2},{\"type\":\"minecraft:spider\",\"weight\":-1},{\"count\":2,\"weight\":1}]},\"bogus\":{\"bounding_box\":\"full\",\"spawns\":[]}}}")
+        assert fs_write_text(pjoin(c_bad, "data/demo/worldgen/biome/old_biome.json"),
+            "{\"effects\":{},\"spawners\":{\"creature\":[{\"type\":\"minecraft:pig\",\"minCount\":2,\"maxCount\":4,\"weight\":10}]},\"attributes\":{\"minecraft:gameplay/natural_mob_spawns\":{\"argument\":{\"spawns_by_category\":{\"monster\":[{\"type\":\"minecraft:zombie\",\"minCount\":1,\"weight\":5}]}}}}}")
+        assert fs_write_text(pjoin(c_bad, "data/demo/worldgen/structure_set/bad_set.json"),
+            "{\"structures\":[{\"structure\":\"demo:old_keep\",\"weight\":0}]}")
+        let r_bad: AssetRefReport = car_test_run(c_bad)
+        assert r_bad.checked_mods == 1u64
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "spawn_overrides.monster.bounding_box")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "spawn_overrides.monster.spawns[0]")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "spawn_overrides.monster.spawns[1].data")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "spawn_overrides.monster.spawns[2].count")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "spawn_overrides.monster.spawns[2].weight")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "spawn_overrides.monster.spawns[3].type")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "spawn_overrides.bogus")
+        assert car_test_has_item(r_bad, false, "legacy_worldgen_field", "spawners")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "spawners.creature[0]")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "attributes.minecraft:gameplay/natural_mob_spawns.argument.spawns_by_category.monster[0]")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "placement")
+        assert car_test_has_item(r_bad, true, "invalid_worldgen", "structures[0].weight")
+        // Verify minCount/maxCount message names the 26.4.1 replacement `count`.
+        let saw_count_hint: bool = false
+        let ii: u64 = 0u64
+        while ii < r_bad.items.len() {
+            if r_bad.items[ii].target == "spawn_overrides.monster.spawns[0]" {
+                saw_count_hint = r_bad.items[ii].message.contains("minCount")
+                    && r_bad.items[ii].message.contains("maxCount")
+                    && r_bad.items[ii].message.contains("'count'")
+            }
+            ii += 1u64
+        }
+        assert saw_count_hint
+
+        // 3. Advancement recipe_crafted / crafter_recipe_crafted legacy recipe_id -> recipes (error),
+        //    missing recipes (error), and recipe_unlocked legacy recipe (warning, host rewrites it).
+        let c_adv: str = pjoin(root, "c_adv")
+        car_test_write_mod_shell(c_adv, "demo", "namespace demo\n")
+        assert fs_write_text(pjoin(c_adv, "data/demo/advancement/old_craft.json"),
+            "{\"criteria\":{\"rc\":{\"trigger\":\"minecraft:recipe_crafted\",\"conditions\":{\"recipe_id\":\"demo:widget\"}},\"crc\":{\"trigger\":\"crafter_recipe_crafted\",\"conditions\":{\"recipe_id\":\"demo:widget\"}},\"miss\":{\"trigger\":\"minecraft:recipe_crafted\",\"conditions\":{}},\"ru\":{\"trigger\":\"minecraft:recipe_unlocked\",\"conditions\":{\"recipe\":\"demo:widget\"}}}}")
+        let r_adv: AssetRefReport = car_test_run(c_adv)
+        assert r_adv.error_count == 3u64
+        assert r_adv.warning_count == 1u64
+        assert car_test_has_item(r_adv, true, "invalid_advancement", "criteria.rc.conditions.recipe_id")
+        assert car_test_has_item(r_adv, true, "invalid_advancement", "criteria.crc.conditions.recipe_id")
+        assert car_test_has_item(r_adv, true, "invalid_advancement", "criteria.miss.conditions.recipes")
+        assert car_test_has_item(r_adv, false, "legacy_advancement_field", "criteria.ru.conditions.recipe")
+    }
+}
