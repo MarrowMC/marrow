@@ -630,6 +630,13 @@ pub fn TextEditController.set_text(mut t: TextEditController, text: str) {
     te_ring_clear(mut t.redo_stack)
 }
 
+/// Returns `true` when the buffer already is what `set_text(text)` would store.
+pub fn TextEditController.holds_text(t: TextEditController, text: str) -> bool {
+    let raw: [u8] = text
+    let clean: Vec<u8> = te_sanitize_and_clamp(raw, t.single_line, t.max_bytes.to_u64(), t.max_chars.to_u64())
+    std.bytes.eq(clean.view_of(), t.buf.view_of())
+}
+
 /// Returns the 0-based Unicode codepoint index of `cursor` inside `t.buf`.
 pub fn TextEditController.cursor_char_index(t: TextEditController) -> u64 {
     let cur: u64 = te_clamp_boundary(t.buf, t.cursor)

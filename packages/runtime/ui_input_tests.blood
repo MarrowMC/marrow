@@ -1435,6 +1435,22 @@ test "ui_vtable_text_edit_multiline_round_trip" {
         }
         assert r8.value == "keep\nlines" && !r8.changed && !r8.submitted && r8.focused
 
+        // Read-only text the field had to clean (CRLF) is not set again each frame, so the caret stays.
+        for up in [true, false] {
+            let uro: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            ui.begin_frame(mut uro, 640i32, 360i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+            if up { ui.push_key_input(mut uro, marrow.KEY_UP) }
+            rt_slot_put<ui.UiContext>(uh, move uro)
+            let caret: u32 = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+                provide { marrow.Ui = marrow.BmodUiLayer(vctx) } {
+                    marrow.Ui.set_focus(prim.id_hash_full("log"))
+                    let _log: marrow.InputResult = marrow.Ui.text_edit("log", "a\r\nb\r\nc", "", 64u32, r, ml | marrow.EDIT_FLAG_READ_ONLY)
+                    marrow.Ui.text_edit_cursor("log")
+                }
+            }
+            assert caret == 3u32 // end of "b" in "a\nb\nc"
+        }
+
         // 7. Single-line regression through OP_UI_TEXT_EDIT flattens '\n' and ignores Ctrl+Enter.
         let u9: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
         ui.begin_frame(mut u9, 640i32, 360i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
