@@ -14390,6 +14390,26 @@ public final class VirtualPackV2 {
     private static final Set<String> PROP_ROTATION_16 = Set.of(
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"
     );
+    private static final Set<String> PROP_DISTANCE_7 = Set.of("1", "2", "3", "4", "5", "6", "7");
+    private static final Set<String> PROP_AGE_25 = intRangePropSet(0, 25);
+    private static final List<Set<String>> PROP_CROP_AGES = List.of(
+        Set.of("0"),
+        intRangePropSet(0, 1),
+        intRangePropSet(0, 2),
+        intRangePropSet(0, 3),
+        intRangePropSet(0, 4),
+        intRangePropSet(0, 5),
+        intRangePropSet(0, 6),
+        intRangePropSet(0, 7)
+    );
+
+    private static Set<String> intRangePropSet(int min, int max) {
+        String[] vals = new String[max - min + 1];
+        for (int i = min; i <= max; i++) {
+            vals[i - min] = Integer.toString(i);
+        }
+        return Set.of(vals);
+    }
 
     private static final JsonObj WHEN_TRUE = new JsonObj();
     private static final JsonObj WHEN_FALSE = new JsonObj();
@@ -14533,6 +14553,35 @@ public final class VirtualPackV2 {
                     break;
                 case McntDefs.BLOCK_BASE_SHULKER_BOX:
                     out.put("facing", PROP_FACING_6);
+                    break;
+                case McntDefs.BLOCK_BASE_CROP: {
+                    int maxAge = Math.clamp(bd.base().cropMaxAge(),
+                        McntDefs.BLOCK_BASE_CROP_MIN_AGE, McntDefs.BLOCK_BASE_CROP_MAX_AGE);
+                    out.put("age", PROP_CROP_AGES.get(maxAge));
+                    break;
+                }
+                case McntDefs.BLOCK_BASE_BERRY_BUSH:
+                    out.put("age", PROP_CROP_AGES.get(3));
+                    break;
+                case McntDefs.BLOCK_BASE_VINE:
+                    out.put("up", PROP_BOOL);
+                    out.put("north", PROP_BOOL);
+                    out.put("east", PROP_BOOL);
+                    out.put("south", PROP_BOOL);
+                    out.put("west", PROP_BOOL);
+                    break;
+                case McntDefs.BLOCK_BASE_GROWING_PLANT:
+                    out.put("age", PROP_AGE_25);
+                    break;
+                case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY:
+                    break;
+                case McntDefs.BLOCK_BASE_DOUBLE_PLANT:
+                    out.put("half", PROP_HALF_UL);
+                    break;
+                case McntDefs.BLOCK_BASE_LEAVES:
+                    out.put("distance", PROP_DISTANCE_7);
+                    out.put("persistent", PROP_BOOL);
+                    out.put("waterlogged", PROP_BOOL);
                     break;
                 default:
                     break;

@@ -7,35 +7,62 @@ import com.marrow.hostcore.WorldEventGate;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.Stats;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.tags.TagKey;
 import net.minecraft.util.ColorRGBA;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.InsideBlockEffectApplier;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ButtonBlock;
 import net.minecraft.world.level.block.ColoredFallingBlock;
+import net.minecraft.world.level.block.CropBlock;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.GrowingPlantBodyBlock;
+import net.minecraft.world.level.block.GrowingPlantHeadBlock;
 import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.LiquidBlockContainer;
+import net.minecraft.world.level.block.NetherVines;
 import net.minecraft.world.level.block.PressurePlateBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.SweetBerryBushBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.VineBlock;
 import net.minecraft.world.level.block.CeilingHangingSignBlock;
 import net.minecraft.world.level.block.SignBlock;
 import net.minecraft.world.level.block.StandingSignBlock;
@@ -48,8 +75,14 @@ import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.sounds.BlockSoundSet;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BlockSetType;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.block.state.properties.WoodType;
+import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.level.redstone.Orientation;
 import net.minecraft.world.phys.BlockHitResult;
@@ -173,6 +206,19 @@ public final class MarrowBlockBases {
                         !(lvl.getBlockEntity(pos) instanceof net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity sbe)
                             || sbe.isClosed())
                     .pushReaction(PushReaction.POPPED);
+            case McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_BERRY_BUSH,
+                 McntDefs.BLOCK_BASE_GROWING_PLANT ->
+                props.noCollision().noOcclusion().randomTicks().pushReaction(PushReaction.POPPED);
+            case McntDefs.BLOCK_BASE_VINE ->
+                props.replaceable().noCollision().noOcclusion().randomTicks().pushReaction(PushReaction.POPPED);
+            case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_DOUBLE_PLANT ->
+                props.noCollision().noOcclusion().pushReaction(PushReaction.POPPED);
+            case McntDefs.BLOCK_BASE_LEAVES ->
+                props.randomTicks().noOcclusion()
+                    .isValidSpawn((st, lvl, pos, type) -> type == EntityTypes.OCELOT || type == EntityTypes.PARROT)
+                    .isSuffocating((st, lvl, pos) -> false)
+                    .isRedstoneConductor((st, lvl, pos) -> false)
+                    .pushReaction(PushReaction.POPPED);
             default -> {}
         }
     }
@@ -187,7 +233,10 @@ public final class MarrowBlockBases {
         return switch (kind) {
             case McntDefs.BLOCK_BASE_BUTTON, McntDefs.BLOCK_BASE_PRESSURE_PLATE,
                  McntDefs.BLOCK_BASE_STANDING_SIGN, McntDefs.BLOCK_BASE_WALL_SIGN,
-                 McntDefs.BLOCK_BASE_CEILING_HANGING_SIGN -> false;
+                 McntDefs.BLOCK_BASE_CEILING_HANGING_SIGN,
+                 McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_BERRY_BUSH,
+                 McntDefs.BLOCK_BASE_VINE, McntDefs.BLOCK_BASE_GROWING_PLANT,
+                 McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_DOUBLE_PLANT -> false;
             case McntDefs.BLOCK_BASE_WALL, McntDefs.BLOCK_BASE_FENCE,
                  McntDefs.BLOCK_BASE_FENCE_GATE, McntDefs.BLOCK_BASE_PANE,
                  McntDefs.BLOCK_BASE_WALL_HANGING_SIGN, McntDefs.BLOCK_BASE_SKULL -> true;
@@ -433,6 +482,55 @@ public final class MarrowBlockBases {
                     (bd.flags() & McntDefs.BLK_HAS_COMPARATOR) != 0,
                     props,
                     runtime);
+            case McntDefs.BLOCK_BASE_CROP -> {
+                int maxAge = bd.base().cropMaxAge();
+                IntegerProperty ageProp = cropAgeProperty(maxAge);
+                Identifier seedId = requirePlantItemId(bd.id(), "seed", bd.base().of());
+                int supRule = bd.extras() != null ? bd.extras().supportRule() : McntDefs.SUPPORT_NONE;
+                TagKey<Block> supTag = resolveSupportTag(bd.extras());
+                yield MarrowCropBlock.create(defId, bd.id(), maxAge, ageProp, seedId, supRule, supTag, props, runtime);
+            }
+            case McntDefs.BLOCK_BASE_BERRY_BUSH -> {
+                Identifier fruitId = requirePlantItemId(bd.id(), "fruit", bd.base().of());
+                int supRule = bd.extras() != null ? bd.extras().supportRule() : McntDefs.SUPPORT_NONE;
+                TagKey<Block> supTag = resolveSupportTag(bd.extras());
+                yield new MarrowBerryBushBlock(defId, bd.id(), fruitId, supRule, supTag, props, runtime);
+            }
+            case McntDefs.BLOCK_BASE_VINE ->
+                new MarrowVineBlock(defId, props, runtime);
+            case McntDefs.BLOCK_BASE_GROWING_PLANT -> {
+                if (!McntDefs.blockBaseParamValid(kind, bd.base().param(), 0)) {
+                    throw new IllegalArgumentException(
+                        "GrowingPlant block '" + bd.id() + "' has invalid param " + bd.base().param());
+                }
+                Identifier bodyId = requirePlantPartnerId(bd.id(), "body", bd.base().of());
+                boolean up = bd.base().growsUp();
+                boolean inWater = bd.base().isInWater();
+                TagKey<Block> anchorTag = resolveGrowingPlantSupportTag(bd.extras(), up);
+                yield inWater
+                    ? new MarrowWaterGrowingPlantHeadBlock(defId, bd.id(), bodyId, up, anchorTag, props, runtime)
+                    : new MarrowGrowingPlantHeadBlock(defId, bd.id(), bodyId, up, false, anchorTag, props, runtime);
+            }
+            case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY -> {
+                if (!McntDefs.blockBaseParamValid(kind, bd.base().param(), 0)) {
+                    throw new IllegalArgumentException(
+                        "GrowingPlantBody block '" + bd.id() + "' has invalid param " + bd.base().param());
+                }
+                Identifier headId = requirePlantPartnerId(bd.id(), "head", bd.base().of());
+                boolean up = bd.base().growsUp();
+                boolean inWater = bd.base().isInWater();
+                TagKey<Block> anchorTag = resolveGrowingPlantSupportTag(bd.extras(), up);
+                yield inWater
+                    ? new MarrowWaterGrowingPlantBodyBlock(defId, bd.id(), headId, up, anchorTag, props, runtime)
+                    : new MarrowGrowingPlantBodyBlock(defId, bd.id(), headId, up, false, anchorTag, props, runtime);
+            }
+            case McntDefs.BLOCK_BASE_DOUBLE_PLANT -> {
+                int supRule = bd.extras() != null ? bd.extras().supportRule() : McntDefs.SUPPORT_NONE;
+                TagKey<Block> supTag = resolveSupportTag(bd.extras());
+                yield new MarrowDoublePlantBlock(defId, supRule, supTag, props, runtime);
+            }
+            case McntDefs.BLOCK_BASE_LEAVES ->
+                new MarrowLeavesBlock(defId, props, runtime);
             default -> throw new IllegalArgumentException("Unsupported MBLB block base kind " + kind + " for '" + bd.id() + "'");
         };
         ((EntityInsideTarget) block).configureEntityInside(blockHash, entityInsideEvent);
@@ -1944,6 +2042,826 @@ public final class MarrowBlockBases {
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
             super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Plant block bases (#1230): crop, berry bush, vine, growing plant, double plant, leaves
+    // -----------------------------------------------------------------------
+
+    // Block.<init> invokes createBlockStateDefinition and CropBlock.<init> invokes getAgeProperty
+    // before MarrowCropBlock's instance fields are assigned.
+    private static final ThreadLocal<IntegerProperty> PENDING_CROP_AGE = new ThreadLocal<>();
+    private static final double KELP_GROW_PER_TICK_PROBABILITY = 0.14d;
+
+    // Lazy holder so MarrowBlockBases.<clinit> does not initialize net.minecraft.world.level.block.Block
+    // (which loads slf4j) when pure helpers like hasCollisionShape run on the compile-only classpath.
+    private static final class PlantHolder {
+        // BlockStateProperties defines AGE_1..AGE_5 and AGE_7, omitting AGE_6.
+        static final IntegerProperty CROP_AGE_6 = IntegerProperty.create("age", 0, 6);
+        static final VoxelShape KELP_HEAD_UP_SHAPE = Block.column(16.0d, 0.0d, 9.0d);
+        static final VoxelShape KELP_HEAD_DOWN_SHAPE = Block.column(16.0d, 7.0d, 16.0d);
+        static final VoxelShape VINE_HEAD_UP_SHAPE = Block.column(8.0d, 0.0d, 15.0d);
+        static final VoxelShape VINE_HEAD_DOWN_SHAPE = Block.column(8.0d, 9.0d, 16.0d);
+        static final VoxelShape VINE_BODY_UP_SHAPE = Block.column(8.0d, 0.0d, 16.0d);
+        static final VoxelShape VINE_BODY_DOWN_SHAPE = Block.column(14.0d, 0.0d, 16.0d);
+        private PlantHolder() {}
+    }
+
+    /** Returns the canonical {@code age} {@link IntegerProperty} for a crop {@code maxAge} in {@code 1..=7}. */
+    static IntegerProperty cropAgeProperty(int maxAge) {
+        return switch (maxAge) {
+            case 1 -> BlockStateProperties.AGE_1;
+            case 2 -> BlockStateProperties.AGE_2;
+            case 3 -> BlockStateProperties.AGE_3;
+            case 4 -> BlockStateProperties.AGE_4;
+            case 5 -> BlockStateProperties.AGE_5;
+            case 6 -> PlantHolder.CROP_AGE_6;
+            case 7 -> BlockStateProperties.AGE_7;
+            default -> throw new IllegalArgumentException("Crop max_age must be in 1..=7, got " + maxAge);
+        };
+    }
+
+    private static Identifier requirePlantItemId(String ownerId, String role, String raw) {
+        if (raw == null || !McntDefs.isValidChannelId(raw) || "minecraft:air".equals(raw)) {
+            throw new IllegalArgumentException(
+                "Plant block '" + ownerId + "' has invalid " + role + " item ID: '" + raw + "'");
+        }
+        Identifier id = Identifier.tryParse(raw);
+        if (id == null) {
+            throw new IllegalArgumentException(
+                "Plant block '" + ownerId + "' has invalid " + role + " item ID: '" + raw + "'");
+        }
+        return id;
+    }
+
+    private static Identifier requirePlantPartnerId(String ownerId, String role, String raw) {
+        if (raw == null || !McntDefs.isValidChannelId(raw) || raw.equals(ownerId)) {
+            throw new IllegalArgumentException(
+                "Growing plant block '" + ownerId + "' has invalid " + role + " block ID: '" + raw + "'");
+        }
+        Identifier id = Identifier.tryParse(raw);
+        if (id == null) {
+            throw new IllegalArgumentException(
+                "Growing plant block '" + ownerId + "' has invalid " + role + " block ID: '" + raw + "'");
+        }
+        return id;
+    }
+
+    private static TagKey<Block> resolveSupportTag(McntDefs.BlockExtras ex) {
+        if (ex == null || ex.supportTag().isEmpty()) return null;
+        Identifier tid = Identifier.tryParse(ex.supportTag());
+        return tid != null ? TagKey.create(Registries.BLOCK, tid) : null;
+    }
+
+    private static TagKey<Block> resolveGrowingPlantSupportTag(McntDefs.BlockExtras ex, boolean up) {
+        if (ex == null) return null;
+        int want = up ? McntDefs.SUPPORT_TAG_BELOW : McntDefs.SUPPORT_TAG_ABOVE;
+        return ex.supportRule() == want ? resolveSupportTag(ex) : null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Boolean checkVegetationGround(
+        BlockState ground, BlockGetter level, BlockPos groundPos, int supportRule, TagKey<Block> supportTag
+    ) {
+        return switch (supportRule) {
+            case McntDefs.SUPPORT_TAG_BELOW ->
+                Boolean.valueOf(supportTag != null && ground.is(supportTag, s -> true));
+            case McntDefs.SUPPORT_SOLID_BELOW -> Boolean.valueOf(ground.isSolid());
+            case McntDefs.SUPPORT_STURDY_BELOW ->
+                Boolean.valueOf(ground.isFaceSturdy(level, groundPos, Direction.UP));
+            default -> null;
+        };
+    }
+
+    private static VoxelShape growingPlantHeadShape(boolean up, boolean inWater) {
+        if (inWater) return up ? PlantHolder.KELP_HEAD_UP_SHAPE : PlantHolder.KELP_HEAD_DOWN_SHAPE;
+        return up ? PlantHolder.VINE_HEAD_UP_SHAPE : PlantHolder.VINE_HEAD_DOWN_SHAPE;
+    }
+
+    private static VoxelShape growingPlantBodyShape(boolean up, boolean inWater) {
+        if (inWater) return Shapes.block();
+        return up ? PlantHolder.VINE_BODY_UP_SHAPE : PlantHolder.VINE_BODY_DOWN_SHAPE;
+    }
+
+    /**
+     * Resolves and validates every {@link MarrowGrowingPlantHeadBlock} and
+     * {@link MarrowGrowingPlantBodyBlock} partner link in {@code blocks} once a registration batch
+     * finishes, failing closed on missing or incompatible targets regardless of declaration order.
+     */
+    static void validateGrowingPlantLinks(Iterable<? extends Block> blocks) {
+        if (blocks == null) return;
+        for (Block b : blocks) {
+            if (b instanceof MarrowGrowingPlantHeadBlock head) {
+                head.resolveBody();
+            } else if (b instanceof MarrowGrowingPlantBodyBlock body) {
+                body.resolveHead();
+            }
+        }
+    }
+
+    static final class MarrowCropBlock extends CropBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final String ownerId;
+        private final int maxAge;
+        private final IntegerProperty ageProp;
+        private final Identifier seedId;
+        private final int supportRule;
+        private final TagKey<Block> supportTag;
+        private final HostCoreRuntime runtime;
+        private volatile Item resolvedSeed;
+        private volatile boolean warnedMissingSeed;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+
+        static MarrowCropBlock create(
+            int defId, String ownerId, int maxAge, IntegerProperty ageProp, Identifier seedId,
+            int supportRule, TagKey<Block> supportTag, BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            IntegerProperty prev = PENDING_CROP_AGE.get();
+            PENDING_CROP_AGE.set(ageProp);
+            try {
+                return new MarrowCropBlock(defId, ownerId, maxAge, ageProp, seedId, supportRule, supportTag, props, runtime);
+            } finally {
+                if (prev != null) PENDING_CROP_AGE.set(prev);
+                else PENDING_CROP_AGE.remove();
+            }
+        }
+
+        private MarrowCropBlock(
+            int defId, String ownerId, int maxAge, IntegerProperty ageProp, Identifier seedId,
+            int supportRule, TagKey<Block> supportTag, BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(props);
+            this.defId = defId;
+            this.ownerId = ownerId;
+            this.maxAge = maxAge;
+            this.ageProp = ageProp;
+            this.seedId = seedId;
+            this.supportRule = supportRule;
+            this.supportTag = supportTag;
+            this.runtime = runtime;
+        }
+
+        Item resolveSeed() {
+            Item cached = resolvedSeed;
+            if (cached != null) return cached;
+            if (BuiltInRegistries.ITEM.containsKey(seedId)) {
+                Item found = BuiltInRegistries.ITEM.getValue(seedId);
+                if (found != null && found != Items.AIR) {
+                    resolvedSeed = found;
+                    return found;
+                }
+            }
+            if (!warnedMissingSeed) {
+                warnedMissingSeed = true;
+                if (runtime != null && runtime.diagnostics() != null) {
+                    runtime.diagnostics().warn("MBLB_PLANT_ITEM",
+                        "Crop block '" + ownerId + "' references missing seed item '" + seedId + "'");
+                }
+            }
+            return Items.AIR;
+        }
+
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected IntegerProperty getAgeProperty() {
+            IntegerProperty p = this.ageProp;
+            return p != null ? p : PENDING_CROP_AGE.get();
+        }
+        @Override public int getMaxAge() { return maxAge; }
+        @Override protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+            builder.add(getAgeProperty());
+        }
+        @Override protected ItemLike getBaseSeedId() { return resolveSeed(); }
+        @Override protected ItemStack getCloneItemStack(LevelReader l, BlockPos p, BlockState s, boolean includeData) {
+            Item seed = resolveSeed();
+            return seed == Items.AIR ? ItemStack.EMPTY : new ItemStack(seed);
+        }
+        @Override protected boolean mayPlaceOn(BlockState s, BlockGetter l, BlockPos p) {
+            Boolean override = checkVegetationGround(s, l, p, supportRule, supportTag);
+            return override != null ? override.booleanValue() : super.mayPlaceOn(s, l, p);
+        }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowBerryBushBlock extends SweetBerryBushBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final String ownerId;
+        private final Identifier fruitId;
+        private final int supportRule;
+        private final TagKey<Block> supportTag;
+        private final HostCoreRuntime runtime;
+        private volatile Item resolvedFruit;
+        private volatile boolean warnedMissingFruit;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+
+        MarrowBerryBushBlock(
+            int defId, String ownerId, Identifier fruitId,
+            int supportRule, TagKey<Block> supportTag, BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(props);
+            this.defId = defId;
+            this.ownerId = ownerId;
+            this.fruitId = fruitId;
+            this.supportRule = supportRule;
+            this.supportTag = supportTag;
+            this.runtime = runtime;
+        }
+
+        Item resolveFruit() {
+            Item cached = resolvedFruit;
+            if (cached != null) return cached;
+            if (BuiltInRegistries.ITEM.containsKey(fruitId)) {
+                Item found = BuiltInRegistries.ITEM.getValue(fruitId);
+                if (found != null && found != Items.AIR) {
+                    resolvedFruit = found;
+                    return found;
+                }
+            }
+            if (!warnedMissingFruit) {
+                warnedMissingFruit = true;
+                if (runtime != null && runtime.diagnostics() != null) {
+                    runtime.diagnostics().warn("MBLB_PLANT_ITEM",
+                        "BerryBush block '" + ownerId + "' references missing fruit item '" + fruitId + "'");
+                }
+            }
+            return Items.AIR;
+        }
+
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected ItemStack getCloneItemStack(LevelReader l, BlockPos p, BlockState s, boolean includeData) {
+            Item fruit = resolveFruit();
+            return fruit == Items.AIR ? ItemStack.EMPTY : new ItemStack(fruit);
+        }
+        @Override protected boolean mayPlaceOn(BlockState s, BlockGetter l, BlockPos p) {
+            Boolean override = checkVegetationGround(s, l, p, supportRule, supportTag);
+            return override != null ? override.booleanValue() : super.mayPlaceOn(s, l, p);
+        }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            if (fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            int age = s.getValue(AGE).intValue();
+            if (age <= 1) {
+                return InteractionResult.PASS;
+            }
+            // Vanilla 26.4.1 SweetBerryBushBlock.useWithoutItem reads BuiltInLootTables.HARVEST_SWEET_BERRY_BUSH,
+            // which hardcodes minecraft:sweet_berry_bush and minecraft:sweet_berries (1..2 at age 2, 2..3 at age 3).
+            Item fruit = resolveFruit();
+            if (fruit == Items.AIR) {
+                return InteractionResult.PASS;
+            }
+            if (l instanceof ServerLevel sl) {
+                int count = 1 + sl.getRandom().nextInt(2) + (age == MAX_AGE ? 1 : 0);
+                Block.popResource(sl, p, new ItemStack(fruit, count));
+                sl.playSound(null, p, SoundEvents.SWEET_BERRY_BUSH_PICK_BERRIES, SoundSource.BLOCKS,
+                    1.0f, 0.8f + sl.getRandom().nextFloat() * 0.4f);
+                BlockState next = s.setValue(AGE, Integer.valueOf(1));
+                sl.setBlock(p, next, 2);
+                sl.gameEvent(GameEvent.BLOCK_CHANGE, p, GameEvent.Context.of(pl, next));
+            }
+            return InteractionResult.SUCCESS;
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowVineBlock extends VineBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final HostCoreRuntime runtime;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+        MarrowVineBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            super(props); this.defId = defId; this.runtime = runtime;
+        }
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static class MarrowGrowingPlantHeadBlock extends GrowingPlantHeadBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final String ownerId;
+        private final Identifier bodyId;
+        final boolean inWater;
+        final TagKey<Block> anchorSupportTag;
+        private final HostCoreRuntime runtime;
+        private volatile GrowingPlantBodyBlock resolvedBody;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+
+        MarrowGrowingPlantHeadBlock(
+            int defId, String ownerId, Identifier bodyId, boolean up, boolean inWater,
+            TagKey<Block> anchorSupportTag, BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(
+                props,
+                up ? Direction.UP : Direction.DOWN,
+                growingPlantHeadShape(up, inWater),
+                inWater,
+                inWater ? KELP_GROW_PER_TICK_PROBABILITY : NetherVines.GROW_PER_TICK_PROBABILITY
+            );
+            this.defId = defId;
+            this.ownerId = ownerId;
+            this.bodyId = bodyId;
+            this.inWater = inWater;
+            this.anchorSupportTag = anchorSupportTag;
+            this.runtime = runtime;
+        }
+
+        GrowingPlantBodyBlock resolveBody() {
+            GrowingPlantBodyBlock cached = resolvedBody;
+            if (cached != null) return cached;
+            if (!BuiltInRegistries.BLOCK.containsKey(bodyId)) {
+                throw new IllegalStateException(
+                    "GrowingPlant block '" + ownerId + "' references missing body block '" + bodyId + "'");
+            }
+            Block target = BuiltInRegistries.BLOCK.getValue(bodyId);
+            if (!(target instanceof GrowingPlantBodyBlock body)) {
+                throw new IllegalStateException(
+                    "GrowingPlant block '" + ownerId + "' body '" + bodyId + "' is not a GrowingPlantBodyBlock");
+            }
+            resolvedBody = body;
+            return body;
+        }
+
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected Block getBodyBlock() { return resolveBody(); }
+        @Override protected boolean canGrowInto(BlockState s) {
+            return inWater ? s.is(Blocks.WATER) : NetherVines.isValidGrowthState(s);
+        }
+        @Override protected int getBlocksToGrowWhenBonemealed(RandomSource random) {
+            return inWater ? 1 : NetherVines.getBlocksToGrowWhenBonemealed(random);
+        }
+        @Override protected boolean canAttachTo(BlockState s) {
+            if (s.is(this) || s.is(resolveBody())) return true;
+            if (anchorSupportTag != null) return s.is(anchorSupportTag, st -> true);
+            return !inWater || !s.is(BlockTags.CANNOT_SUPPORT_KELP);
+        }
+        @Override protected boolean canSurvive(BlockState s, LevelReader l, BlockPos p) {
+            if (anchorSupportTag != null) {
+                BlockState attach = l.getBlockState(p.relative(this.growthDirection.getOpposite()));
+                return attach.is(this) || attach.is(resolveBody()) || attach.is(anchorSupportTag, st -> true);
+            }
+            return super.canSurvive(s, l, p);
+        }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    // Separate subclass because FlowingFluid and BucketItem branch on `instanceof LiquidBlockContainer`
+    // directly, so dry growing plants must not implement it.
+    static final class MarrowWaterGrowingPlantHeadBlock extends MarrowGrowingPlantHeadBlock implements LiquidBlockContainer {
+        MarrowWaterGrowingPlantHeadBlock(
+            int defId, String ownerId, Identifier bodyId, boolean up,
+            TagKey<Block> anchorSupportTag, BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(defId, ownerId, bodyId, up, true, anchorSupportTag, props, runtime);
+        }
+        @Override @SuppressWarnings("deprecation")
+        public BlockState getStateForPlacement(BlockPlaceContext ctx) {
+            FluidState fs = ctx.getClickedFluidState();
+            return fs.is(FluidTags.WATER) && fs.isFull() ? super.getStateForPlacement(ctx) : null;
+        }
+        @Override protected FluidState getFluidState(BlockState s) { return Fluids.WATER.getSource(); }
+        @Override public boolean canPlaceLiquid(LivingEntity e, BlockGetter l, BlockPos p, BlockState s, FluidState fs) {
+            return false;
+        }
+        @Override public boolean placeLiquid(LevelAccessor l, BlockPos p, BlockState s, FluidState fs) {
+            return false;
+        }
+    }
+
+    static class MarrowGrowingPlantBodyBlock extends GrowingPlantBodyBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final String ownerId;
+        private final Identifier headId;
+        final boolean inWater;
+        private final TagKey<Block> anchorSupportTag;
+        private final HostCoreRuntime runtime;
+        private volatile GrowingPlantHeadBlock resolvedHead;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+
+        MarrowGrowingPlantBodyBlock(
+            int defId, String ownerId, Identifier headId, boolean up, boolean inWater,
+            TagKey<Block> anchorSupportTag, BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(props, up ? Direction.UP : Direction.DOWN, growingPlantBodyShape(up, inWater), inWater);
+            this.defId = defId;
+            this.ownerId = ownerId;
+            this.headId = headId;
+            this.inWater = inWater;
+            this.anchorSupportTag = anchorSupportTag;
+            this.runtime = runtime;
+        }
+
+        GrowingPlantHeadBlock resolveHead() {
+            GrowingPlantHeadBlock cached = resolvedHead;
+            if (cached != null) return cached;
+            if (!BuiltInRegistries.BLOCK.containsKey(headId)) {
+                throw new IllegalStateException(
+                    "GrowingPlantBody block '" + ownerId + "' references missing head block '" + headId + "'");
+            }
+            Block target = BuiltInRegistries.BLOCK.getValue(headId);
+            if (!(target instanceof GrowingPlantHeadBlock head)) {
+                throw new IllegalStateException(
+                    "GrowingPlantBody block '" + ownerId + "' head '" + headId + "' is not a GrowingPlantHeadBlock");
+            }
+            resolvedHead = head;
+            return head;
+        }
+
+        private TagKey<Block> effectiveAnchorTag(GrowingPlantHeadBlock head) {
+            if (anchorSupportTag != null) return anchorSupportTag;
+            return head instanceof MarrowGrowingPlantHeadBlock mh ? mh.anchorSupportTag : null;
+        }
+
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected GrowingPlantHeadBlock getHeadBlock() { return resolveHead(); }
+        @Override protected boolean canAttachTo(BlockState s) {
+            GrowingPlantHeadBlock head = resolveHead();
+            if (s.is(this) || s.is(head)) return true;
+            TagKey<Block> tag = effectiveAnchorTag(head);
+            if (tag != null) return s.is(tag, st -> true);
+            return !inWater || !s.is(BlockTags.CANNOT_SUPPORT_KELP);
+        }
+        @Override protected boolean canSurvive(BlockState s, LevelReader l, BlockPos p) {
+            GrowingPlantHeadBlock head = resolveHead();
+            TagKey<Block> tag = effectiveAnchorTag(head);
+            if (tag != null) {
+                BlockState attach = l.getBlockState(p.relative(this.growthDirection.getOpposite()));
+                return attach.is(this) || attach.is(head) || attach.is(tag, st -> true);
+            }
+            return super.canSurvive(s, l, p);
+        }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowWaterGrowingPlantBodyBlock extends MarrowGrowingPlantBodyBlock implements LiquidBlockContainer {
+        MarrowWaterGrowingPlantBodyBlock(
+            int defId, String ownerId, Identifier headId, boolean up,
+            TagKey<Block> anchorSupportTag, BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(defId, ownerId, headId, up, true, anchorSupportTag, props, runtime);
+        }
+        @Override protected FluidState getFluidState(BlockState s) { return Fluids.WATER.getSource(); }
+        @Override public boolean canPlaceLiquid(LivingEntity e, BlockGetter l, BlockPos p, BlockState s, FluidState fs) {
+            return false;
+        }
+        @Override public boolean placeLiquid(LevelAccessor l, BlockPos p, BlockState s, FluidState fs) {
+            return false;
+        }
+    }
+
+    static final class MarrowDoublePlantBlock extends DoublePlantBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final int supportRule;
+        private final TagKey<Block> supportTag;
+        private final HostCoreRuntime runtime;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+        MarrowDoublePlantBlock(
+            int defId, int supportRule, TagKey<Block> supportTag,
+            BlockBehaviour.Properties props, HostCoreRuntime runtime
+        ) {
+            super(props);
+            this.defId = defId;
+            this.supportRule = supportRule;
+            this.supportTag = supportTag;
+            this.runtime = runtime;
+        }
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected boolean mayPlaceOn(BlockState s, BlockGetter l, BlockPos p) {
+            Boolean override = checkVegetationGround(s, l, p, supportRule, supportTag);
+            return override != null ? override.booleanValue() : super.mayPlaceOn(s, l, p);
+        }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl);
+            // DoublePlantBlock drops inside playerWillDestroy (and passes AIR to playerDestroy), so
+            // honor Marrow drop suppression here before super.playerWillDestroy runs dropResources.
+            if (!l.isClientSide() && pl != null && !pl.preventsBlockDrops()
+                && runtime != null && p != null
+                && runtime.shouldSuppressPlayerDestroyDrops(l, WorldEventGate.packBlockPos(p.getX(), p.getY(), p.getZ()))) {
+                preventDropFromBottomPart(l, p, s, pl);
+                spawnDestroyByEntityParticles(l, pl, p, s);
+                l.gameEvent(GameEvent.BLOCK_DESTROY, p, GameEvent.Context.of(pl, s));
+                return s;
+            }
+            return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowLeavesBlock extends LeavesBlock implements MarrowBlockRef, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final HostCoreRuntime runtime;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+        MarrowLeavesBlock(int defId, BlockBehaviour.Properties props, HostCoreRuntime runtime) {
+            super(Optional.empty(), props); this.defId = defId; this.runtime = runtime;
+        }
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY) ? InteractionResult.SUCCESS_SERVER : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
         }
         @Override public void configureEntityInside(long blockHash, boolean enabled) {
             this.blockHash = blockHash; this.entityInsideEvent = enabled;

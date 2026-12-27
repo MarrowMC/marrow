@@ -2617,6 +2617,7 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
             }
         }
         let kind_by_idx: Vec<u8> = Vec.filled<u8>(blk_len, BLOCK_BASE_NONE)
+        let param_by_idx: Vec<u8> = Vec.filled<u8>(blk_len, 0u8)
         let mblb_entries: Vec<MblbBuildEntry> = Vec.new<MblbBuildEntry>()
         let pool_view: [u8] = pool_buf.view_of()
         let bi: u64 = 0u64
@@ -2651,6 +2652,9 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
                         if !is_valid_block_id(of_s) {
                             return .Err(.InvalidBlockBase)
                         }
+                        if block_base_refs_item(st.kind) && std.bytes.eq(of_s, "minecraft:air") {
+                            return .Err(.InvalidBlockBase)
+                        }
                         if block_base_refs_block(st.kind) {
                             let self_off: u64 = b.blocks[bi].def.name_off.to_u64()
                             let self_len: u64 = b.blocks[bi].def.name_len.to_u64()
@@ -2675,6 +2679,7 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
                         return .Err(.InvalidBlockBase)
                     }
                     kind_by_idx[bi] = st.kind
+                    param_by_idx[bi] = st.param
                     mblb_entries.push(MblbBuildEntry {
                         block_idx: bi.to_u32()
                         kind: st.kind
@@ -2725,6 +2730,12 @@ pub fn ContentPackBuilder.finish_checked(move b: ContentPackBuilder) -> Result<V
                                 return .Err(.InvalidBlockBase)
                             }
                             if me.kind == BLOCK_BASE_FLOWER_POT && tk == BLOCK_BASE_FLOWER_POT {
+                                return .Err(.InvalidBlockBase)
+                            }
+                            if me.kind == BLOCK_BASE_GROWING_PLANT && (tk != BLOCK_BASE_GROWING_PLANT_BODY || param_by_idx[k] != me.param) {
+                                return .Err(.InvalidBlockBase)
+                            }
+                            if me.kind == BLOCK_BASE_GROWING_PLANT_BODY && (tk != BLOCK_BASE_GROWING_PLANT || param_by_idx[k] != me.param) {
                                 return .Err(.InvalidBlockBase)
                             }
                             found = true
@@ -4640,6 +4651,9 @@ priv fn validate_mblb_body(
             if !is_valid_block_id(of_s) {
                 return .Err(.InvalidBlockBase)
             }
+            if block_base_refs_item(kind) && std.bytes.eq(of_s, "minecraft:air") {
+                return .Err(.InvalidBlockBase)
+            }
             match check_rec_span(raw, po, pl, blk_at + 8u64) {
                 .Err { error } => return .Err(error),
                 .Ok { value } => { let _ = value },
@@ -4672,6 +4686,7 @@ priv fn validate_mblb_body(
     while i < span.count {
         let rec: u64 = span.off + i * span.stride
         let mk: u8 = raw[rec + 4u64]
+        let mp: u8 = raw[rec + 6u64]
         if block_base_refs_block(mk) {
             let of_off: u64 = wire.get_u32_le(raw, rec + 8u64).to_u64()
             let of_len: u64 = wire.get_u32_le(raw, rec + 12u64).to_u64()
@@ -4693,9 +4708,9 @@ priv fn validate_mblb_body(
                         let no: u64 = wire.get_u32_le(raw, kat + 8u64).to_u64()
                         let nl: u64 = wire.get_u32_le(raw, kat + 12u64).to_u64()
                         if std.bytes.eq(of_s, raw[po + no..po + no + nl]) {
-                            let tk: u8 = match lookup_mblb_entry(raw, span, k.to_u32()) {
-                                .Some(te) => te.kind,
-                                .None => BLOCK_BASE_NONE,
+                            let (tk, tp): (u8, u8) = match lookup_mblb_entry(raw, span, k.to_u32()) {
+                                .Some(te) => (te.kind, te.param),
+                                .None => (BLOCK_BASE_NONE, 0u8),
                             }
                             if mk == BLOCK_BASE_STAIRS && tk == BLOCK_BASE_STAIRS {
                                 return .Err(.InvalidBlockBase)
@@ -4710,6 +4725,12 @@ priv fn validate_mblb_body(
                                 return .Err(.InvalidBlockBase)
                             }
                             if mk == BLOCK_BASE_FLOWER_POT && tk == BLOCK_BASE_FLOWER_POT {
+                                return .Err(.InvalidBlockBase)
+                            }
+                            if mk == BLOCK_BASE_GROWING_PLANT && (tk != BLOCK_BASE_GROWING_PLANT_BODY || tp != mp) {
+                                return .Err(.InvalidBlockBase)
+                            }
+                            if mk == BLOCK_BASE_GROWING_PLANT_BODY && (tk != BLOCK_BASE_GROWING_PLANT || tp != mp) {
                                 return .Err(.InvalidBlockBase)
                             }
                             found = true

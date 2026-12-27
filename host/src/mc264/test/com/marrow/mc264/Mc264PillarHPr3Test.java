@@ -114,6 +114,7 @@ public final class Mc264PillarHPr3Test {
         if (hasRuntime) {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
+            EntityInsideRuntime.bindVanillaComponents();
             testFourWayRotateMirror();
             testBlockExtrasDescKeyAndClientLanguage();
             testBlockExtrasOffsetTypeDynamicShape();
@@ -171,6 +172,16 @@ public final class Mc264PillarHPr3Test {
             && !MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_CHEST, false), "chest base follows props collision");
         check(MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_SHULKER_BOX, true)
             && !MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_SHULKER_BOX, false), "shulker base follows props collision");
+        for (int pk : new int[] {
+            McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_BERRY_BUSH, McntDefs.BLOCK_BASE_VINE,
+            McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_BODY,
+            McntDefs.BLOCK_BASE_DOUBLE_PLANT
+        }) {
+            check(!MarrowBlockBases.hasCollisionShape(pk, true)
+                && !MarrowBlockBases.hasCollisionShape(pk, false), "plant base " + pk + " forces noCollision");
+        }
+        check(MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_LEAVES, true)
+            && !MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_LEAVES, false), "leaves base follows props collision");
     }
 
     private static void testFluidAndMflxParse() {
@@ -1015,6 +1026,15 @@ public final class Mc264PillarHPr3Test {
                 if (refIfaces.contains(in)) isRef = true;
                 if (targetIface.equals(in)) isTarget = true;
             }
+            if (superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantHeadBlock")
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantBodyBlock")) {
+                check(findMethod(cm, "getLightDampening", LIGHT_DAMPENING_DESC) == null,
+                    name + " inherits getLightDampening without overriding");
+                check(findMethod(cm, "propagatesSkylightDown", PROPAGATES_SKYLIGHT_DESC) == null,
+                    name + " inherits propagatesSkylightDown without overriding");
+                subclasses.add(name);
+                continue;
+            }
             if (!isRef && !superName.startsWith("net/minecraft/world/level/block/")) {
                 continue;
             }
@@ -1022,8 +1042,9 @@ public final class Mc264PillarHPr3Test {
             check(isTarget, name + " implements LightConfigTarget");
             checkLightOverrideDelegates(cm, superName, name, "resolveBaseLightDampening", "resolveBasePropagatesSkylight");
         }
-        check(subclasses.size() == McntDefs.BLOCK_BASE_MAX,
-            "i1232: checked all " + McntDefs.BLOCK_BASE_MAX + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
+        int expectedLightSubclasses = McntDefs.BLOCK_BASE_MAX + 2;
+        check(subclasses.size() == expectedLightSubclasses,
+            "i1232: checked all " + expectedLightSubclasses + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
 
         ClassModel mb = parseClassResource(cl, "com/marrow/mc264/MarrowBlock");
         String mbSuper = mb.superclass().map(ClassEntry::asInternalName).orElse("");
@@ -1214,13 +1235,41 @@ public final class Mc264PillarHPr3Test {
                 local.put(partId, partBlk);
                 checkAllStatesLight(partBlk, false, 3, "i1232: damp3 " + partBlk.getClass().getSimpleName());
             }
+            int waterParam = McntDefs.BLOCK_BASE_GROWING_PLANT_UP | McntDefs.BLOCK_BASE_GROWING_PLANT_IN_WATER;
+            McntDefs.BlockDef[] waterFull = new McntDefs.BlockDef[] {
+                lightBaseDef(460, "lb_test:full_whead", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "lb_test:full_wbody", waterParam),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+                lightBaseDef(461, "lb_test:full_wbody", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "lb_test:full_whead", waterParam),
+                    McntDefs.MBLX_PROPAGATES_SKYLIGHT, McntDefs.MBLX_HI_BLOCKS_LIGHT),
+            };
+            for (McntDefs.BlockDef wd : waterFull) {
+                Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
+                local.put(wd.id(), wb);
+                seenClasses.add(wb.getClass());
+                checkAllStatesLight(wb, false, 15, "i1232: full " + wb.getClass().getSimpleName());
+            }
+            McntDefs.BlockDef[] waterPart = new McntDefs.BlockDef[] {
+                lightBaseDef(520, "lb_test:part_whead", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "lb_test:part_wbody", waterParam),
+                    0, damp3),
+                lightBaseDef(521, "lb_test:part_wbody", McntDefs.RENDER_TRANSLUCENT, 0, McntDefs.BLK_TICKLESS,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "lb_test:part_whead", waterParam),
+                    0, damp3),
+            };
+            for (McntDefs.BlockDef wd : waterPart) {
+                Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
+                local.put(wd.id(), wb);
+                checkAllStatesLight(wb, false, 3, "i1232: damp3 " + wb.getClass().getSimpleName());
+            }
             Set<Class<?>> expectedClasses = new HashSet<>();
             for (Class<?> dc : MarrowBlockBases.class.getDeclaredClasses()) {
                 if (Block.class.isAssignableFrom(dc)) {
                     expectedClasses.add(dc);
                 }
             }
-            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX && seenClasses.equals(expectedClasses),
+            check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 2 && seenClasses.equals(expectedClasses),
                 "i1232: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
 
             // 3. Unflagged translucent door, trapdoor, pane, slab, and stairs keep vanilla skylight (stained glass).
@@ -1404,6 +1453,14 @@ public final class Mc264PillarHPr3Test {
                 if (refIfaces.contains(in)) isRef = true;
                 if (targetIface.equals(in)) isTarget = true;
             }
+            if (superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantHeadBlock")
+                || superName.equals("com/marrow/mc264/MarrowBlockBases$MarrowGrowingPlantBodyBlock")) {
+                // Water-variant subclasses add LiquidBlockContainer and must inherit entityInside once.
+                check(findMethod(cm, "entityInside", ENTITY_INSIDE_DESC) == null,
+                    name + " inherits entityInside without overriding");
+                subclasses.add(name);
+                continue;
+            }
             if (!isRef && !superName.startsWith("net/minecraft/world/level/block/")) {
                 continue;
             }
@@ -1411,8 +1468,9 @@ public final class Mc264PillarHPr3Test {
             check(isTarget, name + " implements EntityInsideTarget");
             checkEntityInsideDelegates(cm, superName, name);
         }
-        check(subclasses.size() == McntDefs.BLOCK_BASE_MAX,
-            "checked all " + McntDefs.BLOCK_BASE_MAX + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
+        int expectedSubclasses = McntDefs.BLOCK_BASE_MAX + 2;
+        check(subclasses.size() == expectedSubclasses,
+            "checked all " + expectedSubclasses + " MarrowBlockBases subclasses (got " + subclasses.size() + ")");
 
         ClassModel mb = parseClassResource(cl, "com/marrow/mc264/MarrowBlock");
         String mbSuper = mb.superclass().map(ClassEntry::asInternalName).orElse("");
@@ -1515,6 +1573,14 @@ public final class Mc264PillarHPr3Test {
             @Override public void storeLongRelease(long addr, long value) { delegate.storeLongRelease(addr, value); }
         }
 
+        static void bindVanillaComponents() {
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var reloadableLookup = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+            for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadableLookup)) {
+                pending.apply();
+            }
+        }
+
         private static final class StubServerLevel extends net.minecraft.server.level.ServerLevel {
             int entityQueryCount;
             int nextEntityId;
@@ -1543,6 +1609,58 @@ public final class Mc264PillarHPr3Test {
                 entityQueryCount++;
                 return List.of();
             }
+
+            Map<BlockPos, BlockState> blocks;
+            List<net.minecraft.world.item.ItemStack> dropped;
+            net.minecraft.sounds.SoundEvent lastSound;
+            net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> lastGameEvent;
+            net.minecraft.world.level.gamerules.GameRules rules;
+
+            @Override
+            public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+                return rules;
+            }
+
+            @Override
+            public boolean addFreshEntity(net.minecraft.world.entity.Entity e) {
+                if (dropped != null && e instanceof net.minecraft.world.entity.item.ItemEntity ie) {
+                    dropped.add(ie.getItem().copy());
+                }
+                return true;
+            }
+
+            @Override
+            public boolean setBlock(BlockPos p, BlockState s, int flags, int recursionLeft) {
+                if (blocks != null) blocks.put(p.immutable(), s);
+                return true;
+            }
+
+            @Override
+            public BlockState getBlockState(BlockPos p) {
+                if (blocks != null) {
+                    BlockState s = blocks.get(p);
+                    if (s != null) return s;
+                }
+                return net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+            }
+
+            @Override
+            public void playSound(
+                net.minecraft.world.entity.Entity except, BlockPos p,
+                net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource src,
+                float vol, float pitch
+            ) {
+                lastSound = sound;
+            }
+
+            @Override
+            public void gameEvent(
+                net.minecraft.core.Holder<net.minecraft.world.level.gameevent.GameEvent> ev,
+                net.minecraft.world.phys.Vec3 p,
+                net.minecraft.world.level.gameevent.GameEvent.Context ctx
+            ) {
+                lastGameEvent = ev;
+            }
         }
 
         private static <T> T allocUnsafe(Object unsafe, Class<T> type) throws Exception {
@@ -1570,6 +1688,12 @@ public final class Mc264PillarHPr3Test {
                 case McntDefs.BLOCK_BASE_FLOWER_POT -> new McntDefs.BlockBase(kind, 0, plantId);
                 case McntDefs.BLOCK_BASE_FALLING -> new McntDefs.BlockBase(
                     kind, 0, "", McntDefs.BLOCK_BASE_FALLING_DUST_COLOR_SET, 0xDBD3A0);
+                case McntDefs.BLOCK_BASE_CROP -> new McntDefs.BlockBase(kind, 0, "minecraft:wheat_seeds", 3);
+                case McntDefs.BLOCK_BASE_BERRY_BUSH -> new McntDefs.BlockBase(kind, 0, "minecraft:sweet_berries");
+                case McntDefs.BLOCK_BASE_GROWING_PLANT -> new McntDefs.BlockBase(
+                    kind, 0, prefix + McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_GROWING_PLANT_UP);
+                case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY -> new McntDefs.BlockBase(
+                    kind, 0, prefix + McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_UP);
                 default -> new McntDefs.BlockBase(kind, 0, "");
             };
         }
@@ -1756,6 +1880,26 @@ public final class Mc264PillarHPr3Test {
                     }
                 }
 
+                // Also exercise the two underwater LiquidBlockContainer growing-plant subclasses.
+                int waterParam = McntDefs.BLOCK_BASE_GROWING_PLANT_UP | McntDefs.BLOCK_BASE_GROWING_PLANT_IN_WATER;
+                McntDefs.BlockDef[] waterDefs = new McntDefs.BlockDef[] {
+                    makeDef(290, "ei_test:water_head_on", Xxh64.hash("ei_test:water_head_on"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "ei_test:water_body_on", waterParam),
+                        true, 0),
+                    makeDef(291, "ei_test:water_body_on", Xxh64.hash("ei_test:water_body_on"),
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "ei_test:water_head_on", waterParam),
+                        true, 0),
+                };
+                for (McntDefs.BlockDef wd : waterDefs) {
+                    Block wb = adapter.registerBlockDef(wd, Identifier.parse(wd.id()), null, local);
+                    local.put(wd.id(), wb);
+                    seenClasses.add(wb.getClass());
+                    events.clear();
+                    wb.defaultBlockState().entityInside(sl, pos, entity, noop, true);
+                    check(events.size() == 1, "i1067: " + wb.getClass().getSimpleName() + " emits 1 BEV_ENTITY_INSIDE");
+                    assertCaptured(events.get(0), wd, wb.defaultBlockState(), pos, 0, wantFlags, wantEntityId, wd.id());
+                }
+
                 // Confirm every concrete Block subclass declared in MarrowBlockBases was exercised.
                 Set<Class<?>> expectedClasses = new HashSet<>();
                 for (Class<?> dc : MarrowBlockBases.class.getDeclaredClasses()) {
@@ -1763,8 +1907,64 @@ public final class Mc264PillarHPr3Test {
                         expectedClasses.add(dc);
                     }
                 }
-                check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX && seenClasses.equals(expectedClasses),
+                check(expectedClasses.size() == McntDefs.BLOCK_BASE_MAX + 2 && seenClasses.equals(expectedClasses),
                     "i1067: exercised every MarrowBlockBases Block subclass (" + seenClasses.size() + ")");
+
+                // #1230: verify BerryBush picking (custom fruit, count, sound, GameEvent, reset to age 1,
+                // missing fruit fail-closed), Crop.growCrops clamping to max_age=3, and DoublePlant.setPlacedBy.
+                sl.blocks = new LinkedHashMap<>();
+                sl.dropped = new ArrayList<>();
+                sl.rules = new net.minecraft.world.level.gamerules.GameRules(
+                    net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+                var hit = new net.minecraft.world.phys.BlockHitResult(
+                    net.minecraft.world.phys.Vec3.atCenterOf(pos), net.minecraft.core.Direction.UP, pos, false);
+                var bushDef = makeDef(292, "ei_test:apple_bush", Xxh64.hash("ei_test:apple_bush"),
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BERRY_BUSH, 0, "minecraft:golden_apple"), false, 0);
+                var appleBush = (MarrowBlockBases.MarrowBerryBushBlock)
+                    adapter.registerBlockDef(bushDef, Identifier.parse(bushDef.id()), null, local);
+                var ageProp = net.minecraft.world.level.block.SweetBerryBushBlock.AGE;
+                check(appleBush.useWithoutItem(appleBush.defaultBlockState().setValue(ageProp, 1), sl, pos, null, hit)
+                        == net.minecraft.world.InteractionResult.PASS && sl.dropped.isEmpty(),
+                    "i1230: berry bush age 1 does not pick");
+                sl.lastSound = null;
+                sl.lastGameEvent = null;
+                check(appleBush.useWithoutItem(appleBush.defaultBlockState().setValue(ageProp, 2), sl, pos, null, hit)
+                        == net.minecraft.world.InteractionResult.SUCCESS
+                        && sl.dropped.size() == 1
+                        && sl.dropped.get(0).is(net.minecraft.world.item.Items.GOLDEN_APPLE)
+                        && sl.dropped.get(0).getCount() >= 1 && sl.dropped.get(0).getCount() <= 2
+                        && sl.blocks.get(pos).getValue(ageProp) == 1
+                        && sl.lastSound == net.minecraft.sounds.SoundEvents.SWEET_BERRY_BUSH_PICK_BERRIES
+                        && sl.lastGameEvent == net.minecraft.world.level.gameevent.GameEvent.BLOCK_CHANGE,
+                    "i1230: berry bush age 2 drops 1..2 custom fruit, plays sound, emits BLOCK_CHANGE, resets to age 1");
+                sl.dropped.clear();
+                check(appleBush.useWithoutItem(appleBush.defaultBlockState().setValue(ageProp, 3), sl, pos, null, hit)
+                        == net.minecraft.world.InteractionResult.SUCCESS
+                        && sl.dropped.size() == 1
+                        && sl.dropped.get(0).getCount() >= 2 && sl.dropped.get(0).getCount() <= 3,
+                    "i1230: berry bush age 3 drops 2..3 custom fruit");
+                var badBushDef = makeDef(293, "ei_test:missing_bush", Xxh64.hash("ei_test:missing_bush"),
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BERRY_BUSH, 0, "ei_test:no_fruit"), false, 0);
+                var badBush = (MarrowBlockBases.MarrowBerryBushBlock)
+                    adapter.registerBlockDef(badBushDef, Identifier.parse(badBushDef.id()), null, local);
+                sl.dropped.clear();
+                sl.blocks.clear();
+                check(badBush.useWithoutItem(badBush.defaultBlockState().setValue(ageProp, 3), sl, pos, null, hit)
+                        == net.minecraft.world.InteractionResult.PASS
+                        && sl.dropped.isEmpty() && !sl.blocks.containsKey(pos),
+                    "i1230: berry bush with missing fruit fails closed without resetting age");
+                var crop3 = (MarrowBlockBases.MarrowCropBlock) local.get("ei_test:on_" + McntDefs.BLOCK_BASE_CROP);
+                crop3.growCrops(sl, pos, crop3.getStateForAge(2));
+                check(sl.blocks.get(pos).getValue(crop3.getAgeProperty()) == 3,
+                    "i1230: crop growCrops clamps to max_age=3");
+                var dbl = (MarrowBlockBases.MarrowDoublePlantBlock) local.get("ei_test:on_" + McntDefs.BLOCK_BASE_DOUBLE_PLANT);
+                sl.blocks.clear();
+                dbl.setPlacedBy(sl, pos, dbl.defaultBlockState(), null, net.minecraft.world.item.ItemStack.EMPTY);
+                check(sl.blocks.get(pos.above()) != null
+                        && sl.blocks.get(pos.above()).is(dbl)
+                        && sl.blocks.get(pos.above()).getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
+                            == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER,
+                    "i1230: double plant setPlacedBy places UPPER half above");
 
                 // Non-overworld dimension ID propagates cleanly.
                 check(flaggedFence != null, "i1067: flaggedFence registered");

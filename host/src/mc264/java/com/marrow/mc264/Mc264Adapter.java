@@ -7666,11 +7666,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         HashMap<Integer, Block> byDefId = new HashMap<>(Math.max(16, blocks.length * 2));
         int registered = Mc264Fluids.registerLoadedFluids(
             runtime, runtime.fluidDefs(), blocks, items, byId, registeredBlocksByHash);
-        // Register non-stair blocks first so Stairs.of resolves regardless of declaration order.
+        // Register non-dependent blocks (including mutually-linked growing plants, which resolve
+        // lazily) first so Stairs.of / WallSign.of / FlowerPot.of resolve in any declaration order.
         for (int pass = 0; pass < 2; pass++) {
             boolean stairsPass = pass == 1;
             for (McntDefs.BlockDef bd : blocks) {
-                boolean isStairs = McntDefs.blockBaseRefsBlock(bd.base().kind());
+                int bk = bd.base().kind();
+                boolean isStairs = McntDefs.blockBaseRefsBlock(bk) && !McntDefs.isGrowingPlantKind(bk);
                 if (isStairs != stairsPass) {
                     continue;
                 }
@@ -7699,6 +7701,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 registered++;
             }
         }
+        MarrowBlockBases.validateGrowingPlantLinks(byId.values());
         McntDefs.EntityDef[] entities = runtime.entityDefs();
         Mc264ThrownItem.indexDispenseItems(entities);
         // Register entities before items so MSEG SpawnEggItem can bind Item.Properties.spawns(EntityType).
@@ -7967,7 +7970,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             BlockBehaviour.Properties props = buildBlockProperties(bd);
             Mc264BlockPolish.applyProperties(runtime, Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id()), props);
             BlockState stairBase = null;
-            if (McntDefs.blockBaseRefsBlock(bd.base().kind())) {
+            if (McntDefs.blockBaseRefsBlock(bd.base().kind()) && !McntDefs.isGrowingPlantKind(bd.base().kind())) {
                 String of = bd.base().of();
                 if (of.equals(bd.id())) {
                     throw new IllegalStateException("Block '" + bd.id() + "' cannot reference itself");

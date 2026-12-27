@@ -821,6 +821,14 @@ public final class Mc264RegistrySwap {
     private static long expectedStateCountLong(McntDefs.BlockDef bd) {
         Objects.requireNonNull(bd, "bd");
         if (!bd.base().isNone()) {
+            if (bd.base().kind() == McntDefs.BLOCK_BASE_CROP) {
+                int maxAge = bd.base().cropMaxAge();
+                if (maxAge < McntDefs.BLOCK_BASE_CROP_MIN_AGE || maxAge > McntDefs.BLOCK_BASE_CROP_MAX_AGE) {
+                    throw new IllegalArgumentException(
+                        "Invalid crop max_age " + maxAge + " for '" + bd.id() + "' (expected 1..=7)");
+                }
+                return maxAge + 1L;
+            }
             Block exemplar = switch (bd.base().kind()) {
                 case McntDefs.BLOCK_BASE_STAIRS -> Blocks.STONE_STAIRS;
                 case McntDefs.BLOCK_BASE_SLAB -> Blocks.STONE_SLAB;
@@ -843,6 +851,12 @@ public final class Mc264RegistrySwap {
                 case McntDefs.BLOCK_BASE_FALLING -> Blocks.GRAVEL;
                 case McntDefs.BLOCK_BASE_CHEST -> Blocks.CHEST;
                 case McntDefs.BLOCK_BASE_SHULKER_BOX -> Blocks.SHULKER_BOX;
+                case McntDefs.BLOCK_BASE_BERRY_BUSH -> Blocks.SWEET_BERRY_BUSH;
+                case McntDefs.BLOCK_BASE_VINE -> Blocks.VINE;
+                case McntDefs.BLOCK_BASE_GROWING_PLANT -> Blocks.KELP;
+                case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY -> Blocks.KELP_PLANT;
+                case McntDefs.BLOCK_BASE_DOUBLE_PLANT -> Blocks.SUNFLOWER;
+                case McntDefs.BLOCK_BASE_LEAVES -> Blocks.OAK_LEAVES;
                 default -> throw new IllegalArgumentException(
                     "Unsupported MBLB block base kind " + bd.base().kind() + " for '" + bd.id() + "'");
             };
@@ -1174,6 +1188,15 @@ public final class Mc264RegistrySwap {
                     }
                     continue;
                 }
+                if (!bd.base().isNone()
+                    && (bd.base().kind() < McntDefs.BLOCK_BASE_STAIRS
+                        || bd.base().kind() > McntDefs.BLOCK_BASE_MAX
+                        || !McntDefs.blockBaseParamValid(bd.base().kind(), bd.base().param(), 0))) {
+                    return AppendResult.rejected(
+                        false, "Block '" + bd.id() + "' has invalid base kind/param "
+                            + bd.base().kind() + "/" + bd.base().param(),
+                        retainedIds, currentEpoch);
+                }
                 long stateCount = expectedStateCountLong(bd);
                 newStatesToAdd = Math.min(STATE_COUNT_OVERFLOW, newStatesToAdd + stateCount);
                 int assignedDefId = nextBlockDef++;
@@ -1215,6 +1238,63 @@ public final class Mc264RegistrySwap {
                         false,
                         "Stairs block '" + bd.id() + "' cannot reference stairs block '" + of + "'",
                         retainedIds, currentEpoch);
+                }
+            }
+
+            // Validate plant block-base parameters and growing-plant partner targets before mutating any registry.
+            for (PendingBlock pb : pendingBlocks) {
+                McntDefs.BlockDef bd = pb.rebased();
+                int bk = bd.base().kind();
+                if (McntDefs.blockBaseRefsItem(bk)) {
+                    String of = bd.base().of();
+                    if (!McntDefs.isValidChannelId(of) || "minecraft:air".equals(of) || Identifier.tryParse(of) == null) {
+                        return AppendResult.rejected(
+                            false, "Plant block '" + bd.id() + "' has invalid item ID '" + of + "'",
+                            retainedIds, currentEpoch);
+                    }
+                    if (!McntDefs.blockBaseParamValid(bk, bd.base().param(), 0)) {
+                        return AppendResult.rejected(
+                            false, "Plant block '" + bd.id() + "' has invalid param " + bd.base().param(),
+                            retainedIds, currentEpoch);
+                    }
+                } else if (McntDefs.isGrowingPlantKind(bk)) {
+                    if (!McntDefs.blockBaseParamValid(bk, bd.base().param(), 0)) {
+                        return AppendResult.rejected(
+                            false, "Growing plant block '" + bd.id() + "' has invalid param " + bd.base().param(),
+                            retainedIds, currentEpoch);
+                    }
+                    String of = bd.base().of();
+                    if (!McntDefs.isValidChannelId(of) || of.equals(bd.id())) {
+                        return AppendResult.rejected(
+                            false, "Growing plant block '" + bd.id() + "' has invalid partner '" + of + "'",
+                            retainedIds, currentEpoch);
+                    }
+                    boolean isHead = bk == McntDefs.BLOCK_BASE_GROWING_PLANT;
+                    int wantKind = isHead ? McntDefs.BLOCK_BASE_GROWING_PLANT_BODY : McntDefs.BLOCK_BASE_GROWING_PLANT;
+                    McntDefs.BlockDef pendingTarget = newBlocksById.get(of);
+                    if (pendingTarget != null) {
+                        if (pendingTarget.base().kind() != wantKind || pendingTarget.base().param() != bd.base().param()) {
+                            return AppendResult.rejected(
+                                false, "Growing plant block '" + bd.id() + "' partner '" + of + "' has mismatched kind or flags",
+                                retainedIds, currentEpoch);
+                        }
+                        continue;
+                    }
+                    Identifier ofId = Identifier.tryParse(of);
+                    if (ofId == null || !BuiltInRegistries.BLOCK.containsKey(ofId)) {
+                        return AppendResult.rejected(
+                            false, "Growing plant block '" + bd.id() + "' references missing partner '" + of + "'",
+                            retainedIds, currentEpoch);
+                    }
+                    Block existingTarget = BuiltInRegistries.BLOCK.getValue(ofId);
+                    boolean okType = isHead
+                        ? existingTarget instanceof net.minecraft.world.level.block.GrowingPlantBodyBlock
+                        : existingTarget instanceof net.minecraft.world.level.block.GrowingPlantHeadBlock;
+                    if (!okType) {
+                        return AppendResult.rejected(
+                            false, "Growing plant block '" + bd.id() + "' partner '" + of + "' has incompatible block class",
+                            retainedIds, currentEpoch);
+                    }
                 }
             }
 
@@ -1522,7 +1602,8 @@ public final class Mc264RegistrySwap {
                 for (int pass = 0; pass < 2; pass++) {
                     boolean stairsPass = pass == 1;
                     for (PendingBlock pb : pendingBlocks) {
-                        boolean isStairs = McntDefs.blockBaseRefsBlock(pb.rebased().base().kind());
+                        int bk = pb.rebased().base().kind();
+                        boolean isStairs = McntDefs.blockBaseRefsBlock(bk) && !McntDefs.isGrowingPlantKind(bk);
                         if (isStairs != stairsPass) {
                             continue;
                         }
@@ -1534,6 +1615,7 @@ public final class Mc264RegistrySwap {
                         newValues.add(blk);
                     }
                 }
+                MarrowBlockBases.validateGrowingPlantLinks(addedBlocks);
 
                 // 4b. Build slot-local item map (resolved by id_hash) for creative-tab icon lookup.
                 HashMap<Integer, Item> itemsByLocalIdx = new HashMap<>(Math.max(16, slotItems.length * 2));
@@ -1915,6 +1997,20 @@ public final class Mc264RegistrySwap {
                 && prev.base().isDoubleChest() != incoming.base().isDoubleChest()) {
                 return "Block '" + incoming.id() + "' changed chest double flag from "
                     + prev.base().isDoubleChest() + " to " + incoming.base().isDoubleChest();
+            }
+            if (prev.base().kind() == McntDefs.BLOCK_BASE_CROP
+                && (prev.base().cropMaxAge() != incoming.base().cropMaxAge()
+                    || !prev.base().of().equals(incoming.base().of()))) {
+                return "Block '" + incoming.id() + "' changed crop max_age or seed";
+            }
+            if (prev.base().kind() == McntDefs.BLOCK_BASE_BERRY_BUSH
+                && !prev.base().of().equals(incoming.base().of())) {
+                return "Block '" + incoming.id() + "' changed berry bush fruit";
+            }
+            if (McntDefs.isGrowingPlantKind(prev.base().kind())
+                && (prev.base().param() != incoming.base().param()
+                    || !prev.base().of().equals(incoming.base().of()))) {
+                return "Block '" + incoming.id() + "' changed growing plant partner or flags";
             }
             if (prev.stateBits() != incoming.stateBits()) {
                 return "Block '" + incoming.id() + "' changed state_bits from 0x"

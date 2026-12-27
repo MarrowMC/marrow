@@ -1893,6 +1893,324 @@ public final class Mc264RegistrySwapTest {
             check(!failDblChange.ok() && failDblChange.needsRestart(),
                 "changing BLOCK_BASE_CHEST double flag fails closed with needsRestart=true");
 
+            // 9d4. MBLB plant block bases (#1230): crop (max_age 3/6/7), berry bush, vine,
+            //      growing plant head+body (up/down/water, both orders), double plant, leaves,
+            //      support_tag, lazy item/partner resolution, invalid-input rejection, and compat guards.
+            {
+                int gpUp = McntDefs.BLOCK_BASE_GROWING_PLANT_UP;
+                int gpWater = McntDefs.BLOCK_BASE_GROWING_PLANT_IN_WATER;
+                McntDefs.BlockExtras soilBelow = new McntDefs.BlockExtras(
+                    0, 0, 0, McntDefs.SUPPORT_TAG_BELOW, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "ext:golden_soil", "");
+                McntDefs.BlockExtras canopyAbove = new McntDefs.BlockExtras(
+                    0, 0, 0, McntDefs.SUPPORT_TAG_ABOVE, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "ext:golden_canopy", "");
+                McntDefs.BlockDef soilDef = new McntDefs.BlockDef(
+                    0, "ext:golden_soil", Xxh64.hash("ext:golden_soil"), 0.5f, 0.5f, 0, 0,
+                    McntDefs.RENDER_SOLID, McntDefs.TOOL_SHOVEL, 0, McntDefs.BLK_OPAQUE, 0, 0, 0,
+                    McntDefs.BlockBase.NONE, List.of(), McntDefs.BLOCK_SOUND_STONE);
+                McntDefs.BlockDef crop3Def = new McntDefs.BlockDef(
+                    1, "ext:golden_beet", Xxh64.hash("ext:golden_beet"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CROP, 0, "ext:golden_beet_seeds", 3),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE, soilBelow);
+                McntDefs.BlockDef crop6Def = new McntDefs.BlockDef(
+                    2, "ext:six_crop", Xxh64.hash("ext:six_crop"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CROP, 0, "ext:missing_seed", 6),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                McntDefs.BlockDef crop7Def = new McntDefs.BlockDef(
+                    3, "ext:sun_wheat", Xxh64.hash("ext:sun_wheat"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CROP, 0, "minecraft:wheat_seeds", 7),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                McntDefs.BlockDef bushDef = new McntDefs.BlockDef(
+                    4, "ext:golden_bush", Xxh64.hash("ext:golden_bush"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BERRY_BUSH, 0, "ext:golden_berries"),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE, soilBelow);
+                McntDefs.BlockDef missingBushDef = new McntDefs.BlockDef(
+                    5, "ext:barren_bush", Xxh64.hash("ext:barren_bush"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BERRY_BUSH, 0, "ext:no_such_berry"),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                McntDefs.BlockDef vineDef = new McntDefs.BlockDef(
+                    6, "ext:ivy", Xxh64.hash("ext:ivy"), 0.2f, 0.2f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_VINE, 0, ""),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                // Body listed before head (kelp-like: up + in_water).
+                McntDefs.BlockDef kelpBodyDef = new McntDefs.BlockDef(
+                    7, "ext:golden_kelp_plant", Xxh64.hash("ext:golden_kelp_plant"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "ext:golden_kelp", gpUp | gpWater),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                McntDefs.BlockDef kelpHeadDef = new McntDefs.BlockDef(
+                    8, "ext:golden_kelp", Xxh64.hash("ext:golden_kelp"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "ext:golden_kelp_plant", gpUp | gpWater),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                // Head listed before body (weeping vine: down + dry, SUPPORT_TAG_ABOVE only on head).
+                McntDefs.BlockDef weepHeadDef = new McntDefs.BlockDef(
+                    9, "ext:ash_vine", Xxh64.hash("ext:ash_vine"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "ext:ash_vine_plant", 0),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE, canopyAbove);
+                McntDefs.BlockDef weepBodyDef = new McntDefs.BlockDef(
+                    10, "ext:ash_vine_plant", Xxh64.hash("ext:ash_vine_plant"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "ext:ash_vine", 0),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                // Twisting vine: up + dry.
+                McntDefs.BlockDef twistHeadDef = new McntDefs.BlockDef(
+                    11, "ext:twist_vine", Xxh64.hash("ext:twist_vine"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "ext:twist_vine_plant", gpUp),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                McntDefs.BlockDef twistBodyDef = new McntDefs.BlockDef(
+                    12, "ext:twist_vine_plant", Xxh64.hash("ext:twist_vine_plant"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "ext:twist_vine", gpUp),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+                McntDefs.BlockDef dblDef = new McntDefs.BlockDef(
+                    13, "ext:tall_reed", Xxh64.hash("ext:tall_reed"), 0.0f, 0.0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_DOUBLE_PLANT, 0, ""),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE, soilBelow);
+                McntDefs.BlockDef leavesDef = new McntDefs.BlockDef(
+                    14, "ext:maple_leaves", Xxh64.hash("ext:maple_leaves"), 0.2f, 0.2f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_LEAVES, 0, ""),
+                    List.of(), McntDefs.BLOCK_SOUND_STONE);
+
+                checkEq(4, Mc264RegistrySwap.expectedStateCount(crop3Def), "crop max_age=3 has 4 states");
+                checkEq(7, Mc264RegistrySwap.expectedStateCount(crop6Def), "crop max_age=6 has 7 states");
+                checkEq(8, Mc264RegistrySwap.expectedStateCount(crop7Def), "crop max_age=7 has 8 states");
+                checkEq(4, Mc264RegistrySwap.expectedStateCount(bushDef), "berry bush has 4 states");
+                checkEq(32, Mc264RegistrySwap.expectedStateCount(vineDef), "vine has 32 states");
+                checkEq(26, Mc264RegistrySwap.expectedStateCount(kelpHeadDef), "growing plant head has 26 states");
+                checkEq(1, Mc264RegistrySwap.expectedStateCount(kelpBodyDef), "growing plant body has 1 state");
+                checkEq(2, Mc264RegistrySwap.expectedStateCount(dblDef), "double plant has 2 states");
+                checkEq(28, Mc264RegistrySwap.expectedStateCount(leavesDef), "leaves has 28 states");
+
+                // Register blocks + paired double-plant item + fruit; register golden_beet_seeds in a later slot
+                // to verify lazy seed resolution across registration order.
+                ItemDef88[] plantItems = Mc264RegistrySwap.parseMcnt(
+                    new McntBuilder()
+                        .plainItem("ext:golden_berries", 64, McntDefs.CREATIVE_TAB_HIDDEN)
+                        .blockItem("ext:tall_reed", 13, McntDefs.CREATIVE_TAB_HIDDEN)
+                        .build()).items();
+                int expectedStates = 1 + 4 + 7 + 8 + 4 + 4 + 32 + 1 + 26 + 26 + 1 + 26 + 1 + 2 + 28;
+                Mc264RegistrySwap.AppendResult appPlants = Mc264ClientRegistrySwap.appendContent(
+                    adapter,
+                    new Mc264RegistrySwap.SlotContent(
+                        new McntDefs.BlockDef[] {
+                            soilDef, crop3Def, crop6Def, crop7Def, bushDef, missingBushDef, vineDef,
+                            kelpBodyDef, kelpHeadDef, weepHeadDef, weepBodyDef, twistHeadDef, twistBodyDef,
+                            dblDef, leavesDef
+                        },
+                        plantItems, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(appPlants.ok() && appPlants.addedBlocks() == 15
+                        && appPlants.addedBlockStates() == expectedStates && appPlants.addedItems() == 2,
+                    "plant block bases append succeeded (" + expectedStates + " states): " + appPlants.reason());
+
+                Block soil = BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:golden_soil"));
+                var crop3 = (MarrowBlockBases.MarrowCropBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:golden_beet"));
+                var crop6 = (MarrowBlockBases.MarrowCropBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:six_crop"));
+                var crop7 = (MarrowBlockBases.MarrowCropBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:sun_wheat"));
+                var bush = (MarrowBlockBases.MarrowBerryBushBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:golden_bush"));
+                var barren = (MarrowBlockBases.MarrowBerryBushBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:barren_bush"));
+                var ivy = (MarrowBlockBases.MarrowVineBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:ivy"));
+                var kelpH = (MarrowBlockBases.MarrowGrowingPlantHeadBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:golden_kelp"));
+                var kelpB = (MarrowBlockBases.MarrowGrowingPlantBodyBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:golden_kelp_plant"));
+                var weepH = (MarrowBlockBases.MarrowGrowingPlantHeadBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:ash_vine"));
+                var weepB = (MarrowBlockBases.MarrowGrowingPlantBodyBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:ash_vine_plant"));
+                var twistH = (MarrowBlockBases.MarrowGrowingPlantHeadBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:twist_vine"));
+                var twistB = (MarrowBlockBases.MarrowGrowingPlantBodyBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:twist_vine_plant"));
+                var reed = (MarrowBlockBases.MarrowDoublePlantBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:tall_reed"));
+                var maple = (MarrowBlockBases.MarrowLeavesBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:maple_leaves"));
+
+                // Crop ages & properties.
+                check(crop3.getMaxAge() == 3
+                        && crop3.getAgeProperty() == net.minecraft.world.level.block.state.properties.BlockStateProperties.AGE_3
+                        && crop3.getStateDefinition().getPossibleStates().size() == 4
+                        && crop3.defaultBlockState().isRandomlyTicking()
+                        && !crop3.getStateForAge(3).isRandomlyTicking()
+                        && crop3.isMaxAge(crop3.getStateForAge(3)),
+                    "crop3 uses AGE_3 and stops random-ticking at age 3");
+                check(crop6.getMaxAge() == 6
+                        && crop6.getStateDefinition().getPossibleStates().size() == 7
+                        && crop6.getCloneItemStack(null, BlockPos.ZERO, crop6.defaultBlockState(), false).isEmpty(),
+                    "crop6 supports custom AGE_6 and missing seed fails closed to EMPTY");
+                check(crop7.getMaxAge() == 7
+                        && crop7.getAgeProperty() == net.minecraft.world.level.block.state.properties.BlockStateProperties.AGE_7
+                        && crop7.getBaseSeedId() == net.minecraft.world.item.Items.WHEAT_SEEDS,
+                    "crop7 uses AGE_7 and resolves vanilla seed");
+
+                // Lazy seed registration in a subsequent slot resolves without caching AIR.
+                check(crop3.getCloneItemStack(null, BlockPos.ZERO, crop3.defaultBlockState(), false).isEmpty(),
+                    "crop3 returns EMPTY before seed item is registered");
+                ItemDef88[] lateSeed = Mc264RegistrySwap.parseMcnt(
+                    new McntBuilder().plainItem("ext:golden_beet_seeds", 64, McntDefs.CREATIVE_TAB_HIDDEN).build()).items();
+                check(Mc264ClientRegistrySwap.appendContent(
+                        adapter, new Mc264RegistrySwap.SlotContent(null, lateSeed, null, null, null, null, false),
+                        List.of(), null, reloadableLookup).ok(),
+                    "late seed item append succeeded");
+                Item seedItem = BuiltInRegistries.ITEM.getValue(Identifier.parse("ext:golden_beet_seeds"));
+                check(crop3.getBaseSeedId() == seedItem
+                        && crop3.getCloneItemStack(null, BlockPos.ZERO, crop3.defaultBlockState(), false).is(seedItem),
+                    "crop3 lazily resolves seed registered after the block");
+
+                // Berry bush fruit resolution & missing fruit fail-closed.
+                Item berryItem = BuiltInRegistries.ITEM.getValue(Identifier.parse("ext:golden_berries"));
+                check(bush.getCloneItemStack(null, BlockPos.ZERO, bush.defaultBlockState(), false).is(berryItem)
+                        && barren.getCloneItemStack(null, BlockPos.ZERO, barren.defaultBlockState(), false).isEmpty(),
+                    "berry bush resolves custom fruit and fails closed on missing fruit");
+                check(bush.defaultBlockState().isRandomlyTicking()
+                        && !bush.defaultBlockState().setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 3).isRandomlyTicking(),
+                    "berry bush random-ticks until age 3");
+
+                // Vine: 32 states, replaceable, randomTicks, noCollision, inherits VineBlock.
+                check(ivy.getStateDefinition().getPossibleStates().size() == 32
+                        && ivy.defaultBlockState().canBeReplaced()
+                        && ivy.defaultBlockState().isRandomlyTicking()
+                        && ivy.defaultBlockState().getCollisionShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO).isEmpty(),
+                    "vine has 32 states, replaceable, randomTicks, and no collision");
+
+                // GrowingPlant head+body: mutual lazy links, water vs dry LiquidBlockContainer, shapes, growth.
+                check(kelpH instanceof net.minecraft.world.level.block.LiquidBlockContainer
+                        && kelpB instanceof net.minecraft.world.level.block.LiquidBlockContainer
+                        && !(weepH instanceof net.minecraft.world.level.block.LiquidBlockContainer)
+                        && !(weepB instanceof net.minecraft.world.level.block.LiquidBlockContainer)
+                        && !(twistH instanceof net.minecraft.world.level.block.LiquidBlockContainer)
+                        && !(twistB instanceof net.minecraft.world.level.block.LiquidBlockContainer),
+                    "only in_water growing plants implement LiquidBlockContainer");
+                var kelpLbc = (net.minecraft.world.level.block.LiquidBlockContainer) kelpH;
+                check(kelpH.resolveBody() == kelpB && kelpB.resolveHead() == kelpH
+                        && kelpH.defaultBlockState().getFluidState().isSourceOfType(net.minecraft.world.level.material.Fluids.WATER)
+                        && kelpB.defaultBlockState().getFluidState().isSourceOfType(net.minecraft.world.level.material.Fluids.WATER)
+                        && !kelpLbc.canPlaceLiquid(null, net.minecraft.world.level.EmptyBlockGetter.INSTANCE,
+                            BlockPos.ZERO, kelpH.defaultBlockState(), net.minecraft.world.level.material.Fluids.WATER.getSource())
+                        && !kelpLbc.placeLiquid(null, BlockPos.ZERO, kelpH.defaultBlockState(),
+                            net.minecraft.world.level.material.Fluids.WATER.getSource())
+                        && kelpH.canGrowInto(Blocks.WATER.defaultBlockState())
+                        && !kelpH.canGrowInto(Blocks.AIR.defaultBlockState())
+                        && kelpH.getBlocksToGrowWhenBonemealed(net.minecraft.util.RandomSource.create(1L)) == 1,
+                    "kelp head/body link, hold source water, and grow only into water");
+                check(weepH.resolveBody() == weepB && weepB.resolveHead() == weepH
+                        && weepH.defaultBlockState().getFluidState().isEmpty()
+                        && weepH.canGrowInto(Blocks.AIR.defaultBlockState())
+                        && !weepH.canGrowInto(Blocks.WATER.defaultBlockState())
+                        && twistH.resolveBody() == twistB && twistB.resolveHead() == twistH
+                        && twistH.canGrowInto(Blocks.AIR.defaultBlockState()),
+                    "dry growing plants (down and up) link, stay dry, and grow into air");
+
+                // DoublePlant + paired DoubleHighMarrowBlockItem.
+                Item reedItem = BuiltInRegistries.ITEM.getValue(Identifier.parse("ext:tall_reed"));
+                check(reedItem instanceof Mc264ItemProps.DoubleHighMarrowBlockItem
+                        && !reed.defaultBlockState().canBeReplaced()
+                        && reed.defaultBlockState().getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF)
+                            == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.LOWER,
+                    "double plant defaults to LOWER, not forced replaceable, and pairs with DoubleHighMarrowBlockItem");
+
+                // Leaves: 28 states, distance=7/persistent=false/waterlogged=false, decay predicate, light dampening 1, spawn rule.
+                BlockState leafDef = maple.defaultBlockState();
+                check(maple.getStateDefinition().getPossibleStates().size() == 28
+                        && leafDef.getValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE) == 7
+                        && !leafDef.getValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT)
+                        && !leafDef.getValue(net.minecraft.world.level.block.LeavesBlock.WATERLOGGED)
+                        && leafDef.isRandomlyTicking()
+                        && !leafDef.setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT, true).isRandomlyTicking()
+                        && !leafDef.setValue(net.minecraft.world.level.block.LeavesBlock.DISTANCE, 6).isRandomlyTicking()
+                        && leafDef.getLightDampening() == 1
+                        && !leafDef.isSuffocating(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+                        && !leafDef.isRedstoneConductor(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
+                        && leafDef.isValidSpawn(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO,
+                            net.minecraft.world.entity.EntityTypes.PARROT)
+                        && !leafDef.isValidSpawn(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO,
+                            net.minecraft.world.entity.EntityTypes.ZOMBIE),
+                    "leaves match vanilla 26.4.1 decay, light dampening, and ocelot/parrot spawn rules");
+
+                // support_tag integration (bind tags only on our test blocks, never mutating vanilla holders).
+                var soilTag = net.minecraft.tags.TagKey.create(Registries.BLOCK, Identifier.parse("ext:golden_soil"));
+                var canopyTag = net.minecraft.tags.TagKey.create(Registries.BLOCK, Identifier.parse("ext:golden_canopy"));
+                java.lang.reflect.Method bindTags = Holder.Reference.class.getDeclaredMethod("bindTags", java.util.Collection.class);
+                bindTags.setAccessible(true);
+                bindTags.invoke(BuiltInRegistries.BLOCK.getOrThrow(ResourceKey.create(Registries.BLOCK, Identifier.parse("ext:golden_soil"))),
+                    List.of(soilTag));
+                bindTags.invoke(BuiltInRegistries.BLOCK.getOrThrow(ResourceKey.create(Registries.BLOCK, Identifier.parse("ext:maple_leaves"))),
+                    List.of(canopyTag));
+                bindTags.invoke(BuiltInRegistries.BLOCK.getOrThrow(ResourceKey.create(Registries.BLOCK, Identifier.parse("ext:ivy"))),
+                    List.of());
+                var ebg = net.minecraft.world.level.EmptyBlockGetter.INSTANCE;
+                check(crop3.mayPlaceOn(soil.defaultBlockState(), ebg, BlockPos.ZERO)
+                        && !crop3.mayPlaceOn(ivy.defaultBlockState(), ebg, BlockPos.ZERO)
+                        && bush.mayPlaceOn(soil.defaultBlockState(), ebg, BlockPos.ZERO)
+                        && !bush.mayPlaceOn(ivy.defaultBlockState(), ebg, BlockPos.ZERO)
+                        && reed.mayPlaceOn(soil.defaultBlockState(), ebg, BlockPos.ZERO)
+                        && !reed.mayPlaceOn(ivy.defaultBlockState(), ebg, BlockPos.ZERO),
+                    "crop, berry bush, and double plant honor BlockExtras SUPPORT_TAG_BELOW");
+                check(weepH.canAttachTo(maple.defaultBlockState())
+                        && !weepH.canAttachTo(soil.defaultBlockState())
+                        && weepH.canAttachTo(weepB.defaultBlockState())
+                        && weepB.canAttachTo(maple.defaultBlockState())
+                        && !weepB.canAttachTo(soil.defaultBlockState())
+                        && weepB.canAttachTo(weepH.defaultBlockState()),
+                    "growing plant head and body honor SUPPORT_TAG_ABOVE (body inherits head) and still attach to self/partner");
+
+                // Invalid-input rejections before registry mutation.
+                McntDefs.BlockDef[] badPlants = new McntDefs.BlockDef[] {
+                    new McntDefs.BlockDef(0, "ext:bad_c0", Xxh64.hash("ext:bad_c0"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CROP, 0, "minecraft:wheat_seeds", 0), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_c8", Xxh64.hash("ext:bad_c8"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CROP, 0, "minecraft:wheat_seeds", 8), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_air", Xxh64.hash("ext:bad_air"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BERRY_BUSH, 0, "minecraft:air"), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_gp_self", Xxh64.hash("ext:bad_gp_self"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "ext:bad_gp_self", gpUp), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_gp_miss", Xxh64.hash("ext:bad_gp_miss"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "ext:nope_body", gpUp), List.of(), 0),
+                    new McntDefs.BlockDef(0, "ext:bad_gp_stone", Xxh64.hash("ext:bad_gp_stone"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "minecraft:stone", gpUp), List.of(), 0),
+                };
+                for (McntDefs.BlockDef bad : badPlants) {
+                    Mc264RegistrySwap.AppendResult rej = Mc264ClientRegistrySwap.appendContent(
+                        adapter, new Mc264RegistrySwap.SlotContent(
+                            new McntDefs.BlockDef[] { bad }, null, null, null, null, null, false),
+                        List.of(), null, reloadableLookup);
+                    check(!rej.ok() && !BuiltInRegistries.BLOCK.containsKey(Identifier.parse(bad.id())),
+                        "appendContent rejects invalid plant " + bad.id() + " without mutating registry");
+                }
+                McntDefs.BlockDef misH = new McntDefs.BlockDef(0, "ext:mis_h", Xxh64.hash("ext:mis_h"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "ext:mis_b", gpUp | gpWater), List.of(), 0);
+                McntDefs.BlockDef misB = new McntDefs.BlockDef(1, "ext:mis_b", Xxh64.hash("ext:mis_b"), 0f, 0f, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, 0, "ext:mis_h", gpUp), List.of(), 0);
+                check(!Mc264ClientRegistrySwap.appendContent(
+                        adapter, new Mc264RegistrySwap.SlotContent(
+                            new McntDefs.BlockDef[] { misH, misB }, null, null, null, null, null, false),
+                        List.of(), null, reloadableLookup).ok(),
+                    "appendContent rejects mismatched growing-plant in_water flag");
+
+                // Reload compat guards: changing crop max_age or growing-plant flags requires restart.
+                McntDefs.BlockDef crop3To7 = new McntDefs.BlockDef(
+                    0, "ext:golden_beet", Xxh64.hash("ext:golden_beet"), 0f, 0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CROP, 0, "ext:golden_beet_seeds", 7), List.of(), 0);
+                Mc264RegistrySwap.AppendResult rejAge = Mc264ClientRegistrySwap.appendContent(
+                    adapter, new Mc264RegistrySwap.SlotContent(
+                        new McntDefs.BlockDef[] { crop3To7 }, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(!rejAge.ok() && rejAge.needsRestart(), "changing crop max_age requires restart");
+                McntDefs.BlockDef kelpFlip = new McntDefs.BlockDef(
+                    0, "ext:golden_kelp", Xxh64.hash("ext:golden_kelp"), 0f, 0f, 0, 0,
+                    McntDefs.RENDER_CUTOUT, 0, 0, 0, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_GROWING_PLANT, 0, "ext:golden_kelp_plant", gpUp), List.of(), 0);
+                Mc264RegistrySwap.AppendResult rejFlip = Mc264ClientRegistrySwap.appendContent(
+                    adapter, new Mc264RegistrySwap.SlotContent(
+                        new McntDefs.BlockDef[] { kelpFlip }, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(!rejFlip.ok() && rejFlip.needsRestart(), "changing growing plant flags requires restart");
+            }
+
             // 9e. MITM item metadata parsed by parseMcnt and applied in appendContent.
             byte[] mitmPack = new McntBuilder()
                 .toolItem("ext:wrench", 100, 2, 5.0f, McntDefs.CREATIVE_TAB_HIDDEN)

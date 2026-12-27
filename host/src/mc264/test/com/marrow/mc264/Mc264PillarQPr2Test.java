@@ -67,7 +67,8 @@ public final class Mc264PillarQPr2Test {
 
         check(McntDefs.BLOCK_BASE_FLOWER_POT == 18 && McntDefs.BLOCK_BASE_FALLING == 19
             && McntDefs.BLOCK_BASE_CHEST == 20 && McntDefs.BLOCK_BASE_SHULKER_BOX == 21
-            && McntDefs.BLOCK_BASE_MAX == 21, "BLOCK_BASE_FLOWER_POT..BLOCK_BASE_SHULKER_BOX");
+            && McntDefs.BLOCK_BASE_CROP == 22 && McntDefs.BLOCK_BASE_LEAVES == 28
+            && McntDefs.BLOCK_BASE_MAX == 28, "BLOCK_BASE_FLOWER_POT..BLOCK_BASE_LEAVES");
         check(McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_FLOWER_POT), "flower pot uses of");
         check(McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_FLOWER_POT), "flower pot refs block");
         check(McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_FLOWER_POT, 0, 0), "flower pot param 0");

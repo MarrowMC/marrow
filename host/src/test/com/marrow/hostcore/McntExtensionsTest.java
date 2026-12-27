@@ -63,6 +63,7 @@ public final class McntExtensionsTest {
         testMitxKeepCraftRemainderComponentsFlag();
         testMit2CraftDamage();
         testMblbFallingBlock();
+        testMblbPlantBlocks();
         testMvblVanillaBlockLight();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
@@ -1457,7 +1458,7 @@ public final class McntExtensionsTest {
     private static void testMblbFallingBlock() {
         int k = McntDefs.BLOCK_BASE_FALLING;
         int set = McntDefs.BLOCK_BASE_FALLING_DUST_COLOR_SET;
-        check(k == 19 && McntDefs.BLOCK_BASE_MAX == 21, "BLOCK_BASE_FALLING == 19, BLOCK_BASE_MAX == 21");
+        check(k == 19 && McntDefs.BLOCK_BASE_MAX == 28, "BLOCK_BASE_FALLING == 19, BLOCK_BASE_MAX == 28");
 
         McntDefs.BlockDef[] def = McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:dust", 0, k, 0, 0, 0, 0, 0), 0);
@@ -1529,8 +1530,8 @@ public final class McntExtensionsTest {
         int ck = McntDefs.BLOCK_BASE_CHEST;
         int sk = McntDefs.BLOCK_BASE_SHULKER_BOX;
         int dbl = McntDefs.BLOCK_BASE_CHEST_DOUBLE;
-        check(ck == 20 && sk == 21 && dbl == 0x01 && McntDefs.BLOCK_BASE_MAX == 21,
-            "BLOCK_BASE_CHEST == 20, BLOCK_BASE_SHULKER_BOX == 21 == BLOCK_BASE_MAX");
+        check(ck == 20 && sk == 21 && dbl == 0x01 && McntDefs.BLOCK_BASE_MAX == 28,
+            "BLOCK_BASE_CHEST == 20, BLOCK_BASE_SHULKER_BOX == 21, BLOCK_BASE_MAX == 28");
 
         McntDefs.BlockDef[] singleChest = McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:iron_chest", 0, ck, 0, 0, 0, 0, 0), 0);
@@ -1599,6 +1600,212 @@ public final class McntExtensionsTest {
             "shulker added to block/shulker_boxes");
         check(!csTags.containsKey("tags/item/shulker_boxes.json"),
             "shulker omitted from item/shulker_boxes to avoid vanilla dye downgrade");
+    }
+
+    private static byte[] buildMultiMblbMcnt(String[] ids, int[] kinds, int[] flags, int[] params, String[] ofs) {
+        int n = ids.length;
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int[][] nameSpans = new int[n][];
+        int[][] ofSpans = new int[n][];
+        for (int i = 0; i < n; i++) {
+            nameSpans[i] = addStr(pool, ids[i]);
+            ofSpans[i] = (ofs[i] != null && !ofs[i].isEmpty()) ? addStr(pool, ofs[i]) : new int[] { 0, 0 };
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int blkOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolOff = blkOff + n * McntDefs.STRIDE_BLOCK;
+        int mblbOff = align8(poolOff + poolBytes.length);
+        int baseCount = 0;
+        for (int k : kinds) if (k != McntDefs.BLOCK_BASE_NONE) baseCount++;
+        int total = mblbOff + McntDefs.MBLB_HEADER_BYTES + baseCount * McntDefs.STRIDE_BLOCK_BASE;
+        ByteBuffer bb = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, McntDefs.MCNT_FLAG_BLOCK_BASES);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        putDir(bb, McntDefs.TBL_BLOCK, blkOff, n, McntDefs.STRIDE_BLOCK, 0);
+        putDir(bb, McntDefs.TBL_FLUID, 0, 0, 0, mblbOff);
+        for (int i = 0; i < n; i++) {
+            int at = blkOff + i * McntDefs.STRIDE_BLOCK;
+            bb.putLong(at, Xxh64.hash(ids[i]));
+            bb.putInt(at + 8, nameSpans[i][0]);
+            bb.putInt(at + 12, nameSpans[i][1]);
+        }
+        bb.position(poolOff);
+        bb.put(poolBytes);
+        bb.putInt(mblbOff, McntDefs.MBLB_MAGIC);
+        bb.putInt(mblbOff + 4, baseCount);
+        bb.putInt(mblbOff + 8, McntDefs.STRIDE_BLOCK_BASE);
+        bb.putInt(mblbOff + 12, McntDefs.MBLB_VERSION);
+        int ri = 0;
+        for (int i = 0; i < n; i++) {
+            if (kinds[i] == McntDefs.BLOCK_BASE_NONE) continue;
+            int rec = mblbOff + McntDefs.MBLB_HEADER_BYTES + ri * McntDefs.STRIDE_BLOCK_BASE;
+            bb.putInt(rec, i);
+            bb.put(rec + 4, (byte) kinds[i]);
+            bb.put(rec + 5, (byte) flags[i]);
+            bb.put(rec + 6, (byte) params[i]);
+            bb.put(rec + 7, (byte) 0);
+            bb.putInt(rec + 8, ofSpans[i][0]);
+            bb.putInt(rec + 12, ofSpans[i][1]);
+            ri++;
+        }
+        return bb.array();
+    }
+
+    private static void testMblbPlantBlocks() {
+        int up = McntDefs.BLOCK_BASE_GROWING_PLANT_UP;
+        int water = McntDefs.BLOCK_BASE_GROWING_PLANT_IN_WATER;
+        McntDefs.BlockDef[] defs = McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] {
+                "fl:beet", "fl:wheat", "fl:bush", "fl:ivy",
+                "fl:kelp_plant", "fl:kelp", "fl:weep", "fl:weep_plant",
+                "fl:reed", "fl:leaves"
+            },
+            new int[] {
+                McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_CROP,
+                McntDefs.BLOCK_BASE_BERRY_BUSH, McntDefs.BLOCK_BASE_VINE,
+                McntDefs.BLOCK_BASE_GROWING_PLANT_BODY, McntDefs.BLOCK_BASE_GROWING_PLANT,
+                McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_BODY,
+                McntDefs.BLOCK_BASE_DOUBLE_PLANT, McntDefs.BLOCK_BASE_LEAVES
+            },
+            new int[10],
+            new int[] { 3, 7, 0, 0, up | water, up | water, 0, 0, 0, 0 },
+            new String[] {
+                "fl:beet_seeds", "fl:wheat", "fl:berries", "",
+                "fl:kelp", "fl:kelp_plant", "fl:weep_plant", "fl:weep",
+                "", ""
+            }
+        ), 0);
+        check(defs[0].base().cropMaxAge() == 3 && "fl:beet_seeds".equals(defs[0].base().of())
+            && !defs[0].base().isDoubleChest() && !defs[0].base().growsUp(), "crop max_age=3 decoded");
+        check(defs[1].base().cropMaxAge() == 7 && "fl:wheat".equals(defs[1].base().of()),
+            "crop max_age=7 with same-ID seed decoded");
+        check(defs[2].base().kind() == McntDefs.BLOCK_BASE_BERRY_BUSH && defs[2].base().cropMaxAge() == -1
+            && "fl:berries".equals(defs[2].base().of()), "berry bush decoded");
+        check(defs[3].base().kind() == McntDefs.BLOCK_BASE_VINE, "vine decoded");
+        check(defs[4].base().growsUp() && defs[4].base().isInWater() && "fl:kelp".equals(defs[4].base().of()),
+            "kelp body decoded (body before head)");
+        check(defs[5].base().growsUp() && defs[5].base().isInWater() && "fl:kelp_plant".equals(defs[5].base().of()),
+            "kelp head decoded");
+        check(!defs[6].base().growsUp() && !defs[6].base().isInWater(), "weeping vine head down/dry decoded");
+        check(defs[8].base().kind() == McntDefs.BLOCK_BASE_DOUBLE_PLANT, "double plant decoded");
+        check(defs[9].base().kind() == McntDefs.BLOCK_BASE_LEAVES, "leaves decoded");
+
+        // Fail-closed invalid encodings.
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:b" }, new int[] { McntDefs.BLOCK_BASE_CROP }, new int[] { 0 },
+            new int[] { 0 }, new String[] { "fl:s" }), 0), "crop max_age 0 rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:b" }, new int[] { McntDefs.BLOCK_BASE_CROP }, new int[] { 0 },
+            new int[] { 8 }, new String[] { "fl:s" }), 0), "crop max_age 8 rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:b" }, new int[] { McntDefs.BLOCK_BASE_CROP }, new int[] { 0 },
+            new int[] { 3 }, new String[] { "minecraft:air" }), 0), "crop seed minecraft:air rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:b" }, new int[] { McntDefs.BLOCK_BASE_BERRY_BUSH }, new int[] { 0 },
+            new int[] { 0 }, new String[] { "minecraft:air" }), 0), "berry bush fruit minecraft:air rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:b" }, new int[] { McntDefs.BLOCK_BASE_BERRY_BUSH }, new int[] { 0 },
+            new int[] { 0 }, new String[] { "" }), 0), "berry bush empty fruit rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:b" }, new int[] { McntDefs.BLOCK_BASE_BERRY_BUSH }, new int[] { 0 },
+            new int[] { 1 }, new String[] { "fl:f" }), 0), "berry bush non-zero param rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:k" }, new int[] { McntDefs.BLOCK_BASE_GROWING_PLANT }, new int[] { 0 },
+            new int[] { up }, new String[] { "fl:k" }), 0), "growing plant self-ref rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:k" }, new int[] { McntDefs.BLOCK_BASE_GROWING_PLANT }, new int[] { 0 },
+            new int[] { up }, new String[] { "fl:missing" }), 0), "growing plant missing body rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:k", "fl:s" },
+            new int[] { McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_NONE },
+            new int[2], new int[] { up, 0 }, new String[] { "fl:s", "" }), 0),
+            "growing plant non-body target rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:k", "fl:kp" },
+            new int[] { McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_BODY },
+            new int[2], new int[] { up | water, up }, new String[] { "fl:kp", "fl:k" }), 0),
+            "growing plant mismatched param rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(buildMultiMblbMcnt(
+            new String[] { "fl:k", "fl:kp" },
+            new int[] { McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_BODY },
+            new int[2], new int[] { 4, 4 }, new String[] { "fl:kp", "fl:k" }), 0),
+            "growing plant unknown param bit rejected");
+        for (int noOf : new int[] { McntDefs.BLOCK_BASE_VINE, McntDefs.BLOCK_BASE_DOUBLE_PLANT, McntDefs.BLOCK_BASE_LEAVES }) {
+            checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+                buildSingleMblbMcnt("fl:x", 0, noOf, 0, 1, 0, 0, 0), 0), "plant " + noOf + " param 1 rejected");
+            checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+                buildSingleMblbMcnt("fl:x", 0, noOf, 0, 0, 1, 0, 0), 0), "plant " + noOf + " rsvHi 1 rejected");
+            checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+                buildSingleMblbMcnt("fl:x", 0, noOf, 0, 0, 0, 1, 0), 0), "plant " + noOf + " of_off rejected");
+        }
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("fl:x", McntDefs.STATE_DOUBLE_HALF, McntDefs.BLOCK_BASE_DOUBLE_PLANT, 0, 0, 0, 0, 0), 0),
+            "double plant rejects custom stateBits");
+
+        // Default tag synthesis and SYNTH_TAG_PATHS coverage.
+        Map<String, String> tags = BlockBaseAssets.synthesizeDefaultTags(
+            List.of(defs), Set.of("fl:leaves", "fl:ivy", "fl:kelp", "fl:reed"));
+        for (String path : tags.keySet()) {
+            check(BlockBaseAssets.isSynthesizedTagPath(path), "SYNTH_TAG_PATHS includes " + path);
+        }
+        check(tags.get("tags/block/crops.json").contains("\"fl:beet\"")
+            && tags.get("tags/block/maintains_farmland.json").contains("\"fl:wheat\""), "crop default tags");
+        check(tags.get("tags/block/bee_growables.json").contains("\"fl:bush\"")
+            && tags.get("tags/block/fall_damage_resetting.json").contains("\"fl:bush\""), "berry bush default tags");
+        check(tags.get("tags/block/climbable.json").contains("\"fl:ivy\"")
+            && tags.get("tags/block/climbable.json").contains("\"fl:weep\"")
+            && tags.get("tags/block/climbable.json").contains("\"fl:weep_plant\"")
+            && !tags.get("tags/block/climbable.json").contains("\"fl:kelp\""),
+            "vine and dry growing plants are climbable; underwater kelp is not");
+        check(tags.get("tags/block/replaceable.json").contains("\"fl:ivy\"")
+            && !tags.get("tags/block/replaceable.json").contains("\"fl:reed\""),
+            "vine is replaceable; double plant is not forced replaceable");
+        check(tags.get("tags/block/leaves.json").contains("\"fl:leaves\"")
+            && tags.get("tags/item/leaves.json").contains("\"fl:leaves\""), "leaves block + item default tags");
+        check(tags.get("tags/block/washed_away_by_fluids.json").contains("\"fl:beet\"")
+            && tags.get("tags/block/washed_away_by_fluids.json").contains("\"fl:reed\"")
+            && !tags.get("tags/block/washed_away_by_fluids.json").contains("\"fl:leaves\""),
+            "washed_away_by_fluids includes plants, excludes leaves");
+
+        // Fallback client asset synthesis.
+        Map<String, String> beetA = BlockBaseAssets.synthesizeClientAssets(
+            defs[0], Set.of("textures/block/beet_stage0.png"));
+        check(beetA.get("blockstates/beet.json").contains("\"age=3\"")
+            && !beetA.get("blockstates/beet.json").contains("\"age=4\"")
+            && beetA.get("models/block/beet_stage0.json").contains("fl:block/beet_stage0")
+            && beetA.get("models/block/beet_stage3.json").contains("minecraft:block/crop"),
+            "crop fallback blockstate/models match max_age=3");
+        Map<String, String> bushA = BlockBaseAssets.synthesizeClientAssets(defs[2], Set.of());
+        check(bushA.get("blockstates/bush.json").contains("\"age=3\"")
+            && bushA.get("models/block/bush_stage2.json").contains("minecraft:block/cross"),
+            "berry bush fallback assets");
+        Map<String, String> ivyA = BlockBaseAssets.synthesizeClientAssets(defs[3], Set.of());
+        check(ivyA.get("blockstates/ivy.json").contains("\"multipart\"")
+            && ivyA.get("blockstates/ivy.json").contains("\"x\":270")
+            && ivyA.get("models/block/ivy.json").contains("minecraft:block/vine")
+            && ivyA.containsKey("items/ivy.json"), "vine fallback assets");
+        Map<String, String> kelpA = BlockBaseAssets.synthesizeClientAssets(defs[5], Set.of());
+        Map<String, String> kelpBodyA = BlockBaseAssets.synthesizeClientAssets(defs[4], Set.of());
+        check(kelpA.get("models/block/kelp.json").contains("fl:block/kelp\"")
+            && kelpA.containsKey("items/kelp.json")
+            && kelpBodyA.get("models/block/kelp_plant.json").contains("fl:block/kelp\"")
+            && !kelpBodyA.containsKey("items/kelp_plant.json"),
+            "growing plant head keeps own texture and body falls back to head without item def");
+        Map<String, String> reedA = BlockBaseAssets.synthesizeClientAssets(
+            defs[8], Set.of("textures/block/reed_top.png", "textures/block/reed_bottom.png"));
+        check(reedA.get("blockstates/reed.json").contains("\"half=lower\"")
+            && reedA.get("blockstates/reed.json").contains("\"half=upper\"")
+            && reedA.get("models/item/reed.json").contains("fl:block/reed_top"),
+            "double plant fallback assets");
+        Map<String, String> leafA = BlockBaseAssets.synthesizeClientAssets(defs[9], Set.of());
+        check(leafA.get("models/block/leaves.json").contains("minecraft:block/leaves")
+            && leafA.get("items/leaves.json").contains("fl:block/leaves"),
+            "leaves fallback assets");
     }
 
     private static byte[] buildMvblMcnt(

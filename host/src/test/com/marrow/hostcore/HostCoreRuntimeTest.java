@@ -5522,9 +5522,35 @@ public final class HostCoreRuntimeTest {
                 && McntDefs.BLK_NO_REDSTONE_CONDUCT == (1 << 15)
                 && McntDefs.BLK_ALWAYS_WATERLOGGED == (1 << 16)
                 && McntDefs.BLK_DISPENSER_TARGET == (1 << 17), "PR 3 BLK_* bits 13..17");
-            check(McntDefs.BLOCK_BASE_MAX == 21
+            check(McntDefs.BLOCK_BASE_MAX == 28
                 && McntDefs.BLOCK_BASE_CHEST == 20
                 && McntDefs.BLOCK_BASE_SHULKER_BOX == 21
+                && McntDefs.BLOCK_BASE_CROP == 22
+                && McntDefs.BLOCK_BASE_BERRY_BUSH == 23
+                && McntDefs.BLOCK_BASE_VINE == 24
+                && McntDefs.BLOCK_BASE_GROWING_PLANT == 25
+                && McntDefs.BLOCK_BASE_GROWING_PLANT_BODY == 26
+                && McntDefs.BLOCK_BASE_DOUBLE_PLANT == 27
+                && McntDefs.BLOCK_BASE_LEAVES == 28
+                && McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_CROP)
+                && !McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_CROP)
+                && McntDefs.blockBaseRefsItem(McntDefs.BLOCK_BASE_CROP)
+                && McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_BERRY_BUSH)
+                && McntDefs.blockBaseRefsItem(McntDefs.BLOCK_BASE_BERRY_BUSH)
+                && !McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_VINE)
+                && McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_GROWING_PLANT)
+                && McntDefs.isGrowingPlantKind(McntDefs.BLOCK_BASE_GROWING_PLANT)
+                && McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY)
+                && McntDefs.isGrowingPlantKind(McntDefs.BLOCK_BASE_GROWING_PLANT_BODY)
+                && !McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_DOUBLE_PLANT)
+                && !McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_LEAVES)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CROP, 0, 0)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CROP, 1, 0)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CROP, 7, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CROP, 8, 0)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_GROWING_PLANT, 3, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_GROWING_PLANT, 4, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_LEAVES, 1, 0)
                 && !McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_CHEST)
                 && !McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_CHEST)
                 && !McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_SHULKER_BOX)

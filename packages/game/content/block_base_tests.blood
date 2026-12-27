@@ -274,7 +274,7 @@ test "MBLB survives multi-pack merge_content_packs_strict and keep_first alongsi
 
 test "MBLB BLOCK_BASE_FALLING round-trip, optional dust color, validation, and merge" {
     assert BLOCK_BASE_FALLING == 19u8
-    assert BLOCK_BASE_MAX == 21u8
+    assert BLOCK_BASE_MAX == 28u8
     assert BLOCK_BASE_FALLING_DUST_COLOR_SET == 0x01u8
     assert BLOCK_BASE_DUST_COLOR_MAX == 0x00FF_FFFFu32
     assert !block_base_uses_of(BLOCK_BASE_FALLING)
@@ -485,7 +485,7 @@ test "MBLB BLOCK_BASE_FALLING round-trip, optional dust color, validation, and m
 test "MBLB BLOCK_BASE_CHEST and BLOCK_BASE_SHULKER_BOX round-trip, validation, and merge" {
     assert BLOCK_BASE_CHEST == 20u8
     assert BLOCK_BASE_SHULKER_BOX == 21u8
-    assert BLOCK_BASE_MAX == 21u8
+    assert BLOCK_BASE_MAX == 28u8
     assert BLOCK_BASE_CHEST_DOUBLE == 0x01u8
     assert !block_base_uses_of(BLOCK_BASE_CHEST) && !block_base_refs_block(BLOCK_BASE_CHEST)
     assert !block_base_uses_of(BLOCK_BASE_SHULKER_BOX) && !block_base_refs_block(BLOCK_BASE_SHULKER_BOX)
@@ -561,4 +561,184 @@ test "MBLB BLOCK_BASE_CHEST and BLOCK_BASE_SHULKER_BOX round-trip, validation, a
     assert find_block_base_by_hash(msl, id_hash("ex", "oak_var_chest")) is .Some(e) && e.kind == BLOCK_BASE_CHEST && e.is_double_chest()
     assert find_block_base_by_hash(msl, id_hash("ex", "iron_shulker")) is .Some(e) && e.kind == BLOCK_BASE_SHULKER_BOX && e.no_default_tags()
     assert find_block_base_by_hash(msl, id_hash("other", "gold_chest")) is .Some(e) && e.kind == BLOCK_BASE_CHEST && e.is_double_chest()
+}
+
+test "MBLB plant block bases round-trip, validation, canonical re-encode, and merge" {
+    assert BLOCK_BASE_CROP == 22u8
+    assert BLOCK_BASE_BERRY_BUSH == 23u8
+    assert BLOCK_BASE_VINE == 24u8
+    assert BLOCK_BASE_GROWING_PLANT == 25u8
+    assert BLOCK_BASE_GROWING_PLANT_BODY == 26u8
+    assert BLOCK_BASE_DOUBLE_PLANT == 27u8
+    assert BLOCK_BASE_LEAVES == 28u8
+    assert BLOCK_BASE_MAX == 28u8
+    assert BLOCK_BASE_CROP_MIN_AGE == 1u8 && BLOCK_BASE_CROP_MAX_AGE == 7u8
+    assert BLOCK_BASE_GROWING_PLANT_UP == 0x01u8 && BLOCK_BASE_GROWING_PLANT_IN_WATER == 0x02u8
+    assert BLOCK_BASE_GROWING_PLANT_PARAM_MASK == 0x03u8
+
+    assert block_base_uses_of(BLOCK_BASE_CROP) && !block_base_refs_block(BLOCK_BASE_CROP) && block_base_refs_item(BLOCK_BASE_CROP)
+    assert block_base_uses_of(BLOCK_BASE_BERRY_BUSH) && !block_base_refs_block(BLOCK_BASE_BERRY_BUSH) && block_base_refs_item(BLOCK_BASE_BERRY_BUSH)
+    assert !block_base_uses_of(BLOCK_BASE_VINE) && !block_base_refs_block(BLOCK_BASE_VINE) && !block_base_refs_item(BLOCK_BASE_VINE)
+    assert block_base_uses_of(BLOCK_BASE_GROWING_PLANT) && block_base_refs_block(BLOCK_BASE_GROWING_PLANT) && block_base_is_growing_plant(BLOCK_BASE_GROWING_PLANT)
+    assert block_base_uses_of(BLOCK_BASE_GROWING_PLANT_BODY) && block_base_refs_block(BLOCK_BASE_GROWING_PLANT_BODY) && block_base_is_growing_plant(BLOCK_BASE_GROWING_PLANT_BODY)
+    assert !block_base_uses_of(BLOCK_BASE_DOUBLE_PLANT) && !block_base_refs_block(BLOCK_BASE_DOUBLE_PLANT)
+    assert !block_base_uses_of(BLOCK_BASE_LEAVES) && !block_base_refs_block(BLOCK_BASE_LEAVES)
+
+    assert !block_base_param_valid(BLOCK_BASE_CROP, 0u8, 0u8)
+    for age in 1u8..=7u8 {
+        assert block_base_param_valid(BLOCK_BASE_CROP, age, 0u8)
+        assert !block_base_param_valid(BLOCK_BASE_CROP, age, 1u8)
+    }
+    assert !block_base_param_valid(BLOCK_BASE_CROP, 8u8, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_CROP, 255u8, 0u8)
+    for p in 0u8..=3u8 {
+        assert block_base_param_valid(BLOCK_BASE_GROWING_PLANT, p, 0u8)
+        assert block_base_param_valid(BLOCK_BASE_GROWING_PLANT_BODY, p, 0u8)
+        assert !block_base_param_valid(BLOCK_BASE_GROWING_PLANT, p, 1u8)
+    }
+    assert !block_base_param_valid(BLOCK_BASE_GROWING_PLANT, 4u8, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_GROWING_PLANT_BODY, 4u8, 0u8)
+    for k in [BLOCK_BASE_BERRY_BUSH, BLOCK_BASE_VINE, BLOCK_BASE_DOUBLE_PLANT, BLOCK_BASE_LEAVES] {
+        assert block_base_param_valid(k, 0u8, 0u8)
+        assert !block_base_param_valid(k, 1u8, 0u8)
+        assert !block_base_param_valid(k, 0u8, 1u8)
+    }
+
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_block_with_base("flora", "golden_beetroots", bb_plain_def(), BlockBase.crop("flora:golden_beetroot_seeds", 3u8))
+    // Same-ID seed/fruit is valid (like minecraft:carrot / golden_berries).
+    b.add_block_with_base("flora", "golden_carrot", bb_plain_def(), .Crop { seed: "flora:golden_carrot", max_age: 6u8 })
+    b.add_block_with_base("flora", "sun_wheat", bb_plain_def(), BlockBase.crop("minecraft:wheat_seeds", 7u8))
+    let ex: BlockExtras = block_extras_default()
+    ex.support_rule = SUPPORT_TAG_BELOW
+    ex.support_tag = "flora:golden_soil"
+    assert b.set_block_extras("flora", "golden_beetroots", ex)
+    b.add_block_with_base("flora", "golden_berry_bush", bb_plain_def(), BlockBase.berry_bush("flora:golden_berries"))
+    b.add_block_with_base("flora", "ivy", bb_plain_def(), BlockBase.vine())
+    // Body declared before head (kelp-like, up + in_water).
+    b.add_block_with_base("flora", "golden_kelp_plant", bb_plain_def(), BlockBase.growing_plant_body("flora:golden_kelp", true, true))
+    b.add_block_with_base("flora", "golden_kelp", bb_plain_def(), BlockBase.growing_plant("flora:golden_kelp_plant", true, true))
+    // Head declared before body (weeping vine, down + dry).
+    b.add_block_with_base("flora", "ash_vine", bb_plain_def(), .GrowingPlant { body: "flora:ash_vine_plant", up: false, in_water: false })
+    b.add_block_with_base("flora", "ash_vine_plant", bb_plain_def(), .GrowingPlantBody { head: "flora:ash_vine", up: false, in_water: false })
+    // Twisting vine (up + dry) and hanging water plant (down + in_water).
+    b.add_block_with_base("flora", "twist", bb_plain_def(), BlockBase.growing_plant("flora:twist_plant", true, false))
+    b.add_block_with_base("flora", "twist_plant", bb_plain_def(), BlockBase.growing_plant_body("flora:twist", true, false))
+    b.add_block_with_base("flora", "sea_moss", bb_plain_def(), BlockBase.growing_plant("flora:sea_moss_plant", false, true))
+    b.add_block_with_base("flora", "sea_moss_plant", bb_plain_def(), BlockBase.growing_plant_body("flora:sea_moss", false, true))
+    b.add_block_with_base("flora", "tall_reed", bb_plain_def(), BlockBase.double_plant())
+    b.add_block_spec("flora", "maple_leaves", bb_plain_def().with_base(BlockBase.leaves()).without_default_tags())
+
+    let .Ok(raw) = b.finish_checked() else { assert false; return }
+    let sl: [u8] = raw.view_of()
+    let .Ok(view) = ContentPackView.open(sl) else { assert false; return }
+
+    let .Some(gb) = find_block_base_by_hash(sl, id_hash("flora", "golden_beetroots")) else { assert false; return }
+    assert gb.kind == BLOCK_BASE_CROP && gb.crop_max_age() == .Some(3u8) && !gb.is_double_chest() && !gb.growing_plant_up()
+    assert pool_text(view, sl, gb.of_off, gb.of_len) == "flora:golden_beetroot_seeds"
+    let .Some(gc) = find_block_base_by_hash(sl, id_hash("flora", "golden_carrot")) else { assert false; return }
+    assert gc.crop_max_age() == .Some(6u8) && pool_text(view, sl, gc.of_off, gc.of_len) == "flora:golden_carrot"
+    let .Some(sw) = find_block_base_by_hash(sl, id_hash("flora", "sun_wheat")) else { assert false; return }
+    assert sw.crop_max_age() == .Some(7u8) && pool_text(view, sl, sw.of_off, sw.of_len) == "minecraft:wheat_seeds"
+    let .Some(bb) = find_block_base_by_hash(sl, id_hash("flora", "golden_berry_bush")) else { assert false; return }
+    assert bb.kind == BLOCK_BASE_BERRY_BUSH && bb.crop_max_age().is_none() && pool_text(view, sl, bb.of_off, bb.of_len) == "flora:golden_berries"
+    let .Some(iv) = find_block_base_by_hash(sl, id_hash("flora", "ivy")) else { assert false; return }
+    assert iv.kind == BLOCK_BASE_VINE && iv.of_off == 0u32 && iv.of_len == 0u32 && iv.param == 0u8
+    let .Some(kh) = find_block_base_by_hash(sl, id_hash("flora", "golden_kelp")) else { assert false; return }
+    assert kh.kind == BLOCK_BASE_GROWING_PLANT && kh.growing_plant_up() && kh.growing_plant_in_water() && !kh.is_double_chest()
+    assert pool_text(view, sl, kh.of_off, kh.of_len) == "flora:golden_kelp_plant"
+    let .Some(kb) = find_block_base_by_hash(sl, id_hash("flora", "golden_kelp_plant")) else { assert false; return }
+    assert kb.kind == BLOCK_BASE_GROWING_PLANT_BODY && kb.growing_plant_up() && kb.growing_plant_in_water()
+    let .Some(av) = find_block_base_by_hash(sl, id_hash("flora", "ash_vine")) else { assert false; return }
+    assert !av.growing_plant_up() && !av.growing_plant_in_water()
+    let .Some(sm) = find_block_base_by_hash(sl, id_hash("flora", "sea_moss")) else { assert false; return }
+    assert !sm.growing_plant_up() && sm.growing_plant_in_water()
+    let .Some(tr) = find_block_base_by_hash(sl, id_hash("flora", "tall_reed")) else { assert false; return }
+    assert tr.kind == BLOCK_BASE_DOUBLE_PLANT && tr.of_len == 0u32
+    let .Some(ml) = find_block_base_by_hash(sl, id_hash("flora", "maple_leaves")) else { assert false; return }
+    assert ml.kind == BLOCK_BASE_LEAVES && ml.no_default_tags() && ml.of_len == 0u32
+
+    // Canonical content.mcnt validation and re-encoding preserves every plant base and support_tag.
+    let .Ok { value: canon } = validate_data_only_mcnt(sl, ["flora"], true, true) else { assert false; return }
+    assert std.bytes.eq(sl, canon.view_of())
+
+    // Invalid max_age, seed, fruit, and `of` on no-of kinds fail closed.
+    for bad_age in [0u8, 8u8, 255u8] {
+        let ba: ContentPackBuilder = ContentPackBuilder.new()
+        ba.add_block_with_base("flora", "bad", bb_plain_def(), BlockBase.crop("flora:seed", bad_age))
+        assert ba.finish_checked() is .Err(.InvalidBlockBase)
+    }
+    for bad_id in ["", "Bad:Seed", "nosep", "minecraft:air"] {
+        let bc: ContentPackBuilder = ContentPackBuilder.new()
+        bc.add_block_with_base("flora", "bad", bb_plain_def(), BlockBase.crop(bad_id, 3u8))
+        assert bc.finish_checked() is .Err(.InvalidBlockBase)
+        let bf: ContentPackBuilder = ContentPackBuilder.new()
+        bf.add_block_with_base("flora", "bad", bb_plain_def(), BlockBase.berry_bush(bad_id))
+        assert bf.finish_checked() is .Err(.InvalidBlockBase)
+    }
+    for k in [BLOCK_BASE_VINE, BLOCK_BASE_DOUBLE_PLANT, BLOCK_BASE_LEAVES] {
+        let bo: ContentPackBuilder = ContentPackBuilder.new()
+        bo.add_block("flora", "bad", bb_plain_def())
+        assert bo.set_block_base_raw("flora", "bad", k, 0u8, "minecraft:stone")
+        assert bo.finish_checked() is .Err(.InvalidBlockBase)
+    }
+    // GrowingPlant rejects self, missing, wrong kind, and mismatched up/in_water.
+    let gp_self: ContentPackBuilder = ContentPackBuilder.new()
+    gp_self.add_block_with_base("flora", "k", bb_plain_def(), BlockBase.growing_plant("flora:k", true, true))
+    assert gp_self.finish_checked() is .Err(.InvalidBlockBase)
+
+    let gp_miss: ContentPackBuilder = ContentPackBuilder.new()
+    gp_miss.add_block_with_base("flora", "k", bb_plain_def(), BlockBase.growing_plant("flora:missing", true, false))
+    assert gp_miss.finish_checked() is .Err(.InvalidBlockBase)
+
+    let gp_wrong: ContentPackBuilder = ContentPackBuilder.new()
+    gp_wrong.add_block("flora", "stone", bb_plain_def())
+    gp_wrong.add_block_with_base("flora", "k", bb_plain_def(), BlockBase.growing_plant("flora:stone", true, false))
+    assert gp_wrong.finish_checked() is .Err(.InvalidBlockBase)
+
+    let gp_mis: ContentPackBuilder = ContentPackBuilder.new()
+    gp_mis.add_block_with_base("flora", "k", bb_plain_def(), BlockBase.growing_plant("flora:kp", true, true))
+    gp_mis.add_block_with_base("flora", "kp", bb_plain_def(), BlockBase.growing_plant_body("flora:k", true, false))
+    assert gp_mis.finish_checked() is .Err(.InvalidBlockBase)
+
+    let d_sb: BlockDef = bb_plain_def()
+    d_sb.state_bits = STATE_DOUBLE_HALF
+    let b_sb: ContentPackBuilder = ContentPackBuilder.new()
+    b_sb.add_block_with_base("flora", "bad", d_sb, BlockBase.double_plant())
+    assert b_sb.finish_checked() is .Err(.InvalidBlockBase)
+
+    // Wire-level tamper on crop max_age and growing-plant param mismatch fails closed on open_fast.
+    let mblb_off: u64 = wire.get_u32_le(sl, CONTENT_HEADER_BYTES + TBL_FLUID * 16u64 + 12u64).to_u64()
+    let mcnt_n: u64 = wire.get_u32_le(sl, mblb_off + 4u64).to_u64()
+    let mut_crop: bool = false
+    let mut_gp: bool = false
+    let ri: u64 = 0u64
+    while ri < mcnt_n {
+        let rec: u64 = mblb_off + BLOCK_BASE_HEADER_BYTES + ri * STRIDE_BLOCK_BASE.to_u64()
+        if !mut_crop && sl[rec + 4u64] == BLOCK_BASE_CROP {
+            let bad: Vec<u8> = raw.clone()
+            bad[rec + 6u64] = 0u8
+            assert ContentPackView.open_fast(bad.view_of()) is .Err(.InvalidBlockBase)
+            bad[rec + 6u64] = 8u8
+            assert ContentPackView.open_fast(bad.view_of()) is .Err(.InvalidBlockBase)
+            mut_crop = true
+        }
+        if !mut_gp && sl[rec + 4u64] == BLOCK_BASE_GROWING_PLANT {
+            let bad: Vec<u8> = raw.clone()
+            bad[rec + 6u64] = sl[rec + 6u64] ^ BLOCK_BASE_GROWING_PLANT_UP
+            assert ContentPackView.open_fast(bad.view_of()) is .Err(.InvalidBlockBase)
+            mut_gp = true
+        }
+        ri += 1u64
+    }
+    assert mut_crop && mut_gp
+
+    // Merge across packs preserves all plant bases and params.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block_with_base("other", "herb", bb_plain_def(), BlockBase.crop("other:herb_seed", 1u8))
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let .Ok(merged) = merge_content_packs_strict([raw, raw2]) else { assert false; return }
+    let msl: [u8] = merged.view_of()
+    assert find_block_base_by_hash(msl, id_hash("flora", "golden_kelp")) is .Some(e) && e.growing_plant_up() && e.growing_plant_in_water()
+    assert find_block_base_by_hash(msl, id_hash("other", "herb")) is .Some(e) && e.crop_max_age() == .Some(1u8)
 }

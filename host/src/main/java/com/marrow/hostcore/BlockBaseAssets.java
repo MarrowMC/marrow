@@ -56,7 +56,18 @@ public final class BlockBaseAssets {
         "tags/item/skulls.json",
         "tags/block/flower_pots.json",
         "tags/block/guarded_by_piglins.json",
-        "tags/block/shulker_boxes.json"
+        "tags/block/shulker_boxes.json",
+        "tags/block/crops.json",
+        "tags/block/maintains_farmland.json",
+        "tags/block/bee_growables.json",
+        "tags/block/fall_damage_resetting.json",
+        "tags/block/climbable.json",
+        "tags/block/replaceable.json",
+        "tags/block/replaceable_by_trees.json",
+        "tags/block/sword_efficient.json",
+        "tags/block/washed_away_by_fluids.json",
+        "tags/block/leaves.json",
+        "tags/item/leaves.json"
     );
 
     private static final String[] CARDINALS = { "north", "east", "south", "west" };
@@ -163,6 +174,35 @@ public final class BlockBaseAssets {
                     // recipes do not silently downgrade custom shulker boxes into vanilla dyed ones.
                     addTag(buckets, "tags/block/shulker_boxes.json", id);
                 }
+                case McntDefs.BLOCK_BASE_CROP -> {
+                    // #minecraft:bee_growables includes #minecraft:crops in 26.4.1.
+                    addTag(buckets, "tags/block/crops.json", id);
+                    addTag(buckets, "tags/block/maintains_farmland.json", id);
+                    addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
+                }
+                case McntDefs.BLOCK_BASE_BERRY_BUSH -> {
+                    addTag(buckets, "tags/block/bee_growables.json", id);
+                    addTag(buckets, "tags/block/fall_damage_resetting.json", id);
+                    addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
+                }
+                case McntDefs.BLOCK_BASE_VINE -> {
+                    addTag(buckets, "tags/block/climbable.json", id);
+                    addTag(buckets, "tags/block/replaceable.json", id);
+                    addTag(buckets, "tags/block/replaceable_by_trees.json", id);
+                    addTag(buckets, "tags/block/sword_efficient.json", id);
+                    addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
+                }
+                case McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_BODY -> {
+                    if (!bd.base().isInWater()) {
+                        addTag(buckets, "tags/block/climbable.json", id);
+                    }
+                    addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
+                }
+                case McntDefs.BLOCK_BASE_DOUBLE_PLANT -> {
+                    addTag(buckets, "tags/block/replaceable_by_trees.json", id);
+                    addTag(buckets, "tags/block/washed_away_by_fluids.json", id);
+                }
+                case McntDefs.BLOCK_BASE_LEAVES -> addBlockAndItem(buckets, "leaves", id, hasItem);
                 default -> {
                     // Pane, Pillar, and Falling have no standard vanilla block/item tag in 26.4.1.
                 }
@@ -211,6 +251,7 @@ public final class BlockBaseAssets {
         Set<String> rels = existingRels != null ? existingRels : Collections.emptySet();
         String tex = ns + ":block/" + p;
         if (McntDefs.blockBaseRefsBlock(bd.base().kind())
+            && bd.base().kind() != McntDefs.BLOCK_BASE_GROWING_PLANT
             && !rels.contains("textures/block/" + p + ".png")
             && McntDefs.isValidChannelId(bd.base().of())) {
             int oc = bd.base().of().indexOf(':');
@@ -436,11 +477,106 @@ public final class BlockBaseAssets {
                             + "\"translation\":[0.5,1.4995,0.5]}}}");
                 }
             }
+            case McntDefs.BLOCK_BASE_CROP -> {
+                int maxAge = Math.clamp(bd.base().cropMaxAge(),
+                    McntDefs.BLOCK_BASE_CROP_MIN_AGE, McntDefs.BLOCK_BASE_CROP_MAX_AGE);
+                out.put("blockstates/" + p + ".json", agedBlockstate(m, maxAge));
+                for (int age = 0; age <= maxAge; age++) {
+                    String stTex = rels.contains("textures/block/" + p + "_stage" + age + ".png")
+                        ? (ns + ":block/" + p + "_stage" + age) : tex;
+                    out.put("models/block/" + p + "_stage" + age + ".json",
+                        modelOne("minecraft:block/crop", "crop", stTex));
+                }
+            }
+            case McntDefs.BLOCK_BASE_BERRY_BUSH -> {
+                out.put("blockstates/" + p + ".json", agedBlockstate(m, 3));
+                for (int age = 0; age <= 3; age++) {
+                    String stTex = rels.contains("textures/block/" + p + "_stage" + age + ".png")
+                        ? (ns + ":block/" + p + "_stage" + age) : tex;
+                    out.put("models/block/" + p + "_stage" + age + ".json",
+                        modelOne("minecraft:block/cross", "cross", stTex));
+                }
+            }
+            case McntDefs.BLOCK_BASE_VINE -> {
+                out.put("blockstates/" + p + ".json", vineBlockstate(m));
+                out.put("models/block/" + p + ".json",
+                    "{\"parent\":\"minecraft:block/vine\",\"textures\":{\"particle\":\"" + tex
+                        + "\",\"vine\":\"" + tex + "\"}}");
+                if (!hasExplicitItemModel) {
+                    String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : tex;
+                    out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                }
+            }
+            case McntDefs.BLOCK_BASE_GROWING_PLANT -> {
+                out.put("blockstates/" + p + ".json", "{\"variants\":{\"\":{\"model\":\"" + m + "\"}}}");
+                out.put("models/block/" + p + ".json", modelOne("minecraft:block/cross", "cross", tex));
+                if (!hasExplicitItemModel) {
+                    String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : tex;
+                    out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                }
+            }
+            case McntDefs.BLOCK_BASE_GROWING_PLANT_BODY -> {
+                out.put("blockstates/" + p + ".json", "{\"variants\":{\"\":{\"model\":\"" + m + "\"}}}");
+                out.put("models/block/" + p + ".json", modelOne("minecraft:block/cross", "cross", tex));
+            }
+            case McntDefs.BLOCK_BASE_DOUBLE_PLANT -> {
+                String bot = rels.contains("textures/block/" + p + "_bottom.png") ? (ns + ":block/" + p + "_bottom") : tex;
+                String top = rels.contains("textures/block/" + p + "_top.png") ? (ns + ":block/" + p + "_top") : tex;
+                out.put("blockstates/" + p + ".json",
+                    "{\"variants\":{\"half=lower\":{\"model\":\"" + m + "_bottom\"},"
+                        + "\"half=upper\":{\"model\":\"" + m + "_top\"}}}");
+                out.put("models/block/" + p + "_bottom.json", modelOne("minecraft:block/cross", "cross", bot));
+                out.put("models/block/" + p + "_top.json", modelOne("minecraft:block/cross", "cross", top));
+                if (!hasExplicitItemModel) {
+                    String itemTex = rels.contains("textures/item/" + p + ".png") ? (ns + ":item/" + p) : top;
+                    out.put("models/item/" + p + ".json", modelOne("minecraft:item/generated", "layer0", itemTex));
+                    out.put("items/" + p + ".json", itemDef(ns + ":item/" + p));
+                }
+            }
+            case McntDefs.BLOCK_BASE_LEAVES -> {
+                out.put("blockstates/" + p + ".json", "{\"variants\":{\"\":{\"model\":\"" + m + "\"}}}");
+                out.put("models/block/" + p + ".json", modelOne("minecraft:block/leaves", "all", tex));
+                if (!hasExplicitItemModel) {
+                    out.put("items/" + p + ".json", itemDef(m));
+                }
+            }
             default -> {
                 return Collections.emptyMap();
             }
         }
         return out;
+    }
+
+    private static String agedBlockstate(String modelPrefix, int maxAge) {
+        StringBuilder sb = new StringBuilder(64 + maxAge * 48);
+        sb.append("{\"variants\":{");
+        for (int age = 0; age <= maxAge; age++) {
+            if (age > 0) sb.append(',');
+            sb.append("\"age=").append(age).append("\":{\"model\":\"")
+                .append(modelPrefix).append("_stage").append(age).append("\"}");
+        }
+        sb.append("}}");
+        return sb.toString();
+    }
+
+    private static String vineBlockstate(String model) {
+        String none = "{\"east\":\"false\",\"north\":\"false\",\"south\":\"false\",\"up\":\"false\",\"west\":\"false\"}";
+        StringBuilder sb = new StringBuilder(768);
+        sb.append("{\"multipart\":[");
+        for (int i = 0; i < CARDINALS.length; i++) {
+            if (i > 0) sb.append(',');
+            String apply = CARDINAL_Y[i] == 0
+                ? "{\"model\":\"" + model + "\"}"
+                : "{\"model\":\"" + model + "\",\"uvlock\":true,\"y\":" + CARDINAL_Y[i] + "}";
+            sb.append("{\"apply\":").append(apply).append(",\"when\":{\"").append(CARDINALS[i]).append("\":\"true\"}},");
+            sb.append("{\"apply\":").append(apply).append(",\"when\":").append(none).append('}');
+        }
+        String upApply = "{\"model\":\"" + model + "\",\"uvlock\":true,\"x\":270}";
+        sb.append(",{\"apply\":").append(upApply).append(",\"when\":{\"up\":\"true\"}},");
+        sb.append("{\"apply\":").append(upApply).append(",\"when\":").append(none).append("}]}");
+        return sb.toString();
     }
 
     private static void addBlockAndItem(TreeMap<String, TreeSet<String>> buckets, String name, String id, boolean hasItem) {

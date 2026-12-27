@@ -444,6 +444,7 @@ public final class Mc264ItemProps {
                 }
             } else {
                 boolean doubleHigh = paired instanceof net.minecraft.world.level.block.DoorBlock
+                    || paired instanceof net.minecraft.world.level.block.DoublePlantBlock
                     || ex.hasFlag(ItemExtras.FLAG_DOUBLE_HIGH);
                 MarrowBlockItem mbi = doubleHigh
                     ? new DoubleHighMarrowBlockItem(it.defId, it.flags, paired, props, runtime, canNest, contTicks, animOverride, bar)

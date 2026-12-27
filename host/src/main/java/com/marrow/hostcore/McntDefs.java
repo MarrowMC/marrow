@@ -198,7 +198,14 @@ public final class McntDefs {
     public static final int BLOCK_BASE_FALLING = 19;
     public static final int BLOCK_BASE_CHEST = 20;
     public static final int BLOCK_BASE_SHULKER_BOX = 21;
-    public static final int BLOCK_BASE_MAX = 21;
+    public static final int BLOCK_BASE_CROP = 22;
+    public static final int BLOCK_BASE_BERRY_BUSH = 23;
+    public static final int BLOCK_BASE_VINE = 24;
+    public static final int BLOCK_BASE_GROWING_PLANT = 25;
+    public static final int BLOCK_BASE_GROWING_PLANT_BODY = 26;
+    public static final int BLOCK_BASE_DOUBLE_PLANT = 27;
+    public static final int BLOCK_BASE_LEAVES = 28;
+    public static final int BLOCK_BASE_MAX = 28;
     /** {@code MBLB} {@code param} byte bit indicating an explicit {@code DyeColor} ID ({@code 0..15}) in bits {@code 0..3}. */
     public static final int BLOCK_BASE_SIGN_COLOR_SET = 0x80;
     /** {@code MBLB} {@code param} byte bit on {@link #BLOCK_BASE_FALLING} indicating an explicit 24-bit {@code 0x00RRGGBB} dust color at offset {@code +8}. */
@@ -207,6 +214,17 @@ public final class McntDefs {
     public static final int BLOCK_BASE_DUST_COLOR_MAX = 0x00FF_FFFF;
     /** {@code MBLB} {@code param} byte bit on {@link #BLOCK_BASE_CHEST} enabling same-block double-chest joining. */
     public static final int BLOCK_BASE_CHEST_DOUBLE = 0x01;
+    /** Minimum valid {@code max_age} for {@link #BLOCK_BASE_CROP} ({@code 1}). */
+    public static final int BLOCK_BASE_CROP_MIN_AGE = 1;
+    /** Maximum valid {@code max_age} for {@link #BLOCK_BASE_CROP} ({@code 7}). */
+    public static final int BLOCK_BASE_CROP_MAX_AGE = 7;
+    /** {@code MBLB} {@code param} byte bit on {@link #BLOCK_BASE_GROWING_PLANT} and {@link #BLOCK_BASE_GROWING_PLANT_BODY} selecting upward growth. */
+    public static final int BLOCK_BASE_GROWING_PLANT_UP = 0x01;
+    /** {@code MBLB} {@code param} byte bit on {@link #BLOCK_BASE_GROWING_PLANT} and {@link #BLOCK_BASE_GROWING_PLANT_BODY} selecting underwater kelp-style growth. */
+    public static final int BLOCK_BASE_GROWING_PLANT_IN_WATER = 0x02;
+    /** Bitmask of all valid {@code MBLB} {@code param} bits for growing-plant head and body bases. */
+    public static final int BLOCK_BASE_GROWING_PLANT_PARAM_MASK =
+        BLOCK_BASE_GROWING_PLANT_UP | BLOCK_BASE_GROWING_PLANT_IN_WATER;
 
     /** {@code MCNT} header flag indicating an optional trailing {@code MBLX} block-extras table. */
     public static final int MCNT_FLAG_BLOCK_EXTRAS = 1 << 13;
@@ -304,7 +322,7 @@ public final class McntDefs {
     public static final int PARTNER_ABOVE = 5;
     public static final float MBLX_MAX_BOUNCE = 4.0f;
 
-    /** Returns {@code true} when {@code MBLB} {@code kind} carries an {@code of} / {@code wood_type} identifier. */
+    /** Returns {@code true} when {@code MBLB} {@code kind} carries a non-empty {@code of} identifier. */
     public static boolean blockBaseUsesOf(int kind) {
         return kind == BLOCK_BASE_STAIRS
             || kind == BLOCK_BASE_STANDING_SIGN
@@ -312,16 +330,32 @@ public final class McntDefs {
             || kind == BLOCK_BASE_CEILING_HANGING_SIGN
             || kind == BLOCK_BASE_WALL_HANGING_SIGN
             || kind == BLOCK_BASE_WALL_SKULL
-            || kind == BLOCK_BASE_FLOWER_POT;
+            || kind == BLOCK_BASE_FLOWER_POT
+            || kind == BLOCK_BASE_CROP
+            || kind == BLOCK_BASE_BERRY_BUSH
+            || kind == BLOCK_BASE_GROWING_PLANT
+            || kind == BLOCK_BASE_GROWING_PLANT_BODY;
     }
 
-    /** Returns {@code true} when {@code MBLB} {@code kind} references another block ID (registered in pass 2). */
+    /** Returns {@code true} when {@code MBLB} {@code kind} references another block ID in {@code of}. */
     public static boolean blockBaseRefsBlock(int kind) {
         return kind == BLOCK_BASE_STAIRS
             || kind == BLOCK_BASE_WALL_SIGN
             || kind == BLOCK_BASE_WALL_HANGING_SIGN
             || kind == BLOCK_BASE_WALL_SKULL
-            || kind == BLOCK_BASE_FLOWER_POT;
+            || kind == BLOCK_BASE_FLOWER_POT
+            || kind == BLOCK_BASE_GROWING_PLANT
+            || kind == BLOCK_BASE_GROWING_PLANT_BODY;
+    }
+
+    /** Returns {@code true} when {@code MBLB} {@code kind} references an item ID in {@code of} (crop seed or berry bush fruit). */
+    public static boolean blockBaseRefsItem(int kind) {
+        return kind == BLOCK_BASE_CROP || kind == BLOCK_BASE_BERRY_BUSH;
+    }
+
+    /** Returns {@code true} when {@code MBLB} {@code kind} is a mutually-linked growing-plant head or body (resolved lazily). */
+    public static boolean isGrowingPlantKind(int kind) {
+        return kind == BLOCK_BASE_GROWING_PLANT || kind == BLOCK_BASE_GROWING_PLANT_BODY;
     }
 
     /** Returns {@code true} when {@code MBLB} {@code (param, rsvHi)} is valid for {@code kind}. */
@@ -335,6 +369,12 @@ public final class McntDefs {
         }
         if (kind == BLOCK_BASE_CHEST) {
             return param == 0 || param == BLOCK_BASE_CHEST_DOUBLE;
+        }
+        if (kind == BLOCK_BASE_CROP) {
+            return param >= BLOCK_BASE_CROP_MIN_AGE && param <= BLOCK_BASE_CROP_MAX_AGE;
+        }
+        if (isGrowingPlantKind(kind)) {
+            return (param & ~BLOCK_BASE_GROWING_PLANT_PARAM_MASK) == 0;
         }
         return param == 0;
     }
@@ -603,6 +643,21 @@ public final class McntDefs {
         /** Returns {@code true} when this is a {@link #BLOCK_BASE_CHEST} with {@link #BLOCK_BASE_CHEST_DOUBLE} enabled. */
         public boolean isDoubleChest() {
             return kind == BLOCK_BASE_CHEST && (param & BLOCK_BASE_CHEST_DOUBLE) != 0;
+        }
+
+        /** Returns {@code max_age} ({@code 1..7}) for {@link #BLOCK_BASE_CROP}, or {@code -1} for other kinds. */
+        public int cropMaxAge() {
+            return kind == BLOCK_BASE_CROP ? param : -1;
+        }
+
+        /** Returns {@code true} when this is a growing-plant head or body configured to grow upward. */
+        public boolean growsUp() {
+            return isGrowingPlantKind(kind) && (param & BLOCK_BASE_GROWING_PLANT_UP) != 0;
+        }
+
+        /** Returns {@code true} when this is an underwater growing-plant head or body. */
+        public boolean isInWater() {
+            return isGrowingPlantKind(kind) && (param & BLOCK_BASE_GROWING_PLANT_IN_WATER) != 0;
         }
 
         /** Returns {@code true} when this block uses the default standalone {@code MarrowBlock}. */
@@ -1628,6 +1683,9 @@ public final class McntDefs {
                 if (!isValidChannelId(of)) {
                     throw new IllegalArgumentException("MBLB block '" + bd.id() + "' has invalid 'of' ID: " + of);
                 }
+                if (blockBaseRefsItem(kind) && "minecraft:air".equals(of)) {
+                    throw new IllegalArgumentException("MBLB block '" + bd.id() + "' cannot reference item 'minecraft:air'");
+                }
                 if (blockBaseRefsBlock(kind)) {
                     if (of.equals(bd.id())) {
                         throw new IllegalArgumentException("MBLB block '" + bd.id() + "' cannot reference itself");
@@ -1686,6 +1744,16 @@ public final class McntDefs {
                         }
                         if (bk == BLOCK_BASE_FLOWER_POT && tk == BLOCK_BASE_FLOWER_POT) {
                             throw new IllegalArgumentException("MBLB flower pot '" + bd.id() + "' cannot reference another flower pot '" + of + "'");
+                        }
+                        if (bk == BLOCK_BASE_GROWING_PLANT
+                            && (tk != BLOCK_BASE_GROWING_PLANT_BODY || target.base().param() != bd.base().param())) {
+                            throw new IllegalArgumentException(
+                                "MBLB growing plant '" + bd.id() + "' must reference a matching growing plant body, got '" + of + "'");
+                        }
+                        if (bk == BLOCK_BASE_GROWING_PLANT_BODY
+                            && (tk != BLOCK_BASE_GROWING_PLANT || target.base().param() != bd.base().param())) {
+                            throw new IllegalArgumentException(
+                                "MBLB growing plant body '" + bd.id() + "' must reference a matching growing plant head, got '" + of + "'");
                         }
                     }
                 }
