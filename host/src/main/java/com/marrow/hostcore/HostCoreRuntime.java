@@ -2548,10 +2548,16 @@ public final class HostCoreRuntime {
     public static final int EV_FLAG_ITEM_CRAFTED = 1 << 13;
     /** {@code HOOK_ITEM_ACTION} sub-event fired from {@code ItemStack.applyDamage} when a Marrow item breaks (server-only). */
     public static final int EV_FLAG_ITEM_BROKEN = 1 << 14;
+    /**
+     * {@code EventContext.flags} bit 15 marking a cancellable server-side pre-finish
+     * {@link HostAbi#HOOK_ITEM_ACTION} fired before {@code ItemStack.finishUsingItem} inside
+     * {@code LivingEntity.completeUsingItem} for items matched by {@code marrow.blood} {@code item_uses}.
+     */
+    public static final int EV_FLAG_ITEM_BEFORE_FINISH = 1 << 15;
     private static final int EV_FLAG_ITEM_USE_MASK =
         EV_FLAG_ITEM_FINISH_USE | EV_FLAG_ITEM_USE_TICK | EV_FLAG_ITEM_RELEASE_USE
             | EV_FLAG_ITEM_STACK_ON_ME | EV_FLAG_ITEM_STACK_ON_OTHER | EV_FLAG_ITEM_CRAFTED
-            | EV_FLAG_ITEM_BROKEN;
+            | EV_FLAG_ITEM_BROKEN | EV_FLAG_ITEM_BEFORE_FINISH;
     private volatile HostQueryCodec.Handler hostQueryHandler;
     private volatile boolean hostQueryPublished;
     /** EventRecord.mods bit 5 (after face:3 | hand:1 | sneaking:1) for creative-mode EV_BLOCK_BREAK. */
@@ -13400,7 +13406,8 @@ public final class HostCoreRuntime {
     /**
      * Dispatches a server-side item-use lifecycle or sub-event ({@link #EV_FLAG_ITEM_FINISH_USE},
      * {@link #EV_FLAG_ITEM_USE_TICK}, {@link #EV_FLAG_ITEM_RELEASE_USE}, stack-click,
-     * {@link #EV_FLAG_ITEM_CRAFTED}, or {@link #EV_FLAG_ITEM_BROKEN}) on
+     * {@link #EV_FLAG_ITEM_CRAFTED}, {@link #EV_FLAG_ITEM_BROKEN}, or
+     * {@link #EV_FLAG_ITEM_BEFORE_FINISH}) on
      * {@link HostAbi#HOOK_ITEM_ACTION}, storing {@code count} (for {@link #EV_FLAG_ITEM_CRAFTED})
      * or {@code remainingTicks} in {@code block_state_id}.
      * {@code x}, {@code y} and {@code z} are the player's block position, as for a use in the air.

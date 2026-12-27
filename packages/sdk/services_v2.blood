@@ -425,8 +425,17 @@ pub const EV_FLAG_ITEM_CRAFTED: u32 = 1u32 << 13u32
 /// durability loss (server-only, non-cancellable; carries the pre-shrink copy's `meta_id` and, when known,
 /// the 1-based canonical player inventory slot in `block_state_id`, readable via `event_broken_slot`).
 pub const EV_FLAG_ITEM_BROKEN: u32 = 1u32 << 14u32
+/// `EventContext.flags` bit 15: cancellable server-only `HOOK_ITEM_ACTION` fired inside
+/// `LivingEntity.completeUsingItem` right before `ItemStack.finishUsingItem` for a non-synthetic,
+/// non-removed `ServerPlayer` using an item matched by `marrow.blood` `item_uses` (vanilla/external
+/// items and tags; self-dispatching Marrow item classes are excluded, matching `item_uses`).
+/// Carries the same `item_hash`, `meta_id`, `player_id`, and `EV_FLAG_OFFHAND` / `EV_FLAG_SNEAKING` /
+/// `EV_FLAG_CREATIVE` flags as `EV_FLAG_ITEM_FINISH_USE`. Calling `Core.cancel_event()` skips both
+/// `ItemStack.finishUsingItem` and `EV_FLAG_ITEM_FINISH_USE`, keeps the hand stack (or any replacement
+/// stack the mod wrote during the hook), resyncs the player's inventory, and still calls `stopUsingItem()`.
+pub const EV_FLAG_ITEM_BEFORE_FINISH: u32 = 1u32 << 15u32
 /// Bitmask of all non-plain `HOOK_ITEM_ACTION` sub-event flags (entity interact, use lifecycle,
-/// `EV_FLAG_USE_FIRST`, container stack-click, crafted, and broken).
+/// `EV_FLAG_USE_FIRST`, container stack-click, crafted, broken, and before-finish).
 pub const EV_FLAG_ITEM_SUBEVENT_MASK: u32 =
     EV_FLAG_ENTITY_INTERACT
     | EV_FLAG_ITEM_FINISH_USE
@@ -437,6 +446,7 @@ pub const EV_FLAG_ITEM_SUBEVENT_MASK: u32 =
     | EV_FLAG_ITEM_STACK_ON_OTHER
     | EV_FLAG_ITEM_CRAFTED
     | EV_FLAG_ITEM_BROKEN
+    | EV_FLAG_ITEM_BEFORE_FINISH
 
 /// Returns `true` when a `HOOK_ITEM_ACTION` `EventContext` is a plain item `use` or `useOn`
 /// (none of the `EV_FLAG_ITEM_SUBEVENT_MASK` sub-event bits are set; sneaking, offhand, and

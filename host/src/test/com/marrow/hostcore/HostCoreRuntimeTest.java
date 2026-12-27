@@ -9065,8 +9065,18 @@ public final class HostCoreRuntimeTest {
             }
 
             // Finishing, holding and releasing an item give the player position the same way.
+            checkEq(1 << 15, HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH, "i1879: EV_FLAG_ITEM_BEFORE_FINISH == 1 << 15");
+            check((HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH & (
+                WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE
+                | WorldEventGate.EV_FLAG_COMMITTED | HostCoreRuntime.EV_FLAG_ENTITY_INTERACT
+                | WorldEventGate.EV_FLAG_CAN_HARVEST | WorldEventGate.EV_FLAG_USE_FIRST | WorldEventGate.EV_FLAG_QUEUED
+                | HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE | HostCoreRuntime.EV_FLAG_ITEM_USE_TICK
+                | HostCoreRuntime.EV_FLAG_ITEM_RELEASE_USE | HostCoreRuntime.EV_FLAG_ITEM_STACK_ON_ME
+                | HostCoreRuntime.EV_FLAG_ITEM_STACK_ON_OTHER | HostCoreRuntime.EV_FLAG_ITEM_CRAFTED
+                | HostCoreRuntime.EV_FLAG_ITEM_BROKEN)) == 0, "i1879: EV_FLAG_ITEM_BEFORE_FINISH disjoint");
             int[] uses = {
-                HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE, HostCoreRuntime.EV_FLAG_ITEM_USE_TICK, HostCoreRuntime.EV_FLAG_ITEM_RELEASE_USE
+                HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE, HostCoreRuntime.EV_FLAG_ITEM_USE_TICK,
+                HostCoreRuntime.EV_FLAG_ITEM_RELEASE_USE, HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH
             };
             for (int use : uses) {
                 for (int[] at : new int[][] {{120, 70, -45}, {-30000000, 3000, 29999999}, {5, -3000, 5}, {0, 0, 0}}) {
@@ -9091,6 +9101,12 @@ public final class HostCoreRuntimeTest {
                     checkEq(before[k], frame.getInt(HostAbi.HF_PLAYER_BLOCK_POS + 4L * k), "item use " + use + " restores the position after a throw, axis " + k);
                 }
             }
+            // #1879: EV_FLAG_ITEM_BEFORE_FINISH preserves EV_FLAG_OFFHAND for handOrdinal = 1.
+            rt.dispatchItemUseLifecycle(50L, 0, 1, 64, 2, 1, true, true, wrenchHash, 2, 0,
+                HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH, 0);
+            checkEq(HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH | WorldEventGate.EV_FLAG_OFFHAND
+                | WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_CREATIVE,
+                seenFlags[0], "i1879: before-finish offhand/sneaking/creative flags");
             // EV_FLAG_ITEM_CRAFTED stages count in both HF_HELD_STACK + 8 and HF_TARGET_BLOCK_ID
             // (EventContext.block_state_id), maps META_ID_INVALID -> 0, preserves actor/flags/pos,
             // restores prior frame slots on return and throw, and skips when unsubscribed.

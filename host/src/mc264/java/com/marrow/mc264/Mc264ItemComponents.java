@@ -1266,7 +1266,14 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
 
     /**
      * Hook target replacing {@code ItemStack.finishUsingItem} inside
-     * {@code LivingEntity.completeUsingItem()}. Fires {@link HostAbi#HOOK_ITEM_ACTION} with
+     * {@code LivingEntity.completeUsingItem()}. For a non-synthetic, non-removed
+     * {@link ServerPlayer} using an item matched by {@link Mc264ItemUses} ({@code item_uses}),
+     * first fires cancellable {@link HostAbi#HOOK_ITEM_ACTION} with
+     * {@link HostCoreRuntime#EV_FLAG_ITEM_BEFORE_FINISH}; if cancelled, skips both
+     * {@code ItemStack.finishUsingItem} and {@link HostCoreRuntime#EV_FLAG_ITEM_FINISH_USE},
+     * resyncs {@code inventoryMenu}, and returns any mod-replaced hand stack (or {@code stack}
+     * unchanged so {@code completeUsingItem} skips {@code setItemInHand} and calls
+     * {@code stopUsingItem()}). Otherwise calls {@code finishUsingItem} and fires
      * {@link HostCoreRuntime#EV_FLAG_ITEM_FINISH_USE} for both vanilla and Marrow consumables.
      */
     public static ItemStack onFinishUsingItem(ItemStack stack, Level level, LivingEntity entity) {
@@ -1283,6 +1290,35 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
         long itemHash = hashOfItem(stack.getItem());
         int count = stack.getCount();
         int metaId = ad.internItemStackMeta(stack);
+        if (Mc264ItemUses.isActive()
+            && player instanceof ServerPlayer sp
+            && !sp.isRemoved()
+            && !Mc264FakePlayer.isSyntheticPlayer(sp)
+            && Mc264ItemUses.matches(stack.getItem())) {
+            ItemStack preHandBefore = sp.getItemInHand(hand);
+            Mc264Adapter.refreshActingPlayer(sp);
+            BlockPos prePos = sp.blockPosition();
+            boolean cancelled = rt.dispatchItemUseLifecycle(
+                sp.getId(),
+                Mc264Adapter.dimensionId(level),
+                prePos.getX(), prePos.getY(), prePos.getZ(),
+                hand.ordinal(),
+                sp.isShiftKeyDown(),
+                sp.isCreative(),
+                itemHash,
+                count,
+                metaId,
+                HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH,
+                0
+            );
+            if (cancelled) {
+                ItemStack preHandAfter = sp.getItemInHand(hand);
+                if (sp.inventoryMenu != null) {
+                    sp.inventoryMenu.sendAllDataToRemote();
+                }
+                return preHandAfter != preHandBefore ? preHandAfter : stack;
+            }
+        }
         ItemStack result = stack.finishUsingItem(level, entity);
         ItemStack handBefore = player.getItemInHand(hand);
         Mc264Adapter.refreshActingPlayer(player);

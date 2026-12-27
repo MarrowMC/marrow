@@ -160,7 +160,7 @@ pub struct ModManifest {
     pub data_packs: Vec<str> = []
     /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose inventory stack clicks dispatch to `.ItemAction` (`MEXT`/`MSCK`).
     pub stack_clicks: Vec<str> = []
-    /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose server-side `useItem` (right-click in air) dispatches to `.ItemAction` (`MEXT`/`MIUS`).
+    /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose server-side `useItem` (right-click in air) and pre-finish `completeUsingItem` (`EV_FLAG_ITEM_BEFORE_FINISH`) dispatch to `.ItemAction` (`MEXT`/`MIUS`).
     pub item_uses: Vec<str> = []
     /// Optional vanilla/external item IDs (`"ns:path"`) and item tags (`"#ns:path"`) whose durability break in `ItemStack.applyDamage` dispatches `.ItemAction` with `EV_FLAG_ITEM_BROKEN` (`MEXT`/`MIBK`).
     pub item_breaks: Vec<str> = []

@@ -5653,12 +5653,13 @@ test "issue_999_event_crafted_count_and_flags" {
     // Non-crafted HOOK_ITEM_ACTION sub-events return 0 even when block_state_id is non-zero.
     ev.hook_id = 35u16
     ev.block_state_id = 12u32
-    let other_flags: [u32; 5] = [
+    let other_flags: [u32; 6] = [
         0u32,
         EV_FLAG_ITEM_FINISH_USE,
         EV_FLAG_ITEM_USE_TICK,
         EV_FLAG_ITEM_RELEASE_USE,
         EV_FLAG_ITEM_BROKEN,
+        EV_FLAG_ITEM_BEFORE_FINISH,
     ]
     for f in other_flags {
         ev.flags = f

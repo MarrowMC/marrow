@@ -199,6 +199,19 @@ test "item_comp_bridge_mcd1_drain_redaction_ctl_and_vtable_denial" {
         assert ev.meta_id == 1234u32
         assert ev.face == 255u8
 
+        // HOOK_ITEM_ACTION decodes EV_FLAG_ITEM_BEFORE_FINISH (bit 15) as a non-plain sub-event.
+        let bframe: Vec<u8> = Vec.filled<u8>(wire.HOST_FRAME_BYTES, 0u8)
+        let bfv = bframe.view_of_mut()
+        wire.put_u32_le(mut bfv, wire.HF_INTERACT_FLAGS, marrow.EV_FLAG_ITEM_BEFORE_FINISH | 2u32)
+        wire.put_i32_le(mut bfv, wire.HF_CLICKED_FACE, -1i32)
+        wire.put_u32_le(mut bfv, wire.HF_HELD_STACK + 12u64, 5678u32)
+        let bev: marrow.EventContext = rt_event_from_frame(bframe.view_of(), wire.HOOK_ITEM_ACTION, 5u64)
+        assert (bev.flags & marrow.EV_FLAG_ITEM_BEFORE_FINISH) != 0u32
+        assert (bev.flags & 2u32) != 0u32
+        assert !marrow.event_is_plain_item_use(bev)
+        assert bev.meta_id == 5678u32
+        assert bev.face == 255u8
+
         // HOOK_ITEM_ACTION decodes EV_FLAG_ITEM_CRAFTED item_hash, actor, meta_id, player pos, and count.
         let cframe: Vec<u8> = Vec.filled<u8>(wire.HOST_FRAME_BYTES, 0u8)
         let cfv = cframe.view_of_mut()

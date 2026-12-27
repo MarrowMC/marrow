@@ -2233,6 +2233,7 @@ public final class Mc264ItemComponentsTest {
             NativeBackend real = NativeBackend.create();
             List<long[]> events = new java.util.ArrayList<>();
             Runnable[] onDispatch = new Runnable[1];
+            int[] dispatchRc = { 0 };
             NativeBackend mod = (NativeBackend) Proxy.newProxyInstance(
                 Mc264ItemComponentsTest.class.getClassLoader(),
                 new Class<?>[] { NativeBackend.class },
@@ -2247,7 +2248,7 @@ public final class Mc264ItemComponentsTest {
                         if (onDispatch[0] != null) {
                             onDispatch[0].run();
                         }
-                        return 0;
+                        return dispatchRc[0];
                     }
                     try {
                         return m.invoke(real, a);
@@ -2534,6 +2535,139 @@ public final class Mc264ItemComponentsTest {
                 checkEq(2L, events.get(0)[3], "i999: MarrowBlockItem count");
                 checkEq(arrowHash, events.get(1)[1], "i999: MarrowArrowItem hash");
                 checkEq(4L, events.get(1)[3], "i999: MarrowArrowItem count");
+
+                // 10b. #1879: EV_FLAG_ITEM_BEFORE_FINISH in Mc264ItemComponents.onFinishUsingItem.
+                int[] finishCalls = { 0 };
+                ResourceKey<Item> drinkKey = ResourceKey.create(Registries.ITEM, Identifier.parse("marrowtest:drink_probe"));
+                Item drinkProbe = Registry.register(
+                    BuiltInRegistries.ITEM, drinkKey,
+                    new Item(new Item.Properties().setId(drinkKey).stacksTo(16)) {
+                        @Override
+                        public ItemStack finishUsingItem(ItemStack st, Level lvl, LivingEntity ent) {
+                            finishCalls[0]++;
+                            return new ItemStack(Items.GLASS_BOTTLE, 1);
+                        }
+                    });
+                BuiltInRegistries.ITEM.getOrThrow(drinkKey).bindComponents(stack64);
+                long drinkHash = Xxh64.hash("marrowtest:drink_probe");
+                Runnable prevOnDispatch = onDispatch[0];
+                ItemStack[] replaceHandWith = { null };
+                onDispatch[0] = () -> {
+                    events.add(new long[] {
+                        fr.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR),
+                        fr.getLong(HostAbi.HF_COMBAT_LOOT_HASH),
+                        fr.getInt(HostAbi.HF_HELD_STACK + 8L),
+                        finishCalls[0],
+                        fr.getInt(HostAbi.HF_HELD_STACK + 12L),
+                        fr.getInt(HostAbi.HF_INTERACT_FLAGS),
+                    });
+                    if (replaceHandWith[0] != null) {
+                        serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, replaceHandWith[0]);
+                    }
+                };
+                try {
+                    Mc264ItemUses.reset();
+                    // (a) Unlisted: only EV_FLAG_ITEM_FINISH_USE fires after finishUsingItem.
+                    events.clear();
+                    finishCalls[0] = 0;
+                    dispatchRc[0] = 0;
+                    ItemStack d1 = new ItemStack(drinkProbe, 2);
+                    d1.set(DataComponents.CUSTOM_DATA, CustomData.of(patchTag));
+                    int dMeta = ad.internItemStackMeta(d1);
+                    serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, d1);
+                    ItemStack r1 = Mc264ItemComponents.onFinishUsingItem(d1, serverLevel, serverPlayer);
+                    checkEq(1, finishCalls[0], "i1879: unlisted calls finishUsingItem");
+                    check(r1.is(Items.GLASS_BOTTLE), "i1879: unlisted returns bottle");
+                    checkEq(1, events.size(), "i1879: unlisted fires only FINISH_USE");
+                    check((events.get(0)[5] & HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE) != 0L, "i1879: unlisted flag");
+                    check((events.get(0)[5] & HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH) == 0L, "i1879: unlisted no BEFORE_FINISH");
+
+                    // (b) Listed in item_uses, not cancelled: BEFORE_FINISH (finishCalls==0) -> finishUsingItem -> FINISH_USE (finishCalls==1).
+                    Mc264ItemUses.apply(new com.marrow.hostcore.McntExtDir.ItemUseDef[] {
+                        new com.marrow.hostcore.McntExtDir.ItemUseDef(drinkHash, "marrowtest:drink_probe", false),
+                        new com.marrow.hostcore.McntExtDir.ItemUseDef(Xxh64.hash("marrowtest:craft_torch"), "marrowtest:craft_torch", false),
+                    });
+                    events.clear();
+                    finishCalls[0] = 0;
+                    ItemStack d2 = d1.copy();
+                    serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, d2);
+                    ItemStack r2 = Mc264ItemComponents.onFinishUsingItem(d2, serverLevel, serverPlayer);
+                    checkEq(1, finishCalls[0], "i1879: uncancelled calls finishUsingItem");
+                    check(r2.is(Items.GLASS_BOTTLE), "i1879: uncancelled returns bottle");
+                    checkEq(2, events.size(), "i1879: uncancelled fires BEFORE_FINISH then FINISH_USE");
+                    checkEq(0L, events.get(0)[3], "i1879: BEFORE_FINISH ran before finishUsingItem");
+                    check((events.get(0)[5] & HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH) != 0L, "i1879: first is BEFORE_FINISH");
+                    checkEq(drinkHash, events.get(0)[1], "i1879: BEFORE_FINISH item_hash");
+                    checkEq(2L, events.get(0)[2], "i1879: BEFORE_FINISH count");
+                    checkEq((long) dMeta, events.get(0)[4], "i1879: BEFORE_FINISH meta_id");
+                    checkEq((long) serverPlayer.getId(), events.get(0)[0], "i1879: BEFORE_FINISH player_id");
+                    checkEq(1L, events.get(1)[3], "i1879: FINISH_USE ran after finishUsingItem");
+                    check((events.get(1)[5] & HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE) != 0L, "i1879: second is FINISH_USE");
+
+                    // (c) Cancelled with OUT_CANCEL_EVENT: skips finishUsingItem and FINISH_USE, returns original stack.
+                    events.clear();
+                    finishCalls[0] = 0;
+                    dispatchRc[0] = HostAbi.OUT_CANCEL_EVENT;
+                    ItemStack d3 = d1.copy();
+                    serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, d3);
+                    ItemStack r3 = Mc264ItemComponents.onFinishUsingItem(d3, serverLevel, serverPlayer);
+                    checkEq(0, finishCalls[0], "i1879: OUT_CANCEL_EVENT skips finishUsingItem");
+                    check(r3 == d3, "i1879: OUT_CANCEL_EVENT returns original stack");
+                    checkEq(1, events.size(), "i1879: OUT_CANCEL_EVENT skips FINISH_USE");
+                    check((events.get(0)[5] & HostCoreRuntime.EV_FLAG_ITEM_BEFORE_FINISH) != 0L, "i1879: cancel event was BEFORE_FINISH");
+
+                    // (d) Cancelled with OUT_CANCEL_INTERACT and mod replaces hand slot: returns replacement stack.
+                    events.clear();
+                    finishCalls[0] = 0;
+                    dispatchRc[0] = HostAbi.OUT_CANCEL_INTERACT;
+                    ItemStack d4 = d1.copy();
+                    ItemStack bowl = new ItemStack(Items.BOWL, 1);
+                    replaceHandWith[0] = bowl;
+                    serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, d4);
+                    ItemStack r4 = Mc264ItemComponents.onFinishUsingItem(d4, serverLevel, serverPlayer);
+                    replaceHandWith[0] = null;
+                    checkEq(0, finishCalls[0], "i1879: OUT_CANCEL_INTERACT skips finishUsingItem");
+                    check(r4 == bowl, "i1879: preserves mod-replaced hand stack");
+                    checkEq(1, events.size(), "i1879: OUT_CANCEL_INTERACT skips FINISH_USE");
+
+                    // (e) Client player / client level: skips dispatch.
+                    events.clear();
+                    finishCalls[0] = 0;
+                    ItemStack r5 = Mc264ItemComponents.onFinishUsingItem(d1.copy(), clientLevel, clientPlayer);
+                    checkEq(1, finishCalls[0], "i1879: client calls finishUsingItem");
+                    check(r5.is(Items.GLASS_BOTTLE), "i1879: client returns bottle");
+                    checkEq(0, events.size(), "i1879: client fires no event");
+
+                    // (f) Removed ServerPlayer: skips BEFORE_FINISH (does not cancel).
+                    events.clear();
+                    finishCalls[0] = 0;
+                    setField(serverPlayer, Entity.class, "removalReason", Entity.RemovalReason.DISCARDED);
+                    try {
+                        ItemStack d6 = d1.copy();
+                        serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, d6);
+                        Mc264ItemComponents.onFinishUsingItem(d6, serverLevel, serverPlayer);
+                    } finally {
+                        setField(serverPlayer, Entity.class, "removalReason", null);
+                    }
+                    checkEq(1, finishCalls[0], "i1879: removed player skips BEFORE_FINISH");
+                    checkEq(1, events.size(), "i1879: removed player only FINISH_USE");
+                    check((events.get(0)[5] & HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE) != 0L, "i1879: removed player flag");
+
+                    // (g) Self-dispatching MarrowItem is excluded by Mc264ItemUses.matches.
+                    events.clear();
+                    dispatchRc[0] = HostAbi.OUT_CANCEL_EVENT;
+                    ItemStack mt = new ItemStack(marrowTorch, 1);
+                    serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, mt);
+                    Mc264ItemComponents.onFinishUsingItem(mt, serverLevel, serverPlayer);
+                    checkEq(1, events.size(), "i1879: MarrowItem skips BEFORE_FINISH");
+                    check((events.get(0)[5] & HostCoreRuntime.EV_FLAG_ITEM_FINISH_USE) != 0L, "i1879: MarrowItem fires FINISH_USE");
+                } finally {
+                    Mc264ItemUses.reset();
+                    dispatchRc[0] = 0;
+                    replaceHandWith[0] = null;
+                    onDispatch[0] = prevOnDispatch;
+                    serverPlayer.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                }
 
                 // 11. ThreadLocal cleanup on exceptions (onCraftedBy, onQuickCraft, dispatch).
                 throwInCraft[0] = true;
