@@ -205,16 +205,72 @@ test "region builder reports duplicate keys and refused payloads" {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn assert_region_reads_do_not_allocate(raw: [u8]) needs { std.test.Asserts } {
+priv fn assert_region_reads_do_not_allocate(raw: [u8], store: RegionStore) needs { std.test.Asserts } {
     assert region_count(raw) == 1u32
     assert region_get(raw, 10u64).is_some()
     assert region_get(raw, 11u64).is_none()
     assert (try region_verify_all(raw)).is_ok()
     assert (try region_verify_all(raw[0u64..31u64])) is .Err(.Truncated)
+    let idx_res: Result<RegionIndex, SaveError> = try region_verify_index(raw)
+    assert idx_res.is_ok()
+    if idx_res is .Ok(idx) {
+        assert idx.count() == 1u32
+        assert idx.total_bytes() == raw.len()
+        assert (try region_read_entry(raw, idx, 0u64)) is .Ok(.Some((10u64, _)))
+        assert (try region_read_entry(raw, idx, 1u64)) is .Ok(.None)
+    }
+    assert store.count() == 1u32
+    assert store.key_at(0u64) == .Some(10u64)
+    assert store.key_at(1u64).is_none()
+    assert store.entry_at(0u64).is_some()
+    assert store.entry_at(1u64).is_none()
 }
 
 test "region reads do not allocate" {
-    assert_region_reads_do_not_allocate(craft_region([10u64], [0u64], [3u32], "ten").view_of())
+    let raw: Vec<u8> = craft_region([10u64], [0u64], [3u32], "ten")
+    let store: RegionStore = RegionStore.from_bytes(raw.clone())?
+    assert_region_reads_do_not_allocate(raw.view_of(), store)
+}
+
+test "region index streaming, store entry_at, and finish_into match finish bit-for-bit" {
+    let b1: RegionBuilder = RegionBuilder.with_capacity(3u64, 16u64)
+    b1.put(30u64, "thirty")
+    b1.put(10u64, "ten")
+    b1.put(20u64, "")
+    let expected: Vec<u8> = b1.finish()?
+    let b2: RegionBuilder = RegionBuilder.with_capacity(3u64, 16u64)
+    b2.put(20u64, "")
+    b2.put(30u64, "thirty")
+    b2.put(10u64, "ten")
+    let prefixed: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64 + expected.len())
+    prefixed.push_str("HDR!")
+    let written: u64 = RegionBuilder.finish_into(move b2, mut prefixed)?
+    assert written == expected.len()
+    let prefixed_vec: Vec<u8> = std.bytes.Bytes.into_vec(move prefixed)
+    assert std.bytes.eq(prefixed_vec.view_of()[0u64..4u64], "HDR!")
+    assert std.bytes.eq(prefixed_vec.view_of()[4u64..prefixed_vec.len()], expected.view_of())
+    let idx: RegionIndex = region_verify_index(expected.view_of())?
+    assert idx.count() == 3u32
+    assert (try region_read_entry(expected.view_of(), idx, 0u64)) is .Ok(.Some((10u64, p0))) && std.bytes.eq(p0, "ten")
+    assert (try region_read_entry(expected.view_of(), idx, 1u64)) is .Ok(.Some((20u64, p1))) && p1.len() == 0u64
+    assert (try region_read_entry(expected.view_of(), idx, 2u64)) is .Ok(.Some((30u64, p2))) && std.bytes.eq(p2, "thirty")
+    assert (try region_read_entry(expected.view_of(), idx, 3u64)) is .Ok(.None)
+    assert (try region_read_entry(expected.view_of()[0u64..expected.len() - 1u64], idx, 0u64)) is .Err(.BadHeader)
+    let bad: Vec<u8> = expected.clone()
+    let last_pos: u64 = bad.len() - 1u64
+    bad[last_pos] = bad[last_pos] ^ 1u8
+    assert (try region_read_entry(bad.view_of(), idx, 0u64)).is_ok()
+    assert (try region_read_entry(bad.view_of(), idx, 2u64)) is .Err(.BadChecksum)
+    let store: RegionStore = RegionStore.from_bytes(move expected)?
+    assert store.count() == 3u32
+    assert store.key_at(0u64) == .Some(10u64)
+    assert store.key_at(1u64) == .Some(20u64)
+    assert store.key_at(2u64) == .Some(30u64)
+    assert store.key_at(3u64).is_none()
+    assert store.entry_at(0u64) is .Some((10u64, s0)) && std.bytes.eq(s0, "ten")
+    assert store.entry_at(1u64) is .Some((20u64, s1)) && s1.len() == 0u64
+    assert store.entry_at(2u64) is .Some((30u64, s2)) && std.bytes.eq(s2, "thirty")
+    assert store.entry_at(3u64).is_none()
 }
 
 test "region readers survive 256 seeded index faults behind valid checksums" {

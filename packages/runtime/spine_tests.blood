@@ -166,8 +166,9 @@ test "spine_slots_disjoint_and_mod_cfg_overlay_reset" {
         assert SLOT_WORKBENCH == 11u32
         assert SLOT_SIM_SINK == 12u32
         assert SLOT_PORT_TELEM == 13u32
+        assert SLOT_WSAVE_ASYNC == 14u32
 
-        let slots: [u32; 7] = [SLOT_TIMELINE, SLOT_PACK_SWAP, SLOT_WORKBENCH, SLOT_SIM_SINK, SLOT_PORT_TELEM, 14u32, 15u32]
+        let slots: [u32; 7] = [SLOT_TIMELINE, SLOT_PACK_SWAP, SLOT_WORKBENCH, SLOT_SIM_SINK, SLOT_PORT_TELEM, SLOT_WSAVE_ASYNC, 15u32]
         let saved: [u64; 7] = [0u64; 7]
         let i: u64 = 0u64
         while i < 7u64 {

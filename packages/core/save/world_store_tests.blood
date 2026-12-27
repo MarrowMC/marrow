@@ -865,3 +865,35 @@ test "world save load recovers from 256 seeded primary faults" {
     }
 
 }
+
+test "encode_world_save_envelope_region and decode_world_save_frame match legacy envelope bit-for-bit" {
+    let rb_ref: RegionBuilder = RegionBuilder.with_capacity(3u64, 128u64)
+    rb_ref.put(chunk_key(2i32, -1i32), "alpha-alpha-alpha-alpha")
+    rb_ref.put(chunk_key(-3i32, 4i32), "beta-beta-beta-beta")
+    rb_ref.put(chunk_key(0i32, 0i32), "")
+    let reg_bytes: Vec<u8> = rb_ref.finish()?
+    let comp_modes: [bool; 2] = [false, true]
+    for compress in comp_modes {
+        let expected: Vec<u8> = encode_world_save_envelope("enderio", SAVE_VERSION, 123456u64, reg_bytes.view_of(), compress)?
+        let rb_dir: RegionBuilder = RegionBuilder.with_capacity(3u64, 128u64)
+        rb_dir.put(chunk_key(0i32, 0i32), "")
+        rb_dir.put(chunk_key(2i32, -1i32), "alpha-alpha-alpha-alpha")
+        rb_dir.put(chunk_key(-3i32, 4i32), "beta-beta-beta-beta")
+        let actual: Vec<u8> = encode_world_save_envelope_region("enderio", SAVE_VERSION, 123456u64, move rb_dir, 4096u64, compress)?
+        assert actual == expected
+        let frame: WorldSaveFrame = decode_world_save_frame(actual.view_of(), "enderio", 4096u64)?
+        assert frame.mod_id == "enderio"
+        assert frame.schema_version == SAVE_VERSION
+        assert frame.world_tick == 123456u64
+        assert std.bytes.eq(WorldSaveFrame.payload_view(frame), reg_bytes.view_of())
+        assert (try decode_world_save_frame(actual.view_of(), "mekanism", 4096u64)) is .Err(.BadHeader)
+        assert (try decode_world_save_frame(actual.view_of(), "enderio", reg_bytes.len() - 1u64)) is .Err(.TooLarge)
+    }
+    let rb_too_big: RegionBuilder = RegionBuilder.new()
+    rb_too_big.put(1u64, "0123456789abcdef")
+    assert (try encode_world_save_envelope_region("enderio", SAVE_VERSION, 1u64, move rb_too_big, 64u64, true)) is .Err(.TooLarge)
+    let rb_dup: RegionBuilder = RegionBuilder.new()
+    rb_dup.put(7u64, "a")
+    rb_dup.put(7u64, "b")
+    assert (try encode_world_save_envelope_region("enderio", SAVE_VERSION, 1u64, move rb_dup, 4096u64, true)) is .Err(.DuplicateKey)
+}

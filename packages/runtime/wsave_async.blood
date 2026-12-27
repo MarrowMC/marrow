@@ -1,0 +1,664 @@
+namespace runtime
+
+// Off-thread asynchronous `.msav` autosave worker backed by a single dedicated
+// FIFO OS thread (`msys_wp_create(1, 8)`), stored in `rt_slot.c` slot `14`
+// (`SLOT_WSAVE_ASYNC`, declared in `state.blood`) with zero inline fields added
+// to `RuntimeCore` or `HostBridge`.
+//
+// Invariants:
+// - The tick thread only snapshots dirty buckets into a flat contiguous byte arena
+//   (`WsaveAsyncBatch`). Sorting, CRC-32, DEFLATE, BLAKE3, and filesystem I/O run
+//   on the dedicated saver thread.
+// - At most one batch is in flight at a time (`in_flight` flag under `WsaveAsyncQueue`),
+//   so memory stays bounded even if disk I/O stalls.
+// - `mrt_wsave_async_worker` never acquires `RtC.mrt_lock()` and never touches
+//   `SLOT_CORE` or `SLOT_BRIDGE`; it only locks its private leaf `WsaveAsyncQueue`
+//   mutex to publish completion results.
+// - `core.dirty_saves` is NOT cleared on submit. On reap, a slot is cleared only
+//   when `core` owns `save_blobs` (not borrowed to `HostBridge`), `bound_world_dir`
+//   and `mod_id` still match, `captured_seq < WSAVE_SEQ_MAX`, and
+//   `slot_write_seqs[slot] == captured_seq`.
+// - Every synchronous world boundary (`HOOK_WORLD_SAVE`, `HOOK_WORLD_LOAD`,
+//   `world_dir` change, `rt_flush_dirty_world_blobs_now`, `rt_maybe_autosave_world_blobs`,
+//   pack swap, timeline snapshot/restore/forecast, and `rt_shutdown`) drains the
+//   worker before touching disk or resetting `save_blobs`.
+
+priv const WSAVE_ASYNC_QUEUE_CAP: u32 = 8u32
+priv const WSAVE_SUBMIT_FALLBACK_SYNC: i32 = -1i32
+priv const WSAVE_SUBMIT_BUSY: i32 = -2i32
+
+@derive(Copy, Eq)
+priv struct WsaveFlatEntry {
+    pub key: u64,
+    pub off: u64,
+    pub len: u32,
+}
+
+priv struct WsaveAsyncItem {
+    pub slot: u64,
+    pub mod_id: str,
+    pub captured_seq: u64,
+    pub world_tick: u64,
+    pub paths: save.WorldSaveJournalPaths,
+    pub max_raw_env: u64,
+    pub entries: Vec<WsaveFlatEntry>,
+    pub arena: Vec<u8>,
+}
+
+priv struct WsaveAsyncItemResult {
+    pub slot: u64,
+    pub mod_id: str,
+    pub captured_seq: u64,
+    pub ok: bool,
+}
+
+priv struct WsaveAsyncBatchResult {
+    pub world_dir: str,
+    pub world_tick: u64,
+    pub items: Vec<WsaveAsyncItemResult>,
+}
+
+priv struct WsaveAsyncQueue {
+    pub in_flight: bool,
+    pub completed: Vec<WsaveAsyncBatchResult>,
+}
+
+priv struct WsaveAsyncBatch {
+    pub world_dir: str,
+    pub save_dir: str,
+    pub world_tick: u64,
+    pub items: Vec<WsaveAsyncItem>,
+    pub queue: std.sync.Shared<std.sync.Mutex<WsaveAsyncQueue>>,
+}
+
+priv struct WsaveAsyncState {
+    pub pool_handle: u64,
+    pub queue: std.sync.Shared<std.sync.Mutex<WsaveAsyncQueue>>,
+}
+
+priv fn wsave_async_release_queue(move q: std.sync.Shared<std.sync.Mutex<WsaveAsyncQueue>>) {
+    std.sync.Shared.release_mutex<WsaveAsyncQueue>(move q)
+}
+
+priv fn wsave_async_drop_state(move st: WsaveAsyncState) {
+    let WsaveAsyncState { pool_handle: _, queue } = move st
+    wsave_async_release_queue(move queue)
+}
+
+priv fn wsave_async_put_state(h: u64, move st: WsaveAsyncState) {
+    let leftover: Option<WsaveAsyncState> = std.hot.try_box_put<WsaveAsyncState>(h, move st)
+    match move leftover {
+        .Some(drop_st) => wsave_async_drop_state(move drop_st),
+        .None => {},
+    }
+}
+
+priv fn wsave_async_commit_item(item: WsaveAsyncItem) -> bool needs { std.sys.Fs } {
+    let count: u64 = item.entries.len()
+    let arena_view: [u8] = item.arena.view_of()
+    let rb: save.RegionBuilder = save.RegionBuilder.with_capacity(count, arena_view.len())
+    let i: u64 = 0u64
+    while i < count {
+        let e: WsaveFlatEntry = item.entries[i]
+        let len64: u64 = e.len.to_u64()
+        if e.off > arena_view.len() || len64 > arena_view.len() - e.off {
+            return false
+        }
+        save.RegionBuilder.put(mut rb, e.key, arena_view[e.off..e.off + len64])
+        i += 1u64
+    }
+    let env_res: Result<Vec<u8>, save.SaveError> = try save.encode_world_save_envelope_region(
+        item.mod_id,
+        save.SAVE_VERSION,
+        item.world_tick,
+        move rb,
+        item.max_raw_env,
+        true,
+    )
+    let frame: Vec<u8> = match env_res {
+        .Ok { value } => move value,
+        .Err { error } => {
+            let _e = error
+            return false
+        },
+    }
+    wsave_commit_frame_atomic(frame.view_of(), item.paths)
+}
+
+/// C ABI worker-pool callback executing one boxed `WsaveAsyncBatch` on the dedicated
+/// saver OS thread. Never acquires `RtC.mrt_lock()` or touches runtime slots.
+@export("mrt_wsave_async_worker")
+pub fn mrt_wsave_async_worker(arg: u64) {
+    if arg == 0u64 {
+        return
+    }
+    match std.hot.try_box_into_inner<WsaveAsyncBatch>(arg) {
+        .Some(batch) => {
+            let WsaveAsyncBatch { world_dir, save_dir, world_tick, items, queue } = move batch
+            let results: Vec<WsaveAsyncItemResult> = Vec.with_capacity<WsaveAsyncItemResult>(items.len())
+            provide { std.sys.SystemFs } {
+                let mk_ok: bool = try {
+                    std.sys.Fs.make_dir_all(save_dir)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+                let i: u64 = 0u64
+                while i < items.len() {
+                    let ok: bool = if mk_ok {
+                        wsave_async_commit_item(items[i])
+                    } else {
+                        false
+                    }
+                    results.push(WsaveAsyncItemResult {
+                        slot: items[i].slot,
+                        mod_id: items[i].mod_id.clone(),
+                        captured_seq: items[i].captured_seq,
+                        ok: ok,
+                    })
+                    i += 1u64
+                }
+            }
+            let batch_res: WsaveAsyncBatchResult = WsaveAsyncBatchResult {
+                world_dir: move world_dir,
+                world_tick: world_tick,
+                items: move results,
+            }
+            std.sync.Shared.with_mutex<WsaveAsyncQueue, ()>(queue, |mut q: WsaveAsyncQueue| {
+                q.completed.push(move batch_res)
+                q.in_flight = false
+            })
+            wsave_async_release_queue(move queue)
+        },
+        .None => {},
+    }
+}
+
+priv fn wsave_async_ensure_slot() -> u64 needs { sys.SysC, RtC } {
+    let existing: u64 = RtC.mrt_slot_get(SLOT_WSAVE_ASYNC)
+    if existing != 0u64 {
+        return existing
+    }
+    let pool_h: u64 = sys.SysC.msys_wp_create(1u32, WSAVE_ASYNC_QUEUE_CAP)
+    if pool_h == 0u64 {
+        return 0u64
+    }
+    let q: std.sync.Shared<std.sync.Mutex<WsaveAsyncQueue>> =
+        std.sync.Shared.new_mutex<WsaveAsyncQueue>(WsaveAsyncQueue {
+            in_flight: false,
+            completed: Vec.new<WsaveAsyncBatchResult>(),
+        })
+    let st: WsaveAsyncState = WsaveAsyncState {
+        pool_handle: pool_h,
+        queue: move q,
+    }
+    match std.hot.try_box_new_shared<WsaveAsyncState>(move st) {
+        .Ok(h) => {
+            RtC.mrt_slot_set(SLOT_WSAVE_ASYNC, h)
+            h
+        },
+        .Err(back) => {
+            sys.SysC.msys_wp_destroy(pool_h, 0i32)
+            wsave_async_drop_state(move back)
+            0u64
+        },
+    }
+}
+
+/// Returns `true` when an async `.msav` autosave batch is in-flight or awaiting reap.
+///
+/// Zero-allocation fast path when no async saver pool has been initialized.
+pub fn wsave_async_has_pending() -> bool needs { RtC } {
+    let h: u64 = RtC.mrt_slot_get(SLOT_WSAVE_ASYNC)
+    if h == 0u64 {
+        return false
+    }
+    let st: WsaveAsyncState = match std.hot.try_box_take<WsaveAsyncState>(h) {
+        .Some(v) => move v,
+        .None => return false,
+    }
+    let pending: bool = std.sync.Shared.with_mutex<WsaveAsyncQueue, bool>(st.queue, |mut q: WsaveAsyncQueue| -> bool {
+        q.in_flight || !q.completed.is_empty()
+    })
+    wsave_async_put_state(h, move st)
+    pending
+}
+
+/// Returns `true` when an async `.msav` autosave batch is currently executing on the saver thread.
+pub fn wsave_async_is_in_flight() -> bool needs { RtC } {
+    let h: u64 = RtC.mrt_slot_get(SLOT_WSAVE_ASYNC)
+    if h == 0u64 {
+        return false
+    }
+    let st: WsaveAsyncState = match std.hot.try_box_take<WsaveAsyncState>(h) {
+        .Some(v) => move v,
+        .None => return false,
+    }
+    let busy: bool = std.sync.Shared.with_mutex<WsaveAsyncQueue, bool>(st.queue, |mut q: WsaveAsyncQueue| -> bool {
+        q.in_flight
+    })
+    wsave_async_put_state(h, move st)
+    busy
+}
+
+priv fn wsave_clear_other_clean_mod_slots(
+    mut blobs: WorldSaveBlobs,
+    dirty: save.DirtySaveTracker,
+    mod_id: str,
+    keep_idx: u64,
+) {
+    let limit: u64 = wsave_slot_limit(blobs)
+    let i: u64 = 0u64
+    while i < limit {
+        if i != keep_idx
+            && blobs.mod_ids[i] == mod_id
+            && !save.DirtySaveTracker.is_dirty(dirty, i)
+        {
+            wsave_reset_slot(mut blobs, i)
+        }
+        i += 1u64
+    }
+}
+
+priv fn wsave_async_apply_results(
+    mut core: RuntimeCore,
+    batches: Vec<WsaveAsyncBatchResult>,
+    still_in_flight: bool,
+    now_ns: u64,
+) -> u32 needs { sys.SysC, RtC } {
+    let reaped_ok: u32 = 0u32
+    let any_failed: bool = false
+    let last_ok_tick: u64 = 0u64
+    let limit_raw: u64 = wsave_slot_limit(core.save_blobs)
+    let limit: u64 = if limit_raw < save.WORLD_SAVE_MAX_SLOTS { limit_raw } else { save.WORLD_SAVE_MAX_SLOTS }
+
+    let bi: u64 = 0u64
+    while bi < batches.len() {
+        let same_world: bool = batches[bi].world_dir == core.save_blobs.bound_world_dir
+        let ii: u64 = 0u64
+        while ii < batches[bi].items.len() {
+            let slot: u64 = batches[bi].items[ii].slot
+            let cap_seq: u64 = batches[bi].items[ii].captured_seq
+            if batches[bi].items[ii].ok {
+                if same_world
+                    && slot < limit
+                    && cap_seq < WSAVE_SEQ_MAX
+                    && core.save_blobs.mod_ids[slot] == batches[bi].items[ii].mod_id
+                    && wsave_get_slot_seq(core.save_blobs, slot) == cap_seq
+                {
+                    let _clr: bool = save.DirtySaveTracker.clear_dirty(mut core.dirty_saves, slot)
+                    wsave_clear_other_clean_mod_slots(
+                        mut core.save_blobs,
+                        core.dirty_saves,
+                        batches[bi].items[ii].mod_id,
+                        slot,
+                    )
+                }
+                reaped_ok += 1u32
+                if batches[bi].world_tick >= last_ok_tick {
+                    last_ok_tick = batches[bi].world_tick
+                }
+            } else {
+                any_failed = true
+            }
+            ii += 1u64
+        }
+        bi += 1u64
+    }
+
+    if reaped_ok > 0u32 && !save.DirtySaveTracker.any_dirty(core.dirty_saves) {
+        save.DirtySaveTracker.mark_saved(mut core.dirty_saves, last_ok_tick)
+    }
+    if !still_in_flight {
+        if !rt_has_pending_dirty_saves(core) {
+            core.dirty_save_since_ns = 0u64
+            rt_refresh_active_hooks_mask(mut core, core.frame_addr)
+        } else if any_failed {
+            if now_ns > 0u64 {
+                core.dirty_save_since_ns = now_ns
+            } else if core.dirty_save_since_ns == 0u64 {
+                core.dirty_save_since_ns = 1u64
+            }
+        } else if reaped_ok > 0u32 && now_ns > 0u64 {
+            // A newer write arrived while the background flush was running; coalesce from now.
+            core.dirty_save_since_ns = now_ns
+        }
+    }
+    reaped_ok
+}
+
+/// Non-blockingly reaps any completed async `.msav` batches into `core`, clearing dirty bits
+/// only for slots whose write sequence has not advanced since snapshotting.
+///
+/// Leaves completed batches queued (returning `0`) while `core.save_blobs` is borrowed to
+/// `HostBridge` so results are never evaluated against an empty swapped-out store.
+pub fn wsave_async_reap_completed(mut core: RuntimeCore, now_ns: u64) -> u32 needs { sys.SysC, RtC } {
+    if core.world_borrowed_to_bridge || core.world_borrow_mask != 0u8 {
+        return 0u32
+    }
+    let h: u64 = RtC.mrt_slot_get(SLOT_WSAVE_ASYNC)
+    if h == 0u64 {
+        return 0u32
+    }
+    let st: WsaveAsyncState = match std.hot.try_box_take<WsaveAsyncState>(h) {
+        .Some(v) => move v,
+        .None => return 0u32,
+    }
+    let (still_in_flight, batches): (bool, Vec<WsaveAsyncBatchResult>) =
+        std.sync.Shared.with_mutex<WsaveAsyncQueue, (bool, Vec<WsaveAsyncBatchResult>)>(
+            st.queue,
+            |mut q: WsaveAsyncQueue| -> (bool, Vec<WsaveAsyncBatchResult>) {
+                let taken: Vec<WsaveAsyncBatchResult> =
+                    std.mem.replace<Vec<WsaveAsyncBatchResult>>(mut q.completed, Vec.new<WsaveAsyncBatchResult>())
+                (q.in_flight, move taken)
+            },
+        )
+    wsave_async_put_state(h, move st)
+    if batches.len() == 0u64 {
+        return 0u32
+    }
+    wsave_async_apply_results(mut core, batches, still_in_flight, now_ns)
+}
+
+/// Blocks until any in-flight async `.msav` autosave completes, then reaps all results into `core`
+/// once `core` owns `save_blobs`.
+///
+/// Fast no-op (`0`) when no async saver pool exists. Safe to call while holding runtime locks
+/// because `mrt_wsave_async_worker` never acquires `RtC.mrt_lock()`. If `save_blobs` is still
+/// actively borrowed by a domain (`world_borrow_mask != 0`), the worker is still drained to
+/// protect disk ordering, and completed results remain queued until the borrow returns.
+pub fn wsave_async_drain_and_reap(mut core: RuntimeCore) -> u32 needs { sys.SysC, RtC } {
+    let h: u64 = RtC.mrt_slot_get(SLOT_WSAVE_ASYNC)
+    if h == 0u64 {
+        return 0u32
+    }
+    let st: WsaveAsyncState = match std.hot.try_box_take<WsaveAsyncState>(h) {
+        .Some(v) => move v,
+        .None => return 0u32,
+    }
+    let pool_h: u64 = st.pool_handle
+    let need_drain: bool = std.sync.Shared.with_mutex<WsaveAsyncQueue, bool>(st.queue, |mut q: WsaveAsyncQueue| -> bool {
+        q.in_flight
+    })
+    wsave_async_put_state(h, move st)
+    if need_drain && pool_h != 0u64 {
+        let _rc: i32 = sys.SysC.msys_wp_drain(pool_h)
+    }
+    if core.world_borrowed_to_bridge && core.world_borrow_mask == 0u8 {
+        commit_bridge_live_world(mut core)
+    }
+    wsave_async_reap_completed(mut core, 0u64)
+}
+
+/// Drains and destroys the dedicated async `.msav` saver thread during `rt_shutdown`.
+pub fn wsave_async_shutdown() needs { sys.SysC, RtC } {
+    let h: u64 = RtC.mrt_slot_get(SLOT_WSAVE_ASYNC)
+    if h == 0u64 {
+        return
+    }
+    RtC.mrt_slot_set(SLOT_WSAVE_ASYNC, 0u64)
+    if std.hot.try_box_into_inner<WsaveAsyncState>(h) is .Some(st) {
+        if st.pool_handle != 0u64 {
+            sys.SysC.msys_wp_destroy(st.pool_handle, 1i32)
+        }
+        wsave_async_drop_state(move st)
+    }
+}
+
+priv fn wsave_snapshot_bucket_flat(
+    bucket: Map<u64, Vec<u8>>,
+    max_region: u64,
+) -> Option<(Vec<WsaveFlatEntry>, Vec<u8>)> {
+    let .Some(total_region) = wsave_bucket_region_bytes_bounded(bucket, max_region) else {
+        return .None
+    }
+    let keys: [u64] = bucket.keys_view()
+    let count: u64 = keys.len()
+    let header_and_index: u64 = save.REGION_HEADER_BYTES + count * save.REGION_INDEX_STRIDE
+    let arena_cap: u64 = if total_region > header_and_index {
+        total_region - header_and_index
+    } else {
+        0u64
+    }
+    let entries: Vec<WsaveFlatEntry> = Vec.with_capacity<WsaveFlatEntry>(count)
+    let arena: std.bytes.Bytes = std.bytes.Bytes.with_capacity(arena_cap)
+    let ki: u64 = 0u64
+    while ki < count {
+        let k: u64 = keys[ki]
+        if bucket.get_view(k) is .Some(v) {
+            let vslice: [u8] = v.view_of()
+            let vlen: u64 = vslice.len()
+            if vlen > 0xFFFF_FFFFu64 {
+                return .None
+            }
+            let off: u64 = arena.len()
+            if vlen > 0u64 {
+                arena.push_bytes(vslice)
+            }
+            entries.push(WsaveFlatEntry {
+                key: k,
+                off: off,
+                len: vlen.to_u32(),
+            })
+        }
+        ki += 1u64
+    }
+    .Some((move entries, std.bytes.Bytes.into_vec(move arena)))
+}
+
+priv fn wsave_async_try_submit(
+    mut core: RuntimeCore,
+    norm_target: str,
+    world_tick: u64,
+) -> i32 needs { sys.SysC, RtC } {
+    // Returns:
+    //  > 0 : number of dirty mod snapshots submitted to the background saver thread
+    //    0 : nothing eligible to submit (e.g. all dirty mods oversized or invalid)
+    //   -1 : caller should fall back to synchronous `rt_save_world_blobs`
+    //   -2 : a prior batch is already in flight; keep `dirty_save_since_ns` intact
+    if wsave_async_is_in_flight() {
+        return WSAVE_SUBMIT_BUSY
+    }
+    let prev_dir: str = core.save_blobs.bound_world_dir.clone()
+    if norm_target.len() == 0u64 || (prev_dir.len() > 0u64 && prev_dir != norm_target) {
+        return WSAVE_SUBMIT_FALLBACK_SYNC
+    }
+    if core.save_blobs.access_blocked || wsave_is_load_blocked(core.save_blobs, norm_target) {
+        return 0i32
+    }
+    if prev_dir.len() == 0u64 {
+        core.save_blobs.bound_world_dir = norm_target.clone()
+        core.save_blobs.bound_from_core_cfg = wsave_dir_eq_normalized(core.world_dir, norm_target)
+    } else if !core.save_blobs.bound_from_core_cfg
+        && wsave_dir_eq_normalized(core.world_dir, norm_target)
+    {
+        core.save_blobs.bound_from_core_cfg = true
+    }
+
+    let limit_raw: u64 = wsave_slot_limit(core.save_blobs)
+    let limit: u64 = if limit_raw < save.WORLD_SAVE_MAX_SLOTS { limit_raw } else { save.WORLD_SAVE_MAX_SLOTS }
+    let max_raw_env: u64 = wsave_raw_envelope_limit()
+    let items: Vec<WsaveAsyncItem> = Vec.new<WsaveAsyncItem>()
+    let handled_ids: Vec<str> = Vec.new<str>()
+    let dirty_total: u64 = save.DirtySaveTracker.dirty_count(core.dirty_saves)
+
+    let s: u64 = 0u64
+    while s < limit {
+        if save.DirtySaveTracker.is_dirty(core.dirty_saves, s) {
+            let mod_id: str = core.save_blobs.mod_ids[s].clone()
+            let .Some(paths) = save.build_world_save_journal_paths(norm_target, mod_id) else {
+                let _clr: bool = save.DirtySaveTracker.clear_dirty(mut core.dirty_saves, s)
+                s += 1u64
+                continue
+            }
+            if wsave_has_str(handled_ids.view_of(), mod_id) {
+                return WSAVE_SUBMIT_FALLBACK_SYNC
+            }
+            if dirty_total > 1u64 {
+                let j: u64 = s + 1u64
+                while j < limit {
+                    if save.DirtySaveTracker.is_dirty(core.dirty_saves, j)
+                        && core.save_blobs.mod_ids[j] == mod_id
+                    {
+                        return WSAVE_SUBMIT_FALLBACK_SYNC
+                    }
+                    j += 1u64
+                }
+            }
+            let cap_seq: u64 = wsave_get_slot_seq(core.save_blobs, s)
+            if cap_seq >= WSAVE_SEQ_MAX {
+                return WSAVE_SUBMIT_FALLBACK_SYNC
+            }
+            handled_ids.push(mod_id.clone())
+
+            let id_bytes: [u8] = mod_id
+            let mod_id_len: u64 = id_bytes.len()
+            if !wsave_raw_envelope_fits(0u64, mod_id_len, max_raw_env) {
+                s += 1u64
+                continue
+            }
+            let max_region: u64 = max_raw_env - (save.WORLD_SAVE_HEADER_BYTES + mod_id_len)
+            if wsave_snapshot_bucket_flat(core.save_blobs.buckets[s], max_region) is .Some((entries, arena)) {
+                items.push(WsaveAsyncItem {
+                    slot: s,
+                    mod_id: move mod_id,
+                    captured_seq: cap_seq,
+                    world_tick: world_tick,
+                    paths: move paths,
+                    max_raw_env: max_raw_env,
+                    entries: move entries,
+                    arena: move arena,
+                })
+            }
+        }
+        s += 1u64
+    }
+
+    if items.len() == 0u64 {
+        return 0i32
+    }
+
+    let h: u64 = wsave_async_ensure_slot()
+    if h == 0u64 {
+        return WSAVE_SUBMIT_FALLBACK_SYNC
+    }
+    let st: WsaveAsyncState = match std.hot.try_box_take<WsaveAsyncState>(h) {
+        .Some(v) => move v,
+        .None => return WSAVE_SUBMIT_FALLBACK_SYNC,
+    }
+    let pool_h: u64 = st.pool_handle
+    let q_ref: std.sync.Shared<std.sync.Mutex<WsaveAsyncQueue>> =
+        std.sync.Shared.share<std.sync.Mutex<WsaveAsyncQueue>>(st.queue)
+    let already_busy: bool = std.sync.Shared.with_mutex<WsaveAsyncQueue, bool>(st.queue, |mut q: WsaveAsyncQueue| -> bool {
+        if q.in_flight {
+            true
+        } else {
+            q.in_flight = true
+            false
+        }
+    })
+    wsave_async_put_state(h, move st)
+    if already_busy {
+        wsave_async_release_queue(move q_ref)
+        return WSAVE_SUBMIT_BUSY
+    }
+
+    let submitted: i32 = items.len().to_i32()
+    let save_dir: str = path_join(norm_target, save.WORLD_SAVE_REL_DIR)
+    let batch: WsaveAsyncBatch = WsaveAsyncBatch {
+        world_dir: norm_target.clone(),
+        save_dir: move save_dir,
+        world_tick: world_tick,
+        items: move items,
+        queue: move q_ref,
+    }
+    let arg: u64 = match std.hot.try_box_new_shared<WsaveAsyncBatch>(move batch) {
+        .Ok(ptr) => ptr,
+        .Err(back) => {
+            let WsaveAsyncBatch { world_dir: _, save_dir: _, world_tick: _, items: _, queue: back_q } = move back
+            std.sync.Shared.with_mutex<WsaveAsyncQueue, ()>(back_q, |mut q: WsaveAsyncQueue| {
+                q.in_flight = false
+            })
+            wsave_async_release_queue(move back_q)
+            return WSAVE_SUBMIT_FALLBACK_SYNC
+        },
+    }
+    let fn_addr: u64 = std.ffi.CFn.raw(RtC.mrt_wsave_async_worker_entry())
+    let rc: i32 = sys.SysC.msys_wp_submit(pool_h, fn_addr, arg)
+    if rc == 0i32 {
+        return submitted
+    }
+    match std.hot.try_box_into_inner<WsaveAsyncBatch>(arg) {
+        .Some(back) => {
+            let WsaveAsyncBatch { world_dir: _, save_dir: _, world_tick: _, items: _, queue: back_q } = move back
+            std.sync.Shared.with_mutex<WsaveAsyncQueue, ()>(back_q, |mut q: WsaveAsyncQueue| {
+                q.in_flight = false
+            })
+            wsave_async_release_queue(move back_q)
+        },
+        .None => {},
+    }
+    WSAVE_SUBMIT_FALLBACK_SYNC
+}
+
+/// Non-blocking live-tick autosave driver used by `HOOK_SERVER_TICK` and `HOOK_CLIENT_TICK`.
+///
+/// Returns any borrowed live world from `HostBridge` before reaping completed background flushes,
+/// applies the `WORLD_SAVE_AUTOSAVE_NS` (`2 s`) coalescing window, and offloads `RegionBuilder`,
+/// `DEFLATE`, `BLAKE3`, and durable `.msav` atomic rotation onto the dedicated saver thread.
+/// Falls back to synchronous `rt_save_world_blobs` on world switches, duplicate-slot merges,
+/// sequence saturation, or when the background pool is unavailable.
+///
+/// Returns the number of mod save files reaped or committed cleanly on this tick.
+pub fn rt_maybe_autosave_world_blobs_async(
+    mut core: RuntimeCore,
+    now_ns: u64,
+) -> u32 needs { sys.SysC, std.sys.Fs, RtC } {
+    if core.world_borrow_mask != 0u8 {
+        return 0u32
+    }
+    if core.world_borrowed_to_bridge {
+        commit_bridge_live_world(mut core)
+    }
+    let reaped: u32 = wsave_async_reap_completed(mut core, now_ns)
+    if rt_timeline_has_active_job() || wsave_async_is_in_flight() {
+        return reaped
+    }
+    if !rt_has_pending_dirty_saves(core) {
+        core.dirty_save_since_ns = 0u64
+        return reaped
+    }
+    let stamp: u64 = if now_ns == 0u64 { 1u64 } else { now_ns }
+    if core.dirty_save_since_ns == 0u64 {
+        core.dirty_save_since_ns = stamp
+        return reaped
+    }
+    if stamp < core.dirty_save_since_ns || (stamp - core.dirty_save_since_ns) < WORLD_SAVE_AUTOSAVE_NS {
+        return reaped
+    }
+    let wt: i64 = wire.get_i64_le(core.frame.bytes, wire.HF_WORLD_TIME_TICKS)
+    let wt_u: u64 = if wt > 0i64 { wt.to_u64() } else { 0u64 }
+    let wdir: str = core.world_dir.clone()
+    let norm_target: str = wsave_normalize_dir(wdir)
+    let sub: i32 = wsave_async_try_submit(mut core, norm_target, wt_u)
+    if sub > 0i32 || sub == WSAVE_SUBMIT_BUSY {
+        return reaped
+    }
+    if sub == 0i32 {
+        if !rt_has_pending_dirty_saves(core) {
+            core.dirty_save_since_ns = 0u64
+            rt_refresh_active_hooks_mask(mut core, core.frame_addr)
+        } else {
+            core.dirty_save_since_ns = stamp
+        }
+        return reaped
+    }
+    let saved: u32 = rt_save_world_blobs(mut core, wdir, wt_u)
+    if !rt_has_pending_dirty_saves(core) {
+        core.dirty_save_since_ns = 0u64
+        rt_refresh_active_hooks_mask(mut core, core.frame_addr)
+    } else {
+        core.dirty_save_since_ns = stamp
+    }
+    reaped + saved
+}

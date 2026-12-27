@@ -11787,6 +11787,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     // and the timer thread joins cleanly without deadlock before modules shut down.
     rt_audio_tick_stop_and_join()
     if RtC.mrt_slot_get(SLOT_CORE) == 0u64 {
+        wsave_async_shutdown()
         return
     }
     let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
@@ -11816,6 +11817,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     core_sl59[0u64].pending_cfg_reload = false
     core_sl59[0u64].pending_server_cfg_reload = false
     commit_bridge_live_world(mut core_sl59[0u64])
+    let _reaped_sd: u32 = wsave_async_drain_and_reap(mut core_sl59[0u64])
     if core_sl59[0u64].world_dir.len() > 0u64 || core_sl59[0u64].save_blobs.bound_world_dir.len() > 0u64 {
         let wt: i64 = wire.get_i64_le(core_sl59[0u64].frame.bytes, wire.HF_WORLD_TIME_TICKS)
         let wt_u: u64 = if wt > 0i64 { wt.to_u64() } else { 0u64 }
@@ -11857,6 +11859,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     core_sl59[0u64].tooltip_lines_wire.clear()
     clear_particle_queues(mut core_sl59[0u64])
     let _jp_detached: u32 = job_pool_shutdown(JOB_POOL_SHUTDOWN_WAIT_MS)
+    wsave_async_shutdown()
     worker_pool_shutdown()
     loader_shutdown_all(mut core_sl59[0u64].loader)
     close_all_mmaps()
@@ -13620,6 +13623,7 @@ priv fn rt_dispatch_world_load_core(
     }
     if rt_has_world_save_target(core) {
         commit_bridge_live_world(mut core)
+        let _reaped_ld: u32 = wsave_async_drain_and_reap(mut core)
         let had_pending_save: bool = core.dirty_save_since_ns != 0u64 || rt_has_pending_dirty_saves(core)
         let wdir: str = core.world_dir.clone()
         let _loaded_saves: u32 = rt_load_world_blobs(mut core, wdir)
@@ -13845,9 +13849,10 @@ priv fn rt_dispatch_post_core(
         && core.world_borrow_mask == 0u8
         && (save.DirtySaveTracker.any_dirty(core.dirty_saves)
             || core.dirty_save_since_ns != 0u64
-            || core.world_borrowed_to_bridge)
+            || core.world_borrowed_to_bridge
+            || wsave_async_has_pending())
     {
-        let _autosaved: u32 = rt_maybe_autosave_world_blobs(mut core, std.sys.Clock.now())
+        let _autosaved: u32 = rt_maybe_autosave_world_blobs_async(mut core, std.sys.Clock.now())
     }
 
     if bh != 0u64 {
@@ -14516,6 +14521,7 @@ priv fn rt_dispatch_boxed(
         }
         if rt_has_world_save_target(core_sl[0u64]) {
             commit_bridge_live_world(mut core_sl[0u64])
+            let _reaped_sv: u32 = wsave_async_drain_and_reap(mut core_sl[0u64])
             let had_pending_save: bool = core_sl[0u64].dirty_save_since_ns != 0u64 || rt_has_pending_dirty_saves(core_sl[0u64])
             let wt: i64 = wire.get_i64_le(core_sl[0u64].frame.bytes, wire.HF_WORLD_TIME_TICKS)
             let wt_u: u64 = if wt > 0i64 { wt.to_u64() } else { 0u64 }
@@ -15865,6 +15871,7 @@ priv fn apply_config_inner(
         }
         if core.world_dir != val {
             world_dir_changed = true
+            let _reaped_wd: u32 = wsave_async_drain_and_reap(mut core)
             let _jw: u32 = job_pool_on_world_change()
         }
         core.world_dir = val.clone()

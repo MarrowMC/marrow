@@ -1075,6 +1075,7 @@ pub fn rt_timeline_snapshot_with(
     if core.save_blobs.access_blocked {
         return CTL_ERR_DENIED
     }
+    let _reaped_tl: u32 = wsave_async_drain_and_reap(mut core)
     let frame_addr: u64 = core.frame_addr
     tl_drain_port_mirror_once(mut core)
 
@@ -1149,6 +1150,7 @@ pub fn rt_timeline_restore_with(
     if core.save_blobs.access_blocked {
         return CTL_ERR_DENIED
     }
+    let _reaped_tl: u32 = wsave_async_drain_and_reap(mut core)
 
     let restored_id: u64 = 0u64
     let snap_tick: u64 = 0u64
@@ -1780,6 +1782,7 @@ pub fn rt_timeline_run_forecast_with(
     if core.save_blobs.access_blocked {
         return CTL_ERR_DENIED
     }
+    let _reaped_tl: u32 = wsave_async_drain_and_reap(mut core)
     let frame_addr: u64 = core.frame_addr
     let bh: u64 = bridge_handle()
     if bh == 0u64 {

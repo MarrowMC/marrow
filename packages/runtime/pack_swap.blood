@@ -2066,8 +2066,9 @@ priv fn ps_parse_unload_single(payload: [u8]) -> Option<(str, bool)> {
 // Shared runtime teardown, flush, and mask-sync helpers
 // -----------------------------------------------------------------------------
 
-priv fn ps_flush_saves_and_configs(mut core: RuntimeCore) needs { RtC, std.sys.Fs } {
+priv fn ps_flush_saves_and_configs(mut core: RuntimeCore) needs { sys.SysC, RtC, std.sys.Fs } {
     commit_bridge_live_world(mut core)
+    let _reaped_ps: u32 = wsave_async_drain_and_reap(mut core)
     if core.world_dir.len() > 0u64 || core.save_blobs.bound_world_dir.len() > 0u64 {
         let wt: i64 = wire.get_i64_le(core.frame.bytes, wire.HF_WORLD_TIME_TICKS)
         let wt_u: u64 = if wt > 0i64 { wt.to_u64() } else { 0u64 }

@@ -1,0 +1,408 @@
+namespace runtime
+
+// Unit and concurrency tests for off-thread `.msav` autosave (`wsave_async.blood`).
+
+priv fn wsave_async_test_fill_large(size: u64, seed: u8) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(size)
+    let i: u64 = 0u64
+    while i + 16u64 <= size {
+        out.push_u32_le(0x4D544C56u32)
+        out.push_u32_le(seed.to_u32())
+        out.push_u32_le(((i >> 4u64) ^ seed.to_u64()).to_u32())
+        out.push_u32_le(((i * 7u64 + seed.to_u64()) & 0xFFFFu64).to_u32())
+        i += 16u64
+    }
+    while i < size {
+        out.push_byte(seed)
+        i += 1u64
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "wsave_async coalesces, commits off-thread, reaps cleanly, and round-trips to fresh core" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        wsave_async_shutdown()
+        defer wsave_async_shutdown()
+
+        let wdir: str = rt_test_temp_dir("wsave_async_basic")
+        defer lt_rm_tree_quiet(wdir)
+        let .Some(paths) = save.build_world_save_journal_paths(wdir, "enderio") else {
+            assert false
+            return
+        }
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.world_dir = wdir.clone()
+        core.mod_count = 1u32
+        core.shader_host_enabled = false
+        core.host_flags = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 12345i64)
+
+        let payload: Vec<u8> = rt_test_fill_pattern(8192u64, 41u64)
+        assert rt_save_blob_put(mut core, 0u32, "enderio", 77u64, payload.view_of())
+
+        assert rt_maybe_autosave_world_blobs_async(mut core, 10_000_000_000u64) == 0u32
+        assert core.dirty_save_since_ns == 10_000_000_000u64
+        assert !wsave_async_has_pending()
+        assert !rt_test_path_exists(paths.primary)
+
+        assert rt_maybe_autosave_world_blobs_async(mut core, 11_999_999_999u64) == 0u32
+        assert !wsave_async_has_pending()
+
+        let _sub: u32 = rt_maybe_autosave_world_blobs_async(mut core, 12_000_000_000u64)
+        assert wsave_async_has_pending()
+        let reaped: u32 = wsave_async_drain_and_reap(mut core)
+        assert reaped == 1u32
+        assert !wsave_async_has_pending()
+        assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
+        assert core.dirty_save_since_ns == 0u64
+        assert rt_test_path_exists(paths.primary)
+
+        let fresh: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blobs(mut fresh, wdir) == 1u32
+        let buf: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        let got: i64 = rt_save_blob_get(fresh, 0u32, 77u64, mut buf.view_of_mut())
+        assert got == 8192i64
+        assert std.bytes.eq(buf.view_of(), payload.view_of())
+    }
+}
+
+test "wsave_async write-seq fence preserves concurrent writes during an in-flight flush" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        wsave_async_shutdown()
+        defer wsave_async_shutdown()
+
+        let wdir: str = rt_test_temp_dir("wsave_async_fence")
+        defer lt_rm_tree_quiet(wdir)
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.world_dir = wdir.clone()
+        core.mod_count = 1u32
+        core.shader_host_enabled = false
+        core.host_flags = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 500i64)
+
+        let v1: Vec<u8> = rt_test_fill_pattern(4096u64, 11u64)
+        let v2: Vec<u8> = rt_test_fill_pattern(4096u64, 99u64)
+        assert rt_save_blob_put(mut core, 0u32, "mekanism", 1u64, v1.view_of())
+
+        assert rt_maybe_autosave_world_blobs_async(mut core, 1_000_000_000u64) == 0u32
+        let _sub: u32 = rt_maybe_autosave_world_blobs_async(mut core, 3_000_000_000u64)
+        assert wsave_async_has_pending()
+
+        // Mutate the same slot before reap: slot_write_seqs advances.
+        assert rt_save_blob_put(mut core, 0u32, "mekanism", 1u64, v2.view_of())
+
+        let reaped: u32 = wsave_async_drain_and_reap(mut core)
+        assert reaped == 1u32
+        assert save.DirtySaveTracker.is_dirty(core.dirty_saves, 0u64)
+
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 600i64)
+        assert rt_flush_dirty_world_blobs_now(mut core, 3_100_000_000u64) == 1u32
+        assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
+
+        let fresh: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blobs(mut fresh, wdir) == 1u32
+        let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+        let got: i64 = rt_save_blob_get(fresh, 0u32, 1u64, mut buf.view_of_mut())
+        assert got == 4096i64
+        assert std.bytes.eq(buf.view_of(), v2.view_of())
+    }
+}
+
+test "wsave_async defers reap while save_blobs is borrowed to HostBridge" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        wsave_async_shutdown()
+        defer wsave_async_shutdown()
+
+        let wdir: str = rt_test_temp_dir("wsave_async_borrow")
+        defer lt_rm_tree_quiet(wdir)
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.world_dir = wdir.clone()
+        core.mod_count = 1u32
+        core.shader_host_enabled = false
+        core.host_flags = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        assert rt_save_blob_put(mut core, 0u32, "borrowmod", 1u64, "borrowed-v1")
+
+        assert rt_maybe_autosave_world_blobs_async(mut core, 1_000_000_000u64) == 0u32
+        let _sub: u32 = rt_maybe_autosave_world_blobs_async(mut core, 3_000_000_000u64)
+        assert wsave_async_has_pending()
+
+        // Simulate an active domain borrow: drain must finish the worker without dropping the result.
+        core.world_borrow_mask = 1u8
+        core.world_borrowed_to_bridge = true
+        assert wsave_async_drain_and_reap(mut core) == 0u32
+        assert !wsave_async_is_in_flight()
+        assert wsave_async_has_pending()
+        assert rt_maybe_autosave_world_blobs_async(mut core, 3_500_000_000u64) == 0u32
+        assert wsave_async_has_pending()
+
+        // Once the borrow returns, reap applies cleanly and clears the dirty bit.
+        core.world_borrow_mask = 0u8
+        core.world_borrowed_to_bridge = false
+        assert wsave_async_reap_completed(mut core, 3_600_000_000u64) == 1u32
+        assert !wsave_async_has_pending()
+        assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
+        assert core.dirty_save_since_ns == 0u64
+    }
+}
+
+test "wsave_async retains dirty bit and backs off when background write fails" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        wsave_async_shutdown()
+        defer wsave_async_shutdown()
+
+        let parent: str = rt_test_temp_dir("wsave_async_fail")
+        defer lt_rm_tree_quiet(parent)
+        let blocker: str = path_join(parent, "not_a_dir")
+        std.sys.Fs.write(blocker, rt_copy_slice_to_vec("file-blocks-mkdir"))?
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.world_dir = blocker.clone()
+        core.mod_count = 1u32
+        core.shader_host_enabled = false
+        core.host_flags = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        assert rt_save_blob_put(mut core, 0u32, "failmod", 1u64, "keep-me-dirty")
+
+        assert rt_maybe_autosave_world_blobs_async(mut core, 1_000_000_000u64) == 0u32
+        let _sub: u32 = rt_maybe_autosave_world_blobs_async(mut core, 3_000_000_000u64)
+        assert wsave_async_drain_and_reap(mut core) == 0u32
+        assert !wsave_async_has_pending()
+        assert save.DirtySaveTracker.is_dirty(core.dirty_saves, 0u64)
+        assert core.dirty_save_since_ns == 1_000_000_000u64
+    }
+}
+
+test "wsave_async multi-mod batch and world-switch fallback preserve isolation" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        wsave_async_shutdown()
+        defer wsave_async_shutdown()
+
+        let dir_a: str = rt_test_temp_dir("wsave_async_a")
+        let dir_b: str = rt_test_temp_dir("wsave_async_b")
+        defer lt_rm_tree_quiet(dir_a)
+        defer lt_rm_tree_quiet(dir_b)
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.world_dir = dir_a.clone()
+        core.mod_count = 3u32
+        core.shader_host_enabled = false
+        core.host_flags = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 100i64)
+
+        assert rt_save_blob_put(mut core, 0u32, "mod_alpha", 10u64, "alpha-payload")
+        assert rt_save_blob_put(mut core, 1u32, "mod_beta", 20u64, "beta-payload")
+        assert rt_save_blob_put(mut core, 2u32, "mod_gamma", 30u64, "gamma-payload")
+
+        assert rt_maybe_autosave_world_blobs_async(mut core, 1_000_000_000u64) == 0u32
+        let _sub: u32 = rt_maybe_autosave_world_blobs_async(mut core, 3_000_000_000u64)
+        assert wsave_async_drain_and_reap(mut core) == 3u32
+        assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
+
+        let check_a: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blobs(mut check_a, dir_a) == 3u32
+
+        assert rt_save_blob_put(mut core, 0u32, "mod_alpha", 10u64, "alpha-v2")
+        core.world_dir = dir_b.clone()
+        assert rt_maybe_autosave_world_blobs_async(mut core, 4_000_000_000u64) == 0u32
+        let _sw: u32 = rt_maybe_autosave_world_blobs_async(mut core, 6_000_000_000u64)
+        let _dr: u32 = wsave_async_drain_and_reap(mut core)
+
+        let .Some(pb) = save.build_world_save_journal_paths(dir_b, "mod_alpha") else {
+            assert false
+            return
+        }
+        assert !rt_test_path_exists(pb.primary)
+    }
+}
+
+test "wsave_async pending v1 + newer v2 + HOOK_WORLD_SAVE + rt_shutdown reopens v2 with v1 backup" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
+        rt_shutdown()
+        wsave_async_shutdown()
+        defer {
+            let _c: i32 = test_set_cfg(0u64, "world_dir", "")
+            rt_shutdown()
+            wsave_async_shutdown()
+        }
+
+        let gdir: str = rt_test_temp_dir("wsave_async_sq_game")
+        let wdir: str = rt_test_temp_dir("wsave_async_sq_world")
+        defer lt_rm_tree_quiet(gdir)
+        defer lt_rm_tree_quiet(wdir)
+        let .Some(paths) = save.build_world_save_journal_paths(wdir, "factorymod") else {
+            assert false
+            return
+        }
+
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(frame_addr)
+        let sflags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        test_init_offheap_frame(frame_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, sflags)
+        assert test_set_cfg(sflags.to_u64(), "game_dir", gdir) == 0i32
+        assert test_set_cfg(0u64, "world_dir", wdir) == 0i32
+        assert rt_init(frame_addr, 0u64) == 0i32
+
+        let v1_key0: Vec<u8> = wsave_async_test_fill_large(8192u64, 11u8)
+        let v2_key0: Vec<u8> = wsave_async_test_fill_large(8192u64, 99u8)
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let lc: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        lc.mod_count = 1u32
+        lc.shader_host_enabled = false
+        wire.put_i64_le(mut lc.frame.bytes, wire.HF_WORLD_TIME_TICKS, 1000i64)
+        assert rt_save_blob_put(mut lc, 0u32, "factorymod", 0u64, v1_key0.view_of())
+        let k: u64 = 1u64
+        while k < 128u64 {
+            let blob: Vec<u8> = wsave_async_test_fill_large(8192u64, ((k & 0x7Fu64) + 1u64).to_u8())
+            assert rt_save_blob_put(mut lc, 0u32, "factorymod", k, blob.view_of())
+            k += 1u64
+        }
+
+        assert rt_maybe_autosave_world_blobs_async(mut lc, 1_000_000_000u64) == 0u32
+        let _sub: u32 = rt_maybe_autosave_world_blobs_async(mut lc, 3_000_000_000u64)
+        assert wsave_async_has_pending()
+
+        wire.put_i64_le(mut lc.frame.bytes, wire.HF_WORLD_TIME_TICKS, 1020i64)
+        assert rt_save_blob_put(mut lc, 0u32, "factorymod", 0u64, v2_key0.view_of())
+        rt_slot_put<RuntimeCore>(ch, move lc)
+
+        let _flags: u32 = rt_dispatch(frame_addr, wire.HOOK_WORLD_SAVE)
+        rt_shutdown()
+        assert RtC.mrt_slot_get(SLOT_WSAVE_ASYNC) == 0u64
+        assert rt_test_path_exists(paths.primary)
+        assert rt_test_path_exists(paths.backup)
+        assert !rt_test_path_exists(paths.temp)
+
+        let reopened: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blobs(mut reopened, wdir) == 1u32
+        assert reopened.save_blobs.buckets[0u64].len() == 128u64
+        let rbuf: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        assert rt_save_blob_get(reopened, 0u32, 0u64, mut rbuf.view_of_mut()) == 8192i64
+        assert std.bytes.eq(rbuf.view_of(), v2_key0.view_of())
+
+        let bak_raw: Vec<u8> = std.sys.Fs.read(paths.backup)?
+        let bak_env: save.WorldSaveEnvelope =
+            save.decode_world_save_envelope(bak_raw.view_of(), "factorymod", WORLD_SAVE_MAX_BYTES)?
+        let bak_store: save.RegionStore = save.RegionStore.from_bytes(move bak_env.payload)?
+        assert bak_store.count() == 128u32
+        assert bak_store.get(0u64) is .Some(bak_k0) && std.bytes.eq(bak_k0, v1_key0.view_of())
+    }
+}
+
+test "wsave_async direct rt_shutdown while v1 is pending flushes newer v2 cleanly" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
+        rt_shutdown()
+        wsave_async_shutdown()
+        defer {
+            let _c: i32 = test_set_cfg(0u64, "world_dir", "")
+            rt_shutdown()
+            wsave_async_shutdown()
+        }
+
+        let gdir: str = rt_test_temp_dir("wsave_async_sd_game")
+        let wdir: str = rt_test_temp_dir("wsave_async_sd_world")
+        defer lt_rm_tree_quiet(gdir)
+        defer lt_rm_tree_quiet(wdir)
+        let .Some(paths) = save.build_world_save_journal_paths(wdir, "directmod") else {
+            assert false
+            return
+        }
+
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(frame_addr)
+        let sflags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+        test_init_offheap_frame(frame_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, sflags)
+        assert test_set_cfg(sflags.to_u64(), "game_dir", gdir) == 0i32
+        assert test_set_cfg(0u64, "world_dir", wdir) == 0i32
+        assert rt_init(frame_addr, 0u64) == 0i32
+
+        let v1_key0: Vec<u8> = wsave_async_test_fill_large(8192u64, 21u8)
+        let v2_key0: Vec<u8> = wsave_async_test_fill_large(8192u64, 77u8)
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let lc: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        lc.mod_count = 1u32
+        lc.shader_host_enabled = false
+        wire.put_i64_le(mut lc.frame.bytes, wire.HF_WORLD_TIME_TICKS, 2000i64)
+        assert rt_save_blob_put(mut lc, 0u32, "directmod", 0u64, v1_key0.view_of())
+        let k: u64 = 1u64
+        while k < 128u64 {
+            let blob: Vec<u8> = wsave_async_test_fill_large(8192u64, ((k & 0x7Fu64) + 3u64).to_u8())
+            assert rt_save_blob_put(mut lc, 0u32, "directmod", k, blob.view_of())
+            k += 1u64
+        }
+
+        assert rt_maybe_autosave_world_blobs_async(mut lc, 1_000_000_000u64) == 0u32
+        let _sub: u32 = rt_maybe_autosave_world_blobs_async(mut lc, 3_000_000_000u64)
+        assert wsave_async_has_pending()
+        wire.put_i64_le(mut lc.frame.bytes, wire.HF_WORLD_TIME_TICKS, 2050i64)
+        assert rt_save_blob_put(mut lc, 0u32, "directmod", 0u64, v2_key0.view_of())
+        rt_slot_put<RuntimeCore>(ch, move lc)
+
+        rt_shutdown()
+        assert RtC.mrt_slot_get(SLOT_WSAVE_ASYNC) == 0u64
+        assert rt_test_path_exists(paths.primary)
+        assert !rt_test_path_exists(paths.temp)
+
+        let reopened: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blobs(mut reopened, wdir) == 1u32
+        let rbuf: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+        assert rt_save_blob_get(reopened, 0u32, 0u64, mut rbuf.view_of_mut()) == 8192i64
+        assert std.bytes.eq(rbuf.view_of(), v2_key0.view_of())
+    }
+}
+
+test "wsave_async power-loss crash points recover intact primary or backup without corruption" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        wsave_async_shutdown()
+        defer wsave_async_shutdown()
+
+        let wdir: str = rt_test_temp_dir("wsave_async_powerloss")
+        defer lt_rm_tree_quiet(wdir)
+        let .Some(paths) = save.build_world_save_journal_paths(wdir, "crashmod") else {
+            assert false
+            return
+        }
+
+        let core: RuntimeCore = RuntimeCore.new()
+        core.world_dir = wdir.clone()
+        core.mod_count = 1u32
+        core.shader_host_enabled = false
+        core.host_flags = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 100i64)
+        assert rt_save_blob_put(mut core, 0u32, "crashmod", 1u64, "gen-1-intact")
+        assert rt_maybe_autosave_world_blobs_async(mut core, 1_000_000_000u64) == 0u32
+        let _s1: u32 = rt_maybe_autosave_world_blobs_async(mut core, 3_000_000_000u64)
+        assert wsave_async_drain_and_reap(mut core) == 1u32
+
+        wire.put_i64_le(mut core.frame.bytes, wire.HF_WORLD_TIME_TICKS, 200i64)
+        assert rt_save_blob_put(mut core, 0u32, "crashmod", 1u64, "gen-2-intact")
+        assert rt_maybe_autosave_world_blobs_async(mut core, 4_000_000_000u64) == 0u32
+        let _s2: u32 = rt_maybe_autosave_world_blobs_async(mut core, 6_000_000_000u64)
+        assert wsave_async_drain_and_reap(mut core) == 1u32
+
+        let saved_v2: Vec<u8> = std.sys.Fs.read(paths.primary)?
+        let buf: Vec<u8> = Vec.filled<u8>(64u64, 0u8)
+
+        std.sys.Fs.write(paths.temp, rt_copy_slice_to_vec("torn-half-written-tmp"))?
+        let c_a: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blob_slot(mut c_a, wdir, 0u32, "crashmod") == WORLD_LOAD_PRIMARY
+        let na: i64 = rt_save_blob_get(c_a, 0u32, 1u64, mut buf.view_of_mut())
+        assert na == 12i64 && bytes_to_str(buf.view_of()[0u64..12u64]) == "gen-2-intact"
+
+        std.sys.Fs.remove(paths.primary)?
+        let c_b: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blob_slot(mut c_b, wdir, 0u32, "crashmod") == WORLD_LOAD_BACKUP
+        let nb: i64 = rt_save_blob_get(c_b, 0u32, 1u64, mut buf.view_of_mut())
+        assert nb == 12i64 && bytes_to_str(buf.view_of()[0u64..12u64]) == "gen-1-intact"
+
+        let corrupted: Vec<u8> = saved_v2.clone()
+        corrupted[corrupted.len() - 1u64] = corrupted[corrupted.len() - 1u64] ^ 0xFFu8
+        std.sys.Fs.write(paths.primary, corrupted)?
+        let c_c: RuntimeCore = RuntimeCore.new()
+        assert rt_load_world_blob_slot(mut c_c, wdir, 0u32, "crashmod") == WORLD_LOAD_BACKUP
+        let nc: i64 = rt_save_blob_get(c_c, 0u32, 1u64, mut buf.view_of_mut())
+        assert nc == 12i64 && bytes_to_str(buf.view_of()[0u64..12u64]) == "gen-1-intact"
+    }
+}

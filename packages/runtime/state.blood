@@ -481,12 +481,13 @@ priv const SLOT_BRIDGE: u32 = 3u32
 // Slots 4..7 are SLOT_AGENT_MOUSE_MIRROR, SLOT_RUNTIME_FLAGS, SLOT_GL_AUX, SLOT_WORKER_POOL.
 // Slot 8 is SLOT_CACHE_STORE (cache_bridge.blood / MRT_SLOT_IDX_CACHE_STORE in c/rt_slot.c).
 // Lazily allocated extension std.Box slots (0 until first use; reset in rt_shutdown_ext_slots).
-// Slots 14..15 are reserved spare headroom inside MRT_SLOT_COUNT (16).
+// Slot 15 is reserved spare headroom inside MRT_SLOT_COUNT (16).
 priv const SLOT_TIMELINE: u32 = 9u32
 priv const SLOT_PACK_SWAP: u32 = 10u32
 priv const SLOT_WORKBENCH: u32 = 11u32
 priv const SLOT_SIM_SINK: u32 = 12u32
 priv const SLOT_PORT_TELEM: u32 = 13u32
+priv const SLOT_WSAVE_ASYNC: u32 = 14u32
 
 priv const CLOT_HEADER_AND_DIR: u64 = 320u64
 priv const CLOT_MIN_SECTIONS: u64 = 10u64
@@ -583,6 +584,9 @@ priv fn rt_clot_slice_len3(a: [u64], b: [u64], c: [u64]) -> u64 {
 
 /// Minimal C11 global handle-slot and serialization scratch-buffer service.
 pub shareable extern service RtC {
+    /// Link-time C ABI entrypoint address of `mrt_wsave_async_worker` for `msys_wp_submit`.
+    @c_symbol("mrt_wsave_async_worker")
+    fn mrt_wsave_async_worker_entry() -> std.ffi.CFn<u64>
     /// Acquires the process-wide exclusive runtime mutex.
     fn mrt_lock() = "mrt_lock"
     /// Releases the process-wide exclusive runtime mutex.

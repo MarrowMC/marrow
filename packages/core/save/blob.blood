@@ -226,16 +226,14 @@ pub fn inspect_blob(raw: [u8]) -> BlobFrame fails { SaveError } {
     hdr
 }
 
-/// Decodes and authenticates an `MSAV1` binary frame, rejecting uncompressed outputs larger than
-/// `max_raw_len` before allocating the output buffer (decompression-bomb guard).
-///
-/// Checks proceed in order: magic (`BadMagic`), header length (`Truncated`), header CRC-32
-/// (`BadChecksum`), exact frame length (`Truncated` / `BadHeader`), constant-time BLAKE3-256
-/// verification (`BadChecksum`), reserved/flag validation (`BadHeader`), `raw_len <= max_raw_len`
-/// (`TooLarge`), and exact raw DEFLATE inflation when `BLOB_FLAG_DEFLATE` is set (`TooLarge` or
-/// `CorruptStream`).
-pub fn decode_blob(raw: [u8], max_raw_len: u32) -> DecodedBlob fails { SaveError } {
-    let hdr: BlobFrame = parse_blob_header_checked(raw)?
+priv fn decode_blob_with_header(
+    raw: [u8],
+    hdr: BlobFrame,
+    max_raw_len: u32,
+) -> DecodedBlob fails { SaveError } {
+    if raw.len() < BLOB_HEADER_BYTES {
+        fail SaveError.Truncated
+    }
     let avail: u64 = raw.len() - BLOB_HEADER_BYTES
     let stored_len: u64 = hdr.stored_len.to_u64()
     if avail < stored_len {
@@ -319,4 +317,17 @@ pub fn decode_blob(raw: [u8], max_raw_len: u32) -> DecodedBlob fails { SaveError
         blake3: hdr.blake3,
         payload: move payload,
     }
+}
+
+/// Decodes and authenticates an `MSAV1` binary frame, rejecting uncompressed outputs larger than
+/// `max_raw_len` before allocating the output buffer (decompression-bomb guard).
+///
+/// Checks proceed in order: magic (`BadMagic`), header length (`Truncated`), header CRC-32
+/// (`BadChecksum`), exact frame length (`Truncated` / `BadHeader`), constant-time BLAKE3-256
+/// verification (`BadChecksum`), reserved/flag validation (`BadHeader`), `raw_len <= max_raw_len`
+/// (`TooLarge`), and exact raw DEFLATE inflation when `BLOB_FLAG_DEFLATE` is set (`TooLarge` or
+/// `CorruptStream`).
+pub fn decode_blob(raw: [u8], max_raw_len: u32) -> DecodedBlob fails { SaveError } {
+    let hdr: BlobFrame = parse_blob_header_checked(raw)?
+    decode_blob_with_header(raw, hdr, max_raw_len)?
 }

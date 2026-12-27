@@ -87,6 +87,25 @@ pub struct WorldSaveEnvelope {
     pub payload: Vec<u8>,
 }
 
+/// Decoded and authenticated per-world mod save envelope retaining the inflated `MWSV1` buffer
+/// for zero-copy slice access (`payload_view`) without copying the inner payload into a second `Vec`.
+pub struct WorldSaveFrame {
+    /// Validated lowercase ASCII mod identifier (`1..=64` bytes).
+    pub mod_id: str,
+    /// Mod-defined schema version matching the outer `BlobFrame` header.
+    pub schema_version: u32,
+    /// World tick recorded when the envelope was encoded.
+    pub world_tick: u64,
+    priv buf: Vec<u8>,
+    priv payload_off: u64,
+    priv payload_len: u64,
+}
+
+/// Borrows the verified uncompressed inner mod payload bytes directly from `frame`.
+pub fn WorldSaveFrame.payload_view(frame: WorldSaveFrame) -> [u8] from { frame } {
+    frame.buf.view_of()[frame.payload_off..frame.payload_off + frame.payload_len]
+}
+
 /// Outcome returned by `decode_world_save_with_fallback` for a primary and backup file pair.
 pub struct WorldSaveLoadResult {
     /// Decoded envelope when either `primary` or `backup` verified, or `.None` if both failed.
@@ -336,6 +355,51 @@ pub fn encode_world_save_envelope(
     try_encode_blob(world_save_schema_hash(mod_id), schema_version, inner.view_of(), compress)?
 }
 
+/// Encodes `mod_id`, `schema_version`, `world_tick`, and a finalized `RegionBuilder` directly
+/// inside an authenticated `MSAV1` `BlobFrame` without allocating an intermediate `MSRG` buffer.
+///
+/// Produces bit-identical bytes to `RegionBuilder.finish` followed by `encode_world_save_envelope`.
+/// Enforces `max_raw_envelope` with checked arithmetic before allocating or compressing.
+pub fn encode_world_save_envelope_region(
+    mod_id: str,
+    schema_version: u32,
+    world_tick: u64,
+    move rb: RegionBuilder,
+    max_raw_envelope: u64,
+    compress: bool,
+) -> Vec<u8> fails { SaveError } {
+    let id_bytes: [u8] = mod_id
+    if !ws_is_valid_mod_save_id_bytes(id_bytes) {
+        fail SaveError.BadHeader
+    }
+    if rb.has_oversized {
+        fail SaveError.TooLarge
+    }
+    let overhead: u64 = WORLD_SAVE_HEADER_BYTES + id_bytes.len()
+    let max_limit: u64 = if max_raw_envelope < U32_MAX_U64 { max_raw_envelope } else { U32_MAX_U64 }
+    if overhead > max_limit {
+        fail SaveError.TooLarge
+    }
+    let max_region: u64 = max_limit - overhead
+    let est_region: u64 = region_encoded_len_checked(rb.entries.len(), rb.staging.len(), max_region)?
+    let inner: std.bytes.Bytes = std.bytes.Bytes.with_capacity(overhead + est_region)
+    inner.push_bytes([0x4Du8, 0x57u8, 0x53u8, 0x56u8, 0x31u8, 0u8, 0u8, 0u8])
+    inner.push_u16_le(WORLD_SAVE_ENVELOPE_VERSION)
+    inner.push_u16_le(0u16)
+    inner.push_u16_le(id_bytes.len().to_u16())
+    inner.push_u16_le(0u16)
+    inner.push_u64_le(world_tick)
+    inner.push_u32_le(schema_version)
+    inner.push_u32_le(0u32)
+    inner.push_bytes(id_bytes)
+    let reg_len: u64 = RegionBuilder.finish_into(move rb, mut inner)?
+    if reg_len > max_region {
+        fail SaveError.TooLarge
+    }
+    inner.put_u32_le(28u64, reg_len.to_u32())
+    try_encode_blob(world_save_schema_hash(mod_id), schema_version, inner.view_of(), compress)?
+}
+
 /// Validates the outer `MSAV1` header of a world-save envelope without allocating or
 /// decoding the payload.
 ///
@@ -369,19 +433,17 @@ pub fn inspect_world_save_envelope(
     hdr
 }
 
-/// Decodes and verifies a single `WorldSaveEnvelope` for `expected_mod_id`, enforcing
-/// that the raw mod payload does not exceed `max_bytes`.
+/// Decodes and verifies a single `WorldSaveFrame` for `expected_mod_id` without copying the
+/// inner mod payload out of the inflated `MWSV1` buffer.
 ///
-/// Checks the outer `MSAV1` header, frame bounds, and `expected_mod_id` fingerprint before
-/// authenticating BLAKE3-256 and inflating via `decode_blob`, then verifies the inner
-/// `MWSV1` header, version, reserved fields, exact `mod_id` bytes, `schema_version` match,
-/// and exact `payload_len` with no trailing bytes.
-pub fn decode_world_save_envelope(
+/// Enforces the same header, BLAKE3-256, `mod_id`, `schema_version`, and `max_bytes` checks as
+/// `decode_world_save_envelope`.
+pub fn decode_world_save_frame(
     raw: [u8],
     expected_mod_id: str,
     max_bytes: u64,
-) -> WorldSaveEnvelope fails { SaveError } {
-    let _ = inspect_world_save_envelope(raw, expected_mod_id)?
+) -> WorldSaveFrame fails { SaveError } {
+    let hdr: BlobFrame = inspect_world_save_envelope(raw, expected_mod_id)?
     let expected_bytes: [u8] = expected_mod_id
     let overhead: u64 = WORLD_SAVE_HEADER_BYTES + expected_bytes.len()
     let max_inner_u64: u64 = if max_bytes > U32_MAX_U64 - overhead {
@@ -389,7 +451,7 @@ pub fn decode_world_save_envelope(
     } else {
         max_bytes + overhead
     }
-    let decoded: DecodedBlob = decode_blob(raw, max_inner_u64.to_u32())?
+    let decoded: DecodedBlob = decode_blob_with_header(raw, hdr, max_inner_u64.to_u32())?
     let data: [u8] = decoded.payload.view_of()
     if data.len() < WORLD_SAVE_HEADER_BYTES {
         fail SaveError.Truncated
@@ -434,7 +496,6 @@ pub fn decode_world_save_envelope(
     if !ws_is_valid_mod_save_id_bytes(id_slice) || !std.bytes.eq(id_slice, expected_bytes) {
         fail SaveError.BadHeader
     }
-    let payload_out: Vec<u8> = copy_slice_to_vec(data[inner_off..inner_off + payload_len])
     let id_res: Result<str, std.Malformed> = try std.bytes.to_str(id_slice)
     let mod_id_out: str = match id_res {
         .Ok { value } => move value,
@@ -443,10 +504,34 @@ pub fn decode_world_save_envelope(
             fail SaveError.BadHeader
         },
     }
-    WorldSaveEnvelope {
+    WorldSaveFrame {
         mod_id: move mod_id_out,
         schema_version: schema_version,
         world_tick: world_tick,
+        buf: move decoded.payload,
+        payload_off: inner_off,
+        payload_len: payload_len,
+    }
+}
+
+/// Decodes and verifies a single `WorldSaveEnvelope` for `expected_mod_id`, enforcing
+/// that the raw mod payload does not exceed `max_bytes`.
+///
+/// Checks the outer `MSAV1` header, frame bounds, and `expected_mod_id` fingerprint before
+/// authenticating BLAKE3-256 and inflating via `decode_blob`, then verifies the inner
+/// `MWSV1` header, version, reserved fields, exact `mod_id` bytes, `schema_version` match,
+/// and exact `payload_len` with no trailing bytes.
+pub fn decode_world_save_envelope(
+    raw: [u8],
+    expected_mod_id: str,
+    max_bytes: u64,
+) -> WorldSaveEnvelope fails { SaveError } {
+    let frame: WorldSaveFrame = decode_world_save_frame(raw, expected_mod_id, max_bytes)?
+    let payload_out: Vec<u8> = copy_slice_to_vec(WorldSaveFrame.payload_view(frame))
+    WorldSaveEnvelope {
+        mod_id: move frame.mod_id,
+        schema_version: frame.schema_version,
+        world_tick: frame.world_tick,
         payload: move payload_out,
     }
 }

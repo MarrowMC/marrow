@@ -45,8 +45,8 @@ test "craft_block_bridge host-only cfg keys, CraftEval first-match, and BlockEve
     assert b.craft_block.bev_reply.damage == 2u32 && b.craft_block.bev_reply.shrink == 1u32
 }
 
-// Spare runtime slot (14) used only by the test-only `mrt_cbt_sync_spy` (saved/restored via defer).
-priv const CBT_SYNC_SPY_SLOT: u32 = 14u32
+// Spare runtime slot (15) used only by the test-only `mrt_cbt_sync_spy` (saved/restored via defer).
+priv const CBT_SYNC_SPY_SLOT: u32 = 15u32
 priv const CBT_HASH_BASE: u64 = 0x9360_0000_0000_0000u64
 priv const CBT_MOD_SLOT: u32 = 77u32
 priv const CBT_CALLER_SLOT: u32 = 76u32

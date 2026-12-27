@@ -547,12 +547,11 @@ pub fn rt_save_blob_put_store(
     if rt_save_find_other_slot(blobs, mod_id, slot).is_some() {
         return false
     }
-    let copied: Vec<u8> = Vec.with_capacity<u8>(data.len())
-    let i: u64 = 0u64
-    while i < data.len() {
-        copied.push(data[i])
-        i += 1u64
+    let copied_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(data.len())
+    if data.len() > 0u64 {
+        copied_buf.push_bytes(data)
     }
+    let copied: Vec<u8> = std.bytes.Bytes.into_vec(move copied_buf)
     let seq: u64 = wsave_next_seq(mut blobs)
     blobs.mod_ids[idx] = mod_id.clone()
     blobs.buckets[idx].insert(key, move copied)
@@ -990,61 +989,14 @@ priv fn wsave_bucket_region_bytes_bounded(bucket: Map<u64, Vec<u8>>, max_region:
     .Some(total)
 }
 
-priv fn wsave_encode_and_commit_bucket(
-    mod_id: str,
-    world_tick: u64,
-    bucket: Map<u64, Vec<u8>>,
+priv fn wsave_commit_frame_atomic(
+    frame: [u8],
     paths: save.WorldSaveJournalPaths,
 ) -> bool needs { std.sys.Fs } {
-    let max_raw_env: u64 = wsave_raw_envelope_limit()
-    let id_bytes: [u8] = mod_id
-    let mod_id_len: u64 = id_bytes.len()
-    if !wsave_raw_envelope_fits(0u64, mod_id_len, max_raw_env) {
-        return false
-    }
-    let max_region: u64 = max_raw_env - (save.WORLD_SAVE_HEADER_BYTES + mod_id_len)
-    if wsave_bucket_region_bytes_bounded(bucket, max_region) is .None {
-        return false
-    }
-    let rb: save.RegionBuilder = save.RegionBuilder.new()
-    let keys: [u64] = bucket.keys_view()
-    let ki: u64 = 0u64
-    while ki < keys.len() {
-        let k: u64 = keys[ki]
-        if bucket.get_view(k) is .Some(v) {
-            save.RegionBuilder.put(mut rb, k, v.view_of())
-        }
-        ki += 1u64
-    }
-    let reg_res: Result<Vec<u8>, save.SaveError> = try save.RegionBuilder.finish(move rb)
-    let reg_bytes: Vec<u8> = match reg_res {
-        .Ok { value } => move value,
-        .Err { error } => {
-            let _e = error
-            return false
-        },
-    }
-    if !wsave_raw_envelope_fits(reg_bytes.len(), mod_id_len, max_raw_env) {
-        return false
-    }
-    let env_res: Result<Vec<u8>, save.SaveError> = try save.encode_world_save_envelope(
-        mod_id,
-        save.SAVE_VERSION,
-        world_tick,
-        reg_bytes.view_of(),
-        true,
-    )
-    let frame: Vec<u8> = match env_res {
-        .Ok { value } => move value,
-        .Err { error } => {
-            let _e = error
-            return false
-        },
-    }
     if !wsave_encoded_frame_fits(frame.len(), WORLD_SAVE_MAX_BYTES) {
         return false
     }
-    if !wsave_write_temp_durable(paths.temp, frame.view_of()) {
+    if !wsave_write_temp_durable(paths.temp, frame) {
         wsave_remove_quiet(paths.temp)
         return false
     }
@@ -1074,6 +1026,57 @@ priv fn wsave_encode_and_commit_bucket(
         wsave_cleanup_temp_if_safe(paths)
         false
     }
+}
+
+priv fn wsave_encode_and_commit_bucket(
+    mod_id: str,
+    world_tick: u64,
+    bucket: Map<u64, Vec<u8>>,
+    paths: save.WorldSaveJournalPaths,
+) -> bool needs { std.sys.Fs } {
+    let max_raw_env: u64 = wsave_raw_envelope_limit()
+    let id_bytes: [u8] = mod_id
+    let mod_id_len: u64 = id_bytes.len()
+    if !wsave_raw_envelope_fits(0u64, mod_id_len, max_raw_env) {
+        return false
+    }
+    let max_region: u64 = max_raw_env - (save.WORLD_SAVE_HEADER_BYTES + mod_id_len)
+    let .Some(total_region) = wsave_bucket_region_bytes_bounded(bucket, max_region) else {
+        return false
+    }
+    let keys: [u64] = bucket.keys_view()
+    let count: u64 = keys.len()
+    let header_and_index: u64 = save.REGION_HEADER_BYTES + count * save.REGION_INDEX_STRIDE
+    let arena_cap: u64 = if total_region > header_and_index {
+        total_region - header_and_index
+    } else {
+        0u64
+    }
+    let rb: save.RegionBuilder = save.RegionBuilder.with_capacity(count, arena_cap)
+    let ki: u64 = 0u64
+    while ki < count {
+        let k: u64 = keys[ki]
+        if bucket.get_view(k) is .Some(v) {
+            save.RegionBuilder.put(mut rb, k, v.view_of())
+        }
+        ki += 1u64
+    }
+    let env_res: Result<Vec<u8>, save.SaveError> = try save.encode_world_save_envelope_region(
+        mod_id,
+        save.SAVE_VERSION,
+        world_tick,
+        move rb,
+        max_raw_env,
+        true,
+    )
+    let frame: Vec<u8> = match env_res {
+        .Ok { value } => move value,
+        .Err { error } => {
+            let _e = error
+            return false
+        },
+    }
+    wsave_commit_frame_atomic(frame.view_of(), paths)
 }
 
 priv const WSAVE_KEY_FLAG_UNORDERED: u8 = 1u8
@@ -1378,9 +1381,10 @@ pub fn rt_flush_dirty_world_blobs_now(
     if rt_timeline_has_active_job() {
         return 0u32
     }
+    let reaped: u32 = wsave_async_drain_and_reap(mut core)
     if !rt_has_pending_dirty_saves(core) {
         core.dirty_save_since_ns = 0u64
-        return 0u32
+        return reaped
     }
     let stamp: u64 = if now_ns == 0u64 { 1u64 } else { now_ns }
     let wt: i64 = wire.get_i64_le(core.frame.bytes, wire.HF_WORLD_TIME_TICKS)
@@ -1393,7 +1397,7 @@ pub fn rt_flush_dirty_world_blobs_now(
     } else {
         core.dirty_save_since_ns = stamp
     }
-    saved
+    reaped + saved
 }
 
 /// Flushes pending dirty world save blobs once `WORLD_SAVE_AUTOSAVE_NS` of monotonic time has
@@ -1415,17 +1419,18 @@ pub fn rt_maybe_autosave_world_blobs(
     if rt_timeline_has_active_job() {
         return 0u32
     }
+    let reaped: u32 = wsave_async_drain_and_reap(mut core)
     if !rt_has_pending_dirty_saves(core) {
         core.dirty_save_since_ns = 0u64
-        return 0u32
+        return reaped
     }
     let stamp: u64 = if now_ns == 0u64 { 1u64 } else { now_ns }
     if core.dirty_save_since_ns == 0u64 {
         core.dirty_save_since_ns = stamp
-        return 0u32
+        return reaped
     }
     if stamp < core.dirty_save_since_ns || (stamp - core.dirty_save_since_ns) < WORLD_SAVE_AUTOSAVE_NS {
-        return 0u32
+        return reaped
     }
     let wt: i64 = wire.get_i64_le(core.frame.bytes, wire.HF_WORLD_TIME_TICKS)
     let wt_u: u64 = if wt > 0i64 { wt.to_u64() } else { 0u64 }
@@ -1437,49 +1442,53 @@ pub fn rt_maybe_autosave_world_blobs(
     } else {
         core.dirty_save_since_ns = stamp
     }
-    saved
+    reaped + saved
+}
+
+priv fn wsave_decode_region_slice_into(
+    raw: [u8],
+    mut bucket: Map<u64, Vec<u8>>,
+) -> bool {
+    let idx_res: Result<save.RegionIndex, save.SaveError> = try save.region_verify_index(raw)
+    let idx: save.RegionIndex = match idx_res {
+        .Ok { value } => value,
+        .Err { error } => {
+            let _e = error
+            return false
+        },
+    }
+    let count: u64 = save.RegionIndex.count(idx).to_u64()
+    let next: Map<u64, Vec<u8>> = Map.with_capacity<u64, Vec<u8>>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let entry_res: Result<Option<(u64, [u8])>, save.SaveError> =
+            try save.region_read_entry(raw, idx, i)
+        let (key, val_slice) = match entry_res {
+            .Ok { value } => match value {
+                .Some(pair) => pair,
+                .None => return false,
+            },
+            .Err { error } => {
+                let _e = error
+                return false
+            },
+        }
+        let copied_buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(val_slice.len())
+        if val_slice.len() > 0u64 {
+            copied_buf.push_bytes(val_slice)
+        }
+        next.insert(key, std.bytes.Bytes.into_vec(move copied_buf))
+        i += 1u64
+    }
+    bucket = move next
+    true
 }
 
 priv fn wsave_decode_region_into(
     move payload: Vec<u8>,
     mut bucket: Map<u64, Vec<u8>>,
 ) -> bool {
-    let store_res: Result<save.RegionStore, save.SaveError> = try save.RegionStore.from_bytes(move payload)
-    let store: save.RegionStore = match store_res {
-        .Ok { value } => move value,
-        .Err { error } => {
-            let _e = error
-            return false
-        },
-    }
-    let ver_res: Result<(), save.SaveError> = try save.RegionStore.verify_all(store)
-    let ver_ok: bool = ver_res.is_ok()
-    if !ver_ok {
-        return false
-    }
-    let raw: [u8] = save.RegionStore.as_bytes(store)
-    let count: u64 = save.RegionStore.count(store).to_u64()
-    if raw.len() < save.REGION_HEADER_BYTES + count * 8u64 {
-        return false
-    }
-    let next: Map<u64, Vec<u8>> = Map.with_capacity<u64, Vec<u8>>(count)
-    let i: u64 = 0u64
-    while i < count {
-        let key: u64 = wire.get_u64_le(raw, save.REGION_HEADER_BYTES + i * 8u64)
-        let .Some(val_slice) = save.RegionStore.get(store, key) else {
-            return false
-        }
-        let copied: Vec<u8> = Vec.with_capacity<u8>(val_slice.len())
-        let bi: u64 = 0u64
-        while bi < val_slice.len() {
-            copied.push(val_slice[bi])
-            bi += 1u64
-        }
-        next.insert(key, move copied)
-        i += 1u64
-    }
-    bucket = move next
-    true
+    wsave_decode_region_slice_into(payload.view_of(), mut bucket)
 }
 
 priv fn wsave_try_apply_candidate(
@@ -1490,19 +1499,19 @@ priv fn wsave_try_apply_candidate(
     if raw.len() == 0u64 {
         return false
     }
-    let dec_res: Result<save.WorldSaveEnvelope, save.SaveError> = try save.decode_world_save_envelope(
+    let dec_res: Result<save.WorldSaveFrame, save.SaveError> = try save.decode_world_save_frame(
         raw,
         mod_id,
         WORLD_SAVE_MAX_BYTES,
     )
-    let env: save.WorldSaveEnvelope = match dec_res {
+    let frame: save.WorldSaveFrame = match dec_res {
         .Ok { value } => move value,
         .Err { error } => {
             let _e = error
             return false
         },
     }
-    wsave_decode_region_into(move env.payload, mut bucket)
+    wsave_decode_region_slice_into(save.WorldSaveFrame.payload_view(frame), mut bucket)
 }
 
 priv fn wsave_install_loaded_slot(
