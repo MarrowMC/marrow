@@ -230,7 +230,6 @@ pub const FIREWORK_BURST_HDR_BYTES: u64 = 36u64
 pub const FIREWORK_BURST_MAX_REQ_BYTES: u64 = FIREWORK_BURST_HDR_BYTES + FIREWORK_BURST_SNBT_MAX_BYTES
 
 /// Recorded `WorldWrite.firework_burst` call in `SimHost`.
-@derive(Eq)
 pub struct SimFireworkBurst {
     /// Target dimension ID.
     pub dim: i32
