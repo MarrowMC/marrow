@@ -682,3 +682,82 @@ test "issue_1252_world_spawn_codec_and_simhost_parity" {
         assert WorldRead.world_spawn() is .None
     }
 }
+
+test "issue_1695_chunk_biomes_and_dim_worldgen_codec_and_sim_host" {
+    assert CHUNK_STAGE_NOISE == 3u8
+    assert CHUNK_STAGE_SURFACE == 4u8
+    assert CHUNK_STAGE_CARVE == 5u8
+
+    let plains: u64 = std.hash.xxh64("minecraft:plains", 0u64)
+    let desert: u64 = std.hash.xxh64("minecraft:desert", 0u64)
+    let pal: [u64; 2] = [plains, desert]
+    let idxs: [u8; 64] = [CHUNK_BIOME_UNCHANGED; 64]
+    idxs[0u64] = 0u8
+    idxs[63u64] = 1u8
+    let req: [u8; 596] = [0u8; 596]
+    let n: u64 = encode_write_chunk_biomes_req(mut req, 0i32, 1i32, -2i32, 4i32, pal, idxs)
+    assert n == 20u64 + 16u64 + 64u64
+    // Zero hash, OOB index, wrong indices len rejected.
+    let bad_pal: [u64; 1] = [0u64]
+    assert encode_write_chunk_biomes_req(mut req, 0i32, 0i32, 0i32, 0i32, bad_pal, idxs) == 0u64
+    let bad_idxs: [u8; 64] = [2u8; 64]
+    assert encode_write_chunk_biomes_req(mut req, 0i32, 0i32, 0i32, 0i32, pal, bad_idxs) == 0u64
+    let short_idxs: [u8; 63] = [0u8; 63]
+    assert encode_write_chunk_biomes_req(mut req, 0i32, 0i32, 0i32, 0i32, pal, short_idxs) == 0u64
+
+    // DimensionWorldgenInfo round-trip.
+    let info: DimensionWorldgenInfo = DimensionWorldgenInfo {
+        seed: 0xDEAD_BEEF_CAFE_BABEu64,
+        min_y: -64i32,
+        height: 384i32,
+        sea_level: 63i32,
+        default_fluid_state: 34u32,
+        flags: DIM_WG_FLAG_NOISE_BASED | DIM_WG_FLAG_AQUIFERS,
+        settings_id_hash: std.hash.xxh64("minecraft:overworld", 0u64),
+    }
+    let ir: [u8; 37] = [0u8; 37]
+    assert encode_dim_worldgen_info_resp(mut ir, .Some(info))
+    assert decode_dim_worldgen_info_resp(ir) == .Some(info)
+    assert encode_dim_worldgen_info_resp(mut ir, .None)
+    assert decode_dim_worldgen_info_resp(ir).is_none()
+
+    // DimensionWorldgenJson request validation.
+    let jr: [u8; 16] = [0u8; 16]
+    assert encode_dim_worldgen_json_req(mut jr, 0i32, DIM_WG_JSON_MATERIAL_RULE, 10u32, 4088u32)
+    assert !encode_dim_worldgen_json_req(mut jr, 0i32, 3u8, 0u32, 0u32)
+    assert !encode_dim_worldgen_json_req(mut jr, 0i32, 0u8, 0u32, 4089u32)
+
+    // SimHost parity for write_chunk_biomes + dimension_worldgen_info + dimension_worldgen_json.
+    let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move sh)
+    sim_set_registry_ids(sh, std.hash.xxh64("minecraft:worldgen/biome", 0u64), ["minecraft:plains", "minecraft:desert"])
+    sim_set_dimension_worldgen_info(sh, 0i32, info)
+    let sample_json: str = "{\"sea_level\":63,\"noise\":{\"min_y\":-64,\"height\":384}}"
+    assert sim_set_dimension_worldgen_json(sh, 0i32, DIM_WG_JSON_NOISE_SETTINGS, sample_json)
+    assert !sim_set_dimension_worldgen_json(sh, 0i32, 9u8, "{}")
+
+    provide { SimHost(sh) } {
+        assert Data.dimension_worldgen_info(0i32) == .Some(info)
+        assert Data.dimension_worldgen_info(99i32).is_none()
+        let probe: [u8; 0] = []
+        let total: i64 = Data.dimension_worldgen_json(0i32, DIM_WG_JSON_NOISE_SETTINGS, 0u32, mut probe)
+        assert total == sample_json.len().to_i64()
+        assert Data.dimension_worldgen_json(0i32, DIM_WG_JSON_BIOME_SOURCE, 0u32, mut probe) == -1i64
+        let slice_buf: [u8; 10] = [0u8; 10]
+        assert Data.dimension_worldgen_json(0i32, DIM_WG_JSON_NOISE_SETTINGS, 2u32, mut slice_buf) == total
+        assert (std.text.from_utf8_slice(slice_buf) ?? "") == "sea_level\""
+
+        assert WorldWrite.write_chunk_biomes(0i32, 0i32, 0i32, 4i32, pal, idxs)
+        // Quart 0 -> (0..3, 64..67, 0..3) = plains (0); quart 63 -> (12..15, 76..79, 12..15) = desert (1).
+        assert WorldRead.biome_at(0i32, 0i32, 64i32, 0i32) == 0u32
+        assert WorldRead.biome_at(0i32, 12i32, 76i32, 12i32) == 1u32
+        assert WorldRead.biome_at(0i32, 15i32, 79i32, 15i32) == 1u32
+        // Unknown biome hash fails closed.
+        let unk: [u64; 1] = [std.hash.xxh64("minecraft:does_not_exist", 0u64)]
+        assert !WorldWrite.write_chunk_biomes(0i32, 0i32, 0i32, 4i32, unk, [0u8; 64])
+    }
+    sim_clear_dimension_worldgen(sh)
+    provide { SimHost(sh) } {
+        assert Data.dimension_worldgen_info(0i32).is_none()
+    }
+}

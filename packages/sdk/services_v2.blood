@@ -8958,14 +8958,25 @@ pub shareable service WorldWrite {
     /// Marks snapshot indices (from `explosion_targets`) for removal from the active `.ExplosionDetonate`
     /// explosion without shifting indices for subsequent calls or mods. Server-only.
     fn explosion_remove(kind: u8, indices: [u32]) -> bool
-    /// Batch-writes one `16x16x16` `LevelChunkSection` at `(dim, cx, sec_y, cz)` during `HOOK_CHUNK_GEN` or
-    /// `HOOK_CHUNK_DECORATE` without emitting `block_change_ring` records. `indices` must contain exactly
+    /// Batch-writes one `16x16x16` `LevelChunkSection` at `(dim, cx, sec_y, cz)` during `HOOK_CHUNK_NOISE`,
+    /// `HOOK_CHUNK_SURFACE`, `HOOK_CHUNK_CARVE`, `HOOK_CHUNK_DECORATE`, or `HOOK_CHUNK_GEN` (center
+    /// `ProtoChunk` only during `NOISE`/`SURFACE`/`CARVE`) without emitting `block_change_ring` records. `indices` must contain exactly
     /// `4096` entries in `y * 256 + z * 16 + x` order (`CHUNK_SECTION_UNCHANGED = 0xFFFF` leaves the cell
     /// untouched); `palette` holds up to `4096` block-state IDs. Updates `BlockEntity` entries only for changed
     /// `EntityBlock` states, primes heightmaps once per modified chunk at stage end (or immediately with
     /// `SEC_FLAG_PRIME_HEIGHTMAPS_NOW`), and syncs `PoiManager.checkConsistencyWithBlocks` on the server thread
     /// when `SEC_FLAG_SYNC_POI` is set. Server-only.
     fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool
+    /// Batch-writes `4x4x4 = 64` quart biomes into one `LevelChunkSection` at `(dim, cx, sec_y, cz)`
+    /// during `HOOK_CHUNK_NOISE`, `HOOK_CHUNK_SURFACE`, `HOOK_CHUNK_CARVE`, `HOOK_CHUNK_DECORATE`, or
+    /// `HOOK_CHUNK_GEN` (center `ProtoChunk` only during `NOISE`/`SURFACE`/`CARVE`). `palette` holds
+    /// up to `64` non-zero biome ID hashes (`std.hash.xxh64("ns:path", 0u64)`), resolved upfront so
+    /// unknown or unbound biomes fail closed with no partial writes. `indices` must have exact length
+    /// `64` in `qy * 16 + qz * 4 + qx` order (`CHUNK_BIOME_UNCHANGED = 0xFF` leaves that quart cell
+    /// untouched). On `26.4.1`, each quart expands to its `4x4x4` block cube in the section's
+    /// `16x16x16` per-block biome container and updates `ProtoChunk.getNoiseBiomeChunk()` when present.
+    /// Server-only.
+    fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool
     /// Sets the spawned `EntityType` on a `SpawnerBlockEntity` at `(dim, x, y, z)` without requiring `.Admin`
     /// (accepts no arbitrary NBT). Validates `entity_type_id` against `BuiltInRegistries.ENTITY_TYPE`, requires
     /// `EntityType.canSummon()`, and rejects `player` and `command_block_minecart`. Safe inside
@@ -9254,6 +9265,26 @@ pub shareable service Data {
     /// configure overrides with `sim_set_entity_attr_default` and reset with
     /// `sim_clear_entity_attr_defaults`. Common.
     fn entity_attr_default(type_hash: u64, attr_hash: u64) -> Option<f64>
+    /// Returns a read-only summary of dimension `dim`'s live `ChunkGenerator` / `NoiseGeneratorSettings`
+    /// (`seed`, `min_y`, `height`, `sea_level`, `default_fluid_state`, `DIM_WG_FLAG_*`, and
+    /// `settings_id_hash`). Server-only: safe in `on_world_load`, server hooks, and staged chunk-gen
+    /// worker hooks (`NOISE`/`SURFACE`/`CARVE`/`DECORATE`); returns `SVC_ERR_DENIED` on client-only hooks
+    /// and `remote_session` so the server seed never leaks to remote clients. Returns `.None` for
+    /// unknown dimensions or unavailable/stopping servers. Resolve block-state IDs with
+    /// `WorldRead.block_state_id` and biome IDs with `Data.registry_ids` (or `xxh64("ns:path", 0)` for
+    /// `WorldWrite.write_chunk_biomes`). Configure in `SimHost` via `sim_set_dimension_worldgen_info`.
+    fn dimension_worldgen_info(dim: i32) -> Option<DimensionWorldgenInfo>
+    /// Probe-then-read UTF-8 JSON export of dimension `dim`'s live worldgen descriptor encoded with
+    /// `RegistryOps.create(JsonOps.INSTANCE, registryAccess)` (capped at `DIM_WG_JSON_MAX_TOTAL_BYTES` =
+    /// 4 MiB, cached per `(ServerLevel, dim, kind)` until server stop). `kind` selects
+    /// `DIM_WG_JSON_NOISE_SETTINGS` (`0`, `NoiseGeneratorSettings.DIRECT_CODEC`),
+    /// `DIM_WG_JSON_BIOME_SOURCE` (`1`, `BiomeSource.CODEC`), or `DIM_WG_JSON_MATERIAL_RULE` (`2`,
+    /// resolved `MaterialRule.DIRECT_CODEC`). Copies up to `min(out.len(), max(0, total - offset))`
+    /// bytes into `out` (pass an empty `out` at `offset = 0` to probe) and returns the total UTF-8 byte
+    /// length, or `-1` on unknown dimension, invalid `kind`, non-noise generator for kinds `0`/`2`,
+    /// encode error, or oversized output. Server-only (`SVC_ERR_DENIED` on client-only hooks and
+    /// `remote_session`). Configure in `SimHost` via `sim_set_dimension_worldgen_json`.
+    fn dimension_worldgen_json(dim: i32, kind: u8, offset: u32, mut out: [u8]) -> i64
     /// Returns the 24-bit `0x00RRGGBB` tint color for `fluid_hash` from mounted `MCNT` `TBL_FLUID` or vanilla water (`0x3F76E4`) / lava (`0xFFFFFF`).
     fn fluid_tint(fluid_hash: u64) -> Option<u32>
     /// Returns `FluidInfo` (source block state, bucket, fill/empty/vaporize sounds, density, viscosity,

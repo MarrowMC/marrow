@@ -42,6 +42,19 @@ priv const RT_SET_SIGN_TEXT_APPLIED: u8 = 1u8
 /// `SYNC_OP_SET_SIGN_TEXT` reply status: validated against a pending sign `set_block`; enqueue `RT_PLAYER_OP_SET_SIGN_TEXT`.
 priv const RT_SET_SIGN_TEXT_QUEUE: u8 = 2u8
 
+/// Host sync opcode: batched `4x4x4` quart-biome write during staged chunk-gen / `HOOK_CHUNK_GEN`.
+pub const SYNC_OP_WRITE_CHUNK_BIOMES: u32 = 714u32
+/// Host sync opcode: read-only server dimension worldgen summary.
+pub const SYNC_OP_DIM_WORLDGEN_INFO: u32 = 715u32
+/// Host sync opcode: read-only bounded/chunked server dimension worldgen JSON export.
+pub const SYNC_OP_DIM_WORLDGEN_JSON: u32 = 716u32
+
+/// Hook ID (`28`) of `HOOK_CHUNK_NOISE`.
+priv const RT_HOOK_ID_CHUNK_NOISE: u16 = 28u16
+/// Hook ID (`29`) of `HOOK_CHUNK_SURFACE`.
+priv const RT_HOOK_ID_CHUNK_SURFACE: u16 = 29u16
+/// Hook ID (`30`) of `HOOK_CHUNK_CARVE`.
+priv const RT_HOOK_ID_CHUNK_CARVE: u16 = 30u16
 /// Hook ID (`31`) of `HOOK_CHUNK_DECORATE`.
 priv const RT_HOOK_ID_CHUNK_DECORATE: u16 = 31u16
 /// Hook ID (`10`) of `HOOK_CHUNK_GEN`.
@@ -62,6 +75,7 @@ pub fn rt_is_wr_worldgen_op(op: u32) -> bool {
 @budget(max_heap_allocs: 0)
 pub fn rt_is_ww_worldgen_op(op: u32) -> bool {
     op == marrow.OP_WW_WRITE_CHUNK_SECTIONS
+        || op == marrow.OP_WW_WRITE_CHUNK_BIOMES
         || op == marrow.OP_WW_SET_SPAWNER_ENTITY
         || op == marrow.OP_WW_SET_WORLD_SPAWN
         || op == marrow.OP_WW_SET_BIOME
@@ -69,16 +83,24 @@ pub fn rt_is_ww_worldgen_op(op: u32) -> bool {
 }
 
 @budget(max_heap_allocs: 0)
+priv fn rt_is_staged_chunk_hook_id(hid: u16) -> bool {
+    hid == RT_HOOK_ID_CHUNK_NOISE
+        || hid == RT_HOOK_ID_CHUNK_SURFACE
+        || hid == RT_HOOK_ID_CHUNK_CARVE
+        || hid == RT_HOOK_ID_CHUNK_DECORATE
+}
+
+@budget(max_heap_allocs: 0)
 priv fn rt_in_chunk_decorate_live(b: HostBridge) -> bool {
     b.is_server_hook
-        && b.current_event.hook_id == RT_HOOK_ID_CHUNK_DECORATE
+        && rt_is_staged_chunk_hook_id(b.current_event.hook_id)
         && b.host_sync_call_fn != 0u64
         && rt_bridge_uses_live_world(b)
 }
 
 @budget(max_heap_allocs: 0)
 priv fn rt_in_chunk_gen_or_decorate(b: HostBridge) -> bool {
-    b.current_event.hook_id == RT_HOOK_ID_CHUNK_GEN || b.current_event.hook_id == RT_HOOK_ID_CHUNK_DECORATE
+    b.current_event.hook_id == RT_HOOK_ID_CHUNK_GEN || rt_is_staged_chunk_hook_id(b.current_event.hook_id)
 }
 
 /// Reads one block state from the active `HOOK_CHUNK_DECORATE` `WorldGenRegion` (or `BLOCK_UNLOADED`).
@@ -690,6 +712,59 @@ pub fn rt_dispatch_ww_worldgen_raw(
         return abi_vtable.SVC_ERR_DENIED
     }
     if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if op == marrow.OP_WW_WRITE_CHUNK_BIOMES {
+        let il: u64 = in_len.to_u64()
+        let min_len: u64 = marrow.WRITE_CHUNK_BIOMES_HDR_BYTES + marrow.CHUNK_BIOME_QUART_VOL
+        if il < min_len || il > marrow.WRITE_CHUNK_BIOMES_MAX_REQ_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let raw: [u8; 596] = [0u8; 596]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw[0u64..il])
+        let plen: u64 = wire.get_u32_le(raw, 16u64).to_u64()
+        if plen > marrow.CHUNK_BIOME_MAX_PALETTE || min_len + plen * 8u64 != il {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let idx_base: u64 = marrow.WRITE_CHUNK_BIOMES_HDR_BYTES + plen * 8u64
+        let p: u64 = 0u64
+        while p < plen {
+            if wire.get_u64_le(raw, marrow.WRITE_CHUNK_BIOMES_HDR_BYTES + p * 8u64) == 0u64 {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            p += 1u64
+        }
+        let i: u64 = 0u64
+        while i < marrow.CHUNK_BIOME_QUART_VOL {
+            let idx: u8 = raw[idx_base + i]
+            if idx != marrow.CHUNK_BIOME_UNCHANGED && idx.to_u64() >= plen {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            i += 1u64
+        }
+        if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+            return svc_reply_u8(out_ptr, out_cap, 0u8)
+        }
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            if !rt_in_chunk_gen_or_decorate(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn == 0u64 {
+                return svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+            let out: [u8; 1] = [0u8; 1]
+            let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WRITE_CHUNK_BIOMES, raw[0u64..il], mut out)
+            return svc_reply_u8(out_ptr, out_cap, if rc == 1i32 && out[0u64] == 1u8 { 1u8 } else { 0u8 })
+        }
+        let pal: [u64; 64] = [0u64; 64]
+        p = 0u64
+        while p < plen {
+            pal[p] = wire.get_u64_le(raw, marrow.WRITE_CHUNK_BIOMES_HDR_BYTES + p * 8u64)
+            p += 1u64
+        }
+        let ok: bool = marrow.sim_write_chunk_biomes_locked(
+            mut b_sl[0u64].sim,
+            wire.get_i32_le(raw, 0u64), wire.get_i32_le(raw, 4u64),
+            wire.get_i32_le(raw, 8u64), wire.get_i32_le(raw, 12u64),
+            pal[0u64..plen], raw[idx_base..(idx_base + marrow.CHUNK_BIOME_QUART_VOL)])
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
     if op == marrow.OP_WW_WRITE_CHUNK_SECTIONS {
         let il: u64 = in_len.to_u64()
         let min_len: u64 = marrow.WRITE_CHUNK_SECTION_HDR_BYTES + marrow.WRITE_CHUNK_SECTION_INDICES_BYTES
@@ -842,4 +917,133 @@ pub fn rt_dispatch_ww_worldgen_raw(
         wire.get_i32_le(req, 8u64), wire.get_i32_le(req, 12u64),
         yaw, pitch)
     svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+}
+
+/// Runtime implementation of `WorldWrite.write_chunk_biomes`.
+pub fn rtw_write_chunk_biomes(
+    mut b: HostBridge,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    palette: [u64],
+    indices: [u8],
+) -> bool needs { sys.SysC } {
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    let req: [u8; 596] = [0u8; 596]
+    let n: u64 = marrow.encode_write_chunk_biomes_req(mut req, dim, cx, cz, sec_y, palette, indices)
+    if n == 0u64 { return false }
+    if rt_bridge_uses_live_world(b) {
+        if !b.is_server_hook || !rt_in_chunk_gen_or_decorate(b) || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let out: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_WRITE_CHUNK_BIOMES, req[0u64..n], mut out)
+        return rc == 1i32 && out[0u64] == 1u8
+    }
+    marrow.sim_write_chunk_biomes_locked(mut b.sim, dim, cx, cz, sec_y, palette, indices)
+}
+
+/// Returns `true` when `op` is a server-only `Data` dimension-worldgen opcode.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_data_worldgen_op(op: u32) -> bool {
+    op == marrow.OP_DATA_DIMENSION_WORLDGEN_INFO || op == marrow.OP_DATA_DIMENSION_WORLDGEN_JSON
+}
+
+/// Raw-pointer dispatcher for `OP_DATA_DIMENSION_WORLDGEN_INFO` and `OP_DATA_DIMENSION_WORLDGEN_JSON`.
+/// Strictly server-only: denies `remote_session` and client-only hooks on a live bridge so the server
+/// seed and worldgen descriptor never leak to remote clients.
+pub fn rt_dispatch_data_worldgen_raw(
+    bh: u64,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].mod_cfg.remote_session || (rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook) {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if op == marrow.OP_DATA_DIMENSION_WORLDGEN_INFO {
+        if out_cap < marrow.DIM_WG_INFO_RESP_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len.to_u64() != marrow.DIM_WG_INFO_REQ_BYTES || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let req: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let resp: [u8; 37] = [0u8; 37]
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            if b_sl[0u64].host_sync_call_fn != 0u64 {
+                let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_DIM_WORLDGEN_INFO, req, mut resp)
+                if rc != 37i32 || resp[0u64] > 1u8 {
+                    let _ = marrow.encode_dim_worldgen_info_resp(mut resp, .None)
+                }
+            }
+            return svc_reply_bytes(out_ptr, out_cap, resp)
+        }
+        let dim: i32 = wire.get_i32_le(req, 0u64)
+        let info: Option<marrow.DimensionWorldgenInfo> = marrow.sim_dim_worldgen_info_locked(b_sl[0u64].sim, dim)
+        let _ = marrow.encode_dim_worldgen_info_resp(mut resp, info)
+        return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
+    if op == marrow.OP_DATA_DIMENSION_WORLDGEN_JSON {
+        if out_cap < marrow.DIM_WG_JSON_RESP_HDR_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len.to_u64() != marrow.DIM_WG_JSON_REQ_BYTES || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let req: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let dim: i32 = wire.get_i32_le(req, 0u64)
+        let kind: u8 = req[4u64]
+        let offset: u32 = wire.get_u32_le(req, 8u64)
+        let want: u32 = wire.get_u32_le(req, 12u64)
+        if kind > marrow.DIM_WG_JSON_KIND_MAX || want.to_u64() > marrow.DIM_WG_JSON_MAX_CHUNK_BYTES {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let avail_out: u64 = out_cap.to_u64() - marrow.DIM_WG_JSON_RESP_HDR_BYTES
+        let eff_want: u64 = if want.to_u64() < avail_out { want.to_u64() } else { avail_out }
+        let resp: [u8; 4096] = [0u8; 4096]
+        wire.put_i32_le(mut resp, 0u64, -1i32)
+        wire.put_u32_le(mut resp, 4u64, 0u32)
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            if b_sl[0u64].host_sync_call_fn == 0u64 {
+                return svc_reply_bytes(out_ptr, out_cap, resp[0u64..8u64])
+            }
+            wire.put_u32_le(mut req, 12u64, eff_want.to_u32())
+            let ask_cap: u64 = 8u64 + eff_want
+            let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_DIM_WORLDGEN_JSON, req, mut resp[0u64..ask_cap])
+            if rc < 8i32 || rc.to_u64() > ask_cap {
+                wire.put_i32_le(mut resp, 0u64, -1i32)
+                wire.put_u32_le(mut resp, 4u64, 0u32)
+                return svc_reply_bytes(out_ptr, out_cap, resp[0u64..8u64])
+            }
+            let copied: u64 = wire.get_u32_le(resp, 4u64).to_u64()
+            if 8u64 + copied != rc.to_u64() {
+                wire.put_i32_le(mut resp, 0u64, -1i32)
+                wire.put_u32_le(mut resp, 4u64, 0u32)
+                return svc_reply_bytes(out_ptr, out_cap, resp[0u64..8u64])
+            }
+            return svc_reply_bytes(out_ptr, out_cap, resp[0u64..(8u64 + copied)])
+        }
+        let total: i64 = marrow.sim_dim_worldgen_json_locked(
+            b_sl[0u64].sim, dim, kind, offset, mut resp[8u64..(8u64 + eff_want)])
+        if total < 0i64 || total > marrow.DIM_WG_JSON_MAX_TOTAL_BYTES.to_i64() {
+            return svc_reply_bytes(out_ptr, out_cap, resp[0u64..8u64])
+        }
+        let tu: u64 = total.to_u64()
+        let off: u64 = offset.to_u64()
+        let rem: u64 = if off < tu { tu - off } else { 0u64 }
+        let copied: u64 = if rem < eff_want { rem } else { eff_want }
+        wire.put_i32_le(mut resp, 0u64, total.to_i32())
+        wire.put_u32_le(mut resp, 4u64, copied.to_u32())
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..(8u64 + copied)])
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
 }

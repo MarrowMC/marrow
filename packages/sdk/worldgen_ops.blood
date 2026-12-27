@@ -16,6 +16,12 @@ pub const CHUNK_STAGE_FULL: u8 = 0u8
 pub const CHUNK_STAGE_RAW_GEN: u8 = 1u8
 /// Chunk-generation stage for `HOOK_CHUNK_DECORATE` at the tail of `ChunkGenerator.applyBiomeDecoration` (`TOP_LAYER_MODIFICATION`).
 pub const CHUNK_STAGE_TOP_LAYER: u8 = 2u8
+/// Chunk-generation stage for `HOOK_CHUNK_NOISE` (before `ChunkGenerator.buildTerrain`; `Core.cancel_event()` skips vanilla's fused `26.4.1` `buildTerrain` pass).
+pub const CHUNK_STAGE_NOISE: u8 = 3u8
+/// Chunk-generation stage for `HOOK_CHUNK_SURFACE` (after `HOOK_CHUNK_NOISE` / vanilla `buildTerrain`, before `HOOK_CHUNK_CARVE` and `primeHeightmaps`).
+pub const CHUNK_STAGE_SURFACE: u8 = 4u8
+/// Chunk-generation stage for `HOOK_CHUNK_CARVE` (after `HOOK_CHUNK_SURFACE`, before `primeHeightmaps` and `FEATURES`).
+pub const CHUNK_STAGE_CARVE: u8 = 5u8
 /// Bitmask extracting `CHUNK_STAGE_*` from `EventContext.flags` during `HOOK_CHUNK_GEN` / `HOOK_CHUNK_DECORATE`.
 pub const CHUNK_STAGE_MASK: u32 = 0xFFu32
 
@@ -757,6 +763,12 @@ pub struct SimWorldGenState {
     pub sections_written: u64
     /// Total `write_chunk_sections` calls with `SEC_FLAG_PRIME_HEIGHTMAPS_NOW`.
     pub heightmaps_primed_now: u64
+    /// Total `write_chunk_biomes` calls accepted.
+    pub biome_sections_written: u64
+    /// Configured `Data.dimension_worldgen_info` entries.
+    pub dim_infos: Vec<SimDimWorldgenInfoEntry>
+    /// Configured `Data.dimension_worldgen_json` entries.
+    pub dim_jsons: Vec<SimDimWorldgenJsonEntry>
 }
 
 /// Creates an empty `SimWorldGenState` (default `sea_level = 63`, `height = 64`).
@@ -772,6 +784,9 @@ pub fn sim_worldgen_state_new() -> SimWorldGenState {
         poi_synced: Vec.new<SimSectionKey>(),
         sections_written: 0u64,
         heightmaps_primed_now: 0u64,
+        biome_sections_written: 0u64,
+        dim_infos: Vec.new<SimDimWorldgenInfoEntry>(),
+        dim_jsons: Vec.new<SimDimWorldgenJsonEntry>(),
     }
 }
 
@@ -1348,4 +1363,338 @@ pub fn sim_set_sign_text_locked(
         st.signs.push(move entry)
     }
     true
+}
+
+/// Number of `4x4x4` quart-biome cells in one `16x16x16` chunk section (`qy * 16 + qz * 4 + qx`).
+pub const CHUNK_BIOME_QUART_VOL: u64 = 64u64
+/// Sentinel palette index in `WorldWrite.write_chunk_biomes` leaving that `4x4x4` quart cell untouched.
+pub const CHUNK_BIOME_UNCHANGED: u8 = 0xFFu8
+/// Maximum biome-hash palette entries accepted by `WorldWrite.write_chunk_biomes`.
+pub const CHUNK_BIOME_MAX_PALETTE: u64 = 64u64
+/// Header byte size for `WorldWrite.write_chunk_biomes` (`dim, cx, cz, sec_y, pal_len`).
+pub const WRITE_CHUNK_BIOMES_HDR_BYTES: u64 = 20u64
+/// Maximum wire request byte size for `WorldWrite.write_chunk_biomes` (`20 + 64 * 8 + 64 = 596`).
+pub const WRITE_CHUNK_BIOMES_MAX_REQ_BYTES: u64 = 596u64
+
+/// Request byte size for `Data.dimension_worldgen_info` (`dim: i32`).
+pub const DIM_WG_INFO_REQ_BYTES: u64 = 4u64
+/// Response byte size for `Data.dimension_worldgen_info` (`found: u8` + 36-byte payload).
+pub const DIM_WG_INFO_RESP_BYTES: u64 = 37u64
+/// `DimensionWorldgenInfo.flags` bit: dimension uses `NoiseBasedChunkGenerator`.
+pub const DIM_WG_FLAG_NOISE_BASED: u32 = 1u32 << 0u32
+/// `DimensionWorldgenInfo.flags` bit: `NoiseGeneratorSettings.aquifers()` is present.
+pub const DIM_WG_FLAG_AQUIFERS: u32 = 1u32 << 1u32
+/// `DimensionWorldgenInfo.flags` bit: `NoiseGeneratorSettings.useLegacyRandomSource()` is true.
+pub const DIM_WG_FLAG_LEGACY_RANDOM: u32 = 1u32 << 2u32
+/// `DimensionWorldgenInfo.flags` bit: `NoiseGeneratorSettings.disableMobGeneration()` is true.
+pub const DIM_WG_FLAG_DISABLE_MOB_GEN: u32 = 1u32 << 3u32
+/// Bitmask of all valid `DIM_WG_FLAG_*` bits.
+pub const DIM_WG_FLAGS_MASK: u32 = DIM_WG_FLAG_NOISE_BASED | DIM_WG_FLAG_AQUIFERS | DIM_WG_FLAG_LEGACY_RANDOM | DIM_WG_FLAG_DISABLE_MOB_GEN
+
+/// `Data.dimension_worldgen_json` kind: `NoiseGeneratorSettings.DIRECT_CODEC` (noise-based dimensions only).
+pub const DIM_WG_JSON_NOISE_SETTINGS: u8 = 0u8
+/// `Data.dimension_worldgen_json` kind: `BiomeSource.CODEC` (any generator with a `BiomeSource`).
+pub const DIM_WG_JSON_BIOME_SOURCE: u8 = 1u8
+/// `Data.dimension_worldgen_json` kind: resolved `MaterialRule.DIRECT_CODEC` (noise-based dimensions only).
+pub const DIM_WG_JSON_MATERIAL_RULE: u8 = 2u8
+/// Highest valid `DIM_WG_JSON_*` kind ordinal.
+pub const DIM_WG_JSON_KIND_MAX: u8 = 2u8
+/// Request byte size for `Data.dimension_worldgen_json` (`dim:i32@0, kind:u8@4, pad[3], offset:u32@8, want:u32@12`).
+pub const DIM_WG_JSON_REQ_BYTES: u64 = 16u64
+/// Response header byte size for `Data.dimension_worldgen_json` (`total_len:i32@0, copied:u32@4`).
+pub const DIM_WG_JSON_RESP_HDR_BYTES: u64 = 8u64
+/// Maximum payload bytes returned in one wire chunk of `Data.dimension_worldgen_json` (`8 + 4088 = 4096`).
+pub const DIM_WG_JSON_MAX_CHUNK_BYTES: u64 = 4088u64
+/// Maximum total encoded UTF-8 JSON size exported by `Data.dimension_worldgen_json` (4 MiB).
+pub const DIM_WG_JSON_MAX_TOTAL_BYTES: u64 = 4_194_304u64
+
+/// Read-only summary of a server dimension's live `ChunkGenerator` / `NoiseGeneratorSettings` on `26.4.1`.
+/// Note: Minecraft `26.4.1` removed `defaultBlock`, `surfaceRule`, and `oreVeinsEnabled` from
+/// `NoiseGeneratorSettings` in favor of `materialRule` (read via `Data.dimension_worldgen_json` with
+/// `DIM_WG_JSON_MATERIAL_RULE`).
+@derive(Copy, Eq)
+pub struct DimensionWorldgenInfo {
+    /// Raw 64-bit server world seed (`ServerLevel.getSeed()`).
+    pub seed: u64
+    /// Generator minimum Y (`NoiseSettings.minY()` when noise-based, else `ChunkGenerator.getMinY()`).
+    pub min_y: i32
+    /// Generator vertical height in blocks (`NoiseSettings.height()` when noise-based, else `getGenDepth()`).
+    pub height: i32
+    /// Generator sea level (`NoiseGeneratorSettings.seaLevel()` when noise-based, else `getSeaLevel()`).
+    pub sea_level: i32
+    /// Runtime `Block.getId(settings.defaultFluid())` when noise-based, else `0`.
+    pub default_fluid_state: u32
+    /// Bitmask of `DIM_WG_FLAG_*` flags.
+    pub flags: u32
+    /// `xxh64("ns:path", 0)` of the `NoiseGeneratorSettings` registry key (e.g. `minecraft:overworld`), or `0`.
+    pub settings_id_hash: u64
+}
+
+/// Configured `SimHost` entry for `Data.dimension_worldgen_info`.
+@derive(Copy, Eq)
+pub struct SimDimWorldgenInfoEntry {
+    /// Dimension ID.
+    pub dim: i32
+    /// Configured worldgen info.
+    pub info: DimensionWorldgenInfo
+}
+
+/// Configured `SimHost` entry for `Data.dimension_worldgen_json`.
+pub struct SimDimWorldgenJsonEntry {
+    /// Dimension ID.
+    pub dim: i32
+    /// `DIM_WG_JSON_*` kind ordinal.
+    pub kind: u8
+    /// Encoded UTF-8 JSON bytes.
+    pub utf8: Vec<u8>
+}
+
+/// Encodes a `WorldWrite.write_chunk_biomes` request into `dst`, returning the encoded byte length or `0` on invalid input.
+@budget(max_heap_allocs: 0)
+pub fn encode_write_chunk_biomes_req(
+    mut dst: [u8],
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    palette: [u64],
+    indices: [u8],
+) -> u64 {
+    let plen: u64 = palette.len()
+    if plen > CHUNK_BIOME_MAX_PALETTE || indices.len() != CHUNK_BIOME_QUART_VOL { return 0u64 }
+    let need: u64 = WRITE_CHUNK_BIOMES_HDR_BYTES + plen * 8u64 + CHUNK_BIOME_QUART_VOL
+    if dst.len() < need { return 0u64 }
+    let p: u64 = 0u64
+    while p < plen {
+        if palette[p] == 0u64 { return 0u64 }
+        p += 1u64
+    }
+    let i: u64 = 0u64
+    while i < CHUNK_BIOME_QUART_VOL {
+        let idx: u8 = indices[i]
+        if idx != CHUNK_BIOME_UNCHANGED && idx.to_u64() >= plen { return 0u64 }
+        i += 1u64
+    }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    wire.put_i32_le(mut dst, 4u64, cx)
+    wire.put_i32_le(mut dst, 8u64, cz)
+    wire.put_i32_le(mut dst, 12u64, sec_y)
+    wire.put_u32_le(mut dst, 16u64, plen.to_u32())
+    p = 0u64
+    while p < plen {
+        wire.put_u64_le(mut dst, WRITE_CHUNK_BIOMES_HDR_BYTES + p * 8u64, palette[p])
+        p += 1u64
+    }
+    let idx_base: u64 = WRITE_CHUNK_BIOMES_HDR_BYTES + plen * 8u64
+    i = 0u64
+    while i < CHUNK_BIOME_QUART_VOL {
+        dst[idx_base + i] = indices[i]
+        i += 1u64
+    }
+    need
+}
+
+/// Encodes a 37-byte `Data.dimension_worldgen_info` response into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_dim_worldgen_info_resp(mut dst: [u8], info: Option<DimensionWorldgenInfo>) -> bool {
+    if dst.len() < DIM_WG_INFO_RESP_BYTES { return false }
+    let i: u64 = 0u64
+    while i < DIM_WG_INFO_RESP_BYTES { dst[i] = 0u8; i += 1u64 }
+    if info is .Some(v) {
+        dst[0u64] = 1u8
+        wire.put_u64_le(mut dst, 1u64, v.seed)
+        wire.put_i32_le(mut dst, 9u64, v.min_y)
+        wire.put_i32_le(mut dst, 13u64, v.height)
+        wire.put_i32_le(mut dst, 17u64, v.sea_level)
+        wire.put_u32_le(mut dst, 21u64, v.default_fluid_state)
+        wire.put_u32_le(mut dst, 25u64, v.flags & DIM_WG_FLAGS_MASK)
+        wire.put_u64_le(mut dst, 29u64, v.settings_id_hash)
+    }
+    true
+}
+
+/// Decodes a 37-byte `Data.dimension_worldgen_info` response.
+@budget(max_heap_allocs: 0)
+pub fn decode_dim_worldgen_info_resp(raw: [u8]) -> Option<DimensionWorldgenInfo> {
+    if raw.len() != DIM_WG_INFO_RESP_BYTES || raw[0u64] != 1u8 { return .None }
+    .Some(DimensionWorldgenInfo {
+        seed: wire.get_u64_le(raw, 1u64),
+        min_y: wire.get_i32_le(raw, 9u64),
+        height: wire.get_i32_le(raw, 13u64),
+        sea_level: wire.get_i32_le(raw, 17u64),
+        default_fluid_state: wire.get_u32_le(raw, 21u64),
+        flags: wire.get_u32_le(raw, 25u64) & DIM_WG_FLAGS_MASK,
+        settings_id_hash: wire.get_u64_le(raw, 29u64),
+    })
+}
+
+/// Encodes a 16-byte `Data.dimension_worldgen_json` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_dim_worldgen_json_req(mut dst: [u8], dim: i32, kind: u8, offset: u32, want: u32) -> bool {
+    if dst.len() < DIM_WG_JSON_REQ_BYTES || kind > DIM_WG_JSON_KIND_MAX || want.to_u64() > DIM_WG_JSON_MAX_CHUNK_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    dst[4u64] = kind
+    dst[5u64] = 0u8
+    dst[6u64] = 0u8
+    dst[7u64] = 0u8
+    wire.put_u32_le(mut dst, 8u64, offset)
+    wire.put_u32_le(mut dst, 12u64, want)
+    true
+}
+
+/// Locked `SimState` implementation of `WorldWrite.write_chunk_biomes` (expands each `4x4x4` quart into `26.4.1` per-block biomes).
+pub fn sim_write_chunk_biomes_locked(
+    mut st: SimState,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    sec_y: i32,
+    palette: [u64],
+    indices: [u8],
+) -> bool {
+    let plen: u64 = palette.len()
+    if plen > CHUNK_BIOME_MAX_PALETTE || indices.len() != CHUNK_BIOME_QUART_VOL { return false }
+    let (min_sy, max_sy): (i32, i32) = sim_dim_section_range(st, dim)
+    if sec_y < min_sy || sec_y > max_sy { return false }
+    let raw_ids: [u32; 64] = [0u32; 64]
+    let p: u64 = 0u64
+    while p < plen {
+        if palette[p] == 0u64 { return false }
+        let .Some(rid) = sim_lookup_biome_id_locked(st, palette[p]) else { return false }
+        raw_ids[p] = rid
+        p += 1u64
+    }
+    let i: u64 = 0u64
+    while i < CHUNK_BIOME_QUART_VOL {
+        let idx: u8 = indices[i]
+        if idx != CHUNK_BIOME_UNCHANGED && idx.to_u64() >= plen { return false }
+        i += 1u64
+    }
+    let didx: u64 = ensure_dim_idx(mut st, dim)
+    let bx0: i32 = cx * 16i32
+    let by0: i32 = sec_y * 16i32
+    let bz0: i32 = cz * 16i32
+    i = 0u64
+    while i < CHUNK_BIOME_QUART_VOL {
+        let idx: u8 = indices[i]
+        if idx != CHUNK_BIOME_UNCHANGED {
+            let rid: u32 = raw_ids[idx.to_u64()]
+            let qx: i32 = (i & 3u64).to_i32() * 4i32
+            let qz: i32 = ((i >> 2u64) & 3u64).to_i32() * 4i32
+            let qy: i32 = (i >> 4u64).to_i32() * 4i32
+            let dy: i32 = 0i32
+            while dy < 4i32 {
+                let dz: i32 = 0i32
+                while dz < 4i32 {
+                    let dx: i32 = 0i32
+                    while dx < 4i32 {
+                        let pk: u64 = pack_block_pos(bx0 + qx + dx, by0 + qy + dy, bz0 + qz + dz)
+                        st.dims[didx].biomes.insert(pk, rid)
+                        dx += 1i32
+                    }
+                    dz += 1i32
+                }
+                dy += 1i32
+            }
+        }
+        i += 1u64
+    }
+    st.worldgen.biome_sections_written += 1u64
+    true
+}
+
+/// Locked `SimState` lookup for `Data.dimension_worldgen_info`.
+@budget(max_heap_allocs: 0)
+pub fn sim_dim_worldgen_info_locked(st: SimState, dim: i32) -> Option<DimensionWorldgenInfo> {
+    let i: u64 = 0u64
+    while i < st.worldgen.dim_infos.len() {
+        if st.worldgen.dim_infos[i].dim == dim {
+            return .Some(st.worldgen.dim_infos[i].info)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Locked `SimState` read for `Data.dimension_worldgen_json`; returns total UTF-8 byte length or `-1`.
+@budget(max_heap_allocs: 0)
+pub fn sim_dim_worldgen_json_locked(st: SimState, dim: i32, kind: u8, offset: u32, mut out: [u8]) -> i64 {
+    if kind > DIM_WG_JSON_KIND_MAX { return -1i64 }
+    let i: u64 = 0u64
+    while i < st.worldgen.dim_jsons.len() {
+        if st.worldgen.dim_jsons[i].dim == dim && st.worldgen.dim_jsons[i].kind == kind {
+            let src: [u8] = st.worldgen.dim_jsons[i].utf8.view_of()
+            let total: u64 = src.len()
+            let off: u64 = offset.to_u64()
+            if off < total && out.len() > 0u64 {
+                let avail: u64 = total - off
+                let n: u64 = if avail < out.len() { avail } else { out.len() }
+                let k: u64 = 0u64
+                while k < n {
+                    out[k] = src[off + k]
+                    k += 1u64
+                }
+            }
+            return total.to_i64()
+        }
+        i += 1u64
+    }
+    -1i64
+}
+
+/// Configures a `SimHost` `DimensionWorldgenInfo` entry for `dim`.
+pub fn sim_set_dimension_worldgen_info(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    info: DimensionWorldgenInfo,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        let i: u64 = 0u64
+        while i < st.worldgen.dim_infos.len() {
+            if st.worldgen.dim_infos[i].dim == dim {
+                st.worldgen.dim_infos[i].info = info
+                return ()
+            }
+            i += 1u64
+        }
+        st.worldgen.dim_infos.push(SimDimWorldgenInfoEntry { dim, info })
+        ()
+    })
+}
+
+/// Configures a `SimHost` UTF-8 JSON descriptor for `(dim, kind)` (capped at `DIM_WG_JSON_MAX_TOTAL_BYTES`).
+pub fn sim_set_dimension_worldgen_json(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    kind: u8,
+    json: str,
+) -> bool {
+    let raw: [u8] = json
+    if kind > DIM_WG_JSON_KIND_MAX || raw.len() > DIM_WG_JSON_MAX_TOTAL_BYTES { return false }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let buf: Vec<u8> = Vec.with_capacity<u8>(raw.len())
+        let k: u64 = 0u64
+        while k < raw.len() { buf.push(raw[k]); k += 1u64 }
+        let i: u64 = 0u64
+        while i < st.worldgen.dim_jsons.len() {
+            if st.worldgen.dim_jsons[i].dim == dim && st.worldgen.dim_jsons[i].kind == kind {
+                st.worldgen.dim_jsons[i].utf8 = move buf
+                return true
+            }
+            i += 1u64
+        }
+        st.worldgen.dim_jsons.push(SimDimWorldgenJsonEntry { dim, kind, utf8: move buf })
+        true
+    })
+}
+
+/// Clears all configured `SimHost` dimension worldgen info and JSON entries.
+pub fn sim_clear_dimension_worldgen(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.worldgen.dim_infos.clear()
+        st.worldgen.dim_jsons.clear()
+        ()
+    })
 }

@@ -12631,6 +12631,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_record_crop_op_locked(mut st.crop_query, dim, x, y, z, flags, true)
         })
     }
+    fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool {
+        if palette.len() > CHUNK_BIOME_MAX_PALETTE || indices.len() != CHUNK_BIOME_QUART_VOL { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_write_chunk_biomes_locked(mut st, dim, cx, cz, sec_y, palette, indices)
+        })
+    }
     fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool {
         if (flags & (~SEC_FLAGS_MASK)) != 0u32 || palette.len() > CHUNK_SECTION_MAX_PALETTE || indices.len() != CHUNK_SECTION_VOL {
             return false
@@ -13111,6 +13118,31 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if st.spawn.entity_type_categories is .Some(cats) { sim_stage_bytes(cats.view_of(), cap) } else { SimBytesBuf.Missing }
         })
         sim_finish_bytes_i64(move staged, mut out)
+    }
+    fn dimension_worldgen_info(dim: i32) -> Option<DimensionWorldgenInfo> {
+        std.sync.Shared.with_mutex<SimState, Option<DimensionWorldgenInfo>>(s, |mut st: SimState| -> Option<DimensionWorldgenInfo> {
+            sim_dim_worldgen_info_locked(st, dim)
+        })
+    }
+    fn dimension_worldgen_json(dim: i32, kind: u8, offset: u32, mut out: [u8]) -> i64 {
+        if kind > DIM_WG_JSON_KIND_MAX { return -1i64 }
+        let cap: u64 = out.len()
+        let (total, staged): (i64, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (i64, Vec<u8>)>(s, |mut st: SimState| -> (i64, Vec<u8>) {
+            let probe: [u8; 0] = []
+            let t: i64 = sim_dim_worldgen_json_locked(st, dim, kind, offset, mut probe)
+            if t <= 0i64 || cap == 0u64 || offset.to_u64() >= t.to_u64() {
+                return (t, Vec.new<u8>())
+            }
+            let rem: u64 = t.to_u64() - offset.to_u64()
+            let n: u64 = if rem < cap { rem } else { cap }
+            let tmp: Vec<u8> = Vec.filled<u8>(n, 0u8)
+            let _ = sim_dim_worldgen_json_locked(st, dim, kind, offset, mut tmp.view_of_mut())
+            (t, move tmp)
+        })
+        let sv: [u8] = staged.view_of()
+        let k: u64 = 0u64
+        while k < sv.len() { out[k] = sv[k]; k += 1u64 }
+        total
     }
     fn entity_attr_default(type_hash: u64, attr_hash: u64) -> Option<f64> {
         if type_hash == 0u64 || attr_hash == 0u64 { return .None }

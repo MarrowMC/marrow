@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 933 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 936 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(933u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(936u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 44u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -672,7 +672,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 222u32, name: "OP_WR_ENTITY_RIDING_POSITION", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 223u32, name: "OP_WR_ENTITY_PARTS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 224u32, name: "OP_WR_DIMENSION_FLAGS", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 237u32 })
+    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 238u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 1u32, name: "OP_WW_SET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 2u32, name: "OP_WW_FILL_BOX", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 3u32, name: "OP_WW_SPAWN_ENTITY", wire_rev: 1u32 })
@@ -910,6 +910,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 235u32, name: "OP_WW_SET_MAP_SCAN_FOR", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 236u32, name: "OP_WW_SET_BLOCK_TYPE_INSIDE_EFFECT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 237u32, name: "OP_WW_PLAYER_SET_SPRINT_BLOCKED", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 238u32, name: "OP_WW_WRITE_CHUNK_BIOMES", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 9u32, name: "Save", side: .Common, cap_bit: 1u64 << 9u64, op_count: 6u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 1u32, name: "OP_SAVE_SAVE_BLOB", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 2u32, name: "OP_SAVE_LOAD_BLOB", wire_rev: 1u32 })
@@ -917,7 +918,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 4u32, name: "OP_SAVE_CFG_GET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 5u32, name: "OP_SAVE_CFG_SET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 6u32, name: "OP_SAVE_CFG_FLUSH", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 10u32, name: "Data", side: .Common, cap_bit: 1u64 << 10u64, op_count: 20u32 })
+    svcs.push(SdkServiceSpec { id: 10u32, name: "Data", side: .Common, cap_bit: 1u64 << 10u64, op_count: 22u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 1u32, name: "OP_DATA_TAG_HAS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 2u32, name: "OP_DATA_RECIPE_COUNT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 3u32, name: "OP_DATA_FIND_DEF_ID", wire_rev: 1u32 })
@@ -938,6 +939,8 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 18u32, name: "OP_DATA_FLUID_FLAGS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 19u32, name: "OP_DATA_ENTITY_TYPE_IS_LIVING", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 20u32, name: "OP_DATA_ENTITY_ATTR_DEFAULT", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 21u32, name: "OP_DATA_DIMENSION_WORLDGEN_INFO", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 10u32, local_idx: 22u32, name: "OP_DATA_DIMENSION_WORLDGEN_JSON", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 11u32, name: "InputWrite", side: .Client, cap_bit: 1u64 << 11u64, op_count: 22u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 1u32, name: "OP_INPUT_WRITE_ACTION_SET_HELD", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 11u32, local_idx: 2u32, name: "OP_INPUT_WRITE_ACTION_CLICK", wire_rev: 1u32 })
@@ -1202,6 +1205,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 933-opcode ABI v4 snapshot (17 services, prior main e5db555e7).
+    let p933_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 169u32, 112u32, 224u32, 237u32, 6u32, 20u32, 22u32, 9u32, 11u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p933_counts) is .Some(h933) {
+        if !out.contains(h933) {
+            out.push(h933)
+        }
     }
     // 932-opcode ABI v4 snapshot (17 services, prior main a52d2b02c).
     let p932_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 168u32, 112u32, 224u32, 237u32, 6u32, 20u32, 22u32, 9u32, 11u32, 5u32, 6u32, 8u32]
@@ -3276,7 +3286,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(933u32)
+    assert validate_sdk_schema(schema) == .Ok(936u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -3956,7 +3966,11 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_UI_SET_SCREEN_BACKDROP: u32 = 0x05A7u32")
     assert emitted.contains("pub const OP_UI_SET_HOTBAR_SELECTION_OFFSET: u32 = 0x05A8u32")
     assert emitted.contains("pub const OP_UI_SET_CHAT_LINE_STYLE: u32 = 0x05A9u32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 933u32")
+    assert emitted.contains("pub const OP_WW_WRITE_CHUNK_BIOMES: u32 = 0x08EEu32")
+    assert emitted.contains("pub const OP_DATA_DIMENSION_WORLDGEN_INFO: u32 = 0x0A15u32")
+    assert emitted.contains("pub const OP_DATA_DIMENSION_WORLDGEN_JSON: u32 = 0x0A16u32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 936u32")
+    assert emitted.contains("0xB212AE7CAC33BBC2u64 => true,")
     assert emitted.contains("0x50128EB359EA01FCu64 => true,")
     assert emitted.contains("0x795F3725400B175Bu64 => true,")
     assert emitted.contains("0x8433B3134DAD5F74u64 => true,")

@@ -3922,6 +3922,115 @@ public final class Mc264PillarTPr2Test {
         }
     }
 
+    private static void testIssue1695ConstantsAndSlices() {
+        check(WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES == 714, "i1695: 714");
+        check(WorldGenCodec.SYNC_OP_DIM_WORLDGEN_INFO == 715, "i1695: 715");
+        check(WorldGenCodec.SYNC_OP_DIM_WORLDGEN_JSON == 716, "i1695: 716");
+        check(WorldGenCodec.isWorldGenSyncOp(714) && WorldGenCodec.isWorldGenSyncOp(715) && WorldGenCodec.isWorldGenSyncOp(716), "i1695: 714..716 in range");
+        check(WorldGenCodec.CHUNK_STAGE_NOISE == 3 && WorldGenCodec.CHUNK_STAGE_SURFACE == 4 && WorldGenCodec.CHUNK_STAGE_CARVE == 5, "i1695: stage ordinals");
+        check(WorldGenCodec.WRITE_CHUNK_BIOMES_MAX_REQ_BYTES == 596, "i1695: max biome req 596");
+        check(WorldGenCodec.DIM_WG_INFO_RESP_BYTES == 37, "i1695: info resp 37");
+        check(WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES + WorldGenCodec.DIM_WG_JSON_MAX_CHUNK_BYTES == 4096, "i1695: json chunk fits 4096 scratch");
+        check(HostAbi.isHookWired(Long.numberOfTrailingZeros(HostAbi.HOOK_CHUNK_NOISE)), "i1695: HOOK_CHUNK_NOISE wired");
+        check(HostAbi.isHookWired(Long.numberOfTrailingZeros(HostAbi.HOOK_CHUNK_SURFACE)), "i1695: HOOK_CHUNK_SURFACE wired");
+        check(HostAbi.isHookWired(Long.numberOfTrailingZeros(HostAbi.HOOK_CHUNK_CARVE)), "i1695: HOOK_CHUNK_CARVE wired");
+        check(Mc264StagedChunkGen.isTerrainStage(WorldGenCodec.CHUNK_STAGE_NOISE), "i1695: NOISE is terrain stage");
+        check(Mc264StagedChunkGen.isTerrainStage(WorldGenCodec.CHUNK_STAGE_SURFACE), "i1695: SURFACE is terrain stage");
+        check(Mc264StagedChunkGen.isTerrainStage(WorldGenCodec.CHUNK_STAGE_CARVE), "i1695: CARVE is terrain stage");
+        check(!Mc264StagedChunkGen.isTerrainStage(WorldGenCodec.CHUNK_STAGE_RAW_GEN), "i1695: RAW_GEN not terrain stage");
+
+        // Malformed / null-adapter sync calls fail closed.
+        byte[] out = new byte[64];
+        check(Mc264StagedChunkGen.syncWriteChunkBiomes(null, null, new byte[84], 84, out, 1) == -1, "i1695: biomes null ad");
+        check(Mc264StagedChunkGen.syncDimWorldgenInfo(null, null, new byte[3], 3, out, 37) == -1, "i1695: info bad len");
+        check(Mc264StagedChunkGen.syncDimWorldgenInfo(null, null, new byte[4], 4, out, 37) == 37 && out[0] == 0, "i1695: info null ad -> not found");
+        byte[] jreq = new byte[16];
+        jreq[4] = 3;
+        check(Mc264StagedChunkGen.syncDimWorldgenJson(null, null, jreq, 16, out, 64) == -1, "i1695: json bad kind");
+        jreq[4] = 0;
+        check(Mc264StagedChunkGen.syncDimWorldgenJson(null, null, jreq, 16, out, 64) == 8 && PlayerOpsCodec.le32(out, 0) == -1, "i1695: json null ad -> -1");
+
+        // Slice helper: probe (want=0), partial offset, past-EOF offset.
+        byte[] sample = "{\"sea_level\":63}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        check(Mc264StagedChunkGen.copyDimWorldgenJsonSlice(sample, 0L, 0, out, 64) == 8, "i1695: probe rc=8");
+        check(PlayerOpsCodec.le32(out, 0) == sample.length && PlayerOpsCodec.le32(out, 4) == 0, "i1695: probe total");
+        check(Mc264StagedChunkGen.copyDimWorldgenJsonSlice(sample, 2L, 9, out, 64) == 17, "i1695: slice rc=17");
+        check("sea_level".equals(new String(out, 8, 9, java.nio.charset.StandardCharsets.UTF_8)), "i1695: slice text");
+        check(Mc264StagedChunkGen.copyDimWorldgenJsonSlice(sample, 999L, 16, out, 64) == 8 && PlayerOpsCodec.le32(out, 4) == 0, "i1695: past EOF");
+    }
+
+    private static final class Issue1695Runtime {
+        static void run() {
+            var regs = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var biomeLookup = regs.lookupOrThrow(net.minecraft.core.registries.Registries.BIOME);
+            var plains = biomeLookup.getOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS);
+            var desert = biomeLookup.getOrThrow(net.minecraft.world.level.biome.Biomes.DESERT);
+            var noiseLookup = regs.lookupOrThrow(net.minecraft.core.registries.Registries.NOISE_SETTINGS);
+            var owSettings = noiseLookup.getOrThrow(net.minecraft.world.level.levelgen.NoiseGeneratorSettings.OVERWORLD);
+            var bs = new net.minecraft.world.level.biome.FixedBiomeSource(plains);
+            var gen = new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(bs, owSettings);
+
+            // 1. encodeDimWorldgenInfo on real 26.4.1 Overworld NoiseBasedChunkGenerator.
+            byte[] info = new byte[WorldGenCodec.DIM_WG_INFO_RESP_BYTES];
+            Mc264StagedChunkGen.encodeDimWorldgenInfo(123456789L, gen, info);
+            check(info[0] == 1, "i1695-rt: info found");
+            check(PlayerOpsCodec.le64(info, 1) == 123456789L, "i1695-rt: seed");
+            check(PlayerOpsCodec.le32(info, 9) == -64, "i1695-rt: min_y -64");
+            check(PlayerOpsCodec.le32(info, 13) == 384, "i1695-rt: height 384");
+            check(PlayerOpsCodec.le32(info, 17) == 63, "i1695-rt: sea_level 63");
+            check(PlayerOpsCodec.le32(info, 21) == net.minecraft.world.level.block.Block.getId(
+                net.minecraft.world.level.block.Blocks.WATER.defaultBlockState()), "i1695-rt: default fluid water");
+            int flags = PlayerOpsCodec.le32(info, 25);
+            check((flags & WorldGenCodec.DIM_WG_FLAG_NOISE_BASED) != 0, "i1695-rt: noise_based flag");
+            check((flags & WorldGenCodec.DIM_WG_FLAG_AQUIFERS) != 0, "i1695-rt: aquifers flag");
+            check(PlayerOpsCodec.le64(info, 29) == com.marrow.hostcore.Xxh64.hash("minecraft:overworld"), "i1695-rt: settings hash");
+
+            // 2. Real RegistryOps JSON export via NoiseGeneratorSettings.DIRECT_CODEC, BiomeSource.CODEC, MaterialRule.DIRECT_CODEC.
+            var ops = net.minecraft.resources.RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, regs);
+            var nsJson = net.minecraft.world.level.levelgen.NoiseGeneratorSettings.DIRECT_CODEC.encodeStart(ops, owSettings.value()).result();
+            var bsJson = net.minecraft.world.level.biome.BiomeSource.CODEC.encodeStart(ops, bs).result();
+            var mrJson = net.minecraft.world.level.levelgen.material.rule.MaterialRule.DIRECT_CODEC.encodeStart(ops, owSettings.value().materialRule().value()).result();
+            check(nsJson.isPresent() && nsJson.get().toString().contains("\"sea_level\":63"), "i1695-rt: NoiseGeneratorSettings JSON");
+            check(bsJson.isPresent() && bsJson.get().toString().contains("minecraft:plains"), "i1695-rt: BiomeSource JSON");
+            check(mrJson.isPresent() && !mrJson.get().toString().isEmpty(), "i1695-rt: MaterialRule JSON");
+
+            // 3. applyQuartBiomesToSection on real 26.4.1 LevelChunkSection (16x16x16 per-block) + ProtoChunk.NoiseBiomeChunk (4x4x4).
+            var biomeReg = new net.minecraft.core.MappedRegistry<>(
+                net.minecraft.core.registries.Registries.BIOME, com.mojang.serialization.Lifecycle.stable());
+            var pRef = biomeReg.register(net.minecraft.world.level.biome.Biomes.PLAINS, plains.value(), net.minecraft.core.RegistrationInfo.BUILT_IN);
+            var dRef = biomeReg.register(net.minecraft.world.level.biome.Biomes.DESERT, desert.value(), net.minecraft.core.RegistrationInfo.BUILT_IN);
+            biomeReg.freeze();
+            var regAccess = new net.minecraft.core.RegistryAccess.ImmutableRegistryAccess(List.of(biomeReg));
+            var factory = net.minecraft.world.level.chunk.PalettedContainerFactory.create(regAccess);
+            var heightAcc = net.minecraft.world.level.LevelHeightAccessor.create(-64, 384);
+            var proto = new net.minecraft.world.level.chunk.ProtoChunk(
+                new net.minecraft.world.level.ChunkPos(0, 0),
+                net.minecraft.world.level.chunk.UpgradeData.EMPTY,
+                heightAcc, factory, null);
+            proto.fillNoiseBiomesFromNoise(factory, (qx, qy, qz) -> pRef);
+            var sec = proto.getSection(proto.getSectionIndexFromSectionY(4));
+            byte[] idxs = new byte[WorldGenCodec.CHUNK_BIOME_QUART_VOL];
+            java.util.Arrays.fill(idxs, (byte) WorldGenCodec.CHUNK_BIOME_UNCHANGED);
+            idxs[0] = 1; // quart (0,0,0) -> desert
+            idxs[63] = 1; // quart (3,3,3) -> desert
+            Mc264StagedChunkGen.applyQuartBiomesToSection(sec, proto, 4, List.of(pRef, dRef), idxs, 0);
+            check(sec.getBiome(0, 0, 0).is(net.minecraft.world.level.biome.Biomes.DESERT), "i1695-rt: (0,0,0) desert");
+            check(sec.getBiome(3, 3, 3).is(net.minecraft.world.level.biome.Biomes.DESERT), "i1695-rt: (3,3,3) desert");
+            check(sec.getBiome(4, 0, 0).is(net.minecraft.world.level.biome.Biomes.PLAINS), "i1695-rt: (4,0,0) unchanged plains");
+            check(sec.getBiome(15, 15, 15).is(net.minecraft.world.level.biome.Biomes.DESERT), "i1695-rt: (15,15,15) desert");
+            check(proto.getNoiseBiomeChunk().getSection(4).get(3, 3, 3).is(net.minecraft.world.level.biome.Biomes.DESERT), "i1695-rt: NoiseBiomeChunk updated");
+            check(proto.getNoiseBiomeChunk().getSection(4).get(1, 0, 0).is(net.minecraft.world.level.biome.Biomes.PLAINS), "i1695-rt: NoiseBiomeChunk unchanged");
+
+            // 4. encodeDimWorldgenJson through Mc264StagedChunkGen helper using FixedBiomeSource.
+            byte[] bsBytes = Mc264StagedChunkGen.encodeDimWorldgenJson(
+                new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(
+                    new net.minecraft.world.level.biome.FixedBiomeSource(pRef), owSettings),
+                regAccess, WorldGenCodec.DIM_WG_JSON_BIOME_SOURCE);
+            check(bsBytes != null && new String(bsBytes, java.nio.charset.StandardCharsets.UTF_8).contains("minecraft:plains"),
+                "i1695-rt: encodeDimWorldgenJson biome_source");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
@@ -3931,6 +4040,7 @@ public final class Mc264PillarTPr2Test {
         testWriteChunkSectionBytecodeInvariants();
         testWorldSpawnBytecodeInvariants();
         testFullChunkStatusBytecodeInvariants();
+        testIssue1695ConstantsAndSlices();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();
@@ -3941,6 +4051,7 @@ public final class Mc264PillarTPr2Test {
             WriteChunkSectionDirtyRuntime.run();
             WorldSpawnRuntime.run();
             FullChunkStatusMirrorRuntime.run();
+            Issue1695Runtime.run();
         }
         System.out.println("[Mc264PillarTPr2Test] PASS (" + checks + " checks, runtimeCp=" + rt + ")");
     }

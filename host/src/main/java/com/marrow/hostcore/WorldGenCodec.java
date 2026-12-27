@@ -42,6 +42,12 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_SET_STRUCTURE_ENABLED = 712;
     /** Set or remove one mod slot's {@code WorldWrite.set_structure_salt} rule (mutating, server-only / {@code on_init}-safe). */
     public static final int SYNC_OP_SET_STRUCTURE_SALT = 713;
+    /** Batched {@code 4x4x4} quart-biome write during {@code HOOK_CHUNK_NOISE}/{@code SURFACE}/{@code CARVE}/{@code DECORATE}/{@code GEN} (mutating, server-only). */
+    public static final int SYNC_OP_WRITE_CHUNK_BIOMES = 714;
+    /** Read-only dimension worldgen summary ({@code seed}, {@code min_y}, {@code height}, {@code sea_level}, {@code default_fluid_state}, flags, settings key hash; server-only). */
+    public static final int SYNC_OP_DIM_WORLDGEN_INFO = 715;
+    /** Read-only bounded/chunked UTF-8 JSON export of a dimension's {@code NoiseGeneratorSettings}, {@code BiomeSource}, or {@code MaterialRule} (server-only). */
+    public static final int SYNC_OP_DIM_WORLDGEN_JSON = 716;
     /** SDK vtable request byte size for {@code OP_WW_SET_STRUCTURE_ENABLED} ({@code set_hash:u64, enabled:u8}). */
     public static final int STRUCTURE_ENABLED_SDK_REQ_BYTES = 9;
     /** Host-call request byte size for {@link #SYNC_OP_SET_STRUCTURE_ENABLED} ({@code slot:u32, set_hash:u64, enabled:u8}). */
@@ -78,6 +84,35 @@ public final class WorldGenCodec {
     public static final int CHUNK_STAGE_FULL = 0;
     public static final int CHUNK_STAGE_RAW_GEN = 1;
     public static final int CHUNK_STAGE_TOP_LAYER = 2;
+    public static final int CHUNK_STAGE_NOISE = 3;
+    public static final int CHUNK_STAGE_SURFACE = 4;
+    public static final int CHUNK_STAGE_CARVE = 5;
+
+    // --- write_chunk_biomes ---
+    public static final int CHUNK_BIOME_QUART_VOL = 64;
+    public static final int CHUNK_BIOME_UNCHANGED = 0xFF;
+    public static final int CHUNK_BIOME_MAX_PALETTE = 64;
+    public static final int WRITE_CHUNK_BIOMES_HDR_BYTES = 20;
+    public static final int WRITE_CHUNK_BIOMES_MAX_REQ_BYTES =
+        WRITE_CHUNK_BIOMES_HDR_BYTES + CHUNK_BIOME_MAX_PALETTE * 8 + CHUNK_BIOME_QUART_VOL;
+
+    // --- dimension_worldgen_info / dimension_worldgen_json ---
+    public static final int DIM_WG_INFO_REQ_BYTES = 4;
+    public static final int DIM_WG_INFO_RESP_BYTES = 37;
+    public static final int DIM_WG_FLAG_NOISE_BASED = 1 << 0;
+    public static final int DIM_WG_FLAG_AQUIFERS = 1 << 1;
+    public static final int DIM_WG_FLAG_LEGACY_RANDOM = 1 << 2;
+    public static final int DIM_WG_FLAG_DISABLE_MOB_GEN = 1 << 3;
+    public static final int DIM_WG_FLAGS_MASK =
+        DIM_WG_FLAG_NOISE_BASED | DIM_WG_FLAG_AQUIFERS | DIM_WG_FLAG_LEGACY_RANDOM | DIM_WG_FLAG_DISABLE_MOB_GEN;
+    public static final int DIM_WG_JSON_NOISE_SETTINGS = 0;
+    public static final int DIM_WG_JSON_BIOME_SOURCE = 1;
+    public static final int DIM_WG_JSON_MATERIAL_RULE = 2;
+    public static final int DIM_WG_JSON_KIND_MAX = 2;
+    public static final int DIM_WG_JSON_REQ_BYTES = 16;
+    public static final int DIM_WG_JSON_RESP_HDR_BYTES = 8;
+    public static final int DIM_WG_JSON_MAX_CHUNK_BYTES = 4088;
+    public static final int DIM_WG_JSON_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 
     // --- write_chunk_sections ---
     public static final int CHUNK_SECTION_VOL = 4096;

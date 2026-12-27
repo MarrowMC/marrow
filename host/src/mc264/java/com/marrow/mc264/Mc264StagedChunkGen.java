@@ -1,6 +1,20 @@
 package com.marrow.mc264;
 
+import com.google.gson.JsonElement;
 import com.marrow.hostcore.ChunkIngestQueue;
+import com.mojang.serialization.DataResult;
+import com.mojang.serialization.JsonOps;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.resources.RegistryOps;
+import net.minecraft.util.Util;
+import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.NoiseBiomeChunk;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.material.rule.MaterialRule;
 import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
@@ -84,6 +98,7 @@ public final class Mc264StagedChunkGen {
         final ChunkAccess center;
         final int stage;
         final Set<ChunkAccess> modified = Collections.newSetFromMap(new IdentityHashMap<>());
+        boolean biomesModified;
 
         ActiveStage(ServerLevel level, int dim, WorldGenRegion region, ChunkAccess center, int stage) {
             this.level = level;
@@ -208,7 +223,7 @@ public final class Mc264StagedChunkGen {
         for (Map.Entry<Heightmap.Types, Heightmap> e : chunk.getHeightmaps()) {
             types.add(e.getKey());
         }
-        if (stage == WorldGenCodec.CHUNK_STAGE_RAW_GEN || stage == WorldGenCodec.CHUNK_STAGE_TOP_LAYER) {
+        if (stage == WorldGenCodec.CHUNK_STAGE_RAW_GEN || stage == WorldGenCodec.CHUNK_STAGE_TOP_LAYER || isTerrainStage(stage)) {
             types.add(Heightmap.Types.WORLD_SURFACE_WG);
             types.add(Heightmap.Types.OCEAN_FLOOR_WG);
             types.add(Heightmap.Types.WORLD_SURFACE);
@@ -249,6 +264,9 @@ public final class Mc264StagedChunkGen {
             case WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING -> Mc264StructureSpacing.hcSetStructureSpacing(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED -> Mc264StructureSpacing.hcSetStructureEnabled(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_STRUCTURE_SALT -> Mc264StructureSpacing.hcSetStructureSalt(ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES -> syncWriteChunkBiomes(srv, ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_DIM_WORLDGEN_INFO -> syncDimWorldgenInfo(srv, ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_DIM_WORLDGEN_JSON -> syncDimWorldgenJson(srv, ad, in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -293,6 +311,8 @@ public final class Mc264StagedChunkGen {
             if (st.level != lvl) return null;
             ChunkPos cp = st.center.getPos();
             if (cp.x() == cx && cp.z() == cz) return st.center;
+            // During ChunkStatus.TERRAIN (NOISE/SURFACE/CARVE), only the center ProtoChunk is writable.
+            if (isTerrainStage(st.stage)) return null;
             if (st.region != null && st.region.hasChunk(cx, cz)
                 && Math.abs(cx - cp.x()) <= 1 && Math.abs(cz - cp.z()) <= 1
                 && st.region.ensureCanWrite(new BlockPos(cx << 4, lvl.getMinY(), cz << 4))) {
@@ -1344,7 +1364,439 @@ public final class Mc264StagedChunkGen {
         }
     }
 
+    /** Result of dispatching one {@code HOOK_CHUNK_NOISE}/{@code SURFACE}/{@code CARVE} stage. */
+    record TerrainStageResult(boolean cancelled, boolean biomesModified) {
+        static final TerrainStageResult NOOP = new TerrainStageResult(false, false);
+    }
+
+    private static final int MAX_DIM_WG_JSON_CACHE = 32;
+    private record DimWgJsonKey(int dim, int kind) {}
+    private record DimWgJsonEntry(WeakReference<ServerLevel> level, byte[] utf8) {}
+    private static final ConcurrentHashMap<DimWgJsonKey, DimWgJsonEntry> DIM_WG_JSON_CACHE =
+        new ConcurrentHashMap<>();
+
+    /**
+     * Redirect hook on {@code ChunkGenerator.buildTerrain} inside
+     * {@code ChunkStatusTasks.buildTerrain} ({@code ChunkStatus.TERRAIN} on {@code 26.4.1}).
+     *
+     * <p>Zero-allocation pass-through when none of {@code HOOK_CHUNK_NOISE},
+     * {@code HOOK_CHUNK_SURFACE}, or {@code HOOK_CHUNK_CARVE} is subscribed. When subscribed,
+     * {@code HOOK_CHUNK_NOISE} runs on {@link Util#backgroundExecutor()} before vanilla
+     * {@code buildTerrain}; calling {@code Core.cancel_event()} ({@link HostAbi#OUT_CANCEL_EVENT})
+     * skips vanilla's fused {@code 26.4.1} {@code buildTerrain} pass (density, aquifers,
+     * {@code CarvingMask}, and {@code MaterialRule}) and completes with {@code chunk}.
+     * {@code HOOK_CHUNK_SURFACE} and {@code HOOK_CHUNK_CARVE} run sequentially afterward on the
+     * {@code ProtoChunk} before {@code ChunkStatusTasks}'s trailing {@code Heightmap.primeHeightmaps}.
+     * Never calls {@code join()}/{@code get()} on a worker thread.
+     */
+    public static CompletableFuture<ChunkAccess> onBuildTerrain(
+        ChunkGenerator generator,
+        ChunkAccess chunk,
+        Blender blender,
+        RandomState randomState,
+        StructureManager structureManager,
+        WorldGenRegion region,
+        Set<Holder<Biome>> biomes
+    ) {
+        Mc264Adapter ad = Mc264Adapter.active();
+        if (ad == null || region == null || chunk == null) {
+            return generator.buildTerrain(chunk, blender, randomState, structureManager, region, biomes);
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || rt.isShutdown() || !rt.isInitialized()) {
+            return generator.buildTerrain(chunk, blender, randomState, structureManager, region, biomes);
+        }
+        long mask = rt.activeHooksMask();
+        long terrainMask = HostAbi.HOOK_CHUNK_NOISE | HostAbi.HOOK_CHUNK_SURFACE | HostAbi.HOOK_CHUNK_CARVE;
+        if ((mask & terrainMask) == 0L || SharedConstants.debugVoidTerrain(chunk.getPos())) {
+            return generator.buildTerrain(chunk, blender, randomState, structureManager, region, biomes);
+        }
+        final boolean wantNoise = (mask & HostAbi.HOOK_CHUNK_NOISE) != 0L;
+        final boolean wantSurface = (mask & HostAbi.HOOK_CHUNK_SURFACE) != 0L;
+        final boolean wantCarve = (mask & HostAbi.HOOK_CHUNK_CARVE) != 0L;
+        CompletableFuture<ChunkAccess> base;
+        if (wantNoise) {
+            base = CompletableFuture.supplyAsync(
+                () -> dispatchTerrainStage(region, chunk, WorldGenCodec.CHUNK_STAGE_NOISE, wantSurface || wantCarve),
+                Util.backgroundExecutor().forName("marrowChunkNoise")
+            ).thenCompose(res -> {
+                if (res.cancelled()) {
+                    return CompletableFuture.completedFuture(chunk);
+                }
+                Set<Holder<Biome>> effBiomes = res.biomesModified()
+                    ? chunk.collectBiomesInPalette(new ObjectOpenHashSet<>())
+                    : biomes;
+                return generator.buildTerrain(chunk, blender, randomState, structureManager, region, effBiomes);
+            });
+        } else {
+            base = generator.buildTerrain(chunk, blender, randomState, structureManager, region, biomes);
+        }
+        if (!wantSurface && !wantCarve) {
+            return base;
+        }
+        return base.thenApply(built -> {
+            if (built == null) return null;
+            if (wantSurface) {
+                dispatchTerrainStage(region, built, WorldGenCodec.CHUNK_STAGE_SURFACE, wantCarve);
+            }
+            if (wantCarve) {
+                dispatchTerrainStage(region, built, WorldGenCodec.CHUNK_STAGE_CARVE, false);
+            }
+            return built;
+        });
+    }
+
+    static TerrainStageResult dispatchTerrainStage(
+        WorldGenLevel worldGenLevel,
+        ChunkAccess chunk,
+        int stage,
+        boolean primeAfter
+    ) {
+        Mc264Adapter ad = Mc264Adapter.active();
+        if (ad == null || worldGenLevel == null || chunk == null) return TerrainStageResult.NOOP;
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || rt.isShutdown() || !rt.isInitialized()) return TerrainStageResult.NOOP;
+        long hookBit = switch (stage) {
+            case WorldGenCodec.CHUNK_STAGE_NOISE -> HostAbi.HOOK_CHUNK_NOISE;
+            case WorldGenCodec.CHUNK_STAGE_SURFACE -> HostAbi.HOOK_CHUNK_SURFACE;
+            case WorldGenCodec.CHUNK_STAGE_CARVE -> HostAbi.HOOK_CHUNK_CARVE;
+            default -> 0L;
+        };
+        if (hookBit == 0L || (rt.activeHooksMask() & hookBit) == 0L) return TerrainStageResult.NOOP;
+        ChunkPos pos = chunk.getPos();
+        if (SharedConstants.debugVoidTerrain(pos) || ACTIVE_STAGE.get() != null) {
+            return TerrainStageResult.NOOP;
+        }
+        ServerLevel sl = worldGenLevel.getLevel();
+        if (sl == null) return TerrainStageResult.NOOP;
+        WorldGenRegion region = worldGenLevel instanceof WorldGenRegion wgr ? wgr : null;
+        int dim = Mc264Adapter.dimensionId(sl);
+        MinecraftServer srv = sl.getServer();
+        boolean onServerThread = srv != null && srv.isSameThread();
+        if (onServerThread) {
+            ad.ensureWorldGenMetaPublished(srv, sl);
+        }
+        ActiveStage ctx = new ActiveStage(sl, dim, region, chunk, stage);
+        ACTIVE_STAGE.set(ctx);
+        int out = 0;
+        try {
+            out = switch (stage) {
+                case WorldGenCodec.CHUNK_STAGE_NOISE -> rt.dispatchChunkNoise(dim, pos.x(), pos.z(), onServerThread);
+                case WorldGenCodec.CHUNK_STAGE_SURFACE -> rt.dispatchChunkSurface(dim, pos.x(), pos.z(), onServerThread);
+                case WorldGenCodec.CHUNK_STAGE_CARVE -> rt.dispatchChunkCarve(dim, pos.x(), pos.z(), onServerThread);
+                default -> 0;
+            };
+        } finally {
+            ACTIVE_STAGE.remove();
+            if (primeAfter) {
+                for (ChunkAccess mod : ctx.modified) {
+                    primeHeightmapsFor(mod, stage);
+                }
+            }
+        }
+        boolean cancelled = stage == WorldGenCodec.CHUNK_STAGE_NOISE
+            && out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
+        return new TerrainStageResult(cancelled, ctx.biomesModified);
+    }
+
+    static boolean isTerrainStage(int stage) {
+        return stage == WorldGenCodec.CHUNK_STAGE_NOISE
+            || stage == WorldGenCodec.CHUNK_STAGE_SURFACE
+            || stage == WorldGenCodec.CHUNK_STAGE_CARVE;
+    }
+
+    /**
+     * Handles {@link WorldGenCodec#SYNC_OP_WRITE_CHUNK_BIOMES}: bulk-writes {@code 4x4x4 = 64}
+     * quart biomes into one {@code LevelChunkSection} (expanding each quart to its {@code 4x4x4}
+     * block cube in {@code 26.4.1}'s {@code 16x16x16} per-block biome container, and updating
+     * {@link ProtoChunk#getNoiseBiomeChunk()} when present). Resolves the full palette upfront.
+     */
+    static int syncWriteChunkBiomes(MinecraftServer srv, Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 1 || out.length < 1) return -1;
+        out[0] = 0;
+        int minLen = WorldGenCodec.WRITE_CHUNK_BIOMES_HDR_BYTES + WorldGenCodec.CHUNK_BIOME_QUART_VOL;
+        if (ad == null || in == null || inLen < minLen || in.length < inLen) return -1;
+        int dim = PlayerOpsCodec.le32(in, 0);
+        int cx = PlayerOpsCodec.le32(in, 4);
+        int cz = PlayerOpsCodec.le32(in, 8);
+        int secY = PlayerOpsCodec.le32(in, 12);
+        int palLen = PlayerOpsCodec.le32(in, 16);
+        if (palLen < 0 || palLen > WorldGenCodec.CHUNK_BIOME_MAX_PALETTE
+            || minLen + palLen * 8 != inLen) {
+            return -1;
+        }
+        int idxBase = WorldGenCodec.WRITE_CHUNK_BIOMES_HDR_BYTES + palLen * 8;
+        boolean hasAnyWrite = false;
+        for (int i = 0; i < WorldGenCodec.CHUNK_BIOME_QUART_VOL; i++) {
+            int idx = in[idxBase + i] & 0xFF;
+            if (idx != WorldGenCodec.CHUNK_BIOME_UNCHANGED) {
+                if (idx >= palLen) return -1;
+                hasAnyWrite = true;
+            }
+        }
+        ServerLevel lvl = resolveLevel(ad, dim);
+        if (lvl == null) return 1;
+        ChunkAccess chunk = resolveWritableChunk(ad, lvl, cx, cz);
+        if (chunk == null) return 1;
+        int secIdx = chunk.getSectionIndexFromSectionY(secY);
+        LevelChunkSection[] sections = chunk.getSections();
+        if (secIdx < 0 || secIdx >= sections.length) return 1;
+        LevelChunkSection section = sections[secIdx];
+        if (section == null || section.getBiomes() == null) return 1;
+        RegistryAccess regAccess = lvl.registryAccess();
+        if (regAccess == null) return 1;
+        Registry<Biome> biomeReg = regAccess.lookup(Registries.BIOME).orElse(null);
+        if (biomeReg == null) return 1;
+
+        List<Holder.Reference<Biome>> palette = new ArrayList<>(palLen);
+        for (int p = 0; p < palLen; p++) {
+            long h = PlayerOpsCodec.le64(in, WorldGenCodec.WRITE_CHUNK_BIOMES_HDR_BYTES + p * 8);
+            Holder.Reference<Biome> holder = resolveBiomeByHash(biomeReg, h);
+            if (holder == null) return 1;
+            palette.add(holder);
+        }
+        if (!hasAnyWrite) {
+            out[0] = 1;
+            return 1;
+        }
+        applyQuartBiomesToSection(section, chunk, secY, palette, in, idxBase);
+        chunk.markUnsaved();
+        ActiveStage st = ACTIVE_STAGE.get();
+        if (st != null) {
+            st.biomesModified = true;
+        } else if (chunk instanceof LevelChunk && ad.activeChunkGenNotifyClients() && srv != null) {
+            enqueuePendingBiomeResend(ad, srv, dim, cx, cz);
+        }
+        out[0] = 1;
+        return 1;
+    }
+
+    /** Writes validated {@code 4x4x4} quart biomes into {@code section} (and {@link NoiseBiomeChunk} if present). */
+    static void applyQuartBiomesToSection(
+        LevelChunkSection section,
+        ChunkAccess chunk,
+        int secY,
+        List<Holder.Reference<Biome>> palette,
+        byte[] indices,
+        int idxBase
+    ) {
+        PalettedContainerRO<Holder<Biome>> biomes = section.getBiomes();
+        if (biomes instanceof PalettedContainer<Holder<Biome>> mutable) {
+            fillQuartBiomesInto(mutable, palette, indices, idxBase);
+        } else if (biomes != null) {
+            section.fillBiome(new BiomeResolver() {
+                @Override
+                public Holder<Biome> getBiome(int bx, int by, int bz) {
+                    int qi = ((by >> 2) << 4) | ((bz >> 2) << 2) | (bx >> 2);
+                    int idx = indices[idxBase + qi] & 0xFF;
+                    return idx == WorldGenCodec.CHUNK_BIOME_UNCHANGED ? biomes.get(bx, by, bz) : palette.get(idx);
+                }
+
+                @Override
+                public PalettedContainer<Holder<Biome>> fillSection(
+                    PalettedContainerRO<Holder<Biome>> existing, int originX, int originY, int originZ
+                ) {
+                    PalettedContainer<Holder<Biome>> copy = existing.copy();
+                    fillQuartBiomesInto(copy, palette, indices, idxBase);
+                    return copy;
+                }
+            }, 0, 0, 0);
+        }
+        if (chunk instanceof ProtoChunk proto) {
+            NoiseBiomeChunk nbc = proto.getNoiseBiomeChunk();
+            if (nbc != null) {
+                PalettedContainerRO<Holder<Biome>> nbSec = nbc.getSection(secY);
+                if (nbSec instanceof PalettedContainer<Holder<Biome>> nbMut) {
+                    for (int i = 0; i < WorldGenCodec.CHUNK_BIOME_QUART_VOL; i++) {
+                        int idx = indices[idxBase + i] & 0xFF;
+                        if (idx == WorldGenCodec.CHUNK_BIOME_UNCHANGED) continue;
+                        int qx = i & 3;
+                        int qz = (i >>> 2) & 3;
+                        int qy = i >>> 4;
+                        nbMut.setUnchecked(qx, qy, qz, palette.get(idx));
+                    }
+                }
+            }
+        }
+    }
+
+    private static void fillQuartBiomesInto(
+        PalettedContainer<Holder<Biome>> dst,
+        List<Holder.Reference<Biome>> palette,
+        byte[] indices,
+        int idxBase
+    ) {
+        for (int i = 0; i < WorldGenCodec.CHUNK_BIOME_QUART_VOL; i++) {
+            int idx = indices[idxBase + i] & 0xFF;
+            if (idx == WorldGenCodec.CHUNK_BIOME_UNCHANGED) continue;
+            int bx = (i & 3) << 2;
+            int bz = ((i >>> 2) & 3) << 2;
+            int by = (i >>> 4) << 2;
+            // PalettedContainer.fillUnchecked uses inclusive max coordinates on 26.4.1.
+            dst.fillUnchecked(bx, by, bz, bx + 3, by + 3, bz + 3, palette.get(idx));
+        }
+    }
+
+    /** Handles {@link WorldGenCodec#SYNC_OP_DIM_WORLDGEN_INFO} (server-only, never leaks seed to remote clients). */
+    static int syncDimWorldgenInfo(MinecraftServer srv, Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != WorldGenCodec.DIM_WG_INFO_REQ_BYTES || in.length < inLen
+            || out == null || outCap < WorldGenCodec.DIM_WG_INFO_RESP_BYTES
+            || out.length < WorldGenCodec.DIM_WG_INFO_RESP_BYTES) {
+            return -1;
+        }
+        Arrays.fill(out, 0, WorldGenCodec.DIM_WG_INFO_RESP_BYTES, (byte) 0);
+        if (ad == null || ad.isRemoteServerSession() || ad.isServerStoppingOrStopped()) {
+            return WorldGenCodec.DIM_WG_INFO_RESP_BYTES;
+        }
+        if (ACTIVE_STAGE.get() == null && (srv == null || !srv.isSameThread())) {
+            return WorldGenCodec.DIM_WG_INFO_RESP_BYTES;
+        }
+        int dim = PlayerOpsCodec.le32(in, 0);
+        ServerLevel lvl = resolveLevel(ad, dim);
+        if (lvl == null) return WorldGenCodec.DIM_WG_INFO_RESP_BYTES;
+        ServerChunkCache cs = lvl.getChunkSource();
+        ChunkGenerator gen = cs != null ? cs.getGenerator() : null;
+        if (gen == null) return WorldGenCodec.DIM_WG_INFO_RESP_BYTES;
+        encodeDimWorldgenInfo(lvl.getSeed(), gen, out);
+        return WorldGenCodec.DIM_WG_INFO_RESP_BYTES;
+    }
+
+    /** Encodes a 37-byte {@code DimensionWorldgenInfo} response for {@code (seed, gen)} into {@code out}. */
+    @SuppressWarnings("deprecation")
+    static void encodeDimWorldgenInfo(long seed, ChunkGenerator gen, byte[] out) {
+        int minY = gen.getMinY();
+        int height = gen.getGenDepth();
+        int seaLevel = gen.getSeaLevel();
+        int defaultFluidState = 0;
+        int flags = 0;
+        long settingsHash = 0L;
+        if (gen instanceof NoiseBasedChunkGenerator nbg) {
+            flags |= WorldGenCodec.DIM_WG_FLAG_NOISE_BASED;
+            Holder<NoiseGeneratorSettings> holder = nbg.generatorSettings();
+            if (holder != null) {
+                Optional<ResourceKey<NoiseGeneratorSettings>> key = holder.unwrapKey();
+                if (key.isPresent()) {
+                    settingsHash = Xxh64.hash(key.get().identifier().toString());
+                }
+                if (holder.isBound()) {
+                    NoiseGeneratorSettings s = holder.value();
+                    minY = s.noiseSettings().minY();
+                    height = s.noiseSettings().height();
+                    seaLevel = s.seaLevel();
+                    defaultFluidState = Block.getId(s.defaultFluid());
+                    if (s.aquifers().isPresent()) flags |= WorldGenCodec.DIM_WG_FLAG_AQUIFERS;
+                    if (s.useLegacyRandomSource()) flags |= WorldGenCodec.DIM_WG_FLAG_LEGACY_RANDOM;
+                    if (s.disableMobGeneration()) flags |= WorldGenCodec.DIM_WG_FLAG_DISABLE_MOB_GEN;
+                }
+            }
+        }
+        out[0] = 1;
+        PlayerOpsCodec.putLe64(out, 1, seed);
+        PlayerOpsCodec.putLe32(out, 9, minY);
+        PlayerOpsCodec.putLe32(out, 13, height);
+        PlayerOpsCodec.putLe32(out, 17, seaLevel);
+        PlayerOpsCodec.putLe32(out, 21, defaultFluidState);
+        PlayerOpsCodec.putLe32(out, 25, flags);
+        PlayerOpsCodec.putLe64(out, 29, settingsHash);
+    }
+
+    /** Handles {@link WorldGenCodec#SYNC_OP_DIM_WORLDGEN_JSON} (server-only, bounded probe-then-read UTF-8 JSON). */
+    static int syncDimWorldgenJson(MinecraftServer srv, Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != WorldGenCodec.DIM_WG_JSON_REQ_BYTES || in.length < inLen
+            || out == null || outCap < WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES
+            || out.length < outCap) {
+            return -1;
+        }
+        int dim = PlayerOpsCodec.le32(in, 0);
+        int kind = in[4] & 0xFF;
+        long offset = Integer.toUnsignedLong(PlayerOpsCodec.le32(in, 8));
+        int want = PlayerOpsCodec.le32(in, 12);
+        if (kind > WorldGenCodec.DIM_WG_JSON_KIND_MAX || want < 0 || want > WorldGenCodec.DIM_WG_JSON_MAX_CHUNK_BYTES) {
+            return -1;
+        }
+        PlayerOpsCodec.putLe32(out, 0, -1);
+        PlayerOpsCodec.putLe32(out, 4, 0);
+        if (ad == null || ad.isRemoteServerSession() || ad.isServerStoppingOrStopped()) {
+            return WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES;
+        }
+        if (ACTIVE_STAGE.get() == null && (srv == null || !srv.isSameThread())) {
+            return WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES;
+        }
+        ServerLevel lvl = resolveLevel(ad, dim);
+        if (lvl == null) return WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES;
+        byte[] utf8 = getOrEncodeDimWorldgenJson(lvl, dim, kind);
+        if (utf8 == null) return WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES;
+        return copyDimWorldgenJsonSlice(utf8, offset, want, out, outCap);
+    }
+
+    static int copyDimWorldgenJsonSlice(byte[] utf8, long offset, int want, byte[] out, int outCap) {
+        int total = utf8.length;
+        int avail = offset >= total ? 0 : (int) (total - offset);
+        int cap = Math.min(Math.min(want, WorldGenCodec.DIM_WG_JSON_MAX_CHUNK_BYTES),
+            outCap - WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES);
+        int copied = Math.max(0, Math.min(avail, cap));
+        PlayerOpsCodec.putLe32(out, 0, total);
+        PlayerOpsCodec.putLe32(out, 4, copied);
+        if (copied > 0) {
+            System.arraycopy(utf8, (int) offset, out, WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES, copied);
+        }
+        return WorldGenCodec.DIM_WG_JSON_RESP_HDR_BYTES + copied;
+    }
+
+    private static byte[] getOrEncodeDimWorldgenJson(ServerLevel lvl, int dim, int kind) {
+        DimWgJsonKey key = new DimWgJsonKey(dim, kind);
+        DimWgJsonEntry cached = DIM_WG_JSON_CACHE.get(key);
+        if (cached != null && cached.level().get() == lvl) {
+            return cached.utf8();
+        }
+        ServerChunkCache cs = lvl.getChunkSource();
+        ChunkGenerator gen = cs != null ? cs.getGenerator() : null;
+        RegistryAccess regAccess = lvl.registryAccess();
+        if (gen == null || regAccess == null) return null;
+        byte[] encoded = encodeDimWorldgenJson(gen, regAccess, kind);
+        if (encoded == null) return null;
+        if (DIM_WG_JSON_CACHE.size() >= MAX_DIM_WG_JSON_CACHE) {
+            DIM_WG_JSON_CACHE.clear();
+        }
+        DIM_WG_JSON_CACHE.put(key, new DimWgJsonEntry(new WeakReference<>(lvl), encoded));
+        return encoded;
+    }
+
+    /** Encodes one {@code DIM_WG_JSON_*} descriptor via {@link RegistryOps} + {@link JsonOps#INSTANCE}, or {@code null}. */
+    static byte[] encodeDimWorldgenJson(ChunkGenerator gen, RegistryAccess regAccess, int kind) {
+        if (gen == null || regAccess == null) return null;
+        RegistryOps<JsonElement> ops = RegistryOps.create(JsonOps.INSTANCE, regAccess);
+        DataResult<JsonElement> res;
+        if (kind == WorldGenCodec.DIM_WG_JSON_BIOME_SOURCE) {
+            BiomeSource bs = gen.getBiomeSource();
+            if (bs == null) return null;
+            res = BiomeSource.CODEC.encodeStart(ops, bs);
+        } else if (gen instanceof NoiseBasedChunkGenerator nbg) {
+            Holder<NoiseGeneratorSettings> holder = nbg.generatorSettings();
+            if (holder == null || !holder.isBound()) return null;
+            NoiseGeneratorSettings s = holder.value();
+            if (kind == WorldGenCodec.DIM_WG_JSON_NOISE_SETTINGS) {
+                res = NoiseGeneratorSettings.DIRECT_CODEC.encodeStart(ops, s);
+            } else if (kind == WorldGenCodec.DIM_WG_JSON_MATERIAL_RULE) {
+                Holder<MaterialRule> mr = s.materialRule();
+                if (mr == null || !mr.isBound()) return null;
+                res = MaterialRule.DIRECT_CODEC.encodeStart(ops, mr.value());
+            } else {
+                return null;
+            }
+        } else {
+            return null;
+        }
+        Optional<JsonElement> opt = res.result();
+        if (opt.isEmpty()) return null;
+        String json = opt.get().toString();
+        if (json.length() > WorldGenCodec.DIM_WG_JSON_MAX_TOTAL_BYTES) return null;
+        byte[] utf8 = json.getBytes(StandardCharsets.UTF_8);
+        return utf8.length <= WorldGenCodec.DIM_WG_JSON_MAX_TOTAL_BYTES ? utf8 : null;
+    }
+
     static void reset() {
+        DIM_WG_JSON_CACHE.clear();
         PENDING_POI.clear();
         FULL_CHUNK_MODIFIED.set(Boolean.FALSE);
         synchronized (BIOME_RESEND_LOCK) {

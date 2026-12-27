@@ -7,7 +7,7 @@ description: Load a ruined Ember Shrine from .schem or .nbt with marrow/schemati
 > Targets Minecraft 26.4.1 (JDK 25, SDK v3).
 
 > [!NOTE] Live ChunkGen on 26.4.1
-> The `schematic` and `worldgen` placement helpers run in `blood test`, `SimHost`, and on the live `26.4.1` host inside `.ChunkGen` (dispatched once per newly generated chunk) or via commands and `WorldWrite`. `.ChunkDecorate` is dispatched live as well, before and after vanilla decoration. The other staged hooks (`.ChunkNoise`, `.ChunkSurface`, `.ChunkCarve`) remain `SimHost`-only and trigger a non-fatal warning in `marrow fuse` and `marrow check`.
+> The `schematic` and `worldgen` placement helpers run in `blood test`, `SimHost`, and on the live `26.4.1` host inside `.ChunkGen` (dispatched once per newly generated chunk) or via commands and `WorldWrite`. `.ChunkDecorate` is dispatched live as well, before and after vanilla decoration. `.ChunkNoise`, `.ChunkSurface`, and `.ChunkCarve` are also dispatched live inside `ChunkStatus.TERRAIN` on `26.4.1` (center `ProtoChunk` only; `Core.cancel_event()` in `.ChunkNoise` skips vanilla's fused `buildTerrain` pass).
 
 **Goal:** Place a ruined **Ember Shrine** (`ember:ember_shrine`) from a `.schem` or `.nbt` file on top of terrain with a deterministic loot chest. Capture an aerial shot headlessly, then rotate the shrine 90 degrees and swap its lanterns to soul lanterns using `--seed 0x6D6172726F77`.
 

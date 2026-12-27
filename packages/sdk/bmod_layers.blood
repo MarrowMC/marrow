@@ -13585,6 +13585,13 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if n == 0u64 { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_FIREWORK_BURST, req[0u64..n])
     }
+    fn write_chunk_biomes(dim: i32, cx: i32, cz: i32, sec_y: i32, palette: [u64], indices: [u8]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 596] = [0u8; 596]
+        let n: u64 = encode_write_chunk_biomes_req(mut req, dim, cx, cz, sec_y, palette, indices)
+        if n == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WRITE_CHUNK_BIOMES, req[0u64..n])
+    }
     fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         if (flags & (~SEC_FLAGS_MASK)) != 0u32 || palette.len() > CHUNK_SECTION_MAX_PALETTE || indices.len() != CHUNK_SECTION_VOL {
@@ -13863,6 +13870,46 @@ pub layer BmodDataLayer(ctx: VtableCallCtx): Data needs { VtableInvoker } {
     }
     fn entity_type_categories(mut out: [u8]) -> i64 {
         bmod_call_read_i64_bytes(ctx, abi_vtable.SVC_DATA, OP_DATA_ENTITY_TYPE_CATEGORIES, 0u64, mut out, -1i64)
+    }
+    fn dimension_worldgen_info(dim: i32) -> Option<DimensionWorldgenInfo> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_DATA) { return .None }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut req, 0u64, dim)
+        let out: [u8; 37] = [0u8; 37]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_DATA, OP_DATA_DIMENSION_WORLDGEN_INFO, req, mut out) else { return .None }
+        if n != DIM_WG_INFO_RESP_BYTES { return .None }
+        decode_dim_worldgen_info_resp(out)
+    }
+    fn dimension_worldgen_json(dim: i32, kind: u8, offset: u32, mut out: [u8]) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_DATA) || kind > DIM_WG_JSON_KIND_MAX { return -1i64 }
+        let req: [u8; 16] = [0u8; 16]
+        let buf: [u8; 4096] = [0u8; 4096]
+        let written: u64 = 0u64
+        let cur_off: u64 = offset.to_u64()
+        let total_out: i64 = -1i64
+        loop {
+            let rem_out: u64 = out.len() - written
+            let want: u64 = if rem_out < DIM_WG_JSON_MAX_CHUNK_BYTES { rem_out } else { DIM_WG_JSON_MAX_CHUNK_BYTES }
+            let off_u32: u32 = if cur_off <= std.u32.MAX.to_u64() { cur_off.to_u32() } else { std.u32.MAX }
+            if !encode_dim_worldgen_json_req(mut req, dim, kind, off_u32, want.to_u32()) { return -1i64 }
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_DATA, OP_DATA_DIMENSION_WORLDGEN_JSON, req, mut buf[0u64..(8u64 + want)]) else { return -1i64 }
+            if n < 8u64 { return -1i64 }
+            let total: i32 = wire.get_i32_le(buf, 0u64)
+            let copied: u64 = wire.get_u32_le(buf, 4u64).to_u64()
+            if total < 0i32 || 8u64 + copied != n || copied > want { return -1i64 }
+            total_out = total.to_i64()
+            let k: u64 = 0u64
+            while k < copied {
+                out[written + k] = buf[8u64 + k]
+                k += 1u64
+            }
+            written += copied
+            cur_off += copied
+            if copied == 0u64 || written >= out.len() || cur_off >= total.to_u64() {
+                break
+            }
+        }
+        total_out
     }
     fn entity_attr_default(type_hash: u64, attr_hash: u64) -> Option<f64> {
         if !bmod_can_call(ctx, abi_vtable.SVC_DATA) || type_hash == 0u64 || attr_hash == 0u64 { return .None }

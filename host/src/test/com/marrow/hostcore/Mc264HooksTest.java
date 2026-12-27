@@ -5156,7 +5156,7 @@ public final class Mc264HooksTest {
         // 1. Scan real 26.4.1 HOOK_* dispatch sites (Java + native runtime).
         Set<Integer> dispatchedHooks = new java.util.TreeSet<>();
         java.util.regex.Pattern javaDispatch = java.util.regex.Pattern.compile(
-            "\\b(?:dispatchIfActive|dispatchClientHookWithDimension|dispatchServerEvent)\\s*\\(\\s*HostAbi\\.(HOOK_[A-Z0-9_]+)\\s*[,)]"
+            "\\b(?:dispatchIfActive|dispatchClientHookWithDimension|dispatchServerEvent|dispatchChunkStage)\\s*\\(\\s*HostAbi\\.(HOOK_[A-Z0-9_]+)\\s*[,)]"
         );
         java.util.regex.Pattern mc264EvRef = java.util.regex.Pattern.compile(
             "\\bHostAbi\\.(EV_[A-Z0-9_]+)\\b"
@@ -10919,6 +10919,9 @@ public final class Mc264HooksTest {
                 "LevelChunk.setBlockState reports the block right after the section (dedi=" + dedi + ")");
         }
         check(HostAbi.isHookWired(Long.numberOfTrailingZeros(HostAbi.HOOK_CHUNK_GEN)), "HOOK_CHUNK_GEN marked wired");
+        check(HostAbi.isHookWired(Long.numberOfTrailingZeros(HostAbi.HOOK_CHUNK_NOISE)), "HOOK_CHUNK_NOISE marked wired");
+        check(HostAbi.isHookWired(Long.numberOfTrailingZeros(HostAbi.HOOK_CHUNK_SURFACE)), "HOOK_CHUNK_SURFACE marked wired");
+        check(HostAbi.isHookWired(Long.numberOfTrailingZeros(HostAbi.HOOK_CHUNK_CARVE)), "HOOK_CHUNK_CARVE marked wired");
         check(HostAbi.isHookWired(Long.numberOfTrailingZeros(HostAbi.HOOK_ENTITY_TICK)), "HOOK_ENTITY_TICK marked wired");
         check("marrow.world_seed".equals(HostCoreRuntime.CFG_WORLD_SEED), "world seed config key");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BLOCK_ENTITY, true), "server targets BlockEntity");

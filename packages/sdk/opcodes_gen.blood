@@ -1695,6 +1695,8 @@ pub const OP_WW_SET_MAP_SCAN_FOR: u32 = 0x08EBu32
 pub const OP_WW_SET_BLOCK_TYPE_INSIDE_EFFECT: u32 = 0x08ECu32
 /// Generated SDK vtable opcode for `OP_WW_PLAYER_SET_SPRINT_BLOCKED`.
 pub const OP_WW_PLAYER_SET_SPRINT_BLOCKED: u32 = 0x08EDu32
+/// Generated SDK vtable opcode for `OP_WW_WRITE_CHUNK_BIOMES`.
+pub const OP_WW_WRITE_CHUNK_BIOMES: u32 = 0x08EEu32
 /// Generated SDK vtable opcode for `OP_SAVE_SAVE_BLOB`.
 pub const OP_SAVE_SAVE_BLOB: u32 = 0x0901u32
 /// Generated SDK vtable opcode for `OP_SAVE_LOAD_BLOB`.
@@ -1747,6 +1749,10 @@ pub const OP_DATA_FLUID_FLAGS: u32 = 0x0A12u32
 pub const OP_DATA_ENTITY_TYPE_IS_LIVING: u32 = 0x0A13u32
 /// Generated SDK vtable opcode for `OP_DATA_ENTITY_ATTR_DEFAULT`.
 pub const OP_DATA_ENTITY_ATTR_DEFAULT: u32 = 0x0A14u32
+/// Generated SDK vtable opcode for `OP_DATA_DIMENSION_WORLDGEN_INFO`.
+pub const OP_DATA_DIMENSION_WORLDGEN_INFO: u32 = 0x0A15u32
+/// Generated SDK vtable opcode for `OP_DATA_DIMENSION_WORLDGEN_JSON`.
+pub const OP_DATA_DIMENSION_WORLDGEN_JSON: u32 = 0x0A16u32
 /// Generated SDK vtable opcode for `OP_INPUT_WRITE_ACTION_SET_HELD`.
 pub const OP_INPUT_WRITE_ACTION_SET_HELD: u32 = 0x0B01u32
 /// Generated SDK vtable opcode for `OP_INPUT_WRITE_ACTION_CLICK`.
@@ -1877,17 +1883,18 @@ pub const SDK_SERVICE_COUNT: u32 = 17u32
 pub const SDK_SCHEMA_PREFIX_TAG: u64 = 0x5344_4B31_0000_0000u64
 
 /// Total number of canonical SDK v3 opcodes across all services.
-pub const SDK_OP_COUNT: u32 = 933u32
+pub const SDK_OP_COUNT: u32 = 936u32
 
 /// Deterministic 64-bit FNV-1a fingerprint of the canonical SDK v3 service and opcode schema.
-pub const SDK_SCHEMA_HASH: u64 = 0xB212AE7CAC33BBC2u64
+pub const SDK_SCHEMA_HASH: u64 = 0xCE4B9F19F3553A5Bu64
 
 /// Per-service opcode counts formatted as a compact JSON array for `release.json` and registry `SDK1` matching.
-pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,169,112,224,237,6,20,22,9,11,5,6,8]"
+pub const SDK_OP_COUNTS_JSON: str = "[44,28,4,22,6,169,112,224,238,6,22,22,9,11,5,6,8]"
 
 /// Returns `true` when `hash` equals `SDK_SCHEMA_HASH` or a verified additive ABI v4 prefix snapshot.
 pub fn is_compatible_sdk_schema_hash(hash: u64) -> bool {
     match hash {
+        0xCE4B9F19F3553A5Bu64 => true,
         0xB212AE7CAC33BBC2u64 => true,
         0x50128EB359EA01FCu64 => true,
         0x795F3725400B175Bu64 => true,
@@ -2194,9 +2201,9 @@ pub fn op_count_for_service(svc_id: u32) -> u32 {
         5u32 => 169u32,
         6u32 => 112u32,
         7u32 => 224u32,
-        8u32 => 237u32,
+        8u32 => 238u32,
         9u32 => 6u32,
-        10u32 => 20u32,
+        10u32 => 22u32,
         11u32 => 22u32,
         12u32 => 9u32,
         13u32 => 11u32,

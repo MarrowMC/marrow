@@ -18814,6 +18814,14 @@ public final class HostCoreRuntimeTest {
         checkEq(712, WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED, "i1655: 712");
         checkEq(713, WorldGenCodec.SYNC_OP_SET_STRUCTURE_SALT, "i1655: 713");
         check(WorldGenCodec.isWorldGenSyncOp(712) && WorldGenCodec.isWorldGenSyncOp(713), "i1655: 712/713 in range");
+        check(VersionPolicy.checkClotCompat("prev-933.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB212AE7CAC33BBC2L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1695: prior 933-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 282, "i1695: at least 282 compatible ABI v4 hashes");
+        check(HostAbi.isHookWired(28) && HostAbi.isHookWired(29) && HostAbi.isHookWired(30), "i1695: chunk noise/surface/carve wired");
+        checkEq(714, WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES, "i1695: 714");
+        checkEq(715, WorldGenCodec.SYNC_OP_DIM_WORLDGEN_INFO, "i1695: 715");
+        checkEq(716, WorldGenCodec.SYNC_OP_DIM_WORLDGEN_JSON, "i1695: 716");
         checkEq(12, WorldGenCodec.STRUCTURE_SPACING_SDK_REQ_BYTES, "i1417: sdk req 12");
         checkEq(16, WorldGenCodec.STRUCTURE_SPACING_HC_REQ_BYTES, "i1417: hc req 16");
         check(WorldGenCodec.isValidStructureSpacingFactor(0.0f), "i1417: 0 valid (remove)");

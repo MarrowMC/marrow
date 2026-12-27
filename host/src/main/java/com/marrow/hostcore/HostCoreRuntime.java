@@ -8597,6 +8597,9 @@ public final class HostCoreRuntime {
                     && hookBit != HostAbi.HOOK_INIT
                     && hookBit != HostAbi.HOOK_RESIZE
                     && hookBit != HostAbi.HOOK_WORLD_SAVE
+                    && hookBit != HostAbi.HOOK_CHUNK_NOISE
+                    && hookBit != HostAbi.HOOK_CHUNK_SURFACE
+                    && hookBit != HostAbi.HOOK_CHUNK_CARVE
                     && hookBit != HostAbi.HOOK_CHUNK_DECORATE)));
     }
 
@@ -12625,8 +12628,27 @@ public final class HostCoreRuntime {
      * {@code HostFrame} or race {@link #drainServerCommands()}.
      */
     public int dispatchChunkDecorate(int dimId, int cx, int cz, int stage, boolean drainCommands) {
-        if (shutdownDone || !initialized || (activeHooksMask & HostAbi.HOOK_CHUNK_DECORATE) == 0L
-                || skipIfInNativeDispatch("HOOK_CHUNK_DECORATE", HostAbi.HOOK_CHUNK_DECORATE)) {
+        return dispatchChunkStage(HostAbi.HOOK_CHUNK_DECORATE, "HOOK_CHUNK_DECORATE", dimId, cx, cz, stage, drainCommands);
+    }
+
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_NOISE} on the dedicated chunk-gen snapshot frame. */
+    public int dispatchChunkNoise(int dimId, int cx, int cz, boolean drainCommands) {
+        return dispatchChunkStage(HostAbi.HOOK_CHUNK_NOISE, "HOOK_CHUNK_NOISE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_NOISE, drainCommands);
+    }
+
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_SURFACE} on the dedicated chunk-gen snapshot frame. */
+    public int dispatchChunkSurface(int dimId, int cx, int cz, boolean drainCommands) {
+        return dispatchChunkStage(HostAbi.HOOK_CHUNK_SURFACE, "HOOK_CHUNK_SURFACE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_SURFACE, drainCommands);
+    }
+
+    /** Dispatches {@link HostAbi#HOOK_CHUNK_CARVE} on the dedicated chunk-gen snapshot frame. */
+    public int dispatchChunkCarve(int dimId, int cx, int cz, boolean drainCommands) {
+        return dispatchChunkStage(HostAbi.HOOK_CHUNK_CARVE, "HOOK_CHUNK_CARVE", dimId, cx, cz, WorldGenCodec.CHUNK_STAGE_CARVE, drainCommands);
+    }
+
+    private int dispatchChunkStage(long hookBit, String label, int dimId, int cx, int cz, int stage, boolean drainCommands) {
+        if (shutdownDone || !initialized || (activeHooksMask & hookBit) == 0L
+                || skipIfInNativeDispatch(label, hookBit)) {
             return 0;
         }
         long packedChunkPos = (cx & 0xFFFF_FFFFL) | ((cz & 0xFFFF_FFFFL) << 32);
@@ -12637,7 +12659,7 @@ public final class HostCoreRuntime {
             synchronized (eventContextLock) {
                 OffHeapRegion frame = this.hostFrame;
                 if (frame == null || shutdownDone || !initialized
-                        || (activeHooksMask & HostAbi.HOOK_CHUNK_DECORATE) == 0L) {
+                        || (activeHooksMask & hookBit) == 0L) {
                     return 0;
                 }
                 snap = ensureServerChunkGenFrame(frame);
@@ -12651,7 +12673,7 @@ public final class HostCoreRuntime {
                 }
             }
             if (snap != null) {
-                out = dispatchCoreWithFrame(HostAbi.HOOK_CHUNK_DECORATE, snap);
+                out = dispatchCoreWithFrame(hookBit, snap);
             } else {
                 synchronized (eventContextLock) {
                     OffHeapRegion frame = this.hostFrame;
@@ -12663,7 +12685,7 @@ public final class HostCoreRuntime {
                         frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
                         frame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, packedChunkPos);
                         frame.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, stageByte);
-                        out = dispatchIfActive(HostAbi.HOOK_CHUNK_DECORATE);
+                        out = dispatchIfActive(hookBit);
                     } finally {
                         frame.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, prevFlags);
                         frame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, prevPos64);

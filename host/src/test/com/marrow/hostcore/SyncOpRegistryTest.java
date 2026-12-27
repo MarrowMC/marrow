@@ -333,6 +333,9 @@ public final class SyncOpRegistryTest {
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING), "set_structure_spacing routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED), "set_structure_enabled routed to worldGen");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SALT), "set_structure_salt routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_WRITE_CHUNK_BIOMES), "write_chunk_biomes routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_DIM_WORLDGEN_INFO), "dim_worldgen_info routed to worldGen");
+        check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_DIM_WORLDGEN_JSON), "dim_worldgen_json routed to worldGen");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_USE_BLOCK), "player_use_block routed to playerOps");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_PLAYER_RESPAWN), "player_respawn routed to playerOps");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_VILLAGER_INFO), "villager_info routed to playerOps");
@@ -616,6 +619,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_SPACING"), "set_structure_spacing must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_ENABLED"), "set_structure_enabled must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_STRUCTURE_SALT"), "set_structure_salt must be mutating");
+        check(mutatingOps.contains("SYNC_OP_WRITE_CHUNK_BIOMES"), "write_chunk_biomes must be mutating");
         check(mutatingOps.contains("HC_CHUNK_TICKET"), "chunk_ticket must be mutating");
         check(mutatingOps.contains("HC_ENTITY_PLAY_AMBIENT_SOUND"), "entity_play_ambient_sound must be mutating");
         check(mutatingOps.contains("HC_BLOCK_LID_SET"), "block_lid_set must be mutating");
@@ -720,6 +724,8 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_CHAT_MESSAGE_TEXT"), "chat_message_text must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_STRUCTURES_AT"), "structures_at must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_WORLD_SPAWN"), "world_spawn must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_DIM_WORLDGEN_INFO"), "dim_worldgen_info must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_DIM_WORLDGEN_JSON"), "dim_worldgen_json must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_RESPAWN"), "player_respawn must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_VILLAGER_INFO"), "villager_info must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_VILLAGER_RESTOCK"), "villager_restock must stay read-only");
