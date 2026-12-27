@@ -96,9 +96,11 @@ public final class Mc264SeatSyncTest {
     private static final int MEM1_MAGIC = 0x314D_454D;
     private static final int MEM1_FLAG_BEGIN_TICK_CLEAR = 1 << 0;
     private static final int MEM1_FLAG_HAS_PASSENGERS = 1 << 2;
+    private static final int MEM1_FLAG_OWN_PLAYER = 1 << 9;
 
     public static void main(String[] args) throws Exception {
         verifyClientPassengerMirrorContract();
+        verifyOwnControlledVehicleContract();
         if (!hasBootstrapRuntimeDeps()) {
             System.out.println("[Mc264SeatSyncTest] PASS (" + checks
                 + " compile-only checks; bootstrap checks skipped on compile-only MARROW_MC264_CP)");
@@ -266,6 +268,102 @@ public final class Mc264SeatSyncTest {
             checkEq(64, ((long[]) bufField.get(adapter)).length, "i1286 ded: shrinks oversized scratch buffer");
             checkEq(-1, DualSpscRing.attach(rt.entityMirrorRing()).tryPop(buf),
                 "i1286 ded: never queues BEGIN_TICK_CLEAR on dedicated server");
+            adapter.uninstall();
+        } finally {
+            rt.shutdown();
+            deleteTree(tmp);
+        }
+    }
+
+    private static void verifyOwnControlledVehicleContract() throws Exception {
+        ClassModel ad = readClassModel("com/marrow/mc264/Mc264Adapter.class");
+        boolean sawStreamOwn = false;
+        boolean sawResolve = false;
+        boolean uninstallClears = false;
+        boolean disconnectClears = false;
+        boolean closeClears = false;
+        boolean levelChangedClears = false;
+        boolean clientTickClears = false;
+        boolean leaveRemoteClears = false;
+        for (MethodModel mm : ad.methods()) {
+            String name = mm.methodName().stringValue();
+            if ("streamOwnPlayer".equals(name)) {
+                sawStreamOwn = true;
+                List<String> calls = invokedNames(mm);
+                int resIdx = calls.indexOf("resolveOwnControlledVehicle");
+                int pubIdx = calls.indexOf("publishEntityMirror");
+                check(resIdx >= 0 && pubIdx > resIdx,
+                    "i1287: streamOwnPlayer calls resolveOwnControlledVehicle before publishEntityMirror: " + calls);
+                int entityClears = 0;
+                boolean writesFlag = false;
+                for (CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof FieldInstruction fi) {
+                        if ("ownControlledVehiclePublished".equals(fi.name().stringValue())) {
+                            writesFlag = true;
+                        } else if ("clientMirrorEntities".equals(fi.name().stringValue())) {
+                            entityClears++;
+                        }
+                    }
+                }
+                check(writesFlag, "i1287: streamOwnPlayer updates ownControlledVehiclePublished");
+                check(entityClears >= 4,
+                    "i1287: streamOwnPlayer accesses clientMirrorEntities for entry clear, add, publish, and finally clear");
+            } else if ("resolveOwnControlledVehicle".equals(name)) {
+                sawResolve = true;
+                List<String> calls = invokedNames(mm);
+                check(calls.contains("getControlledVehicle"), "i1287: resolveOwnControlledVehicle uses getControlledVehicle");
+                check(!calls.contains("getRootVehicle"), "i1287: resolveOwnControlledVehicle does not use getRootVehicle");
+                check(calls.contains("isLocalInstanceAuthoritative"),
+                    "i1287: resolveOwnControlledVehicle checks isLocalInstanceAuthoritative");
+                boolean touchesClientClass = false;
+                for (CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof InvokeInstruction inv
+                        && inv.owner().asInternalName().startsWith("net/minecraft/client/")) {
+                        touchesClientClass = true;
+                    } else if (ce instanceof FieldInstruction fi
+                        && fi.owner().asInternalName().startsWith("net/minecraft/client/")) {
+                        touchesClientClass = true;
+                    }
+                }
+                check(!touchesClientClass, "i1287: resolveOwnControlledVehicle references no net/minecraft/client/ class");
+            } else if ("uninstall".equals(name)) {
+                uninstallClears = invokedNames(mm).contains("clearOwnControlledVehicle");
+            } else if ("onClientDisconnect".equals(name)) {
+                disconnectClears = invokedNames(mm).contains("clearOwnControlledVehicle");
+            } else if ("onClientClose".equals(name)) {
+                closeClears = invokedNames(mm).contains("clearOwnControlledVehicle");
+            } else if ("onClientLevelChanged".equals(name)) {
+                levelChangedClears = invokedNames(mm).contains("clearOwnControlledVehicle");
+            } else if ("onClientTick".equals(name)) {
+                clientTickClears = invokedNames(mm).contains("clearOwnControlledVehicle");
+            } else if ("leaveRemoteServer".equals(name)) {
+                leaveRemoteClears = invokedNames(mm).contains("clearOwnControlledVehicle");
+            }
+        }
+        check(sawStreamOwn && sawResolve, "i1287: streamOwnPlayer and resolveOwnControlledVehicle present");
+        check(uninstallClears, "i1287: uninstall clears own controlled vehicle");
+        check(disconnectClears, "i1287: onClientDisconnect clears own controlled vehicle");
+        check(closeClears, "i1287: onClientClose clears own controlled vehicle");
+        check(levelChangedClears, "i1287: onClientLevelChanged clears own controlled vehicle");
+        check(clientTickClears, "i1287: onClientTick clears own controlled vehicle when inactive");
+        check(leaveRemoteClears, "i1287: leaveRemoteServer clears own controlled vehicle");
+        checkEq(null, Mc264Adapter.resolveOwnControlledVehicle(null, null),
+            "i1287: resolveOwnControlledVehicle(null, null) is null");
+
+        // Dedicated server never publishes OWN_PLAYER clear frames.
+        Path tmp = Files.createTempDirectory("marrow-i1287-ded-");
+        HostCoreRuntime rt = new HostCoreRuntime(
+            new StubBackend(NativeBackend.create()), tmp, HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(rt.init(0L), "i1287 ded: runtime init");
+            Mc264Adapter adapter = new Mc264Adapter(rt);
+            Field ownF = Mc264Adapter.class.getDeclaredField("ownControlledVehiclePublished");
+            ownF.setAccessible(true);
+            ownF.setBoolean(adapter, true);
+            check(adapter.clearOwnControlledVehicle(true), "i1287 ded: reports prior published flag");
+            check(!ownF.getBoolean(adapter), "i1287 ded: clears published flag");
+            checkEq(-1, DualSpscRing.attach(rt.entityMirrorRing()).tryPop(new byte[64]),
+                "i1287 ded: never queues OWN_PLAYER clear on dedicated server");
             adapter.uninstall();
         } finally {
             rt.shutdown();
@@ -581,6 +679,131 @@ public final class Mc264SeatSyncTest {
 
             // Issue #1286: client-side passenger-link publishing, seat order, singleplayer isolation, and teardown.
             verifyClientPassengerMirrorRuntime(cl, sv16, cv16);
+
+            // Issue #1287: client-authoritative controlled-vehicle selection and client-only clear frames.
+            verifyOwnControlledVehicleRuntime(cl, sl);
+        }
+
+        private static void verifyOwnControlledVehicleRuntime(ClientLevel cl, ClientLevel sl) throws Exception {
+            ClientLevel cl2 = makeLevel(ClientLevel.class, true);
+            Boat boat = new Boat(EntityTypes.OAK_BOAT, cl, () -> Items.OAK_BOAT);
+            boat.setId(800);
+            boat.setPos(20.0, 64.0, 8.0);
+            boat.setDeltaMovement(1.75, 0.0, 0.5);
+            boat.setYRot(62.5f);
+
+            LocalPlayer lp = allocRaw(LocalPlayer.class);
+            setField(lp, Entity.class, "id", 801);
+            setField(lp, Entity.class, "level", cl);
+            setField(lp, Entity.class, "passengers", ImmutableList.of());
+            setField(lp, Entity.class, "removalReason", null);
+
+            MarrowEntity other = makeMob(cl, 802, new UUID(0L, 802L), List.of());
+
+            // 1. Dismounted -> null.
+            setField(lp, Entity.class, "vehicle", null);
+            checkEq(null, Mc264Adapter.resolveOwnControlledVehicle(lp, cl), "i1287: dismounted returns null");
+
+            // 2. LocalPlayer in seat 0 (driver) -> boat.
+            setField(lp, Entity.class, "vehicle", boat);
+            setField(boat, Entity.class, "passengers", ImmutableList.of(lp, other));
+            checkEq(boat, Mc264Adapter.resolveOwnControlledVehicle(lp, cl), "i1287: driver selects controlled boat");
+
+            // 3. LocalPlayer in seat 1 (non-controlling passenger) -> null.
+            setField(boat, Entity.class, "passengers", ImmutableList.of(other, lp));
+            checkEq(null, Mc264Adapter.resolveOwnControlledVehicle(lp, cl),
+                "i1287: non-controlling back-seat passenger returns null");
+
+            // 4. Wrong level or server-side level -> null.
+            setField(boat, Entity.class, "passengers", ImmutableList.of(lp));
+            checkEq(null, Mc264Adapter.resolveOwnControlledVehicle(lp, cl2), "i1287: wrong client level returns null");
+            checkEq(null, Mc264Adapter.resolveOwnControlledVehicle(lp, sl), "i1287: server-side level returns null");
+
+            // 5. Non-local player (isLocalPlayer == false -> !isLocalInstanceAuthoritative) -> null.
+            ServerPlayer sp = allocRaw(ServerPlayer.class);
+            setField(sp, Entity.class, "id", 803);
+            setField(sp, Entity.class, "level", cl);
+            setField(sp, Entity.class, "passengers", ImmutableList.of());
+            setField(sp, Entity.class, "removalReason", null);
+            setField(sp, Entity.class, "vehicle", boat);
+            setField(boat, Entity.class, "passengers", ImmutableList.of(sp));
+            checkEq(null, Mc264Adapter.resolveOwnControlledVehicle(sp, cl),
+                "i1287: non-local player is not client-authoritative");
+
+            // 6. Removed player or removed boat -> null.
+            setField(boat, Entity.class, "passengers", ImmutableList.of(lp));
+            setField(lp, Entity.class, "removalReason", Entity.RemovalReason.DISCARDED);
+            checkEq(null, Mc264Adapter.resolveOwnControlledVehicle(lp, cl), "i1287: removed player returns null");
+            setField(lp, Entity.class, "removalReason", null);
+            boat.setRemoved(Entity.RemovalReason.DISCARDED);
+            checkEq(null, Mc264Adapter.resolveOwnControlledVehicle(lp, cl), "i1287: removed boat returns null");
+
+            // 7. Singleplayer clear frames carry OWN_PLAYER | BEGIN_TICK_CLEAR (never bare BEGIN_TICK_CLEAR).
+            Path tmp = Files.createTempDirectory("marrow-i1287-cli-");
+            StubBackend be = new StubBackend(NativeBackend.create());
+            HostCoreRuntime rt = new HostCoreRuntime(be, tmp, HostAbi.MC_26_4_1, true, false, false);
+            try {
+                check(rt.init(0L), "i1287 cli: runtime init");
+                Mc264Adapter adapter = new Mc264Adapter(rt);
+                Field ownF = Mc264Adapter.class.getDeclaredField("ownControlledVehiclePublished");
+                ownF.setAccessible(true);
+                IntegratedServer fakeSrv = allocRaw(IntegratedServer.class);
+                setField(adapter, Mc264Adapter.class, "server", fakeSrv);
+
+                DualSpscRing ring = DualSpscRing.attach(rt.entityMirrorRing());
+                byte[] popped = new byte[128];
+                int expectedFlags = MEM1_FLAG_OWN_PLAYER | MEM1_FLAG_BEGIN_TICK_CLEAR;
+
+                ownF.setBoolean(adapter, true);
+                check(adapter.clearOwnControlledVehicle(true), "i1287 cli: sp clear reports wasPublished");
+                check(!ownF.getBoolean(adapter), "i1287 cli: sp clear resets flag");
+                int got = ring.tryPop(popped);
+                checkEq(16, got, "i1287 cli: sp clear queues 16B header");
+                ByteBuffer bb = ByteBuffer.wrap(popped, 0, got).order(ByteOrder.LITTLE_ENDIAN);
+                checkEq(MEM1_MAGIC, bb.getInt(0), "i1287 cli: sp clear magic");
+                checkEq(expectedFlags, bb.getShort(4) & 0xFFFF, "i1287 cli: sp clear flags OWN_PLAYER|BEGIN_TICK_CLEAR");
+                checkEq(0, bb.getShort(6) & 0xFFFF, "i1287 cli: sp clear pc 0");
+                checkEq(0, bb.getInt(8), "i1287 cli: sp clear ec 0");
+                check(!adapter.clearOwnControlledVehicle(true), "i1287 cli: second clear is no-op");
+                checkEq(-1, ring.tryPop(popped), "i1287 cli: second clear queues nothing");
+
+                // leaveRemoteServer in singleplayer (server != null, no remote dir) clears own vehicle immediately.
+                Method leaveRemote = Mc264Adapter.class.getDeclaredMethod("leaveRemoteServer");
+                leaveRemote.setAccessible(true);
+                ownF.setBoolean(adapter, true);
+                leaveRemote.invoke(adapter);
+                check(!ownF.getBoolean(adapter), "i1287 cli: sp leaveRemoteServer resets flag");
+                got = ring.tryPop(popped);
+                checkEq(16, got, "i1287 cli: sp leaveRemoteServer queues 16B clear");
+                checkEq(expectedFlags, ByteBuffer.wrap(popped, 0, got).order(ByteOrder.LITTLE_ENDIAN).getShort(4) & 0xFFFF,
+                    "i1287 cli: sp leaveRemoteServer uses OWN_PLAYER|BEGIN_TICK_CLEAR");
+
+                // leaveRemoteServer on a remote server resets flag, drains ring, and clears world_dir.
+                setField(adapter, Mc264Adapter.class, "server", null);
+                Path remoteDir = tmp.resolve("remote-world");
+                Files.createDirectories(remoteDir);
+                rt.onWorldLoad(remoteDir);
+                setField(adapter, Mc264Adapter.class, "activeRemoteServerDir", remoteDir);
+                ownF.setBoolean(adapter, true);
+                leaveRemote.invoke(adapter);
+                check(!ownF.getBoolean(adapter), "i1287 cli: remote leaveRemoteServer resets flag");
+                checkEq(-1, ring.tryPop(popped), "i1287 cli: remote leaveRemoteServer leaves ring empty");
+                check(be.configEvents.contains("world_dir="), "i1287 cli: remote leaveRemoteServer clears world_dir");
+
+                // uninstall in singleplayer clears own vehicle with OWN_PLAYER|BEGIN_TICK_CLEAR only.
+                setField(adapter, Mc264Adapter.class, "server", fakeSrv);
+                ownF.setBoolean(adapter, true);
+                adapter.uninstall();
+                check(!ownF.getBoolean(adapter), "i1287 cli: sp uninstall resets flag");
+                got = ring.tryPop(popped);
+                checkEq(16, got, "i1287 cli: sp uninstall queues 16B clear");
+                checkEq(expectedFlags, ByteBuffer.wrap(popped, 0, got).order(ByteOrder.LITTLE_ENDIAN).getShort(4) & 0xFFFF,
+                    "i1287 cli: sp uninstall uses OWN_PLAYER|BEGIN_TICK_CLEAR");
+                checkEq(-1, ring.tryPop(popped), "i1287 cli: sp uninstall queues no bare clear");
+            } finally {
+                rt.shutdown();
+                deleteTree(tmp);
+            }
         }
 
         private static <T> T allocRaw(Class<T> cls) throws Exception {

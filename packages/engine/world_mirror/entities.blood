@@ -271,6 +271,9 @@ pub struct EntityMirror {
     priv extras: EntityExtrasStore
     /// Lazily allocated, bounded 1:1 transient-to-live entity ID alias map fed by `MEM1`.
     priv aliases: EntityAliasTable
+    /// Client-only snapshot of the vehicle controlled by the local player (`entity_id == 0` when absent).
+    /// Kept separate from `entities` so server hooks always read the server's authoritative copy.
+    priv own_vehicle: MirroredEntity
 }
 
 @derive(Copy, Eq)
@@ -307,6 +310,7 @@ pub fn EntityMirror.with_capacity(cap: u64) -> EntityMirror {
         passenger_links: Vec.new<PassengerLink>(),
         extras: EntityExtrasStore.new(MAX_ENTITIES, ENTITY_EXTRAS_MAX_NAME_BYTES),
         aliases: entity_alias_table_new(MAX_ENTITY_ALIASES),
+        own_vehicle: mirrored_entity_empty(),
     }
 }
 
@@ -316,6 +320,7 @@ pub fn entity_count(em: EntityMirror) -> u64 {
     em.count
 }
 
+@budget(max_heap_allocs: 0)
 priv fn entity_is_finite(e: MirroredEntity) -> bool {
     std.f64.is_finite(e.x) && std.f64.is_finite(e.y) && std.f64.is_finite(e.z)
         && std.f64.is_finite(e.vx) && std.f64.is_finite(e.vy) && std.f64.is_finite(e.vz)
@@ -325,6 +330,7 @@ priv fn entity_is_finite(e: MirroredEntity) -> bool {
         && std.f32.is_finite(e.health)
 }
 
+@budget(max_heap_allocs: 0)
 priv fn entity_normalize_bb(src: MirroredEntity) -> MirroredEntity {
     let e: MirroredEntity = src
     if e.bb_min_x > e.bb_max_x {
@@ -716,6 +722,9 @@ priv fn entity_remove_dense(mut em: EntityMirror, di: u32) {
 /// Removes the entity with `entity_id`. Returns `true` if the entity existed.
 @budget(max_heap_allocs: 0)
 pub fn remove_entity(mut em: EntityMirror, entity_id: u64) -> bool {
+    if entity_id != 0u64 && em.own_vehicle.entity_id == entity_id {
+        em.own_vehicle = mirrored_entity_empty()
+    }
     let .Some(ti) = entity_id_find(em, entity_id) else {
         return false
     }
@@ -728,6 +737,9 @@ pub fn remove_entity(mut em: EntityMirror, entity_id: u64) -> bool {
 /// Removes all entities belonging to dimension `dim` and returns the count removed.
 @budget(max_heap_allocs: 0)
 pub fn clear_entities_dim(mut em: EntityMirror, dim: i32) -> u32 {
+    if em.own_vehicle.entity_id != 0u64 && em.own_vehicle.dim == dim {
+        em.own_vehicle = mirrored_entity_empty()
+    }
     let removed: u32 = 0u32
     let i: u64 = 0u64
     while i < em.count {
@@ -746,6 +758,7 @@ pub fn clear_entities_dim(mut em: EntityMirror, dim: i32) -> u32 {
 @budget(max_heap_allocs: 0)
 pub fn clear_entities_all(mut em: EntityMirror) {
     clear_entities_snapshot(mut em)
+    em.own_vehicle = mirrored_entity_empty()
     entity_extras_clear_all(mut em.extras)
     entity_alias_clear_all(mut em.aliases)
 }
@@ -900,6 +913,44 @@ pub fn get_entity(em: EntityMirror, entity_id: u64) -> Option<MirroredEntity> {
         return .None
     }
     .Some(em.entities[em.id_table[ti].dense_idx.to_u64()])
+}
+
+/// Stores the client's own copy of the vehicle controlled by the local player without modifying
+/// the mirrored entity table. Rejects `entity_id == 0` and non-finite fields, and normalizes
+/// inverted AABB bounds.
+@budget(max_heap_allocs: 0)
+pub fn set_own_vehicle(mut em: EntityMirror, raw_entity: MirroredEntity) -> bool {
+    if raw_entity.entity_id == 0u64 || !entity_is_finite(raw_entity) {
+        return false
+    }
+    let entity: MirroredEntity = entity_normalize_bb(raw_entity)
+    entity.generation = 0u32
+    em.own_vehicle = entity
+    true
+}
+
+/// Returns the client's own controlled-vehicle snapshot if it matches `entity_id`.
+@budget(max_heap_allocs: 0)
+pub fn get_own_vehicle(em: EntityMirror, entity_id: u64) -> Option<MirroredEntity> {
+    if entity_id == 0u64 || em.own_vehicle.entity_id != entity_id {
+        return .None
+    }
+    .Some(em.own_vehicle)
+}
+
+/// Returns the client's active controlled-vehicle snapshot, or `.None` when none is stored.
+@budget(max_heap_allocs: 0)
+pub fn active_own_vehicle(em: EntityMirror) -> Option<MirroredEntity> {
+    if em.own_vehicle.entity_id == 0u64 {
+        return .None
+    }
+    .Some(em.own_vehicle)
+}
+
+/// Clears the client's own controlled-vehicle snapshot until the client publishes it again.
+@budget(max_heap_allocs: 0)
+pub fn clear_own_vehicle(mut em: EntityMirror) {
+    em.own_vehicle = mirrored_entity_empty()
 }
 
 priv fn aabb_overlaps(
@@ -1144,8 +1195,11 @@ pub const MEM1_FLAG_HAS_PLAYER_EFFECTS: u16 = 1u16 << 7u16
 
 /// `MEM1` header flag bit 8: trailing per-player mining attribute section follows effects.
 pub const MEM1_FLAG_HAS_PLAYER_MINING: u16 = 1u16 << 8u16
-/// The batch holds the local player as the client has it (one player record, or one vitals record), sent
-/// by a host that runs the server too. It goes to `OwnPlayer` and changes nothing that is mirrored.
+/// The batch holds the local player as the client has it (one player record plus an optional
+/// controlled-vehicle entity record, or one vitals/ext record), sent by a host that may run the
+/// server too. It updates `OwnPlayer` and the client-only `own_vehicle` slot without changing
+/// the mirrored tables. Combined with `MEM1_FLAG_BEGIN_TICK_CLEAR` and zero player/entity counts,
+/// it clears `own_vehicle` without clearing the mirrored tables.
 pub const MEM1_FLAG_OWN_PLAYER: u16 = 1u16 << 9u16
 /// `MEM1` header flag bit 10: a 4-byte count header (`count: u16, pad: u16`) plus `count`
 /// 24-byte `MirroredPlayerExt` records follow earlier sections.
@@ -1568,6 +1622,32 @@ priv fn decode_vitals_record(raw: [u8], at: u64) -> MirroredPlayerVitals {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn decode_entity_record(raw: [u8], cur: u64) -> MirroredEntity {
+    MirroredEntity {
+        entity_id: wire.get_u64_le(raw, cur + 0u64),
+        type_hash: wire.get_u64_le(raw, cur + 8u64),
+        dim: wire.get_i32_le(raw, cur + 16u64),
+        flags: wire.get_u32_le(raw, cur + 20u64),
+        x: wire.get_f64_le(raw, cur + 24u64),
+        y: wire.get_f64_le(raw, cur + 32u64),
+        z: wire.get_f64_le(raw, cur + 40u64),
+        vx: wire.get_f64_le(raw, cur + 48u64),
+        vy: wire.get_f64_le(raw, cur + 56u64),
+        vz: wire.get_f64_le(raw, cur + 64u64),
+        bb_min_x: wire.get_f64_le(raw, cur + 72u64),
+        bb_min_y: wire.get_f64_le(raw, cur + 80u64),
+        bb_min_z: wire.get_f64_le(raw, cur + 88u64),
+        bb_max_x: wire.get_f64_le(raw, cur + 96u64),
+        bb_max_y: wire.get_f64_le(raw, cur + 104u64),
+        bb_max_z: wire.get_f64_le(raw, cur + 112u64),
+        yaw: wire.get_f32_le(raw, cur + 120u64),
+        pitch: wire.get_f32_le(raw, cur + 124u64),
+        health: wire.get_f32_le(raw, cur + 128u64),
+        generation: 0u32,
+    }
+}
+
 /// Validates and decodes one `MEM1` batch frame into `em` and `pm`.
 ///
 /// Rejects malformed magic, truncated/trailing bytes, or counts exceeding `MAX_PLAYERS` /
@@ -1759,17 +1839,29 @@ pub fn decode_entity_mirror_batch(
         return .None
     }
     if (flags & MEM1_FLAG_OWN_PLAYER) != 0u16 {
+        if (flags & MEM1_FLAG_BEGIN_TICK_CLEAR) != 0u16 && pc == 0u64 && ec == 0u64 {
+            clear_own_vehicle(mut em)
+        }
         if pc == 1u64 {
             let at: u64 = MEM1_HEADER_BYTES
-            let _own_ok: bool = set_own_player_pose(
+            let own_eid: u64 = wire.get_u64_le(raw, at + 0u64)
+            let own_ok: bool = set_own_player_pose(
                 mut pm,
-                wire.get_u64_le(raw, at + 0u64),
+                own_eid,
                 wire.get_f64_le(raw, at + 24u64),
                 wire.get_f64_le(raw, at + 32u64),
                 wire.get_f64_le(raw, at + 40u64),
                 wire.get_f32_le(raw, at + 48u64),
                 wire.get_f32_le(raw, at + 52u64),
             )
+            if own_ok && ec == 1u64 {
+                let veh: MirroredEntity = decode_entity_record(raw, MEM1_HEADER_BYTES + MEM1_PLAYER_BYTES)
+                if veh.entity_id == own_eid || !set_own_vehicle(mut em, veh) {
+                    clear_own_vehicle(mut em)
+                }
+            } else {
+                clear_own_vehicle(mut em)
+            }
         }
         if vitals_count == 1u64 {
             let _own_v: bool = set_own_player_vitals(
@@ -1877,28 +1969,7 @@ pub fn decode_entity_mirror_batch(
     }
     let ki: u64 = 0u64
     while ki < ec {
-        let ent: MirroredEntity = MirroredEntity {
-            entity_id: wire.get_u64_le(raw, cur + 0u64),
-            type_hash: wire.get_u64_le(raw, cur + 8u64),
-            dim: wire.get_i32_le(raw, cur + 16u64),
-            flags: wire.get_u32_le(raw, cur + 20u64),
-            x: wire.get_f64_le(raw, cur + 24u64),
-            y: wire.get_f64_le(raw, cur + 32u64),
-            z: wire.get_f64_le(raw, cur + 40u64),
-            vx: wire.get_f64_le(raw, cur + 48u64),
-            vy: wire.get_f64_le(raw, cur + 56u64),
-            vz: wire.get_f64_le(raw, cur + 64u64),
-            bb_min_x: wire.get_f64_le(raw, cur + 72u64),
-            bb_min_y: wire.get_f64_le(raw, cur + 80u64),
-            bb_min_z: wire.get_f64_le(raw, cur + 88u64),
-            bb_max_x: wire.get_f64_le(raw, cur + 96u64),
-            bb_max_y: wire.get_f64_le(raw, cur + 104u64),
-            bb_max_z: wire.get_f64_le(raw, cur + 112u64),
-            yaw: wire.get_f32_le(raw, cur + 120u64),
-            pitch: wire.get_f32_le(raw, cur + 124u64),
-            health: wire.get_f32_le(raw, cur + 128u64),
-            generation: 0u32,
-        }
+        let ent: MirroredEntity = decode_entity_record(raw, cur)
         let _up: bool = upsert_entity(mut em, ent)
         cur += MEM1_ENTITY_BYTES
         ki += 1u64

@@ -6270,3 +6270,98 @@ test "issue_1090_mbf1_get_block_state_with_zero_alloc_and_mod_map" {
     assert get_block_state_with(mtbl, MOD_BLOCK_STATE_BIT | 7u32, "lit", "false", 64u64, 128u64) == .Some(0u32)
     assert get_block_state_with(mtbl, MOD_BLOCK_STATE_BIT | 9u32, "lit", "true", 64u64, 128u64) is .None
 }
+
+test "issue_1287_own_vehicle_slot_and_mem1_decode" {
+    let wm: WorldMirror = WorldMirror.new()
+    let pid: u64 = (1u64 << 32u64) | 17u64
+    let vid: u64 = (1u64 << 32u64) | 42u64
+    let other: u64 = (1u64 << 32u64) | 43u64
+
+    assert active_own_vehicle(wm.entities) is .None
+    assert get_own_vehicle(wm.entities, vid) is .None
+    assert !set_own_vehicle(mut wm.entities, mirrored_entity_empty())
+
+    // Inverted AABB is normalized and non-finite fields are rejected.
+    let inv: MirroredEntity = mirrored_entity_box(vid, 0xB0A7u64, DIM_OVERWORLD, 12.0f64, 64.0f64, 5.0f64, 0.7f64, 0.56f64, 0.0f32)
+    inv.bb_min_x = 13.0f64
+    inv.bb_max_x = 11.0f64
+    assert set_own_vehicle(mut wm.entities, inv)
+    assert entity_count(wm.entities) == 0u64
+    assert get_entity(wm.entities, vid) is .None
+    let .Some(got_inv) = get_own_vehicle(wm.entities, vid) else { assert false; return }
+    assert got_inv.bb_min_x == 11.0f64 && got_inv.bb_max_x == 13.0f64
+    assert get_own_vehicle(wm.entities, other) is .None
+
+    let bad: MirroredEntity = inv
+    bad.vx = std.f64.NAN
+    assert !set_own_vehicle(mut wm.entities, bad)
+    assert get_own_vehicle(wm.entities, vid).is_some()
+
+    // Server snapshot with BEGIN_TICK_CLEAR keeps own_vehicle and populates server mirror + passenger link.
+    let srv_boat: MirroredEntity = mirrored_entity_box(vid, 0xB0A7u64, DIM_OVERWORLD, 10.0f64, 64.0f64, 5.0f64, 0.7f64, 0.56f64, 0.0f32)
+    let srv_buf: [u8; 172] = [0u8; 172]
+    assert encode_entity_mirror_header(mut srv_buf, 0u64, MEM1_FLAG_BEGIN_TICK_CLEAR | MEM1_FLAG_HAS_PASSENGERS, 0u16, 1u32, 1u32)
+    assert encode_entity_mirror_entity(mut srv_buf, 16u64, srv_boat)
+    wire.put_u32_le(mut srv_buf, 152u64, 1u32)
+    wire.put_u64_le(mut srv_buf, 156u64, vid)
+    wire.put_u64_le(mut srv_buf, 164u64, pid)
+    assert decode_entity_mirror_batch(mut wm.entities, mut wm.players, srv_buf).is_some()
+    let .Some(srv_got) = get_entity(wm.entities, vid) else { assert false; return }
+    assert srv_got.x == 10.0f64
+    assert get_own_vehicle(wm.entities, vid).is_some()
+
+    // Exact streamOwnPlayer layout: OWN_PLAYER | HAS_PLAYER_XP | HAS_PLAYER_NAMES, pc=1, ec=1.
+    let cli_boat: MirroredEntity = mirrored_entity_box(vid, 0xB0A7u64, DIM_OVERWORLD, 15.5f64, 64.0f64, 5.0f64, 0.7f64, 0.56f64, 0.0f32)
+    cli_boat.vx = 1.25f64
+    cli_boat.yaw = 45.0f32
+    let own_buf: [u8; 234] = [0u8; 234]
+    let own_fl: u16 = MEM1_FLAG_OWN_PLAYER | MEM1_FLAG_HAS_PLAYER_XP | MEM1_FLAG_HAS_PLAYER_NAMES
+    assert encode_entity_mirror_header(mut own_buf, 0u64, own_fl, 1u16, 1u32, 2u32)
+    assert encode_entity_mirror_player(mut own_buf, 16u64, pid, 1u64, 2u64, 15.5f64, 64.0f64, 5.0f64, 45.0f32, 0.0f32, DIM_OVERWORLD, 0u8, GAME_MODE_SURVIVAL)
+    assert encode_entity_mirror_entity(mut own_buf, 80u64, cli_boat)
+    assert encode_entity_mirror_player_xp(mut own_buf, 216u64, 3i32, 0.5f32, 30i32)
+    let nlen: u64 = encode_entity_mirror_player_name(mut own_buf, 228u64, "Steve")
+    assert nlen == 6u64
+    assert decode_entity_mirror_batch(mut wm.entities, mut wm.players, own_buf).is_some()
+    let .Some(ov) = get_own_vehicle(wm.entities, vid) else { assert false; return }
+    assert ov.x == 15.5f64 && ov.vx == 1.25f64 && ov.yaw == 45.0f32
+    let .Some(srv_still) = get_entity(wm.entities, vid) else { assert false; return }
+    assert srv_still.x == 10.0f64
+
+    // Self-vehicle (veh.entity_id == pid) and non-finite vehicle clear any stale own_vehicle.
+    let self_boat: MirroredEntity = cli_boat
+    self_boat.entity_id = pid
+    assert encode_entity_mirror_entity(mut own_buf, 80u64, self_boat)
+    assert decode_entity_mirror_batch(mut wm.entities, mut wm.players, own_buf).is_some()
+    assert active_own_vehicle(wm.entities) is .None
+
+    assert set_own_vehicle(mut wm.entities, cli_boat)
+    assert encode_entity_mirror_entity(mut own_buf, 80u64, bad)
+    assert decode_entity_mirror_batch(mut wm.entities, mut wm.players, own_buf).is_some()
+    assert active_own_vehicle(wm.entities) is .None
+
+    // OWN_PLAYER | BEGIN_TICK_CLEAR (pc=0, ec=0) clears own_vehicle without touching server entities or passengers.
+    assert set_own_vehicle(mut wm.entities, cli_boat)
+    let clr: [u8; 16] = [0u8; 16]
+    assert encode_entity_mirror_header(mut clr, 0u64, MEM1_FLAG_OWN_PLAYER | MEM1_FLAG_BEGIN_TICK_CLEAR, 0u16, 0u32, 3u32)
+    assert decode_entity_mirror_batch(mut wm.entities, mut wm.players, clr).is_some()
+    assert active_own_vehicle(wm.entities) is .None
+    assert get_entity(wm.entities, vid).is_some()
+    let pax: [u64; 2] = [0u64; 2]
+    assert entity_passengers(wm.entities, vid, mut pax) == 1u32 && pax[0u64] == pid
+
+    // clear_entities_dim (matching dim only), remove_entity, and clear_entities_all clear own_vehicle.
+    assert set_own_vehicle(mut wm.entities, cli_boat)
+    let _rm_nether: u32 = clear_entities_dim(mut wm.entities, DIM_NETHER)
+    assert active_own_vehicle(wm.entities).is_some()
+    assert remove_entity(mut wm.entities, vid)
+    assert active_own_vehicle(wm.entities) is .None
+
+    assert set_own_vehicle(mut wm.entities, cli_boat)
+    let _rm_ow: u32 = clear_entities_dim(mut wm.entities, DIM_OVERWORLD)
+    assert active_own_vehicle(wm.entities) is .None
+
+    assert set_own_vehicle(mut wm.entities, cli_boat)
+    clear_entities_all(mut wm.entities)
+    assert active_own_vehicle(wm.entities) is .None
+}

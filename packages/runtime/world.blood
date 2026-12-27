@@ -1592,7 +1592,9 @@ priv fn rtw_entity_query_box(
     if rt_bridge_uses_live_world(b) {
         let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
         rtw_warn_entity_mirror_unwired(mut b)
-        let ids: Vec<u64> = Vec.filled<u64>(cap, 0u64)
+        let ov_opt: Option<world_mirror.MirroredEntity> = rt_active_own_vehicle(b)
+        let query_cap: u64 = if ov_opt.is_some() { cap + 1u64 } else { cap }
+        let ids: Vec<u64> = Vec.filled<u64>(query_cap, 0u64)
         let got: u32 = world_mirror.entity_query_box(
             b.world_mirror.entities,
             dim,
@@ -1604,13 +1606,40 @@ priv fn rtw_entity_query_box(
             hz,
             mut ids.view_of_mut(),
         )
-        let n: u64 = if got.to_u64() < cap { got.to_u64() } else { cap }
-        let i: u64 = 0u64
-        while i < n {
-            out[i] = ai.EntityId { bits: ids[i] }
-            i += 1u64
+        let n: u64 = if got.to_u64() < query_cap { got.to_u64() } else { query_cap }
+        let wi: u64 = 0u64
+        match ov_opt {
+            .Some(ov) => {
+                let i: u64 = 0u64
+                while i < n && wi < cap {
+                    let id: u64 = ids[i]
+                    if id != ov.entity_id {
+                        out[wi] = ai.EntityId { bits: id }
+                        wi += 1u64
+                    }
+                    i += 1u64
+                }
+                if wi < cap
+                    && ov.dim == dim
+                    && lx <= hx && ly <= hy && lz <= hz
+                    && ov.bb_max_x >= lx && ov.bb_min_x <= hx
+                    && ov.bb_max_y >= ly && ov.bb_min_y <= hy
+                    && ov.bb_max_z >= lz && ov.bb_min_z <= hz
+                {
+                    out[wi] = ai.EntityId { bits: ov.entity_id }
+                    wi += 1u64
+                }
+            },
+            .None => {
+                let i: u64 = 0u64
+                while i < n && wi < cap {
+                    out[wi] = ai.EntityId { bits: ids[i] }
+                    wi += 1u64
+                    i += 1u64
+                }
+            },
         }
-        n.to_u32()
+        wi.to_u32()
     } else {
         let n: u64 = b.sim.entities.gen.len()
         let i: u64 = 0u64
@@ -4675,6 +4704,7 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
             let eid: u64 = rt_resolve_player_entity_id(b_sl28[0u64], player_id)
             if eid == b_sl28[0u64].local_player_entity_id {
                 world_mirror.clear_own_player(mut b_sl28[0u64].world_mirror.players)
+                world_mirror.clear_own_vehicle(mut b_sl28[0u64].world_mirror.entities)
             }
             if world_mirror.get_player(b_sl28[0u64].world_mirror.players, eid) is .Some(p) {
                 if p.has_pose {
@@ -5121,6 +5151,18 @@ priv fn rt_own_player(b: HostBridge, entity_id: u64) -> Option<world_mirror.OwnP
         return .None
     }
     world_mirror.get_own_player(b.world_mirror.players, entity_id)
+}
+
+/// Returns the client's own copy of the vehicle controlled by the local player, for client hooks
+/// only. Server hooks and dedicated servers always read the server's mirrored copy.
+priv fn rt_active_own_vehicle(b: HostBridge) -> Option<world_mirror.MirroredEntity> needs { sys.SysC } {
+    if b.is_server_hook || b.local_player_entity_id == 0u64 || svc_recipes_is_dedicated_server(b) {
+        return .None
+    }
+    if world_mirror.get_own_player(b.world_mirror.players, b.local_player_entity_id) is .None {
+        return .None
+    }
+    world_mirror.active_own_vehicle(b.world_mirror.entities)
 }
 
 /// Returns the local player's world-space position from `HostBridge` (live `WorldMirror` player when mirrored with an authoritative pose, else `cam_x/y/z`).
@@ -7482,7 +7524,15 @@ priv fn rtw_entity_get(mut b: HostBridge, entity: ai.EntityId) -> Option<marrow.
     }
     let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
     let eid: u64 = rtw_resolve_entity_id(b, entity.bits)
-    let .Some(e) = world_mirror.get_entity(b.world_mirror.entities, eid) else {
+    let e_opt: Option<world_mirror.MirroredEntity> = if !is_server {
+        match rt_active_own_vehicle(b) {
+            .Some(ov) if ov.entity_id == eid => .Some(ov),
+            _ => world_mirror.get_entity(b.world_mirror.entities, eid),
+        }
+    } else {
+        world_mirror.get_entity(b.world_mirror.entities, eid)
+    }
+    let .Some(e) = e_opt else {
         return .None
     }
     let flags: u32 = if is_server { e.flags & (~client_only_mask) } else { e.flags }
@@ -7813,6 +7863,9 @@ priv fn rtw_entity_dismount(mut b: HostBridge, rider: ai.EntityId) -> bool needs
             if !rt_bridge_cmd_push(b, wire.CMD_ENTITY_SYNC, 0u16, payload) {
                 return false
             }
+        }
+        if b.local_player_entity_id != 0u64 && r_norm == b.local_player_entity_id {
+            world_mirror.clear_own_vehicle(mut b.world_mirror.entities)
         }
         return true
     }

@@ -558,6 +558,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private final ArrayList<Entity> clientMirrorEntities = new ArrayList<>(256);
     private long[] clientMirrorPassengerLinks = new long[PASSENGER_LINKS_INITIAL_LONGS];
     private boolean clientPassengerLinksPublished;
+    private boolean ownControlledVehiclePublished;
     private final byte[] clientMirrorBatchBuf = new byte[64 * 1024];
     private final byte[] clientInvBuf = new byte[PlayerInvSync.PLAYER_INV_SNAPSHOT_BYTES];
     private final OwnedMetaSlots clientPlayerInvMeta = new OwnedMetaSlots(PlayerInvSync.PLAYER_TOTAL_SLOTS);
@@ -1459,6 +1460,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         serverEntityExtras.resetLocal();
         clientEntityExtras.resetLocal();
         clearClientPassengerLinks(true);
+        clearOwnControlledVehicle(true);
         clientMirrorPlayers.clear();
         clientMirrorEntities.clear();
         mirrorEntities.clear();
@@ -2994,24 +2996,71 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     /**
-     * Client hooks have to see the client's own player: the integrated server's copy lags behind and moves
-     * in jumps. Sent on a remote server too, after its snapshot, so that nothing of an earlier world stays.
+     * Returns the client-authoritative vehicle currently controlled by {@code local} in {@code level},
+     * or {@code null} when not riding, riding as a non-controlling passenger, removed, or in another level.
+     */
+    static Entity resolveOwnControlledVehicle(Player local, Level level) {
+        if (local == null || level == null || !level.isClientSide() || local.isRemoved()) {
+            return null;
+        }
+        Entity vehicle = local.getControlledVehicle();
+        if (vehicle == null || vehicle == local || vehicle.isRemoved()
+            || vehicle.level() != level || !vehicle.isLocalInstanceAuthoritative()) {
+            return null;
+        }
+        return vehicle;
+    }
+
+    /**
+     * Clears the client-only controlled-vehicle override tracked by {@link #streamOwnPlayer}. When
+     * {@code publishClear} is set (and this is not a dedicated server), queues a 16-byte
+     * {@code MEM1_FLAG_OWN_PLAYER | MEM1_FLAG_BEGIN_TICK_CLEAR} frame, which clears only the
+     * client-side override slot and never alters the integrated server's entity mirror.
+     */
+    boolean clearOwnControlledVehicle(boolean publishClear) {
+        boolean wasPublished = this.ownControlledVehiclePublished;
+        this.ownControlledVehiclePublished = false;
+        if (publishClear && wasPublished && !runtime.isDedicatedServer()
+            && runtime.isInitialized() && !runtime.isShutdown()) {
+            byte[] clearBuf = new byte[MEM1_HEADER_BYTES];
+            putLe32(clearBuf, 0, MEM1_MAGIC);
+            putLe16(clearBuf, 4, MEM1_FLAG_OWN_PLAYER | MEM1_FLAG_BEGIN_TICK_CLEAR);
+            putLe16(clearBuf, 6, 0);
+            putLe32(clearBuf, 8, 0);
+            putLe32(clearBuf, 12, ++clientMirrorTick);
+            runtime.publishEntityMirrorBatch(clearBuf, 0, MEM1_HEADER_BYTES);
+        }
+        return wasPublished;
+    }
+
+    /**
+     * Client hooks have to see the client's own player and the vehicle it controls: the integrated
+     * server's copy lags behind and moves in jumps. Sent on a remote server too, after its snapshot,
+     * so that nothing of an earlier world stays.
      */
     private void streamOwnPlayer(Minecraft mc) {
         clientMirrorPlayers.clear();
         clientMirrorEntities.clear();
         Player local = asPlayer(mc.player);
         clientMirrorPlayers.add(local);
+        Entity vehicle = resolveOwnControlledVehicle(local, asLevel(mc.level));
+        if (vehicle != null) {
+            clientMirrorEntities.add(vehicle);
+        }
         GameType fallbackMode = mc.gameMode != null ? mc.gameMode.getPlayerMode() : null;
         int tick = ++clientMirrorTick;
         try {
-            publishEntityMirror(clientMirrorPlayers, clientMirrorEntities, clientMirrorBatchBuf, tick, local,
-                fallbackMode, MEM1_FLAG_OWN_PLAYER, null, Mc264EntityInspect.LocalViewSnapshot.NONE);
+            boolean pushed = publishEntityMirror(clientMirrorPlayers, clientMirrorEntities, clientMirrorBatchBuf,
+                tick, local, fallbackMode, MEM1_FLAG_OWN_PLAYER, local, this.localView);
+            if (pushed) {
+                ownControlledVehiclePublished = (vehicle != null);
+            }
             publishPlayerVitals(clientMirrorPlayers, clientMirrorBatchBuf, tick, local, fallbackMode,
                 jumpHeld(mc), this.localCrosshair, MEM1_FLAG_OWN_PLAYER);
             playerOps.publishPlayerExt(clientMirrorPlayers, clientMirrorBatchBuf, tick, MEM1_FLAG_OWN_PLAYER, null);
         } finally {
             clientMirrorPlayers.clear();
+            clientMirrorEntities.clear();
         }
     }
 
@@ -3655,6 +3704,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         this.clientEntityExtras.resetLocal();
         this.clearClientPassengerLinks(false);
+        this.clearOwnControlledVehicle(false);
         this.releaseClientPlayerInvMeta();
         this.releaseClientMenuSlotMeta();
         this.lastClientWorldInfoSet = false;
@@ -3671,6 +3721,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         this.clientMirrorPlayers.clear();
         this.clientMirrorEntities.clear();
         this.clearClientPassengerLinks(false);
+        this.clearOwnControlledVehicle(!hadRemote && this.server != null);
         this.lastTagsClientLevel = null;
         this.lastToolsClientLevel = null;
         this.clientPlayerOverflow.reset();
@@ -7779,6 +7830,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         serverEntityExtras.resetLocal();
         clientEntityExtras.resetLocal();
         clearClientPassengerLinks(false);
+        clearOwnControlledVehicle(false);
         releaseAllServerPlayerInvMeta();
         releaseClientPlayerInvMeta();
         releaseClientMenuSlotMeta();
@@ -9059,6 +9111,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad.runtime.isInitialized() && mc.level != null && mc.player != null
             && ad.runtime.isEntityMirrorActive()) {
             ad.streamOwnPlayer(mc);
+        } else if (ad.ownControlledVehiclePublished) {
+            ad.clearOwnControlledVehicle(true);
         }
         ad.syncLogicalInput(mc);
         if (ad.runtime.isInitialized()) {
@@ -10647,6 +10701,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.runtime.publishClientStateJson("");
             }
         }
+        ad.clearOwnControlledVehicle(true);
         ad.leaveRemoteServer();
         // Skip on the no-op disconnect that Minecraft.doWorldLoad and ConnectScreen run from the
         // title screen so streams opened on the title screen stay alive into the world. On a real
@@ -10701,6 +10756,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (ad.activeRemoteServerDir != null) {
             ad.leaveRemoteServer();
+        } else {
+            ad.clearOwnControlledVehicle(true);
         }
         if (ad.runtime.isAgentEnabled()) {
             Mc264AgentDriver.reset(true);
@@ -13115,6 +13172,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.clientItemDetails.resetLocal();
             ad.clientEntityExtras.resetLocal();
             boolean hadClientPassengers = ad.clearClientPassengerLinks(false);
+            ad.clearOwnControlledVehicle(true);
             ad.releaseClientPlayerInvMeta();
             ad.releaseClientMenuSlotMeta();
             ad.menuItemDetails.onClosedOrInactive(ad.runtime);
@@ -13165,6 +13223,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     ad.publishDynamicRegistryIdsIfNeeded(dynLvl.registryAccess(), false);
                 }
             }
+            ad.clearOwnControlledVehicle(true);
             ad.resetClientWorldMetaLocal();
             if (ad.isClientChunkOwner()) {
                 ad.clearClientPassengerLinks(true);

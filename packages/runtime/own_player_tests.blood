@@ -226,3 +226,281 @@ test "issue_477_player_mirror_1024_and_edge_triggered_overflow_diag" {
         let _drop: HostBridge = move b2
     }
 }
+
+priv fn opt_boat(eid: u64, x: f64, vx: f64, yaw: f32, flags: u32) -> world_mirror.MirroredEntity {
+    let e: world_mirror.MirroredEntity = world_mirror.mirrored_entity_box(
+        eid, 0x0A4B_0A70u64, 0i32, x, 64.0f64, 8.0f64, 0.7f64, 0.5625f64, 0.0f32,
+    )
+    e.vx = vx
+    e.vy = 0.0f64
+    e.vz = 0.5f64
+    e.yaw = yaw
+    e.pitch = 1.0f32
+    e.flags = flags
+    e
+}
+
+priv fn opt_push_server_boat(
+    ring: u64,
+    tick: u32,
+    player_eid: u64,
+    other_eid: u64,
+    boat: world_mirror.MirroredEntity,
+    extra: world_mirror.MirroredEntity,
+) -> bool needs { sys.SysC } {
+    // Header (16) + 1 player (64) + 2 entities (272) + passenger header (4) + 2 links (32) = 388.
+    let buf: [u8; 388] = [0u8; 388]
+    let fl: u16 = world_mirror.MEM1_FLAG_BEGIN_TICK_CLEAR
+        | world_mirror.MEM1_FLAG_COMMIT_PLAYERS
+        | world_mirror.MEM1_FLAG_HAS_PASSENGERS
+    let ok: bool = world_mirror.encode_entity_mirror_header(mut buf, 0u64, fl, 1u16, 2u32, tick)
+        && world_mirror.encode_entity_mirror_player(
+            mut buf, 16u64, player_eid, 0x11u64, 0x22u64,
+            boat.x, 64.0f64, 8.0f64, boat.yaw, 0.0f32, 0i32, 0u8, world_mirror.GAME_MODE_SURVIVAL,
+        )
+        && world_mirror.encode_entity_mirror_entity(mut buf, 80u64, boat)
+        && world_mirror.encode_entity_mirror_entity(mut buf, 216u64, extra)
+    if !ok {
+        return false
+    }
+    wire.put_u32_le(mut buf, 352u64, 2u32)
+    wire.put_u64_le(mut buf, 356u64, boat.entity_id)
+    wire.put_u64_le(mut buf, 364u64, player_eid)
+    wire.put_u64_le(mut buf, 372u64, boat.entity_id)
+    wire.put_u64_le(mut buf, 380u64, other_eid)
+    dual_ring_push(ring, buf)
+}
+
+priv fn opt_push_own_with_vehicle(
+    ring: u64,
+    tick: u32,
+    player_eid: u64,
+    px: f64,
+    controlled: Option<world_mirror.MirroredEntity>,
+    vitals_vehicle: u64,
+) -> bool needs { sys.SysC } {
+    let pose_ok: bool = match controlled {
+        .Some(veh) => {
+            let buf: [u8; 216] = [0u8; 216]
+            world_mirror.encode_entity_mirror_header(mut buf, 0u64, world_mirror.MEM1_FLAG_OWN_PLAYER, 1u16, 1u32, tick)
+                && world_mirror.encode_entity_mirror_player(
+                    mut buf, 16u64, player_eid, 0x11u64, 0x22u64,
+                    px, 64.0f64, 8.0f64, veh.yaw, 0.0f32, 0i32, 0u8, world_mirror.GAME_MODE_SURVIVAL,
+                )
+                && world_mirror.encode_entity_mirror_entity(mut buf, 80u64, veh)
+                && dual_ring_push(ring, buf)
+        },
+        .None => {
+            let buf: [u8; 80] = [0u8; 80]
+            world_mirror.encode_entity_mirror_header(mut buf, 0u64, world_mirror.MEM1_FLAG_OWN_PLAYER, 1u16, 0u32, tick)
+                && world_mirror.encode_entity_mirror_player(
+                    mut buf, 16u64, player_eid, 0x11u64, 0x22u64,
+                    px, 64.0f64, 8.0f64, 0.0f32, 0.0f32, 0i32, 0u8, world_mirror.GAME_MODE_SURVIVAL,
+                )
+                && dual_ring_push(ring, buf)
+        },
+    }
+    if !pose_ok {
+        return false
+    }
+    // Follow-up own-player vitals and ext batches (pc=0, ec=0) must not clear own_vehicle.
+    let v: world_mirror.MirroredPlayerVitals = opt_vitals(0.0f64, 1u32)
+    v.vehicle = vitals_vehicle
+    let vit: [u8; 148] = [0u8; 148]
+    let vit_ok: bool = world_mirror.encode_entity_mirror_header(
+        mut vit, 0u64, world_mirror.MEM1_FLAG_OWN_PLAYER | world_mirror.MEM1_FLAG_HAS_PLAYER_VITALS, 0u16, 0u32, tick,
+    )
+        && world_mirror.encode_entity_mirror_player_vitals_header(mut vit, 16u64, 1u16)
+        && world_mirror.encode_entity_mirror_player_vitals(mut vit, 20u64, player_eid, v)
+        && dual_ring_push(ring, vit)
+    let ext: [u8; 44] = [0u8; 44]
+    let ext_ok: bool = world_mirror.encode_entity_mirror_header(
+        mut ext, 0u64, world_mirror.MEM1_FLAG_OWN_PLAYER | world_mirror.MEM1_FLAG_HAS_PLAYER_EXT, 0u16, 0u32, tick,
+    )
+    wire.put_u16_le(mut ext, 16u64, 1u16)
+    wire.put_u64_le(mut ext, 20u64, player_eid)
+    wire.put_f32_le(mut ext, 32u64, 1.62f32)
+    vit_ok && ext_ok && dual_ring_push(ring, ext)
+}
+
+test "issue_1287_client_hooks_see_own_controlled_vehicle_and_server_hooks_keep_server_copy" {
+    provide { sys.SysC, RtC } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let em_cap: u64 = 16384u64
+        let em_total: u64 = dual_ring_total_bytes(em_cap)
+        let em_addr: u64 = RtC.mrt_alloc_zero(em_total)
+        let sc_addr: u64 = lt_alloc_ring(4096u64)
+        let cc_addr: u64 = lt_alloc_ring(4096u64)
+        let in_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(em_addr)
+        defer RtC.mrt_free(sc_addr)
+        defer RtC.mrt_free(cc_addr)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        assert dual_ring_init(em_addr, em_cap)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc_addr)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc_addr)
+
+        let local: u64 = (1u64 << 32u64) | 17u64
+        let other: u64 = (1u64 << 32u64) | 18u64
+        let boat_bits: u64 = (1u64 << 32u64) | 42u64
+        let buoy_bits: u64 = (1u64 << 32u64) | 43u64
+        let boat_id: ai.EntityId = ai.EntityId { bits: boat_bits }
+        let buoy_id: ai.EntityId = ai.EntityId { bits: buoy_bits }
+        raw_write_u64(f_addr + wire.HF_LOCAL_PLAYER_ENTITY, local)
+
+        // Integrated server has boat at x=10; client drove it ahead to x=20 on ice.
+        let buoy: world_mirror.MirroredEntity = world_mirror.mirrored_entity_box(
+            buoy_bits, 0x1234u64, 0i32, 10.0f64, 64.0f64, 8.0f64, 0.3f64, 0.5f64, 1.0f32,
+        )
+        assert opt_push_server_boat(em_addr, 1u32, local, other, opt_boat(boat_bits, 10.0f64, 0.2f64, 15.0f32, 1u32), buoy)
+        let cli_flags: u32 = 1u32 | marrow.ENTITY_FLAG_NAME_TAG_HIDDEN
+        assert opt_push_own_with_vehicle(
+            em_addr, 1u32, local, 20.0f64, .Some(opt_boat(boat_bits, 20.0f64, 1.75f64, 62.5f32, cli_flags)), boat_bits,
+        )
+
+        let core: RuntimeCore = RuntimeCore.new()
+        let b: HostBridge = HostBridge.new()
+        b.config.insert(CFG_ENTITY_MIRROR_RING.clone(), "${em_addr}:${em_total}")
+        let _inv: bool = rt_sync_live_world_from_frame(mut core, mut b, f_addr)
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+
+        let stale_lo: marrow.Vec3d = marrow.Vec3d { x: 9.0f64, y: 63.0f64, z: 7.0f64 }
+        let stale_hi: marrow.Vec3d = marrow.Vec3d { x: 11.0f64, y: 66.0f64, z: 9.0f64 }
+        let fresh_lo: marrow.Vec3d = marrow.Vec3d { x: 19.0f64, y: 63.0f64, z: 7.0f64 }
+        let fresh_hi: marrow.Vec3d = marrow.Vec3d { x: 21.0f64, y: 66.0f64, z: 9.0f64 }
+        let wide_lo: marrow.Vec3d = marrow.Vec3d { x: 8.0f64, y: 63.0f64, z: 7.0f64 }
+        let wide_hi: marrow.Vec3d = marrow.Vec3d { x: 22.0f64, y: 66.0f64, z: 9.0f64 }
+
+        // 1. Client hook sees fresh client boat, matching player_vitals.vehicle and entity_passengers.
+        provide { RuntimeWorld(bh), RuntimeWorldRead(bh) } {
+            let .Some(v) = marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) else { assert false; return }
+            assert v.vehicle == boat_id
+            let .Some(info) = marrow.WorldRead.entity_get(v.vehicle) else { assert false; return }
+            assert info.pos.x == 20.0f64 && info.vel.x == 1.75f64 && info.yaw == 62.5f32 && info.flags == cli_flags
+            assert info.bb_min.x == 19.3f64 && info.bb_max.x == 20.7f64
+
+            let pax: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+            assert marrow.WorldRead.entity_passengers(boat_id, mut pax) == 2u32
+            assert pax[0u64].bits == local && pax[1u64].bits == other
+
+            // entity_query_box uses client AABB, keeps buoy when cap=1 at stale box, and never duplicates.
+            let q1: [ai.EntityId; 1] = [ai.ENTITY_NULL; 1]
+            assert marrow.WorldRead.entity_query_box(0i32, stale_lo, stale_hi, mut q1) == 1u32
+            assert q1[0u64] == buoy_id
+            let qf: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+            assert marrow.WorldRead.entity_query_box(0i32, fresh_lo, fresh_hi, mut qf) == 1u32
+            assert qf[0u64] == boat_id
+            let qw: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+            assert marrow.WorldRead.entity_query_box(0i32, wide_lo, wide_hi, mut qw) == 2u32
+            assert qw[0u64] == buoy_id && qw[1u64] == boat_id
+        }
+
+        // OP_WR_ENTITY_GET vtable dispatch also returns the client's copy in a client hook.
+        let caps: u64 = abi_vtable.SVC_BIT_WORLD_READ
+        raw_write_u64(in_addr, boat_bits)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WR_ENTITY_GET, in_addr, 8u32, out_addr, 125u32, 0u64, bh) == 125i32
+        let resp: [u8; 125] = [0u8; 125]
+        sys.SysC.msys_mem_copy(out_addr, mut resp)
+        let .Some(dec_cli) = marrow.decode_entity_info(resp[1u64..125u64]) else { assert false; return }
+        assert dec_cli.pos.x == 20.0f64 && dec_cli.yaw == 62.5f32
+
+        // 2. A newer server snapshot replaces the server copy, not the client's own controlled vehicle.
+        assert opt_push_server_boat(em_addr, 2u32, local, other, opt_boat(boat_bits, 10.5f64, 0.3f64, 18.0f32, 1u32), buoy)
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 20.0f64 && info.vel.x == 1.75f64 && info.yaw == 62.5f32
+        }
+
+        // 3. Server hook still sees the integrated server's authoritative position, yaw, velocity, and box.
+        let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move bs)
+        provide { RuntimeWorld(bh), RuntimeWorldRead(bh) } {
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 10.5f64 && info.vel.x == 0.3f64 && info.yaw == 18.0f32 && info.flags == 1u32
+            let qf: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+            assert marrow.WorldRead.entity_query_box(0i32, fresh_lo, fresh_hi, mut qf) == 0u32
+            let qs: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+            assert marrow.WorldRead.entity_query_box(0i32, stale_lo, stale_hi, mut qs) == 2u32
+        }
+
+        // Dedicated server also ignores the client-only override even when is_server_hook is false.
+        let bd: HostBridge = rt_slot_take<HostBridge>(bh)
+        bd.is_server_hook = false
+        bd.host_flags = wire.HOST_FLAG_SERVER
+        rt_slot_put<HostBridge>(bh, move bd)
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 10.5f64
+        }
+
+        // 4. Non-controlling passenger (still has vitals.vehicle == boat, but ec == 0) is not overridden.
+        let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+        bc.host_flags = 0u32
+        rt_slot_put<HostBridge>(bh, move bc)
+        assert opt_push_own_with_vehicle(em_addr, 3u32, local, 10.5f64, .None, boat_bits)
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(v) = marrow.WorldRead.player_vitals(marrow.LOCAL_PLAYER_ID) else { assert false; return }
+            assert v.vehicle == boat_id
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 10.5f64 && info.vel.x == 0.3f64 && info.yaw == 18.0f32
+        }
+
+        // 5. Dismount via ec == 0 and vitals.vehicle == 0 clears the override.
+        assert opt_push_own_with_vehicle(
+            em_addr, 4u32, local, 21.0f64, .Some(opt_boat(boat_bits, 21.0f64, 2.0f64, 70.0f32, 1u32)), boat_bits,
+        )
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 21.0f64
+        }
+        assert opt_push_own_with_vehicle(em_addr, 5u32, local, 21.0f64, .None, 0u64)
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 10.5f64
+        }
+
+        // 6. Explicit OWN_PLAYER | BEGIN_TICK_CLEAR (level change / disconnect / uninstall) clears only the override.
+        assert opt_push_own_with_vehicle(
+            em_addr, 6u32, local, 22.0f64, .Some(opt_boat(boat_bits, 22.0f64, 2.0f64, 75.0f32, 1u32)), boat_bits,
+        )
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 22.0f64
+        }
+        let clr: [u8; 16] = [0u8; 16]
+        assert world_mirror.encode_entity_mirror_header(
+            mut clr, 0u64, world_mirror.MEM1_FLAG_OWN_PLAYER | world_mirror.MEM1_FLAG_BEGIN_TICK_CLEAR, 0u16, 0u32, 7u32,
+        )
+        assert dual_ring_push(em_addr, clr)
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 10.5f64
+            let pax: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+            assert marrow.WorldRead.entity_passengers(boat_id, mut pax) == 2u32
+        }
+
+        // 7. Disconnect clearing HF_LOCAL_PLAYER_ENTITY hides own_vehicle, and clear_entities_all wipes it.
+        assert opt_push_own_with_vehicle(
+            em_addr, 8u32, local, 23.0f64, .Some(opt_boat(boat_bits, 23.0f64, 2.0f64, 80.0f32, 1u32)), boat_bits,
+        )
+        raw_write_u64(f_addr + wire.HF_LOCAL_PLAYER_ENTITY, 0u64)
+        let bdisc: HostBridge = rt_slot_take<HostBridge>(bh)
+        bdisc.local_player_entity_id = 0u64
+        rt_slot_put<HostBridge>(bh, move bdisc)
+        provide { RuntimeWorldRead(bh) } {
+            let .Some(info) = marrow.WorldRead.entity_get(boat_id) else { assert false; return }
+            assert info.pos.x == 10.5f64
+        }
+
+        let done: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert world_mirror.active_own_vehicle(done.world_mirror.entities).is_some()
+        world_mirror.clear_entities_all(mut done.world_mirror.entities)
+        assert world_mirror.active_own_vehicle(done.world_mirror.entities) is .None
+        rt_commit_live_world_to_core(mut core, mut done)
+        let _drop: HostBridge = move done
+    }
+}
