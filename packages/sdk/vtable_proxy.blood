@@ -12283,6 +12283,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_set_wear_scale_locked(mut st, slot, player_id, items, scale)
         })
     }
+    fn set_boat_friction(block_hash: u64, friction: f32) -> bool {
+        if !boat_friction_args_valid(block_hash, friction) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_boat_friction_locked(mut st.block_policy, slot, block_hash, friction)
+        })
+    }
     fn block_collider_upsert(id: u32, blocks: [SceneBlock], flags: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }

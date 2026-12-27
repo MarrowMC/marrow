@@ -1344,12 +1344,14 @@ public final class Mc264BlockExtras {
      * {@code AbstractBoat.getGroundFriction()}.
      */
     public static float getBlockFrictionAt(Block block, Entity entity, BlockPos pos) {
-        if (!hasAnyFrictionImitates || !(block instanceof MarrowBlock) || entity == null || pos == null) {
+        boolean anyImitate = hasAnyFrictionImitates && block instanceof MarrowBlock && entity != null && pos != null;
+        if (!anyImitate && !Mc264ServerPolicy.hasAnyBoatFriction()) {
             return block.getFriction();
         }
-        Block effective = resolveImitateFrictionBlock(block, entity, pos);
+        Block effective = anyImitate ? resolveImitateFrictionBlock(block, entity, pos) : block;
         float base = block.getFriction();
-        return effective == block ? base : sanitizeFriction(effective.getFriction(), base);
+        float fallback = effective == block ? base : sanitizeFriction(effective.getFriction(), base);
+        return Mc264ServerPolicy.resolveBoatFriction(effective, entity, fallback);
     }
 
     /**

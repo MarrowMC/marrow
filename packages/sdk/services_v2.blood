@@ -7404,6 +7404,16 @@ pub shareable service WorldWrite {
     /// Unbreaking. Cleared on player leave, slot clear, pack swap, world load, server stop, and
     /// uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn player_set_wear_scale(player_id: u32, items: u64, scale: f32) -> bool
+    /// Overrides the ground friction returned for `block_hash` (`xxh64("ns:path", 0)`, non-zero)
+    /// inside `AbstractBoat.getGroundFriction()` without changing walking friction for players or
+    /// mobs. Accepts finite `0.0..=1.0` (vanilla stone is `0.6`, ice `0.98`, blue ice `0.989`;
+    /// values `> 1.0` are rejected to prevent exponential runaway in `AbstractBoat.floatBoat`);
+    /// finite `friction < 0.0` removes the calling slot's entry. Capped at `256` per slot and
+    /// `1024` globally; highest active mod slot wins. Synced to confirmed remote Marrow clients
+    /// on join and coalesced once per server tick on change (`MBS1_BOAT_FRICTION`). Cleared on
+    /// slot clear, pack swap, world load, server stop, and uninstall. Server-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn set_boat_friction(block_hash: u64, friction: f32) -> bool
     /// Heals `player_id` by `amount` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.heal`. Server-only.
     fn player_heal(player_id: u32, amount: f32) -> bool
     /// Sets `player_id`'s health to `health` (`>= 0.0`, clamped to `max_health`) via `LivingEntity.setHealth`. Server-only.

@@ -15502,6 +15502,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             Mc264EntityCarrier.onServerTick(ad, srv);
             Mc264EnchantRules.onServerTickAfter(ad, srv);
+            Mc264ServerPolicy.onServerTickAfter(ad, srv);
             Mc264WorldOps.onServerTickAfter(ad, srv);
             ad.publishedContainers.onServerTickAfter();
             ad.bulkNet.onServerTickAfter(srv);

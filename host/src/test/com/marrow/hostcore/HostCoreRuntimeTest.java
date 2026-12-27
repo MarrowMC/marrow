@@ -20450,7 +20450,12 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-916.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0B770DCA124FF036L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1641: prior 916-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 270, "i1641: at least 270 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-917.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x72492913B1DB9588L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1637: prior 917-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 271, "i1637: at least 271 compatible ABI v4 hashes");
+        checkEq(929, ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION, "i1637: sync op");
+        checkEq(16, HostCallCodec.MBS1_BOAT_FRICTION, "i1637: MBS1_BOAT_FRICTION");
         checkEq(448, ClientVfxCodec.SYNC_OP_UI_MAP, "i1641: SYNC_OP_UI_MAP == 448");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_UI_MAP), "i1641: ui_map is client sync op");
         checkEq(20, ClientVfxCodec.UI_MAP_SDK_REQ_BYTES, "i1641: sdk req == 20");

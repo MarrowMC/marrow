@@ -1100,6 +1100,117 @@ public final class Mc264PillarOPr1Test {
         return b;
     }
 
+    private static void testIssue1637BoatFriction() {
+        Mc264ServerPolicy.reset();
+        try {
+            checkEq(16, HostCallCodec.MBS1_BOAT_FRICTION, "i1637: MBS1_BOAT_FRICTION");
+            check(ServerPolicyCodec.isValidBoatFrictionArgs(1L, 0.0f), "i1637: 0.0 valid");
+            check(ServerPolicyCodec.isValidBoatFrictionArgs(1L, 0.6f), "i1637: 0.6 valid");
+            check(ServerPolicyCodec.isValidBoatFrictionArgs(1L, 0.989f), "i1637: blue ice valid");
+            check(ServerPolicyCodec.isValidBoatFrictionArgs(1L, 1.0f), "i1637: 1.0 valid");
+            check(ServerPolicyCodec.isValidBoatFrictionArgs(1L, -1.0f), "i1637: neg remove valid");
+            check(!ServerPolicyCodec.isValidBoatFrictionArgs(0L, 0.6f), "i1637: hash 0 invalid");
+            check(!ServerPolicyCodec.isValidBoatFrictionArgs(1L, 1.001f), "i1637: >1.0 invalid");
+            check(!ServerPolicyCodec.isValidBoatFrictionArgs(1L, Float.NaN), "i1637: NaN invalid");
+            check(!ServerPolicyCodec.isValidBoatFrictionArgs(1L, Float.NEGATIVE_INFINITY), "i1637: -Inf invalid");
+            check(!ServerPolicyCodec.isValidBoatFrictionArgs(1L, Float.POSITIVE_INFINITY), "i1637: +Inf invalid");
+
+            // Wire validation.
+            byte[] req = new byte[16];
+            byte[] out = new byte[1];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION, req, 15, out, 1),
+                "i1637: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION, req, 16, out, 0),
+                "i1637: small out");
+            HostCallCodec.putLe32(req, 0, 1);
+            HostCallCodec.putLe64(req, 4, 0L);
+            HostCallCodec.putLe32(req, 12, Float.floatToRawIntBits(0.6f));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION, req, 16, out, 1),
+                "i1637: zero hash req");
+            HostCallCodec.putLe64(req, 4, 42L);
+            HostCallCodec.putLe32(req, 12, Float.floatToRawIntBits(1.5f));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION, req, 16, out, 1),
+                "i1637: >1.0 req");
+            HostCallCodec.putLe32(req, 12, Float.floatToRawIntBits(0.6f));
+            out[0] = 9;
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION, req, 16, out, 1),
+                "i1637: null adapter ok=0");
+            checkEq(0, out[0], "i1637: null adapter out=0");
+
+            // Highest slot wins, remove with negative, clearSlot restores lower slot, dirty flag.
+            long packedIce = 0x1CE0_0001L;
+            check(!Mc264ServerPolicy.hasAnyBoatFriction(), "i1637: idle false");
+            check(Mc264ServerPolicy.setBoatFriction(1, packedIce, 0.6f), "i1637: slot1 0.6");
+            check(Mc264ServerPolicy.hasAnyBoatFriction(), "i1637: active true");
+            check(Mc264ServerPolicy.isBoatFrictionSyncDirty(), "i1637: sync dirty");
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, false, 0.98f) == 0.6f, "i1637: server 0.6");
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, true, 0.98f) == 0.6f, "i1637: sp client shares server");
+            check(Mc264ServerPolicy.setBoatFriction(3, packedIce, 0.75f), "i1637: slot3 0.75");
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, false, 0.98f) == 0.75f, "i1637: highest slot 3 wins");
+            check(Mc264ServerPolicy.setBoatFriction(2, packedIce, 0.5f), "i1637: slot2 0.5");
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, false, 0.98f) == 0.75f, "i1637: slot3 still wins");
+            Mc264ServerPolicy.clearSlot(3);
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, false, 0.98f) == 0.5f, "i1637: slot2 wins after clearSlot 3");
+            check(Mc264ServerPolicy.setBoatFriction(2, packedIce, -1.0f), "i1637: remove slot2");
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, false, 0.98f) == 0.6f, "i1637: slot1 wins");
+
+            // MBS1_BOAT_FRICTION encode/decode, remote separation, fail-closed validation, resetRemoteClient.
+            byte[] frame = Mc264ServerPolicy.encodeBoatFrictionFrame(java.util.Map.of(Long.valueOf(packedIce), Float.valueOf(0.42f)));
+            checkEq(24, frame.length, "i1637: 1-entry frame len");
+            check(Mc264ServerPolicy.onClientBoatFrictionFrame(frame), "i1637: apply remote frame");
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, true, 0.98f) == 0.42f, "i1637: remote client sees 0.42");
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, false, 0.98f) == 0.6f, "i1637: server unaffected");
+
+            byte[] bad = frame.clone();
+            HostCallCodec.putLe32(bad, 20, Float.floatToRawIntBits(1.2f));
+            check(!Mc264ServerPolicy.onClientBoatFrictionFrame(bad), "i1637: reject >1.0 frame");
+            HostCallCodec.putLe32(bad, 20, Float.floatToRawIntBits(-0.5f));
+            check(!Mc264ServerPolicy.onClientBoatFrictionFrame(bad), "i1637: reject neg frame");
+            HostCallCodec.putLe64(bad, 12, 0L);
+            HostCallCodec.putLe32(bad, 20, Float.floatToRawIntBits(0.5f));
+            check(!Mc264ServerPolicy.onClientBoatFrictionFrame(bad), "i1637: reject zero hash frame");
+            check(!Mc264ServerPolicy.onClientBoatFrictionFrame(java.util.Arrays.copyOf(frame, 23)), "i1637: reject truncated frame");
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, true, 0.98f) == 0.42f, "i1637: bad frames fail closed");
+
+            Mc264ServerPolicy.resetRemoteClient();
+            check(Mc264ServerPolicy.resolveBoatFrictionHash(packedIce, true, 0.98f) == 0.6f, "i1637: resetRemoteClient clears remote");
+            Mc264ServerPolicy.onBeforeServerStop(null, null);
+            check(!Mc264ServerPolicy.hasAnyBoatFriction(), "i1637: stop clears server");
+
+            // Empty frame clears remote map.
+            check(Mc264ServerPolicy.onClientBoatFrictionFrame(frame), "i1637: reapply remote");
+            check(Mc264ServerPolicy.hasAnyBoatFriction(), "i1637: remote sets flag");
+            check(Mc264ServerPolicy.onClientBoatFrictionFrame(Mc264ServerPolicy.encodeBoatFrictionFrame(java.util.Map.of())), "i1637: empty frame");
+            check(!Mc264ServerPolicy.hasAnyBoatFriction(), "i1637: empty frame clears flag");
+
+            // Caps: 256/slot, 1024 global.
+            for (int i = 0; i < 256; i++) {
+                if (!Mc264ServerPolicy.setBoatFriction(0, 10_000L + i, 0.6f)) {
+                    check(false, "i1637: slot0 fill " + i);
+                }
+            }
+            check(!Mc264ServerPolicy.setBoatFriction(0, 99_999L, 0.6f), "i1637: 257th slot0 rejected");
+            check(Mc264ServerPolicy.setBoatFriction(0, 10_000L, 0.7f), "i1637: update at cap ok");
+            for (int sl = 1; sl <= 3; sl++) {
+                for (int i = 0; i < 256; i++) {
+                    if (!Mc264ServerPolicy.setBoatFriction(sl, 10_000L * (sl + 1) + i, 0.6f)) {
+                        check(false, "i1637: slot " + sl + " fill " + i);
+                    }
+                }
+            }
+            checkEq(1024, Mc264ServerPolicy.boatFrictionEntryCount(), "i1637: global 1024");
+            check(!Mc264ServerPolicy.setBoatFriction(4, 999_999L, 0.6f), "i1637: 1025th global rejected");
+            check(Mc264ServerPolicy.setBoatFriction(4, 999_999L, -1.0f), "i1637: remove missing at cap ok");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1631PlayerWearScale() {
         Mc264ServerPolicy.reset();
         try {
@@ -3711,6 +3822,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1588GameEvents();
         testIssue1630PlayerExhaustionScale();
         testIssue1631PlayerWearScale();
+        testIssue1637BoatFriction();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

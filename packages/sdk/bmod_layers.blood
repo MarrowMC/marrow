@@ -11076,6 +11076,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_player_wear_scale_req(mut req, player_id, items, scale) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SET_WEAR_SCALE, req)
     }
+    fn set_boat_friction(block_hash: u64, friction: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !boat_friction_args_valid(block_hash, friction) {
+            return false
+        }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_boat_friction_req(mut req, block_hash, friction) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_BOAT_FRICTION, req)
+    }
     fn player_heal(player_id: u32, amount: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 8] = [0u8; 8]

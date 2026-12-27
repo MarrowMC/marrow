@@ -304,6 +304,8 @@ pub struct SimBlockPolicyState {
     pub exhaustion_scales: Vec<SimPlayerExhaustionScale>
     /// Active per-slot `WorldWrite.player_set_wear_scale` rules.
     pub wear_scales: Vec<SimPlayerWearScale>
+    /// Active per-slot `WorldWrite.set_boat_friction` overrides.
+    pub boat_frictions: Vec<SimBoatFriction>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
@@ -635,6 +637,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         hunger_rules_off: Vec.new<SimPlayerHungerRules>(),
         exhaustion_scales: Vec.new<SimPlayerExhaustionScale>(),
         wear_scales: Vec.new<SimPlayerWearScale>(),
+        boat_frictions: Vec.new<SimBoatFriction>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         map_images: Vec.new<SimMapImage>(),
@@ -1107,6 +1110,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.wear_scales.len() {
         if st.wear_scales[i].owner_slot == slot {
             let _rm = st.wear_scales.swap_remove(i) ?? SimPlayerWearScale { owner_slot: 0u32, player_id: 0u32, items: 0u64, scale: 1.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.boat_frictions.len() {
+        if st.boat_frictions[i].owner_slot == slot {
+            let _rm = st.boat_frictions.swap_remove(i) ?? SimBoatFriction { owner_slot: 0u32, block_hash: 0u64, friction: 0.0f32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -4551,5 +4563,118 @@ pub fn sim_ui_map_draws(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<Sim
             i += 1u64
         }
         out
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.set_boat_friction` (`12` bytes: `block_hash:u64, friction:f32`).
+pub const BOAT_FRICTION_REQ_BYTES: u64 = 12u64
+/// Maximum boat friction accepted by `WorldWrite.set_boat_friction` (`0.0..=1.0`; finite `< 0.0` removes).
+pub const BOAT_FRICTION_MAX: f32 = 1.0f32
+/// Maximum active `WorldWrite.set_boat_friction` overrides per mod slot.
+pub const BOAT_FRICTION_MAX_PER_SLOT: u64 = 256u64
+/// Maximum active `WorldWrite.set_boat_friction` overrides globally across all mod slots.
+pub const BOAT_FRICTION_MAX_GLOBAL: u64 = 1024u64
+
+/// Recorded per-slot `WorldWrite.set_boat_friction` override in `SimHost`.
+@derive(Copy)
+pub struct SimBoatFriction {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Target block ID hash (`xxh64("ns:path", 0)`), non-zero.
+    pub block_hash: u64
+    /// Boat ground friction (`0.0..=1.0`).
+    pub friction: f32
+}
+
+/// Returns `true` when `(block_hash, friction)` is a valid set (`0.0..=1.0`) or remove (finite `< 0.0`) request.
+@budget(max_heap_allocs: 0)
+pub fn boat_friction_args_valid(block_hash: u64, friction: f32) -> bool {
+    block_hash != 0u64 && std.f32.is_finite(friction) && friction <= BOAT_FRICTION_MAX
+}
+
+/// Encodes a 12-byte little-endian `WorldWrite.set_boat_friction` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_boat_friction_req(mut out: [u8], block_hash: u64, friction: f32) -> bool {
+    if out.len() < BOAT_FRICTION_REQ_BYTES || !boat_friction_args_valid(block_hash, friction) {
+        return false
+    }
+    let norm: f32 = if friction == 0.0f32 { 0.0f32 } else { friction }
+    wire.put_u64_le(mut out, 0u64, block_hash)
+    wire.put_u32_le(mut out, 8u64, norm.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 12-byte `WorldWrite.set_boat_friction` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_boat_friction_req(raw: [u8]) -> Option<(u64, f32)> {
+    if raw.len() != BOAT_FRICTION_REQ_BYTES { return .None }
+    let block_hash: u64 = wire.get_u64_le(raw, 0u64)
+    let friction: f32 = std.f32.from_bits(wire.get_u32_le(raw, 8u64))
+    if !boat_friction_args_valid(block_hash, friction) { return .None }
+    let norm: f32 = if friction == 0.0f32 { 0.0f32 } else { friction }
+    .Some((block_hash, norm))
+}
+
+/// Applies `WorldWrite.set_boat_friction` on a locked `SimBlockPolicyState` (finite `< 0.0` removes).
+pub fn sim_set_boat_friction_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    block_hash: u64,
+    friction: f32,
+) -> bool {
+    if owner_slot >= CHUNK_TICKET_MAX_SLOTS || !boat_friction_args_valid(block_hash, friction) {
+        return false
+    }
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.boat_frictions.len() {
+        let cur: SimBoatFriction = st.boat_frictions[i]
+        if cur.owner_slot == owner_slot {
+            if cur.block_hash == block_hash {
+                if friction < 0.0f32 {
+                    let _rm = st.boat_frictions.swap_remove(i) ?? cur
+                } else {
+                    let norm: f32 = if friction == 0.0f32 { 0.0f32 } else { friction }
+                    st.boat_frictions[i] = SimBoatFriction { owner_slot, block_hash, friction: norm }
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if friction < 0.0f32 { return true }
+    if slot_count >= BOAT_FRICTION_MAX_PER_SLOT || st.boat_frictions.len() >= BOAT_FRICTION_MAX_GLOBAL {
+        return false
+    }
+    let norm: f32 = if friction == 0.0f32 { 0.0f32 } else { friction }
+    st.boat_frictions.push(SimBoatFriction { owner_slot, block_hash, friction: norm })
+    true
+}
+
+/// Returns the effective boat-friction override for `block_hash` (highest `owner_slot` wins), or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn sim_boat_friction_locked(st: SimBlockPolicyState, block_hash: u64) -> Option<f32> {
+    if block_hash == 0u64 { return .None }
+    let found: bool = false
+    let best_slot: u32 = 0u32
+    let best_val: f32 = 0.0f32
+    let i: u64 = 0u64
+    while i < st.boat_frictions.len() {
+        let e: SimBoatFriction = st.boat_frictions[i]
+        if e.block_hash == block_hash && (!found || e.owner_slot > best_slot) {
+            found = true
+            best_slot = e.owner_slot
+            best_val = e.friction
+        }
+        i += 1u64
+    }
+    if found { .Some(best_val) } else { .None }
+}
+
+/// Returns the effective boat-friction override for `block_hash` on `SimHost`, or `.None` when unset.
+pub fn sim_boat_friction(s: std.sync.Shared<std.sync.Mutex<SimState>>, block_hash: u64) -> Option<f32> {
+    std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
+        sim_boat_friction_locked(st.block_policy, block_hash)
     })
 }

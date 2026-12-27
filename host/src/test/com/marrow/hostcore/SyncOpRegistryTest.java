@@ -413,6 +413,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_GAME_EVENTS), "game_events routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE), "player_set_exhaustion_scale routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE), "player_set_wear_scale routed");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION), "set_boat_friction routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
             "set_map_scan routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE),
@@ -591,6 +592,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_GAME_EVENT_LISTEN"), "game_event_listen must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE"), "player_set_exhaustion_scale must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_WEAR_SCALE"), "player_set_wear_scale must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_BOAT_FRICTION"), "set_boat_friction must be mutating");
         check(readOnlyOps.contains("SYNC_OP_GAME_EVENTS"), "game_events must be read-only");
         check(mutatingOps.contains("SYNC_OP_PLAYER_PLACE_FROM_SLOT"), "player_place_from_slot must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_BIOME"), "set_biome must be mutating");

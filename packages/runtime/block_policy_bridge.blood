@@ -70,6 +70,8 @@ pub const SYNC_OP_GAME_EVENTS: u32 = 923u32
 pub const SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE: u32 = 924u32
 /// Host sync opcode: set or clear a per-slot player item wear scale rule (mutating).
 pub const SYNC_OP_PLAYER_SET_WEAR_SCALE: u32 = 927u32
+/// Host sync opcode: set or clear a per-slot boat ground-friction override (mutating).
+pub const SYNC_OP_SET_BOAT_FRICTION: u32 = 929u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -498,6 +500,7 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     b.sim.block_policy.hunger_rules_off.clear()
     b.sim.block_policy.exhaustion_scales.clear()
     b.sim.block_policy.wear_scales.clear()
+    b.sim.block_policy.boat_frictions.clear()
     b.sim.block_policy.random_tick_rates.clear()
     b.sim.block_policy.random_tick_watches.clear()
     b.sim.block_policy.mob_grief_watches.clear()
@@ -998,6 +1001,42 @@ pub fn rtw_player_set_wear_scale(
     ok
 }
 
+/// Applies `WorldWrite.set_boat_friction` for `mod_slot` against `b`.
+pub fn rtw_set_boat_friction(
+    mut b: HostBridge,
+    mod_slot: u32,
+    block_hash: u64,
+    friction: f32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.boat_friction_args_valid(block_hash, friction)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_set_boat_friction_locked(mut b.sim.block_policy, mod_slot, block_hash, friction)
+        if ok && friction >= 0.0f32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 16] = [0u8; 16]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_boat_friction_req(mut raw[4u64..16u64], block_hash, friction) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_BOAT_FRICTION, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && friction >= 0.0f32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
 /// Applies `WorldWrite.boss_bar_set` for `mod_slot` against `b`.
 pub fn rtw_boss_bar_set(
     mut b: HostBridge,
@@ -1277,6 +1316,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF
         || op == marrow.OP_WW_PLAYER_SET_EXHAUSTION_SCALE
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
+        || op == marrow.OP_WW_SET_BOAT_FRICTION
         || op == marrow.OP_WW_SET_MAP_SCAN
         || op == marrow.OP_WW_MAP_CREATE_IMAGE
         || op == marrow.OP_WW_SET_MAP_OFF_MAP_MARKER
@@ -2029,6 +2069,20 @@ pub fn rt_dispatch_ww_block_policy_raw(
         sys.SysC.msys_mem_copy(in_ptr, mut req)
         let .Some((player_id, max)) = marrow.decode_player_food_max_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
         let ok: bool = rtw_player_set_food_max(mut b_sl[0u64], mod_slot, player_id, max)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_SET_BOAT_FRICTION {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 12u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((block_hash, friction)) = marrow.decode_boat_friction_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_set_boat_friction(mut b_sl[0u64], mod_slot, block_hash, friction)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE {

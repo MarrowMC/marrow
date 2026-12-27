@@ -533,6 +533,21 @@ public final class ServerPolicyCodec {
         return Float.isFinite(scale) && scale >= 0.0f && scale <= PLAYER_WEAR_SCALE_MAX;
     }
 
+    /** {@code WorldWrite.set_boat_friction}: {@code slot:u32@0, block_hash:u64@4, friction:f32@12 -> ok:u8}. */
+    public static final int SYNC_OP_SET_BOAT_FRICTION = 929;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_BOAT_FRICTION}. */
+    public static final int BOAT_FRICTION_HC_REQ_BYTES = 16;
+    /** Maximum boat friction accepted by {@link #SYNC_OP_SET_BOAT_FRICTION} ({@code 0.0..=1.0}; {@code > 1.0} causes exponential runaway in {@code AbstractBoat.floatBoat}). */
+    public static final float BOAT_FRICTION_MAX = 1.0f;
+    /** Maximum active boat-friction overrides per mod slot. */
+    public static final int BOAT_FRICTION_MAX_PER_SLOT = 256;
+    /** Maximum active boat-friction overrides globally across all mod slots. */
+    public static final int BOAT_FRICTION_MAX_GLOBAL = 1024;
+    /** Returns {@code true} when {@code (blockHash, friction)} is a valid set ({@code 0.0..=1.0}) or remove (finite {@code < 0.0}) request. */
+    public static boolean isValidBoatFrictionArgs(long blockHash, float friction) {
+        return blockHash != 0L && Float.isFinite(friction) && friction <= BOAT_FRICTION_MAX;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

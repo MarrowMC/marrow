@@ -1346,3 +1346,43 @@ test "issue_1641_ui_map_codec_simhost_and_zero_alloc" {
         assert !Ui.map(7i32, r)
     }
 }
+
+test "issue_1637_boat_friction_codec_and_simhost" {
+    let nan_f: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let ninf_f: f32 = std.f32.from_bits(0xFF80_0000u32)
+    let buf: [u8; 12] = [0u8; 12]
+    assert !encode_boat_friction_req(mut buf, 0u64, 0.6f32)
+    assert !encode_boat_friction_req(mut buf, 42u64, 1.01f32)
+    assert !encode_boat_friction_req(mut buf, 42u64, nan_f)
+    assert !encode_boat_friction_req(mut buf, 42u64, ninf_f)
+    assert encode_boat_friction_req(mut buf, 42u64, -0.0f32)
+    let .Some((dh, df)) = decode_boat_friction_req(buf) else { assert false; return }
+    assert dh == 42u64 && df.to_bits() == 0u32
+    assert encode_boat_friction_req(mut buf, 42u64, -1.0f32)
+    let .Some((_dh2, df2)) = decode_boat_friction_req(buf) else { assert false; return }
+    assert df2 == -1.0f32
+    assert decode_boat_friction_req(buf[0u64..11u64]).is_none()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let ice: u64 = std.hash.xxh64("minecraft:packed_ice", 0u64)
+    assert sim_boat_friction(s, ice).is_none()
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_boat_friction(0u64, 0.6f32)
+        assert !WorldWrite.set_boat_friction(ice, 1.2f32)
+        assert WorldWrite.set_boat_friction(ice, 0.6f32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    provide { SimHost(s) } { assert WorldWrite.set_boat_friction(ice, 0.75f32) }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } { assert WorldWrite.set_boat_friction(ice, 0.5f32) }
+    assert (sim_boat_friction(s, ice) ?? -1.0f32) == 0.75f32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 3u32) == 1u32
+    })
+    assert (sim_boat_friction(s, ice) ?? -1.0f32) == 0.5f32
+    provide { SimHost(s) } { assert WorldWrite.set_boat_friction(ice, -1.0f32) }
+    assert (sim_boat_friction(s, ice) ?? -1.0f32) == 0.6f32
+}

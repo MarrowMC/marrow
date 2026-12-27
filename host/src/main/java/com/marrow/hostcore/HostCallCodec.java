@@ -30,7 +30,7 @@ public final class HostCallCodec {
     //   600..699 ClientMediaCodec   (600..620 client media/capture/canvas/potion tint/narrate/drop-held/movement-held/sprite-require/use-block/item-marks/show-toast/sound-watch/music-delay/music-state/keep-break-progress; 650..651 lectern get/set; rest reserved)
     //   700..799 WorldGenCodec      (700..706 staged chunk-gen, column sampling, structure refs, world spawn, staged reads/loot/spawner, 707 set biome, 708 set sign text, 709 structures at, 710 world spawn, 711 set structure spacing; 712..799 reserved)
     //   800..899 Command ops        (CommandResults 800..804 exec_cmd_req reserve/release/take/clear-slot/clear-all, CommandSuggestions 805..808 set/clear-slot/clear-all/clear-server; 809..899 reserved)
-    //   900..999 ServerPolicyCodec  (900..926 assigned, 927 player wear scale; 928..999 reserved)
+    //   900..999 ServerPolicyCodec  (900..928 assigned, 929 set boat friction; 930..999 reserved)
     //   1000+    Unassigned (allocate a new 100-wide block here before adding constants)
     public static final int HC_BLOCK_OPS_BASE = 100;
     public static final int HC_BLOCK_OPS_END = 199;
@@ -1315,6 +1315,12 @@ public final class HostCallCodec {
     public static final int MBS1_PLAYER_FOOD_MAX = 15;
     /** Exact wire byte size of {@link #MBS1_PLAYER_FOOD_MAX} ({@code 8} B header + {@code food_max:i32}). */
     public static final int MBS1_PLAYER_FOOD_MAX_BYTES = 12;
+    /** S2C full-snapshot frame for effective {@code WorldWrite.set_boat_friction} overrides. */
+    public static final int MBS1_BOAT_FRICTION = 16;
+    /** Fixed header byte size for {@link #MBS1_BOAT_FRICTION} ({@code magic:u32, ver:u16, kind:u16, count:u32}). */
+    public static final int MBS1_BOAT_FRICTION_HDR_BYTES = 12;
+    /** Per-entry byte size for {@link #MBS1_BOAT_FRICTION} ({@code block_hash:u64, friction:f32}). */
+    public static final int MBS1_BOAT_FRICTION_REC_BYTES = 12;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

@@ -500,6 +500,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetExhaustionScale(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SET_WEAR_SCALE ->
                 hcPlayerSetWearScale(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_BOAT_FRICTION ->
+                hcSetBoatFriction(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
@@ -1132,6 +1134,7 @@ public final class Mc264ServerPolicy {
     /** Resets client-side synced {@code food_max} back to {@code 20} (disconnect, world leave, rollback, uninstall). */
     public static void resetRemoteClient() {
         setClientFoodMax(ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT);
+        clearRemoteBoatFriction();
     }
 
     /** Sends {@code player}'s active {@code food_max} when syncing initial {@code MBS1} state (no-op at {@code 20}). */
@@ -1881,6 +1884,305 @@ public final class Mc264ServerPolicy {
     }
 
     // =========================================================================
+    // #1637: per-(ownerSlot, blockHash) boat ground-friction overrides + MBS1 sync
+    // =========================================================================
+
+    private static final Object BOAT_LOCK = new Object();
+    private static final int MAX_BOAT_BLOCK_HASH_CACHE = 16_384;
+    private record BoatFrictionKey(int ownerSlot, long blockHash) {}
+    private static final Map<BoatFrictionKey, Float> BOAT_FRICTION_ENTRIES = new HashMap<>();
+    private static final Map<Integer, Integer> BOAT_FRICTION_SLOT_COUNTS = new HashMap<>();
+    private static volatile Map<Long, Float> boatFrictionServerSnapshot = Map.of();
+    private static volatile Map<Long, Float> boatFrictionRemoteSnapshot = Map.of();
+    private static volatile boolean hasRemoteBoatFriction;
+    private static volatile boolean hasAnyBoatFriction;
+    private static volatile boolean boatFrictionSyncDirty;
+    private static final java.util.concurrent.ConcurrentHashMap<Block, Long> BOAT_BLOCK_HASH_CACHE =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Single-read fast-path flag for {@code AbstractBoat.getGroundFriction()} via {@code Mc264BlockExtras.getBlockFrictionAt}. */
+    static boolean hasAnyBoatFriction() {
+        return hasAnyBoatFriction;
+    }
+
+    private static void refreshBoatFrictionFlagLocked() {
+        hasAnyBoatFriction = !boatFrictionServerSnapshot.isEmpty() || !boatFrictionRemoteSnapshot.isEmpty();
+    }
+
+    private static void clearServerBoatFriction() {
+        synchronized (BOAT_LOCK) {
+            BOAT_FRICTION_ENTRIES.clear();
+            BOAT_FRICTION_SLOT_COUNTS.clear();
+            boatFrictionServerSnapshot = Map.of();
+            boatFrictionSyncDirty = false;
+            refreshBoatFrictionFlagLocked();
+        }
+        BOAT_BLOCK_HASH_CACHE.clear();
+    }
+
+    private static void clearRemoteBoatFriction() {
+        synchronized (BOAT_LOCK) {
+            boatFrictionRemoteSnapshot = Map.of();
+            hasRemoteBoatFriction = false;
+            refreshBoatFrictionFlagLocked();
+        }
+    }
+
+    private static int hcSetBoatFriction(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.BOAT_FRICTION_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long blockHash = HostCallCodec.getLe64(in, 4);
+        float friction = Float.intBitsToFloat(HostCallCodec.getLe32(in, 12));
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidBoatFrictionArgs(blockHash, friction)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+        }
+        out[0] = setBoatFriction(ownerSlot, blockHash, friction) ? (byte) 1 : (byte) 0;
+        return ServerPolicyCodec.PLAYER_FOOD_POLICY_RESP_BYTES;
+    }
+
+    /**
+     * Sets ({@code 0.0..=1.0}) or removes (finite {@code < 0.0}) {@code ownerSlot}'s boat-friction
+     * override for {@code blockHash}. Highest active {@code ownerSlot} wins per block.
+     */
+    static boolean setBoatFriction(int ownerSlot, long blockHash, float friction) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !ServerPolicyCodec.isValidBoatFrictionArgs(blockHash, friction)) {
+            return false;
+        }
+        BoatFrictionKey key = new BoatFrictionKey(ownerSlot, blockHash);
+        Integer slotKey = Integer.valueOf(ownerSlot);
+        synchronized (BOAT_LOCK) {
+            if (friction < 0.0f) {
+                if (BOAT_FRICTION_ENTRIES.remove(key) != null) {
+                    Integer cnt = BOAT_FRICTION_SLOT_COUNTS.get(slotKey);
+                    if (cnt == null || cnt.intValue() <= 1) {
+                        BOAT_FRICTION_SLOT_COUNTS.remove(slotKey);
+                    } else {
+                        BOAT_FRICTION_SLOT_COUNTS.put(slotKey, Integer.valueOf(cnt.intValue() - 1));
+                    }
+                    publishBoatFrictionSnapshotLocked();
+                }
+                return true;
+            }
+            float norm = friction == 0.0f ? 0.0f : friction;
+            Float prev = BOAT_FRICTION_ENTRIES.get(key);
+            if (prev == null) {
+                int slotCnt = BOAT_FRICTION_SLOT_COUNTS.getOrDefault(slotKey, Integer.valueOf(0)).intValue();
+                if (slotCnt >= ServerPolicyCodec.BOAT_FRICTION_MAX_PER_SLOT
+                    || BOAT_FRICTION_ENTRIES.size() >= ServerPolicyCodec.BOAT_FRICTION_MAX_GLOBAL) {
+                    return false;
+                }
+                BOAT_FRICTION_ENTRIES.put(key, Float.valueOf(norm));
+                BOAT_FRICTION_SLOT_COUNTS.put(slotKey, Integer.valueOf(slotCnt + 1));
+                publishBoatFrictionSnapshotLocked();
+                return true;
+            }
+            if (Float.floatToRawIntBits(prev.floatValue()) != Float.floatToRawIntBits(norm)) {
+                BOAT_FRICTION_ENTRIES.put(key, Float.valueOf(norm));
+                publishBoatFrictionSnapshotLocked();
+            }
+            return true;
+        }
+    }
+
+    private static void publishBoatFrictionSnapshotLocked() {
+        Map<Long, Float> prev = boatFrictionServerSnapshot;
+        Map<Long, Float> next;
+        if (BOAT_FRICTION_ENTRIES.isEmpty()) {
+            next = Map.of();
+        } else {
+            Map<Long, Integer> bestSlot = new HashMap<>(BOAT_FRICTION_ENTRIES.size() * 2);
+            Map<Long, Float> bestVal = new HashMap<>(BOAT_FRICTION_ENTRIES.size() * 2);
+            for (Map.Entry<BoatFrictionKey, Float> e : BOAT_FRICTION_ENTRIES.entrySet()) {
+                Long bh = Long.valueOf(e.getKey().blockHash());
+                int slot = e.getKey().ownerSlot();
+                Integer cur = bestSlot.get(bh);
+                if (cur == null || slot > cur.intValue()) {
+                    bestSlot.put(bh, Integer.valueOf(slot));
+                    bestVal.put(bh, e.getValue());
+                }
+            }
+            next = Map.copyOf(bestVal);
+        }
+        boatFrictionServerSnapshot = next;
+        refreshBoatFrictionFlagLocked();
+        if (!next.equals(prev)) {
+            boatFrictionSyncDirty = true;
+        }
+    }
+
+    static int boatFrictionEntryCount() {
+        synchronized (BOAT_LOCK) {
+            return BOAT_FRICTION_ENTRIES.size();
+        }
+    }
+
+    static boolean isBoatFrictionSyncDirty() {
+        return boatFrictionSyncDirty;
+    }
+
+    /** Resolves boat friction for {@code blockHash} on server ({@code clientSide == false}) or client. */
+    static float resolveBoatFrictionHash(long blockHash, boolean clientSide, float fallback) {
+        if (!hasAnyBoatFriction || blockHash == 0L) {
+            return fallback;
+        }
+        Map<Long, Float> map = (clientSide && hasRemoteBoatFriction)
+            ? boatFrictionRemoteSnapshot
+            : boatFrictionServerSnapshot;
+        Float ov = map.get(Long.valueOf(blockHash));
+        return ov != null ? ov.floatValue() : fallback;
+    }
+
+    private static long boatBlockHash(Block block) {
+        Long cached = BOAT_BLOCK_HASH_CACHE.get(block);
+        if (cached != null) {
+            return cached.longValue();
+        }
+        long h = registryBlockHash(block);
+        if (h != 0L && BOAT_BLOCK_HASH_CACHE.size() < MAX_BOAT_BLOCK_HASH_CACHE) {
+            BOAT_BLOCK_HASH_CACHE.putIfAbsent(block, Long.valueOf(h));
+        }
+        return h;
+    }
+
+    /** Applies any active {@code set_boat_friction} override for {@code block} inside {@code AbstractBoat.getGroundFriction()}. */
+    static float resolveBoatFriction(Block block, net.minecraft.world.entity.Entity entity, float fallback) {
+        if (!hasAnyBoatFriction || block == null) {
+            return fallback;
+        }
+        boolean clientSide = entity != null && entity.level() != null && entity.level().isClientSide();
+        return resolveBoatFrictionHash(boatBlockHash(block), clientSide, fallback);
+    }
+
+    /** Encodes a full-snapshot {@link HostCallCodec#MBS1_BOAT_FRICTION} S2C frame. */
+    static byte[] encodeBoatFrictionFrame(Map<Long, Float> snapshot) {
+        int count = snapshot == null ? 0 : snapshot.size();
+        if (count > ServerPolicyCodec.BOAT_FRICTION_MAX_GLOBAL) {
+            throw new IllegalArgumentException("boat friction snapshot exceeds max: " + count);
+        }
+        byte[] b = new byte[HostCallCodec.MBS1_BOAT_FRICTION_HDR_BYTES + count * HostCallCodec.MBS1_BOAT_FRICTION_REC_BYTES];
+        HostCallCodec.putLe32(b, 0, HostCallCodec.MBS1_MAGIC);
+        b[4] = (byte) HostCallCodec.MBS1_VERSION;
+        b[5] = (byte) (HostCallCodec.MBS1_VERSION >>> 8);
+        b[6] = (byte) HostCallCodec.MBS1_BOAT_FRICTION;
+        b[7] = (byte) (HostCallCodec.MBS1_BOAT_FRICTION >>> 8);
+        HostCallCodec.putLe32(b, 8, count);
+        if (count > 0) {
+            int off = HostCallCodec.MBS1_BOAT_FRICTION_HDR_BYTES;
+            for (Map.Entry<Long, Float> e : snapshot.entrySet()) {
+                HostCallCodec.putLe64(b, off, e.getKey().longValue());
+                HostCallCodec.putLe32(b, off + 8, Float.floatToRawIntBits(e.getValue().floatValue()));
+                off += HostCallCodec.MBS1_BOAT_FRICTION_REC_BYTES;
+            }
+        }
+        return b;
+    }
+
+    /** Validates and applies an inbound {@link HostCallCodec#MBS1_BOAT_FRICTION} S2C frame on a remote client. */
+    public static boolean onClientBoatFrictionFrame(byte[] data) {
+        if (data == null || data.length < HostCallCodec.MBS1_BOAT_FRICTION_HDR_BYTES) {
+            return false;
+        }
+        if (HostCallCodec.getLe32(data, 0) != HostCallCodec.MBS1_MAGIC
+            || HostCallCodec.getLe16(data, 4) != HostCallCodec.MBS1_VERSION
+            || HostCallCodec.getLe16(data, 6) != HostCallCodec.MBS1_BOAT_FRICTION) {
+            return false;
+        }
+        int count = HostCallCodec.getLe32(data, 8);
+        if (count < 0 || count > ServerPolicyCodec.BOAT_FRICTION_MAX_GLOBAL) {
+            return false;
+        }
+        int expected = HostCallCodec.MBS1_BOAT_FRICTION_HDR_BYTES + count * HostCallCodec.MBS1_BOAT_FRICTION_REC_BYTES;
+        if (data.length != expected) {
+            return false;
+        }
+        Map<Long, Float> next;
+        if (count == 0) {
+            next = Map.of();
+        } else {
+            Map<Long, Float> staged = new HashMap<>(count * 2);
+            int off = HostCallCodec.MBS1_BOAT_FRICTION_HDR_BYTES;
+            for (int i = 0; i < count; i++) {
+                long bh = HostCallCodec.getLe64(data, off);
+                float fr = Float.intBitsToFloat(HostCallCodec.getLe32(data, off + 8));
+                if (bh == 0L || !Float.isFinite(fr) || fr < 0.0f || fr > ServerPolicyCodec.BOAT_FRICTION_MAX) {
+                    return false;
+                }
+                staged.put(Long.valueOf(bh), Float.valueOf(fr == 0.0f ? 0.0f : fr));
+                off += HostCallCodec.MBS1_BOAT_FRICTION_REC_BYTES;
+            }
+            next = Map.copyOf(staged);
+        }
+        synchronized (BOAT_LOCK) {
+            boatFrictionRemoteSnapshot = next;
+            hasRemoteBoatFriction = !next.isEmpty();
+            refreshBoatFrictionFlagLocked();
+        }
+        return true;
+    }
+
+    /** Sends the current effective boat-friction map to a newly joined confirmed remote Marrow client. */
+    static void syncBoatFrictionToPlayer(ServerPlayer player) {
+        Map<Long, Float> snap = boatFrictionServerSnapshot;
+        if (snap.isEmpty() || player == null || player.connection == null) {
+            return;
+        }
+        MinecraftServer srv = player.level() != null ? player.level().getServer() : null;
+        if (srv != null && !srv.isDedicatedServer() && srv.isSingleplayerOwner(player.nameAndId())) {
+            return;
+        }
+        if (Mc264Adapter.isConfirmedMarrowScreenClient(player)) {
+            Mc264CollisionPolicy.sendOne(player, encodeBoatFrictionFrame(snap));
+        }
+    }
+
+    /** Flushes coalesced boat-friction changes to confirmed remote Marrow clients once per server tick. */
+    static void onServerTickAfter(Mc264Adapter ad, MinecraftServer srv) {
+        if (!boatFrictionSyncDirty) {
+            return;
+        }
+        if (ad == null || srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return;
+        }
+        Map<Long, Float> snap;
+        synchronized (BOAT_LOCK) {
+            if (!boatFrictionSyncDirty) {
+                return;
+            }
+            boatFrictionSyncDirty = false;
+            snap = boatFrictionServerSnapshot;
+        }
+        if (!Mc264CollisionPolicy.hasRemotePlayers(ad, srv)) {
+            return;
+        }
+        boolean dedicated = ad.runtime().isDedicatedServer();
+        byte[] frame = null;
+        for (ServerPlayer sp : srv.getPlayerList().getPlayers()) {
+            if (sp == null || sp.connection == null) continue;
+            if (!dedicated && srv.isSingleplayerOwner(sp.nameAndId())) continue;
+            if (!Mc264Adapter.isConfirmedMarrowScreenClient(sp)) continue;
+            if (frame == null) {
+                frame = encodeBoatFrictionFrame(snap);
+            }
+            Mc264CollisionPolicy.sendOne(sp, frame);
+        }
+    }
+
+    // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
 
@@ -2540,6 +2842,7 @@ public final class Mc264ServerPolicy {
     static void onBeforeServerStop(Mc264Adapter ad, MinecraftServer srv) {
         clearAllGameEvents();
         clearAllWearScales();
+        clearServerBoatFriction();
         clearBossBarsOnStop(srv);
         Map<UUID, Integer> hadFoodMax;
         synchronized (FOOD_LOCK) {
@@ -2634,6 +2937,12 @@ public final class Mc264ServerPolicy {
             }
         }
         GE_RINGS.remove(Integer.valueOf(slot));
+        synchronized (BOAT_LOCK) {
+            if (BOAT_FRICTION_SLOT_COUNTS.remove(Integer.valueOf(slot)) != null) {
+                BOAT_FRICTION_ENTRIES.keySet().removeIf(k -> k.ownerSlot() == slot);
+                publishBoatFrictionSnapshotLocked();
+            }
+        }
         synchronized (WEAR_LOCK) {
             if (!WEAR_RULES_BY_PLAYER.isEmpty()) {
                 Integer wSlot = Integer.valueOf(slot);
@@ -2842,6 +3151,8 @@ public final class Mc264ServerPolicy {
         }
         clearAllGameEvents();
         clearAllWearScales();
+        clearServerBoatFriction();
+        clearRemoteBoatFriction();
         synchronized (FOOD_LOCK) {
             FOOD_MAX_BY_PLAYER.clear();
             HUNGER_RULES_BY_PLAYER.clear();
