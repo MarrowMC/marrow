@@ -564,6 +564,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES"), "set_entity_invisible_overrides must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES), "set_entity_invisible_overrides routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES), "set_entity_invisible_overrides not common");
+        check(mutatingOps.contains("SYNC_OP_ENTITY_USE_ITEM_SHOW"), "entity_use_item_show must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW), "entity_use_item_show routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW), "entity_use_item_show not common");
         check(mutatingOps.contains("SYNC_OP_SET_HURT_TILT"), "set_hurt_tilt must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_HURT_TILT), "set_hurt_tilt routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_HURT_TILT), "set_hurt_tilt not common");

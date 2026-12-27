@@ -39,6 +39,8 @@ pub const ENTITY_HIDDEN_MAX_PER_SLOT: u64 = 256u64
 pub const ENTITY_INVISIBLE_MAX_PER_SLOT: u64 = 256u64
 /// Fixed vtable request header byte length for `OP_GPU_SET_ENTITY_INVISIBLE_OVERRIDES` (`invisible: u8`, `reserved: u8[7]`).
 pub const ENTITY_INVISIBLE_REQ_HEADER_BYTES: u64 = 8u64
+/// Fixed request byte length for `OP_GPU_ENTITY_USE_ITEM_SHOW` (`entity: u64, hand: u8, reserved: u8[7]`).
+pub const ENTITY_USE_ITEM_SHOW_REQ_BYTES: u64 = 16u64
 
 /// Typed server-side event passed to `pub fn on_explosion_detonate(ev: marrow.ExplosionDetonateEvent)`.
 @derive(Copy)
@@ -189,6 +191,8 @@ pub struct SimExplosionAnimalState {
     pub force_invisible_slots: Vec<SimGlowSlot>
     /// Per-slot client force-visible entity overrides (`Gpu.set_entity_invisible_overrides(..., false)`).
     pub force_visible_slots: Vec<SimGlowSlot>
+    /// Simulated client-side synced item-use states for `Gpu.entity_use_item_show`.
+    pub use_item_states: Vec<SimEntityUseItemEntry>
 }
 
 /// Returns an empty `SimExplosionAnimalState`.
@@ -207,6 +211,7 @@ pub fn sim_explosion_animal_state_new() -> SimExplosionAnimalState {
         hidden_slots: Vec.new<SimGlowSlot>(),
         force_invisible_slots: Vec.new<SimGlowSlot>(),
         force_visible_slots: Vec.new<SimGlowSlot>(),
+        use_item_states: Vec.new<SimEntityUseItemEntry>(),
     }
 }
 
@@ -994,4 +999,91 @@ pub fn sim_entity_invisible_override(s: std.sync.Shared<std.sync.Mutex<SimState>
         if ai.EntityId.is_null(resolved) { return .None }
         sim_entity_invisible_override_locked(st.expl_animal, resolved)
     })
+}
+
+/// Simulated client-side synced item-use state for `Gpu.entity_use_item_show` on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimEntityUseItemEntry {
+    /// Target entity ID (resolved via `sim_resolve_entity_locked` when stored).
+    pub entity: ai.EntityId
+    /// `true` when this entity is the local client player (always rejected by `entity_use_item_show`).
+    pub is_local_player: bool
+    /// `true` when the entity is a live, non-removed `LivingEntity`.
+    pub alive: bool
+    /// `true` when the synced using-item flag is set.
+    pub is_using: bool
+    /// Synced used hand (`HAND_MAIN` or `HAND_OFF`).
+    pub used_hand: u8
+    /// `true` when the entity's cached `useItem` stack is currently non-empty.
+    pub has_use_item: bool
+    /// `true` when `HAND_MAIN` holds a non-empty stack.
+    pub has_main_item: bool
+    /// `true` when `HAND_OFF` holds a non-empty stack.
+    pub has_off_item: bool
+}
+
+/// Inserts or replaces a simulated entity item-use state entry in `ea`.
+pub fn sim_set_entity_use_item_state_locked(mut ea: SimExplosionAnimalState, entry: SimEntityUseItemEntry) {
+    if ai.EntityId.is_null(entry.entity) { return }
+    let i: u64 = 0u64
+    while i < ea.use_item_states.len() {
+        if ea.use_item_states[i].entity.bits == entry.entity.bits {
+            ea.use_item_states[i] = entry
+            return
+        }
+        i += 1u64
+    }
+    ea.use_item_states.push(entry)
+}
+
+/// Inserts or replaces a simulated entity item-use state entry on `SimHost` for `Gpu.entity_use_item_show`.
+pub fn sim_set_entity_use_item_state(s: std.sync.Shared<std.sync.Mutex<SimState>>, entry: SimEntityUseItemEntry) {
+    if ai.EntityId.is_null(entry.entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entry.entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let e: SimEntityUseItemEntry = entry
+        e.entity = resolved
+        sim_set_entity_use_item_state_locked(mut st.expl_animal, e)
+    })
+}
+
+/// Returns `true` when `entity` currently has a non-empty simulated `useItem` on `SimHost`.
+pub fn sim_entity_has_use_item(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId) -> bool {
+    if ai.EntityId.is_null(entity) { return false }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return false }
+        let i: u64 = 0u64
+        while i < st.expl_animal.use_item_states.len() {
+            if st.expl_animal.use_item_states[i].entity.bits == resolved.bits {
+                return st.expl_animal.use_item_states[i].has_use_item
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+/// Locked `SimState` implementation of `Gpu.entity_use_item_show`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_use_item_show_locked(mut st: SimState, entity: ai.EntityId, hand: u8) -> bool {
+    if hand > HAND_OFF || ai.EntityId.is_null(entity) { return false }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return false }
+    let i: u64 = 0u64
+    while i < st.expl_animal.use_item_states.len() {
+        let e: SimEntityUseItemEntry = st.expl_animal.use_item_states[i]
+        if e.entity.bits == resolved.bits {
+            if e.is_local_player || !e.alive || !e.is_using || e.used_hand != hand || e.has_use_item {
+                return false
+            }
+            let has_held: bool = if hand == HAND_MAIN { e.has_main_item } else { e.has_off_item }
+            if !has_held { return false }
+            st.expl_animal.use_item_states[i].has_use_item = true
+            return true
+        }
+        i += 1u64
+    }
+    false
 }

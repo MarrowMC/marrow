@@ -5825,6 +5825,18 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_ENTITY_INVISIBLE_OVERRIDES, req[0u64..(ENTITY_INVISIBLE_REQ_HEADER_BYTES + entities.len() * 8u64)])
     }
+    fn entity_use_item_show(entity: ai.EntityId, hand: u8) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        if hand > HAND_OFF {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_USE_ITEM_SHOW, abi_vtable.SVC_ERR_BAD_ARG)
+            return false
+        }
+        if ai.EntityId.is_null(entity) { return false }
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        req[8u64] = hand
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_USE_ITEM_SHOW, req)
+    }
     fn world_entity_draw(instances: [WorldEntityInstance]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || instances.len() == 0u64 { return 0u32 }
         let cap: u64 = if instances.len() < WORLD_ENTITY_MAX_PER_FRAME { instances.len() } else { WORLD_ENTITY_MAX_PER_FRAME }

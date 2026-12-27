@@ -3945,6 +3945,23 @@ pub shareable service Gpu {
     /// Auto-cleared on disable, reload, quarantine, trap, unload, world swap, disconnect, and
     /// shutdown. Client-only (denied with `SVC_ERR_DENIED` on server hooks and dedicated servers).
     fn set_entity_invisible_overrides(entities: [ai.EntityId], invisible: bool) -> bool
+    /// Populates a remote living entity's empty client-side `useItem` and `useItemRemaining`
+    /// from `hand` (`HAND_MAIN = 0` or `HAND_OFF = 1`) when the server's synced using-item flag
+    /// is already set and the held item arrived later (for example, another player raising a shield
+    /// as they enter view, MC-238293).
+    ///
+    /// Mirrors vanilla's client-side `LivingEntity.onSyncedDataUpdated(DATA_LIVING_ENTITY_FLAGS)`
+    /// branch (`useItem = held`, `useItemRemaining = held.getUseDuration(living)`) without
+    /// calling `startUsingItem` or modifying `SynchedEntityData`. Only updates a live,
+    /// non-removed `LivingEntity` in the active client level other than the local player when
+    /// `isUsingItem()` is `true`, `getUsedItemHand()` matches `hand`, `getUseItem()` is empty,
+    /// and `getItemInHand(hand)` is non-empty, so it cannot fake an item use that is not
+    /// happening. Returns `true` if updated and `false` otherwise.
+    ///
+    /// Rejects `hand > HAND_OFF` with `SVC_ERR_BAD_ARG`. Client-only (denied with
+    /// `SVC_ERR_DENIED` on `.Server` hooks and dedicated servers; suppressed outside
+    /// `SIM_CMD_LIVE`).
+    fn entity_use_item_show(entity: ai.EntityId, hand: u8) -> bool
     /// Sets or clears client-side per-position `0xRRGGBBAA` block-tint overrides on a single model
     /// quad `tint_index` (`0..=BLOCK_TINT_LAYER_MAX`, replacing that layer's default `MBTN`/`MBTP`
     /// color while leaving other layers untouched), or across all quads when

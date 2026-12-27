@@ -137,6 +137,7 @@ public final class Mc264Hooks {
     public static final String LECTERN = "com/marrow/mc264/Mc264Lectern";
     public static final String LECTERN_ACCESS = "com/marrow/mc264/LecternAccess";
     public static final String LIVING_ENTITY_SOUND_ACCESS = "com/marrow/mc264/LivingEntitySoundAccess";
+    public static final String LIVING_ENTITY_USE_ITEM_ACCESS = "com/marrow/mc264/LivingEntityUseItemAccess";
     public static final String HORSE_INVENTORY_ACCESS = "com/marrow/mc264/HorseInventoryAccess";
     public static final String ABSTRACT_VILLAGER_OFFERS_ACCESS = "com/marrow/mc264/AbstractVillagerOffersAccess";
     public static final String ITEM_DISPLAY_ACCESS = "com/marrow/mc264/ItemDisplayAccess";
@@ -5555,6 +5556,24 @@ public final class Mc264Hooks {
                 ),
                 resolver
             );
+            if (!dedicatedServer) {
+                byte[] useBase = next != null ? next : base;
+                byte[] useNext = ClassFileHooker.implementFieldAccessors(
+                    useBase,
+                    LIVING_ENTITY_USE_ITEM_ACCESS,
+                    List.of(
+                        new ClassFileHooker.FieldAccessor(
+                            "useItem", "Lnet/minecraft/world/item/ItemStack;", null, "marrow$setUseItem"),
+                        new ClassFileHooker.FieldAccessor(
+                            "useItemRemaining", "I", null, "marrow$setUseItemRemaining")
+                    ),
+                    List.of(),
+                    resolver
+                );
+                if (useNext != null) {
+                    next = useNext;
+                }
+            }
             return next != null ? next : patched;
         }
         if (CLS_SERVER_GAME_NET.equals(internalName)) {

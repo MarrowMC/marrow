@@ -17775,7 +17775,7 @@ public final class HostCoreRuntimeTest {
         checkEq(426, ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS, "i1070: SYNC_OP_ENTITY_AGE_TICKS == 426");
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1070: ENTITY_HIDDEN_MAX_PER_SLOT == 256");
-        check(!ClientVfxCodec.isClientSyncOp(433) && !ClientVfxCodec.isCommonSyncOp(433), "i1070: 433 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(434) && !ClientVfxCodec.isCommonSyncOp(434), "i1070: 434 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -18137,7 +18137,7 @@ public final class HostCoreRuntimeTest {
         checkEq(425, ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS, "i1078: SYNC_OP_CLIENT_SOUND_EVENTS == 425");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 is client sync op");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS), "i1078: 425 not common sync op");
-        check(!ClientVfxCodec.isClientSyncOp(433), "i1078: 433 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(434), "i1078: 434 unassigned");
         byte[] sndRec = new byte[ClientVfxCodec.CLIENT_SND_EVENT_BYTES];
         java.util.Arrays.fill(sndRec, (byte) 0x7F);
         long shieldHash = Xxh64.hash("minecraft:item.shield.break");
@@ -18537,7 +18537,13 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-835.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x071AE8DB6DF557D8L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1377: prior 835-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 207, "i1377: at least 207 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-837.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2707C4C0571BC7D2L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1397: prior 837-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 209, "i1397: at least 209 compatible ABI v4 hashes");
+        checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "i1397: SYNC_OP_ENTITY_USE_ITEM_SHOW == 433");
+        check(ClientVfxCodec.isClientSyncOp(433) && !ClientVfxCodec.isCommonSyncOp(433), "i1397: client-only 433");
+        checkEq(16, ClientVfxCodec.ENTITY_USE_ITEM_SHOW_REQ_BYTES, "i1397: ENTITY_USE_ITEM_SHOW_REQ_BYTES == 16");
         checkEq(902, ServerPolicyCodec.SYNC_OP_RECIPE_FILTER, "i1377: SYNC_OP_RECIPE_FILTER == 902");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RECIPE_FILTER), "i1377: 902 in range");
         check(HostCallCodec.isValidRecipeFilterPattern("minecraft:tnt"), "i1377: valid exact");
@@ -18595,7 +18601,7 @@ public final class HostCoreRuntimeTest {
         checkEq(16, ClientVfxCodec.TOOLTIP_SET_OFFSET_SYNC_BYTES, "i1388: TOOLTIP_SET_OFFSET_SYNC_BYTES == 16");
         checkEq(-8192, ClientVfxCodec.clampTooltipOffset(Integer.MIN_VALUE), "i1388: clamp min");
         checkEq(8192, ClientVfxCodec.clampTooltipOffset(Integer.MAX_VALUE), "i1388: clamp max");
-        check(!ClientVfxCodec.isClientSyncOp(433) && !ClientVfxCodec.isCommonSyncOp(433), "i1388: 433 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(434) && !ClientVfxCodec.isCommonSyncOp(434), "i1388: 434 unassigned");
         checkEq(709, WorldGenCodec.SYNC_OP_STRUCTURES_AT, "i1097: SYNC_OP_STRUCTURES_AT == 709");
         checkEq(64, WorldGenCodec.STRUCTURES_AT_MAX, "i1097: STRUCTURES_AT_MAX == 64");
         checkEq(24, WorldGenCodec.STRUCTURES_AT_REQ_BYTES, "i1097: STRUCTURES_AT_REQ_BYTES == 24");

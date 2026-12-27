@@ -112,8 +112,13 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(433), "!isClientSyncOp 433");
+        check(!ClientVfxCodec.isClientSyncOp(434), "!isClientSyncOp 434");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
+        checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "SYNC_OP_ENTITY_USE_ITEM_SHOW");
+        check(ClientVfxCodec.isClientSyncOp(433), "isClientSyncOp 433");
+        check(!ClientVfxCodec.isCommonSyncOp(433), "!isCommonSyncOp 433");
+        check(!ClientVfxCodec.isCommonSyncOp(434), "!isCommonSyncOp 434");
+        checkEq(16, ClientVfxCodec.ENTITY_USE_ITEM_SHOW_REQ_BYTES, "ENTITY_USE_ITEM_SHOW_REQ_BYTES");
         checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "ENTITY_GLOW_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "ENTITY_HIDDEN_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_INVISIBLE_MAX_PER_SLOT, "ENTITY_INVISIBLE_MAX_PER_SLOT");
@@ -816,6 +821,25 @@ public final class Mc264PillarOPr4Test {
             checkEq(1, Mc264EntityGlow.syncSetEntityInvisibleOverridesUnchecked(null, ivS5F, ivS5F.length, r, 1), "invis before reset");
             Mc264EntityGlow.reset();
             check(!Mc264EntityGlow.hasAnyInvisibleOverride(), "reset clears invis fast-path");
+            // #1397: Mc264EntityGlow.syncEntityUseItemShow pure validation & null guards.
+            byte[] uiReq = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putLong((1L << 32) | 77L).put((byte) 1).array();
+            checkEq(-1, Mc264EntityGlow.syncEntityUseItemShow(null, null, null, 16, r, 1), "useitem null in");
+            checkEq(-1, Mc264EntityGlow.syncEntityUseItemShow(null, null, uiReq, 15, r, 1), "useitem 15B");
+            checkEq(-1, Mc264EntityGlow.syncEntityUseItemShow(null, null, new byte[17], 17, r, 1), "useitem 17B");
+            checkEq(-1, Mc264EntityGlow.syncEntityUseItemShow(null, null, uiReq, 16, r, 0), "useitem outCap 0");
+            uiReq[8] = 2;
+            checkEq(-1, Mc264EntityGlow.syncEntityUseItemShow(null, null, uiReq, 16, r, 1), "useitem hand 2");
+            uiReq[8] = (byte) 0xFF;
+            checkEq(-1, Mc264EntityGlow.syncEntityUseItemShow(null, null, uiReq, 16, r, 1), "useitem hand 255");
+            uiReq[8] = 1;
+            for (int ri = 9; ri < 16; ri++) {
+                uiReq[ri] = 1;
+                checkEq(-1, Mc264EntityGlow.syncEntityUseItemShow(null, null, uiReq, 16, r, 1), "useitem pad[" + ri + "]");
+                uiReq[ri] = 0;
+            }
+            checkEq(1, Mc264EntityGlow.syncEntityUseItemShow(null, null, uiReq, 16, r, 1), "useitem null mc/ad");
+            checkEq(0, r[0], "useitem null mc/ad -> false");
+            check(!Mc264EntityGlow.tryShowEntityUseItem(null, null, 0), "useitem null entity -> false");
             verifyEntityGlowBytecode();
         } finally {
             Mc264EntityGlow.reset();
@@ -856,6 +880,7 @@ public final class Mc264PillarOPr4Test {
         if (hasRuntimeDeps()) {
             HeroGiftRuntimeChecks.run();
             EntityInvisibleRuntimeChecks.run();
+            EntityUseItemShowRuntimeChecks.run();
         } else {
             System.out.println("[Mc264PillarOPr4Test] NOTE: skipped HeroGiftRuntimeChecks (compile-only MARROW_MC264_CP)");
         }
@@ -1612,7 +1637,7 @@ public final class Mc264PillarOPr4Test {
                     }
                 } else if (pe instanceof MethodRefEntry mr) {
                     String mn = mr.name().stringValue();
-                    if ("setInvisible".equals(mn) || "setSharedFlag".equals(mn)) {
+                    if ("setInvisible".equals(mn) || "setSharedFlag".equals(mn) || "startUsingItem".equals(mn) || "setLivingEntityFlag".equals(mn)) {
                         mutatesEntity = true;
                     }
                 }
@@ -1750,6 +1775,129 @@ public final class Mc264PillarOPr4Test {
             } finally {
                 Mc264EntityGlow.reset();
             }
+        }
+    }
+
+
+    /** Isolated so compile-only 18-JAR {@code MARROW_MC264_CP} never triggers {@code Entity.<clinit>}. */
+    private static final class EntityUseItemShowRuntimeChecks {
+        private static final class StubUseStand extends net.minecraft.world.entity.decoration.ArmorStand
+            implements LivingEntityUseItemAccess {
+            boolean alive = true;
+            boolean using;
+            net.minecraft.world.InteractionHand usedHand = net.minecraft.world.InteractionHand.MAIN_HAND;
+            net.minecraft.world.item.ItemStack mainStack = net.minecraft.world.item.ItemStack.EMPTY;
+            net.minecraft.world.item.ItemStack offStack = net.minecraft.world.item.ItemStack.EMPTY;
+            net.minecraft.world.item.ItemStack stubUseItem = net.minecraft.world.item.ItemStack.EMPTY;
+            int stubUseRemaining;
+
+            StubUseStand() { super(null, null); }
+            @Override public boolean isAlive() { return !isRemoved() && alive; }
+            @Override public boolean isUsingItem() { return using; }
+            @Override public net.minecraft.world.InteractionHand getUsedItemHand() { return usedHand; }
+            @Override public net.minecraft.world.item.ItemStack getUseItem() { return stubUseItem; }
+            @Override public net.minecraft.world.item.ItemStack getItemInHand(net.minecraft.world.InteractionHand h) {
+                return h == net.minecraft.world.InteractionHand.MAIN_HAND ? mainStack : offStack;
+            }
+            @Override public void startUsingItem(net.minecraft.world.InteractionHand h) {
+                throw new AssertionError("must not call startUsingItem");
+            }
+            @Override public void marrow$setUseItem(net.minecraft.world.item.ItemStack stack) {
+                this.stubUseItem = stack;
+            }
+            @Override public void marrow$setUseItemRemaining(int ticks) {
+                this.stubUseRemaining = ticks;
+            }
+        }
+
+        private static final class UnpatchedStand extends net.minecraft.world.entity.decoration.ArmorStand {
+            UnpatchedStand() { super(null, null); }
+            @Override public boolean isAlive() { return true; }
+            @Override public boolean isUsingItem() { return true; }
+        }
+
+        static void run() {
+            if (Mc264PillarOPr4Test.class.getClassLoader().getResource("com/mojang/authlib/GameProfile.class") == null) {
+                return;
+            }
+            try {
+                runChecked();
+            } catch (Exception ex) {
+                throw new AssertionError("EntityUseItemShowRuntimeChecks failed", ex);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            var worldLookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var regs = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+            for (var pending : net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(regs)) {
+                pending.apply();
+            }
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            var uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            var shield = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHIELD);
+            var empty = net.minecraft.world.item.ItemStack.EMPTY;
+            var frame = (net.minecraft.world.entity.decoration.ItemFrame) alloc.invoke(unsafe, net.minecraft.world.entity.decoration.ItemFrame.class);
+            var unpatched = (UnpatchedStand) alloc.invoke(unsafe, UnpatchedStand.class);
+            var local = (StubUseStand) alloc.invoke(unsafe, StubUseStand.class);
+            var target = (StubUseStand) alloc.invoke(unsafe, StubUseStand.class);
+            target.alive = true;
+            target.using = true;
+            target.usedHand = net.minecraft.world.InteractionHand.OFF_HAND;
+            target.mainStack = empty;
+            target.offStack = shield;
+            target.stubUseItem = empty;
+            target.stubUseRemaining = 0;
+
+            int shieldDur = shield.getUseDuration(target);
+            check(shieldDur > 0, "useitem rt: shield duration > 0");
+
+            check(!Mc264EntityGlow.tryShowEntityUseItem(frame, local, 0), "useitem rt: non-living false");
+            check(!Mc264EntityGlow.tryShowEntityUseItem(unpatched, local, 0), "useitem rt: unpatched false");
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, target, 1), "useitem rt: local player false");
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, local, -1), "useitem rt: hand -1 false");
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, local, 2), "useitem rt: hand 2 false");
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, local, 0), "useitem rt: wrong hand false");
+
+            target.using = false;
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, local, 1), "useitem rt: !isUsingItem false");
+            target.using = true;
+
+            target.alive = false;
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, local, 1), "useitem rt: dead false");
+            target.alive = true;
+
+            var remField = net.minecraft.world.entity.Entity.class.getDeclaredField("removalReason");
+            remField.setAccessible(true);
+            remField.set(target, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, local, 1), "useitem rt: removed false");
+            remField.set(target, null);
+
+            target.offStack = empty;
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, local, 1), "useitem rt: empty held false");
+            target.offStack = shield;
+
+            check(Mc264EntityGlow.tryShowEntityUseItem(target, local, 1), "useitem rt: offhand updated");
+            check(target.stubUseItem == shield, "useitem rt: useItem == shield");
+            checkEq(shieldDur, target.stubUseRemaining, "useitem rt: useItemRemaining == duration");
+
+            target.stubUseRemaining = 123;
+            check(!Mc264EntityGlow.tryShowEntityUseItem(target, local, 1), "useitem rt: already set false");
+            checkEq(123, target.stubUseRemaining, "useitem rt: remaining preserved");
+
+            target.stubUseItem = empty;
+            target.stubUseRemaining = 0;
+            target.usedHand = net.minecraft.world.InteractionHand.MAIN_HAND;
+            target.mainStack = shield;
+            check(Mc264EntityGlow.tryShowEntityUseItem(target, local, 0), "useitem rt: mainhand updated");
+            check(target.stubUseItem == shield, "useitem rt: mainhand useItem == shield");
+            checkEq(shieldDur, target.stubUseRemaining, "useitem rt: mainhand remaining == duration");
         }
     }
 

@@ -6,9 +6,11 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.scores.PlayerTeam;
 
 /**
@@ -193,6 +195,67 @@ public final class Mc264EntityGlow {
         }
         out[0] = 1;
         return 1;
+    }
+
+    /**
+     * Handles {@link ClientVfxCodec#SYNC_OP_ENTITY_USE_ITEM_SHOW}.
+     * Wire layout: {@code entity: u64, hand: u8 (0|1), reserved: u8[7] (0)}.
+     */
+    static int syncEntityUseItemShow(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        int reqLen = ClientVfxCodec.ENTITY_USE_ITEM_SHOW_REQ_BYTES;
+        if (in == null || inLen != reqLen || in.length < reqLen || out == null || outCap < 1) {
+            return -1;
+        }
+        int hand = in[8] & 0xFF;
+        if (hand > 1) return -1;
+        for (int i = 9; i < reqLen; i++) {
+            if (in[i] != 0) return -1;
+        }
+        if (ad == null || mc == null || !mc.isSameThread() || mc.level == null) {
+            out[0] = 0;
+            return 1;
+        }
+        long bits = HostCallCodec.getLe64(in, 0);
+        if (bits == 0L || (bits >>> 32) == 0L) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity entity = ad.resolveClientEntityForGlow(bits);
+        if (entity == null || entity.level() != mc.level) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = (byte) (tryShowEntityUseItem(entity, mc.player, hand) ? 1 : 0);
+        return 1;
+    }
+
+    /**
+     * Mirrors the client-side {@code LivingEntity.onSyncedDataUpdated(DATA_LIVING_ENTITY_FLAGS)}
+     * copy when the held item arrived after the synced using-item flag (MC-238293), without
+     * calling {@code startUsingItem} or touching {@code SynchedEntityData}.
+     */
+    static boolean tryShowEntityUseItem(Entity entity, Entity localPlayer, int hand) {
+        if (hand != 0 && hand != 1) return false;
+        if (!(entity instanceof LivingEntity living) || !(living instanceof LivingEntityUseItemAccess acc)) {
+            return false;
+        }
+        if (entity == localPlayer || living.isRemoved() || !living.isAlive()) {
+            return false;
+        }
+        InteractionHand targetHand = hand == 0 ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
+        if (!living.isUsingItem() || living.getUsedItemHand() != targetHand) {
+            return false;
+        }
+        if (!living.getUseItem().isEmpty()) {
+            return false;
+        }
+        ItemStack held = living.getItemInHand(targetHand);
+        if (held == null || held.isEmpty()) {
+            return false;
+        }
+        acc.marrow$setUseItem(held);
+        acc.marrow$setUseItemRemaining(held.getUseDuration(living));
+        return true;
     }
 
     /** Thread-safely clears one mod slot's glowing, hidden, and invisibility overrides. */

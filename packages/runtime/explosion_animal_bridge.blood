@@ -32,6 +32,8 @@ pub const SYNC_OP_SET_ENTITY_GLOW_OVERRIDES: u32 = 423u32
 pub const SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES: u32 = 427u32
 /// Host sync opcode: replace or clear one mod slot's client-side force-invisible or force-visible entity override set.
 pub const SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES: u32 = 429u32
+/// Host sync opcode: populate a remote living entity's empty client-side `useItem` from its synced used hand.
+pub const SYNC_OP_ENTITY_USE_ITEM_SHOW: u32 = 433u32
 
 /// Returns `true` when `op` is an explosion, animal, or mob ambient-sound `WorldWrite` opcode.
 @budget(max_heap_allocs: 0)
@@ -557,5 +559,48 @@ pub fn rt_dispatch_gpu_entity_invisible_raw(
             }
         }
     }
+    svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+}
+
+/// Raw-pointer dispatcher for `OP_GPU_ENTITY_USE_ITEM_SHOW` (`SYNC_OP_ENTITY_USE_ITEM_SHOW`).
+pub fn rt_dispatch_gpu_entity_use_item_show_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if in_len.to_u64() != marrow.ENTITY_USE_ITEM_SHOW_REQ_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let req: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let hand: u8 = req[8u64]
+    if hand > marrow.HAND_OFF { return abi_vtable.SVC_ERR_BAD_ARG }
+    let ri: u64 = 9u64
+    while ri < 16u64 {
+        if req[ri] != 0u8 { return abi_vtable.SVC_ERR_BAD_ARG }
+        ri += 1u64
+    }
+    let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(req, 0u64) }
+    if ai.EntityId.is_null(eid) {
+        return svc_reply_u8(out_ptr, out_cap, 0u8)
+    }
+    if b_sl[0u64].host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b_sl[0u64]) { return svc_reply_u8(out_ptr, out_cap, 0u8) }
+        let ok: bool = marrow.sim_entity_use_item_show_locked(mut b_sl[0u64].sim, eid, hand)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if !rt_host_sync_mut_allowed(b_sl[0u64]) { return svc_reply_u8(out_ptr, out_cap, 0u8) }
+    let out: [u8; 1] = [0u8; 1]
+    let ok: bool = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_ENTITY_USE_ITEM_SHOW, req, mut out) == 1i32 && out[0u64] == 1u8
     svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
 }

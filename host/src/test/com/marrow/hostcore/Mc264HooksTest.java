@@ -11486,6 +11486,22 @@ public final class Mc264HooksTest {
                         check(taInv.contains(Mc264Hooks.ENTITY_TRAITS + ".getBlockFriction")
                                 && !taInv.contains("net/minecraft/world/level/block/Block.getFriction"),
                             "patched 26.4.1 LivingEntity.travelInAir redirects Block.getFriction: " + taInv);
+                        ClassModel leModel = ClassFile.of().parse(patched);
+                        check(leModel.interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.LIVING_ENTITY_USE_ITEM_ACCESS.equals(ie.asInternalName())),
+                            "patched client 26.4.1 LivingEntity implements LivingEntityUseItemAccess");
+                        check(leModel.methods().stream().anyMatch(mm ->
+                                "marrow$setUseItem".equals(mm.methodName().stringValue())
+                                    && "(Lnet/minecraft/world/item/ItemStack;)V".equals(mm.methodType().stringValue())),
+                            "patched client 26.4.1 LivingEntity exposes marrow$setUseItem");
+                        check(leModel.methods().stream().anyMatch(mm ->
+                                "marrow$setUseItemRemaining".equals(mm.methodName().stringValue())
+                                    && "(I)V".equals(mm.methodType().stringValue())),
+                            "patched client 26.4.1 LivingEntity exposes marrow$setUseItemRemaining");
+                        byte[] leSrv = Mc264Hooks.patchClass(internal, raw, true, resolver);
+                        check(leSrv != null && ClassFile.of().parse(leSrv).interfaces().stream()
+                                .noneMatch(ie -> Mc264Hooks.LIVING_ENTITY_USE_ITEM_ACCESS.equals(ie.asInternalName())),
+                            "dedicated-server 26.4.1 LivingEntity skips LivingEntityUseItemAccess");
                     }
                     if (Mc264Hooks.CLS_LEVEL_EXTRACTOR.equals(internal)) {
                         Set<String> vbInv = methodInvokes(patched, "lambda$getViewBlockingState$1",

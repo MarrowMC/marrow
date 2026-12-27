@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 257] = [
+    let ops: [u32; 258] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -324,6 +324,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_ENTITY_HITBOXES,
         SYNC_OP_TOOLTIP_SET_OFFSET,
         SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES,
+        SYNC_OP_ENTITY_USE_ITEM_SHOW,
         // 120..122: RWE1 batched redstone wire evaluator (HostCallCodec 100..199)
         HC_REDSTONE_WIRE_PROBE_BOX,
         HC_REDSTONE_WIRE_PROBE_BATCH,
@@ -540,6 +541,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_ATTR_BASE_VALUE == 316u32
     assert SYNC_OP_SLOT_TINT_SET == 317u32
     assert SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES == 429u32
+    assert SYNC_OP_ENTITY_USE_ITEM_SHOW == 433u32
     assert SYNC_OP_ENTITY_SET_CUSTOM_NAME == 528u32
     assert SYNC_OP_LOCAL_PLAYER_MOVEMENT_SET_HELD == 612u32
     assert SYNC_OP_LOCAL_PLAYER_USE_BLOCK == 614u32

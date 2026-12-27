@@ -87,6 +87,7 @@ public final class DedicatedServerTest {
         "ChatScreenAccess",
         "MusicManagerAccess",
         "HudTitleAccess",
+        "LivingEntityUseItemAccess",
         "GuiGraphicsBlitAccess",
         "Mc264HeldCanvas",
         "Mc264ClientVoices",

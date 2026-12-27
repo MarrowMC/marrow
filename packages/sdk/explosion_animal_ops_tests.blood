@@ -688,3 +688,71 @@ test "issue_1363_entity_invisible_overrides_sim_host_parity" {
     assert sim_entity_invisible_override(sim, p_back) == .Some(false)
     assert sim_entity_invisible_override(sim, p_live) == .Some(false)
 }
+
+test "issue_1397_entity_use_item_show_sim_host_parity" {
+    assert ENTITY_USE_ITEM_SHOW_REQ_BYTES == 16u64
+    assert OP_GPU_ENTITY_USE_ITEM_SHOW == 0x0661u32
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+
+    let other: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 50u64 }
+    let local: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 51u64 }
+    let dead: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 52u64 }
+    let idle: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 53u64 }
+    let empty_hand: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 54u64 }
+    let main_user: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 55u64 }
+
+    sim_set_entity_use_item_state(sim, SimEntityUseItemEntry {
+        entity: other, is_local_player: false, alive: true, is_using: true,
+        used_hand: HAND_OFF, has_use_item: false, has_main_item: true, has_off_item: true,
+    })
+    sim_set_entity_use_item_state(sim, SimEntityUseItemEntry {
+        entity: local, is_local_player: true, alive: true, is_using: true,
+        used_hand: HAND_OFF, has_use_item: false, has_main_item: true, has_off_item: true,
+    })
+    sim_set_entity_use_item_state(sim, SimEntityUseItemEntry {
+        entity: dead, is_local_player: false, alive: false, is_using: true,
+        used_hand: HAND_OFF, has_use_item: false, has_main_item: true, has_off_item: true,
+    })
+    sim_set_entity_use_item_state(sim, SimEntityUseItemEntry {
+        entity: idle, is_local_player: false, alive: true, is_using: false,
+        used_hand: HAND_OFF, has_use_item: false, has_main_item: true, has_off_item: true,
+    })
+    sim_set_entity_use_item_state(sim, SimEntityUseItemEntry {
+        entity: empty_hand, is_local_player: false, alive: true, is_using: true,
+        used_hand: HAND_OFF, has_use_item: false, has_main_item: true, has_off_item: false,
+    })
+    sim_set_entity_use_item_state(sim, SimEntityUseItemEntry {
+        entity: main_user, is_local_player: false, alive: true, is_using: true,
+        used_hand: HAND_MAIN, has_use_item: false, has_main_item: true, has_off_item: false,
+    })
+
+    provide { SimHost(sim) } {
+        assert !Gpu.entity_use_item_show(ai.ENTITY_NULL, HAND_MAIN)
+        assert !Gpu.entity_use_item_show(other, 2u8)
+        assert !Gpu.entity_use_item_show(local, HAND_OFF)
+        assert !Gpu.entity_use_item_show(dead, HAND_OFF)
+        assert !Gpu.entity_use_item_show(idle, HAND_OFF)
+        assert !Gpu.entity_use_item_show(empty_hand, HAND_OFF)
+        assert !Gpu.entity_use_item_show(other, HAND_MAIN)
+        assert Gpu.entity_use_item_show(other, HAND_OFF)
+        assert !Gpu.entity_use_item_show(other, HAND_OFF)
+    }
+    assert sim_entity_has_use_item(sim, other)
+    assert !sim_entity_has_use_item(sim, local)
+
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+    })
+    provide { SimHost(sim) } {
+        assert !Gpu.entity_use_item_show(main_user, HAND_MAIN)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_GPU
+    })
+    provide { SimHost(sim) } {
+        assert Gpu.entity_use_item_show(main_user, HAND_MAIN)
+    }
+    assert sim_entity_has_use_item(sim, main_user)
+}
