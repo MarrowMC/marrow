@@ -313,7 +313,9 @@ final class Mc264VanillaCatalog {
         ServerLevel overworld = srv.overworld();
         if (overworld == null) return null;
         Collection<RecipeHolder<?>> all = srv.getRecipeManager().getRecipes();
-        if (all == null || all.isEmpty()) return null;
+        if (all == null || all.isEmpty()) {
+            return Mc264RecipeFilter.hasAny() ? HostCoreRuntime.encodeCompactMrcp2(mcCode, List.of()) : null;
+        }
 
         ContextMap ctx = SlotDisplayContext.fromLevel(overworld);
         FeatureFlagSet features = overworld.enabledFeatures();
@@ -321,7 +323,7 @@ final class Mc264VanillaCatalog {
         for (RecipeHolder<?> holder : all) {
             if (holder == null || holder.id() == null || holder.value() == null) continue;
             Identifier rid = holder.id().identifier();
-            if (rid == null) continue;
+            if (rid == null || Mc264RecipeFilter.matches(rid)) continue;
             Recipe<?> rec = holder.value();
             List<RecipeDisplay> displays;
             try {
@@ -338,7 +340,9 @@ final class Mc264VanillaCatalog {
                 out.add(exp);
             }
         }
-        if (out.isEmpty()) return null;
+        if (out.isEmpty()) {
+            return Mc264RecipeFilter.hasAny() ? HostCoreRuntime.encodeCompactMrcp2(mcCode, List.of()) : null;
+        }
         return HostCoreRuntime.encodeCompactMrcp2(mcCode, out);
     }
 

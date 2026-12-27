@@ -1588,3 +1588,227 @@ test "issue_1374_set_item_merge_rule_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem) == (2u64, SYNC_OP_SET_ITEM_MERGE_RULE)
     }
 }
+
+test "issue_1377_recipe_filter_dispatch_gates_and_mrc2" {
+    assert rt_is_ww_block_policy_op(marrow.OP_WW_RECIPE_FILTER)
+    assert SYNC_OP_RECIPE_FILTER == 902u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_RECIPE_FILTER)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_RECIPE_FILTER)
+    // WorldWrite is permitted in both HOOK_INIT and HOOK_CONFIG_RELOAD (HOOK_SHARED_MASK).
+    assert (manifest.hook_allowed_svc_mask(wire.HOOK_INIT) & manifest.SVC_BIT_WORLD_WRITE) != 0u64
+    assert (manifest.hook_allowed_svc_mask(wire.HOOK_CONFIG_RELOAD) & manifest.SVC_BIT_WORLD_WRITE) != 0u64
+    assert (manifest.hook_allowed_svc_mask(wire.HOOK_CLIENT_TICK) & manifest.SVC_BIT_WORLD_WRITE) == 0u64
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(128u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let b0: HostBridge = HostBridge.new()
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let .Some(req_ok) = marrow.encode_recipe_filter_req(["minecraft:tnt", "mod_b:*"]) else { assert false; return }
+        let .Some(req_clr) = marrow.encode_recipe_filter_req([]) else { assert false; return }
+        let out_b: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_write(p_in, req_ok.view_of())
+
+        // Wire errors & missing capability.
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, 0u64, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, req_ok.len().to_u32(), p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, req_ok.len().to_u32(), p_out, 0u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, 3u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, 0u64, 4u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, (req_ok.len() + 1u64).to_u32(), p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Offline set succeeds; invalid pattern fails closed without wiping slot 2's rules.
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, req_ok.len().to_u32(), p_out, 1u32, 0u64, bh
+        ) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 1u8
+
+        let bad_wire: [u8; 9] = [1u8, 0u8, 0u8, 0u8, 3u8, 0u8, '*', ':', '*']
+        sys.SysC.msys_mem_write(p_in, bad_wire)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, 9u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Verify SECT_RECIPE_GRAPH (compact exact hash + signed exact & ns:*) filtering.
+        let tnt_h: u64 = std.hash.xxh64("minecraft:tnt", 0u64)
+        let stick_h: u64 = std.hash.xxh64("minecraft:stick", 0u64)
+        let dp_tnt: Vec<u8> = lt_f1_build_compact_mrc2(tnt_h, 2001u64, 3001u64, "", false)
+        let dp_stick: Vec<u8> = lt_f1_build_compact_mrc2(stick_h, 2002u64, 3002u64, "", false)
+        let c_tnt: Vec<u8> = lt_make_single_section_clot(pack.SECT_RECIPE_GRAPH, 1u32, dp_tnt.view_of())
+        let c_stick: Vec<u8> = lt_make_single_section_clot(pack.SECT_RECIPE_GRAPH, 1u32, dp_stick.view_of())
+        let p_tnt: u64 = test_alloc_copy(c_tnt.view_of())
+        let p_stick: u64 = test_alloc_copy(c_stick.view_of())
+        defer RtC.mrt_free(p_tnt)
+        defer RtC.mrt_free(p_stick)
+
+        let s_a: Vec<u8> = lt_f1_build_signed_mrc2(10u32, 1i16, 0u8, 1001u64, 0u64, 4001u64, "mod_a:first", false)
+        let s_b: Vec<u8> = lt_f1_build_signed_mrc2(20u32, 5i16, 2u8, 1002u64, 0u64, 4001u64, "mod_b:second", false)
+        let cs_a: Vec<u8> = lt_make_single_section_clot(pack.SECT_RECIPE_GRAPH, 1u32, s_a.view_of())
+        let cs_b: Vec<u8> = lt_make_single_section_clot(pack.SECT_RECIPE_GRAPH, 1u32, s_b.view_of())
+        let ps_a: u64 = test_alloc_copy(cs_a.view_of())
+        let ps_b: u64 = test_alloc_copy(cs_b.view_of())
+        defer RtC.mrt_free(ps_a)
+        defer RtC.mrt_free(ps_b)
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            assert marrow.sim_recipe_filter_matches_locked(b_sl[0u64].sim.craft_block, "minecraft:tnt")
+            assert marrow.sim_recipe_filter_matches_locked(b_sl[0u64].sim.craft_block, "mod_b:second")
+
+            // Compact MRC2: drops minecraft:tnt, keeps minecraft:stick.
+            let c_addrs: [u64; 2] = [p_tnt, p_stick]
+            let c_lens: [u64; 2] = [c_tnt.len(), c_stick.len()]
+            let c_gens: [u64; 2] = [0u64, 0u64]
+            let flt: [marrow.SimRecipeFilterEntry] = b_sl[0u64].sim.craft_block.recipe_filters.view_of()
+            assert clot_slots_recipe_count_filtered(c_addrs, c_lens, c_gens, flt) == 1i64
+            let probe: [u8; 0] = []
+            let flen: i64 = clot_slots_copy_recipe_graph_filtered(c_addrs, c_lens, c_gens, flt, mut probe)
+            assert flen > 0i64
+            let fbuf: Vec<u8> = Vec.filled<u8>(flen.to_u64(), 0u8)
+            assert clot_slots_copy_recipe_graph_filtered(c_addrs, c_lens, c_gens, flt, mut fbuf.view_of_mut()) == flen
+            let .Some(ci) = rt_mrc2_parse_compact(fbuf.view_of()) else { assert false; return }
+            assert ci.rn == 1u64
+            assert std.bytes.load_u64_le(fbuf.view_of(), RT_MRC2_COMPACT_HDR) == stick_h
+
+            // Signed MRC2: mod_b:* drops mod_b:second, keeps mod_a:first (and valid CSR).
+            let s_addrs: [u64; 2] = [ps_a, ps_b]
+            let s_lens: [u64; 2] = [cs_a.len(), cs_b.len()]
+            assert clot_slots_recipe_count_filtered(s_addrs, s_lens, c_gens, flt) == 1i64
+            let slen: i64 = clot_slots_copy_recipe_graph_filtered(s_addrs, s_lens, c_gens, flt, mut probe)
+            assert slen > 0i64
+            let sbuf: Vec<u8> = Vec.filled<u8>(slen.to_u64(), 0u8)
+            assert clot_slots_copy_recipe_graph_filtered(s_addrs, s_lens, c_gens, flt, mut sbuf.view_of_mut()) == slen
+            let .Some(si) = rt_mrc2_parse_signed(sbuf.view_of()) else { assert false; return }
+            assert si.recipes_cnt == 1u64 && si.out_csr_vals == 1u64
+
+            // Slot clear removes slot 2's rules and queues HC_BLOCK_POLICY_CLEAR_SLOT.
+            rt_block_policy_clear_slot(mut b_sl[0u64], 2u32)
+            assert !marrow.sim_recipe_filter_matches_locked(b_sl[0u64].sim.craft_block, "minecraft:tnt")
+            assert (b_sl[0u64].block_policy.pending_clear[0u64] & (1u64 << 2u64)) != 0u64
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+
+        // Live host-sync gating: client-only hook & remote_session denied; on_init, on_config_reload,
+        // server hook, and dedicated server allowed; SIM_CMD_FORECAST suppressed.
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert spy_fn != 0u64
+        sys.SysC.msys_mem_write(p_in, req_ok.view_of())
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = false
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CLIENT_TICK).to_u16()
+            b_sl[0u64].mod_cfg.remote_session = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, req_ok.len().to_u32(), p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        // remote_session denied even during HOOK_INIT.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_INIT).to_u16()
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, req_ok.len().to_u32(), p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        // SIM_CMD_FORECAST suppressed during HOOK_INIT (no host call, pending clear preserved).
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = false
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, req_ok.len().to_u32(), p_out, 1u32, 0u64, bh
+        ) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 0u8
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        // HOOK_INIT (is_server_hook=false, local) flushes pending HC_BLOCK_POLICY_CLEAR_SLOT then calls SYNC_OP_RECIPE_FILTER.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, req_ok.len().to_u32(), p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (2u64, SYNC_OP_RECIPE_FILTER)
+
+        // HOOK_CONFIG_RELOAD (is_server_hook=false, local) allowed.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CONFIG_RELOAD).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        sys.SysC.msys_mem_write(p_in, req_clr.view_of())
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_RECIPE_FILTER, p_in, req_clr.len().to_u32(), p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_RECIPE_FILTER)
+
+        // Server hook allowed; pack-swap rt_recipe_filter_clear_all notifies host for active slots.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = NO_ACTIVE_HOOK_ID
+            b_sl[0u64].is_server_hook = true
+            assert marrow.sim_recipe_filter_set_locked(mut b_sl[0u64].sim.craft_block, 5u32, ["minecraft:tnt"])
+            tlt_spy_reset(spy_mem)
+            rt_recipe_filter_clear_all(mut b_sl[0u64])
+            assert b_sl[0u64].sim.craft_block.recipe_filters.len() == 0u64
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_RECIPE_FILTER)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+    }
+}

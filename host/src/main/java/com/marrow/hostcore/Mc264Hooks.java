@@ -122,6 +122,7 @@ public final class Mc264Hooks {
     public static final String PROJECTILES = "com/marrow/mc264/Mc264Projectiles";
     public static final String CUSTOM_BREWING = "com/marrow/mc264/MarrowCustomBrewingRecipe";
     public static final String RECIPE_CONDITIONS = "com/marrow/mc264/MarrowRecipeConditions";
+    public static final String RECIPE_FILTER = "com/marrow/mc264/Mc264RecipeFilter";
     public static final String PICKUP_ANVIL = "com/marrow/mc264/Mc264PickupAnvil";
     public static final String SERVER_POLICY = "com/marrow/mc264/Mc264ServerPolicy";
     public static final String SKULLS_CLIENT = "com/marrow/mc264/Mc264SkullsClient";
@@ -291,6 +292,8 @@ public final class Mc264Hooks {
         "net/minecraft/resources/RegistryLoadTask$PendingRegistration";
     public static final String CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK =
         "net/minecraft/resources/ResourceManagerRegistryLoadTask";
+    public static final String CLS_RECIPE_MANAGER =
+        "net/minecraft/world/item/crafting/RecipeManager";
     public static final String CLS_LEVEL_CHUNK = "net/minecraft/world/level/chunk/LevelChunk";
     public static final String CLS_BLOCK_ENTITY = "net/minecraft/world/level/block/entity/BlockEntity";
     public static final String CLS_BASE_CONTAINER_BLOCK_ENTITY =
@@ -2327,6 +2330,20 @@ public final class Mc264Hooks {
                 Arg.field(CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK, "resourceManager",
                     "Lnet/minecraft/server/packs/resources/ResourceManager;"),
                 Arg.aload(3))
+        )),
+        Map.entry(CLS_RECIPE_MANAGER, List.of(
+            // Exclude recipes matched by WorldWrite.recipe_filter when RecipeManager builds its
+            // RecipeMap on server start and /reload (keeping Registries.RECIPE bound for
+            // recipe_unlocked advancements; single volatile boolean fast path when idle).
+            Hook.redirectInvoke(
+                "<init>",
+                "(Lnet/minecraft/core/HolderLookup$Provider;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/item/crafting/RecipeMap",
+                    "create",
+                    "(Lnet/minecraft/core/HolderLookup;)Lnet/minecraft/world/item/crafting/RecipeMap;"),
+                RECIPE_FILTER, "createFilteredRecipeMap",
+                "(Lnet/minecraft/core/HolderLookup;)Lnet/minecraft/world/item/crafting/RecipeMap;")
         )),
         Map.entry(CLS_LOOT_TABLE, List.of(
             // Zero-tax global loot modifier hook (HOOK_LOOT_MODIFY) wrapping outermost getRandomItemsRaw.

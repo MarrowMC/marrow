@@ -5490,7 +5490,17 @@ pub fn rtw_read_clot_section(mut b: HostBridge, section_id: u8, mut out: [u8]) -
             return b.section_lens[sec - pack.SECT_CONTENT_DEFS]
         }
     }
-    let rc: i64 = clot_slots_copy_section(b.clot_addrs, b.clot_lens, b.clot_gens, sec, mut out)
+    let rc: i64 = if sec == pack.SECT_RECIPE_GRAPH
+        && !b.mod_cfg.remote_session
+        && b.sim.craft_block.recipe_filters.len() > 0u64
+    {
+        clot_slots_copy_recipe_graph_filtered(
+            b.clot_addrs, b.clot_lens, b.clot_gens,
+            b.sim.craft_block.recipe_filters.view_of(), mut out,
+        )
+    } else {
+        clot_slots_copy_section(b.clot_addrs, b.clot_lens, b.clot_gens, sec, mut out)
+    }
     if probe && rc > 0i64 && rtw_section_lens_valid(b) {
         b.section_lens[sec - pack.SECT_CONTENT_DEFS] = rc
     }
@@ -8789,6 +8799,20 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         }
         rtw_enchantment_allow_pair(mut b_sl[0u64], slot, ench_a, ench_b, allow)
     }
+    fn recipe_filter(patterns: [str]) -> bool {
+        if h == 0u64 || patterns.len() > marrow.RECIPE_FILTER_MAX_PER_SLOT {
+            return false
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS {
+            b_sl[0u64].active_mod_slot
+        } else {
+            rt_resolve_active_mod_slot(b_sl[0u64]) ?? NO_ACTIVE_MOD_SLOT
+        }
+        rtw_recipe_filter(mut b_sl[0u64], slot, patterns)
+    }
     fn entity_set_trait_scalar(entity: ai.EntityId, stat: u16, value: f32) -> bool {
         if !marrow.trait_scalar_args_ok(entity, stat, value) { return false }
         let ctx: HostSyncCtx = rt_host_sync_ctx_take(h)
@@ -9869,7 +9893,18 @@ priv layer RuntimeData(h: u64): RtData needs { sys.SysC } {
         let b_bx92: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx92)
         let b_sl92: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx92)
-        let rc: i64 = clot_slots_recipe_count(b_sl92[0u64].clot_addrs.view_of(), b_sl92[0u64].clot_lens.view_of(), b_sl92[0u64].clot_gens.view_of())
+        let rc: i64 = if !b_sl92[0u64].mod_cfg.remote_session
+            && b_sl92[0u64].sim.craft_block.recipe_filters.len() > 0u64
+        {
+            clot_slots_recipe_count_filtered(
+                b_sl92[0u64].clot_addrs.view_of(),
+                b_sl92[0u64].clot_lens.view_of(),
+                b_sl92[0u64].clot_gens.view_of(),
+                b_sl92[0u64].sim.craft_block.recipe_filters.view_of(),
+            )
+        } else {
+            clot_slots_recipe_count(b_sl92[0u64].clot_addrs.view_of(), b_sl92[0u64].clot_lens.view_of(), b_sl92[0u64].clot_gens.view_of())
+        }
         if rc >= 0i64 {
             return rc.to_u32()
         }

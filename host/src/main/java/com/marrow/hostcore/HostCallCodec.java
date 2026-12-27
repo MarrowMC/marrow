@@ -30,7 +30,7 @@ public final class HostCallCodec {
     //   600..699 ClientMediaCodec   (600..616 client media/capture/canvas/potion tint/narrate/drop-held/movement-held/sprite-require/use-block/item-marks/show-toast; 650..651 lectern get/set; rest reserved)
     //   700..799 WorldGenCodec      (700..706 staged chunk-gen, column sampling, structure refs, world spawn, staged reads/loot/spawner, 707 set biome, 708 set sign text, 709 structures at, 710 world spawn; 711..799 reserved)
     //   800..899 Command ops        (CommandResults 800..804 exec_cmd_req reserve/release/take/clear-slot/clear-all, CommandSuggestions 805..808 set/clear-slot/clear-all/clear-server; 809..899 reserved)
-    //   900..999 ServerPolicyCodec  (900 player set movement check, 901 set item merge rule; 902..999 reserved for server-side runtime policy ops)
+    //   900..999 ServerPolicyCodec  (900 player set movement check, 901 set item merge rule, 902 recipe filter; 903..999 reserved for server-side runtime policy ops)
     //   1000+    Unassigned (allocate a new 100-wide block here before adding constants)
     public static final int HC_BLOCK_OPS_BASE = 100;
     public static final int HC_BLOCK_OPS_END = 199;
@@ -970,6 +970,139 @@ public final class HostCallCodec {
     public static final int MENU_MAX_DATA_SLOTS = 256;
     /** Maximum response byte length for {@link #HC_PLAYER_MENU_DATA} ({@code 4 + 256 * 4 = 1028}). */
     public static final int PLAYER_MENU_DATA_MAX_RESP_WIRE_BYTES = 4 + MENU_MAX_DATA_SLOTS * 4;
+
+    /** Maximum UTF-8/ASCII byte length of one {@code WorldWrite.recipe_filter} pattern. */
+    public static final int RECIPE_FILTER_MAX_PATTERN_BYTES = 256;
+    /** Maximum number of patterns accepted in one {@code WorldWrite.recipe_filter} call (per slot). */
+    public static final int RECIPE_FILTER_MAX_PER_SLOT = 1_024;
+    /** Maximum total deduplicated {@code (slot, pattern)} entries retained across all mod slots. */
+    public static final int RECIPE_FILTER_MAX_TOTAL = 4_096;
+    /** SDK request header byte length for {@code OP_WW_RECIPE_FILTER} ({@code count: u32}). */
+    public static final int RECIPE_FILTER_REQ_HDR_BYTES = 4;
+    /** Host-call request header byte length for {@link ServerPolicyCodec#SYNC_OP_RECIPE_FILTER} ({@code slot: u32, count: u32}). */
+    public static final int RECIPE_FILTER_HC_HDR_BYTES = 8;
+    /** Maximum SDK request byte length for {@code OP_WW_RECIPE_FILTER}. */
+    public static final int RECIPE_FILTER_MAX_REQ_WIRE_BYTES =
+        RECIPE_FILTER_REQ_HDR_BYTES + RECIPE_FILTER_MAX_PER_SLOT * (2 + RECIPE_FILTER_MAX_PATTERN_BYTES);
+    /** Maximum host-call request byte length for {@link ServerPolicyCodec#SYNC_OP_RECIPE_FILTER}. */
+    public static final int RECIPE_FILTER_MAX_HC_REQ_BYTES =
+        RECIPE_FILTER_HC_HDR_BYTES + RECIPE_FILTER_MAX_PER_SLOT * (2 + RECIPE_FILTER_MAX_PATTERN_BYTES);
+
+    private static boolean isRecipeFilterIdByte(int c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+    }
+
+    /**
+     * Returns {@code true} when {@code buf[off..off+len)} is a valid
+     * {@code WorldWrite.recipe_filter} pattern: either an exact lowercase {@code ns:path} (no
+     * empty, {@code .}, or {@code ..} segments) or a whole-namespace wildcard {@code ns:*},
+     * strictly ASCII and {@code <= 256} bytes. Rejects {@code *}, {@code *:*}, arbitrary globs,
+     * uppercase, whitespace, control bytes, and path traversal.
+     */
+    public static boolean isValidRecipeFilterPatternBytes(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len < 3 || len > RECIPE_FILTER_MAX_PATTERN_BYTES || off > buf.length - len) {
+            return false;
+        }
+        int end = off + len;
+        int colon = -1;
+        for (int i = off; i < end; i++) {
+            if (buf[i] == ':') {
+                colon = i;
+                break;
+            }
+        }
+        if (colon <= off || colon + 1 >= end) {
+            return false;
+        }
+        int nsLen = colon - off;
+        if ((nsLen == 1 && buf[off] == '.') || (nsLen == 2 && buf[off] == '.' && buf[off + 1] == '.')) {
+            return false;
+        }
+        for (int i = off; i < colon; i++) {
+            if (!isRecipeFilterIdByte(buf[i] & 0xFF)) {
+                return false;
+            }
+        }
+        int pathStart = colon + 1;
+        int pathLen = end - pathStart;
+        if (pathLen == 1 && buf[pathStart] == '*') {
+            return true;
+        }
+        int segStart = pathStart;
+        for (int i = pathStart; i <= end; i++) {
+            if (i == end || buf[i] == '/') {
+                int segLen = i - segStart;
+                if (segLen == 0) {
+                    return false;
+                }
+                if (segLen == 1 && buf[segStart] == '.') {
+                    return false;
+                }
+                if (segLen == 2 && buf[segStart] == '.' && buf[segStart + 1] == '.') {
+                    return false;
+                }
+                segStart = i + 1;
+            } else if (!isRecipeFilterIdByte(buf[i] & 0xFF)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Returns {@code true} when {@code pattern} is a valid {@code WorldWrite.recipe_filter} pattern. */
+    public static boolean isValidRecipeFilterPattern(String pattern) {
+        if (pattern == null || pattern.length() < 3 || pattern.length() > RECIPE_FILTER_MAX_PATTERN_BYTES) {
+            return false;
+        }
+        byte[] raw = pattern.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        return isValidRecipeFilterPatternBytes(raw, 0, raw.length);
+    }
+
+    /**
+     * Strictly decodes and validates an {@code OP_WW_RECIPE_FILTER} payload
+     * ({@code count: u32, count * (len: u16, ascii[len])}) starting at {@code in[off..off+len)}.
+     * Returns a deduplicated list preserving first-seen order, or {@code null} on any malformed,
+     * truncated, trailing-byte, oversized, or invalid-pattern input.
+     */
+    public static java.util.List<String> decodeRecipeFilterPatterns(byte[] in, int off, int len) {
+        if (in == null || off < 0 || len < RECIPE_FILTER_REQ_HDR_BYTES
+            || len > RECIPE_FILTER_MAX_REQ_WIRE_BYTES || off > in.length - len) {
+            return null;
+        }
+        int end = off + len;
+        long countU = Integer.toUnsignedLong(getLe32(in, off));
+        if (countU > RECIPE_FILTER_MAX_PER_SLOT) {
+            return null;
+        }
+        int count = (int) countU;
+        int pos = off + RECIPE_FILTER_REQ_HDR_BYTES;
+        if ((long) count * 5L > (long) (end - pos)) {
+            return null;
+        }
+        if (count == 0) {
+            return pos == end ? java.util.List.of() : null;
+        }
+        java.util.LinkedHashSet<String> dedup = new java.util.LinkedHashSet<>(Math.min(count * 2, 2048));
+        for (int i = 0; i < count; i++) {
+            if (end - pos < 2) {
+                return null;
+            }
+            int plen = getLe16(in, pos);
+            pos += 2;
+            if (plen < 3 || plen > RECIPE_FILTER_MAX_PATTERN_BYTES || plen > end - pos) {
+                return null;
+            }
+            if (!isValidRecipeFilterPatternBytes(in, pos, plen)) {
+                return null;
+            }
+            dedup.add(new String(in, pos, plen, java.nio.charset.StandardCharsets.US_ASCII));
+            pos += plen;
+        }
+        if (pos != end) {
+            return null;
+        }
+        return java.util.List.copyOf(dedup);
+    }
 
     /** Exact request byte length for {@link #HC_CHUNK_TICKET} ({@code slot: u32} + 20 B SDK payload). */
     public static final int CHUNK_TICKET_REQ_WIRE_BYTES = 24;

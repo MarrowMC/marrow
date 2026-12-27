@@ -22,6 +22,13 @@ public final class ServerPolicyCodec {
      */
     public static final int SYNC_OP_PLAYER_SET_MOVEMENT_CHECK = 900;
 
+    /**
+     * {@code WorldWrite.recipe_filter(patterns) -> bool}.
+     * Host-call request: {@code slot:u32@0, count:u32@4, count * (len:u16, ascii[len])}.
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_RECIPE_FILTER = 902;
+
     /** SDK vtable request byte size for {@code OP_WW_PLAYER_SET_MOVEMENT_CHECK} ({@code player_id:u32, enabled:u8}). */
     public static final int PLAYER_MOVEMENT_CHECK_SDK_REQ_BYTES = 5;
     /** Fixed host-call header byte size for {@link #SYNC_OP_PLAYER_SET_MOVEMENT_CHECK} (before {@code mod_id_utf8}). */

@@ -8521,9 +8521,41 @@ priv fn rt_mrc2_dp_slot_cell_count(raw: [u8], shaped_off: u64, sh: u32, local_sl
     if n == 0u64 { 1u64 } else { n }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn rt_mrc2_hash_excluded(excluded: [u64], rid: u64) -> bool {
+    let i: u64 = 0u64
+    while i < excluded.len() {
+        if excluded[i] == rid {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn rt_mrc2_collect_exact_filter_hashes(filters: [marrow.SimRecipeFilterEntry]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64
+    while i < filters.len() {
+        let p: [u8] = filters[i].pattern
+        let pn: u64 = p.len()
+        let is_wild: bool = pn >= 3u64 && p[pn - 2u64] == ':' && p[pn - 1u64] == '*'
+        if !is_wild {
+            let h: u64 = std.hash.xxh64(p, 0u64)
+            if !rt_mrc2_hash_excluded(out.view_of(), h) {
+                out.push(h)
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
 priv fn rt_mrc2_merge_signed(
     blobs: Vec<Vec<u8>>,
     kinds: Vec<u8>,
+    excluded_hashes: [u64],
+    filters: [marrow.SimRecipeFilterEntry],
 ) -> ContentMergeResult {
     let rec_buf: std.bytes.Bytes = std.bytes.Bytes.new()
     let ing_buf: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -8559,6 +8591,12 @@ priv fn rt_mrc2_merge_signed(
             {
                 return ContentMergeResult.Err(QUERY_STATUS_TOO_LARGE)
             }
+            let s_remap: Vec<u32> = if filters.len() > 0u64 {
+                Vec.filled<u32>(info.recipes_cnt, RT_MRC2_NO_PATTERN)
+            } else {
+                Vec.new<u32>()
+            }
+            let kept_s: u64 = 0u64
             let ri: u64 = 0u64
             let rrec: [u8; 64] = [0u8; 64]
             while ri < info.recipes_cnt {
@@ -8577,15 +8615,26 @@ priv fn rt_mrc2_merge_signed(
                 let pat_idx: u32 = std.bytes.load_u32_le(rrec, 44u64)
                 let noff: u64 = std.bytes.load_u32_le(rrec, 48u64).to_u64()
                 let nlen: u32 = std.bytes.load_u32_le(rrec, 52u64)
+                if filters.len() > 0u64 && nlen > 0u32 && noff <= info.names_len && nlen.to_u64() <= info.names_len - noff {
+                    let rname: [u8] = raw[(info.names_off + noff)..(info.names_off + noff + nlen.to_u64())]
+                    if marrow.recipe_filter_entries_match_id(filters, rname) {
+                        ri += 1u64
+                        continue
+                    }
+                }
                 wire.put_u32_le(mut rrec, 32u64, if in_len > 0u16 { (base_i + in_off).to_u32() } else { 0u32 })
                 wire.put_u32_le(mut rrec, 40u64, if out_len > 0u16 { (base_o + out_off).to_u32() } else { 0u32 })
                 if pat_idx != RT_MRC2_NO_PATTERN {
                     wire.put_u32_le(mut rrec, 44u64, (base_p + pat_idx.to_u64()).to_u32())
                 }
                 wire.put_u32_le(mut rrec, 48u64, if nlen > 0u32 { (base_n + noff).to_u32() } else { 0u32 })
+                if filters.len() > 0u64 {
+                    s_remap[ri] = (base_r + kept_s).to_u32()
+                }
                 rec_buf.push_bytes(rrec)
                 rec_prios.push(prio)
                 rec_ids.push(rid)
+                kept_s += 1u64
                 ri += 1u64
             }
             if info.ings_cnt > 0u64 {
@@ -8600,7 +8649,7 @@ priv fn rt_mrc2_merge_signed(
             if info.names_len > 0u64 {
                 nam_buf.push_bytes(raw[info.names_off..info.names_off + info.names_len])
             }
-            total_r += info.recipes_cnt
+            total_r += kept_s
             total_i += info.ings_cnt
             total_o += info.outs_cnt
             total_p += info.patterns_cnt
@@ -8614,13 +8663,17 @@ priv fn rt_mrc2_merge_signed(
                     let hi: u64 = std.bytes.load_u32_le(raw, offs_off + (ki + 1u64) * 4u64).to_u64()
                     let j: u64 = lo
                     while j < hi {
-                        let nr: u64 = base_r + std.bytes.load_u32_le(raw, vals_off + j * 4u64).to_u64()
-                        out_csr_items.push(RtMrc2CsrItem {
-                            key: key,
-                            r_idx: nr.to_u32(),
-                            id: rec_ids[nr],
-                            priority: rec_prios[nr],
-                        })
+                        let orig_r: u64 = std.bytes.load_u32_le(raw, vals_off + j * 4u64).to_u64()
+                        let nr_u32: u32 = if filters.len() > 0u64 { s_remap[orig_r] } else { (base_r + orig_r).to_u32() }
+                        if nr_u32 != RT_MRC2_NO_PATTERN {
+                            let nr: u64 = nr_u32.to_u64()
+                            out_csr_items.push(RtMrc2CsrItem {
+                                key: key,
+                                r_idx: nr_u32,
+                                id: rec_ids[nr],
+                                priority: rec_prios[nr],
+                            })
+                        }
                         j += 1u64
                     }
                     ki += 1u64
@@ -8636,13 +8689,16 @@ priv fn rt_mrc2_merge_signed(
                     let hi: u64 = std.bytes.load_u32_le(raw, offs_off + (ki + 1u64) * 4u64).to_u64()
                     let j: u64 = lo
                     while j < hi {
-                        let nr: u64 = base_r + std.bytes.load_u32_le(raw, vals_off + j * 4u64).to_u64()
-                        in_csr_items.push(RtMrc2CsrItem {
-                            key: key,
-                            r_idx: nr.to_u32(),
-                            id: 0u32,
-                            priority: 0i16,
-                        })
+                        let orig_r: u64 = std.bytes.load_u32_le(raw, vals_off + j * 4u64).to_u64()
+                        let nr_u32: u32 = if filters.len() > 0u64 { s_remap[orig_r] } else { (base_r + orig_r).to_u32() }
+                        if nr_u32 != RT_MRC2_NO_PATTERN {
+                            in_csr_items.push(RtMrc2CsrItem {
+                                key: key,
+                                r_idx: nr_u32,
+                                id: 0u32,
+                                priority: 0i16,
+                            })
+                        }
                         j += 1u64
                     }
                     ki += 1u64
@@ -8669,9 +8725,19 @@ priv fn rt_mrc2_merge_signed(
                 out_buf.push_u32_le(0u32)
                 oi += 1u64
             }
+            let c_remap: Vec<u32> = if excluded_hashes.len() > 0u64 {
+                Vec.filled<u32>(info.rn, RT_MRC2_NO_PATTERN)
+            } else {
+                Vec.new<u32>()
+            }
+            let kept_c: u64 = 0u64
             let ri: u64 = 0u64
             while ri < info.rn {
                 let off: u64 = RT_MRC2_COMPACT_HDR + ri * RT_MRC2_DP_REC_STRIDE
+                if excluded_hashes.len() > 0u64 && rt_mrc2_hash_excluded(excluded_hashes, std.bytes.load_u64_le(raw, off)) {
+                    ri += 1u64
+                    continue
+                }
                 let rtype: u8 = rt_mrc2_dp_kind_to_type(raw[off + 48u64])
                 let io: u64 = std.bytes.load_u32_le(raw, off + 16u64).to_u64()
                 let oo: u64 = std.bytes.load_u32_le(raw, off + 20u64).to_u64()
@@ -8825,11 +8891,15 @@ priv fn rt_mrc2_merge_signed(
                 rec_buf.push_u32_le(0u32)
                 rec_buf.push_u32_le(rt_mrc2_exp_bits_to_x1000(std.bytes.load_u32_le(raw, off + 36u64)))
                 rec_buf.push_u32_le(0u32)
+                if excluded_hashes.len() > 0u64 {
+                    c_remap[ri] = (base_r + kept_c).to_u32()
+                }
                 rec_prios.push(0i16)
                 rec_ids.push(rid)
+                kept_c += 1u64
                 ri += 1u64
             }
-            total_r += info.rn
+            total_r += kept_c
             total_o += info.on
             let ki: u64 = 0u64
             while ki < info.okn {
@@ -8838,13 +8908,16 @@ priv fn rt_mrc2_merge_signed(
                 let hi: u64 = std.bytes.load_u32_le(raw, info.ok_offs_off + (ki + 1u64) * 4u64).to_u64()
                 let j: u64 = lo
                 while j < hi {
-                    let nr: u64 = base_r + std.bytes.load_u32_le(raw, info.ok_edges_off + j * 4u64).to_u64()
-                    out_csr_items.push(RtMrc2CsrItem {
-                        key: key,
-                        r_idx: nr.to_u32(),
-                        id: rec_ids[nr],
-                        priority: 0i16,
-                    })
+                    let orig_r: u64 = std.bytes.load_u32_le(raw, info.ok_edges_off + j * 4u64).to_u64()
+                    let nr_u32: u32 = if excluded_hashes.len() > 0u64 { c_remap[orig_r] } else { (base_r + orig_r).to_u32() }
+                    if nr_u32 != RT_MRC2_NO_PATTERN {
+                        out_csr_items.push(RtMrc2CsrItem {
+                            key: key,
+                            r_idx: nr_u32,
+                            id: rec_ids[nr_u32.to_u64()],
+                            priority: 0i16,
+                        })
+                    }
                     j += 1u64
                 }
                 ki += 1u64
@@ -8856,13 +8929,16 @@ priv fn rt_mrc2_merge_signed(
                 let hi: u64 = std.bytes.load_u32_le(raw, info.ik_offs_off + (ki + 1u64) * 4u64).to_u64()
                 let j: u64 = lo
                 while j < hi {
-                    let nr: u64 = base_r + std.bytes.load_u32_le(raw, info.ik_edges_off + j * 4u64).to_u64()
-                    in_csr_items.push(RtMrc2CsrItem {
-                        key: key,
-                        r_idx: nr.to_u32(),
-                        id: 0u32,
-                        priority: 0i16,
-                    })
+                    let orig_r: u64 = std.bytes.load_u32_le(raw, info.ik_edges_off + j * 4u64).to_u64()
+                    let nr_u32: u32 = if excluded_hashes.len() > 0u64 { c_remap[orig_r] } else { (base_r + orig_r).to_u32() }
+                    if nr_u32 != RT_MRC2_NO_PATTERN {
+                        in_csr_items.push(RtMrc2CsrItem {
+                            key: key,
+                            r_idx: nr_u32,
+                            id: 0u32,
+                            priority: 0i16,
+                        })
+                    }
                     j += 1u64
                 }
                 ki += 1u64
@@ -9041,7 +9117,7 @@ priv fn rt_sort_compact_refs(mut refs: Vec<RtCompactRef>) {
     }
 }
 
-priv fn rt_mrc2_merge_compact(blobs: Vec<Vec<u8>>) -> ContentMergeResult {
+priv fn rt_mrc2_merge_compact(blobs: Vec<Vec<u8>>, excluded_hashes: [u64]) -> ContentMergeResult {
     let infos: Vec<RtMrc2CompactInfo> = Vec.with_capacity<RtMrc2CompactInfo>(blobs.len())
     let refs: Vec<RtCompactRef> = Vec.new<RtCompactRef>()
     let slot_bases: Vec<u64> = Vec.with_capacity<u64>(blobs.len())
@@ -9085,7 +9161,8 @@ priv fn rt_mrc2_merge_compact(blobs: Vec<Vec<u8>>) -> ContentMergeResult {
     let i: u64 = 0u64
     while i < refs.len() {
         let rf: RtCompactRef = refs[i]
-        let keep: bool = i == 0u64 || rf.rid != refs[i - 1u64].rid
+        let keep: bool = (i == 0u64 || rf.rid != refs[i - 1u64].rid)
+            && !rt_mrc2_hash_excluded(excluded_hashes, rf.rid)
         if keep {
             if rn >= RT_MRC2_U32_MAX {
                 return ContentMergeResult.Err(QUERY_STATUS_TOO_LARGE)
@@ -9287,6 +9364,16 @@ priv fn clot_slots_merge_recipe_graph(
     lens: [u64],
     gens: [u64],
 ) -> ContentMergeResult needs { sys.SysC } {
+    let empty_f: Vec<marrow.SimRecipeFilterEntry> = Vec.new<marrow.SimRecipeFilterEntry>()
+    clot_slots_merge_recipe_graph_filtered(addrs, lens, gens, empty_f.view_of())
+}
+
+priv fn clot_slots_merge_recipe_graph_filtered(
+    addrs: [u64],
+    lens: [u64],
+    gens: [u64],
+    filters: [marrow.SimRecipeFilterEntry],
+) -> ContentMergeResult needs { sys.SysC } {
     let blobs: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
     let kinds: Vec<u8> = Vec.new<u8>()
     let has_signed: bool = false
@@ -9339,14 +9426,59 @@ priv fn clot_slots_merge_recipe_graph(
     if blobs.len() == 0u64 {
         return ContentMergeResult.Empty
     }
-    if blobs.len() == 1u64 {
+    if blobs.len() == 1u64 && filters.len() == 0u64 {
         let single: Vec<u8> = try { blobs.pop()? } catch { std.NotFound { .. } => Vec.new<u8>() }
         return ContentMergeResult.Merged(move single)
     }
-    if has_signed {
-        rt_mrc2_merge_signed(blobs, kinds)
+    let excl: Vec<u64> = if filters.len() > 0u64 {
+        rt_mrc2_collect_exact_filter_hashes(filters)
     } else {
-        rt_mrc2_merge_compact(blobs)
+        Vec.new<u64>()
+    }
+    if has_signed {
+        rt_mrc2_merge_signed(blobs, kinds, excl.view_of(), filters)
+    } else {
+        rt_mrc2_merge_compact(blobs, excl.view_of())
+    }
+}
+
+/// Copies the merged `SECT_RECIPE_GRAPH` (`MRC2`) across mounted `.clot` slots with active
+/// `WorldWrite.recipe_filter` entries removed (exact `ns:path` hashes for compact `MRC2`, and both
+/// exact `ns:path` and `ns:*` wildcards for named signed `MRC2` records). Falls back to
+/// `clot_slots_copy_section` when no slot holds a parseable `MRC2` payload.
+pub fn clot_slots_copy_recipe_graph_filtered(
+    addrs: [u64],
+    lens: [u64],
+    gens: [u64],
+    filters: [marrow.SimRecipeFilterEntry],
+    mut out: [u8],
+) -> i64 needs { sys.SysC } {
+    let max_vtable_payload: u64 = marrow.BMOD_MAX_CLOT_SECTION_RESP_BYTES - 12u64
+    let res: ContentMergeResult = clot_slots_merge_recipe_graph_filtered(addrs, lens, gens, filters)
+    if rt_copy_merged_section_res(res, max_vtable_payload, mut out) is .Some(rc) {
+        return rc
+    }
+    clot_slots_copy_section(addrs, lens, gens, pack.SECT_RECIPE_GRAPH, mut out)
+}
+
+/// Returns the recipe count of the filtered `SECT_RECIPE_GRAPH` (`MRC2`) across mounted `.clot`
+/// slots, falling back to `clot_slots_recipe_count` when no slot holds a parseable `MRC2` payload.
+pub fn clot_slots_recipe_count_filtered(
+    addrs: [u64],
+    lens: [u64],
+    gens: [u64],
+    filters: [marrow.SimRecipeFilterEntry],
+) -> i64 needs { sys.SysC } {
+    match clot_slots_merge_recipe_graph_filtered(addrs, lens, gens, filters) {
+        .Merged(merged) => {
+            if merged.len() >= 12u64 {
+                std.bytes.load_u32_le(merged.view_of(), 8u64).to_i64()
+            } else {
+                0i64
+            }
+        },
+        .Err(code) => if code == QUERY_STATUS_UNAVAILABLE { CLOT_COPY_STALE } else { CLOT_COPY_MISS },
+        .Empty => clot_slots_recipe_count(addrs, lens, gens),
     }
 }
 

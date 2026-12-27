@@ -7217,6 +7217,30 @@ pub shareable service WorldWrite {
     /// clients for anvil parity, and cleared on mod disable/quarantine/unload, server stop, and
     /// client disconnect. Server-only, server thread.
     fn enchantment_allow_pair(ench_a: u64, ench_b: u64, allow: bool) -> bool
+    /// Replaces this mod slot's server-side recipe removal filter (`[]` clears it).
+    ///
+    /// Each entry in `patterns` must be either an exact lowercase `ns:path` recipe ID (for example
+    /// `"minecraft:tnt"`) or a whole-namespace wildcard `"ns:*"` (for example `"create:*"`), at
+    /// most `RECIPE_FILTER_MAX_PATTERN_BYTES` (`256`) bytes. Rejects `"*"`, `"*:*"`, arbitrary
+    /// globs, uppercase, whitespace, control bytes, path traversal (`.`, `..`, empty segments),
+    /// more than `RECIPE_FILTER_MAX_PER_SLOT` (`1024`) patterns per call, or more than
+    /// `RECIPE_FILTER_MAX_TOTAL` (`4096`) deduplicated `(slot, pattern)` entries across all mods,
+    /// returning `false` without altering this slot's prior valid rules.
+    ///
+    /// Applied when the server builds its `RecipeMap` at startup and on every `/reload` (before
+    /// syncing recipes to clients), removing matches from crafting tables, furnaces, blast
+    /// furnaces, smokers, campfires, stonecutters, smithing, brewing, crafters, the recipe book,
+    /// `WorldRead.match_crafting`, `WorldRead.match_cooking`, and the exported `MRC2` recipe graph
+    /// used by recipe viewers (plus `Data.read_clot_section(11)` and `Data.recipe_count` for
+    /// exact IDs and named signed `MRC2` records). `Registries.RECIPE` stays bound so
+    /// `minecraft:recipe_unlocked` advancements still load cleanly. Each unmatched exact `ns:path`
+    /// logs one warning per load without failing `/reload`.
+    ///
+    /// Callable from `on_init`, `on_config_reload`, and server hooks on dedicated and integrated
+    /// servers; denied in remote sessions and client-only hooks, and suppressed outside live
+    /// simulation. Rules persist across singleplayer world loads and are cleared on slot disable,
+    /// quarantine, unload, pack swap, or shutdown.
+    fn recipe_filter(patterns: [str]) -> bool
     /// Sets (or clears when equal to `trait_stat_default(stat)`) this mod slot's per-entity wearable
     /// stat scalar (`TRAIT_STAT_*`). Merged across mods, synced S2C to remote clients, and auto-cleared
     /// on mod disable, quarantine, unload, entity removal, disconnect, and shutdown.

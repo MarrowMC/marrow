@@ -583,6 +583,8 @@ pub struct SimCraftBlockState {
     pub growables: Vec<SimGrowable>
     /// Recorded `BlockMiningOverride` entries (latest per block type or position).
     pub mining_overrides: Vec<BlockMiningOverride>
+    /// Per-mod-slot deduplicated `WorldWrite.recipe_filter` pattern entries (capped at `RECIPE_FILTER_MAX_TOTAL`).
+    pub recipe_filters: Vec<SimRecipeFilterEntry>
 }
 
 /// Creates an empty `SimCraftBlockState`.
@@ -595,6 +597,7 @@ pub fn SimCraftBlockState.new() -> SimCraftBlockState {
         block_ev_reply: .None,
         growables: Vec.new<SimGrowable>(),
         mining_overrides: Vec.new<BlockMiningOverride>(),
+        recipe_filters: Vec.new<SimRecipeFilterEntry>(),
     }
 }
 
@@ -833,4 +836,327 @@ pub fn sim_set_block_mining_locked(mut st: SimState, ov: BlockMiningOverride) ->
         st.craft_block.mining_overrides.push(ov)
     }
     true
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.recipe_filter (OP_WW_RECIPE_FILTER) validation, codec & SimHost
+// ---------------------------------------------------------------------------
+
+/// Maximum UTF-8/ASCII byte length of one `WorldWrite.recipe_filter` pattern.
+pub const RECIPE_FILTER_MAX_PATTERN_BYTES: u64 = 256u64
+/// Maximum number of patterns accepted in one `WorldWrite.recipe_filter` call (per mod slot).
+pub const RECIPE_FILTER_MAX_PER_SLOT: u64 = 1024u64
+/// Maximum total deduplicated `(slot, pattern)` rules retained across all mod slots.
+pub const RECIPE_FILTER_MAX_TOTAL: u64 = 4096u64
+/// Header byte length of an `OP_WW_RECIPE_FILTER` request (`count: u32 LE`).
+pub const RECIPE_FILTER_REQ_HDR_BYTES: u64 = 4u64
+/// Maximum encoded byte length of an `OP_WW_RECIPE_FILTER` request.
+pub const RECIPE_FILTER_MAX_REQ_WIRE_BYTES: u64 = 4u64 + 1024u64 * (2u64 + 256u64)
+
+/// One deduplicated `(slot, pattern)` entry stored for `WorldWrite.recipe_filter`.
+pub struct SimRecipeFilterEntry {
+    /// Owning mod slot index (`0..1024`).
+    pub slot: u32
+    /// Validated lowercase exact `ns:path` or whole-namespace wildcard `ns:*` pattern.
+    pub pattern: str
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rf_is_id_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+}
+
+/// Returns `true` when `raw` is a valid `WorldWrite.recipe_filter` pattern: either an exact
+/// lowercase ASCII `ns:path` (no empty, `.`, or `..` segments) or a whole-namespace wildcard
+/// `ns:*`, at most `RECIPE_FILTER_MAX_PATTERN_BYTES` (256) bytes. Rejects `*`, `*:*`, arbitrary
+/// globs, uppercase, whitespace, control bytes, non-ASCII, and path traversal.
+@budget(max_heap_allocs: 0)
+pub fn recipe_filter_pattern_valid(raw: [u8]) -> bool {
+    let n: u64 = raw.len()
+    if n < 3u64 || n > RECIPE_FILTER_MAX_PATTERN_BYTES {
+        return false
+    }
+    let colon: u64 = 0u64
+    while colon < n && raw[colon] != ':' {
+        colon += 1u64
+    }
+    if colon == 0u64 || colon + 1u64 >= n {
+        return false
+    }
+    if (colon == 1u64 && raw[0u64] == '.')
+        || (colon == 2u64 && raw[0u64] == '.' && raw[1u64] == '.')
+    {
+        return false
+    }
+    let ni: u64 = 0u64
+    while ni < colon {
+        if !rf_is_id_byte(raw[ni]) {
+            return false
+        }
+        ni += 1u64
+    }
+    let path_start: u64 = colon + 1u64
+    if n - path_start == 1u64 && raw[path_start] == '*' {
+        return true
+    }
+    let seg_start: u64 = path_start
+    let i: u64 = path_start
+    while i <= n {
+        if i == n || raw[i] == '/' {
+            let seg_len: u64 = i - seg_start
+            if seg_len == 0u64 {
+                return false
+            }
+            if seg_len == 1u64 && raw[seg_start] == '.' {
+                return false
+            }
+            if seg_len == 2u64 && raw[seg_start] == '.' && raw[seg_start + 1u64] == '.' {
+                return false
+            }
+            seg_start = i + 1u64
+        } else if !rf_is_id_byte(raw[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when validated pattern `pattern` (`ns:path` or `ns:*`) matches `recipe_id`.
+@budget(max_heap_allocs: 0)
+pub fn recipe_filter_pattern_matches(pattern: [u8], recipe_id: [u8]) -> bool {
+    let pn: u64 = pattern.len()
+    if pn >= 3u64 && pattern[pn - 2u64] == ':' && pattern[pn - 1u64] == '*' {
+        let pfx_len: u64 = pn - 1u64
+        return recipe_id.len() > pfx_len && std.bytes.eq(recipe_id[0u64..pfx_len], pattern[0u64..pfx_len])
+    }
+    std.bytes.eq(pattern, recipe_id)
+}
+
+/// Returns `true` when any entry in `entries` matches `recipe_id` (`ns:path`).
+@budget(max_heap_allocs: 0)
+pub fn recipe_filter_entries_match_id(entries: [SimRecipeFilterEntry], recipe_id: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if recipe_filter_pattern_matches(entries[i].pattern, recipe_id) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Validates and encodes `patterns` into an `OP_WW_RECIPE_FILTER` wire request
+/// (`count: u32 LE`, then `count * (len: u16 LE, ascii[len])`). Returns `.None` when
+/// `patterns.len() > RECIPE_FILTER_MAX_PER_SLOT` or any pattern fails `recipe_filter_pattern_valid`.
+pub fn encode_recipe_filter_req(patterns: [str]) -> Option<Vec<u8>> {
+    let n: u64 = patterns.len()
+    if n > RECIPE_FILTER_MAX_PER_SLOT {
+        return .None
+    }
+    let total: u64 = RECIPE_FILTER_REQ_HDR_BYTES
+    let i: u64 = 0u64
+    while i < n {
+        let raw: [u8] = patterns[i]
+        if !recipe_filter_pattern_valid(raw) {
+            return .None
+        }
+        total += 2u64 + raw.len()
+        i += 1u64
+    }
+    let w: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    w.push_u32_le(n.to_u32())
+    i = 0u64
+    while i < n {
+        let raw: [u8] = patterns[i]
+        w.push_u16_le(raw.len().to_u16())
+        w.push_bytes(raw)
+        i += 1u64
+    }
+    .Some(std.bytes.Bytes.into_vec(move w))
+}
+
+/// Strictly decodes and validates an `OP_WW_RECIPE_FILTER` wire request, returning the
+/// deduplicated pattern list in first-seen order or `.None` on any malformed, truncated,
+/// trailing-byte, oversized, or invalid-pattern input.
+pub fn decode_recipe_filter_req(src: [u8]) -> Option<Vec<str>> {
+    let n: u64 = src.len()
+    if n < RECIPE_FILTER_REQ_HDR_BYTES || n > RECIPE_FILTER_MAX_REQ_WIRE_BYTES {
+        return .None
+    }
+    let count: u64 = wire.get_u32_le(src, 0u64).to_u64()
+    if count > RECIPE_FILTER_MAX_PER_SLOT {
+        return .None
+    }
+    let pos: u64 = RECIPE_FILTER_REQ_HDR_BYTES
+    if count * 5u64 > n - pos {
+        return .None
+    }
+    if count == 0u64 {
+        return if pos == n { .Some(Vec.new<str>()) } else { .None }
+    }
+    let out: Vec<str> = Vec.with_capacity<str>(count)
+    let seen: Map<str, bool> = Map.new<str, bool>()
+    let i: u64 = 0u64
+    while i < count {
+        if n - pos < 2u64 {
+            return .None
+        }
+        let plen: u64 = wire.get_u16_le(src, pos).to_u64()
+        pos += 2u64
+        if plen < 3u64 || plen > RECIPE_FILTER_MAX_PATTERN_BYTES || plen > n - pos {
+            return .None
+        }
+        let sl: [u8] = src[pos..(pos + plen)]
+        if !recipe_filter_pattern_valid(sl) {
+            return .None
+        }
+        let s: str = std.text.from_utf8_lossy(sl)
+        if !seen.contains(s) {
+            seen.insert(s.clone(), true)
+            out.push(move s)
+        }
+        pos += plen
+        i += 1u64
+    }
+    if pos != n {
+        return .None
+    }
+    .Some(move out)
+}
+
+/// Atomically replaces `slot`'s recipe filter list inside `st` (`[]` clears it). Fails closed
+/// without modifying `slot`'s prior valid rules when `slot >= 1024`, any pattern is invalid,
+/// `patterns.len() > RECIPE_FILTER_MAX_PER_SLOT`, or total rules would exceed
+/// `RECIPE_FILTER_MAX_TOTAL`.
+pub fn sim_recipe_filter_set_locked(mut st: SimCraftBlockState, slot: u32, patterns: [str]) -> bool {
+    if slot >= 1024u32 || patterns.len() > RECIPE_FILTER_MAX_PER_SLOT {
+        return false
+    }
+    let dedup: Vec<str> = Vec.with_capacity<str>(patterns.len())
+    let seen: Map<str, bool> = Map.new<str, bool>()
+    let i: u64 = 0u64
+    while i < patterns.len() {
+        let p: str = patterns[i].clone()
+        if !recipe_filter_pattern_valid(p) {
+            return false
+        }
+        if !seen.contains(p) {
+            seen.insert(p.clone(), true)
+            dedup.push(move p)
+        }
+        i += 1u64
+    }
+    let other_cnt: u64 = 0u64
+    i = 0u64
+    while i < st.recipe_filters.len() {
+        if st.recipe_filters[i].slot != slot {
+            other_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if other_cnt + dedup.len() > RECIPE_FILTER_MAX_TOTAL {
+        return false
+    }
+    let next: Vec<SimRecipeFilterEntry> = Vec.with_capacity<SimRecipeFilterEntry>(other_cnt + dedup.len())
+    i = 0u64
+    while i < st.recipe_filters.len() {
+        if st.recipe_filters[i].slot != slot {
+            next.push(SimRecipeFilterEntry {
+                slot: st.recipe_filters[i].slot,
+                pattern: st.recipe_filters[i].pattern.clone(),
+            })
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < dedup.len() {
+        next.push(SimRecipeFilterEntry {
+            slot: slot,
+            pattern: dedup[i].clone(),
+        })
+        i += 1u64
+    }
+    st.recipe_filters = move next
+    true
+}
+
+/// Removes all `WorldWrite.recipe_filter` entries owned by `slot`, returning the removed count.
+pub fn sim_recipe_filter_clear_slot_locked(mut st: SimCraftBlockState, slot: u32) -> u32 {
+    if st.recipe_filters.len() == 0u64 {
+        return 0u32
+    }
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.recipe_filters.len() {
+        if st.recipe_filters[i].slot == slot {
+            removed += 1u32
+        }
+        i += 1u64
+    }
+    if removed == 0u32 {
+        return 0u32
+    }
+    let keep: Vec<SimRecipeFilterEntry> = Vec.with_capacity<SimRecipeFilterEntry>(st.recipe_filters.len() - removed.to_u64())
+    i = 0u64
+    while i < st.recipe_filters.len() {
+        if st.recipe_filters[i].slot != slot {
+            keep.push(SimRecipeFilterEntry {
+                slot: st.recipe_filters[i].slot,
+                pattern: st.recipe_filters[i].pattern.clone(),
+            })
+        }
+        i += 1u64
+    }
+    st.recipe_filters = move keep
+    removed
+}
+
+/// Removes all `WorldWrite.recipe_filter` entries across every slot, returning the removed count.
+pub fn sim_recipe_filter_clear_all_locked(mut st: SimCraftBlockState) -> u32 {
+    let n: u32 = st.recipe_filters.len().to_u32()
+    st.recipe_filters.clear()
+    n
+}
+
+/// Returns `true` when any active `SimHost` recipe filter entry matches `recipe_id` (`ns:path`).
+@budget(max_heap_allocs: 0)
+pub fn sim_recipe_filter_matches_locked(st: SimCraftBlockState, recipe_id: str) -> bool {
+    recipe_filter_entries_match_id(st.recipe_filters.view_of(), recipe_id)
+}
+
+/// Returns a copy of `slot`'s active `WorldWrite.recipe_filter` patterns in `SimHost`.
+pub fn sim_recipe_filter_patterns(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) -> Vec<str> {
+    std.sync.Shared.with_mutex<SimState, Vec<str>>(s, |mut st: SimState| -> Vec<str> {
+        let out: Vec<str> = Vec.new<str>()
+        let i: u64 = 0u64
+        while i < st.craft_block.recipe_filters.len() {
+            if st.craft_block.recipe_filters[i].slot == slot {
+                out.push(st.craft_block.recipe_filters[i].pattern.clone())
+            }
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Returns `true` when any active `WorldWrite.recipe_filter` entry in `SimHost` matches `recipe_id`.
+pub fn sim_recipe_filter_matches(s: std.sync.Shared<std.sync.Mutex<SimState>>, recipe_id: str) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_recipe_filter_matches_locked(st.craft_block, recipe_id)
+    })
+}
+
+/// Clears `slot`'s `WorldWrite.recipe_filter` entries in `SimHost`, returning the removed count.
+pub fn sim_recipe_filter_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        sim_recipe_filter_clear_slot_locked(mut st.craft_block, slot)
+    })
+}
+
+/// Clears all `WorldWrite.recipe_filter` entries across every slot in `SimHost`.
+pub fn sim_recipe_filter_clear_all(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        sim_recipe_filter_clear_all_locked(mut st.craft_block)
+    })
 }

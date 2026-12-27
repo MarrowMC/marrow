@@ -725,6 +725,7 @@ public final class Mc264CollisionPolicy {
         Mc264ChunkTickets.clearSlot(ad, slot);
         Mc264EnchantRules.clearSlot(slot);
         Mc264ServerPolicy.clearSlot(slot);
+        Mc264RecipeFilter.clearSlot(slot);
         if (changed && ad != null) {
             MinecraftServer srv = ad.server();
             if (srv != null) {

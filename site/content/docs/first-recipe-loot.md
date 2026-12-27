@@ -214,6 +214,20 @@ Mod {
 - **Validation and metadata:** Declare up to `32` unique names per mod (`1..=64` bytes, lowercase `[a-z0-9_.-]+`, no leading or trailing `.`, no `..`, and no Windows reserved device-name stems). Non-empty `data_packs` is rejected on `side: .Client` and on reserved mod IDs (`file`, `marrow`, `minecraft`). In `pack.mcmeta`, `"pack"` must be a JSON object; the optional `"marrow"` object accepts only `"title"` (defaults to `<mod>/<name>`) and `"activation": "optional"`.
 - **Same `SERVER_DATA` rules:** `VirtualPackV2` applies the same `SERVER_DATA` filtering to every optional data pack in isolation (blocking loader-only `forge`/`neoforge` and `c/data_maps` paths, custom non-vanilla registry/worldgen codecs, unresolved `placed_feature` references, unsupported recipes/loot/advancement triggers, cascaded child advancements, and `.mcfunction` files outside `data/<ns>/function/` or with invalid UTF-8) without affecting `marrow:virtual` or sibling packs.
 
+### Remove recipes by ID at load time {#recipe-filter}
+
+To let a server owner or modpack remove arbitrary vanilla or mod recipes by ID (for example from a list in `config/<mod>.bcfg`), call `marrow.WorldWrite.recipe_filter(patterns)` from `on_init` and `on_config_reload` (requires `caps: [.WorldWrite]`, because removing recipes changes server gameplay for all players):
+
+```blood
+pub fn on_init() needs { marrow.WorldWrite } {
+    let _ok: bool = marrow.WorldWrite.recipe_filter(["minecraft:tnt", "examplemod:*"])
+}
+```
+
+- **Patterns and bounds:** Replaces the calling mod slot's filter list (`[]` clears it). Accepts exact lowercase `ns:path` IDs and whole-namespace wildcards `ns:*` (up to `256` bytes each, `1024` per slot, `4096` deduplicated `(slot, pattern)` entries total). Rejects `*`, `*:*`, arbitrary globs, uppercase, whitespace, and path traversal, returning `false` without wiping the slot's prior valid rules.
+- **When it applies:** Evaluated when the server builds `RecipeMap` on startup and on every `/reload`, before syncing recipes to clients. Matches are removed from crafting tables, furnaces, blast furnaces, smokers, campfires, stonecutters, smithing, brewing, crafters, the recipe book, `WorldRead.match_crafting`, `WorldRead.match_cooking`, and the exported `MRC2` graph for recipe viewers (plus `Data.read_clot_section(11)` and `Data.recipe_count` for exact IDs and named signed `MRC2` records). `Registries.RECIPE` stays bound so `minecraft:recipe_unlocked` advancements still load cleanly, and each unmatched exact `ns:path` logs one warning per load without failing `/reload`.
+- **Scope and lifetime:** Allowed in `on_init`, `on_config_reload`, and server hooks on dedicated and integrated servers; denied in remote sessions and client-only hooks. Rules persist across singleplayer world loads and clear automatically on slot disable, quarantine, unload, pack swap, or shutdown.
+
 ## 3. Build a weighted loot table {#loot}
 
 `content.LootTable` stores flat pools and entries rolled via SplitMix64 with zero heap allocations. Chances use basis points (`10000` = 100%). `LOOT_FLAG_FORTUNE_ORE` applies the vanilla ore multiplier when `silk` is `false`, while `LOOT_FLAG_SILK_ONLY` drops the intact ore block.

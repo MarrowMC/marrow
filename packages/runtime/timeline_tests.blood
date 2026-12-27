@@ -2716,7 +2716,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_STRUCTURES_AT,
             SYNC_OP_WORLD_SPAWN,
         ]
-        let mut_ops: [u32; 166] = [
+        let mut_ops: [u32; 167] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2883,6 +2883,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_CMD_SUGGEST_CLEAR_SERVER,
             SYNC_OP_PLAYER_SET_MOVEMENT_CHECK,
             SYNC_OP_SET_ITEM_MERGE_RULE,
+            SYNC_OP_RECIPE_FILTER,
         ]
 
         // Classification is disjoint and unknown opcodes fail closed.

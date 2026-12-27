@@ -18533,6 +18533,32 @@ public final class HostCoreRuntimeTest {
         checkEq(512, CombatEntityCodec.ENTITY_NAME_MAX_BYTES, "i1356: MAX_BYTES == 512");
         checkEq(2048, CombatEntityCodec.ENTITY_NAME_JSON_MAX_BYTES, "i1356: JSON_MAX_BYTES == 2048");
         checkEq(16, CombatEntityCodec.ENTITY_SET_CUSTOM_NAME_HDR_BYTES, "i1356: HDR == 16");
+        check(VersionPolicy.checkClotCompat("prev-835.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x071AE8DB6DF557D8L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1377: prior 835-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 207, "i1377: at least 207 compatible ABI v4 hashes");
+        checkEq(902, ServerPolicyCodec.SYNC_OP_RECIPE_FILTER, "i1377: SYNC_OP_RECIPE_FILTER == 902");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RECIPE_FILTER), "i1377: 902 in range");
+        check(HostCallCodec.isValidRecipeFilterPattern("minecraft:tnt"), "i1377: valid exact");
+        check(HostCallCodec.isValidRecipeFilterPattern("create:*"), "i1377: valid wildcard");
+        check(HostCallCodec.isValidRecipeFilterPattern("a:" + "x".repeat(254)), "i1377: 256 B valid");
+        check(!HostCallCodec.isValidRecipeFilterPattern("a:" + "x".repeat(255)), "i1377: 257 B rejected");
+        for (String bad : new String[] {
+            "", "*", "*:*", "*:tnt", "tnt", "minecraft:", ":tnt", "minecraft:tnt*",
+            "minecraft:foo/*", "minecraft:**", "minecraft:tnt?", "Minecraft:tnt",
+            "minecraft:TNT", "minecraft:tnt ", " minecraft:tnt", "minecraft:a/../b",
+            "minecraft:./a", "minecraft:a//b", "minecraft:/a", "minecraft:a/",
+            "minecraft:a\\b", "..:tnt", ".:*", "a:b:c"
+        }) {
+            check(!HostCallCodec.isValidRecipeFilterPattern(bad), "i1377: rejects " + bad);
+        }
+        checkEq(List.of(), HostCallCodec.decodeRecipeFilterPatterns(new byte[4], 0, 4), "i1377: empty decode");
+        check(HostCallCodec.decodeRecipeFilterPatterns(new byte[5], 0, 5) == null, "i1377: trailing byte rejected");
+        byte[] over1025 = new byte[4];
+        HostCallCodec.putLe32(over1025, 0, 1025);
+        check(HostCallCodec.decodeRecipeFilterPatterns(over1025, 0, 4) == null, "i1377: count 1025 rejected");
+        checkEq(72, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of()).length,
+            "i1377: empty compact MRC2 is 72 B (valid MRCP2_COMPACT_MIN)");
         checkEq(198, HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX, "i1326: HC_BLOCK_PLACEMENT_STATE_EX == 198");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "i1326: 198 in range");
         checkEq(52, HostCallCodec.BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES, "i1326: req == 52");

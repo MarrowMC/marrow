@@ -75,6 +75,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetMovementCheck(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE ->
                 hcSetItemMergeRule(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_RECIPE_FILTER ->
+                Mc264RecipeFilter.hcRecipeFilter(ad, in, inLen, out, outCap);
             default -> HostCallCodec.HC_ERR_BAD_ARG;
         };
     }

@@ -567,7 +567,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private OwnedMetaSlots clientMenuSlotMeta;
     private int clientMirrorTick;
     private String activeRemoteServerKey;
-    private Path activeRemoteServerDir;
+    private volatile Path activeRemoteServerDir;
+
+    boolean isRemoteServerSession() {
+        return activeRemoteServerDir != null;
+    }
     private int remoteSaveTickCounter;
     private Map<Long, Holder.Reference<DamageType>> damageTypeByHash;
     private volatile Map<Long, Item> itemByHash;
@@ -1487,6 +1491,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264CreativeVariants.reset();
         Mc264RedstoneWire.reset();
         Mc264BlockEntityNbt.reset();
+        Mc264RecipeFilter.reset();
         runtime.clearMenuActionRing();
         lastMenuInstance = null;
         marrowScreenOpen = false;

@@ -1882,6 +1882,14 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, eid.bits != 0u64 && (eid.bits & 0xFFFF_FFFFu64) != 999u64)
             mock_finish(lm, 1u64)
         },
+        0x08BFu32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some(_pats) = decode_recipe_filter_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08B7u32 => {
             if ctx.mod_slot == 218u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((pid, _seen)) = decode_anger_piglins_req(in_bytes) else {
@@ -10756,4 +10764,133 @@ test "issue_1375_bmod_trade_prices_wire_and_gates" {
             assert !WorldWrite.trade_set_price_diff(0u32, -4i32)
         }
     }
+}
+
+test "issue_1377_bmod_recipe_filter_codec_and_sim_host" {
+    // Valid exact ns:path and whole-namespace ns:* patterns (including 256-byte max).
+    assert recipe_filter_pattern_valid("minecraft:tnt")
+    assert recipe_filter_pattern_valid("minecraft:crafting/oak_planks")
+    assert recipe_filter_pattern_valid("create:*")
+    assert recipe_filter_pattern_valid("my-mod_1.0:sub/item-2.a")
+    assert recipe_filter_pattern_valid("a:b")
+    assert recipe_filter_pattern_valid("a:*")
+    let p256: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    p256.push_bytes("a:")
+    let pi: u64 = 0u64
+    while pi < 254u64 { p256.push_byte('x'); pi += 1u64 }
+    assert p256.len() == 256u64 && recipe_filter_pattern_valid(p256.view_of())
+    p256.push_byte('x')
+    assert p256.len() == 257u64 && !recipe_filter_pattern_valid(p256.view_of())
+
+    // Rejected patterns: empty, *, *:*, arbitrary globs, uppercase, whitespace, traversal.
+    let bad: [str; 22] = [
+        "", "*", "*:*", "*:tnt", "tnt", "minecraft:", ":tnt",
+        "minecraft:tnt*", "minecraft:foo/*", "minecraft:**", "minecraft:tnt?",
+        "Minecraft:tnt", "minecraft:TNT", "minecraft:tnt ", " minecraft:tnt",
+        "minecraft:a/../b", "minecraft:./a", "minecraft:a//b", "minecraft:/a",
+        "minecraft:a/", "..:tnt", ".:*",
+    ]
+    let bi: u64 = 0u64
+    while bi < bad.len() {
+        assert !recipe_filter_pattern_valid(bad[bi])
+        bi += 1u64
+    }
+    assert !recipe_filter_pattern_valid("minecraft:a\\b")
+    assert !recipe_filter_pattern_valid("a:b:c")
+
+    // Pattern matching.
+    assert recipe_filter_pattern_matches("minecraft:tnt", "minecraft:tnt")
+    assert !recipe_filter_pattern_matches("minecraft:tnt", "minecraft:tnt_minecart")
+    assert recipe_filter_pattern_matches("create:*", "create:cogwheel")
+    assert !recipe_filter_pattern_matches("create:*", "create_extra:cogwheel")
+    assert !recipe_filter_pattern_matches("create:*", "create:")
+
+    // Codec round-trip, deduplication, empty clear, and fail-closed errors.
+    let .Some(enc_empty) = encode_recipe_filter_req([]) else { assert false; return }
+    assert enc_empty.len() == 4u64
+    let .Some(dec_empty) = decode_recipe_filter_req(enc_empty.view_of()) else { assert false; return }
+    assert dec_empty.len() == 0u64
+    let .Some(enc) = encode_recipe_filter_req(["minecraft:tnt", "create:*", "minecraft:tnt"]) else { assert false; return }
+    let .Some(dec) = decode_recipe_filter_req(enc.view_of()) else { assert false; return }
+    assert dec.len() == 2u64 && dec[0u64] == "minecraft:tnt" && dec[1u64] == "create:*"
+    assert decode_recipe_filter_req(enc.view_of()[0u64..(enc.len() - 1u64)]).is_none()
+    let trailing: Vec<u8> = enc.clone()
+    trailing.push(0u8)
+    assert decode_recipe_filter_req(trailing.view_of()).is_none()
+    assert encode_recipe_filter_req(["*:*"]).is_none()
+
+    // Per-slot 1024 and total 4096 caps preserve prior valid rules on rejection.
+    let st: SimCraftBlockState = SimCraftBlockState.new()
+    let over: Vec<str> = Vec.with_capacity<str>(1025u64)
+    let oi: u64 = 0u64
+    while oi < 1025u64 { over.push("demo:r${oi}"); oi += 1u64 }
+    assert encode_recipe_filter_req(over.view_of()).is_none()
+    assert sim_recipe_filter_set_locked(mut st, 0u32, ["minecraft:tnt"])
+    assert !sim_recipe_filter_set_locked(mut st, 0u32, over.view_of())
+    assert !sim_recipe_filter_set_locked(mut st, 0u32, ["minecraft:TNT"])
+    assert sim_recipe_filter_matches_locked(st, "minecraft:tnt")
+    let max_slot: [str] = over.view_of()[0u64..1024u64]
+    assert sim_recipe_filter_set_locked(mut st, 0u32, max_slot)
+    assert sim_recipe_filter_set_locked(mut st, 1u32, max_slot)
+    assert sim_recipe_filter_set_locked(mut st, 2u32, max_slot)
+    assert sim_recipe_filter_set_locked(mut st, 3u32, max_slot)
+    assert st.recipe_filters.len() == 4096u64
+    assert !sim_recipe_filter_set_locked(mut st, 4u32, ["minecraft:stick"])
+    assert st.recipe_filters.len() == 4096u64
+    assert sim_recipe_filter_set_locked(mut st, 3u32, ["minecraft:tnt"])
+    assert sim_recipe_filter_set_locked(mut st, 4u32, ["minecraft:stick"])
+    assert sim_recipe_filter_clear_slot_locked(mut st, 4u32) == 1u32
+    assert !sim_recipe_filter_matches_locked(st, "minecraft:stick")
+    assert sim_recipe_filter_matches_locked(st, "minecraft:tnt")
+    assert sim_recipe_filter_clear_all_locked(mut st) == 3073u32
+    assert st.recipe_filters.len() == 0u64
+
+    // BmodWorldWriteLayer forwarding, invalid short-circuit, denied, ungranted, unbound.
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.recipe_filter(["minecraft:tnt", "create:*"])
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_RECIPE_FILTER)
+            let .Some(got) = decode_recipe_filter_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert got.len() == 2u64 && got[0u64] == "minecraft:tnt" && got[1u64] == "create:*"
+            assert WorldWrite.recipe_filter([])
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.recipe_filter(["*:*"])
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.recipe_filter(["minecraft:tnt"])
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.recipe_filter(["minecraft:tnt"])
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.recipe_filter(["minecraft:tnt"])
+        }
+        assert mock_call_count(s) == before_no
+    }
+
+    // SimHost parity (WorldWrite.recipe_filter + helpers).
+    let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move sh)
+    provide { SimHost(sh) } {
+        assert WorldWrite.recipe_filter(["minecraft:tnt", "create:*"])
+        assert !WorldWrite.recipe_filter(["*"])
+    }
+    assert sim_recipe_filter_matches(sh, "minecraft:tnt")
+    assert sim_recipe_filter_matches(sh, "create:shaft")
+    assert !sim_recipe_filter_matches(sh, "minecraft:stick")
+    assert sim_recipe_filter_patterns(sh, 0u32).len() == 2u64
+    provide { SimHost(sh) } {
+        assert WorldWrite.recipe_filter([])
+    }
+    assert !sim_recipe_filter_matches(sh, "minecraft:tnt")
 }

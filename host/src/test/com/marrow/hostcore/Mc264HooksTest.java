@@ -10002,7 +10002,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 172, "expected 172 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 173, "expected 173 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, true), "server targets FarmlandBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, false, false, false), "base client targets FarmlandBlock");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FARMLAND_BLOCK, true).size() == 1, "FarmlandBlock has exactly 1 hook");
@@ -10045,13 +10045,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 286,
-            "expected 286 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 287,
+            "expected 287 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 287,
-            "expected 287 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 288,
+            "expected 288 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 288, "expected 288 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 289, "expected 289 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -10088,6 +10088,16 @@ public final class Mc264HooksTest {
                 && hook.targetOwner().equals(Mc264Hooks.RECIPE_CONDITIONS)
                 && hook.targetName().equals("loadRegistryResource")),
             "server hooks ResourceManagerRegistryLoadTask.lambda$load$2 redirectInvoke");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RECIPE_MANAGER, true),
+            "server targets RecipeManager");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RECIPE_MANAGER, false, false, false),
+            "base client targets RecipeManager");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_RECIPE_MANAGER, true).stream().anyMatch(hook ->
+            hook.methodName().equals("<init>")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.RECIPE_FILTER)
+                && hook.targetName().equals("createFilteredRecipeMap")),
+            "server hooks RecipeManager.<init> redirectInvoke");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SPECIAL_MODEL_RENDERERS, false),
             "client targets SpecialModelRenderers");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SPECIAL_MODEL_RENDERERS, true),
@@ -10405,6 +10415,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_TAG_LOADER,
             Mc264Hooks.CLS_REGISTRY_PENDING_REGISTRATION,
             Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK,
+            Mc264Hooks.CLS_RECIPE_MANAGER,
             Mc264Hooks.CLS_ENTITY_STORAGE,
             Mc264Hooks.CLS_SERVER_ENTITY_CALLBACKS,
             Mc264Hooks.CLS_ORE_FEATURE,
@@ -12686,6 +12697,13 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 ResourceManagerRegistryLoadTask.lambda$load$2 calls loadRegistryResource");
                         check(!rmInv.contains("net/minecraft/resources/RegistryLoadTask$PendingRegistration.loadFromResource"),
                             "patched 26.4.1 ResourceManagerRegistryLoadTask.lambda$load$2 redirects loadFromResource");
+                    } else if (Mc264Hooks.CLS_RECIPE_MANAGER.equals(internal)) {
+                        Set<String> rmanInv = methodInvokes(patched, "<init>",
+                            "(Lnet/minecraft/core/HolderLookup$Provider;)V");
+                        check(rmanInv.contains(Mc264Hooks.RECIPE_FILTER + ".createFilteredRecipeMap"),
+                            "patched 26.4.1 RecipeManager.<init> calls createFilteredRecipeMap");
+                        check(!rmanInv.contains("net/minecraft/world/item/crafting/RecipeMap.create"),
+                            "patched 26.4.1 RecipeManager.<init> redirects RecipeMap.create");
                     } else if (Mc264Hooks.CLS_END_PLATFORM_FEATURE.equals(internal)) {
                         check(methodInvokes(patched, "createEndPlatform",
                                 "(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/core/BlockPos;Z)V")
@@ -14384,6 +14402,7 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_TAG_LOADER.equals(internal)
                         || Mc264Hooks.CLS_REGISTRY_PENDING_REGISTRATION.equals(internal)
                         || Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK.equals(internal)
+                        || Mc264Hooks.CLS_RECIPE_MANAGER.equals(internal)
                         || Mc264Hooks.CLS_ORE_FEATURE.equals(internal)
                         || Mc264Hooks.CLS_WORLD_DIMENSIONS.equals(internal)
                         || Mc264Hooks.CLS_MAPPED_REGISTRY.equals(internal)

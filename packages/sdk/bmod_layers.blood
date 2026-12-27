@@ -11896,6 +11896,15 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENCHANTMENT_ALLOW_PAIR, req)
     }
+    fn recipe_filter(patterns: [str]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return false
+        }
+        let .Some(req) = encode_recipe_filter_req(patterns) else {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_RECIPE_FILTER, req.view_of())
+    }
     fn entity_set_trait_scalar(entity: ai.EntityId, stat: u16, value: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !trait_scalar_args_ok(entity, stat, value) {
             return false

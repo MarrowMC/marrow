@@ -103,6 +103,8 @@ import net.minecraft.world.item.crafting.CraftingInput;
 import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.item.crafting.RecipeManager;
+import net.minecraft.world.item.crafting.RecipeMap;
+import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.item.crafting.RecipePropertySet;
 import net.minecraft.world.item.crafting.ShapedRecipe;
 import net.minecraft.world.item.crafting.ShapelessRecipe;
@@ -166,6 +168,7 @@ public final class Mc264PillarNPr1Test {
         testSyncComponentInternBlood();
         testMcatNamespaceOwnersCodec();
         testSoundWatchSetAndCodec();
+        testRecipeFilterCodecAndSlotOwnership();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             testShrinkPattern();
@@ -235,6 +238,101 @@ public final class Mc264PillarNPr1Test {
         outer.put(inner.array(), 0, innerLen);
         outer.putInt(0); // 0 provides_config_for pairs
         return outer.array();
+    }
+
+    private static byte[] encodeHcRecipeFilter(int slot, List<String> patterns) {
+        int total = 8;
+        for (String p : patterns) {
+            total += 2 + p.getBytes(StandardCharsets.UTF_8).length;
+        }
+        byte[] buf = new byte[total];
+        HostCallCodec.putLe32(buf, 0, slot);
+        HostCallCodec.putLe32(buf, 4, patterns.size());
+        int pos = 8;
+        for (String p : patterns) {
+            byte[] b = p.getBytes(StandardCharsets.UTF_8);
+            HostCallCodec.putLe16(buf, pos, b.length);
+            pos += 2;
+            System.arraycopy(b, 0, buf, pos, b.length);
+            pos += b.length;
+        }
+        return buf;
+    }
+
+    private static void testRecipeFilterCodecAndSlotOwnership() {
+        Mc264RecipeFilter.reset();
+        try {
+            check(!Mc264RecipeFilter.hasAny(), "i1377: starts idle");
+            checkEq(0, Mc264RecipeFilter.totalRuleCount(), "i1377: starts empty");
+
+            // hcRecipeFilter works with ad == null (on_init before MinecraftServer exists) and deduplicates.
+            byte[] out = new byte[1];
+            byte[] req0 = encodeHcRecipeFilter(0, List.of("minecraft:tnt", "create:*", "minecraft:tnt"));
+            checkEq(1, Mc264RecipeFilter.hcRecipeFilter(null, req0, req0.length, out, 1), "i1377: hc ok");
+            checkEq((byte) 1, out[0], "i1377: hc returns 1");
+            check(Mc264RecipeFilter.hasAny(), "i1377: hasAny true");
+            checkEq(List.of("minecraft:tnt", "create:*"), Mc264RecipeFilter.getSlotForTest(0), "i1377: deduped");
+            checkEq(2, Mc264RecipeFilter.totalRuleCount(), "i1377: total 2");
+
+            // Invalid payloads fail closed with HC_ERR_BAD_ARG / HC_ERR_TOO_SMALL without wiping slot 0.
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264RecipeFilter.hcRecipeFilter(null, req0, req0.length, out, 0), "i1377: too small");
+            byte[] badGlob = encodeHcRecipeFilter(0, List.of("*:*"));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264RecipeFilter.hcRecipeFilter(null, badGlob, badGlob.length, out, 1), "i1377: *:* bad arg");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264RecipeFilter.hcRecipeFilter(null, req0, req0.length - 1, out, 1), "i1377: truncated bad arg");
+            byte[] badSlot = encodeHcRecipeFilter(1024, List.of("minecraft:stick"));
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264RecipeFilter.hcRecipeFilter(null, badSlot, badSlot.length, out, 1), "i1377: slot 1024 bad arg");
+            checkEq(List.of("minecraft:tnt", "create:*"), Mc264RecipeFilter.getSlotForTest(0),
+                "i1377: prior rules preserved after bad arg");
+
+            // Routing via Mc264BlockEntityNbt.handleHostCall for slot 1.
+            byte[] req1 = encodeHcRecipeFilter(1, List.of("minecraft:tnt", "minecraft:beacon"));
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_RECIPE_FILTER, req1, req1.length, out, 1),
+                "i1377: routed via Mc264BlockEntityNbt");
+            checkEq((byte) 1, out[0], "i1377: slot 1 set");
+            checkEq(4, Mc264RecipeFilter.totalRuleCount(), "i1377: total 4 across 2 slots");
+
+            // Mc264CollisionPolicy.reset() (called on server stop / world leave) preserves on_init filters!
+            Mc264CollisionPolicy.reset();
+            check(Mc264RecipeFilter.hasAny() && Mc264RecipeFilter.totalRuleCount() == 4,
+                "i1377: server-stop reset keeps on_init recipe filters");
+
+            // HC_BLOCK_POLICY_CLEAR_SLOT clears only slot 0; slot 1's minecraft:tnt remains.
+            byte[] clr0 = new byte[4];
+            HostCallCodec.putLe32(clr0, 0, 0);
+            Mc264CollisionPolicy.handleHostCall(null, HostCallCodec.HC_BLOCK_POLICY_CLEAR_SLOT, clr0, 4, out, 1);
+            checkEq(List.of(), Mc264RecipeFilter.getSlotForTest(0), "i1377: slot 0 cleared");
+            checkEq(List.of("minecraft:tnt", "minecraft:beacon"), Mc264RecipeFilter.getSlotForTest(1),
+                "i1377: slot 1 intact");
+
+            // 1024/slot and 4096 total cap preserving prior rules on overflow.
+            List<String> full1024 = new ArrayList<>(1024);
+            for (int i = 0; i < 1024; i++) full1024.add("demo:r" + i);
+            List<String> over1025 = new ArrayList<>(full1024);
+            over1025.add("demo:r1024");
+            check(!Mc264RecipeFilter.setSlot(1, over1025), "i1377: 1025 rejected");
+            checkEq(2, Mc264RecipeFilter.getSlotForTest(1).size(), "i1377: slot 1 kept on 1025");
+            check(Mc264RecipeFilter.setSlot(0, full1024), "i1377: slot 0 1024");
+            check(Mc264RecipeFilter.setSlot(1, full1024), "i1377: slot 1 1024");
+            check(Mc264RecipeFilter.setSlot(2, full1024), "i1377: slot 2 1024");
+            check(Mc264RecipeFilter.setSlot(3, full1024), "i1377: slot 3 1024");
+            checkEq(4096, Mc264RecipeFilter.totalRuleCount(), "i1377: 4096 total");
+            byte[] req4 = encodeHcRecipeFilter(4, List.of("minecraft:stick"));
+            checkEq(1, Mc264RecipeFilter.hcRecipeFilter(null, req4, req4.length, out, 1), "i1377: overflow returns ok=0");
+            checkEq((byte) 0, out[0], "i1377: 4097 rejected");
+            checkEq(4096, Mc264RecipeFilter.totalRuleCount(), "i1377: total stays 4096");
+
+            // Empty list clears slot; reset() clears all.
+            check(Mc264RecipeFilter.setSlot(3, List.of()), "i1377: empty clears slot 3");
+            checkEq(3072, Mc264RecipeFilter.totalRuleCount(), "i1377: total 3072");
+            Mc264RecipeFilter.reset();
+            check(!Mc264RecipeFilter.hasAny() && Mc264RecipeFilter.totalRuleCount() == 0, "i1377: reset clears all");
+        } finally {
+            Mc264RecipeFilter.reset();
+        }
     }
 
     private static void testMcatNamespaceOwnersCodec() {
@@ -1582,6 +1680,7 @@ public final class Mc264PillarNPr1Test {
             // and tags, /reload toggling, defaults, data/minecraft/ stack fallback, MCAT owner
             // scoping, host-only/secret/client_config refusals, and malformed fail-closed warnings.
             testMarrowConfigConditionsLifecycle(regs);
+            testRecipeFilterLifecycle(regs);
 
             // 7. Issue #958: Mc264VanillaCatalog integrated-server isolation, dedicated-server
             // parity, disconnect/registry-swap reset, and concurrent CreativeModeTabs rebuild +
@@ -3047,6 +3146,120 @@ public final class Mc264PillarNPr1Test {
                 deleteTree(vanillaPack);
                 deleteTree(modPack);
                 deleteTree(topPack);
+            }
+        }
+
+        private static void testRecipeFilterLifecycle(RegistryAccess.Frozen regs) {
+            HostDiagRing diag = new HostDiagRing(128, 0L);
+            Mc264RecipeFilter.reset();
+            Mc264RecipeFilter.setDiagForTest(diag);
+            try {
+                RegistryOps<JsonElement> ops = RegistryOps.create(JsonOps.INSTANCE, regs);
+                Map<String, Recipe<?>> all = new LinkedHashMap<>();
+                all.put("minecraft:tnt", Recipe.DIRECT_CODEC.parse(ops, JsonParser.parseString(
+                    "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:gunpowder\"],"
+                        + "\"result\":{\"id\":\"minecraft:tnt\"}}")).getOrThrow());
+                all.put("minecraft:stick", Recipe.DIRECT_CODEC.parse(ops, JsonParser.parseString(
+                    "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:oak_planks\"],"
+                        + "\"result\":{\"id\":\"minecraft:stick\",\"count\":4}}")).getOrThrow());
+                all.put("minecraft:stone_smelt", Recipe.DIRECT_CODEC.parse(ops, JsonParser.parseString(
+                    "{\"type\":\"minecraft:smelting\",\"ingredient\":\"minecraft:cobblestone\","
+                        + "\"result\":{\"id\":\"minecraft:stone\"},\"experience\":0.1,\"cookingtime\":200}")).getOrThrow());
+                all.put("minecraft:stone_cut", Recipe.DIRECT_CODEC.parse(ops, JsonParser.parseString(
+                    "{\"type\":\"minecraft:stonecutting\",\"ingredient\":\"minecraft:stone\","
+                        + "\"result\":{\"id\":\"minecraft:stone_bricks\"}}")).getOrThrow());
+                all.put("create:cog", Recipe.DIRECT_CODEC.parse(ops, JsonParser.parseString(
+                    "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:stick\"],"
+                        + "\"result\":{\"id\":\"minecraft:oak_button\"}}")).getOrThrow());
+                all.put("create:blast_iron", Recipe.DIRECT_CODEC.parse(ops, JsonParser.parseString(
+                    "{\"type\":\"minecraft:blasting\",\"ingredient\":\"minecraft:raw_iron\","
+                        + "\"result\":{\"id\":\"minecraft:iron_ingot\"},\"experience\":0.7,\"cookingtime\":100}")).getOrThrow());
+
+                HolderLookup.Provider full = withRecipes(regs, all);
+                HolderLookup.RegistryLookup<Recipe<?>> recLookup = full.lookupOrThrow(Registries.RECIPE);
+
+                // Idle fast path keeps all 6 recipes.
+                RecipeMap idleMap = Mc264RecipeFilter.createFilteredRecipeMap(recLookup);
+                checkEq(6, idleMap.values().size(), "i1377: idle keeps all 6 recipes");
+
+                // Slot 0 removes minecraft:tnt, minecraft:stone_smelt, minecraft:stone_cut, and unknown id.
+                // Slot 1 removes create:*, create:cog (also covered by create:*), and the same unknown id.
+                check(Mc264RecipeFilter.setSlot(0, List.of(
+                    "minecraft:tnt", "minecraft:stone_smelt", "minecraft:stone_cut", "minecraft:does_not_exist"
+                )), "i1377: set slot 0");
+                check(Mc264RecipeFilter.setSlot(1, List.of(
+                    "create:*", "create:cog", "minecraft:does_not_exist"
+                )), "i1377: set slot 1");
+
+                check(Mc264RecipeFilter.matches(Identifier.parse("minecraft:tnt")), "i1377: matches exact");
+                check(Mc264RecipeFilter.matches(Identifier.parse("create:blast_iron")), "i1377: matches ns:*");
+                check(!Mc264RecipeFilter.matches(Identifier.parse("minecraft:stick")), "i1377: keeps stick");
+                check(!Mc264RecipeFilter.matches(Identifier.parse("create_extra:cog")), "i1377: ns:* strict boundary");
+
+                long seq0 = latestDiagSeq(diag);
+                RecipeMap filtered = Mc264RecipeFilter.createFilteredRecipeMap(recLookup);
+                checkEq(1, filtered.values().size(), "i1377: only minecraft:stick remains");
+                check(filtered.byKey(recipeKey("minecraft:stick")) != null, "i1377: stick kept");
+                check(filtered.byKey(recipeKey("minecraft:tnt")) == null, "i1377: tnt removed");
+                check(filtered.byKey(recipeKey("minecraft:stone_smelt")) == null, "i1377: smelting removed");
+                check(filtered.byKey(recipeKey("minecraft:stone_cut")) == null, "i1377: stonecutting removed");
+                check(filtered.byKey(recipeKey("create:cog")) == null, "i1377: create:cog removed");
+                check(filtered.byKey(recipeKey("create:blast_iron")) == null, "i1377: create:blast_iron removed");
+                check(filtered.byType(RecipeType.SMELTING).isEmpty(), "i1377: SMELTING empty");
+                check(filtered.byType(RecipeType.BLASTING).isEmpty(), "i1377: BLASTING empty");
+                check(filtered.byType(RecipeType.STONECUTTING).isEmpty(), "i1377: STONECUTTING empty");
+
+                // Exactly ONE warning for minecraft:does_not_exist (not two, and none for create:cog).
+                List<HostDiagRing.Entry> warns1 = diag.snapshotSince(seq0).stream()
+                    .filter(e -> Mc264RecipeFilter.WARN_CODE_UNMATCHED.equals(e.code()))
+                    .toList();
+                checkEq(1, warns1.size(), "i1377: exactly one unmatched warning per load");
+                check(warns1.get(0).message().contains("minecraft:does_not_exist"), "i1377: warns on unknown id");
+
+                // Registries.RECIPE stays bound so recipe_unlocked advancement referencing minecraft:tnt loads cleanly.
+                Advancement tntAdv = Advancement.CODEC.parse(RegistryOps.create(JsonOps.INSTANCE, full),
+                    JsonParser.parseString(
+                        "{\"criteria\":{\"has\":{\"trigger\":\"minecraft:recipe_unlocked\","
+                            + "\"conditions\":{\"recipes\":[\"minecraft:tnt\"]}}},"
+                            + "\"rewards\":{\"recipes\":[\"minecraft:tnt\"]}}")).getOrThrow();
+                MappedRegistry<Advancement> advReg = new MappedRegistry<>(Registries.ADVANCEMENT, Lifecycle.stable());
+                advReg.register(ResourceKey.create(Registries.ADVANCEMENT, Identifier.parse("minecraft:recipes/tnt")),
+                    tntAdv, RegistrationInfo.BUILT_IN);
+                advReg.freeze();
+                ServerAdvancementManager sam = new ServerAdvancementManager(
+                    HolderLookup.Provider.create(Stream.concat(full.listRegistries(), Stream.of(advReg))));
+                check(sam.get(Identifier.parse("minecraft:recipes/tnt")) != null,
+                    "i1377: recipe_unlocked advancement for filtered recipe still loads");
+
+                // Build a RecipeManager from the surviving holders (mirrors patched RecipeManager.<init>)
+                // and verify displays, learnableRecipes, and synchronized stonecutter/property sets exclude removed recipes.
+                Map<String, Recipe<?>> surviving = new LinkedHashMap<>();
+                for (RecipeHolder<?> h : filtered.values()) {
+                    surviving.put(h.id().identifier().toString(), h.value());
+                }
+                RecipeManager rm = new RecipeManager(withRecipes(regs, surviving));
+                rm.finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
+                checkEq(0, countDisplays(rm, "minecraft:tnt"), "i1377: tnt has 0 displays");
+                checkEq(1, countDisplays(rm, "minecraft:stick"), "i1377: stick has 1 display");
+                checkEq(1, rm.getLearnableRecipes().size(), "i1377: 1 learnable recipe");
+                check(rm.getSynchronizedStonecutterRecipes().isEmpty(), "i1377: stonecutter sync empty");
+                check(!rm.propertySet(RecipePropertySet.FURNACE_INPUT).test(new ItemStack(Items.COBBLESTONE)),
+                    "i1377: furnace property set excludes removed smelting recipe");
+
+                // Simulated /reload after clearing slot 1 restores create:* and warns once again for unknown id.
+                check(Mc264RecipeFilter.clearSlot(1), "i1377: clear slot 1");
+                long seq1 = latestDiagSeq(diag);
+                RecipeMap reloaded = Mc264RecipeFilter.createFilteredRecipeMap(recLookup);
+                checkEq(3, reloaded.values().size(), "i1377: reload restores create:* (stick + 2 create)");
+                check(reloaded.byKey(recipeKey("create:cog")) != null, "i1377: create:cog restored");
+                check(reloaded.byKey(recipeKey("minecraft:tnt")) == null, "i1377: tnt still removed");
+                long warns2 = diag.snapshotSince(seq1).stream()
+                    .filter(e -> e.seq() > seq1 && Mc264RecipeFilter.WARN_CODE_UNMATCHED.equals(e.code()))
+                    .count();
+                checkEq(1L, warns2, "i1377: warns once again on next /reload");
+            } finally {
+                Mc264RecipeFilter.setDiagForTest(null);
+                Mc264RecipeFilter.reset();
             }
         }
 
