@@ -7296,6 +7296,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_client_pick_info_locked(st)
         })
     }
+    fn client_block_render_stack(x: i32, y: i32, z: i32) -> Option<ClientRenderStack> {
+        if !is_valid_client_render_stack_pos(x, y, z) {
+            return .None
+        }
+        std.sync.Shared.with_mutex<SimState, Option<ClientRenderStack>>(s, |mut st: SimState| -> Option<ClientRenderStack> {
+            sim_client_block_render_stack_locked(st, x, y, z)
+        })
+    }
     fn break_progress() -> Option<(i32, i32, i32, f32)> {
         std.sync.Shared.with_mutex<SimState, Option<(i32, i32, i32, f32)>>(s, |mut st: SimState| -> Option<(i32, i32, i32, f32)> {
             st.block_ops.break_progress

@@ -7243,6 +7243,16 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n != CLIENT_PICK_INFO_RESP_WIRE_BYTES { return .None }
         decode_client_pick_info_resp(resp)
     }
+    fn client_block_render_stack(x: i32, y: i32, z: i32) -> Option<ClientRenderStack> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        if !is_valid_client_render_stack_pos(x, y, z) { return .None }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_client_render_stack_req(mut req, x, y, z) { return .None }
+        let resp: [u8; 23] = [0u8; 23]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CLIENT_BLOCK_RENDER_STACK, req, mut resp) else { return .None }
+        if n != CLIENT_RENDER_STACK_RESP_WIRE_BYTES { return .None }
+        decode_client_render_stack_resp(resp)
+    }
     fn break_progress() -> Option<(i32, i32, i32, f32)> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let out: [u8; 17] = [0u8; 17]

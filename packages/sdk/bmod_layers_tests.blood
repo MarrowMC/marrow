@@ -1236,6 +1236,34 @@ priv fn mock_dispatch(
                 mock_finish(lm, n)
             }
         },
+        0x07C7u32 => {
+            if in_bytes.len() != CLIENT_RENDER_STACK_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let rx: i32 = wire.get_i32_le(in_bytes, 0u64)
+            if rx == 10i32 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            if rx == 11i32 { out[0u64] = 1u8; return mock_finish(lm, 22u64) }
+            if rx == 12i32 { out[0u64] = 2u8; return mock_finish(lm, 23u64) }
+            if rx == 13i32 { return abi_vtable.SVC_ERR_DENIED }
+            if rx == 14i32 {
+                let _ = encode_client_render_stack_resp(mut out, ClientRenderStack {
+                    item_hash: 0x1234u64,
+                    render_key: CLIENT_RENDER_STACK_KEY_TAG | (1u64 << 20u64) | 7u64,
+                    state_id: 77u32,
+                    kind: CLIENT_RENDER_STACK_DECORATED_POT,
+                    has_appearance: true,
+                })
+                wire.put_u64_le(mut out, 15u64, 0x99u64)
+                return mock_finish(lm, 23u64)
+            }
+            let _ = encode_client_render_stack_resp(mut out, ClientRenderStack {
+                item_hash: if rx == 2i32 { 0xBEEFu64 } else { 0xCAFEu64 },
+                render_key: CLIENT_RENDER_STACK_KEY_TAG | (3u64 << 20u64) | (if rx == 2i32 { 9u64 } else { 5u64 }),
+                state_id: 404u32,
+                kind: if rx == 2i32 { CLIENT_RENDER_STACK_SKULL } else { CLIENT_RENDER_STACK_DECORATED_POT },
+                has_appearance: rx != 2i32,
+            })
+            if rx == 15i32 { out[2u64] = out[2u64] | 0x80u8 }
+            mock_finish(lm, 23u64)
+        },
         0x07C4u32 => {
             if in_bytes.len() != BLOCK_PROPERTIES_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             let sid: u32 = wire.get_u32_le(in_bytes, 0u64)
@@ -8438,6 +8466,67 @@ test "issue_1224_bmod_ui_delta_tracker_wire_and_gates" {
         }
         provide { marrow.Ui = BmodUiLayer(unbound) } {
             assert Ui.delta_tracker() is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1223_bmod_client_block_render_stack_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            let .Some(pot) = WorldRead.client_block_render_stack(-5i32, 64i32, -19i32) else { assert false; return }
+            assert pot == ClientRenderStack {
+                item_hash: 0xCAFEu64,
+                render_key: CLIENT_RENDER_STACK_KEY_TAG | (3u64 << 20u64) | 5u64,
+                state_id: 404u32,
+                kind: CLIENT_RENDER_STACK_DECORATED_POT,
+                has_appearance: true,
+            }
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_CLIENT_BLOCK_RENDER_STACK)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 12u64
+            assert wire.get_i32_le(req.view_of(), 0u64) == -5i32
+            assert wire.get_i32_le(req.view_of(), 4u64) == 64i32
+            assert wire.get_i32_le(req.view_of(), 8u64) == -19i32
+
+            let .Some(sk) = WorldRead.client_block_render_stack(2i32, 70i32, 3i32) else { assert false; return }
+            assert sk.kind == CLIENT_RENDER_STACK_SKULL && !sk.has_appearance && sk.item_hash == 0xBEEFu64
+            let .Some(fut) = WorldRead.client_block_render_stack(15i32, 70i32, 3i32) else { assert false; return }
+            assert fut.has_appearance && fut.render_key == pot.render_key
+
+            assert WorldRead.client_block_render_stack(10i32, 64i32, 0i32) is .None
+            assert WorldRead.client_block_render_stack(11i32, 64i32, 0i32) is .None
+            assert WorldRead.client_block_render_stack(12i32, 64i32, 0i32) is .None
+            assert WorldRead.client_block_render_stack(13i32, 64i32, 0i32) is .None
+            assert WorldRead.client_block_render_stack(14i32, 64i32, 0i32) is .None
+
+            // Out-of-bounds positions return .None locally without invoking the vtable.
+            let before_oob: u64 = mock_call_count(s)
+            assert WorldRead.client_block_render_stack(30_000_000i32, 64i32, 0i32) is .None
+            assert WorldRead.client_block_render_stack(-30_000_001i32, 64i32, 0i32) is .None
+            assert WorldRead.client_block_render_stack(0i32, 20_000_001i32, 0i32) is .None
+            assert WorldRead.client_block_render_stack(0i32, 64i32, 30_000_000i32) is .None
+            assert mock_call_count(s) == before_oob
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_WR_CLIENT_BLOCK_RENDER_STACK && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.client_block_render_stack(1i32, 64i32, 1i32) is .None
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
+            assert WorldRead.client_block_render_stack(1i32, 64i32, 1i32) is .None
         }
         assert mock_call_count(s) == before_no
     }

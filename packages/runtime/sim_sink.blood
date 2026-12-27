@@ -1379,6 +1379,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == HC_COMPARATOR_OUTPUT_SIGNAL
         || op == HC_BLOCK_PROPERTIES
         || op == HC_CLIENT_PICK_INFO
+        || op == HC_CLIENT_BLOCK_RENDER_STACK
         || op == HC_MATCH_CRAFTING
         || op == HC_REDSTONE_WIRE_PROBE_BOX
         || op == HC_REDSTONE_WIRE_PROBE_BATCH

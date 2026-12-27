@@ -3911,6 +3911,34 @@ pub shareable service WorldRead {
     /// vtable). Never loads chunks or exposes server data. In `SimHost`, configure fixtures with
     /// `sim_set_client_pick_info` and `sim_clear_client_pick_info`.
     fn client_pick_info() -> Option<ClientPickInfo>
+    /// Client-only, read-only: returns the picked-stack item identity and an opaque, world-scoped
+    /// rendering handle (`ClientRenderStack.render_key`) for a loaded decorated pot
+    /// (`DecoratedPotBlock` / `DecoratedPotBlockEntity`) or skull (`AbstractSkullBlock` /
+    /// `SkullBlockEntity`) at `(x, y, z)` in the active `ClientLevel`. Works for both the current
+    /// crosshair hit and positions returned by `WorldRead.client_clip`.
+    ///
+    /// Pass `render_key` in `ItemView.key` (or call `client_render_stack_item_view`) to render the
+    /// exact client-visible pottery patterns or static player-head skin via `Ui.item_ex` (or
+    /// `Ui.item`). Only visual rendering data is retained: decorated pots keep only sanitized
+    /// `DataComponents.POT_DECORATIONS` (stripping every sherd component except
+    /// `PROVIDES_POTTERY_PATTERN`, and excluding `CONTAINER`, `CONTAINER_LOOT`,
+    /// `BLOCK_ENTITY_DATA`, `CUSTOM_DATA`, and `CUSTOM_NAME`), and player heads keep only
+    /// `ResolvableProfile.Static` in `DataComponents.PROFILE` (excluding `NOTE_BLOCK_SOUND`,
+    /// `CUSTOM_NAME`, `BLOCK_ENTITY_DATA`, and `CUSTOM_DATA`). Unresolved
+    /// `ResolvableProfile.Dynamic` player heads return `.None` so rendering never triggers a
+    /// `ProfileResolver` network lookup. Handles live in a bounded (512-entry LRU), deduplicated,
+    /// generation-tagged client table isolated from `ComponentInternBridge`, item-component reads,
+    /// NBT, inventory, and `WorldWrite`, and are invalidated on world change, disconnect, client
+    /// close, and uninstall.
+    ///
+    /// Returns `.None` when unavailable (unsupported block, missing/removed/mismatched block
+    /// entity, unresolved dynamic player profile, unloaded or empty chunk, out-of-bounds position,
+    /// missing `ClientLevel`, off-thread call, or `.Server` hook / dedicated server, which also
+    /// return `SVC_ERR_DENIED` on the raw vtable). Never loads chunks, queries the server, mutates
+    /// the world, or exposes raw NBT or profile signatures. In `SimHost`, configure fixtures with
+    /// `sim_set_client_block_render_stack`, `sim_clear_client_block_render_stack`, and
+    /// `sim_clear_client_block_render_stacks`.
+    fn client_block_render_stack(x: i32, y: i32, z: i32) -> Option<ClientRenderStack>
     /// Returns `(sent, confirmed)`: the sequence number of the last block action or item use sent
     /// by this client (`BlockStatePredictionHandler.currentSequence()`), and the highest sequence
     /// number confirmed by the server (`ClientboundBlockChangedAckPacket`).

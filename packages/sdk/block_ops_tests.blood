@@ -1140,3 +1140,195 @@ test "issue_1221_client_pick_info_codec_and_sim_host" {
         assert WorldRead.client_pick_info() is .None
     }
 }
+@budget(max_heap_allocs: 0)
+priv fn bot_crs_roundtrip_zero_alloc(x: i32, y: i32, z: i32, st: ClientRenderStack) -> Option<ClientRenderStack> {
+    let req: [u8; 12] = [0u8; 12]
+    if !encode_client_render_stack_req(mut req, x, y, z) { return .None }
+    let .Some((dx, dy, dz)) = decode_client_render_stack_req(req) else { return .None }
+    if dx != x || dy != y || dz != z { return .None }
+    let resp: [u8; 23] = [0u8; 23]
+    if !encode_client_render_stack_resp(mut resp, st) { return .None }
+    decode_client_render_stack_resp(resp)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bot_crs_sim_lookup_zero_alloc(st: SimState, x: i32, y: i32, z: i32) -> Option<ClientRenderStack> {
+    sim_client_block_render_stack_locked(st, x, y, z)
+}
+
+test "issue_1223_client_block_render_stack_codec_and_sim_host" {
+    assert CLIENT_RENDER_STACK_REQ_WIRE_BYTES == 12u64
+    assert CLIENT_RENDER_STACK_RESP_WIRE_BYTES == 23u64
+    assert CLIENT_RENDER_STACK_DECORATED_POT == 1u8
+    assert CLIENT_RENDER_STACK_SKULL == 2u8
+    assert CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE == 1u8
+    assert CLIENT_RENDER_STACK_MAX_ENTRIES == 512u32
+    assert (CLIENT_RENDER_STACK_KEY_TAG >> 60u64) == 0xFu64
+
+    let k1: u64 = CLIENT_RENDER_STACK_KEY_TAG | (1u64 << 20u64) | 1u64
+    let kmax: u64 = CLIENT_RENDER_STACK_KEY_TAG | (0xF_FFFFu64 << 20u64) | 0xF_FFFFu64
+    assert is_client_render_stack_key(k1)
+    assert is_client_render_stack_key(kmax)
+    assert !is_client_render_stack_key(0u64)
+    assert !is_client_render_stack_key(CLIENT_RENDER_STACK_KEY_TAG)
+    assert !is_client_render_stack_key(CLIENT_RENDER_STACK_KEY_TAG | 1u64)
+    assert !is_client_render_stack_key(CLIENT_RENDER_STACK_KEY_TAG | (1u64 << 20u64))
+    assert !is_client_render_stack_key(0x004D_5200_0010_0001u64)
+    assert !is_client_render_stack_key(0xF04D_5300_0010_0001u64)
+
+    assert !is_valid_client_render_stack_kind(0u8)
+    assert is_valid_client_render_stack_kind(CLIENT_RENDER_STACK_DECORATED_POT)
+    assert is_valid_client_render_stack_kind(CLIENT_RENDER_STACK_SKULL)
+    assert !is_valid_client_render_stack_kind(3u8)
+
+    assert is_valid_client_render_stack_pos(-30_000_000i32, -20_000_000i32, 29_999_999i32)
+    assert is_valid_client_render_stack_pos(29_999_999i32, 20_000_000i32, -30_000_000i32)
+    assert !is_valid_client_render_stack_pos(30_000_000i32, 0i32, 0i32)
+    assert !is_valid_client_render_stack_pos(-30_000_001i32, 0i32, 0i32)
+    assert !is_valid_client_render_stack_pos(0i32, 0i32, 30_000_000i32)
+    assert !is_valid_client_render_stack_pos(0i32, 0i32, -30_000_001i32)
+    assert !is_valid_client_render_stack_pos(0i32, 20_000_001i32, 0i32)
+    assert !is_valid_client_render_stack_pos(0i32, -20_000_001i32, 0i32)
+
+    let pot_h: u64 = std.hash.xxh64("minecraft:decorated_pot", 0u64)
+    let head_h: u64 = std.hash.xxh64("minecraft:player_head", 0u64)
+    let sample: ClientRenderStack = ClientRenderStack {
+        item_hash: pot_h,
+        render_key: k1,
+        state_id: 24001u32,
+        kind: CLIENT_RENDER_STACK_DECORATED_POT,
+        has_appearance: true,
+    }
+    assert bot_crs_roundtrip_zero_alloc(-17i32, 64i32, 1025i32, sample) == .Some(sample)
+
+    let plain_skull: ClientRenderStack = ClientRenderStack {
+        item_hash: head_h,
+        render_key: kmax,
+        state_id: 9001u32,
+        kind: CLIENT_RENDER_STACK_SKULL,
+        has_appearance: false,
+    }
+    assert bot_crs_roundtrip_zero_alloc(0i32, -64i32, 0i32, plain_skull) == .Some(plain_skull)
+
+    // Wire rejection and forward-compatible unknown future flag bits (1..7).
+    let short_req: [u8; 11] = [0u8; 11]
+    let long_req: [u8; 13] = [0u8; 13]
+    assert !encode_client_render_stack_req(mut short_req, 1i32, 2i32, 3i32)
+    assert decode_client_render_stack_req(short_req) is .None
+    assert decode_client_render_stack_req(long_req) is .None
+
+    let short_resp: [u8; 22] = [1u8; 22]
+    let long_resp: [u8; 24] = [1u8; 24]
+    assert !encode_client_render_stack_resp(mut short_resp, sample)
+    assert decode_client_render_stack_resp([0u8]) is .None
+    assert decode_client_render_stack_resp(short_resp) is .None
+    assert decode_client_render_stack_resp(long_resp) is .None
+
+    let raw: [u8; 23] = [0u8; 23]
+    assert encode_client_render_stack_resp(mut raw, sample)
+    raw[2u64] = raw[2u64] | 0xFEu8
+    assert decode_client_render_stack_resp(raw) == .Some(sample)
+    raw[0u64] = 0u8
+    assert decode_client_render_stack_resp(raw) is .None
+    raw[0u64] = 2u8
+    assert decode_client_render_stack_resp(raw) is .None
+    raw[0u64] = 1u8
+    raw[1u64] = 0u8
+    assert decode_client_render_stack_resp(raw) is .None
+    raw[1u64] = CLIENT_RENDER_STACK_DECORATED_POT
+    wire.put_u32_le(mut raw, 3u64, 0u32)
+    assert decode_client_render_stack_resp(raw) is .None
+    wire.put_u32_le(mut raw, 3u64, 0x8000_0000u32)
+    assert decode_client_render_stack_resp(raw) is .None
+    wire.put_u32_le(mut raw, 3u64, 24001u32)
+    wire.put_u64_le(mut raw, 7u64, 0u64)
+    assert decode_client_render_stack_resp(raw) is .None
+    wire.put_u64_le(mut raw, 7u64, pot_h)
+    wire.put_u64_le(mut raw, 15u64, pot_h)
+    assert decode_client_render_stack_resp(raw) is .None
+
+    assert !encode_client_render_stack_resp(mut raw, ClientRenderStack { item_hash: 0u64, render_key: k1, state_id: 1u32, kind: 1u8, has_appearance: false })
+    assert !encode_client_render_stack_resp(mut raw, ClientRenderStack { item_hash: pot_h, render_key: 0u64, state_id: 1u32, kind: 1u8, has_appearance: false })
+    assert !encode_client_render_stack_resp(mut raw, ClientRenderStack { item_hash: pot_h, render_key: k1, state_id: 0u32, kind: 1u8, has_appearance: false })
+    assert !encode_client_render_stack_resp(mut raw, ClientRenderStack { item_hash: pot_h, render_key: k1, state_id: 1u32, kind: 9u8, has_appearance: false })
+
+    let iv: ItemView = client_render_stack_item_view(sample)
+    assert iv.id == "" && iv.key == k1 && iv.count == 1u32 && !iv.is_fluid && !iv.glint
+    let bad_iv: ItemView = client_render_stack_item_view(ClientRenderStack { item_hash: pot_h, render_key: 42u64, state_id: 1u32, kind: 1u8, has_appearance: false })
+    assert bad_iv.key == 0u64 && bad_iv.count == 0u32
+
+    // SimHost: distinct visible appearances on equal state_id, dedup, Ui.item_ex, and world-clear invalidation.
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    assert sim_set_client_block_render_stack(s, 30_000_000i32, 64i32, 0i32, 100u32, pot_h, CLIENT_RENDER_STACK_DECORATED_POT, 1u64) is .None
+    assert sim_set_client_block_render_stack(s, 0i32, 64i32, 0i32, 0u32, pot_h, CLIENT_RENDER_STACK_DECORATED_POT, 1u64) is .None
+    assert sim_set_client_block_render_stack(s, 0i32, 64i32, 0i32, 100u32, 0u64, CLIENT_RENDER_STACK_DECORATED_POT, 1u64) is .None
+    assert sim_set_client_block_render_stack(s, 0i32, 64i32, 0i32, 100u32, pot_h, 0u8, 1u64) is .None
+
+    let .Some(pa) = sim_set_client_block_render_stack(s, 1i32, 64i32, 2i32, 500u32, pot_h, CLIENT_RENDER_STACK_DECORATED_POT, 11u64) else { assert false; return }
+    let .Some(pb) = sim_set_client_block_render_stack(s, 2i32, 64i32, 2i32, 500u32, pot_h, CLIENT_RENDER_STACK_DECORATED_POT, 22u64) else { assert false; return }
+    let .Some(pa_dup) = sim_set_client_block_render_stack(s, 3i32, 64i32, 2i32, 501u32, pot_h, CLIENT_RENDER_STACK_DECORATED_POT, 11u64) else { assert false; return }
+    let .Some(p_plain) = sim_set_client_block_render_stack(s, 4i32, 64i32, 2i32, 500u32, pot_h, CLIENT_RENDER_STACK_DECORATED_POT, 0u64) else { assert false; return }
+    let .Some(ha) = sim_set_client_block_render_stack(s, 5i32, 64i32, 2i32, 600u32, head_h, CLIENT_RENDER_STACK_SKULL, 101u64) else { assert false; return }
+    let .Some(hb) = sim_set_client_block_render_stack(s, 6i32, 64i32, 2i32, 600u32, head_h, CLIENT_RENDER_STACK_SKULL, 202u64) else { assert false; return }
+
+    assert pa.state_id == pb.state_id && pa.item_hash == pb.item_hash
+    assert pa.render_key != pb.render_key && pa.has_appearance && pb.has_appearance
+    assert pa_dup.render_key == pa.render_key && pa_dup.state_id == 501u32
+    assert !p_plain.has_appearance && p_plain.render_key != pa.render_key && p_plain.render_key != pb.render_key
+    assert ha.state_id == hb.state_id && ha.render_key != hb.render_key && ha.has_appearance && hb.has_appearance
+    assert sim_is_client_render_stack_live(s, pa.render_key)
+    assert sim_is_client_render_stack_live(s, hb.render_key)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert bot_crs_sim_lookup_zero_alloc(st, 1i32, 64i32, 2i32) == .Some(pa)
+        assert bot_crs_sim_lookup_zero_alloc(st, 99i32, 64i32, 2i32) is .None
+    })
+
+    provide { SimHost(s) } {
+        assert WorldRead.client_block_render_stack(1i32, 64i32, 2i32) == .Some(pa)
+        assert WorldRead.client_block_render_stack(2i32, 64i32, 2i32) == .Some(pb)
+        assert WorldRead.client_block_render_stack(5i32, 64i32, 2i32) == .Some(ha)
+        assert WorldRead.client_block_render_stack(9i32, 64i32, 2i32) is .None
+        assert WorldRead.client_block_render_stack(30_000_000i32, 64i32, 2i32) is .None
+        let r: Rect = Rect { x: 4.0f32, y: 4.0f32, w: 16.0f32, h: 16.0f32 }
+        Ui.item_ex("pot_a", client_render_stack_item_view(pa), r, 0xFFFF_FFFFu32, UI_ITEM_FLAG_NO_DECORATIONS)
+        Ui.item_ex("pot_b", client_render_stack_item_view(pb), r, 0xFFFF_FFFFu32, UI_ITEM_FLAG_NO_DECORATIONS)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.item_draws.len() == 2u64
+        assert st.item_draws[0u64].stack.key == pa.render_key
+        assert st.item_draws[1u64].stack.key == pb.render_key
+        assert st.item_draws[0u64].stack.key != st.item_draws[1u64].stack.key
+    })
+
+    sim_clear_client_block_render_stack(s, 1i32, 64i32, 2i32)
+    provide { SimHost(s) } {
+        assert WorldRead.client_block_render_stack(1i32, 64i32, 2i32) is .None
+        assert WorldRead.client_block_render_stack(2i32, 64i32, 2i32) == .Some(pb)
+    }
+
+    // World clear invalidates every prior handle and bumps generation.
+    sim_clear_client_block_render_stacks(s)
+    assert !sim_is_client_render_stack_live(s, pa.render_key)
+    assert !sim_is_client_render_stack_live(s, pb.render_key)
+    assert !sim_is_client_render_stack_live(s, hb.render_key)
+    provide { SimHost(s) } {
+        assert WorldRead.client_block_render_stack(2i32, 64i32, 2i32) is .None
+    }
+    let .Some(pa_w2) = sim_set_client_block_render_stack(s, 1i32, 64i32, 2i32, 500u32, pot_h, CLIENT_RENDER_STACK_DECORATED_POT, 11u64) else { assert false; return }
+    assert pa_w2.render_key != pa.render_key
+    assert sim_is_client_render_stack_live(s, pa_w2.render_key)
+    assert !sim_is_client_render_stack_live(s, pa.render_key)
+
+    // Bounded 512-entry handle table evicts oldest without reusing seq.
+    let n: u32 = 1u32
+    while n <= CLIENT_RENDER_STACK_MAX_ENTRIES {
+        let _ = sim_set_client_block_render_stack(s, 0i32, 1i32, 0i32, 500u32, pot_h, CLIENT_RENDER_STACK_DECORATED_POT, 1000u64 + n.to_u64())
+        n += 1u32
+    }
+    assert !sim_is_client_render_stack_live(s, pa_w2.render_key)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.block_ops.client_render_handles.len() == CLIENT_RENDER_STACK_MAX_ENTRIES.to_u64()
+    })
+}

@@ -17324,7 +17324,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-784.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x3C400BD4764160F8L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1224: prior 784-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 167, "i1224: at least 167 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-785.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xEC7CF56B61E84BB6L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1223: prior 785-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 168, "i1223: at least 168 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -17484,6 +17487,46 @@ public final class HostCoreRuntimeTest {
             checkEq(0L, HostCallCodec.getLe64(ccb, 19), "i1201: hit -0.0 folded to +0.0");
             check(Double.longBitsToDouble(HostCallCodec.getLe64(ccb, 27)) == 64.5, "i1201: hit py");
             check(Double.longBitsToDouble(HostCallCodec.getLe64(ccb, 35)) == 3.25, "i1201: hit pz");
+        }
+        checkEq(186, HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK, "i1223: HC_CLIENT_BLOCK_RENDER_STACK == 186");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK), "i1223: in hostCall range");
+        checkEq(12, HostCallCodec.CLIENT_RENDER_STACK_REQ_WIRE_BYTES, "i1223: req == 12");
+        checkEq(23, HostCallCodec.CLIENT_RENDER_STACK_RESP_WIRE_BYTES, "i1223: resp == 23");
+        checkEq(1, HostCallCodec.CLIENT_RENDER_STACK_DECORATED_POT, "i1223: kind pot == 1");
+        checkEq(2, HostCallCodec.CLIENT_RENDER_STACK_SKULL, "i1223: kind skull == 2");
+        checkEq(1, HostCallCodec.CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE, "i1223: flag == 1");
+        checkEq(512, HostCallCodec.CLIENT_RENDER_STACK_MAX_ENTRIES, "i1223: max entries == 512");
+        {
+            long rk = HostCallCodec.packClientRenderStackKey(7, 42);
+            check(HostCallCodec.isClientRenderStackKey(rk), "i1223: packed key valid");
+            checkEq(0xFL, rk >>> 60, "i1223: top nibble 0xF outside ResourceKind");
+            checkEq(0L, HostCallCodec.packClientRenderStackKey(0, 1), "i1223: zero gen rejected");
+            checkEq(0L, HostCallCodec.packClientRenderStackKey(1, 0), "i1223: zero seq rejected");
+            checkEq(0L, HostCallCodec.packClientRenderStackKey(0x10_0000, 1), "i1223: overflow gen rejected");
+            checkEq(0L, HostCallCodec.packClientRenderStackKey(1, 0x10_0000), "i1223: overflow seq rejected");
+            check(!HostCallCodec.isClientRenderStackKey(0L), "i1223: 0 invalid");
+            check(!HostCallCodec.isClientRenderStackKey(HostCallCodec.CLIENT_RENDER_STACK_KEY_TAG), "i1223: bare tag invalid");
+            check(!HostCallCodec.isClientRenderStackKey(0x004D_5200_0010_0001L), "i1223: item kind invalid");
+            check(HostCallCodec.isValidClientRenderStackPos(-30_000_000, -20_000_000, 29_999_999), "i1223: min/max pos ok");
+            check(!HostCallCodec.isValidClientRenderStackPos(30_000_000, 0, 0), "i1223: +x oob");
+            check(!HostCallCodec.isValidClientRenderStackPos(0, 20_000_001, 0), "i1223: +y oob");
+            check(!HostCallCodec.isValidClientRenderStackPos(0, 0, -30_000_001), "i1223: -z oob");
+            byte[] buf = new byte[25];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientRenderStack(null, 0, 23, 1, true, 5, 99L, rk), "i1223: null dst");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientRenderStack(buf, 3, 23, 1, true, 5, 99L, rk), "i1223: overflow off");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeClientRenderStack(buf, 0, 22, 1, true, 5, 99L, rk), "i1223: short cap");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientRenderStack(buf, 0, 23, 0, true, 5, 99L, rk), "i1223: bad kind");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientRenderStack(buf, 0, 23, 1, true, 0, 99L, rk), "i1223: zero state");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientRenderStack(buf, 0, 23, 1, true, -1, 99L, rk), "i1223: neg state");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientRenderStack(buf, 0, 23, 1, true, 5, 0L, rk), "i1223: zero itemHash");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientRenderStack(buf, 0, 23, 1, true, 5, 99L, 99L), "i1223: bad renderKey");
+            checkEq(23, HostCallCodec.encodeClientRenderStack(buf, 1, 23, 2, true, 1234, 0x0102_0304_0506_0708L, rk), "i1223: encode ok");
+            checkEq(1, buf[1] & 0xFF, "i1223: present");
+            checkEq(2, buf[2] & 0xFF, "i1223: kind");
+            checkEq(1, buf[3] & 0xFF, "i1223: flags");
+            checkEq(1234, HostCallCodec.getLe32(buf, 4), "i1223: stateId");
+            checkEq(0x0102_0304_0506_0708L, HostCallCodec.getLe64(buf, 8), "i1223: itemHash");
+            checkEq(rk, HostCallCodec.getLe64(buf, 16), "i1223: renderKey");
         }
         checkEq(185, HostCallCodec.HC_CLIENT_PICK_INFO, "i1221: HC_CLIENT_PICK_INFO == 185");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_PICK_INFO), "i1221: HC_CLIENT_PICK_INFO in range");

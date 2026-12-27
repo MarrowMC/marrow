@@ -2141,6 +2141,46 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 79i32
         }
+        if op_u == HC_CLIENT_BLOCK_RENDER_STACK && out_cap >= 23i32 {
+            let rx: i32 = 0i32
+            if in_addr != 0u64 && in_len == 12i32 {
+                let ib: [u8; 12] = [0u8; 12]
+                sys.SysC.msys_mem_copy(in_addr, mut ib)
+                rx = wire.get_i32_le(ib, 0u64)
+            }
+            if rx == 900i32 {
+                let a: [u8; 1] = [0u8]
+                sys.SysC.msys_mem_write(out_addr, a)
+                return 1i32
+            }
+            if rx == 901i32 { return -2i32 }
+            if rx == 902i32 {
+                let s: [u8; 22] = [1u8; 22]
+                sys.SysC.msys_mem_write(out_addr, s)
+                return 22i32
+            }
+            if rx == 903i32 {
+                let r: [u8; 23] = [0u8; 23]
+                r[0u64] = 1u8
+                r[1u64] = marrow.CLIENT_RENDER_STACK_DECORATED_POT
+                wire.put_u32_le(mut r, 3u64, 50u32)
+                wire.put_u64_le(mut r, 7u64, 0x1111u64)
+                wire.put_u64_le(mut r, 15u64, 0x2222u64)
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 23i32
+            }
+            let r: [u8; 23] = [0u8; 23]
+            let _ = marrow.encode_client_render_stack_resp(mut r, marrow.ClientRenderStack {
+                item_hash: if rx == 2i32 { 0xABCD_0002u64 } else { 0xABCD_0001u64 },
+                render_key: marrow.CLIENT_RENDER_STACK_KEY_TAG | (2u64 << 20u64) | (if rx == 2i32 { 2u64 } else { 1u64 }),
+                state_id: 777u32,
+                kind: if rx == 2i32 { marrow.CLIENT_RENDER_STACK_SKULL } else { marrow.CLIENT_RENDER_STACK_DECORATED_POT },
+                has_appearance: true,
+            })
+            if rx == 904i32 { r[2u64] = r[2u64] | 0x40u8 }
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 23i32
+        }
         if op_u == HC_BLOCK_DESTROY_INFO && out_cap >= 10i32 {
             let mc_id: u32 = 0u32
             let rx: i32 = 0i32
@@ -2455,7 +2495,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 106] = [
+        let read_ops: [u32; 107] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2556,6 +2596,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             HC_COMPARATOR_OUTPUT_SIGNAL,
             HC_BLOCK_PROPERTIES,
             HC_CLIENT_PICK_INFO,
+            HC_CLIENT_BLOCK_RENDER_STACK,
             SYNC_OP_CLIPBOARD_GET,
             SYNC_OP_CHAT_INPUT_GET,
             SYNC_OP_SAMPLE_GEN_COLUMNS,

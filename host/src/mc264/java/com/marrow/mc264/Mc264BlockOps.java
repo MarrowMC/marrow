@@ -15,13 +15,19 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.ItemDef88;
 import com.marrow.hostcore.WorldEventGate;
 import com.marrow.hostcore.Xxh64;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.LongPredicate;
+import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -84,6 +90,18 @@ import net.minecraft.world.level.block.state.pattern.BlockInWorld;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.core.component.DataComponentPatch;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.ItemStackTemplate;
+import net.minecraft.world.item.component.ResolvableProfile;
+import net.minecraft.world.level.block.AbstractSkullBlock;
+import net.minecraft.world.level.block.DecoratedPotBlock;
+import net.minecraft.world.level.block.SkullBlock;
+import net.minecraft.world.level.block.entity.DecoratedPotBlockEntity;
+import net.minecraft.world.level.block.entity.DecoratedPotPattern;
+import net.minecraft.world.level.block.entity.PotDecorations;
+import net.minecraft.world.level.block.entity.SkullBlockEntity;
+import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
@@ -151,6 +169,7 @@ public final class Mc264BlockOps {
 
     static void clearCaches() {
         cachedLootIndex = null;
+        CLIENT_RENDER_STACKS.clear();
     }
 
     // -----------------------------------------------------------------------
@@ -1325,6 +1344,7 @@ public final class Mc264BlockOps {
             case HostCallCodec.HC_CLIENT_CLIP -> hcClientClip(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_BLOCK_PROPERTIES -> hcBlockProperties(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_CLIENT_PICK_INFO -> hcClientPickInfo(ad, inLen, out, outCap);
+            case HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK -> hcClientBlockRenderStack(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_GET_BLOCK -> Mc264CustomFeatures.hcFeatureGetBlock(in, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_SET_BLOCK -> Mc264CustomFeatures.hcFeatureSetBlock(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_PLACE_FEATURE -> Mc264CustomFeatures.hcPlaceFeature(ad, in, inLen, out, outCap);
@@ -2073,6 +2093,432 @@ public final class Mc264BlockOps {
             hx, hy, hz,
             eye.x, eye.y, eye.z,
             view.x, view.y, view.z
+        );
+    }
+
+    /**
+     * Bounded, deduplicated, world-scoped LRU table mapping opaque 64-bit
+     * {@code ClientRenderStack.render_key} handles (tag {@code 0xF04D52}, 20-bit generation,
+     * 20-bit monotonic sequence) to minimal visual-only stacks.
+     *
+     * <p>Isolated from {@link ComponentInternBridge}, item-component reads, NBT, inventory, and
+     * {@code WorldWrite}. Holds only a {@link WeakReference} to the owning client level so a
+     * dropped {@code ClientLevel} can never be retained across world swaps.
+     */
+    static final class ClientRenderStackTable<V> {
+        private record Entry<V>(Object visualKey, V value) {}
+
+        private final int maxEntries;
+        private final LinkedHashMap<Long, Entry<V>> byKey;
+        private final HashMap<Object, Long> byVisual;
+        private WeakReference<Object> ownerLevel;
+        private int generation = 1;
+        private int nextSeq = 1;
+
+        ClientRenderStackTable(int maxEntries) {
+            if (maxEntries <= 0) {
+                throw new IllegalArgumentException("maxEntries must be positive");
+            }
+            this.maxEntries = maxEntries;
+            this.byKey = new LinkedHashMap<>(Math.min(maxEntries, 64), 0.75f, true);
+            this.byVisual = new HashMap<>(Math.min(maxEntries, 64));
+        }
+
+        /** Clears all entries, drops the owning level reference, and advances the 20-bit generation. */
+        synchronized void clear() {
+            byKey.clear();
+            byVisual.clear();
+            ownerLevel = null;
+            nextSeq = 1;
+            generation = generation >= HostCallCodec.CLIENT_RENDER_STACK_KEY_FIELD_MASK ? 1 : generation + 1;
+        }
+
+        synchronized int size() {
+            return byKey.size();
+        }
+
+        synchronized int generation() {
+            return generation;
+        }
+
+        /** Test hook for verifying 20-bit sequence exhaustion and generation wrap-around. */
+        synchronized void setCountersForTest(int gen, int seq) {
+            if (gen <= 0 || gen > HostCallCodec.CLIENT_RENDER_STACK_KEY_FIELD_MASK || seq <= 0) {
+                throw new IllegalArgumentException("invalid test counters");
+            }
+            this.generation = gen;
+            this.nextSeq = seq;
+        }
+
+        /**
+         * Returns the existing or newly allocated opaque handle for {@code visualKey} within
+         * {@code level}, or {@code 0L} when {@code level}, {@code visualKey}, or the supplied value
+         * is {@code null} (or no non-reserved handle is available).
+         */
+        synchronized long intern(Object level, Object visualKey, Supplier<V> valueSupplier, LongPredicate reservedKey) {
+            if (level == null) {
+                if (ownerLevel != null || !byKey.isEmpty()) {
+                    clear();
+                }
+                return 0L;
+            }
+            if (visualKey == null || valueSupplier == null) {
+                return 0L;
+            }
+            Object curOwner = ownerLevel != null ? ownerLevel.get() : null;
+            if (curOwner != level) {
+                if (ownerLevel != null || !byKey.isEmpty()) {
+                    clear();
+                }
+                ownerLevel = new WeakReference<>(level);
+            }
+            Long existing = byVisual.get(visualKey);
+            if (existing != null && byKey.get(existing) != null) {
+                return existing.longValue();
+            }
+            long key = allocateKey(level, reservedKey);
+            if (key == 0L) {
+                return 0L;
+            }
+            V value = valueSupplier.get();
+            if (value == null) {
+                return 0L;
+            }
+            while (byKey.size() >= maxEntries) {
+                Iterator<Map.Entry<Long, Entry<V>>> it = byKey.entrySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                Map.Entry<Long, Entry<V>> eldest = it.next();
+                it.remove();
+                byVisual.remove(eldest.getValue().visualKey(), eldest.getKey());
+            }
+            Long boxed = Long.valueOf(key);
+            byKey.put(boxed, new Entry<>(visualKey, value));
+            byVisual.put(visualKey, boxed);
+            return key;
+        }
+
+        private long allocateKey(Object level, LongPredicate reservedKey) {
+            boolean rolled = false;
+            for (int attempts = 0; attempts < 1024; attempts++) {
+                if (nextSeq > HostCallCodec.CLIENT_RENDER_STACK_KEY_FIELD_MASK) {
+                    if (rolled) {
+                        return 0L;
+                    }
+                    rolled = true;
+                    clear();
+                    ownerLevel = new WeakReference<>(level);
+                }
+                long candidate = HostCallCodec.packClientRenderStackKey(generation, nextSeq++);
+                if (candidate != 0L && (reservedKey == null || !reservedKey.test(candidate))) {
+                    return candidate;
+                }
+            }
+            return 0L;
+        }
+
+        /**
+         * Resolves {@code renderKey} strictly within {@code level} and the current generation,
+         * refreshing LRU recency on hit. Returns {@code null} for stale, evicted, unknown, or
+         * cross-world handles (clearing the table if {@code level} changed or became {@code null}).
+         */
+        synchronized V resolve(Object level, long renderKey) {
+            if (level == null) {
+                if (ownerLevel != null || !byKey.isEmpty()) {
+                    clear();
+                }
+                return null;
+            }
+            if (!HostCallCodec.isClientRenderStackKey(renderKey)) {
+                return null;
+            }
+            Object curOwner = ownerLevel != null ? ownerLevel.get() : null;
+            if (curOwner != level) {
+                if (ownerLevel != null || !byKey.isEmpty()) {
+                    clear();
+                }
+                return null;
+            }
+            int keyGen = (int) ((renderKey >>> HostCallCodec.CLIENT_RENDER_STACK_KEY_GEN_SHIFT)
+                & HostCallCodec.CLIENT_RENDER_STACK_KEY_FIELD_MASK);
+            if (keyGen != generation) {
+                return null;
+            }
+            Entry<V> entry = byKey.get(Long.valueOf(renderKey));
+            return entry != null ? entry.value() : null;
+        }
+    }
+
+    private record PotVisualKey(
+        Item item,
+        Identifier back,
+        Identifier left,
+        Identifier right,
+        Identifier front
+    ) {}
+
+    private record SkullVisualKey(Item item, ResolvableProfile.Static profile) {}
+
+    private record SanitizedPotSide(ItemStackTemplate template, Identifier assetId) {}
+
+    private static final ClientRenderStackTable<ItemStack> CLIENT_RENDER_STACKS =
+        new ClientRenderStackTable<>(HostCallCodec.CLIENT_RENDER_STACK_MAX_ENTRIES);
+
+    /**
+     * Clears all opaque client render-stack handles and advances the world generation so handles
+     * from a previous world, session, or adapter instance fail closed. Safe on dedicated servers.
+     */
+    static void clearClientRenderStacks() {
+        CLIENT_RENDER_STACKS.clear();
+    }
+
+    /**
+     * Resolves an opaque {@code ClientRenderStack.render_key} to a defensive copy of its minimal
+     * visual-only {@link ItemStack} for {@code level}, or {@link ItemStack#EMPTY} when invalid,
+     * stale, evicted, or not client-side.
+     */
+    static ItemStack resolveClientRenderStack(Level level, long renderKey) {
+        if (level == null || !level.isClientSide()) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack found = CLIENT_RENDER_STACKS.resolve(level, renderKey);
+        return found != null && !found.isEmpty() ? found.copy() : ItemStack.EMPTY;
+    }
+
+    /**
+     * Client-only, read-only handler for {@link HostCallCodec#HC_CLIENT_BLOCK_RENDER_STACK}
+     * ({@code WorldRead.client_block_render_stack}).
+     */
+    static int hcClientBlockRenderStack(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null
+            || inLen != HostCallCodec.CLIENT_RENDER_STACK_REQ_WIRE_BYTES
+            || in.length < HostCallCodec.CLIENT_RENDER_STACK_REQ_WIRE_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (outCap < HostCallCodec.CLIENT_RENDER_STACK_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (ad == null) {
+            return HostCallCodec.HC_ERR_UNBOUND;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isDedicatedServer() || rt.isShutdown()) {
+            out[0] = 0;
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv != null && srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        ClientLookup cl = clientLookup;
+        if (cl == null || !cl.isClientThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int x = HostCallCodec.getLe32(in, 0);
+        int y = HostCallCodec.getLe32(in, 4);
+        int z = HostCallCodec.getLe32(in, 8);
+        return encodeClientBlockRenderStack(
+            cl.clientLevel(), x, y, z, k -> ad.resolveItemByHash(k) != null, out, outCap
+        );
+    }
+
+    /**
+     * Evaluates and encodes {@link HostCallCodec#HC_CLIENT_BLOCK_RENDER_STACK} for an
+     * already-resolved client {@code level} without loading chunks, creating block entities,
+     * querying the server, or triggering {@code ProfileResolver} network lookups.
+     */
+    static int encodeClientBlockRenderStack(
+        Level level,
+        int x, int y, int z,
+        LongPredicate reservedKey,
+        byte[] out,
+        int outCap
+    ) {
+        if (out == null || outCap < HostCallCodec.CLIENT_RENDER_STACK_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (level == null || !level.isClientSide()
+            || !HostCallCodec.isValidClientRenderStackPos(x, y, z)
+            || level.isOutsideBuildHeight(y)) {
+            out[0] = 0;
+            return 1;
+        }
+        ChunkSource cs = level.getChunkSource();
+        if (cs == null) {
+            out[0] = 0;
+            return 1;
+        }
+        LevelChunk chunk = cs.getChunkNow(x >> 4, z >> 4);
+        if (chunk == null || chunk.isEmpty()) {
+            out[0] = 0;
+            return 1;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState state = chunk.getBlockState(pos);
+        if (state == null || state.isAir() || !state.hasBlockEntity()) {
+            out[0] = 0;
+            return 1;
+        }
+        Block block = state.getBlock();
+        boolean isPot = block instanceof DecoratedPotBlock;
+        boolean isSkull = !isPot && block instanceof AbstractSkullBlock;
+        if (!isPot && !isSkull) {
+            out[0] = 0;
+            return 1;
+        }
+        int stateId = Block.getId(state);
+        if (stateId <= 0) {
+            out[0] = 0;
+            return 1;
+        }
+        Item item = block.asItem();
+        if (item == null || item == Items.AIR) {
+            out[0] = 0;
+            return 1;
+        }
+        Holder<Item> itemHolder = BuiltInRegistries.ITEM.wrapAsHolder(item);
+        if (!itemHolder.isBound() || !itemHolder.areComponentsBound()) {
+            out[0] = 0;
+            return 1;
+        }
+        Identifier itemId = BuiltInRegistries.ITEM.getKey(item);
+        if (itemId == null) {
+            out[0] = 0;
+            return 1;
+        }
+        long itemHash = Xxh64.hash(itemId.toString());
+        if (itemHash == 0L) {
+            out[0] = 0;
+            return 1;
+        }
+        BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+        if (be == null || be.isRemoved() || be.getType() == null || !be.getType().isValid(state)) {
+            out[0] = 0;
+            return 1;
+        }
+        final int kind;
+        final boolean hasAppearance;
+        final long renderKey;
+        if (isPot) {
+            if (!(be instanceof DecoratedPotBlockEntity pot)) {
+                out[0] = 0;
+                return 1;
+            }
+            // Read only getDecorations(); never touch inventory, loot table, or NBT.
+            PotDecorations raw = pot.getDecorations();
+            SanitizedPotSide back = raw != null ? sanitizePotSide(raw.back()) : null;
+            SanitizedPotSide left = raw != null ? sanitizePotSide(raw.left()) : null;
+            SanitizedPotSide right = raw != null ? sanitizePotSide(raw.right()) : null;
+            SanitizedPotSide front = raw != null ? sanitizePotSide(raw.front()) : null;
+            hasAppearance = back != null || left != null || right != null || front != null;
+            kind = HostCallCodec.CLIENT_RENDER_STACK_DECORATED_POT;
+            PotVisualKey vkey = new PotVisualKey(
+                item,
+                back != null ? back.assetId() : null,
+                left != null ? left.assetId() : null,
+                right != null ? right.assetId() : null,
+                front != null ? front.assetId() : null
+            );
+            renderKey = CLIENT_RENDER_STACKS.intern(level, vkey, () -> {
+                ItemStack stack = new ItemStack(item);
+                if (hasAppearance) {
+                    stack.set(DataComponents.POT_DECORATIONS, new PotDecorations(
+                        back != null ? Optional.of(back.template()) : Optional.empty(),
+                        left != null ? Optional.of(left.template()) : Optional.empty(),
+                        right != null ? Optional.of(right.template()) : Optional.empty(),
+                        front != null ? Optional.of(front.template()) : Optional.empty()
+                    ));
+                }
+                return stack;
+            }, reservedKey);
+        } else {
+            if (!(be instanceof SkullBlockEntity skull)) {
+                out[0] = 0;
+                return 1;
+            }
+            AbstractSkullBlock skullBlock = (AbstractSkullBlock) block;
+            ResolvableProfile.Static staticProfile = null;
+            if (skullBlock.getType() == SkullBlock.Types.PLAYER) {
+                // Read only getOwnerProfile(); exclude note_block_sound, custom_name, and NBT.
+                // Reject ResolvableProfile.Dynamic so rendering never triggers ProfileResolver I/O.
+                ResolvableProfile owner = skull.getOwnerProfile();
+                if (owner != null) {
+                    if (!(owner instanceof ResolvableProfile.Static sp)) {
+                        out[0] = 0;
+                        return 1;
+                    }
+                    if (!sp.equals(ResolvableProfile.Static.EMPTY)) {
+                        staticProfile = sp;
+                    }
+                }
+            }
+            final ResolvableProfile.Static keptProfile = staticProfile;
+            hasAppearance = keptProfile != null;
+            kind = HostCallCodec.CLIENT_RENDER_STACK_SKULL;
+            SkullVisualKey vkey = new SkullVisualKey(item, keptProfile);
+            renderKey = CLIENT_RENDER_STACKS.intern(level, vkey, () -> {
+                ItemStack stack = new ItemStack(item);
+                if (keptProfile != null) {
+                    stack.set(DataComponents.PROFILE, keptProfile);
+                }
+                return stack;
+            }, reservedKey);
+        }
+        if (renderKey == 0L) {
+            out[0] = 0;
+            return 1;
+        }
+        return HostCallCodec.encodeClientRenderStack(
+            out, 0, outCap, kind, hasAppearance, stateId, itemHash, renderKey
+        );
+    }
+
+    /**
+     * Strips every non-visual component from one {@link PotDecorations} side, retaining only the
+     * {@link DataComponents#PROVIDES_POTTERY_PATTERN} read by {@code DecoratedPotRenderer}.
+     * Returns {@code null} for blank sides (empty, brick, removed pattern, or unbound holder).
+     */
+    private static SanitizedPotSide sanitizePotSide(Optional<ItemStackTemplate> side) {
+        if (side == null || side.isEmpty()) {
+            return null;
+        }
+        ItemStackTemplate tpl = side.get();
+        Holder<Item> sideHolder = tpl.item();
+        if (sideHolder == null || !sideHolder.isBound() || !sideHolder.areComponentsBound()) {
+            return null;
+        }
+        Item sideItem = sideHolder.value();
+        if (sideItem == null || sideItem == Items.AIR) {
+            return null;
+        }
+        Holder<DecoratedPotPattern> pattern = tpl.get(DataComponents.PROVIDES_POTTERY_PATTERN);
+        if (pattern == null || !pattern.isBound()) {
+            return null;
+        }
+        DecoratedPotPattern patVal = pattern.value();
+        if (patVal == null || patVal.assetId() == null) {
+            return null;
+        }
+        Holder<DecoratedPotPattern> proto = sideHolder.components().get(DataComponents.PROVIDES_POTTERY_PATTERN);
+        if (Objects.equals(proto, pattern)) {
+            return new SanitizedPotSide(
+                new ItemStackTemplate(sideHolder, 1, DataComponentPatch.EMPTY),
+                patVal.assetId()
+            );
+        }
+        Holder<Item> brickHolder = BuiltInRegistries.ITEM.wrapAsHolder(Items.BRICK);
+        if (!brickHolder.isBound() || !brickHolder.areComponentsBound()) {
+            return null;
+        }
+        DataComponentPatch onlyPattern = DataComponentPatch.builder()
+            .set(DataComponents.PROVIDES_POTTERY_PATTERN, pattern)
+            .build();
+        return new SanitizedPotSide(
+            new ItemStackTemplate(brickHolder, 1, onlyPattern),
+            patVal.assetId()
         );
     }
 

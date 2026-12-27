@@ -346,6 +346,7 @@ public final class Mc264WorldOpsTest {
         testClientClipPure();
         testBlockPropertiesPure();
         testClientPickInfoPure();
+        testClientBlockRenderStackPure();
         if (ranDigBoot) {
             testChunkBlockEntitiesBootstrapped();
             ContainerInUseBootstrapChecks.run();
@@ -359,6 +360,7 @@ public final class Mc264WorldOpsTest {
             ClientClipBootstrapChecks.run();
             BlockPropertiesBootstrapChecks.run();
             ClientPickInfoBootstrapChecks.run();
+            ClientBlockRenderStackBootstrapChecks.run();
             SignIsWaxedBootstrapChecks.run();
         }
 
@@ -1957,6 +1959,788 @@ public final class Mc264WorldOpsTest {
                 if (!rt.isShutdown()) rt.shutdown();
                 try {
                     java.nio.file.Files.deleteIfExists(tmp);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+            }
+        }
+    }
+
+    private static byte[] clientRenderStackReq(int x, int y, int z) {
+        byte[] req = new byte[com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_REQ_WIRE_BYTES];
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 0, x);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 4, y);
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 8, z);
+        return req;
+    }
+
+    private static void testClientBlockRenderStackPure() {
+        final int op = com.marrow.hostcore.HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK;
+        final int reqLen = com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_REQ_WIRE_BYTES;
+        final int respLen = com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_RESP_WIRE_BYTES;
+        checkEq(186, op, "crs: HC_CLIENT_BLOCK_RENDER_STACK == 186");
+        checkEq(12, reqLen, "crs: reqLen == 12");
+        checkEq(23, respLen, "crs: respLen == 23");
+        check(com.marrow.hostcore.HostCallCodec.isHostCallOp(op), "crs: in HostCallCodec range");
+
+        byte[] req = clientRenderStackReq(1, 64, 2);
+        byte[] out = new byte[respLen];
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientBlockRenderStack(null, null, reqLen, out, respLen), "crs: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientBlockRenderStack(null, req, reqLen, null, respLen), "crs: null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientBlockRenderStack(null, req, reqLen - 1, out, respLen), "crs: short inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientBlockRenderStack(null, new byte[reqLen + 1], reqLen + 1, out, respLen), "crs: long inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientBlockRenderStack(null, new byte[reqLen - 1], reqLen, out, respLen), "crs: short backing in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.hcClientBlockRenderStack(null, req, reqLen, out, respLen - 1), "crs: short outCap");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.hcClientBlockRenderStack(null, req, reqLen, new byte[respLen - 1], respLen), "crs: short backing out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.hcClientBlockRenderStack(null, req, reqLen, out, respLen), "crs: null ad direct");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.handleHostCall(null, op, req, reqLen, out, respLen), "crs: null ad dispatch");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.encodeClientBlockRenderStack(null, 0, 64, 0, null, out, respLen - 1), "crs: encode short cap");
+        out[0] = 1;
+        checkEq(1, Mc264BlockOps.encodeClientBlockRenderStack(null, 0, 64, 0, null, out, respLen), "crs: null level len");
+        checkEq(0, out[0], "crs: null level absent");
+
+        // Pure bounded LRU, dedup, generation-tag, world-swap, collision-skip, and wrap-around checks.
+        Mc264BlockOps.ClientRenderStackTable<String> tbl = new Mc264BlockOps.ClientRenderStackTable<>(3);
+        Object worldA = new Object();
+        Object worldB = new Object();
+        int[] builds = new int[1];
+        long kA = tbl.intern(worldA, "pot-a", () -> { builds[0]++; return "A"; }, null);
+        long kADup = tbl.intern(worldA, "pot-a", () -> { builds[0]++; return "A2"; }, null);
+        check(com.marrow.hostcore.HostCallCodec.isClientRenderStackKey(kA), "crs: kA tagged");
+        checkEq(kA, kADup, "crs: identical visualKey deduplicates");
+        checkEq(1, builds[0], "crs: dedup hit skips supplier");
+        long kB = tbl.intern(worldA, "pot-b", () -> "B", null);
+        long kC = tbl.intern(worldA, "pot-c", () -> "C", null);
+        check(kA != kB && kB != kC && kA != kC, "crs: distinct visualKeys get distinct handles");
+        // Touch kA via resolve so kB becomes LRU eldest.
+        check("A".equals(tbl.resolve(worldA, kA)), "crs: resolve kA");
+        long kD = tbl.intern(worldA, "pot-d", () -> "D", null);
+        checkEq(3, tbl.size(), "crs: bounded at maxEntries");
+        check(tbl.resolve(worldA, kB) == null, "crs: LRU evicted kB");
+        check("A".equals(tbl.resolve(worldA, kA)), "crs: touched kA retained");
+        check("C".equals(tbl.resolve(worldA, kC)), "crs: kC retained");
+        check("D".equals(tbl.resolve(worldA, kD)), "crs: kD retained");
+        // Re-interning evicted kB gets a fresh monotonic seq (never reuses kB).
+        long kB2 = tbl.intern(worldA, "pot-b", () -> "B2", null);
+        check(kB2 != kB && "B2".equals(tbl.resolve(worldA, kB2)), "crs: evicted seq not reused");
+        check(tbl.resolve(worldA, kB) == null, "crs: old kB stays dead");
+
+        // World swap without explicit clear invalidates worldA handles and bumps generation.
+        int genA = tbl.generation();
+        check(tbl.resolve(worldB, kB2) == null, "crs: cross-world resolve fails closed");
+        check(tbl.generation() != genA && tbl.size() == 0, "crs: cross-world resolve clears and bumps gen");
+        long kW2 = tbl.intern(worldB, "pot-a", () -> "A-w2", null);
+        check(kW2 != kA && "A-w2".equals(tbl.resolve(worldB, kW2)), "crs: new world gets new gen handle");
+        check(tbl.resolve(worldB, kA) == null, "crs: stale worldA handle rejected in worldB");
+
+        // Null level clears; explicit clear bumps generation.
+        checkEq(0L, tbl.intern(null, "pot-a", () -> "X", null), "crs: null level intern rejected");
+        checkEq(0, tbl.size(), "crs: null level clears table");
+        long kW3 = tbl.intern(worldB, "pot-a", () -> "A-w3", null);
+        tbl.clear();
+        check(tbl.resolve(worldB, kW3) == null, "crs: clear invalidates handle");
+
+        // Collision-skip predicate and all-reserved fail-closed.
+        int gNow = tbl.generation();
+        long skipMe = com.marrow.hostcore.HostCallCodec.packClientRenderStackKey(gNow, 1);
+        long kSkip = tbl.intern(worldA, "skip", () -> "S", k -> k == skipMe);
+        check(kSkip != 0L && kSkip != skipMe, "crs: skips reserved item hash");
+        checkEq(0L, tbl.intern(worldA, "blocked", () -> "NO", k -> true), "crs: all-reserved returns 0");
+
+        // Sequence exhaustion rolls generation (including 20-bit wrap 0xFFFFF -> 1) and clears prior entries.
+        int maxField = com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_KEY_FIELD_MASK;
+        tbl.clear();
+        tbl.setCountersForTest(maxField, maxField);
+        long kLast = tbl.intern(worldA, "last", () -> "L", null);
+        checkEq(com.marrow.hostcore.HostCallCodec.packClientRenderStackKey(maxField, maxField), kLast, "crs: max gen/seq");
+        long kWrap = tbl.intern(worldA, "wrap", () -> "W", null);
+        checkEq(1, tbl.generation(), "crs: gen wraps to 1 (never 0)");
+        checkEq(com.marrow.hostcore.HostCallCodec.packClientRenderStackKey(1, 1), kWrap, "crs: wrapped key");
+        check(tbl.resolve(worldA, kLast) == null, "crs: pre-wrap handle invalidated");
+        check("W".equals(tbl.resolve(worldA, kWrap)), "crs: post-wrap handle valid");
+
+        // 512-entry default cap.
+        Mc264BlockOps.ClientRenderStackTable<Integer> big =
+            new Mc264BlockOps.ClientRenderStackTable<>(com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_MAX_ENTRIES);
+        long firstBig = 0L;
+        for (int i = 0; i < 600; i++) {
+            final int v = i;
+            long k = big.intern(worldA, Integer.valueOf(i), () -> Integer.valueOf(v), null);
+            if (i == 0) firstBig = k;
+        }
+        checkEq(512, big.size(), "crs: 512 cap enforced");
+        check(big.resolve(worldA, firstBig) == null, "crs: earliest of 600 evicted");
+
+        // Bytecode audit: zero client refs, zero authlib refs, zero reflection, zero chunk loads,
+        // zero inventory/loot/note-block/NBT/profile-resolve/ComponentInternBridge calls.
+        for (String cls : new String[] {
+            "Mc264BlockOps.class",
+            "Mc264BlockOps$ClientRenderStackTable.class",
+            "Mc264BlockOps$PotVisualKey.class",
+            "Mc264BlockOps$SkullVisualKey.class",
+            "Mc264BlockOps$SanitizedPotSide.class",
+        }) {
+            try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream(cls)) {
+                check(is != null, "crs: readable " + cls);
+                java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+                for (java.lang.classfile.constantpool.PoolEntry pe : cm.constantPool()) {
+                    if (pe instanceof java.lang.classfile.constantpool.ClassEntry ce) {
+                        String in = ce.asInternalName();
+                        check(!in.startsWith("net/minecraft/client/"), "crs: no client ref in " + cls + ": " + in);
+                        check(!in.startsWith("com/mojang/authlib/"), "crs: no authlib ref in " + cls + ": " + in);
+                    }
+                }
+                if ("Mc264BlockOps.class".equals(cls)) {
+                    boolean dispatches = false;
+                    boolean callsGetChunkNow = false;
+                    boolean callsGetBe = false;
+                    boolean usesCheck = false;
+                    boolean callsGetDecorations = false;
+                    boolean callsGetOwnerProfile = false;
+                    for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                        if (mm.code().isEmpty()) continue;
+                        String mn = mm.methodName().stringValue();
+                        boolean inCrs = mn.equals("hcClientBlockRenderStack")
+                            || mn.equals("encodeClientBlockRenderStack")
+                            || mn.equals("sanitizePotSide")
+                            || mn.equals("resolveClientRenderStack")
+                            || mn.startsWith("lambda$encodeClientBlockRenderStack$");
+                        for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                String owner = inv.owner().asInternalName();
+                                String name = inv.name().stringValue();
+                                if (mn.equals("handleHostCall") && name.equals("hcClientBlockRenderStack")) {
+                                    dispatches = true;
+                                }
+                                if (inCrs) {
+                                    if (name.equals("getChunkNow")) callsGetChunkNow = true;
+                                    if (name.equals("getBlockEntity")) callsGetBe = true;
+                                    if (name.equals("getDecorations")) callsGetDecorations = true;
+                                    if (name.equals("getOwnerProfile")) callsGetOwnerProfile = true;
+                                    check(!owner.startsWith("java/lang/reflect/")
+                                        && !owner.startsWith("java/lang/invoke/MethodHandle")
+                                        && !(owner.equals("java/lang/Class") && name.equals("forName")),
+                                        "crs: zero reflection in " + mn + ": " + owner + "." + name);
+                                    check(!owner.equals("com/marrow/hostcore/ComponentInternBridge"),
+                                        "crs: isolated from ComponentInternBridge in " + mn);
+                                    check(!name.equals("getChunk") && !name.equals("getChunkAt")
+                                        && !name.equals("getTheItem") && !name.equals("getLootTable")
+                                        && !name.equals("getNoteBlockSound") && !name.equals("collectImplicitComponents")
+                                        && !name.equals("getUpdateTag") && !name.equals("saveAdditional")
+                                        && !name.equals("partialProfile") && !name.equals("resolveProfile")
+                                        && !name.equals("fetchByNameOrId"),
+                                        "crs: forbidden call in " + mn + ": " + owner + "." + name);
+                                }
+                            } else if (inCrs && ce instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+                                if (fi.owner().asInternalName().equals("net/minecraft/world/level/chunk/LevelChunk$EntityCreationType")
+                                    && fi.name().stringValue().equals("CHECK")) {
+                                    usesCheck = true;
+                                }
+                            }
+                        }
+                    }
+                    check(dispatches, "crs: handleHostCall dispatches hcClientBlockRenderStack");
+                    check(callsGetChunkNow, "crs: uses getChunkNow");
+                    check(callsGetBe && usesCheck, "crs: uses getBlockEntity(CHECK)");
+                    check(callsGetDecorations, "crs: reads getDecorations");
+                    check(callsGetOwnerProfile, "crs: reads getOwnerProfile");
+                }
+            } catch (java.io.IOException ioe) {
+                throw new AssertionError("[Mc264WorldOpsTest] failed reading " + cls, ioe);
+            }
+        }
+
+        // Verify Mc264HudPhases.replayItem routes through resolveItemStackForUiIcon.
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264HudPhases.class")) {
+            check(is != null, "crs: readable Mc264HudPhases.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean callsUiIcon = false;
+            boolean checksKey = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (!mm.methodName().stringValue().equals("replayItem") || mm.code().isEmpty()) continue;
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        if (inv.name().stringValue().equals("resolveItemStackForUiIcon")) callsUiIcon = true;
+                        if (inv.name().stringValue().equals("isClientRenderStackKey")) checksKey = true;
+                    }
+                }
+            }
+            check(callsUiIcon && checksKey, "crs: Mc264HudPhases.replayItem resolves UI render handles");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264HudPhases.class", ioe);
+        }
+
+        // Verify Mc264Adapter isolates resolveClientRenderStack to resolveItemStackForUiIcon and clears on lifecycle hooks.
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264Adapter.class")) {
+            check(is != null, "crs: readable Mc264Adapter.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            java.util.Set<String> clearCallers = new java.util.HashSet<>();
+            java.util.Set<String> resolveCallers = new java.util.HashSet<>();
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264BlockOps")) {
+                        if (inv.name().stringValue().equals("clearClientRenderStacks")) clearCallers.add(mn);
+                        if (inv.name().stringValue().equals("resolveClientRenderStack")) resolveCallers.add(mn);
+                    }
+                }
+            }
+            check(resolveCallers.equals(java.util.Set.of("resolveItemStackForUiIcon")),
+                "crs: only resolveItemStackForUiIcon calls resolveClientRenderStack, got " + resolveCallers);
+            for (String hook : new String[] {
+                "uninstall", "onHudDisconnected", "onClientDisconnect", "onClientClose", "onClientLevelChanged"
+            }) {
+                check(clearCallers.contains(hook), "crs: Mc264Adapter." + hook + " clears client render stacks");
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264Adapter.class", ioe);
+        }
+    }
+
+    private static final class ClientBlockRenderStackBootstrapChecks {
+        private ClientBlockRenderStackBootstrapChecks() {}
+
+        private record Decoded(int kind, boolean hasAppearance, int stateId, long itemHash, long renderKey) {}
+
+        private static final class StubChunk extends net.minecraft.world.level.chunk.LevelChunk {
+            Map<net.minecraft.core.BlockPos, BlockState> states;
+            Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.entity.BlockEntity> bes;
+            boolean empty;
+
+            StubChunk() {
+                super(null, null);
+            }
+
+            @Override public boolean isEmpty() { return empty; }
+
+            @Override
+            public BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return states.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            }
+
+            @Override
+            public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(
+                net.minecraft.core.BlockPos pos,
+                net.minecraft.world.level.chunk.LevelChunk.EntityCreationType type
+            ) {
+                check(type == net.minecraft.world.level.chunk.LevelChunk.EntityCreationType.CHECK,
+                    "crs: must use EntityCreationType.CHECK");
+                return bes.get(pos);
+            }
+        }
+
+        private static final class StubChunkCache extends net.minecraft.client.multiplayer.ClientChunkCache {
+            Map<Long, net.minecraft.world.level.chunk.LevelChunk> loaded;
+
+            StubChunkCache() {
+                super(null, 0);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkNow(int cx, int cz) {
+                return loaded.get(net.minecraft.world.level.ChunkPos.pack(cx, cz));
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunk(
+                int cx, int cz, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load
+            ) {
+                throw new AssertionError("crs: unexpected getChunk(" + cx + ", " + cz + ", load=" + load + ")");
+            }
+        }
+
+        private static final class StubClientLevel extends net.minecraft.client.multiplayer.ClientLevel {
+            StubChunkCache cache;
+            boolean clientSide;
+
+            StubClientLevel() {
+                super(null, null, null, null, 0, 0, null, 0);
+            }
+
+            @Override public net.minecraft.client.multiplayer.ClientChunkCache getChunkSource() { return cache; }
+            @Override public boolean isClientSide() { return clientSide; }
+            @Override public int getMinY() { return -64; }
+            @Override public int getHeight() { return 384; }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkAt(net.minecraft.core.BlockPos pos) {
+                throw new AssertionError("crs: unexpected getChunkAt(" + pos + ")");
+            }
+        }
+
+        private static Decoded callPresent(Mc264Adapter ad, int x, int y, int z, String label) {
+            byte[] req = clientRenderStackReq(x, y, z);
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_RESP_WIRE_BYTES];
+            int rc = Mc264BlockOps.handleHostCall(
+                ad, com.marrow.hostcore.HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK, req, req.length, out, out.length);
+            checkEq(out.length, rc, label + " rc");
+            checkEq(1, out[0] & 0xFF, label + " present");
+            int kind = out[1] & 0xFF;
+            int flags = out[2] & 0xFF;
+            checkEq(0, flags & ~com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE,
+                label + " reserved flags zero");
+            return new Decoded(
+                kind,
+                (flags & com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE) != 0,
+                com.marrow.hostcore.HostCallCodec.getLe32(out, 3),
+                com.marrow.hostcore.HostCallCodec.getLe64(out, 7),
+                com.marrow.hostcore.HostCallCodec.getLe64(out, 15)
+            );
+        }
+
+        private static void checkAbsent(Mc264Adapter ad, int x, int y, int z, String label) {
+            byte[] req = clientRenderStackReq(x, y, z);
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.CLIENT_RENDER_STACK_RESP_WIRE_BYTES];
+            out[0] = 1;
+            int rc = Mc264BlockOps.handleHostCall(
+                ad, com.marrow.hostcore.HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK, req, req.length, out, out.length);
+            checkEq(1, rc, label + " absent len");
+            checkEq(0, out[0] & 0xFF, label + " absent tag");
+        }
+
+        private static net.minecraft.world.item.component.ResolvableProfile parseStaticProfile(
+            String name, int[] uuid, String texVal, String texSig
+        ) {
+            CompoundTag tag = new CompoundTag();
+            tag.putString("name", name);
+            tag.put("id", new IntArrayTag(uuid));
+            ListTag props = new ListTag();
+            CompoundTag prop = new CompoundTag();
+            prop.putString("name", "textures");
+            prop.putString("value", texVal);
+            prop.putString("signature", texSig);
+            props.add(prop);
+            tag.put("properties", props);
+            net.minecraft.world.item.component.ResolvableProfile rp =
+                net.minecraft.world.item.component.ResolvableProfile.CODEC
+                    .parse(net.minecraft.nbt.NbtOps.INSTANCE, tag)
+                    .getOrThrow(msg -> new AssertionError("crs: profile parse failed: " + msg));
+            check(rp instanceof net.minecraft.world.item.component.ResolvableProfile.Static,
+                "crs: parsed profile is Static for " + name);
+            return rp;
+        }
+
+        private static void applyPotDecorations(
+            net.minecraft.world.level.block.entity.DecoratedPotBlockEntity pot,
+            net.minecraft.world.level.block.entity.PotDecorations dec,
+            CompoundTag secretCustomData
+        ) {
+            net.minecraft.core.component.DataComponentMap.Builder b =
+                net.minecraft.core.component.DataComponentMap.builder()
+                    .set(net.minecraft.core.component.DataComponents.POT_DECORATIONS, dec);
+            if (secretCustomData != null) {
+                b.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                    net.minecraft.world.item.component.CustomData.of(secretCustomData));
+                b.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("SecretPot"));
+            }
+            pot.applyComponents(b.build(), net.minecraft.core.component.DataComponentPatch.EMPTY);
+        }
+
+        private static void applySkullComponents(
+            net.minecraft.world.level.block.entity.SkullBlockEntity skull,
+            net.minecraft.world.item.component.ResolvableProfile profile,
+            boolean withPrivateExtras
+        ) {
+            net.minecraft.core.component.DataComponentMap.Builder b =
+                net.minecraft.core.component.DataComponentMap.builder();
+            if (profile != null) {
+                b.set(net.minecraft.core.component.DataComponents.PROFILE, profile);
+            }
+            if (withPrivateExtras) {
+                b.set(net.minecraft.core.component.DataComponents.NOTE_BLOCK_SOUND,
+                    Identifier.withDefaultNamespace("entity.creeper.primed"));
+                b.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("SecretHead"));
+                CompoundTag secret = new CompoundTag();
+                secret.putString("cmd", "say nope");
+                b.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                    net.minecraft.world.item.component.CustomData.of(secret));
+            }
+            skull.applyComponents(b.build(), net.minecraft.core.component.DataComponentPatch.EMPTY);
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] ClientBlockRenderStackBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            if (!Mc264BlockOps.areItemComponentsBound()) {
+                net.minecraft.core.HolderLookup.Provider worldLookup =
+                    net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+                net.minecraft.core.HolderLookup.Provider reloadable =
+                    net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(worldLookup);
+                for (net.minecraft.core.component.DataComponentInitializers.PendingComponents<?> p
+                    : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) {
+                    p.apply();
+                }
+            }
+
+            Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+            java.nio.file.Path tmpClient = java.nio.file.Files.createTempDirectory("marrow-wops-crs-c-");
+            java.nio.file.Path tmpDed = java.nio.file.Files.createTempDirectory("marrow-wops-crs-d-");
+            HostCoreRuntime clientRt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpClient, HostAbi.MC_26_4_1, true, false, false);
+            HostCoreRuntime dedRt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpDed, HostAbi.MC_26_4_1, true, false, true);
+            Mc264BlockOps.clearClientRenderStacks();
+            try {
+                Mc264Adapter clientAd = new Mc264Adapter(clientRt);
+                Mc264Adapter dedAd = new Mc264Adapter(dedRt);
+
+                StubChunk chunk00 = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+                chunk00.states = new HashMap<>();
+                chunk00.bes = new HashMap<>();
+                StubChunk chunkNeg = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+                chunkNeg.states = new HashMap<>();
+                chunkNeg.bes = new HashMap<>();
+                StubChunk emptyChunk = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+                emptyChunk.states = new HashMap<>();
+                emptyChunk.bes = new HashMap<>();
+                emptyChunk.empty = true;
+
+                StubChunkCache cache = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunkCache.class);
+                cache.loaded = new HashMap<>();
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(0, 0), chunk00);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(-1, -1), chunkNeg);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(0, 2), emptyChunk);
+
+                StubClientLevel level1 = ContainerInUseBootstrapChecks.alloc(unsafe, StubClientLevel.class);
+                level1.cache = cache;
+                level1.clientSide = true;
+                StubClientLevel level2 = ContainerInUseBootstrapChecks.alloc(unsafe, StubClientLevel.class);
+                level2.cache = cache;
+                level2.clientSide = true;
+
+                final net.minecraft.world.level.Level[] activeLevel = { level1 };
+                final boolean[] onClientThread = { true };
+                Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
+                    @Override public net.minecraft.world.level.Level levelForDim(int dim) { return activeLevel[0]; }
+                    @Override public net.minecraft.world.entity.player.Player localPlayer() { return null; }
+                    @Override public boolean isClientThread() { return onClientThread[0]; }
+                    @Override public net.minecraft.world.level.Level clientLevel() { return activeLevel[0]; }
+                });
+
+                BlockState potState = Blocks.DECORATED_POT.defaultBlockState();
+                int potStateId = Block.getId(potState);
+                long potHash = Xxh64.hash("minecraft:decorated_pot");
+                var DC = net.minecraft.core.component.DataComponents.class;
+                check(DC != null, "crs: DataComponents loaded");
+
+                // 1. Two decorated pots with identical state_id and different sherds.
+                var pAngler = new net.minecraft.core.BlockPos(1, 64, 1);
+                var beAngler = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(pAngler, potState);
+                var anglerTpl = new net.minecraft.world.item.ItemStackTemplate(net.minecraft.world.item.Items.ANGLER_POTTERY_SHERD);
+                applyPotDecorations(beAngler, new net.minecraft.world.level.block.entity.PotDecorations(
+                    java.util.Optional.empty(), java.util.Optional.empty(),
+                    java.util.Optional.empty(), java.util.Optional.of(anglerTpl)), null);
+                chunk00.states.put(pAngler, potState);
+                chunk00.bes.put(pAngler, beAngler);
+
+                var pArcher = new net.minecraft.core.BlockPos(2, 64, 1);
+                var beArcher = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(pArcher, potState);
+                var archerTpl = new net.minecraft.world.item.ItemStackTemplate(net.minecraft.world.item.Items.ARCHER_POTTERY_SHERD);
+                applyPotDecorations(beArcher, new net.minecraft.world.level.block.entity.PotDecorations(
+                    java.util.Optional.empty(), java.util.Optional.empty(),
+                    java.util.Optional.empty(), java.util.Optional.of(archerTpl)), null);
+                chunk00.states.put(pArcher, potState);
+                chunk00.bes.put(pArcher, beArcher);
+
+                // 2. Dirty pot: stored diamond, loot table, CUSTOM_DATA, CUSTOM_NAME, and dirty sherd (count=3 + CUSTOM_DATA).
+                var pDirty = new net.minecraft.core.BlockPos(3, 64, 1);
+                var beDirty = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(pDirty, potState);
+                CompoundTag secret = new CompoundTag();
+                secret.putString("secret", "top-secret");
+                var dirtyPatch = net.minecraft.core.component.DataComponentPatch.builder()
+                    .set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                        net.minecraft.world.item.component.CustomData.of(secret))
+                    .set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                        net.minecraft.network.chat.Component.literal("DirtySherd"))
+                    .build();
+                var dirtySherd = new net.minecraft.world.item.ItemStackTemplate(
+                    BuiltInRegistries.ITEM.wrapAsHolder(net.minecraft.world.item.Items.BLADE_POTTERY_SHERD),
+                    3, dirtyPatch);
+                applyPotDecorations(beDirty, new net.minecraft.world.level.block.entity.PotDecorations(
+                    java.util.Optional.of(dirtySherd), java.util.Optional.empty(),
+                    java.util.Optional.empty(), java.util.Optional.empty()), secret);
+                beDirty.setTheItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 12));
+                beDirty.setLootTable(net.minecraft.resources.ResourceKey.create(
+                    Registries.LOOT_TABLE, Identifier.withDefaultNamespace("chests/simple_dungeon")), 12345L);
+                chunk00.states.put(pDirty, potState);
+                chunk00.bes.put(pDirty, beDirty);
+
+                // 3. Custom PROVIDES_POTTERY_PATTERN patched onto a STICK with CUSTOM_DATA -> stripped to BRICK + pattern, dedups with angler!
+                var pCustom = new net.minecraft.core.BlockPos(4, 64, 1);
+                var beCustom = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(pCustom, potState);
+                Holder<net.minecraft.world.level.block.entity.DecoratedPotPattern> anglerPat =
+                    anglerTpl.get(net.minecraft.core.component.DataComponents.PROVIDES_POTTERY_PATTERN);
+                check(anglerPat != null && anglerPat.isBound(), "crs: angler sherd has bound PROVIDES_POTTERY_PATTERN");
+                var stickPatch = net.minecraft.core.component.DataComponentPatch.builder()
+                    .set(net.minecraft.core.component.DataComponents.PROVIDES_POTTERY_PATTERN, anglerPat)
+                    .set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                        net.minecraft.world.item.component.CustomData.of(secret))
+                    .build();
+                var customStick = new net.minecraft.world.item.ItemStackTemplate(net.minecraft.world.item.Items.STICK, stickPatch);
+                applyPotDecorations(beCustom, new net.minecraft.world.level.block.entity.PotDecorations(
+                    java.util.Optional.empty(), java.util.Optional.empty(),
+                    java.util.Optional.empty(), java.util.Optional.of(customStick)), null);
+                chunk00.states.put(pCustom, potState);
+                chunk00.bes.put(pCustom, beCustom);
+
+                // 4. Plain pots: EMPTY, all-brick, and sherd with !provides_pottery_pattern removed -> all dedup!
+                var pEmpty = new net.minecraft.core.BlockPos(5, 64, 1);
+                var beEmpty = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(pEmpty, potState);
+                chunk00.states.put(pEmpty, potState);
+                chunk00.bes.put(pEmpty, beEmpty);
+
+                var pBrick = new net.minecraft.core.BlockPos(6, 64, 1);
+                var beBrick = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(pBrick, potState);
+                var brickTpl = new net.minecraft.world.item.ItemStackTemplate(net.minecraft.world.item.Items.BRICK, dirtyPatch);
+                applyPotDecorations(beBrick, new net.minecraft.world.level.block.entity.PotDecorations(
+                    java.util.Optional.of(brickTpl), java.util.Optional.of(brickTpl),
+                    java.util.Optional.of(brickTpl), java.util.Optional.of(brickTpl)), null);
+                chunk00.states.put(pBrick, potState);
+                chunk00.bes.put(pBrick, beBrick);
+
+                var pRemovedPat = new net.minecraft.core.BlockPos(7, 64, 1);
+                var beRemovedPat = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(pRemovedPat, potState);
+                var remPatch = net.minecraft.core.component.DataComponentPatch.builder()
+                    .remove(net.minecraft.core.component.DataComponents.PROVIDES_POTTERY_PATTERN)
+                    .build();
+                applyPotDecorations(beRemovedPat, new net.minecraft.world.level.block.entity.PotDecorations(
+                    java.util.Optional.of(new net.minecraft.world.item.ItemStackTemplate(
+                        net.minecraft.world.item.Items.ANGLER_POTTERY_SHERD, remPatch)),
+                    java.util.Optional.empty(), java.util.Optional.empty(), java.util.Optional.empty()), null);
+                chunk00.states.put(pRemovedPat, potState);
+                chunk00.bes.put(pRemovedPat, beRemovedPat);
+
+                // Query custom stick FIRST so we also verify its sanitized carrier is BRICK without CUSTOM_DATA.
+                Decoded dCustom = callPresent(clientAd, 4, 64, 1, "crs: custom pot");
+                net.minecraft.world.item.ItemStack sCustom = Mc264BlockOps.resolveClientRenderStack(level1, dCustom.renderKey());
+                var decCustom = sCustom.get(net.minecraft.core.component.DataComponents.POT_DECORATIONS);
+                check(decCustom != null && decCustom.front().isPresent(), "crs: custom pot has front");
+                check(decCustom.front().get().item().value() == net.minecraft.world.item.Items.BRICK,
+                    "crs: custom pattern carrier normalized to BRICK");
+                checkEq(1, decCustom.front().get().components().size(), "crs: custom carrier keeps only pattern");
+                check(decCustom.front().get().get(net.minecraft.core.component.DataComponents.CUSTOM_DATA) == null,
+                    "crs: custom carrier strips CUSTOM_DATA");
+
+                Decoded dAngler = callPresent(clientAd, 1, 64, 1, "crs: angler pot");
+                Decoded dArcher = callPresent(clientAd, 2, 64, 1, "crs: archer pot");
+                Decoded dDirty = callPresent(clientAd, 3, 64, 1, "crs: dirty pot");
+                Decoded dEmpty = callPresent(clientAd, 5, 64, 1, "crs: empty pot");
+                Decoded dBrick = callPresent(clientAd, 6, 64, 1, "crs: brick pot");
+                Decoded dRem = callPresent(clientAd, 7, 64, 1, "crs: removed-pattern pot");
+
+                checkEq(potStateId, dAngler.stateId(), "crs: angler stateId");
+                checkEq(potStateId, dArcher.stateId(), "crs: archer stateId");
+                checkEq(potHash, dAngler.itemHash(), "crs: angler itemHash");
+                checkEq(potHash, dArcher.itemHash(), "crs: archer itemHash");
+                check(dAngler.kind() == 1 && dAngler.hasAppearance() && dArcher.hasAppearance(), "crs: pot kind/flag");
+                check(dAngler.renderKey() != dArcher.renderKey(), "crs: distinct sherds -> distinct renderKey");
+                checkEq(dCustom.renderKey(), dAngler.renderKey(), "crs: matching pattern assetId dedups");
+                check(!dEmpty.hasAppearance() && !dBrick.hasAppearance() && !dRem.hasAppearance(), "crs: plain pots no appearance");
+                checkEq(dEmpty.renderKey(), dBrick.renderKey(), "crs: empty and all-brick dedup");
+                checkEq(dEmpty.renderKey(), dRem.renderKey(), "crs: removed-pattern dedups with empty");
+                check(dEmpty.renderKey() != dAngler.renderKey(), "crs: plain distinct from sherd pot");
+
+                net.minecraft.world.item.ItemStack sDirty = Mc264BlockOps.resolveClientRenderStack(level1, dDirty.renderKey());
+                checkEq(1, sDirty.getComponentsPatch().size(), "crs: dirty pot patch has ONLY POT_DECORATIONS");
+                check(sDirty.get(net.minecraft.core.component.DataComponents.CONTAINER_LOOT) == null, "crs: no CONTAINER_LOOT");
+                check(sDirty.get(net.minecraft.core.component.DataComponents.BLOCK_ENTITY_DATA) == null, "crs: no BLOCK_ENTITY_DATA");
+                check(sDirty.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA) == null, "crs: no CUSTOM_DATA");
+                check(sDirty.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME) == null, "crs: no CUSTOM_NAME");
+                var dirtyCont = sDirty.get(net.minecraft.core.component.DataComponents.CONTAINER);
+                check(dirtyCont == null || dirtyCont == net.minecraft.world.item.component.ItemContainerContents.EMPTY,
+                    "crs: no stored diamond in CONTAINER");
+                var decDirty = sDirty.get(net.minecraft.core.component.DataComponents.POT_DECORATIONS);
+                check(decDirty != null && decDirty.back().isPresent(), "crs: dirty pot keeps back sherd");
+                check(decDirty.back().get().item().value() == net.minecraft.world.item.Items.BLADE_POTTERY_SHERD,
+                    "crs: dirty pot keeps BLADE_POTTERY_SHERD");
+                checkEq(1, decDirty.back().get().count(), "crs: dirty sherd count reset to 1");
+                check(decDirty.back().get().components().isEmpty(), "crs: dirty sherd components stripped");
+                check(Mc264BlockOps.resolveClientRenderStack(level1, dEmpty.renderKey()).getComponentsPatch().isEmpty(),
+                    "crs: plain pot has empty component patch");
+
+                // Defensive copy check.
+                sDirty.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("Mutated"));
+                check(Mc264BlockOps.resolveClientRenderStack(level1, dDirty.renderKey())
+                    .get(net.minecraft.core.component.DataComponents.CUSTOM_NAME) == null,
+                    "crs: resolve returns defensive copy");
+
+                // 5. Player heads (Static, wall dedup, plain, Static.EMPTY, Dynamic rejected) + skeleton skull.
+                BlockState headState = Blocks.PLAYER_HEAD.defaultBlockState();
+                BlockState wallHeadState = Blocks.PLAYER_WALL_HEAD.defaultBlockState();
+                long headHash = Xxh64.hash("minecraft:player_head");
+                var profA = parseStaticProfile("Alice", new int[] { 1, 2, 3, 4 }, "dGV4QQ==", "c2lnQQ==");
+                var profB = parseStaticProfile("Bob", new int[] { 5, 6, 7, 8 }, "dGV4Qg==", "c2lnQg==");
+                var profDyn = net.minecraft.world.item.component.ResolvableProfile.createUnresolved("Notch");
+
+                var pHeadA = new net.minecraft.core.BlockPos(1, 64, 2);
+                var beHeadA = new net.minecraft.world.level.block.entity.SkullBlockEntity(pHeadA, headState);
+                applySkullComponents(beHeadA, profA, true);
+                chunk00.states.put(pHeadA, headState);
+                chunk00.bes.put(pHeadA, beHeadA);
+
+                var pHeadB = new net.minecraft.core.BlockPos(2, 64, 2);
+                var beHeadB = new net.minecraft.world.level.block.entity.SkullBlockEntity(pHeadB, headState);
+                applySkullComponents(beHeadB, profB, false);
+                chunk00.states.put(pHeadB, headState);
+                chunk00.bes.put(pHeadB, beHeadB);
+
+                var pWallA = new net.minecraft.core.BlockPos(3, 64, 2);
+                var beWallA = new net.minecraft.world.level.block.entity.SkullBlockEntity(pWallA, wallHeadState);
+                applySkullComponents(beWallA, profA, false);
+                chunk00.states.put(pWallA, wallHeadState);
+                chunk00.bes.put(pWallA, beWallA);
+
+                var pHeadNull = new net.minecraft.core.BlockPos(4, 64, 2);
+                var beHeadNull = new net.minecraft.world.level.block.entity.SkullBlockEntity(pHeadNull, headState);
+                chunk00.states.put(pHeadNull, headState);
+                chunk00.bes.put(pHeadNull, beHeadNull);
+
+                var pHeadEmpty = new net.minecraft.core.BlockPos(5, 64, 2);
+                var beHeadEmpty = new net.minecraft.world.level.block.entity.SkullBlockEntity(pHeadEmpty, headState);
+                applySkullComponents(beHeadEmpty, net.minecraft.world.item.component.ResolvableProfile.Static.EMPTY, true);
+                chunk00.states.put(pHeadEmpty, headState);
+                chunk00.bes.put(pHeadEmpty, beHeadEmpty);
+
+                var pHeadDyn = new net.minecraft.core.BlockPos(6, 64, 2);
+                var beHeadDyn = new net.minecraft.world.level.block.entity.SkullBlockEntity(pHeadDyn, headState);
+                applySkullComponents(beHeadDyn, profDyn, false);
+                chunk00.states.put(pHeadDyn, headState);
+                chunk00.bes.put(pHeadDyn, beHeadDyn);
+
+                BlockState skelState = Blocks.SKELETON_WALL_SKULL.defaultBlockState();
+                var pSkel = new net.minecraft.core.BlockPos(-3, 64, -5);
+                var beSkel = new net.minecraft.world.level.block.entity.SkullBlockEntity(pSkel, skelState);
+                applySkullComponents(beSkel, profA, true);
+                chunkNeg.states.put(pSkel, skelState);
+                chunkNeg.bes.put(pSkel, beSkel);
+
+                Decoded dHeadA = callPresent(clientAd, 1, 64, 2, "crs: head A");
+                Decoded dHeadB = callPresent(clientAd, 2, 64, 2, "crs: head B");
+                Decoded dWallA = callPresent(clientAd, 3, 64, 2, "crs: wall head A");
+                Decoded dHeadNull = callPresent(clientAd, 4, 64, 2, "crs: head null");
+                Decoded dHeadEmpty = callPresent(clientAd, 5, 64, 2, "crs: head empty");
+                Decoded dSkel = callPresent(clientAd, -3, 64, -5, "crs: neg-chunk skeleton wall skull");
+                checkAbsent(clientAd, 6, 64, 2, "crs: dynamic profile rejected (no network lookup)");
+
+                checkEq(dHeadA.stateId(), dHeadB.stateId(), "crs: equal head stateId");
+                checkEq(headHash, dHeadA.itemHash(), "crs: head A itemHash");
+                checkEq(headHash, dWallA.itemHash(), "crs: wall head itemHash is player_head");
+                check(dHeadA.kind() == 2 && dHeadA.hasAppearance() && dHeadB.hasAppearance(), "crs: head kind/flag");
+                check(dHeadA.renderKey() != dHeadB.renderKey(), "crs: distinct static skins -> distinct renderKey");
+                checkEq(dHeadA.renderKey(), dWallA.renderKey(), "crs: floor and wall head dedup");
+                check(!dHeadNull.hasAppearance() && dHeadNull.renderKey() == dHeadEmpty.renderKey(),
+                    "crs: null and Static.EMPTY dedup as plain head");
+                check(dHeadNull.renderKey() != dHeadA.renderKey(), "crs: plain head distinct from skinned");
+
+                net.minecraft.world.item.ItemStack sHeadA = Mc264BlockOps.resolveClientRenderStack(level1, dHeadA.renderKey());
+                checkEq(1, sHeadA.getComponentsPatch().size(), "crs: head A patch has ONLY PROFILE");
+                check(profA.equals(sHeadA.get(net.minecraft.core.component.DataComponents.PROFILE)), "crs: head A keeps PROFILE");
+                check(sHeadA.get(net.minecraft.core.component.DataComponents.NOTE_BLOCK_SOUND) == null, "crs: no NOTE_BLOCK_SOUND");
+                check(sHeadA.get(net.minecraft.core.component.DataComponents.CUSTOM_NAME) == null, "crs: no CUSTOM_NAME on head");
+                check(sHeadA.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA) == null, "crs: no CUSTOM_DATA on head");
+                check(sHeadA.get(net.minecraft.core.component.DataComponents.BLOCK_ENTITY_DATA) == null, "crs: no BLOCK_ENTITY_DATA on head");
+
+                checkEq(Xxh64.hash("minecraft:skeleton_skull"), dSkel.itemHash(), "crs: skeleton wall skull itemHash");
+                check(dSkel.kind() == 2 && !dSkel.hasAppearance(), "crs: skeleton skull has no profile appearance");
+                net.minecraft.world.item.ItemStack sSkel = Mc264BlockOps.resolveClientRenderStack(level1, dSkel.renderKey());
+                check(sSkel.getComponentsPatch().isEmpty(), "crs: non-player skull strips PROFILE and extras");
+
+                // 6. Strict isolation from ComponentInternBridge, resolveItemStackForIcon, and drop/write paths.
+                checkEq(0, clientRt.componentBridge().size(), "crs: never interned into ComponentInternBridge");
+                check(clientAd.resolveItemByHash(dHeadA.renderKey()) == null, "crs: not in itemByHash");
+                check(clientAd.resolveItemStackForIcon(dHeadA.renderKey()).isEmpty(), "crs: not resolved by resolveItemStackForIcon");
+                check(clientAd.resolveStackTemplateForDrop(dHeadA.renderKey(), 0, "CRS_TEST").isEmpty(),
+                    "crs: rejected by resolveStackTemplateForDrop");
+                check(dedAd.resolveItemStackForUiIcon(dHeadA.renderKey()).isEmpty(), "crs: dedicated server rejects UI icon");
+
+                // 7. Unsupported, missing BE, removed BE, mismatched BE, unloaded/empty chunk, OOB, side/thread gates.
+                chunk00.states.put(new net.minecraft.core.BlockPos(1, 64, 3), Blocks.STONE.defaultBlockState());
+                chunk00.states.put(new net.minecraft.core.BlockPos(2, 64, 3), Blocks.CHEST.defaultBlockState());
+                chunk00.states.put(new net.minecraft.core.BlockPos(3, 64, 3), potState); // missing BE
+                var pRemBe = new net.minecraft.core.BlockPos(4, 64, 3);
+                var beRem = new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(pRemBe, potState);
+                beRem.setRemoved();
+                chunk00.states.put(pRemBe, potState);
+                chunk00.bes.put(pRemBe, beRem);
+                var pMismatch = new net.minecraft.core.BlockPos(5, 64, 3);
+                chunk00.states.put(pMismatch, potState);
+                chunk00.bes.put(pMismatch, new net.minecraft.world.level.block.entity.SkullBlockEntity(pMismatch, headState));
+
+                checkAbsent(clientAd, 0, 64, 0, "crs: air");
+                checkAbsent(clientAd, 1, 64, 3, "crs: stone");
+                checkAbsent(clientAd, 2, 64, 3, "crs: chest");
+                checkAbsent(clientAd, 3, 64, 3, "crs: missing BE");
+                checkAbsent(clientAd, 4, 64, 3, "crs: removed BE");
+                checkAbsent(clientAd, 5, 64, 3, "crs: mismatched BE");
+                checkAbsent(clientAd, 1, 64, 20, "crs: unloaded chunk (0,1)");
+                checkAbsent(clientAd, 1, 64, 35, "crs: empty chunk (0,2)");
+                checkAbsent(clientAd, 1, -65, 1, "crs: below minY");
+                checkAbsent(clientAd, 1, 320, 1, "crs: above maxY");
+                checkAbsent(clientAd, 30_000_000, 64, 1, "crs: oob +x");
+                checkAbsent(clientAd, 1, 64, -30_000_001, "crs: oob -z");
+                checkAbsent(dedAd, 1, 64, 1, "crs: dedicated server");
+
+                onClientThread[0] = false;
+                checkAbsent(clientAd, 1, 64, 1, "crs: off-thread");
+                onClientThread[0] = true;
+
+                level1.clientSide = false;
+                checkAbsent(clientAd, 1, 64, 1, "crs: non-client level");
+                check(Mc264BlockOps.resolveClientRenderStack(level1, dHeadA.renderKey()).isEmpty(),
+                    "crs: resolve rejects non-client level");
+                level1.clientSide = true;
+
+                activeLevel[0] = null;
+                checkAbsent(clientAd, 1, 64, 1, "crs: null clientLevel");
+
+                // 8. World swap invalidates prior handles; explicit clear bumps generation.
+                activeLevel[0] = level2;
+                check(Mc264BlockOps.resolveClientRenderStack(level2, dHeadA.renderKey()).isEmpty(),
+                    "crs: level1 handle invalid in level2");
+                Decoded dHeadA2 = callPresent(clientAd, 1, 64, 2, "crs: head A in level2");
+                check(dHeadA2.renderKey() != dHeadA.renderKey(), "crs: level2 gets new generation handle");
+                check(!Mc264BlockOps.resolveClientRenderStack(level2, dHeadA2.renderKey()).isEmpty(),
+                    "crs: level2 handle resolves");
+                Mc264BlockOps.clearClientRenderStacks();
+                check(Mc264BlockOps.resolveClientRenderStack(level2, dHeadA2.renderKey()).isEmpty(),
+                    "crs: clearClientRenderStacks invalidates handle");
+                Decoded dHeadA3 = callPresent(clientAd, 1, 64, 2, "crs: head A after clear");
+                check(dHeadA3.renderKey() != dHeadA2.renderKey(), "crs: post-clear handle has new generation");
+            } finally {
+                Mc264BlockOps.setClientLookup(null);
+                Mc264BlockOps.clearClientRenderStacks();
+                clientRt.shutdown();
+                dedRt.shutdown();
+                try {
+                    java.nio.file.Files.deleteIfExists(tmpClient);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+                try {
+                    java.nio.file.Files.deleteIfExists(tmpDed);
                 } catch (java.io.IOException ignored) {
                     // Best-effort temp directory cleanup.
                 }

@@ -22,7 +22,7 @@ public final class HostCallCodec {
     // Enforced across Java and Blood by SyncOpRegistryTest; keep ranges strictly disjoint:
     //   1..49    PlayerOpsCodec     (1..2 player ops, 3..6 XP orb/entity data, 7..12 entity inspect, 13..19 bee/nav/anger, 20..30 world/SNBT/item/shape/menu/container/team ops, 31 open menu, 32 spawn entity NBT, 33 player set game mode, 34 entity eye height, 35 player use block, 36 player respawn, 37 villager info, 38 villager restock, 39 entity effects ex, 40 entity drop timer, 41 entity block state, 42 zombie villager converting, 43 zombie villager conversion ticks, 44 entity pose info, 45 copper golem weather state, 46 copper golem is waxed, 47 mannequin description; 48..49 reserved)
     //   50..99   PublishedSlotTable (50..54 published container slots; 55..99 reserved)
-    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info; 186..199 reserved)
+    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info, 186 client block render stack; 187..199 reserved)
     //   200..299 DebugScreenCodec   (200..210 client-only F3 debug screen & options, 211..212 clipboard, 213..214 chat input; 215..299 reserved)
     //   300..399 WearablesCodec     (300..304 client wearables/mount, 305..314 attrs/traits/equip/trigger/dispense/trait-scalar, 315 client held-item tint, 316 attr base value; 317..399 reserved)
     //   400..499 ClientVfxCodec     (400..409 client particles/filter/tint/events/weather/wind, 410..413 heightmap/climate/visual/item-attr, 414..418 client world-block/block-scene, 419 client particle wind field, 420 client weather lean, 421 block tint batch, 422 world entity draw, 423 entity glow overrides, 424 client entity events, 425 client sound events, 426 entity age ticks, 427 entity hidden overrides, 428 sky override; 429..499 reserved)
@@ -526,6 +526,107 @@ public final class HostCallCodec {
         putLe64(dst, off + 63, Double.doubleToRawLongBits(vy == 0.0d ? 0.0d : vy));
         putLe64(dst, off + 71, Double.doubleToRawLongBits(vz == 0.0d ? 0.0d : vz));
         return CLIENT_PICK_INFO_RESP_WIRE_BYTES;
+    }
+
+    /**
+     * Client-only, read-only: return the picked-stack item identity and an opaque, world-scoped
+     * UI render handle for a loaded {@code DecoratedPotBlockEntity} or {@code SkullBlockEntity}
+     * at {@code (x, y, z)} in the active {@code ClientLevel}, keeping strictly visual rendering
+     * components with zero chunk loads, zero server queries, zero reflection, and zero
+     * {@code ProfileResolver} network lookups ({@code 12 B -> 1 B | 23 B}).
+     */
+    public static final int HC_CLIENT_BLOCK_RENDER_STACK = 186;
+    /** Exact request byte length for {@link #HC_CLIENT_BLOCK_RENDER_STACK} ({@code x, y, z: i32} LE). */
+    public static final int CLIENT_RENDER_STACK_REQ_WIRE_BYTES = 12;
+    /**
+     * Exact present response byte length for {@link #HC_CLIENT_BLOCK_RENDER_STACK}
+     * ({@code present: u8 = 1, kind: u8, flags: u8, state_id: u32, item_hash: u64,
+     * render_key: u64} LE).
+     */
+    public static final int CLIENT_RENDER_STACK_RESP_WIRE_BYTES = 23;
+    /** {@link #HC_CLIENT_BLOCK_RENDER_STACK} kind: {@code DecoratedPotBlock} / {@code DecoratedPotBlockEntity}. */
+    public static final int CLIENT_RENDER_STACK_DECORATED_POT = 1;
+    /** {@link #HC_CLIENT_BLOCK_RENDER_STACK} kind: {@code AbstractSkullBlock} / {@code SkullBlockEntity}. */
+    public static final int CLIENT_RENDER_STACK_SKULL = 2;
+    /** {@link #HC_CLIENT_BLOCK_RENDER_STACK} response flag bit 0: non-default visible component attached. */
+    public static final int CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE = 1 << 0;
+    /** Upper 24-bit mask selecting the opaque {@code ClientRenderStack.render_key} tag. */
+    public static final long CLIENT_RENDER_STACK_KEY_TAG_MASK = 0xFFFF_FF00_0000_0000L;
+    /**
+     * Upper 24-bit tag for opaque {@code ClientRenderStack.render_key} handles. Top nibble is
+     * {@code 0xF} (outside {@code ResourceKind} {@code 0..7}) so handles are never parsed as
+     * {@code ResourceKey}s or routed through {@link ComponentInternBridge}.
+     */
+    public static final long CLIENT_RENDER_STACK_KEY_TAG = 0xF04D_5200_0000_0000L;
+    /** Bit shift of the 20-bit world generation inside {@code ClientRenderStack.render_key}. */
+    public static final int CLIENT_RENDER_STACK_KEY_GEN_SHIFT = 20;
+    /** 20-bit mask (and maximum non-zero value) for {@code render_key} generation and sequence fields. */
+    public static final int CLIENT_RENDER_STACK_KEY_FIELD_MASK = 0x000F_FFFF;
+    /** Maximum live deduplicated client render-stack handles retained per world (LRU-evicted). */
+    public static final int CLIENT_RENDER_STACK_MAX_ENTRIES = 512;
+    /** Exclusive horizontal world-bound magnitude for {@link #HC_CLIENT_BLOCK_RENDER_STACK} ({@code [-30_000_000, 30_000_000)}). */
+    public static final int CLIENT_RENDER_STACK_MAX_HORIZ_COORD = 30_000_000;
+    /** Inclusive vertical magnitude bound for {@link #HC_CLIENT_BLOCK_RENDER_STACK} ({@code [-20_000_000, 20_000_000]}). */
+    public static final int CLIENT_RENDER_STACK_MAX_ABS_Y = 20_000_000;
+
+    /** Returns {@code true} when {@code key} carries the opaque client render-stack tag and non-zero generation and sequence. */
+    public static boolean isClientRenderStackKey(long key) {
+        return (key & CLIENT_RENDER_STACK_KEY_TAG_MASK) == CLIENT_RENDER_STACK_KEY_TAG
+            && ((key >>> CLIENT_RENDER_STACK_KEY_GEN_SHIFT) & CLIENT_RENDER_STACK_KEY_FIELD_MASK) != 0L
+            && (key & CLIENT_RENDER_STACK_KEY_FIELD_MASK) != 0L;
+    }
+
+    /** Packs a validated 20-bit {@code generation} and {@code seq} into an opaque client render-stack key. */
+    public static long packClientRenderStackKey(int generation, int seq) {
+        if (generation <= 0 || generation > CLIENT_RENDER_STACK_KEY_FIELD_MASK
+            || seq <= 0 || seq > CLIENT_RENDER_STACK_KEY_FIELD_MASK) {
+            return 0L;
+        }
+        return CLIENT_RENDER_STACK_KEY_TAG
+            | ((long) generation << CLIENT_RENDER_STACK_KEY_GEN_SHIFT)
+            | (long) seq;
+    }
+
+    /** Returns {@code true} when {@code kind} is a valid {@link #HC_CLIENT_BLOCK_RENDER_STACK} kind. */
+    public static boolean isValidClientRenderStackKind(int kind) {
+        return kind == CLIENT_RENDER_STACK_DECORATED_POT || kind == CLIENT_RENDER_STACK_SKULL;
+    }
+
+    /** Returns {@code true} when {@code (x, y, z)} lies inside {@link #HC_CLIENT_BLOCK_RENDER_STACK} coordinate bounds. */
+    public static boolean isValidClientRenderStackPos(int x, int y, int z) {
+        return x >= -CLIENT_RENDER_STACK_MAX_HORIZ_COORD && x < CLIENT_RENDER_STACK_MAX_HORIZ_COORD
+            && z >= -CLIENT_RENDER_STACK_MAX_HORIZ_COORD && z < CLIENT_RENDER_STACK_MAX_HORIZ_COORD
+            && y >= -CLIENT_RENDER_STACK_MAX_ABS_Y && y <= CLIENT_RENDER_STACK_MAX_ABS_Y;
+    }
+
+    /**
+     * Encodes a present 23-byte {@link #HC_CLIENT_BLOCK_RENDER_STACK} response into
+     * {@code dst[off..off+cap)}. Rejects invalid {@code kind}, non-positive {@code stateId},
+     * zero {@code itemHash}, or invalid {@code renderKey} with {@link #HC_ERR_BAD_ARG}.
+     */
+    public static int encodeClientRenderStack(
+        byte[] dst, int off, int cap,
+        int kind, boolean hasAppearance, int stateId, long itemHash, long renderKey
+    ) {
+        if (dst == null || off < 0 || cap < 0 || off > dst.length - cap) {
+            return HC_ERR_BAD_ARG;
+        }
+        if (cap < CLIENT_RENDER_STACK_RESP_WIRE_BYTES) {
+            return HC_ERR_TOO_SMALL;
+        }
+        if (!isValidClientRenderStackKind(kind)
+            || stateId <= 0
+            || itemHash == 0L
+            || !isClientRenderStackKey(renderKey)) {
+            return HC_ERR_BAD_ARG;
+        }
+        dst[off] = 1;
+        dst[off + 1] = (byte) kind;
+        dst[off + 2] = (byte) (hasAppearance ? CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE : 0);
+        putLe32(dst, off + 3, stateId);
+        putLe64(dst, off + 7, itemHash);
+        putLe64(dst, off + 15, renderKey);
+        return CLIENT_RENDER_STACK_RESP_WIRE_BYTES;
     }
 
     /** Exact request byte length for {@link #HC_CHUNK_TICKET} ({@code slot: u32} + 20 B SDK payload). */

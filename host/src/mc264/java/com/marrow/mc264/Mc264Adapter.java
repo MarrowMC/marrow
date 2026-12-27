@@ -1370,6 +1370,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         runtime.setServerCommandListener(null);
         Mc264BlockOps.setClientLookup(null);
         Mc264BlockOps.clearCaches();
+        Mc264BlockOps.clearClientRenderStacks();
         if (!runtime.isDedicatedServer()) {
             Mc264BlockOpsClient.resetPickState();
         }
@@ -4342,6 +4343,42 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ensureItemIndex();
         Map<Long, Item> byHash = this.itemByHash;
         return byHash != null ? byHash.get(itemHash) : null;
+    }
+
+    /**
+     * Resolves a UI icon key for {@code Ui.item} and {@code Ui.item_ex} (both
+     * {@code HOOK_HUD_PHASE} replay in {@link Mc264HudPhases} and
+     * {@link RenderpearlItemIconBaker}). Additionally resolves opaque, world-scoped
+     * {@code WorldRead.client_block_render_stack} handles strictly on the client thread.
+     * Never called by {@code WorldWrite}, inventory, item-component, NBT, or server paths.
+     */
+    ItemStack resolveItemStackForUiIcon(long keyBits) {
+        if (keyBits == 0L) {
+            return ItemStack.EMPTY;
+        }
+        if (com.marrow.hostcore.HostCallCodec.isClientRenderStackKey(keyBits)) {
+            ensureItemIndex();
+            Item exact = itemByHash.get(keyBits);
+            if (exact != null) {
+                return exact == Items.AIR ? ItemStack.EMPTY : new ItemStack(exact);
+            }
+            if (runtime.isDedicatedServer()) {
+                return ItemStack.EMPTY;
+            }
+            Minecraft mc = this.client;
+            if (mc == null || !mc.isSameThread() || mc.level == null) {
+                return ItemStack.EMPTY;
+            }
+            Level lvl = asLevel(mc.level);
+            ItemStack rendered = Mc264BlockOps.resolveClientRenderStack(lvl, keyBits);
+            if (!rendered.isEmpty()) {
+                return rendered;
+            }
+            // Allow exact-hash vanilla subtype icons if one ever shares the 24-bit prefix;
+            // otherwise fail closed and never fall through to ResourceKey/ComponentInternBridge.
+            return Mc264VanillaCatalog.resolveSubtypeIcon(keyBits, lvl);
+        }
+        return resolveItemStackForIcon(keyBits);
     }
 
     /** Resolves a plain {@code Xxh64} item ID hash or packed {@code ResourceKey} for UI icon baking. */
@@ -8682,7 +8719,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (!ad.runtime.isInitialized() && ad.runtime.backend().isBound()) {
             ad.runtime.init(0L);
             if (ad.runtime.isInitialized()) {
-                ad.worldBridge.setItemIconResolver(ad::resolveItemStackForIcon);
+                ad.worldBridge.setItemIconResolver(ad::resolveItemStackForUiIcon);
                 ad.runtime.setConfig(RenderpearlWorldBridge.CFG_MRHI_ARENA_REGION, ad.worldBridge.ensureSharedArenaConfig());
                 ad.runtime.setConfig("render.accel.host", "1");
                 ad.syncPerfAccelHooks();
@@ -9747,6 +9784,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /** Tail hook on {@code Hud.onDisconnected()}; runs after delayed chat flush and clears mirrored HUD state. */
     public static void onHudDisconnected() {
+        Mc264BlockOps.clearClientRenderStacks();
         Mc264Adapter ad = active;
         if (ad == null) {
             return;
@@ -10330,6 +10368,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.textInputScreen = null;
         ad.syncScreenOpenFlag(mc);
         ad.localCrosshair = CrosshairSnapshot.NONE;
+        Mc264BlockOps.clearClientRenderStacks();
         Mc264BlockOpsClient.onClientLevelChanged(mc, null);
         ad.localView = Mc264EntityInspect.LocalViewSnapshot.NONE;
         ad.clientSenses.clear();
@@ -10498,6 +10537,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.chunkIngestTouched = false;
         ad.serverTerrainIngestWasActive = false;
         ad.lastClientLevel = null;
+        Mc264BlockOps.clearClientRenderStacks();
         ad.clientSenses.clear();
         if (ad.styledText != null) {
             Minecraft closeMc = mc != null ? mc : ad.client;
@@ -12865,9 +12905,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264EntityCarrier.clearRemoteExceptDim(dimensionId(asLevel(newLevel)));
             }
             Mc264BlockAppearance.onClientLevelChanged(ad, newLevel);
+            Mc264BlockOps.clearClientRenderStacks();
             Mc264BlockOpsClient.onClientLevelChanged(mc, newLevel);
         }
         if (newLevel == null) {
+            Mc264BlockOps.clearClientRenderStacks();
             MarrowScreen.clearParent(mc);
             ad.forgetServerScreen();
             ad.suspendedForVanillaChild = false;

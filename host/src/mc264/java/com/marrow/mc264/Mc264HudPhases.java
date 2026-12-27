@@ -5,6 +5,7 @@ import com.marrow.hostcore.HostAbi;
 import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.JsonOps;
 import com.marrow.hostcore.HostAssetsCodec;
+import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.HudPhaseCodec;
@@ -2097,13 +2098,15 @@ public final class Mc264HudPhases {
             return;
         }
         ItemStack stack = ItemStack.EMPTY;
+        boolean isRenderHandle = HostCallCodec.isClientRenderStackKey(key);
         if (key != 0L) {
-            ItemStack resolved = ad.resolveItemStackForIcon(key);
+            ItemStack resolved = ad.resolveItemStackForUiIcon(key);
             if (resolved != null && !resolved.isEmpty()) {
                 stack = resolved;
             }
         }
-        if (stack.isEmpty() && idLen > 0) {
+        // Stale or unknown client render-stack handles fail closed instead of falling back to id.
+        if (stack.isEmpty() && !isRenderHandle && idLen > 0) {
             String idStr = new String(buf, pos + idOff, idLen, StandardCharsets.UTF_8);
             Identifier id = Identifier.tryParse(idStr);
             if (id != null) {
@@ -2143,7 +2146,7 @@ public final class Mc264HudPhases {
             iw = 16.0f;
             ih = 16.0f;
         }
-        float pop = noPop ? 0.0f : findMatchingPopTime(player, stack, mc);
+        float pop = (noPop || isRenderHandle) ? 0.0f : findMatchingPopTime(player, stack, mc);
         boolean needPose = iw != 16.0f || ih != 16.0f || !isExactInt(ix) || !isExactInt(iy) || pop > 0.0f;
         int drawX = needPose ? 0 : (int) ix;
         int drawY = needPose ? 0 : (int) iy;

@@ -72,6 +72,30 @@ pub const CLIENT_PICK_BLOCK: u8 = 2u8
 pub const CLIENT_PICK_ENTITY: u8 = 3u8
 /// `OP_WR_CLIENT_PICK_INFO` response flag bit 0: `hit_pos` holds a finite `HitResult.getLocation()`.
 pub const CLIENT_PICK_FLAG_HAS_HIT_POS: u8 = 1u8 << 0u8
+/// Fixed wire size in bytes of an `OP_WR_CLIENT_BLOCK_RENDER_STACK` request (`12` bytes: `x, y, z: i32` LE).
+pub const CLIENT_RENDER_STACK_REQ_WIRE_BYTES: u64 = 12u64
+/// Fixed wire size in bytes of a present `OP_WR_CLIENT_BLOCK_RENDER_STACK` response (`23` bytes: `present: u8, kind: u8, flags: u8, state_id: u32, item_hash: u64, render_key: u64` LE).
+pub const CLIENT_RENDER_STACK_RESP_WIRE_BYTES: u64 = 23u64
+/// `ClientRenderStack.kind` discriminant for a `DecoratedPotBlock` backed by `DecoratedPotBlockEntity`.
+pub const CLIENT_RENDER_STACK_DECORATED_POT: u8 = 1u8
+/// `ClientRenderStack.kind` discriminant for an `AbstractSkullBlock` backed by `SkullBlockEntity`.
+pub const CLIENT_RENDER_STACK_SKULL: u8 = 2u8
+/// `OP_WR_CLIENT_BLOCK_RENDER_STACK` response flag bit 0: a non-default visible component (pottery pattern or static player profile) is attached.
+pub const CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE: u8 = 1u8 << 0u8
+/// Upper 24-bit mask selecting the opaque, client-only `ClientRenderStack.render_key` tag.
+pub const CLIENT_RENDER_STACK_KEY_TAG_MASK: u64 = 0xFFFF_FF00_0000_0000u64
+/// Upper 24-bit tag for opaque `ClientRenderStack.render_key` handles (top nibble `0xF`, outside `ResourceKind` `0..7`).
+pub const CLIENT_RENDER_STACK_KEY_TAG: u64 = 0xF04D_5200_0000_0000u64
+/// Bit shift of the 20-bit world generation inside `ClientRenderStack.render_key`.
+pub const CLIENT_RENDER_STACK_KEY_GEN_SHIFT: u64 = 20u64
+/// 20-bit mask (and maximum non-zero value) for `ClientRenderStack.render_key` generation and sequence fields.
+pub const CLIENT_RENDER_STACK_KEY_FIELD_MASK: u64 = 0x000F_FFFFu64
+/// Maximum number of live deduplicated client render-stack handles retained per world (LRU-evicted).
+pub const CLIENT_RENDER_STACK_MAX_ENTRIES: u32 = 512u32
+/// Exclusive horizontal world-bound magnitude for `WorldRead.client_block_render_stack` (`[-30_000_000, 30_000_000)`).
+pub const CLIENT_RENDER_STACK_MAX_HORIZ_COORD: i32 = 30_000_000i32
+/// Inclusive vertical magnitude bound for `WorldRead.client_block_render_stack` (`[-20_000_000, 20_000_000]`).
+pub const CLIENT_RENDER_STACK_MAX_ABS_Y: i32 = 20_000_000i32
 /// Fixed wire size in bytes of an `OP_WW_DROP_BLOCK_LOOT` request (`48` bytes, matches `wire.CMD_DROP_BLOCK_LOOT_BYTES`).
 pub const DROP_BLOCK_LOOT_WIRE_BYTES: u64 = 48u64
 /// Fixed wire size in bytes of an `OP_WW_PLACE_BLOCK_AS` request (`32` bytes).
@@ -832,6 +856,133 @@ pub fn decode_client_pick_info_resp(src: [u8]) -> Option<ClientPickInfo> {
     })
 }
 
+/// Client-only picked-stack identity and opaque, world-scoped rendering handle returned by
+/// `WorldRead.client_block_render_stack` for decorated pots and skulls.
+///
+/// Pass `render_key` in `ItemView.key` (or call `client_render_stack_item_view`) to render the
+/// exact client-visible pottery patterns or static player-head skin through `Ui.item_ex` (or
+/// `Ui.item`). The handle is never stored in `ComponentInternBridge` and cannot be read back
+/// through item-component, NBT, inventory, or `WorldWrite` APIs.
+@derive(Copy, Eq)
+pub struct ClientRenderStack {
+    /// `xxh64("ns:path", 0)` of the picked item (matches `BlockMeta.clone_item_hash`).
+    pub item_hash: u64
+    /// Opaque, world-scoped handle for `ItemView.key` in `Ui.item_ex` and `Ui.item`.
+    pub render_key: u64
+    /// Numeric `Block.getId(BlockState)` observed at `(x, y, z)` (`1..=0x7FFF_FFFF`).
+    pub state_id: u32
+    /// Appearance family (`CLIENT_RENDER_STACK_DECORATED_POT` or `CLIENT_RENDER_STACK_SKULL`).
+    pub kind: u8
+    /// `true` when a non-default visible component (pottery pattern or non-empty static player profile) is attached.
+    pub has_appearance: bool
+}
+
+/// Returns `true` when `key` carries the opaque `ClientRenderStack.render_key` tag and non-zero generation and sequence fields.
+@budget(max_heap_allocs: 0)
+pub fn is_client_render_stack_key(key: u64) -> bool {
+    (key & CLIENT_RENDER_STACK_KEY_TAG_MASK) == CLIENT_RENDER_STACK_KEY_TAG
+        && ((key >> CLIENT_RENDER_STACK_KEY_GEN_SHIFT) & CLIENT_RENDER_STACK_KEY_FIELD_MASK) != 0u64
+        && (key & CLIENT_RENDER_STACK_KEY_FIELD_MASK) != 0u64
+}
+
+/// Returns `true` when `kind` is a known `ClientRenderStack` appearance family.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_client_render_stack_kind(kind: u8) -> bool {
+    kind == CLIENT_RENDER_STACK_DECORATED_POT || kind == CLIENT_RENDER_STACK_SKULL
+}
+
+/// Returns `true` when `(x, y, z)` lies within `[-30_000_000, 30_000_000)` horizontally and `[-20_000_000, 20_000_000]` vertically.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_client_render_stack_pos(x: i32, y: i32, z: i32) -> bool {
+    x >= -CLIENT_RENDER_STACK_MAX_HORIZ_COORD && x < CLIENT_RENDER_STACK_MAX_HORIZ_COORD
+        && z >= -CLIENT_RENDER_STACK_MAX_HORIZ_COORD && z < CLIENT_RENDER_STACK_MAX_HORIZ_COORD
+        && y >= -CLIENT_RENDER_STACK_MAX_ABS_Y && y <= CLIENT_RENDER_STACK_MAX_ABS_Y
+}
+
+/// Validates a `ClientRenderStack`, returning `.None` on zero/invalid `item_hash`, `state_id`, `kind`, or `render_key`.
+@budget(max_heap_allocs: 0)
+pub fn normalize_client_render_stack(stack: ClientRenderStack) -> Option<ClientRenderStack> {
+    if stack.item_hash == 0u64
+        || stack.state_id == 0u32
+        || stack.state_id >= 0x8000_0000u32
+        || !is_valid_client_render_stack_kind(stack.kind)
+        || !is_client_render_stack_key(stack.render_key)
+    {
+        return .None
+    }
+    .Some(stack)
+}
+
+/// Builds a single-item `ItemView` carrying `stack.render_key` (with empty `id` so stale handles
+/// fail closed instead of falling back to a plain icon) for `Ui.item_ex` and `Ui.item`.
+/// Returns `item_view_empty()` when `stack` is invalid.
+pub fn client_render_stack_item_view(stack: ClientRenderStack) -> ItemView {
+    let .Some(norm) = normalize_client_render_stack(stack) else {
+        return item_view_empty()
+    }
+    ItemView {
+        id: ""
+        nbt_hash: 0u64
+        count: 1u32
+        max_damage: 0u32
+        damage: 0u32
+        cooldown01: 0.0f32
+        glint: false
+        is_fluid: false
+        key: norm.render_key
+        count_i64: 0i64
+    }
+}
+
+/// Encodes a 12-byte little-endian `OP_WR_CLIENT_BLOCK_RENDER_STACK` request (`x, y, z: i32`).
+@budget(max_heap_allocs: 0)
+pub fn encode_client_render_stack_req(mut dst: [u8], x: i32, y: i32, z: i32) -> bool {
+    if dst.len() < CLIENT_RENDER_STACK_REQ_WIRE_BYTES { return false }
+    wire.put_i32_le(mut dst, 0u64, x)
+    wire.put_i32_le(mut dst, 4u64, y)
+    wire.put_i32_le(mut dst, 8u64, z)
+    true
+}
+
+/// Decodes an exact 12-byte little-endian `OP_WR_CLIENT_BLOCK_RENDER_STACK` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_render_stack_req(src: [u8]) -> Option<(i32, i32, i32)> {
+    if src.len() != CLIENT_RENDER_STACK_REQ_WIRE_BYTES { return .None }
+    .Some((
+        wire.get_i32_le(src, 0u64),
+        wire.get_i32_le(src, 4u64),
+        wire.get_i32_le(src, 8u64),
+    ))
+}
+
+/// Encodes a present 23-byte little-endian `OP_WR_CLIENT_BLOCK_RENDER_STACK` response.
+@budget(max_heap_allocs: 0)
+pub fn encode_client_render_stack_resp(mut dst: [u8], stack: ClientRenderStack) -> bool {
+    if dst.len() < CLIENT_RENDER_STACK_RESP_WIRE_BYTES { return false }
+    let .Some(norm) = normalize_client_render_stack(stack) else { return false }
+    dst[0u64] = 1u8
+    dst[1u64] = norm.kind
+    dst[2u64] = if norm.has_appearance { CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE } else { 0u8 }
+    wire.put_u32_le(mut dst, 3u64, norm.state_id)
+    wire.put_u64_le(mut dst, 7u64, norm.item_hash)
+    wire.put_u64_le(mut dst, 15u64, norm.render_key)
+    true
+}
+
+/// Decodes an exact 23-byte present `OP_WR_CLIENT_BLOCK_RENDER_STACK` response.
+/// Unknown future `flags` bits (`1..7`) are ignored for forward compatibility.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_render_stack_resp(src: [u8]) -> Option<ClientRenderStack> {
+    if src.len() != CLIENT_RENDER_STACK_RESP_WIRE_BYTES || src[0u64] != 1u8 { return .None }
+    normalize_client_render_stack(ClientRenderStack {
+        item_hash: wire.get_u64_le(src, 7u64),
+        render_key: wire.get_u64_le(src, 15u64),
+        state_id: wire.get_u32_le(src, 3u64),
+        kind: src[1u64],
+        has_appearance: (src[2u64] & CLIENT_RENDER_STACK_FLAG_HAS_APPEARANCE) != 0u8,
+    })
+}
+
 /// Extended static metadata for one block state (`WorldRead.block_meta`).
 @derive(Copy, Eq)
 pub struct BlockMeta {
@@ -1246,6 +1397,34 @@ pub struct SimClientClipEntry {
     pub result: Option<ClientClipResult>
 }
 
+/// One simulated `WorldRead.client_block_render_stack` fixture in `SimBlockOpsState`, keyed by `(x, y, z)`.
+@derive(Copy, Eq)
+pub struct SimClientRenderStackEntry {
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Simulated `ClientRenderStack` returned at `(x, y, z)`.
+    pub stack: ClientRenderStack
+    /// Caller-supplied visual appearance discriminator (`0` = plain/default, non-zero = distinct visible appearance).
+    pub appearance_id: u64
+}
+
+/// One deduplicated live render handle in `SimBlockOpsState` for the current simulated world generation.
+@derive(Copy, Eq)
+pub struct SimClientRenderHandleEntry {
+    /// Picked item `xxh64` hash.
+    pub item_hash: u64
+    /// Appearance family (`CLIENT_RENDER_STACK_DECORATED_POT` or `CLIENT_RENDER_STACK_SKULL`).
+    pub kind: u8
+    /// Caller-supplied visual appearance discriminator (`0` = plain/default).
+    pub appearance_id: u64
+    /// Allocated opaque world-scoped `render_key`.
+    pub render_key: u64
+}
+
 /// One simulated `player_may_interact` denial/override in `SimBlockOpsState`.
 @derive(Copy, Eq)
 pub struct SimMayInteractEntry {
@@ -1304,6 +1483,14 @@ pub struct SimBlockOpsState {
     pub block_properties: Map<u32, BlockProperties>
     /// Explicit `client_pick_info` snapshot fixture (`.None` simulates unavailable).
     pub client_pick_info: Option<ClientPickInfo>
+    /// Explicit `client_block_render_stack` fixtures keyed by `(x, y, z)`.
+    pub client_render_stacks: Vec<SimClientRenderStackEntry>
+    /// Deduplicated live `client_block_render_stack` handles for the current simulated world generation.
+    pub client_render_handles: Vec<SimClientRenderHandleEntry>
+    /// Current 20-bit simulated world generation for `client_block_render_stack` handles (`1..=0xF_FFFF`).
+    pub client_render_stack_gen: u32
+    /// Next 20-bit monotonic sequence number for `client_block_render_stack` handles (`1..=0xF_FFFF`).
+    pub client_render_stack_seq: u32
     /// Active client mining progress `(x, y, z, progress)`.
     pub break_progress: Option<(i32, i32, i32, f32)>
     /// Explicit `block_placement_state` overrides.
@@ -1345,6 +1532,10 @@ pub fn SimBlockOpsState.new() -> SimBlockOpsState {
         client_clip: Vec.new<SimClientClipEntry>(),
         block_properties: Map.new<u32, BlockProperties>(),
         client_pick_info: .None,
+        client_render_stacks: Vec.new<SimClientRenderStackEntry>(),
+        client_render_handles: Vec.new<SimClientRenderHandleEntry>(),
+        client_render_stack_gen: 1u32,
+        client_render_stack_seq: 1u32,
         break_progress: .None,
         placements: Vec.new<SimPlacementEntry>(),
         default_may_interact: true,
@@ -1700,6 +1891,194 @@ pub fn sim_clear_client_clip(
     })
 }
 
+/// Clears all simulated `WorldRead.client_block_render_stack` fixtures and live handles on a
+/// locked `SimState` and advances the world generation so prior `render_key` values fail closed.
+pub fn sim_clear_client_block_render_stacks_locked(mut st: SimState) {
+    st.block_ops.client_render_stacks.clear()
+    st.block_ops.client_render_handles.clear()
+    let cur_gen: u32 = st.block_ops.client_render_stack_gen
+    let max_field: u32 = CLIENT_RENDER_STACK_KEY_FIELD_MASK.to_u32()
+    st.block_ops.client_render_stack_gen = if cur_gen == 0u32 || cur_gen >= max_field { 1u32 } else { cur_gen + 1u32 }
+    st.block_ops.client_render_stack_seq = 1u32
+}
+
+/// Registers or replaces a simulated `WorldRead.client_block_render_stack` fixture at `(x, y, z)`
+/// on a locked `SimState`. Distinct `appearance_id` values on the same `state_id` and `item_hash`
+/// receive distinct opaque `render_key` handles; equal `(item_hash, kind, appearance_id)` tuples
+/// deduplicate within the current world generation. Pass `appearance_id = 0` for a plain/default
+/// appearance (`has_appearance = false`). Returns `.None` when any argument is out of range.
+pub fn sim_set_client_block_render_stack_locked(
+    mut st: SimState,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+    item_hash: u64,
+    kind: u8,
+    appearance_id: u64,
+) -> Option<ClientRenderStack> {
+    if !is_valid_client_render_stack_pos(x, y, z)
+        || state_id == 0u32
+        || state_id >= 0x8000_0000u32
+        || item_hash == 0u64
+        || !is_valid_client_render_stack_kind(kind)
+    {
+        return .None
+    }
+    let max_field: u32 = CLIENT_RENDER_STACK_KEY_FIELD_MASK.to_u32()
+    if st.block_ops.client_render_stack_gen == 0u32 || st.block_ops.client_render_stack_gen > max_field {
+        st.block_ops.client_render_stack_gen = 1u32
+    }
+    if st.block_ops.client_render_stack_seq == 0u32 {
+        st.block_ops.client_render_stack_seq = 1u32
+    }
+    let found_key: u64 = 0u64
+    let hi: u64 = 0u64
+    while hi < st.block_ops.client_render_handles.len() {
+        let he: SimClientRenderHandleEntry = st.block_ops.client_render_handles[hi]
+        if he.item_hash == item_hash && he.kind == kind && he.appearance_id == appearance_id {
+            found_key = he.render_key
+            break
+        }
+        hi += 1u64
+    }
+    let rkey: u64 = if found_key != 0u64 {
+        found_key
+    } else {
+        if st.block_ops.client_render_stack_seq > max_field {
+            sim_clear_client_block_render_stacks_locked(mut st)
+        }
+        let gen: u64 = st.block_ops.client_render_stack_gen.to_u64()
+        let seq: u64 = st.block_ops.client_render_stack_seq.to_u64()
+        st.block_ops.client_render_stack_seq += 1u32
+        let nk: u64 = CLIENT_RENDER_STACK_KEY_TAG
+            | (gen << CLIENT_RENDER_STACK_KEY_GEN_SHIFT)
+            | seq
+        if st.block_ops.client_render_handles.len() >= CLIENT_RENDER_STACK_MAX_ENTRIES.to_u64() {
+            let kept_h: Vec<SimClientRenderHandleEntry> =
+                Vec.with_capacity<SimClientRenderHandleEntry>(st.block_ops.client_render_handles.len())
+            let k: u64 = 1u64
+            while k < st.block_ops.client_render_handles.len() {
+                kept_h.push(st.block_ops.client_render_handles[k])
+                k += 1u64
+            }
+            st.block_ops.client_render_handles = move kept_h
+        }
+        st.block_ops.client_render_handles.push(SimClientRenderHandleEntry {
+            item_hash,
+            kind,
+            appearance_id,
+            render_key: nk,
+        })
+        nk
+    }
+    let stack: ClientRenderStack = ClientRenderStack {
+        item_hash,
+        render_key: rkey,
+        state_id,
+        kind,
+        has_appearance: appearance_id != 0u64,
+    }
+    let entry: SimClientRenderStackEntry = SimClientRenderStackEntry { x, y, z, stack, appearance_id }
+    let i: u64 = 0u64
+    while i < st.block_ops.client_render_stacks.len() {
+        let e: SimClientRenderStackEntry = st.block_ops.client_render_stacks[i]
+        if e.x == x && e.y == y && e.z == z {
+            st.block_ops.client_render_stacks[i] = entry
+            return .Some(stack)
+        }
+        i += 1u64
+    }
+    st.block_ops.client_render_stacks.push(entry)
+    .Some(stack)
+}
+
+/// Registers or replaces a simulated `WorldRead.client_block_render_stack` fixture at `(x, y, z)`.
+/// Distinct `appearance_id` values on equal `state_id`s produce distinct opaque `render_key`
+/// handles; equal `(item_hash, kind, appearance_id)` tuples deduplicate within the current world.
+/// Pass `appearance_id = 0` for a plain/default appearance (`has_appearance = false`).
+pub fn sim_set_client_block_render_stack(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+    item_hash: u64,
+    kind: u8,
+    appearance_id: u64,
+) -> Option<ClientRenderStack> {
+    std.sync.Shared.with_mutex<SimState, Option<ClientRenderStack>>(s, |mut st: SimState| -> Option<ClientRenderStack> {
+        sim_set_client_block_render_stack_locked(mut st, x, y, z, state_id, item_hash, kind, appearance_id)
+    })
+}
+
+/// Clears any simulated `WorldRead.client_block_render_stack` fixture at `(x, y, z)`.
+pub fn sim_clear_client_block_render_stack(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let found: bool = false
+        let i: u64 = 0u64
+        while i < st.block_ops.client_render_stacks.len() {
+            let e: SimClientRenderStackEntry = st.block_ops.client_render_stacks[i]
+            if e.x == x && e.y == y && e.z == z {
+                found = true
+                break
+            }
+            i += 1u64
+        }
+        if !found {
+            return
+        }
+        let kept: Vec<SimClientRenderStackEntry> =
+            Vec.with_capacity<SimClientRenderStackEntry>(st.block_ops.client_render_stacks.len() - 1u64)
+        let j: u64 = 0u64
+        while j < st.block_ops.client_render_stacks.len() {
+            let e: SimClientRenderStackEntry = st.block_ops.client_render_stacks[j]
+            if !(e.x == x && e.y == y && e.z == z) {
+                kept.push(e)
+            }
+            j += 1u64
+        }
+        st.block_ops.client_render_stacks = move kept
+    })
+}
+
+/// Clears all simulated `WorldRead.client_block_render_stack` fixtures and invalidates every
+/// previously issued `render_key` by advancing the simulated world generation.
+pub fn sim_clear_client_block_render_stacks(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_clear_client_block_render_stacks_locked(mut st)
+    })
+}
+
+/// Returns `true` when `render_key` is currently live in `SimHost`'s active world generation.
+pub fn sim_is_client_render_stack_live(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    render_key: u64,
+) -> bool {
+    if !is_client_render_stack_key(render_key) {
+        return false
+    }
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let gen: u64 = (render_key >> CLIENT_RENDER_STACK_KEY_GEN_SHIFT) & CLIENT_RENDER_STACK_KEY_FIELD_MASK
+        if gen != st.block_ops.client_render_stack_gen.to_u64() {
+            return false
+        }
+        let i: u64 = 0u64
+        while i < st.block_ops.client_render_handles.len() {
+            if st.block_ops.client_render_handles[i].render_key == render_key {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
 /// Sets or clears the simulated active client mining progress `(x, y, z, progress)`.
 pub fn sim_set_break_progress(s: std.sync.Shared<std.sync.Mutex<SimState>>, prog: Option<(i32, i32, i32, f32)>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
@@ -2010,6 +2389,27 @@ pub fn sim_client_pick_info_locked(st: SimState) -> Option<ClientPickInfo> {
         .None => .None,
         .Some(v) => normalize_client_pick_info(v),
     }
+}
+
+/// Evaluates `WorldRead.client_block_render_stack` against a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_client_block_render_stack_locked(st: SimState, x: i32, y: i32, z: i32) -> Option<ClientRenderStack> {
+    if !is_valid_client_render_stack_pos(x, y, z) {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < st.block_ops.client_render_stacks.len() {
+        let e: SimClientRenderStackEntry = st.block_ops.client_render_stacks[i]
+        if e.x == x && e.y == y && e.z == z {
+            let gen: u64 = (e.stack.render_key >> CLIENT_RENDER_STACK_KEY_GEN_SHIFT) & CLIENT_RENDER_STACK_KEY_FIELD_MASK
+            if gen != st.block_ops.client_render_stack_gen.to_u64() {
+                return .None
+            }
+            return normalize_client_render_stack(e.stack)
+        }
+        i += 1u64
+    }
+    .None
 }
 
 priv fn sim_block_placement_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, face: u8, item_hash: u64) -> Option<u32> {
