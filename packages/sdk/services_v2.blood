@@ -4200,6 +4200,20 @@ pub shareable service Gpu {
     /// Client-only and `.Init`-safe (requires `.Render`; denied with `SVC_ERR_DENIED` on server
     /// hooks, dedicated servers, and remote server-pushed mods).
     fn set_fire_overlay(offset_y: f32, alpha: f32) -> bool
+    /// Enables or clears the calling mod slot's suppression of vanilla void darkness near and
+    /// below the bottom of the world (OR-combined across active mod slots, matching
+    /// `set_weather_suppress`).
+    ///
+    /// When active on any slot, zeroes the `ClientLevelData.voidDarknessOnsetRange` fog-darkening
+    /// factor in `FogRenderer.computeFogColor` (leaving blindness and darkness mob effects intact)
+    /// and prevents `SkyRenderer.isBelowMinY` from switching to the under-min-Y sky occluder
+    /// angles (leaving underwater and default occlusion intact).
+    ///
+    /// Retained across same-session dimension swaps; cleared on mod disable, reload, unload,
+    /// quarantine, pack swap, disconnect, client close, and shutdown. Client-only and `.Init`-safe
+    /// (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks, dedicated servers, and
+    /// remote server-pushed mods).
+    fn set_void_darkness_suppress(suppress: bool) -> bool
     /// Returns `true` when Minecraft's F3+B entity hitboxes (`DebugScreenEntries.ENTITY_HITBOXES`)
     /// are currently enabled in the active client level, and sets whether the calling mod slot
     /// suppresses vanilla's `EntityHitboxDebugRenderer` so the mod can draw its own hitboxes.

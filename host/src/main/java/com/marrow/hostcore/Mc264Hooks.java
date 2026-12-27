@@ -4019,7 +4019,14 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/multiplayer/ClientLevel;FLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/state/level/SkyRenderState;)V",
                 InvokeMatch.all(CLS_CLIENT_LEVEL, "getRainLevel", "(F)F"),
                 WEATHER_CTRL, "onRenderRainLevel",
-                "(Lnet/minecraft/client/multiplayer/ClientLevel;F)F")
+                "(Lnet/minecraft/client/multiplayer/ClientLevel;F)F"),
+            // Per-mod-slot void-darkness suppression (Gpu.set_void_darkness_suppress).
+            Hook.redirectInvoke(
+                "isBelowMinY",
+                "(FLnet/minecraft/client/multiplayer/ClientLevel;)Z",
+                InvokeMatch.first(CLS_CLIENT_LEVEL, "getMinY", "()I"),
+                WEATHER_CTRL, "filterSkyMinY",
+                "(Lnet/minecraft/client/multiplayer/ClientLevel;)I")
         )),
         Map.entry(CLS_ATMOSPHERIC_FOG_ENV, List.of(
             // Per-mod-slot render-only weather fog darkening & rain fog distance (Gpu.set_sky_override).
@@ -4219,7 +4226,14 @@ public final class Mc264Hooks {
             Hook.head(
                 "updateBuffer", DESC_FOG_UPDATE_BUFFER,
                 ADAPTER, "onFogUpdateBuffer", DESC_FOG_UPDATE_BUFFER,
-                Arg.aload(1))
+                Arg.aload(1)),
+            // Per-mod-slot void-darkness suppression (Gpu.set_void_darkness_suppress).
+            Hook.redirectInvoke(
+                "computeFogColor",
+                "(Lnet/minecraft/client/Camera;FLnet/minecraft/client/multiplayer/ClientLevel;IFLorg/joml/Vector4f;)V",
+                InvokeMatch.first("java/lang/Math", "clamp", "(FFF)F"),
+                WEATHER_CTRL, "filterVoidDarkness",
+                "(FFF)F")
         )),
         Map.entry(CLS_GAME_RENDERER, List.of(
             Hook.head("extract", "(Lnet/minecraft/client/DeltaTracker;Z)V",

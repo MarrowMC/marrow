@@ -392,6 +392,38 @@ public final class Mc264PillarKPrTest {
         check(keepAlive.size() > 1024, "keepAlive");
 
         // onWorldSwap clears tracked but preserves weather suppress.
+        // #1639: Gpu.set_void_darkness_suppress (per-slot OR, preserved on world swap, cleared on clearSlot/reset).
+        Mc264WeatherControl.clearVoidDarknessSuppress();
+        check(!Mc264WeatherControl.isVoidDarknessSuppressed(), "vd initially false");
+        checkNear(0.75f, Mc264WeatherControl.filterVoidDarkness(0.75f, 0.0f, 1.0f), 0.0f, "vd idle passes clamp");
+        checkNear(1.0f, Mc264WeatherControl.filterVoidDarkness(2.5f, 0.0f, 1.0f), 0.0f, "vd idle clamps");
+        byte[] vdOut = new byte[1];
+        byte[] vdReq = new byte[8];
+        PlayerOpsCodec.putLe32(vdReq, 0, 1);
+        vdReq[4] = 1;
+        checkEq(-1, Mc264WeatherControl.syncSetVoidDarknessSuppress(null, new byte[7], 7, vdOut, 1), "vd short");
+        checkEq(-1, Mc264WeatherControl.syncSetVoidDarknessSuppress(null, new byte[9], 9, vdOut, 1), "vd long");
+        checkEq(-1, Mc264WeatherControl.syncSetVoidDarknessSuppress(null, vdReq, 8, vdOut, 0), "vd 0 outCap");
+        vdReq[4] = 2;
+        check(Mc264WeatherControl.syncSetVoidDarknessSuppress(null, vdReq, 8, vdOut, 1) == 1 && vdOut[0] == 0, "vd bad flag");
+        vdReq[4] = 1;
+        vdReq[5] = 1;
+        check(Mc264WeatherControl.syncSetVoidDarknessSuppress(null, vdReq, 8, vdOut, 1) == 1 && vdOut[0] == 0, "vd bad pad");
+        vdReq[5] = 0;
+        check(Mc264WeatherControl.syncSetVoidDarknessSuppress(null, vdReq, 8, vdOut, 1) == 1 && vdOut[0] == 1, "vd slot 1 on");
+        check(Mc264WeatherControl.isVoidDarknessSuppressed(), "vd active");
+        checkNear(0.0f, Mc264WeatherControl.filterVoidDarkness(0.9f, 0.0f, 1.0f), 0.0f, "vd zeroes fog factor");
+        checkEq(Integer.MIN_VALUE, Mc264WeatherControl.filterSkyMinY(null), "vd sky minY -> MIN_VALUE");
+        check(Mc264WeatherControl.setVoidDarknessSuppress(2, true), "vd slot 2 on");
+        Mc264WeatherControl.onWorldSwap();
+        check(Mc264WeatherControl.isVoidDarknessSuppressed(), "vd survives world swap");
+        Mc264WeatherControl.clearSlot(1);
+        check(Mc264WeatherControl.isVoidDarknessSuppressed(), "vd OR keeps slot 2");
+        check(Mc264WeatherControl.setVoidDarknessSuppress(2, false), "vd slot 2 off");
+        check(!Mc264WeatherControl.isVoidDarknessSuppressed(), "vd off when all cleared");
+        check(Mc264WeatherControl.setVoidDarknessSuppress(3, true), "vd slot 3 on");
+        Mc264WeatherControl.reset();
+        check(!Mc264WeatherControl.isVoidDarknessSuppressed(), "vd cleared on reset");
         check(Mc264WeatherControl.setWeatherSuppress(7, ClientVfxCodec.WEATHER_SUPPRESS_RAIN_RENDER), "ws 7");
         Mc264WeatherControl.onWorldSwap();
         checkEq(0, Mc264WeatherControl.trackedCount(7), "world swap drops tracked");
@@ -409,7 +441,7 @@ public final class Mc264PillarKPrTest {
         checkEq(419, ClientVfxCodec.SYNC_OP_SET_CLIENT_PARTICLE_WIND_FIELD, "SYNC_OP_SET_CLIENT_PARTICLE_WIND_FIELD");
         check(ClientVfxCodec.isClientSyncOp(419), "isClientSyncOp 419");
         check(!ClientVfxCodec.isCommonSyncOp(419), "!isCommonSyncOp 419");
-        check(!ClientVfxCodec.isClientSyncOp(449), "!isClientSyncOp 449");
+        check(!ClientVfxCodec.isClientSyncOp(450), "!isClientSyncOp 450");
         checkEq(32, ClientVfxCodec.PARTICLE_WIND_FIELD_MAX_DIM, "wf max dim");
         checkEq(64, ClientVfxCodec.PARTICLE_WIND_FIELD_MAX_CELL, "wf max cell");
         checkEq(10, ClientVfxCodec.PARTICLE_WIND_FIELD_TTL_TICKS, "wf ttl");
@@ -721,7 +753,7 @@ public final class Mc264PillarKPrTest {
         checkEq(420, ClientVfxCodec.SYNC_OP_SET_WEATHER_LEAN, "SYNC_OP_SET_WEATHER_LEAN");
         check(ClientVfxCodec.isClientSyncOp(420), "isClientSyncOp 420");
         check(!ClientVfxCodec.isCommonSyncOp(420), "!isCommonSyncOp 420");
-        check(!ClientVfxCodec.isClientSyncOp(449), "!isClientSyncOp 449");
+        check(!ClientVfxCodec.isClientSyncOp(450), "!isClientSyncOp 450");
         checkNear(0.75f, ClientVfxCodec.WEATHER_LEAN_MAX, 0.0f, "WEATHER_LEAN_MAX");
         checkEq(10, ClientVfxCodec.WEATHER_LEAN_TTL_TICKS, "WEATHER_LEAN_TTL_TICKS");
         checkEq(20, ClientVfxCodec.SET_WEATHER_LEAN_SYNC_BYTES, "SET_WEATHER_LEAN_SYNC_BYTES");
@@ -921,7 +953,7 @@ public final class Mc264PillarKPrTest {
         checkEq(428, ClientVfxCodec.SYNC_OP_SET_SKY_OVERRIDE, "SYNC_OP_SET_SKY_OVERRIDE");
         check(ClientVfxCodec.isClientSyncOp(428), "isClientSyncOp 428");
         check(!ClientVfxCodec.isCommonSyncOp(428), "!isCommonSyncOp 428");
-        check(!ClientVfxCodec.isClientSyncOp(449), "!isClientSyncOp 449");
+        check(!ClientVfxCodec.isClientSyncOp(450), "!isClientSyncOp 450");
         checkEq(-1L, ClientVfxCodec.SKY_OVERRIDE_TIME_INHERIT, "SKY_OVERRIDE_TIME_INHERIT");
         checkNear(-1.0f, ClientVfxCodec.SKY_OVERRIDE_WEATHER_INHERIT, 0.0f, "SKY_OVERRIDE_WEATHER_INHERIT");
         checkEq(192_000L, ClientVfxCodec.SKY_OVERRIDE_DAY_TIME_PERIOD, "SKY_OVERRIDE_DAY_TIME_PERIOD");

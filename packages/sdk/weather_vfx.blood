@@ -1245,3 +1245,79 @@ pub fn sim_clear_fire_overlays(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.client_vfx.fire_overlay = (FIRE_OVERLAY_DEFAULT_OFFSET_Y, FIRE_OVERLAY_DEFAULT_ALPHA)
     })
 }
+
+/// Exact wire size of `OP_GPU_SET_VOID_DARKNESS_SUPPRESS` (`suppress: u8`, `0` or `1`).
+pub const VOID_DARKNESS_SUPPRESS_REQ_WIRE_BYTES: u64 = 1u64
+
+/// Encodes a 1-byte `OP_GPU_SET_VOID_DARKNESS_SUPPRESS` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_void_darkness_suppress_req(mut dst: [u8], suppress: bool) -> bool {
+    if dst.len() < VOID_DARKNESS_SUPPRESS_REQ_WIRE_BYTES {
+        return false
+    }
+    dst[0u64] = if suppress { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 1-byte `OP_GPU_SET_VOID_DARKNESS_SUPPRESS` request (`0` or `1`).
+@budget(max_heap_allocs: 0)
+pub fn decode_void_darkness_suppress_req(src: [u8]) -> Option<bool> {
+    if src.len() != VOID_DARKNESS_SUPPRESS_REQ_WIRE_BYTES {
+        return .None
+    }
+    if src[0u64] == 0u8 {
+        .Some(false)
+    } else if src[0u64] == 1u8 {
+        .Some(true)
+    } else {
+        .None
+    }
+}
+
+/// Applies `Gpu.set_void_darkness_suppress(suppress)` for `slot` on a locked `SimState` (per-slot OR).
+pub fn sim_set_void_darkness_suppress_locked(mut st: SimState, slot: u32, suppress: bool) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.client_vfx.void_darkness_slots.len() {
+        if st.client_vfx.void_darkness_slots[i] == slot {
+            if !suppress {
+                let _rm: u32 = st.client_vfx.void_darkness_slots.swap_remove(i) ?? 0u32
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if suppress {
+        st.client_vfx.void_darkness_slots.push(slot)
+    }
+    true
+}
+
+/// Removes one mod slot's simulated void-darkness suppression flag.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_void_darkness_suppress_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_vfx.void_darkness_slots.len() {
+        if st.client_vfx.void_darkness_slots[i] == slot {
+            let _rm: u32 = st.client_vfx.void_darkness_slots.swap_remove(i) ?? 0u32
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns `true` when at least one active mod slot suppresses void darkness in `SimHost`.
+pub fn sim_void_darkness_suppressed(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        !st.client_vfx.void_darkness_slots.is_empty()
+    })
+}
+
+/// Clears all simulated void-darkness suppression flags in `SimHost`.
+pub fn sim_clear_void_darkness_suppress(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_vfx.void_darkness_slots.clear()
+    })
+}

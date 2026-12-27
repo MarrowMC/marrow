@@ -11079,8 +11079,8 @@ public final class Mc264HooksTest {
             "WeatherEffectRenderer has 5 client hooks (extractRenderState head/tail/rain, prepare head, uploadVertexBuffer head)");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_WEATHER_EFFECT_RENDERER, true, false, false).isEmpty(),
             "dedicated server has 0 WeatherEffectRenderer hooks");
-        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SKY_RENDERER, false, false, false).size() == 1,
-            "SkyRenderer has 1 client hook (extractRenderState rain redirect)");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SKY_RENDERER, false, false, false).size() == 2,
+            "SkyRenderer has 2 client hooks (extractRenderState rain redirect + isBelowMinY getMinY redirect)");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SKY_RENDERER, true, false, false).isEmpty(),
             "dedicated server has 0 SkyRenderer hooks");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ATMOSPHERIC_FOG_ENV, false, false, false).size() == 3,
@@ -11446,6 +11446,11 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 Camera.attributeProbe filters via onCameraAttributeProbe: " + probeInv);
                     }
                     if (Mc264Hooks.CLS_SKY_RENDERER.equals(internal)) {
+                        Set<String> minYInv = methodInvokes(patched, "isBelowMinY",
+                            "(FLnet/minecraft/client/multiplayer/ClientLevel;)Z");
+                        check(minYInv.contains(Mc264Hooks.WEATHER_CTRL + ".filterSkyMinY")
+                                && !minYInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getMinY"),
+                            "patched 26.4.1 SkyRenderer.isBelowMinY redirects getMinY: " + minYInv);
                         Set<String> inv = methodInvokes(patched, "extractRenderState",
                             "(Lnet/minecraft/client/multiplayer/ClientLevel;FLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/state/level/SkyRenderState;)V");
                         check(inv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
@@ -11627,6 +11632,11 @@ public final class Mc264HooksTest {
                             "dedicated server skips patching 26.4.1 PlayerItemInHandLayer");
                     }
                     if (Mc264Hooks.CLS_FOG_RENDERER.equals(internal)) {
+                        Set<String> fcInv = methodInvokes(patched, "computeFogColor",
+                            "(Lnet/minecraft/client/Camera;FLnet/minecraft/client/multiplayer/ClientLevel;IFLorg/joml/Vector4f;)V");
+                        check(fcInv.contains(Mc264Hooks.WEATHER_CTRL + ".filterVoidDarkness")
+                                && !fcInv.contains("java/lang/Math.clamp"),
+                            "patched 26.4.1 FogRenderer.computeFogColor redirects Math.clamp: " + fcInv);
                         Set<String> inv = methodInvokes(patched, "updateBuffer", Mc264Hooks.DESC_FOG_UPDATE_BUFFER);
                         check(inv.contains(Mc264Hooks.ADAPTER + ".onFogUpdateBuffer"),
                             "patched 26.4.1 FogRenderer.updateBuffer invokes onFogUpdateBuffer: " + inv);

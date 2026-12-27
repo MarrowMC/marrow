@@ -4997,6 +4997,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_fire_overlay_locked(mut st, slot, offset_y, alpha)
         })
     }
+    fn set_void_darkness_suppress(suppress: bool) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_void_darkness_suppress_locked(mut st, slot, suppress)
+        })
+    }
     fn entity_hitboxes(replace: bool) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }

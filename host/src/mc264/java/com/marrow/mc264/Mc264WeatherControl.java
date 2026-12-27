@@ -549,6 +549,9 @@ public final class Mc264WeatherControl {
             if (WEATHER_BY_SLOT.remove(key) != null) {
                 recomputeWeatherMaskLocked();
             }
+            if (VOID_DARKNESS_SLOTS.remove(key)) {
+                voidDarknessSuppressed = !VOID_DARKNESS_SLOTS.isEmpty();
+            }
             if (LEAN_BY_SLOT.remove(key) != null) {
                 recomputeWeatherLeanLocked();
             }
@@ -575,6 +578,8 @@ public final class Mc264WeatherControl {
         synchronized (LOCK) {
             WEATHER_BY_SLOT.clear();
             weatherSuppressMask = 0;
+            VOID_DARKNESS_SLOTS.clear();
+            voidDarknessSuppressed = false;
             TINT_RULES.clear();
             tintSnapshot = new TintRule[0];
             hasAnyTintRule = false;
@@ -1800,5 +1805,81 @@ public final class Mc264WeatherControl {
             }
         }
         return created;
+    }
+
+    // ---- Per-mod-slot void-darkness suppression (Gpu.set_void_darkness_suppress) ----
+
+    private static final java.util.HashSet<Integer> VOID_DARKNESS_SLOTS = new java.util.HashSet<>();
+    private static volatile boolean voidDarknessSuppressed;
+
+    /** Returns {@code true} when at least one active mod slot suppresses vanilla void darkness. */
+    public static boolean isVoidDarknessSuppressed() {
+        return voidDarknessSuppressed;
+    }
+
+    /**
+     * Redirects the {@code Math.clamp(float, float, float)} call computing the
+     * {@code voidDarknessOnsetRange} factor in {@code FogRenderer.computeFogColor}. Single
+     * {@code volatile boolean} fast path when idle; returns {@code 0.0f} when suppressed (avoiding
+     * division by zero and leaving blindness/darkness mob effects intact).
+     */
+    public static float filterVoidDarkness(float value, float min, float max) {
+        return voidDarknessSuppressed ? 0.0f : Math.clamp(value, min, max);
+    }
+
+    /**
+     * Redirects {@code ClientLevel.getMinY()} inside {@code SkyRenderer.isBelowMinY} so the sky
+     * occluder does not switch to {@code UNDER_MIN_Y_OCCLUSION_*} angles when void darkness is
+     * suppressed.
+     */
+    public static int filterSkyMinY(net.minecraft.client.multiplayer.ClientLevel level) {
+        return voidDarknessSuppressed ? Integer.MIN_VALUE : level.getMinY();
+    }
+
+    /** Handles {@link ClientVfxCodec#SYNC_OP_SET_VOID_DARKNESS_SUPPRESS} (8-byte LE request, 1-byte bool reply). */
+    static int syncSetVoidDarknessSuppress(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientVfxCodec.SET_VOID_DARKNESS_SUPPRESS_SYNC_BYTES
+            || in.length < ClientVfxCodec.SET_VOID_DARKNESS_SUPPRESS_SYNC_BYTES
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int flag = in[4] & 0xFF;
+        if (flag > 1 || in[5] != 0 || in[6] != 0 || in[7] != 0) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = (byte) (setVoidDarknessSuppress(slot, flag == 1) ? 1 : 0);
+        return 1;
+    }
+
+    static boolean setVoidDarknessSuppress(int slot, boolean suppress) {
+        if (slot < 0 || slot >= MAX_MOD_SLOTS) {
+            return false;
+        }
+        Integer key = Integer.valueOf(slot);
+        synchronized (LOCK) {
+            if (suppress) {
+                VOID_DARKNESS_SLOTS.add(key);
+            } else {
+                VOID_DARKNESS_SLOTS.remove(key);
+            }
+            voidDarknessSuppressed = !VOID_DARKNESS_SLOTS.isEmpty();
+        }
+        return true;
+    }
+
+    static void clearVoidDarknessSuppress() {
+        if (!voidDarknessSuppressed) {
+            return;
+        }
+        synchronized (LOCK) {
+            VOID_DARKNESS_SLOTS.clear();
+            voidDarknessSuppressed = false;
+        }
     }
 }

@@ -144,6 +144,10 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_FIRE_OVERLAY = 447;
     /** {@code Ui.map(map_id, r) -> bool} (client-only; 36 B request with clip rect, 1 B bool response). */
     public static final int SYNC_OP_UI_MAP = 448;
+    /** Set or clear one mod slot's void-darkness suppression flag ({@code Gpu.set_void_darkness_suppress}). */
+    public static final int SYNC_OP_SET_VOID_DARKNESS_SUPPRESS = 449;
+    /** Fixed byte size of a {@link #SYNC_OP_SET_VOID_DARKNESS_SUPPRESS} request ({@code slot: u32, suppress: u8, pad: u8[3]}). */
+    public static final int SET_VOID_DARKNESS_SUPPRESS_SYNC_BYTES = 8;
     /** SDK vtable request byte size for {@code OP_UI_MAP} ({@code map_id:i32, r:f32[4]}). */
     public static final int UI_MAP_SDK_REQ_BYTES = 20;
     /** Host-sync request byte size for {@link #SYNC_OP_UI_MAP} (20 B + 16 B clip rect). */
@@ -299,7 +303,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_UI_MAP);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_VOID_DARKNESS_SUPPRESS);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

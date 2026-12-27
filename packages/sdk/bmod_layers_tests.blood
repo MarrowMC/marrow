@@ -486,6 +486,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x0670u32 => {
+            if decode_void_darkness_suppress_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x066Cu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -2925,6 +2931,8 @@ priv fn run_all_118_methods(s: std.sync.Shared<std.sync.Mutex<MockInvokerState>>
             assert !Gpu.set_fire_overlay(std.f32.from_bits(0x7FC0_0000u32), 1.0f32)
             assert !Gpu.set_fire_overlay(2.1f32, 1.0f32)
             assert !Gpu.set_fire_overlay(0.0f32, -0.1f32)
+            assert Gpu.set_void_darkness_suppress(true)
+            assert decode_void_darkness_suppress_req(mock_last_req(s).view_of()) == .Some(true)
             assert Gpu.entity_hitboxes(true)
             assert decode_entity_hitboxes_req(mock_last_req(s).view_of()) == .Some(true)
             assert Gpu.player_arm_draw(true, [0.3f32, -0.4f32, -0.6f32], [0.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 1.0f32])
@@ -3207,6 +3215,7 @@ test "bmod_layers_reject_ungranted_and_unbound_without_calling_trampoline" {
                         assert !Gpu.slot_tint_set(SLOT_TINT_OFFHAND, 0xFF00_00FFu32)
                         assert !Gpu.set_hurt_tilt(1.5f32, false)
                         assert !Gpu.set_fire_overlay(0.25f32, 0.5f32)
+                        assert !Gpu.set_void_darkness_suppress(true)
                         assert !Gpu.entity_hitboxes(true)
                         assert !Gpu.player_arm_draw(true, [0.0f32, 0.0f32, -0.5f32], [0.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 1.0f32])
                         assert !Gpu.tex_destroy(1u32)

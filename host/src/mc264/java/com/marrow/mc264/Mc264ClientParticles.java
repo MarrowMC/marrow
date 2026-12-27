@@ -1405,6 +1405,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_WATCH_ANIMATED_BLOCKS -> syncWatchAnimatedBlocks(ad, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ANIMATED_BLOCKS -> syncReadAnimatedBlocks(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_WEATHER_SUPPRESS -> Mc264WeatherControl.syncSetWeatherSuppress(in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_SET_VOID_DARKNESS_SUPPRESS -> Mc264WeatherControl.syncSetVoidDarknessSuppress(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_PARTICLE_TINT_RULE -> Mc264WeatherControl.syncSetParticleTintRule(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_CLIENT_PARTICLE_WIND -> Mc264WeatherControl.syncSetClientParticleWind(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_CLIENT_PARTICLE_WIND_FIELD -> Mc264WeatherControl.syncSetClientParticleWindField(mc, in, inLen, out, outCap);
