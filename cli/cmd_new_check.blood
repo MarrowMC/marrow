@@ -2210,12 +2210,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         let run_cwd: str = root.clone()
         let load_root: str = root.clone()
         let run_target: str = ""
-        let stage_cleanup: str = ""
-        defer {
-            if stage_cleanup.len() > 0u64 {
-                fs_remove_tree_quiet(stage_cleanup)
-            }
-        }
+        let check_need_stage: bool = false
+        let check_sdk_root: str = ""
         if standalone_pkg && pkg_uses_marrow_sdk(root) {
             let ws_anc: Option<str> = find_sdk_workspace_ancestor(root)
             let in_sdk_ws: bool = match ws_anc {
@@ -2235,8 +2231,57 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                     },
                 }
                 store_sdk_root = sdk_root.clone()
-                let stage_dir: str = temp_stage_dir("check", salt)
-                fs_remove_tree_quiet(stage_dir)
+                check_sdk_root = move sdk_root
+                check_need_stage = true
+            }
+        }
+        if store_sdk_root.len() == 0u64 && is_sdk_root(root) {
+            store_sdk_root = resolve_abs_path(root)
+        }
+        let lease: BloodStoreLease = if names_only {
+            blood_store_noop_lease()
+        } else {
+            let store_req: BloodStoreRequest = BloodStoreRequest {
+                tag: "check"
+                mod_dir: root.clone()
+                sdk_root: store_sdk_root
+                explicit_db: db_arg
+                explicit_slot: false
+                clean: clean_db
+                sandbox: sandbox
+            }
+            match blood_store_acquire(store_req, blood) {
+                .Ok { value } => move value,
+                .Err { error } => {
+                    err_line("error: ${error}")
+                    return 1u8
+                },
+            }
+        }
+        let db: str = lease.db_path.clone()
+        defer { blood_store_release(move lease) }
+        let stage_cleanup: str = ""
+        defer {
+            if stage_cleanup.len() > 0u64 {
+                fs_remove_tree_quiet(stage_cleanup)
+            }
+        }
+        if check_need_stage {
+            {
+                let sdk_root: str = check_sdk_root
+                let stage_dir: str = if !names_only && db.len() > 0u64 {
+                    match blood_store_prepare_stage_dir(db) {
+                        .Ok { value } => move value,
+                        .Err { error } => {
+                            err_line("error: ${error}")
+                            return 1u8
+                        },
+                    }
+                } else {
+                    let td: str = temp_stage_dir("check", salt)
+                    fs_remove_tree_quiet(td)
+                    td
+                }
                 stage_cleanup = stage_dir.clone()
                 let staged: StagedWorkspace = match stage_sdk_and_mods_workspace(stage_dir, sdk_root, [root.clone()]) {
                     .Ok { value } => move value,
@@ -2277,27 +2322,6 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         if names_only {
             return check_names(blood, load_root, salt)
         }
-        if store_sdk_root.len() == 0u64 && is_sdk_root(root) {
-            store_sdk_root = resolve_abs_path(root)
-        }
-        let store_req: BloodStoreRequest = BloodStoreRequest {
-            tag: "check"
-            mod_dir: root.clone()
-            sdk_root: store_sdk_root
-            explicit_db: db_arg
-            explicit_slot: false
-            clean: clean_db
-            sandbox: sandbox
-        }
-        let lease: BloodStoreLease = match blood_store_acquire(store_req, blood) {
-            .Ok { value } => move value,
-            .Err { error } => {
-                err_line("error: ${error}")
-                return 1u8
-            },
-        }
-        let db: str = lease.db_path.clone()
-        defer { blood_store_release(move lease) }
         let bargs: Vec<str> = Vec.new<str>()
         bargs.push("--no-color")
         blood_store_push_db_args(mut bargs, db)
@@ -2314,7 +2338,28 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             if tres.timed_out {
                 err_line("error: blood check timed out after ${SANDBOX_BUILD_TIMEOUT_MS / 1000u64} s (sandbox limit)")
             }
+            if tres.code == 0u8 {
+                if blood_store_detect_workspace_mismatch(tres.output) is .Some(msg) {
+                    err_line("error: blood check refused: ${msg}")
+                    return 1u8
+                }
+            }
             return tres.code
+        }
+        if check_need_stage {
+            let res: CmdResult = run_cmd_capture(blood, bargs, run_cwd)
+            test_emit_captured(res)
+            if res.code == 0u8 {
+                if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
+                    err_line("error: blood check refused: ${msg}")
+                    return 1u8
+                }
+                if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
+                    err_line("error: blood check refused: ${msg}")
+                    return 1u8
+                }
+            }
+            return res.code
         }
         return run_cmd_inherit(blood, bargs, run_cwd)
     }
@@ -3025,6 +3070,37 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
     let need_stage: bool = has_pkg && (!in_sdk_ws || sdk_arg.len() > 0u64) && (sdk_arg.len() > 0u64 || pkg_uses_marrow_sdk(target_dir))
 
+    let test_sdk_root: str = ""
+    if need_stage {
+        let sdk_root: str = match resolve_sdk_root(sdk_arg, target_dir) {
+            .Ok { value } => move value,
+            .Err { error } => {
+                err_line("error: ${error}")
+                return 1u8
+            },
+        }
+        store_sdk_root = sdk_root.clone()
+        test_sdk_root = move sdk_root
+    }
+    let store_req: BloodStoreRequest = BloodStoreRequest {
+        tag: "test"
+        mod_dir: target_dir.clone()
+        sdk_root: store_sdk_root
+        explicit_db: db_arg
+        explicit_slot: has_slot
+        clean: clean_db
+        sandbox: false
+    }
+    let lease: BloodStoreLease = match blood_store_acquire(store_req, abs_blood) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            err_line("error: ${error}")
+            return 1u8
+        },
+    }
+    let db_path: str = lease.db_path.clone()
+    defer { blood_store_release(move lease) }
+
     let run_cwd: str = ""
     let run_target: str = ""
     let stage_cleanup: str = ""
@@ -3035,16 +3111,20 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
 
     if need_stage {
-        let sdk_root: str = match resolve_sdk_root(sdk_arg, target_dir) {
-            .Ok { value } => move value,
-            .Err { error } => {
-                err_line("error: ${error}")
-                return 1u8
-            },
+        let sdk_root: str = test_sdk_root
+        let stage_dir: str = if db_path.len() > 0u64 {
+            match blood_store_prepare_stage_dir(db_path) {
+                .Ok { value } => move value,
+                .Err { error } => {
+                    err_line("error: ${error}")
+                    return 1u8
+                },
+            }
+        } else {
+            let td: str = temp_stage_dir("test", salt)
+            fs_remove_tree_quiet(td)
+            td
         }
-        store_sdk_root = sdk_root.clone()
-        let stage_dir: str = temp_stage_dir("test", salt)
-        fs_remove_tree_quiet(stage_dir)
         stage_cleanup = stage_dir.clone()
         let staged: StagedWorkspace = match stage_sdk_and_mods_workspace(stage_dir, sdk_root, test_stage_mod_dirs(target_dir)) {
             .Ok { value } => move value,
@@ -3098,25 +3178,6 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         TestPkgSources { files: Vec.new<str>(), has_test_kw: true }
     }
 
-    let store_req: BloodStoreRequest = BloodStoreRequest {
-        tag: "test"
-        mod_dir: target_dir
-        sdk_root: store_sdk_root
-        explicit_db: db_arg
-        explicit_slot: has_slot
-        clean: clean_db
-        sandbox: false
-    }
-    let lease: BloodStoreLease = match blood_store_acquire(store_req, abs_blood) {
-        .Ok { value } => move value,
-        .Err { error } => {
-            err_line("error: ${error}")
-            return 1u8
-        },
-    }
-    let db_path: str = lease.db_path.clone()
-    defer { blood_store_release(move lease) }
-
     let bargs: Vec<str> = Vec.new<str>()
     bargs.push("--no-color")
     blood_store_push_db_args(mut bargs, db_path)
@@ -3152,6 +3213,31 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             return 0u8
         }
         test_emit_captured(res)
+        if res.code == 0u8 {
+            if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
+                err_line("error: blood test refused: ${msg}")
+                return 1u8
+            }
+            if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
+                err_line("error: blood test refused: ${msg}")
+                return 1u8
+            }
+        }
+        return res.code
+    }
+    if need_stage {
+        let res: CmdResult = run_cmd_capture(abs_blood, bargs, run_cwd)
+        test_emit_captured(res)
+        if res.code == 0u8 {
+            if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
+                err_line("error: blood test refused: ${msg}")
+                return 1u8
+            }
+            if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
+                err_line("error: blood test refused: ${msg}")
+                return 1u8
+            }
+        }
         return res.code
     }
     run_cmd_inherit(abs_blood, bargs, run_cwd)

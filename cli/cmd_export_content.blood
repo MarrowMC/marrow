@@ -1011,8 +1011,37 @@ priv fn export_mod_content_mcnt(
 
     let t0: u64 = std.sys.Clock.now()
     let salt: u64 = std.hash.xxh64(mod_dir, prim.CANONICAL_SEED) ^ t0
-    let ws_dir: str = temp_stage_dir("export-mcnt-ws", salt)
-    fs_remove_tree_quiet(ws_dir)
+    let owns_db: bool = db_dir.len() == 0u64
+    let db_lease: BloodStoreLease = if owns_db {
+        blood_store_noop_lease()
+    } else {
+        match blood_store_explicit_lease(db_dir) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+    }
+    let db: str = if owns_db {
+        temp_db_path("export-mcnt", salt ^ std.sys.Clock.now())
+    } else {
+        db_lease.db_path.clone()
+    }
+    defer { blood_store_release(move db_lease) }
+    let db_cleanup: str = db.clone()
+    defer {
+        if owns_db {
+            fs_remove_tree_quiet(db_cleanup)
+        }
+    }
+    let ws_dir: str = if owns_db {
+        let td: str = temp_stage_dir("export-mcnt-ws", salt)
+        fs_remove_tree_quiet(td)
+        td
+    } else {
+        match blood_store_prepare_stage_dir(db) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+    }
     let ws_cleanup: str = ws_dir.clone()
     defer { fs_remove_tree_quiet(ws_cleanup) }
 
@@ -1097,19 +1126,6 @@ priv fn export_mod_content_mcnt(
     } else {
         fuse_cache_resolve_tool(find_blood_exe())
     }
-    let owns_db: bool = db_dir.len() == 0u64
-    let db: str = if owns_db {
-        temp_db_path("export-mcnt", salt ^ std.sys.Clock.now())
-    } else {
-        resolve_abs_path(db_dir)
-    }
-    let db_cleanup: str = db.clone()
-    defer {
-        if owns_db {
-            fs_remove_tree_quiet(db_cleanup)
-        }
-    }
-
     let exp_bin_name: str = if is_win() { "content_exporter.exe" } else { "content_exporter" }
     let abs_exp_bin: str = pjoin_os(abs_ws, exp_bin_name)
     let eargs: Vec<str> = [
@@ -1124,7 +1140,10 @@ priv fn export_mod_content_mcnt(
     ]
     match fuse_run_tool_cmd(abs_blood, eargs, abs_ws, sandbox, SANDBOX_BUILD_TIMEOUT_MS, "blood build ${FUSE_CONTENT_EXPORTER_PKG}.main") {
         .Ok { .. } => (),
-        .Err { error } => return .Err(move error),
+        .Err { error } => {
+            fs_remove_quiet(abs_exp_bin)
+            return .Err(move error)
+        },
     }
 
     let export_dir: str = temp_stage_dir("export-mcnt-out", salt ^ 0x51F15E01u64)

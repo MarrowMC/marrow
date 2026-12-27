@@ -670,12 +670,25 @@ priv fn fuse_run_tool_cmd(
         if tres.code != 0u8 {
             return .Err("${label} failed (exit ${tres.code}): ${tres.output.trim()}")
         }
+        if label.starts_with("blood ") {
+            if blood_store_detect_workspace_mismatch(tres.output) is .Some(msg) {
+                return .Err("${label} refused: ${msg}")
+            }
+        }
         return .Ok(())
     }
     let res: CmdResult = run_cmd_capture(prog, args, cwd)
     if res.code != 0u8 {
         let detail: str = if res.stderr.trim().len() > 0u64 { res.stderr.trim() } else { res.stdout.trim() }
         return .Err("${label} failed (exit ${res.code}): ${detail}")
+    }
+    if label.starts_with("blood ") {
+        if blood_store_detect_workspace_mismatch(res.stderr) is .Some(msg) {
+            return .Err("${label} refused: ${msg}")
+        }
+        if blood_store_detect_workspace_mismatch(res.stdout) is .Some(msg) {
+            return .Err("${label} refused: ${msg}")
+        }
     }
     .Ok(())
 }
@@ -9513,7 +9526,7 @@ priv fn fuse_make_export_key_args(key_bargs: Vec<str>, export_spec_text: str) ->
 }
 
 priv fn emit_and_build_fused_bmod(
-    ws_dir: str,
+    fallback_ws_dir: str,
     mc_ver: str,
     sdk_root: str,
     pack_id: str,
@@ -9532,7 +9545,41 @@ priv fn emit_and_build_fused_bmod(
     clean_db: bool,
 ) -> Result<FusedBuildOutput, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let t_stage0: u64 = std.sys.Clock.now()
-    fs_remove_tree_quiet(ws_dir)
+    let abs_blood: str = if sandbox {
+        match sync_resolve_blood_exe() {
+            .Ok { value } => move value,
+            .Err { .. } => fuse_cache_resolve_tool(find_blood_exe()),
+        }
+    } else {
+        fuse_cache_resolve_tool(find_blood_exe())
+    }
+    // Acquire the store lease (and exclusive lock, including for explicit --db)
+    // BEFORE staging so the deterministic per-store workspace directory is wiped,
+    // populated, built, and cleaned up strictly while the lock is held (#1943).
+    let store_req: BloodStoreRequest = BloodStoreRequest {
+        tag: "fuse"
+        mod_dir: store_mod_dir.clone()
+        sdk_root: sdk_root.clone()
+        explicit_db: db_dir.clone()
+        explicit_slot: false
+        clean: clean_db
+        sandbox: sandbox
+    }
+    let lease: BloodStoreLease = match blood_store_acquire(store_req, abs_blood) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(move error),
+    }
+    let db: str = lease.db_path.clone()
+    defer { blood_store_release(move lease) }
+    let ws_dir: str = if db.len() > 0u64 {
+        match blood_store_prepare_stage_dir(db) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+    } else {
+        fs_remove_tree_quiet(fallback_ws_dir)
+        fallback_ws_dir
+    }
     let ws_cleanup: str = ws_dir.clone()
     defer fs_remove_tree_quiet(ws_cleanup)
     let staged: StagedWorkspace = match stage_sdk_and_mods_workspace_for_fuse(ws_dir, sdk_root, stage_mod_dirs) {
@@ -9713,14 +9760,6 @@ priv fn emit_and_build_fused_bmod(
     let abs_out: str = pjoin_os(abs_ws, out_name)
     let cache_root: str = fuse_cache_root()
 
-    let abs_blood: str = if sandbox {
-        match sync_resolve_blood_exe() {
-            .Ok { value } => move value,
-            .Err { .. } => fuse_cache_resolve_tool(find_blood_exe()),
-        }
-    } else {
-        fuse_cache_resolve_tool(find_blood_exe())
-    }
     let key_db: str = if blood_store_will_pass_db(db_dir) { "<db>" } else { "" }
     let key_bargs: Vec<str> = fuse_make_bmod_build_args(key_db, release, abs_out)
     let key_eargs: Vec<str> = if want_export {
@@ -9802,26 +9841,6 @@ priv fn emit_and_build_fused_bmod(
         }
     }
     // Content export invokes the compiled .bmod directly and never runs `blood`.
-    let need_blood: bool = clean_db || cached_bmod.is_none()
-    let lease: BloodStoreLease = if need_blood {
-        let store_req: BloodStoreRequest = BloodStoreRequest {
-            tag: "fuse"
-            mod_dir: store_mod_dir.clone()
-            sdk_root: sdk_root.clone()
-            explicit_db: db_dir.clone()
-            explicit_slot: false
-            clean: clean_db
-            sandbox: sandbox
-        }
-        match blood_store_acquire(store_req, abs_blood) {
-            .Ok { value } => move value,
-            .Err { error } => return .Err(move error),
-        }
-    } else {
-        blood_store_noop_lease()
-    }
-    let db: str = lease.db_path.clone()
-    defer { blood_store_release(move lease) }
     let bmod_on_disk: bool = false
     let bmod_bytes: Vec<u8> = match cached_bmod {
         .Some(bytes) => move bytes,
@@ -9829,7 +9848,10 @@ priv fn emit_and_build_fused_bmod(
             let bargs: Vec<str> = fuse_make_bmod_build_args(db, release, abs_out)
             match fuse_run_tool_cmd(abs_blood, bargs, abs_ws, sandbox, SANDBOX_BUILD_TIMEOUT_MS, "blood build fused_pack --cdylib") {
                 .Ok { .. } => (),
-                .Err { error } => return .Err(move error),
+                .Err { error } => {
+                    fs_remove_quiet(abs_out)
+                    return .Err(move error)
+                },
             }
             match fs_read_bytes(abs_out) {
                 .Some(bytes) => {

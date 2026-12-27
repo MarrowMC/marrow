@@ -991,17 +991,139 @@ priv fn blood_store_acquire_at_root(
     blood_store_acquire_in(req.tag, store_root, key, req.clean, now_ns, evict_on_release)
 }
 
-priv fn blood_store_explicit_lease(path: str) -> BloodStoreLease needs { std.sys.Fs } {
-    BloodStoreLease {
+priv const BLOOD_STORE_DB_PATH_SCHEMA: str = "marrow-blood-db-path-v1"
+
+// Returns a 32-char lowercase hex key derived from the canonicalized `--db` path.
+priv fn blood_store_db_key(db_path: str) -> str needs { std.sys.Fs } {
+    let canon: str = blood_store_canon_path(resolve_abs_path(db_path))
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    fuse_cache_push_field(mut b, "schema", BLOOD_STORE_DB_PATH_SCHEMA)
+    fuse_cache_push_field(mut b, "db", canon)
+    let full_hex: str = fuse_cache_hash_hex(b.view_of())
+    full_hex[0u64..BLOOD_STORE_KEY_LEN].clone()
+}
+
+// Directory holding OS-level exclusive lock files for explicit `--db` stores.
+priv fn blood_store_explicit_lock_root() -> str needs { std.sys.Env } {
+    pjoin_os(std.sys.temp_dir(), "marrow-db-locks")
+}
+
+// Deterministic staging workspace path for a given `--db` store.
+// All staged commands (`fuse`, `pack`/`export-content`, `check --blood`, `test`)
+// sharing one `--db` reuse this exact path while holding the store lock so a
+// killed compile's leftover directory is wiped and overwritten on the next run
+// instead of triggering `anomalyco/blood#1222` (building the old workspace).
+priv fn blood_store_stage_dir_for_db(db_path: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let key: str = blood_store_db_key(db_path)
+    pjoin_os(std.sys.temp_dir(), "marrow-stage-db-${key}")
+}
+
+// Safely removes any leftover directory at `blood_store_stage_dir_for_db(db_path)`
+// (refusing symlinks, non-directories, and paths outside `temp_dir`) and returns it.
+// Callers must hold the exclusive `BloodStoreLease` for `db_path`.
+priv fn blood_store_prepare_stage_dir(db_path: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Env } {
+    let tmp: str = std.sys.temp_dir()
+    let tmp_c: str = blood_store_canon_path(tmp)
+    if tmp_c.len() == 0u64 || blood_store_is_fs_root_canon(tmp_c) {
+        return .Err("refusing to stage workspace under invalid temp directory '${tmp}'")
+    }
+    let dir: str = blood_store_stage_dir_for_db(db_path)
+    if fuse_cache_lstat(dir) is .Some(st) {
+        if st.kind != std.sys.FileKind.Dir {
+            return .Err("refusing to overwrite non-directory staging path '${dir}'")
+        }
+        let dir_c: str = blood_store_canon_path(dir)
+        if dir_c == tmp_c || !blood_store_path_is_within_canon(dir_c, tmp_c) {
+            return .Err("refusing to remove staging path '${dir}' outside temp directory '${tmp}'")
+        }
+        fs_remove_tree_quiet(dir)
+        if fuse_cache_lstat(dir).is_some() {
+            return .Err("failed to remove leftover staging directory '${dir}'")
+        }
+    }
+    .Ok(move dir)
+}
+
+priv fn blood_store_extract_quoted_after(line: str, needle: str) -> str {
+    let pos: u64 = try {
+        line.find(needle)?
+    } catch {
+        std.NotFound { .. } => return "",
+    }
+    let start: u64 = pos + needle.len()
+    let raw: [u8] = line
+    let i: u64 = start
+    while i < raw.len() {
+        if raw[i] == '\'' {
+            return line[start..i].clone()
+        }
+        i += 1u64
+    }
+    ""
+}
+
+// Scans captured `blood` stdout/stderr for the `anomalyco/blood#1222` warning
+// where `blood` silently redirects a build to a different recorded workspace and
+// still exits 0. Returns a clear, actionable error message when detected; never
+// deletes any path parsed from compiler output.
+priv fn blood_store_detect_workspace_mismatch(output: str) -> Option<str> {
+    if !output.contains("belongs to workspace") && !output.contains("using its checkout root") {
+        return .None
+    }
+    let raw: [u8] = output
+    let n: u64 = raw.len()
+    let start: u64 = 0u64
+    while start <= n {
+        let end: u64 = start
+        while end < n && raw[end] != '\n' {
+            end += 1u64
+        }
+        let line: str = output[start..end].trim()
+        if line.contains("belongs to workspace") || line.contains("using its checkout root") {
+            let db_hint: str = blood_store_extract_quoted_after(line, "--db '")
+            let ws_hint: str = blood_store_extract_quoted_after(line, "belongs to workspace '")
+            if db_hint.len() > 0u64 && ws_hint.len() > 0u64 {
+                return .Some("Blood store '${db_hint}' belongs to a different existing workspace '${ws_hint}' and would build stale sources (anomalyco/blood#1222). Remove the leftover workspace '${ws_hint}' (or remove/replace --db '${db_hint}', or pass --clean for the default store) and retry. Warning: ${line}")
+            }
+            if ws_hint.len() > 0u64 {
+                return .Some("Blood store belongs to a different existing workspace '${ws_hint}' and would build stale sources (anomalyco/blood#1222). Remove '${ws_hint}' (or pass a fresh --db or --clean) and retry. Warning: ${line}")
+            }
+            return .Some("Blood store belongs to a different existing workspace and would build stale sources (anomalyco/blood#1222). Remove the leftover workspace directory or pass a fresh --db or --clean and retry. Warning: ${line}")
+        }
+        if end == n {
+            break
+        }
+        start = end + 1u64
+    }
+    .None
+}
+
+priv fn blood_store_explicit_lease(path: str) -> Result<BloodStoreLease, str> needs { std.sys.Fs, std.sys.Env } {
+    let abs_db: str = resolve_abs_path(path)
+    let key: str = blood_store_db_key(abs_db)
+    let lock_root: str = blood_store_explicit_lock_root()
+    if !blood_store_ensure_root(lock_root) {
+        return .Err("cannot prepare lock directory '${lock_root}' for --db '${abs_db}'")
+    }
+    let fd: std.os.Fd = match blood_store_try_lock(lock_root, key, true) {
+        .Ok { value } => move value,
+        .Err { error } => {
+            if error == .Busy {
+                return .Err("Blood store --db '${abs_db}' is locked by another running marrow process; wait for it to finish or pass a unique --db path")
+            }
+            return .Err("cannot acquire exclusive lock for --db '${abs_db}' in '${lock_root}'")
+        },
+    }
+    .Ok(BloodStoreLease {
         kind: .ExplicitDb
-        db_path: resolve_abs_path(path)
+        db_path: move abs_db
         store_root: ""
         key: ""
         entry_dir: ""
         temp_dir: ""
-        lock_fd: .None
+        lock_fd: .Some(move fd)
         evict_on_release: false
-    }
+    })
 }
 
 priv fn blood_store_acquire_with_version(
@@ -1015,7 +1137,7 @@ priv fn blood_store_acquire_with_version(
         .Err { error } => return .Err(move error),
     }
     match move ov {
-        .ExplicitDb { path } => return .Ok(blood_store_explicit_lease(path)),
+        .ExplicitDb { path } => return blood_store_explicit_lease(path),
         .EnvManaged => return .Ok(blood_store_noop_lease()),
         .None => (),
     }
@@ -1037,7 +1159,7 @@ priv fn blood_store_acquire(
         .Err { error } => return .Err(move error),
     }
     match move ov {
-        .ExplicitDb { path } => return .Ok(blood_store_explicit_lease(path)),
+        .ExplicitDb { path } => return blood_store_explicit_lease(path),
         .EnvManaged => return .Ok(blood_store_noop_lease()),
         .None => (),
     }

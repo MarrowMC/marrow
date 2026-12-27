@@ -594,3 +594,181 @@ test "blood_store_cli_clean_and_db_flag_validation" {
         assert fs_exists(keep_file)
     }
 }
+
+test "issue_1943_workspace_mismatch_detection_stage_dir_and_explicit_db_lock" {
+    // 1. Fail-closed warning detector.
+    assert blood_store_detect_workspace_mismatch("ok: built fused_pack.main -> out\n") is .None
+    assert blood_store_detect_workspace_mismatch("") is .None
+    let warn: str = "warning: --db '/tmp/my-db' belongs to workspace '/tmp/marrow-stage-fuse-old' (running in '/tmp/marrow-stage-db-new'); using its checkout root\nok: built fused_pack -> out\n"
+    let .Some(msg) = blood_store_detect_workspace_mismatch(warn) else { assert false; return }
+    assert msg.contains("/tmp/my-db")
+    assert msg.contains("/tmp/marrow-stage-fuse-old")
+    assert msg.contains("anomalyco/blood#1222")
+    let warn_only_root: str = "note: using its checkout root\n"
+    assert blood_store_detect_workspace_mismatch(warn_only_root) is .Some(_)
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-bs-1943") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert base.len() > 0u64
+        defer { fs_remove_tree_quiet(base) }
+
+        let tmp_dir: str = pjoin_os(base, "tmp")
+        let db_a: str = pjoin_os(base, "db-a")
+        let db_b: str = pjoin_os(base, "db-b")
+        assert fs_mkdir_all(tmp_dir)
+        assert fs_mkdir_all(db_a)
+        assert fs_mkdir_all(db_b)
+        let sentinel: str = pjoin_os(db_a, "keep.txt")
+        assert fs_write_text(sentinel, "keep")
+
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("TEMP", tmp_dir)
+            std.sys.Env.Test.set("TMP", tmp_dir)
+            std.sys.Env.Test.set("TMPDIR", tmp_dir)
+
+            // 2. Deterministic per-store staging path & safe leftover cleanup.
+            let sa1: str = blood_store_stage_dir_for_db(db_a)
+            let sa2: str = blood_store_stage_dir_for_db(db_a)
+            let sb1: str = blood_store_stage_dir_for_db(db_b)
+            assert sa1 == sa2
+            assert sa1 != sb1
+            assert sa1.contains("marrow-stage-db-")
+
+            assert fs_mkdir_all(sa1)
+            let stale_file: str = pjoin_os(sa1, "stale.blood")
+            assert fs_write_text(stale_file, "old")
+            let .Ok { value: prepped } = blood_store_prepare_stage_dir(db_a) else { assert false; return }
+            assert prepped == sa1
+            assert !fs_exists(stale_file)
+            assert !fs_exists(sa1)
+
+            // Refuses to overwrite a regular file at the staging path.
+            assert fs_write_text(sa1, "not-a-dir")
+            assert blood_store_prepare_stage_dir(db_a) is .Err { .. }
+            fs_remove_quiet(sa1)
+
+            // 3. Explicit --db takes an exclusive lock and fails closed when busy.
+            let l1: BloodStoreLease = match blood_store_explicit_lease(db_a) {
+                .Ok { value } => move value,
+                .Err { .. } => { assert false; return },
+            }
+            assert l1.kind == .ExplicitDb
+            match blood_store_explicit_lease(db_a) {
+                .Ok { value: dup } => {
+                    blood_store_release(move dup)
+                    assert false
+                },
+                .Err { error } => {
+                    assert error.contains("locked by another running marrow process")
+                    assert error.contains("db-a")
+                },
+            }
+            // Different --db is independent.
+            let lb: BloodStoreLease = match blood_store_explicit_lease(db_b) {
+                .Ok { value } => move value,
+                .Err { .. } => { assert false; return },
+            }
+            blood_store_release(move lb)
+            blood_store_release(move l1)
+            assert fs_exists(sentinel)
+            // Re-acquirable after release.
+            let l2: BloodStoreLease = match blood_store_explicit_lease(db_a) {
+                .Ok { value } => move value,
+                .Err { .. } => { assert false; return },
+            }
+            blood_store_release(move l2)
+        }
+    }
+}
+
+priv fn bst_write_mini_ws(dir: str, pkg: str, entry: str, marker: str) -> bool needs { std.sys.Fs } {
+    let pdir: str = pjoin_os(dir, pkg)
+    let edir: str = pjoin_os(dir, entry)
+    if !fs_mkdir_all(pdir) || !fs_mkdir_all(edir) {
+        return false
+    }
+    fs_write_text(pjoin_os(dir, "workspace.blood"), "Workspace {\n  members: [\"${pkg}\", \"${entry}\"]\n}\n")
+        && fs_write_text(pjoin_os(pdir, "package.blood"), "Package {\n  name: \"${pkg}\"\n  caps: []\n}\n")
+        && fs_write_text(pjoin_os(pdir, "lib.blood"), "namespace ${pkg}\npub fn tag() -> str { \"${marker}\" }\n")
+        && fs_write_text(pjoin_os(edir, "package.blood"), "Package {\n  name: \"${entry}\"\n  caps: []\n  deps: [Dep { name: \"${pkg}\", caps: [] }]\n}\n")
+        && fs_write_text(pjoin_os(edir, "main.blood"), "namespace ${entry}\npub fn main() -> u8 { if ${pkg}.tag() == \"${marker}\" { 0u8 } else { 1u8 } }\n")
+}
+
+priv fn bst_bytes_contains(hay: [u8], needle: str) -> bool {
+    let nb: [u8] = needle
+    if nb.len() == 0u64 || hay.len() < nb.len() {
+        return false
+    }
+    let limit: u64 = hay.len() - nb.len()
+    let i: u64 = 0u64
+    while i <= limit {
+        if hay[i] == nb[0u64] && std.bytes.eq(hay[i..(i + nb.len())], nb) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+test "issue_1943_real_blood_fixed_stage_and_poisoned_db_guard" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let blood: str = fuse_cache_resolve_tool(find_blood_exe())
+        if blood_store_probe_version(blood, false).is_none() {
+            return
+        }
+        let base: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-bs-1943-real") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert base.len() > 0u64
+        defer { fs_remove_tree_quiet(base) }
+
+        let db: str = pjoin_os(base, "shared-db")
+        let ext: str = if is_win() { ".exe" } else { "" }
+        let stage: str = blood_store_stage_dir_for_db(db)
+        defer { fs_remove_tree_quiet(stage) }
+
+        // 1. Compile alphamod (thingold) and intentionally leave `stage` behind (simulating SIGKILL).
+        let .Ok { value: s1 } = blood_store_prepare_stage_dir(db) else { assert false; return }
+        assert bst_write_mini_ws(s1, "alphamod", "app", "BST_THINGOLD_1943")
+        let o1: str = pjoin_os(base, "o1${ext}")
+        assert fuse_run_tool_cmd(blood, ["--no-color", "--db", db.clone(), "build", "app.main", "--dev", "-o", o1.clone()], s1, false, 120_000u64, "blood build app.main") is .Ok { .. }
+        assert fs_exists(s1)
+
+        // 2. Compile alphamod (thingnew) using the same --db and fixed stage dir: thingnew present, thingold absent.
+        let .Ok { value: s2 } = blood_store_prepare_stage_dir(db) else { assert false; return }
+        assert s2 == s1
+        assert bst_write_mini_ws(s2, "alphamod", "app", "BST_THINGNEW_1943")
+        let o2: str = pjoin_os(base, "o2${ext}")
+        assert fuse_run_tool_cmd(blood, ["--no-color", "--db", db.clone(), "build", "app.main", "--dev", "-o", o2.clone()], s2, false, 120_000u64, "blood build app.main") is .Ok { .. }
+        let .Some(b2) = fs_read_bytes(o2) else { assert false; return }
+        assert bst_bytes_contains(b2.view_of(), "BST_THINGNEW_1943")
+        assert !bst_bytes_contains(b2.view_of(), "BST_THINGOLD_1943")
+
+        // 3. Compile bravomod (different member) with the same --db: bravomod only, no alphamod.
+        let .Ok { value: s3 } = blood_store_prepare_stage_dir(db) else { assert false; return }
+        assert bst_write_mini_ws(s3, "bravomod", "app", "BST_BRAVO_1943")
+        let o3: str = pjoin_os(base, "o3${ext}")
+        assert fuse_run_tool_cmd(blood, ["--no-color", "--db", db.clone(), "build", "app.main", "--dev", "-o", o3.clone()], s3, false, 120_000u64, "blood build app.main") is .Ok { .. }
+        let .Some(b3) = fs_read_bytes(o3) else { assert false; return }
+        assert bst_bytes_contains(b3.view_of(), "BST_BRAVO_1943")
+        assert !bst_bytes_contains(b3.view_of(), "BST_THINGNEW_1943")
+        assert !bst_bytes_contains(b3.view_of(), "BST_THINGOLD_1943")
+
+        // 4. Pre-poisoned --db pointing at a different still-existing workspace (like a v0.3.18 leftover):
+        //    fuse_run_tool_cmd fails closed even though `blood` exits 0!
+        let other_ws: str = pjoin_os(base, "other-ws")
+        assert bst_write_mini_ws(other_ws, "charliemod", "app", "BST_CHARLIE_1943")
+        let o4: str = pjoin_os(base, "o4${ext}")
+        match fuse_run_tool_cmd(blood, ["--no-color", "--db", db.clone(), "build", "app.main", "--dev", "-o", o4.clone()], other_ws, false, 120_000u64, "blood build app.main") {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("refused:")
+                assert error.contains("belongs to a different existing workspace")
+            },
+        }
+    }
+}
