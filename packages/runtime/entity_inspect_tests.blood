@@ -562,6 +562,56 @@ priv fn mrt_eit_eye_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_c
     }
 }
 
+
+test "issue_1602_entity_max_health_runtime_dispatch_and_sides" {
+    assert SYNC_OP_ENTITY_MAX_HEALTH == 546u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_MAX_HEALTH)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_MAX_HEALTH)
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let bh: u64 = rt_slot_new<HostBridge>(HostBridge.new())
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 55u64 }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, e1.bits)
+        sys.SysC.msys_mem_write(p_in, req)
+        let req9: [u8; 9] = [0u8; 9]
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_MAX_HEALTH, req[0u64..7u64], p_out, 5u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_MAX_HEALTH, req9, p_out, 5u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_MAX_HEALTH, req, p_out, 4u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_MAX_HEALTH, p_in, 8u32, p_out, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].sim.ei.max_healths.insert(e1.bits, 26.0f32)
+            sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        let rbuf: [u8; 5] = [0u8; 5]
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_MAX_HEALTH, p_in, 8u32, p_out, 5u32, 0u64, bh) == 5i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_entity_max_health(rbuf) == .Some(26.0f32)
+
+        // Also allowed on server hooks and dedicated servers.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_server_hook = true
+            sl[0u64].host_flags = wire.HOST_FLAG_SERVER
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_MAX_HEALTH, p_in, 8u32, p_out, 5u32, 0u64, bh) == 5i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_entity_max_health(rbuf) == .Some(26.0f32)
+    }
+}
 test "issue_1031_entity_eye_height_runtime_dispatch_and_sides" {
     assert SYNC_OP_ENTITY_EYE_HEIGHT == 34u32
     assert rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_EYE_HEIGHT)

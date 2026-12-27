@@ -20238,7 +20238,12 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-893.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6E287266C9F0D150L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1598: prior 893-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 249, "i1598: at least 249 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-894.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0D1E06016D64B702L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1602: prior 894-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 250, "i1602: at least 250 compatible ABI v4 hashes");
+        checkEq(546, CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH, "i1602: SYNC_OP_ENTITY_MAX_HEALTH == 546");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH), "i1602: 546 in range");
         checkEq(918, ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET, "i1585: set");
         checkEq(919, ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET_PLAYER, "i1585: set_player");
         checkEq(920, ServerPolicyCodec.SYNC_OP_BOSS_BAR_REMOVE, "i1585: remove");

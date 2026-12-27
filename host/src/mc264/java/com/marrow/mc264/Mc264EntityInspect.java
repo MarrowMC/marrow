@@ -1239,6 +1239,83 @@ public final class Mc264EntityInspect {
     }
 
     /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_MAX_HEALTH}
+     * ({@code WorldRead.entity_max_health}) on the calling side only: server thread reads the
+     * server's {@link LivingEntity}; client thread reads {@code Minecraft.getInstance().level}'s
+     * client copy via {@link Mc264BiomeClimate#clientEntityOnClientThread(int)} without ever
+     * falling back to the server entity (even in singleplayer), loading client classes on a
+     * dedicated server, or using reflection.
+     */
+    static int syncEntityMaxHealth(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_MAX_HEALTH_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_MAX_HEALTH_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ENTITY_MAX_HEALTH_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_MAX_HEALTH_RESP_BYTES) {
+            return -1;
+        }
+        long rawId = PlayerOpsCodec.le64(in, 0);
+        long gen = rawId >>> 32;
+        int lowId = (int) rawId;
+        if (rawId == 0L || gen == 0L || lowId == 0) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity e;
+        if (srv != null && srv.isSameThread()) {
+            if (adapter == null || adapter.isServerStoppingOrStopped()
+                || (gen != 1L && gen != EntityAliasCodec.TRANSIENT_ENTITY_GEN)) {
+                out[0] = 0;
+                return 1;
+            }
+            e = adapter.resolveTargetEntity(srv, rawId, lowId);
+            if (e == null || e.level() == null || e.level().isClientSide()) {
+                out[0] = 0;
+                return 1;
+            }
+        } else {
+            if (gen != 1L || adapter == null) {
+                out[0] = 0;
+                return 1;
+            }
+            HostCoreRuntime rt = adapter.hostRuntime();
+            if (rt == null || rt.isDedicatedServer()) {
+                out[0] = 0;
+                return 1;
+            }
+            e = Mc264BiomeClimate.clientEntityOnClientThread(lowId);
+        }
+        return encodeEntityMaxHealth(e, out);
+    }
+
+    /** Encodes {@link LivingEntity#getMaxHealth()} for a non-removed {@link LivingEntity} into {@code out[0..5)}. */
+    static int encodeEntityMaxHealth(Entity e, byte[] out) {
+        if (!(e instanceof LivingEntity living) || living.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        return encodeEntityMaxHealthRaw(living.getMaxHealth(), out);
+    }
+
+    /** Encodes a raw {@code getMaxHealth()} value, rejecting non-finite/negative and folding {@code -0.0f} to {@code +0.0f}. */
+    static int encodeEntityMaxHealthRaw(float maxHealth, byte[] out) {
+        if (!Float.isFinite(maxHealth) || maxHealth < 0.0f) {
+            out[0] = 0;
+            return 1;
+        }
+        float clean = maxHealth == 0.0f ? 0.0f : maxHealth;
+        out[0] = 1;
+        PlayerOpsCodec.putLe32(out, 1, Float.floatToRawIntBits(clean));
+        return CombatEntityCodec.ENTITY_MAX_HEALTH_RESP_BYTES;
+    }
+
+    /**
      * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_OWNER} ({@code WorldRead.entity_owner}) on
      * either the server thread or the client thread (never loading client classes on a dedicated
      * server, never using reflection, and never loading chunks). Returns {@code -1} on malformed

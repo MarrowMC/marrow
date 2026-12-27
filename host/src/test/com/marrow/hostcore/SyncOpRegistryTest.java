@@ -382,6 +382,7 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "entity_owner routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT), "entity_placement routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ARROW_COLOR), "arrow_color routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH), "entity_max_health routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "anvil_adjust routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX), "player_add_xp_ex routed to combatEntity");
@@ -650,6 +651,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_ENTITY_OWNER"), "entity_owner must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_PLACEMENT"), "entity_placement must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ARROW_COLOR"), "arrow_color must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_ENTITY_MAX_HEALTH"), "entity_max_health must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_CHAT_MESSAGE_TEXT"), "chat_message_text must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_STRUCTURES_AT"), "structures_at must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_WORLD_SPAWN"), "world_spawn must stay read-only");

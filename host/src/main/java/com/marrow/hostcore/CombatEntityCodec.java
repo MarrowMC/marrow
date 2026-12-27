@@ -80,6 +80,12 @@ public final class CombatEntityCodec {
     public static final int ARROW_COLOR_REQ_BYTES = 8;
     /** Exact present response byte length for {@link #SYNC_OP_ARROW_COLOR} ({@code present: u8, rgba: u32} LE). */
     public static final int ARROW_COLOR_RESP_BYTES = 5;
+    /** Read a loaded {@code LivingEntity}'s {@code getMaxHealth()} on the calling side ({@code WorldRead.entity_max_health}, read-only). */
+    public static final int SYNC_OP_ENTITY_MAX_HEALTH = 546;
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_MAX_HEALTH} ({@code entity: u64} LE). */
+    public static final int ENTITY_MAX_HEALTH_REQ_BYTES = 8;
+    /** Exact present response byte length for {@link #SYNC_OP_ENTITY_MAX_HEALTH} ({@code present: u8, max_health: f32} LE). */
+    public static final int ENTITY_MAX_HEALTH_RESP_BYTES = 5;
     /** Vanilla {@code Arrow.NO_EFFECT_COLOR} sentinel returned by {@code Arrow.getColor()} when no potion is set. */
     public static final int ARROW_NO_EFFECT_COLOR = -1;
 

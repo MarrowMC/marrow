@@ -6859,6 +6859,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_eye_height_locked(st, entity)
         })
     }
+    fn entity_max_health(entity: ai.EntityId) -> Option<f32> {
+        std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
+            sim_entity_max_health_locked(st, entity)
+        })
+    }
     fn entity_owner(entity: ai.EntityId) -> Option<ai.EntityId> {
         std.sync.Shared.with_mutex<SimState, Option<ai.EntityId>>(s, |mut st: SimState| -> Option<ai.EntityId> {
             sim_entity_owner_locked(st, entity)
@@ -11022,6 +11028,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 sim_remove_ride_links_for_locked(mut st, resolved)
                 sim_remove_entity_extras_locked(mut st, resolved)
                 let _ = st.ei.eye_heights.remove(resolved.bits)
+                let _ = st.ei.max_healths.remove(resolved.bits)
                 let _ = st.ei.owners.remove(resolved.bits)
                 let _ = st.ei.placements.remove(resolved.bits)
                 let _ = st.ei.prev_placements.remove(resolved.bits)

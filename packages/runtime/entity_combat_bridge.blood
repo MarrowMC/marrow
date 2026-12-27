@@ -235,6 +235,8 @@ pub fn rtw_villager_release_pois(mut b: HostBridge, entity: ai.EntityId) -> bool
 pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
 /// Host sync opcode: read a client-tracked `Arrow`'s synced potion color (client-only, read-only).
 pub const SYNC_OP_ARROW_COLOR: u32 = 542u32
+/// Host sync opcode: read a loaded `LivingEntity`'s `getMaxHealth()` on the calling side (read-only).
+pub const SYNC_OP_ENTITY_MAX_HEALTH: u32 = 546u32
 /// Synchronous host upcall opcode: read an entity's side-local interpolated placement (read-only, server and client).
 pub const SYNC_OP_ENTITY_PLACEMENT: u32 = 539u32
 /// Synchronous host upcall opcode: adjust vanilla anvil cost limit and pure-rename cost during `.AnvilEval` (mutating, server-only).

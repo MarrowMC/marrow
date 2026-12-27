@@ -8113,6 +8113,7 @@ priv fn svc_dispatch_world_read(
     } else if (op >= marrow.OP_WR_LIVING_DEATH_EVENT && op <= marrow.OP_WR_BLOCK_SOUNDS)
         || (op >= marrow.OP_WR_BLOCK_STATE_PROP && op <= marrow.OP_WR_BEE_INFO)
         || op == marrow.OP_WR_ENTITY_EYE_HEIGHT
+        || op == marrow.OP_WR_ENTITY_MAX_HEALTH
         || op == marrow.OP_WR_ENTITY_OWNER
         || op == marrow.OP_WR_ENTITY_PLACEMENT
         || op == marrow.OP_WR_ARROW_COLOR

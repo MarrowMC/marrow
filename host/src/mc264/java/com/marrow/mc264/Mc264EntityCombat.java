@@ -182,6 +182,9 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_ARROW_COLOR) {
             return Mc264EntityInspect.syncArrowColor(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH) {
+            return Mc264EntityInspect.syncEntityMaxHealth(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_TEXT) {
             return Mc264PlayerOps.syncChatMessageText(srv, inLen, out, outCap);
         }

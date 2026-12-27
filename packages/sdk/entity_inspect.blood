@@ -1272,6 +1272,8 @@ pub struct SimEntityInspectState {
     pub details: Map<u64, EntityDetails>
     /// Simulated `Entity.getEyeHeight()` overrides (in blocks) keyed by `EntityId.bits`.
     pub eye_heights: Map<u64, f32>
+    /// Simulated `LivingEntity.getMaxHealth()` overrides keyed by `EntityId.bits`.
+    pub max_healths: Map<u64, f32>
     /// Simulated owning entity IDs (`WorldRead.entity_owner`) keyed by `EntityId.bits`.
     pub owners: Map<u64, ai.EntityId>
     /// Simulated current-tick `EntityPlacement` overrides (`WorldRead.entity_placement`) keyed by `EntityId.bits`.
@@ -1351,6 +1353,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         current_interact_event: .None,
         details: Map.new<u64, EntityDetails>(),
         eye_heights: Map.new<u64, f32>(),
+        max_healths: Map.new<u64, f32>(),
         owners: Map.new<u64, ai.EntityId>(),
         placements: Map.new<u64, EntityPlacement>(),
         prev_placements: Map.new<u64, EntityPlacement>(),
@@ -1410,6 +1413,12 @@ pub const ENTITY_EYE_HEIGHT_REQ_WIRE_BYTES: u64 = 8u64
 
 /// Wire byte length of an `OP_WR_ENTITY_EYE_HEIGHT` response (`present: u8`, `eye_height: f32` LE).
 pub const ENTITY_EYE_HEIGHT_RESP_WIRE_BYTES: u64 = 5u64
+
+/// Wire byte length of an `OP_WR_ENTITY_MAX_HEALTH` request (`entity: u64` LE).
+pub const ENTITY_MAX_HEALTH_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Wire byte length of a present `OP_WR_ENTITY_MAX_HEALTH` response (`present: u8`, `max_health: f32` LE).
+pub const ENTITY_MAX_HEALTH_RESP_WIRE_BYTES: u64 = 5u64
 
 /// Wire byte length of an `OP_WR_ENTITY_OWNER` request (`entity: u64` LE).
 pub const ENTITY_OWNER_REQ_WIRE_BYTES: u64 = 8u64
@@ -1670,6 +1679,36 @@ pub fn sim_entity_eye_height_locked(st: SimState, entity: ai.EntityId) -> Option
     sanitize_entity_eye_height(h * DEFAULT_ENTITY_EYE_HEIGHT_FACTOR)
 }
 
+/// Normalizes a candidate entity max health, returning `.None` for non-finite or negative values
+/// and folding `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn sanitize_entity_max_health(v: f32) -> Option<f32> {
+    sanitize_entity_eye_height(v)
+}
+
+/// Decodes a 5-byte `OP_WR_ENTITY_MAX_HEALTH` response (`present: u8`, `max_health: f32` LE).
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_max_health(raw: [u8]) -> Option<f32> {
+    decode_entity_eye_height(raw)
+}
+
+/// Reads simulated `LivingEntity.getMaxHealth()` for `entity` from a locked `SimState`.
+/// Checks an explicit `sim_set_entity_max_health` override first, then `sim_set_entity_details`'s
+/// `max_health`, or returns `.None` when absent, null, or invalid.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_max_health_locked(st: SimState, entity: ai.EntityId) -> Option<f32> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    if st.ei.max_healths.lookup(resolved.bits) is .Some(mh) {
+        return sanitize_entity_max_health(mh)
+    }
+    if st.ei.details.lookup(resolved.bits) is .Some(d) {
+        return sanitize_entity_max_health(d.max_health)
+    }
+    .None
+}
+
 /// Reads simulated `EntityDetails` for `entity` from a locked `SimState`.
 @budget(max_heap_allocs: 0)
 pub fn sim_entity_details_locked(st: SimState, entity: ai.EntityId) -> Option<EntityDetails> {
@@ -1928,6 +1967,28 @@ pub fn sim_set_entity_eye_height(
         match clean {
             .Some(v) => { st.ei.eye_heights.insert(resolved.bits, v) },
             .None => { let _ = st.ei.eye_heights.remove(resolved.bits) },
+        }
+    })
+}
+
+/// Sets or clears a simulated `LivingEntity.getMaxHealth()` override for `entity` on `s`.
+/// Non-finite or negative values clear any existing override; `-0.0` is normalized to `+0.0`.
+pub fn sim_set_entity_max_health(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    max_health: Option<f32>,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let clean: Option<f32> = match max_health {
+        .Some(v) => sanitize_entity_max_health(v),
+        .None => .None,
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        match clean {
+            .Some(v) => { st.ei.max_healths.insert(resolved.bits, v) },
+            .None => { let _ = st.ei.max_healths.remove(resolved.bits) },
         }
     })
 }

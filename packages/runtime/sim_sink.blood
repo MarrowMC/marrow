@@ -1408,6 +1408,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_TRADE_PRICE_OFFERS
         || op == SYNC_OP_ENTITY_OWNER
         || op == SYNC_OP_ARROW_COLOR
+        || op == SYNC_OP_ENTITY_MAX_HEALTH
         || op == SYNC_OP_ENTITY_PLACEMENT
         || op == SYNC_OP_CHAT_MESSAGE_TEXT
         || op == HC_BLOCK_ENTITY_NBT_GET

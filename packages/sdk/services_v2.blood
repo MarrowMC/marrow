@@ -5152,6 +5152,13 @@ pub shareable service WorldRead {
     /// Returns `.None` for null, invalid, unknown, or removed entities, off-thread calls, or
     /// non-finite/negative values.
     fn entity_eye_height(entity: ai.EntityId) -> Option<f32>
+    /// Returns a loaded living entity's maximum health (`LivingEntity.getMaxHealth()`, backed by
+    /// syncable `Attributes.MAX_HEALTH`) on both server and client hooks, side-locally: server hooks
+    /// read the server's `LivingEntity`, and client hooks read `ClientLevel`'s copy without falling
+    /// back to the server entity even in singleplayer. Returns `.None` for null, missing, removed,
+    /// unloaded, or non-living entities, off-thread calls, or non-finite/negative values (`-0.0`
+    /// folds to `+0.0`). In `SimHost`, reads `sim_set_entity_max_health` then `sim_set_entity_details`.
+    fn entity_max_health(entity: ai.EntityId) -> Option<f32>
     /// Returns the live owning entity of `entity` on both server and client hooks, without
     /// reflection or chunk loads. Checks `FishingHook.getPlayerOwner()`, `TraceableEntity.getOwner()`
     /// (projectiles, primed TNT, evoker fangs, area effect clouds, vexes), and

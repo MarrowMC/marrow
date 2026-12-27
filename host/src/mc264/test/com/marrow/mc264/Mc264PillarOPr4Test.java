@@ -378,6 +378,35 @@ public final class Mc264PillarOPr4Test {
         // 24-bit custom_color (0x00123456) and white (0x00FFFFFF) become opaque 0xRRGGBBFF.
         checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0x0012_3456, acOut), "encodeArrowColorRaw custom len");
         checkEq(0x1234_56FF, PlayerOpsCodec.le32(acOut, 1), "encodeArrowColorRaw custom rgba");
+
+        // #1602: SYNC_OP_ENTITY_MAX_HEALTH (both-side, read-only): 8 B -> 1 B (0) or 5 B (1, f32 LE).
+        checkEq(546, CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH, "SYNC_OP_ENTITY_MAX_HEALTH");
+        checkEq(8, CombatEntityCodec.ENTITY_MAX_HEALTH_REQ_BYTES, "ENTITY_MAX_HEALTH_REQ_BYTES");
+        checkEq(5, CombatEntityCodec.ENTITY_MAX_HEALTH_RESP_BYTES, "ENTITY_MAX_HEALTH_RESP_BYTES");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH), "isCombatEntitySyncOp max_health");
+        byte[] mhReq = new byte[8];
+        byte[] mhOut = new byte[5];
+        checkEq(-1, Mc264EntityInspect.syncEntityMaxHealth(null, null, null, 8, mhOut, 5), "mh null in");
+        checkEq(-1, Mc264EntityInspect.syncEntityMaxHealth(null, null, mhReq, 7, mhOut, 5), "mh short inLen");
+        checkEq(-1, Mc264EntityInspect.syncEntityMaxHealth(null, null, new byte[9], 9, mhOut, 5), "mh long inLen");
+        checkEq(-1, Mc264EntityInspect.syncEntityMaxHealth(null, null, mhReq, 8, null, 5), "mh null out");
+        checkEq(-1, Mc264EntityInspect.syncEntityMaxHealth(null, null, mhReq, 8, mhOut, 4), "mh short outCap");
+        for (long badId : new long[]{0L, 42L, 1L << 32, (1L << 32) | 42L}) {
+            PlayerOpsCodec.putLe64(mhReq, 0, badId);
+            mhOut[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH, mhReq, 8, mhOut, 5), "mh routed " + badId);
+            checkEq(0, mhOut[0], "mh absent null srv/adapter " + badId);
+        }
+        checkEq(1, Mc264EntityInspect.encodeEntityMaxHealth(null, mhOut), "mh null entity len");
+        checkEq(0, mhOut[0], "mh null entity absent");
+        checkEq(1, Mc264EntityInspect.encodeEntityMaxHealthRaw(Float.NaN, mhOut), "mh NaN");
+        checkEq(1, Mc264EntityInspect.encodeEntityMaxHealthRaw(Float.POSITIVE_INFINITY, mhOut), "mh +Inf");
+        checkEq(1, Mc264EntityInspect.encodeEntityMaxHealthRaw(-1.0f, mhOut), "mh negative");
+        checkEq(5, Mc264EntityInspect.encodeEntityMaxHealthRaw(-0.0f, mhOut), "mh -0.0 len");
+        checkEq(0, PlayerOpsCodec.le32(mhOut, 1), "mh -0.0 folded to +0.0");
+        checkEq(5, Mc264EntityInspect.encodeEntityMaxHealthRaw(26.0f, mhOut), "mh 26.0 len");
+        checkEq(1, mhOut[0], "mh 26.0 present");
+        checkEq(Float.floatToRawIntBits(26.0f), PlayerOpsCodec.le32(mhOut, 1), "mh 26.0 bits");
         checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0x00FF_FFFF, acOut), "encodeArrowColorRaw white len");
         checkEq(0xFFFF_FFFF, PlayerOpsCodec.le32(acOut, 1), "encodeArrowColorRaw white rgba");
         checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0xFF00_0000, acOut), "encodeArrowColorRaw black len");
