@@ -1596,6 +1596,15 @@ public final class Mc264RegistrySwap {
                         BuiltInRegistries.CREATIVE_MODE_TAB, snap.creativeModeTab().intrusive());
                     unfrozeTab = true;
                 }
+                // 4a-pre. Sounds (before blocks and items so MBSO open/close sounds resolve mod SoundEvents).
+                if (!pendingSounds.isEmpty()) {
+                    McntDefs.SoundDef[] soundArr = new McntDefs.SoundDef[pendingSounds.size()];
+                    for (int i = 0; i < pendingSounds.size(); i++) {
+                        soundArr[i] = pendingSounds.get(i).rebased();
+                    }
+                    addedSounds = adapter.registerLoadedSounds(soundArr);
+                }
+
                 // 4a. Blocks: non-stairs first, then stairs (defIds already assigned in slot order).
                 HashMap<String, Block> localBlocksById = new HashMap<>(Math.max(16, pendingBlocks.size() * 2));
                 Msh2ShapeReader slotShapes = slot.shapes();
@@ -1698,15 +1707,6 @@ public final class Mc264RegistrySwap {
                     newModItems.add(new Mc264Adapter.RegisteredModItem(rebased, regItem));
                 }
                 Mc264ItemProps.resolveDeferredCraftRemainders(adapter.runtime().diagnostics());
-
-                // 4e. Sounds.
-                if (!pendingSounds.isEmpty()) {
-                    McntDefs.SoundDef[] soundArr = new McntDefs.SoundDef[pendingSounds.size()];
-                    for (int i = 0; i < pendingSounds.size(); i++) {
-                        soundArr[i] = pendingSounds.get(i).rebased();
-                    }
-                    addedSounds = adapter.registerLoadedSounds(soundArr);
-                }
 
                 // 4e2. Particles (plus config-gated-off skips recorded inside the checkpoint).
                 for (PendingParticle pp : pendingParticles) {

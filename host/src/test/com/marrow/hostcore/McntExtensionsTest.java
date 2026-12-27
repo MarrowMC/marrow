@@ -65,6 +65,7 @@ public final class McntExtensionsTest {
         testMblbFallingBlock();
         testMblbPlantBlocks();
         testMvblVanillaBlockLight();
+        testMbsoBlockOpenSounds();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -2010,6 +2011,246 @@ public final class McntExtensionsTest {
                 check(Integer.valueOf(9).equals(mm.get("minecraft:glow_lichen")), "HCR MVBL keeps unique");
                 rt.clearContentDefs();
                 check(rt.vanillaBlockLightDefs().length == 0, "HCR clearContentDefs clears MVBL");
+            } finally {
+                rt.shutdown();
+                java.nio.file.Files.deleteIfExists(tmp);
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(ioe);
+        }
+    }
+
+    private static byte[] buildMbsoMcnt(
+        long[] hashes,
+        String[] opens,
+        String[] closes,
+        int dirVer,
+        int hdrVer,
+        int hdrStride,
+        boolean swapFirstTwo
+    ) {
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int n = hashes.length;
+        int[][] oSpans = new int[n][];
+        int[][] cSpans = new int[n][];
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            oSpans[i] = opens[i].isEmpty() ? new int[] { 0, 0 } : addStr(pool, opens[i]);
+            cSpans[i] = closes[i].isEmpty() ? new int[] { 0, 0 } : addStr(pool, closes[i]);
+            order[i] = Integer.valueOf(i);
+        }
+        Arrays.sort(order, (a, b) -> Long.compareUnsigned(hashes[a.intValue()], hashes[b.intValue()]));
+        if (swapFirstTwo && n >= 2) {
+            Integer tmp = order[0];
+            order[0] = order[1];
+            order[1] = tmp;
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbsoOff = align8(poolOff + poolBytes.length);
+        int mbsoLen = 16 + n * McntExtDir.STRIDE_BLOCK_OPEN_SOUNDS;
+        int mextOff = align8(mbsoOff + mbsoLen);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+
+        bb.putInt(mbsoOff, McntExtDir.MBSO_MAGIC);
+        bb.putInt(mbsoOff + 4, n);
+        bb.putInt(mbsoOff + 8, hdrStride);
+        bb.putInt(mbsoOff + 12, hdrVer);
+        for (int i = 0; i < n; i++) {
+            int src = order[i].intValue();
+            int at = mbsoOff + 16 + i * McntExtDir.STRIDE_BLOCK_OPEN_SOUNDS;
+            bb.putLong(at, hashes[src]);
+            bb.putInt(at + 8, oSpans[src][0]);
+            bb.putInt(at + 12, oSpans[src][1]);
+            bb.putInt(at + 16, cSpans[src][0]);
+            bb.putInt(at + 20, cSpans[src][1]);
+        }
+
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 8, 0);
+        bb.putInt(mextOff + 12, 0);
+        bb.putInt(mextOff + 16, McntExtDir.MBSO_MAGIC);
+        bb.putInt(mextOff + 20, mbsoOff);
+        bb.putInt(mextOff + 24, mbsoLen);
+        bb.putShort(mextOff + 28, (short) dirVer);
+        bb.putShort(mextOff + 30, (short) 0);
+        return raw;
+    }
+
+    private static void testMbsoBlockOpenSounds() {
+        check(McntExtDir.MBSO_MAGIC == 0x4F53_424D, "MBSO magic");
+        check(McntExtDir.STRIDE_BLOCK_OPEN_SOUNDS == 24, "MBSO stride 24");
+        check(McntExtDir.BLOCK_OPEN_SOUNDS_MAX_COUNT == 8192, "MBSO max count 8192");
+
+        // Strict resource ID parity with Blood content.is_strict_resource_id.
+        check(McntExtDir.isValidBlockOpenSoundId("minecraft:block.wooden_door.open"), "MBSO valid vanilla dotted");
+        check(McntExtDir.isValidBlockOpenSoundId("mcwdoors:door/shoji_open-1"), "MBSO valid mod slashed");
+        check(McntExtDir.isValidBlockOpenSoundId("a:b"), "MBSO valid min 3 bytes");
+        check(McntExtDir.isValidBlockOpenSoundId("a.b:c.d"), "MBSO valid inner dots");
+        check(McntExtDir.isValidBlockOpenSoundId("a".repeat(64) + ":" + "b".repeat(191)), "MBSO valid max 64+1+191=256");
+        check(!McntExtDir.isValidBlockOpenSoundId(null), "MBSO rejects null");
+        check(!McntExtDir.isValidBlockOpenSoundId(""), "MBSO rejects empty");
+        check(!McntExtDir.isValidBlockOpenSoundId("wooden_door"), "MBSO rejects missing colon");
+        check(!McntExtDir.isValidBlockOpenSoundId(":open"), "MBSO rejects empty ns");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:"), "MBSO rejects empty path");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:a:b"), "MBSO rejects second colon");
+        check(!McntExtDir.isValidBlockOpenSoundId("Ember:open"), "MBSO rejects uppercase ns");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:Open"), "MBSO rejects uppercase path");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:open sound"), "MBSO rejects space");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:open\n"), "MBSO rejects control char");
+        check(!McntExtDir.isValidBlockOpenSoundId(".ember:open"), "MBSO rejects leading dot in ns");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember.:open"), "MBSO rejects trailing dot in ns");
+        check(!McntExtDir.isValidBlockOpenSoundId("em..ber:open"), "MBSO rejects dotdot in ns");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:/open"), "MBSO rejects leading slash");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:open/"), "MBSO rejects trailing slash");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:a//b"), "MBSO rejects empty path segment");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:."), "MBSO rejects lone dot path");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:a/./b"), "MBSO rejects dot segment");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:../evil"), "MBSO rejects traversal");
+        check(!McntExtDir.isValidBlockOpenSoundId("ember:a..b"), "MBSO rejects dotdot in path");
+        check(!McntExtDir.isValidBlockOpenSoundId("a".repeat(65) + ":b"), "MBSO rejects 65-byte ns");
+        check(!McntExtDir.isValidBlockOpenSoundId("a:" + "b".repeat(192)), "MBSO rejects 192-byte path");
+        check(!McntExtDir.isValidBlockOpenSoundId("a".repeat(64) + ":" + "b".repeat(192)), "MBSO rejects 257-byte id");
+
+        int st = McntExtDir.STRIDE_BLOCK_OPEN_SOUNDS;
+        long hDoor = Xxh64.hash("ember:paper_door");
+        long hTd = Xxh64.hash("ember:stone_trapdoor");
+        long hGate = Xxh64.hash("ember:garden_gate");
+        byte[] ok = buildMbsoMcnt(
+            new long[] { hDoor, hTd, hGate },
+            new String[] { "ember:shoji_open", "minecraft:block.wooden_trapdoor.open", "" },
+            new String[] { "ember:shoji_close", "", "minecraft:block.cherry_wood_fence_gate.close" },
+            1, 1, st, false);
+        McntExtDir.Parsed parsed = McntExtDir.parse(ok);
+        check(parsed.blockOpenSounds().length == 3, "MBSO parsed 3 records");
+        Map<Long, McntExtDir.BlockOpenSoundsDef> got = new java.util.HashMap<>();
+        long prev = 0L;
+        for (int i = 0; i < parsed.blockOpenSounds().length; i++) {
+            McntExtDir.BlockOpenSoundsDef d = parsed.blockOpenSounds()[i];
+            if (i > 0) {
+                check(Long.compareUnsigned(d.blockHash(), prev) > 0, "MBSO strictly ascending hash");
+            }
+            prev = d.blockHash();
+            got.put(Long.valueOf(d.blockHash()), d);
+        }
+        check("ember:shoji_open".equals(got.get(Long.valueOf(hDoor)).openSound())
+            && "ember:shoji_close".equals(got.get(Long.valueOf(hDoor)).closeSound()), "MBSO door both");
+        check("minecraft:block.wooden_trapdoor.open".equals(got.get(Long.valueOf(hTd)).openSound())
+            && got.get(Long.valueOf(hTd)).closeSound().isEmpty(), "MBSO trapdoor open-only");
+        check(got.get(Long.valueOf(hGate)).openSound().isEmpty()
+            && "minecraft:block.cherry_wood_fence_gate.close".equals(got.get(Long.valueOf(hGate)).closeSound()),
+            "MBSO gate close-only");
+
+        // Fail-closed wire validation.
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "" }, new String[] { "" }, 1, 1, st, false)),
+            "MBSO rejects both empty");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { 0L }, new String[] { "ember:open" }, new String[] { "" }, 1, 1, st, false)),
+            "MBSO rejects zero block_hash");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "ember:Bad" }, new String[] { "" }, 1, 1, st, false)),
+            "MBSO rejects invalid open ID");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "" }, new String[] { "ember:../bad" }, 1, 1, st, false)),
+            "MBSO rejects invalid close ID");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "a:" + "b".repeat(192) }, new String[] { "" }, 1, 1, st, false)),
+            "MBSO rejects 192-byte path on wire");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "ember:open" }, new String[] { "" }, 2, 2, st, false)),
+            "MBSO rejects dir version 2");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "ember:open" }, new String[] { "" }, 1, 2, st, false)),
+            "MBSO rejects header version 2");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "ember:open" }, new String[] { "" }, 1, 1, 16, false)),
+            "MBSO rejects bad stride");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor, hTd }, new String[] { "ember:a", "ember:b" }, new String[] { "", "" }, 1, 1, st, true)),
+            "MBSO rejects unsorted");
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(
+            new long[] { hDoor, hDoor }, new String[] { "ember:a", "ember:b" }, new String[] { "", "" }, 1, 1, st, false)),
+            "MBSO rejects duplicate");
+
+        // Non-zero offset on empty open/close slot and out-of-bounds pool span rejected.
+        byte[] badCloseOff = buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "ember:open" }, new String[] { "" }, 1, 1, st, false);
+        int mextOff = Xxh64.le32(badCloseOff, McntExtDir.MCNT_MEXT_DIR_EXT_OFF);
+        int mbsoOff = Xxh64.le32(badCloseOff, mextOff + 20);
+        ByteBuffer.wrap(badCloseOff).order(ByteOrder.LITTLE_ENDIAN).putInt(mbsoOff + 16 + 16, 1);
+        checkThrows(() -> McntExtDir.parse(badCloseOff), "MBSO rejects non-zero close_off for empty close");
+
+        byte[] badOpenOff = buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "" }, new String[] { "ember:close" }, 1, 1, st, false);
+        int mextOff2 = Xxh64.le32(badOpenOff, McntExtDir.MCNT_MEXT_DIR_EXT_OFF);
+        int mbsoOff2 = Xxh64.le32(badOpenOff, mextOff2 + 20);
+        ByteBuffer.wrap(badOpenOff).order(ByteOrder.LITTLE_ENDIAN).putInt(mbsoOff2 + 16 + 8, 1);
+        checkThrows(() -> McntExtDir.parse(badOpenOff), "MBSO rejects non-zero open_off for empty open");
+
+        byte[] badSpan = buildMbsoMcnt(
+            new long[] { hDoor }, new String[] { "ember:open" }, new String[] { "" }, 1, 1, st, false);
+        int mextOff3 = Xxh64.le32(badSpan, McntExtDir.MCNT_MEXT_DIR_EXT_OFF);
+        int mbsoOff3 = Xxh64.le32(badSpan, mextOff3 + 20);
+        ByteBuffer.wrap(badSpan).order(ByteOrder.LITTLE_ENDIAN).putInt(mbsoOff3 + 16 + 8, 999);
+        checkThrows(() -> McntExtDir.parse(badSpan), "MBSO rejects out-of-bounds pool offset");
+
+        // Count > 8192 rejected.
+        int over = McntExtDir.BLOCK_OPEN_SOUNDS_MAX_COUNT + 1;
+        long[] overH = new long[over];
+        String[] overO = new String[over];
+        String[] overC = new String[over];
+        for (int i = 0; i < over; i++) {
+            overH[i] = i + 1L;
+            overO[i] = "a:b";
+            overC[i] = "";
+        }
+        checkThrows(() -> McntExtDir.parse(buildMbsoMcnt(overH, overO, overC, 1, 1, st, false)),
+            "MBSO rejects count > 8192");
+
+        // HostCoreRuntime loads, merges keep-first, replaces on replace=true, and clears cleanly.
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-mbso-hcr-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                new FfmNativeBackend(), tmp, HostAbi.MC_26_4_1, true, false, false);
+            try {
+                byte[] p1 = buildMbsoMcnt(
+                    new long[] { hDoor }, new String[] { "ember:first_open" }, new String[] { "ember:first_close" },
+                    1, 1, st, false);
+                byte[] p2 = buildMbsoMcnt(
+                    new long[] { hDoor, hTd },
+                    new String[] { "ember:second_open", "ember:td_open" },
+                    new String[] { "ember:second_close", "" },
+                    1, 1, st, false);
+                rt.loadContentDefs(p1, 0, true);
+                rt.loadContentDefs(p2, 0, false);
+                McntExtDir.BlockOpenSoundsDef d1 = rt.blockOpenSounds(hDoor);
+                McntExtDir.BlockOpenSoundsDef d2 = rt.blockOpenSounds(hTd);
+                check(d1 != null && "ember:first_open".equals(d1.openSound())
+                    && "ember:first_close".equals(d1.closeSound()), "HCR MBSO keep-first on duplicate");
+                check(d2 != null && "ember:td_open".equals(d2.openSound()) && d2.closeSound().isEmpty(),
+                    "HCR MBSO merges new block");
+                check(rt.blockOpenSounds(hGate) == null, "HCR MBSO absent returns null");
+                rt.loadContentDefs(p2, 0, true);
+                check("ember:second_open".equals(rt.blockOpenSounds(hDoor).openSound()),
+                    "HCR MBSO replace=true swaps override");
+                rt.clearContentDefs();
+                check(rt.blockOpenSounds(hDoor) == null && rt.blockOpenSounds(hTd) == null,
+                    "HCR clearContentDefs clears MBSO");
             } finally {
                 rt.shutdown();
                 java.nio.file.Files.deleteIfExists(tmp);

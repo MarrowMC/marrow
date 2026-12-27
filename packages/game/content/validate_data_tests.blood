@@ -171,7 +171,7 @@ priv fn vdt_zero_alloc_probe() -> u64 {
     if !is_strict_resource_id("alchemy:Bad") { acc += 1u64 }
     if is_safe_mcnt_text("itemGroup.alchemy.main", 256u64) { acc += 1u64 }
     if !is_safe_mcnt_text("bad\nline", 256u64) { acc += 1u64 }
-    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
+    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
     if is_allowed_vanilla_creative_tab_path("tools_and_utilities") && !is_allowed_vanilla_creative_tab_path("op_blocks") { acc += 1u64 }
     acc
 }
@@ -533,6 +533,41 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     add_block_anim_particle_by_hash(mut bap_res, id_hash("alchemy", "lamp"), id_hash("minecraft", "flame"), 0.25f32, 0u32, "minecraft.displayParticles", true)
     let .Ok { value: ap_res } = ContentPackBuilder.finish_checked(move bap_res) else { assert false; return }
     vdt_expect_err(ap_res.view_of(), owned, true, "reserved namespace")
+
+    // 11. MBSO v1 block open/close sounds: owned block, canonical re-encode, summary, and ownership rejection.
+    let bso_ok: ContentPackBuilder = ContentPackBuilder.new()
+    bso_ok.add_block_with_base("alchemy", "paper_door", plain_blk, .Door)
+    bso_ok.add_block_with_base("alchemy", "stone_trapdoor", plain_blk, .Trapdoor)
+    bso_ok.add_block_with_base("alchemy", "garden_gate", plain_blk, .FenceGate)
+    assert bso_ok.set_block_open_sounds("alchemy", "paper_door", "alchemy:block.shoji.open", "alchemy:block.shoji.close")
+    assert bso_ok.set_block_open_sounds("alchemy", "stone_trapdoor", "minecraft:block.wooden_trapdoor.open", "")
+    assert bso_ok.set_block_open_sounds("alchemy", "garden_gate", "", "minecraft:block.cherry_wood_fence_gate.close")
+    let .Ok { value: so_ok } = ContentPackBuilder.finish_checked(move bso_ok) else { assert false; return }
+    let .Ok { value: so_canon } = validate_data_only_mcnt(so_ok.view_of(), owned, true, true) else { assert false; return }
+    assert std.bytes.eq(so_ok.view_of(), so_canon.view_of())
+    let .Ok { value: so_sum } = summarize_mcnt(so_canon.view_of()) else { assert false; return }
+    let saw_mbso: bool = false
+    let si: u64 = 0u64
+    while si < so_sum.extensions.len() {
+        if so_sum.extensions[si].fourcc == "MBSO" {
+            assert so_sum.extensions[si].name == "block_open_sounds" && so_sum.extensions[si].count == 3u64
+            saw_mbso = true
+        }
+        si += 1u64
+    }
+    assert saw_mbso
+
+    let bso_other: ContentPackBuilder = ContentPackBuilder.new()
+    bso_other.add_block("alchemy", "lamp", plain_blk)
+    assert upsert_block_open_sounds_hash(mut bso_other, id_hash("victim", "door"), "minecraft:block.wooden_door.open", "", false)
+    let .Ok { value: so_other } = ContentPackBuilder.finish_checked(move bso_other) else { assert false; return }
+    vdt_expect_err(so_other.view_of(), owned, true, "MBSO[0]: block_hash")
+
+    let bso_vanilla: ContentPackBuilder = ContentPackBuilder.new()
+    bso_vanilla.add_block("alchemy", "lamp", plain_blk)
+    assert upsert_block_open_sounds_hash(mut bso_vanilla, id_hash("minecraft", "oak_door"), "minecraft:block.iron_door.open", "", false)
+    let .Ok { value: so_vanilla } = ContentPackBuilder.finish_checked(move bso_vanilla) else { assert false; return }
+    vdt_expect_err(so_vanilla.view_of(), owned, true, "MBSO[0]: block_hash")
 }
 
 test "validate_data_only_mcnt_accepts_entity_float_and_rejects_the_next_bit" {

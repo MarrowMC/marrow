@@ -172,6 +172,15 @@ public final class McntExtDir {
     public static final int VANILLA_BLOCK_LIGHT_MAX = 15;
     public static final int VANILLA_BLOCK_LIGHT_MIN_ID_BYTES = 11;
     public static final int VANILLA_BLOCK_LIGHT_MAX_ID_BYTES = 256;
+
+    /** Little-endian {@code "MBSO"} magic word ({@code 0x4F53424D}) for block open/close sound overrides. */
+    public static final int MBSO_MAGIC = 0x4F53_424D;
+    public static final int MBSO_VERSION = 1;
+    public static final int STRIDE_BLOCK_OPEN_SOUNDS = 24;
+    public static final int BLOCK_OPEN_SOUNDS_MAX_COUNT = 8192;
+    public static final int BLOCK_OPEN_SOUNDS_MAX_NS_BYTES = 64;
+    public static final int BLOCK_OPEN_SOUNDS_MAX_PATH_BYTES = 191;
+    public static final int BLOCK_OPEN_SOUNDS_MAX_ID_BYTES = 256;
     public static final int STRIDE_BLOCK_TINT = 16;
     public static final int BLOCK_TINT_MAX_COUNT = 8192;
     public static final int BLOCK_TINT_NONE = 0;
@@ -492,6 +501,14 @@ public final class McntExtDir {
     /** Decoded 24-byte {@code MVBL} vanilla block light-emission override ({@code 0..=15}). */
     public record VanillaBlockLightDef(long blockHash, String blockId, int light) {}
 
+    /** Decoded 24-byte {@code MBSO} per-block open/close (or click on/off) sound override. */
+    public record BlockOpenSoundsDef(long blockHash, String openSound, String closeSound) {
+        public BlockOpenSoundsDef {
+            openSound = openSound == null ? "" : openSound;
+            closeSound = closeSound == null ? "" : closeSound;
+        }
+    }
+
     /** Parsed {@code MEXT} payload bundle (empty when {@link #MCNT_FLAG_EXT_DIR} is clear). */
     public record Parsed(
         Map<Integer, DirEntry> entries,
@@ -512,7 +529,8 @@ public final class McntExtDir {
         VillagerProfDef[] villagerProfs,
         PotionDef[] potions,
         EntityExtDef[] entityExts,
-        VanillaBlockLightDef[] vanillaBlockLights
+        VanillaBlockLightDef[] vanillaBlockLights,
+        BlockOpenSoundsDef[] blockOpenSounds
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -521,7 +539,8 @@ public final class McntExtDir {
             new BlockAnimParticleDef[0], new BlockTintProcDef[0],
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
-            new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0]);
+            new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
+            new BlockOpenSoundsDef[0]);
     }
 
     private record Range(long start, long end) {}
@@ -695,9 +714,14 @@ public final class McntExtDir {
         VanillaBlockLightDef[] vanillaBlockLights = mvbl != null
             ? parseVanillaBlockLights(mcnt, mvbl, (int) poolOff, (int) poolLen)
             : new VanillaBlockLightDef[0];
+        DirEntry mbso = entries.get(Integer.valueOf(MBSO_MAGIC));
+        BlockOpenSoundsDef[] blockOpenSounds = mbso != null
+            ? parseBlockOpenSounds(mcnt, mbso, (int) poolOff, (int) poolLen)
+            : new BlockOpenSoundsDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
-            spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights);
+            spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
+            blockOpenSounds);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -706,7 +730,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -1199,6 +1223,110 @@ public final class McntExtDir {
         }
         return out;
     }
+
+    /**
+     * Returns {@code true} when {@code s} is a strict lowercase {@code ns:path} sound event ID
+     * matching Blood's {@code content.is_strict_resource_id} ({@code 3..=256} ASCII bytes,
+     * namespace {@code 1..=64} {@code [a-z0-9_.-]} without leading/trailing {@code .} or {@code ..},
+     * path {@code 1..=191} {@code [a-z0-9_./-]} without leading/trailing {@code /}, empty or
+     * {@code .} segments, or {@code ..}).
+     */
+    public static boolean isValidBlockOpenSoundId(String s) {
+        if (s == null) {
+            return false;
+        }
+        int n = s.length();
+        if (n < 3 || n > BLOCK_OPEN_SOUNDS_MAX_ID_BYTES) {
+            return false;
+        }
+        int colon = s.indexOf(':');
+        if (colon < 1 || colon > BLOCK_OPEN_SOUNDS_MAX_NS_BYTES) {
+            return false;
+        }
+        int pathStart = colon + 1;
+        int pathLen = n - pathStart;
+        if (pathLen < 1 || pathLen > BLOCK_OPEN_SOUNDS_MAX_PATH_BYTES) {
+            return false;
+        }
+        if (s.charAt(0) == '.' || s.charAt(colon - 1) == '.') {
+            return false;
+        }
+        for (int i = 0; i < colon; i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+            if (!ok || (c == '.' && i > 0 && s.charAt(i - 1) == '.')) {
+                return false;
+            }
+        }
+        if (s.charAt(pathStart) == '/' || s.charAt(n - 1) == '/') {
+            return false;
+        }
+        int segStart = pathStart;
+        for (int i = pathStart; i < n; i++) {
+            char c = s.charAt(i);
+            if (c == '/') {
+                int segLen = i - segStart;
+                if (segLen == 0 || (segLen == 1 && s.charAt(segStart) == '.')) {
+                    return false;
+                }
+                segStart = i + 1;
+            } else {
+                boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+                if (!ok || (c == '.' && i > pathStart && s.charAt(i - 1) == '.')) {
+                    return false;
+                }
+            }
+        }
+        int tailLen = n - segStart;
+        return !(tailLen == 0 || (tailLen == 1 && s.charAt(segStart) == '.'));
+    }
+
+    private static BlockOpenSoundsDef[] parseBlockOpenSounds(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MBSO_VERSION) {
+            throw new IllegalArgumentException("unsupported MBSO version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MBSO_MAGIC, STRIDE_BLOCK_OPEN_SOUNDS, MBSO_VERSION, BLOCK_OPEN_SOUNDS_MAX_COUNT, "MBSO");
+        BlockOpenSoundsDef[] out = new BlockOpenSoundsDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_BLOCK_OPEN_SOUNDS;
+            long h = le64(mcnt, at);
+            if (h == 0L || (i > 0 && Long.compareUnsigned(h, prevHash) <= 0)) {
+                throw new IllegalArgumentException("MBSO block_hash unsorted or duplicate at " + i);
+            }
+            int oOff = Xxh64.le32(mcnt, at + 8);
+            int oLen = Xxh64.le32(mcnt, at + 12);
+            int cOff = Xxh64.le32(mcnt, at + 16);
+            int cLen = Xxh64.le32(mcnt, at + 20);
+            if (oLen < 0 || oLen > BLOCK_OPEN_SOUNDS_MAX_ID_BYTES
+                || cLen < 0 || cLen > BLOCK_OPEN_SOUNDS_MAX_ID_BYTES
+                || (oLen == 0 && cLen == 0)
+                || (oLen == 0 && oOff != 0)
+                || (cLen == 0 && cOff != 0)) {
+                throw new IllegalArgumentException("MBSO invalid record at " + i);
+            }
+            String open = "";
+            if (oLen > 0) {
+                open = readUtf8(mcnt, poolOff, poolLen, oOff, oLen);
+                if (!isValidBlockOpenSoundId(open)) {
+                    throw new IllegalArgumentException("MBSO invalid open sound identifier at " + i);
+                }
+            }
+            String close = "";
+            if (cLen > 0) {
+                close = readUtf8(mcnt, poolOff, poolLen, cOff, cLen);
+                if (!isValidBlockOpenSoundId(close)) {
+                    throw new IllegalArgumentException("MBSO invalid close sound identifier at " + i);
+                }
+            }
+            out[i] = new BlockOpenSoundsDef(h, open, close);
+            prevHash = h;
+        }
+        return out;
+    }
+
     private static BlockTintDef[] parseBlockTints(byte[] mcnt, DirEntry e) {
         if (e.version() != MBTN_VERSION) {
             throw new IllegalArgumentException("unsupported MBTN version: " + e.version());

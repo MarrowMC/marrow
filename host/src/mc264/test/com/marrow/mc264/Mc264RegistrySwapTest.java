@@ -2859,6 +2859,12 @@ public final class Mc264RegistrySwapTest {
             //     suppression, pack swap, higher-value-wins merge, rollback, and canonical hash.
             testVanillaBlockLightLifecycle(adapter, runtime);
 
+            // 16. MEXT/MBSO per-block open/close (and click on/off) sound overrides (#1235).
+            testBlockOpenSoundsLifecycle(adapter, runtime, reloadableLookup);
+            assertAllSixFrozen("after testBlockOpenSoundsLifecycle");
+            assertExactVanillaSizes(vBlocks, vItems, vEntities, vSounds, vTabs, vRenderers, vStates, vDci, vByBlock,
+                "after testBlockOpenSoundsLifecycle");
+
             return checks;
         }
 
@@ -3022,6 +3028,388 @@ public final class Mc264RegistrySwapTest {
             } finally {
                 runtime.clearContentDefs();
                 Mc264VanillaBlockLight.reset();
+            }
+        }
+
+        private static byte[] buildMbsoOnlyMcnt(String[] blockIds, String[] opens, String[] closes) {
+            ByteArrayOutputStream pool = new ByteArrayOutputStream();
+            int n = blockIds.length;
+            int[] oOff = new int[n];
+            int[] oLen = new int[n];
+            int[] cOff = new int[n];
+            int[] cLen = new int[n];
+            long[] hashes = new long[n];
+            Integer[] order = new Integer[n];
+            for (int i = 0; i < n; i++) {
+                if (!opens[i].isEmpty()) {
+                    byte[] b = opens[i].getBytes(StandardCharsets.UTF_8);
+                    oOff[i] = pool.size();
+                    oLen[i] = b.length;
+                    pool.writeBytes(b);
+                }
+                if (!closes[i].isEmpty()) {
+                    byte[] b = closes[i].getBytes(StandardCharsets.UTF_8);
+                    cOff[i] = pool.size();
+                    cLen[i] = b.length;
+                    pool.writeBytes(b);
+                }
+                hashes[i] = Xxh64.hash(blockIds[i]);
+                order[i] = Integer.valueOf(i);
+            }
+            java.util.Arrays.sort(order, (a, b) -> Long.compareUnsigned(hashes[a.intValue()], hashes[b.intValue()]));
+            byte[] poolBytes = pool.toByteArray();
+            int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+            int mbsoOff = (poolOff + poolBytes.length + 7) & ~7;
+            int mbsoLen = 16 + n * com.marrow.hostcore.McntExtDir.STRIDE_BLOCK_OPEN_SOUNDS;
+            int mextOff = (mbsoOff + mbsoLen + 7) & ~7;
+            int total = mextOff + com.marrow.hostcore.McntExtDir.MEXT_HEADER_BYTES
+                + com.marrow.hostcore.McntExtDir.MEXT_ENTRY_BYTES;
+            byte[] raw = new byte[total];
+            ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+            bb.putInt(0, ItemDef88.MCNT_MAGIC);
+            bb.putInt(4, ItemDef88.MCNT_VERSION);
+            bb.putInt(8, 1 | com.marrow.hostcore.McntExtDir.MCNT_FLAG_EXT_DIR);
+            bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+            bb.putLong(16, total);
+            bb.putInt(24, poolOff);
+            bb.putInt(28, poolBytes.length);
+            System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+            bb.putInt(com.marrow.hostcore.McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+            bb.putInt(mbsoOff, com.marrow.hostcore.McntExtDir.MBSO_MAGIC);
+            bb.putInt(mbsoOff + 4, n);
+            bb.putInt(mbsoOff + 8, com.marrow.hostcore.McntExtDir.STRIDE_BLOCK_OPEN_SOUNDS);
+            bb.putInt(mbsoOff + 12, com.marrow.hostcore.McntExtDir.MBSO_VERSION);
+            for (int i = 0; i < n; i++) {
+                int s = order[i].intValue();
+                int at = mbsoOff + 16 + i * com.marrow.hostcore.McntExtDir.STRIDE_BLOCK_OPEN_SOUNDS;
+                bb.putLong(at, hashes[s]);
+                bb.putInt(at + 8, oOff[s]);
+                bb.putInt(at + 12, oLen[s]);
+                bb.putInt(at + 16, cOff[s]);
+                bb.putInt(at + 20, cLen[s]);
+            }
+            bb.putInt(mextOff, com.marrow.hostcore.McntExtDir.MEXT_MAGIC);
+            bb.putShort(mextOff + 4, (short) com.marrow.hostcore.McntExtDir.MEXT_VERSION);
+            bb.putShort(mextOff + 6, (short) 1);
+            bb.putInt(mextOff + 16, com.marrow.hostcore.McntExtDir.MBSO_MAGIC);
+            bb.putInt(mextOff + 20, mbsoOff);
+            bb.putInt(mextOff + 24, mbsoLen);
+            bb.putShort(mextOff + 28, (short) com.marrow.hostcore.McntExtDir.MBSO_VERSION);
+            return raw;
+        }
+
+        private static void testBlockOpenSoundsLifecycle(
+            Mc264Adapter adapter,
+            HostCoreRuntime runtime,
+            HolderLookup.Provider reloadableLookup
+        ) throws Exception {
+            var bstWood = net.minecraft.world.level.block.state.properties.BlockSetType.DEFAULT_WOOD;
+            var bstStone = net.minecraft.world.level.block.state.properties.BlockSetType.STONE;
+            var bstIron = net.minecraft.world.level.block.state.properties.BlockSetType.IRON;
+            var bstCherry = net.minecraft.world.level.block.state.properties.BlockSetType.CHERRY;
+            var wtOak = net.minecraft.world.level.block.state.properties.WoodType.OAK;
+            var wtCherry = net.minecraft.world.level.block.state.properties.WoodType.CHERRY;
+
+            // 16a. marrow$byValue() exposes exact pre-freeze instances on a never-frozen MappedRegistry
+            //      (matching initial onBeforeRegistryFreeze() before standalone holders are bound).
+            var freshReg = new net.minecraft.core.MappedRegistry<SoundEvent>(
+                Registries.SOUND_EVENT, Lifecycle.stable());
+            Identifier probeId = Identifier.parse("i1235:prefreeze_probe");
+            SoundEvent probeEv = SoundEvent.createFixedRangeEvent(probeId, 24.0f);
+            Holder.Reference<SoundEvent> probeRef = freshReg.register(
+                ResourceKey.create(Registries.SOUND_EVENT, probeId), probeEv, RegistrationInfo.BUILT_IN);
+            check(!probeRef.isBound(), "i1235 fresh MappedRegistry holder is unbound before freeze");
+            Map<?, ?> byVal = ((MarrowRegistryReset) (Object) freshReg).marrow$byValue();
+            check(byVal.get(probeEv) == probeRef, "i1235 marrow$byValue maps exact unbound SoundEvent to holder");
+            boolean unmod = false;
+            try {
+                byVal.clear();
+            } catch (UnsupportedOperationException expected) {
+                unmod = true;
+            }
+            check(unmod, "i1235 marrow$byValue is unmodifiable");
+
+            // 16b. Identity preservation when open/close are null or equal to base defaults, and invalid ID guard.
+            check(MarrowBlockBases.withOpenSounds(bstStone, McntDefs.BLOCK_BASE_DOOR, null, null) == bstStone,
+                "i1235 withOpenSounds(null, null) reuses shared BlockSetType");
+            check(MarrowBlockBases.withOpenSounds(
+                    bstStone, McntDefs.BLOCK_BASE_DOOR, bstStone.doorOpen(), bstStone.doorClose()) == bstStone,
+                "i1235 withOpenSounds(same) reuses shared BlockSetType");
+            check(MarrowBlockBases.withOpenSounds(wtOak, wtOak.fenceGateOpen(), wtOak.fenceGateClose()) == wtOak,
+                "i1235 withOpenSounds(same) reuses shared WoodType");
+
+            java.lang.reflect.Field tdType =
+                net.minecraft.world.level.block.TrapDoorBlock.class.getDeclaredField("type");
+            tdType.setAccessible(true);
+            java.lang.reflect.Field btnType =
+                net.minecraft.world.level.block.ButtonBlock.class.getDeclaredField("type");
+            btnType.setAccessible(true);
+            java.lang.reflect.Field btnTicks =
+                net.minecraft.world.level.block.ButtonBlock.class.getDeclaredField("ticksToStayPressed");
+            btnTicks.setAccessible(true);
+            java.lang.reflect.Field plateType =
+                net.minecraft.world.level.block.BasePressurePlateBlock.class.getDeclaredField("type");
+            plateType.setAccessible(true);
+            java.lang.reflect.Field gateType =
+                net.minecraft.world.level.block.FenceGateBlock.class.getDeclaredField("type");
+            gateType.setAccessible(true);
+
+            try {
+                // 16c. fullRebuild (Mc264Adapter.registerLoadedContent): custom sounds (variable + fixed range)
+                //      registered in the same pack MUST resolve before blocks with exact object identity.
+                byte[] fullPack = new McntBuilder()
+                    .block("i1235:full_door", 0)
+                    .block("i1235:full_gate", 0)
+                    .block("i1235:full_plain", 0)
+                    .blockBase(0, McntDefs.BLOCK_BASE_DOOR)
+                    .blockBase(1, McntDefs.BLOCK_BASE_FENCE_GATE)
+                    .sound("i1235:shoji_open", 0.0f, 0)
+                    .sound("i1235:shoji_close", 12.5f, McntDefs.SOUND_FLAG_FIXED_RANGE)
+                    .build();
+                byte[] fullMbso = buildMbsoOnlyMcnt(
+                    new String[] { "i1235:full_door", "i1235:full_gate", "i1235:full_plain" },
+                    new String[] { "i1235:shoji_open", "minecraft:block.cherry_wood_fence_gate.open", "i1235:shoji_open" },
+                    new String[] { "i1235:shoji_close", "", "" });
+                runtime.diagnostics().clear();
+                runtime.loadContentDefs(fullPack);
+                runtime.mergeExtBlockDefs(com.marrow.hostcore.McntExtDir.parse(fullMbso));
+                Mc264ClientRegistrySwap.fullRebuild(adapter);
+
+                SoundEvent shojiOpen = BuiltInRegistries.SOUND_EVENT.getValue(Identifier.parse("i1235:shoji_open"));
+                SoundEvent shojiClose = BuiltInRegistries.SOUND_EVENT.getValue(Identifier.parse("i1235:shoji_close"));
+                check(shojiOpen != null && shojiClose != null
+                        && shojiClose.fixedRange().equals(Optional.of(12.5f)),
+                    "i1235 fullRebuild registered variable and fixed-range custom SoundEvents");
+                var fullDoor = (net.minecraft.world.level.block.DoorBlock)
+                    BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:full_door"));
+                check(fullDoor.type().doorOpen() == shojiOpen && fullDoor.type().doorClose() == shojiClose,
+                    "i1235 fullRebuild door holds exact registered custom SoundEvent instances");
+                check(BuiltInRegistries.SOUND_EVENT.wrapAsHolder(fullDoor.type().doorOpen()) instanceof Holder.Reference<?>
+                        && BuiltInRegistries.SOUND_EVENT.wrapAsHolder(fullDoor.type().doorClose()) instanceof Holder.Reference<?>,
+                    "i1235 fullRebuild custom SoundEvents wrap as Holder.Reference (compact registry ID)");
+                var fullGate = BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:full_gate"));
+                var fullGateWt = (net.minecraft.world.level.block.state.properties.WoodType) gateType.get(fullGate);
+                check(fullGateWt.fenceGateOpen() == net.minecraft.sounds.SoundEvents.CHERRY_WOOD_FENCE_GATE_OPEN
+                        && fullGateWt.fenceGateClose() == wtOak.fenceGateClose(),
+                    "i1235 fullRebuild gate overrides open and keeps default close");
+                check(runtime.diagnostics().snapshot().stream().anyMatch(
+                        e -> "MBSO_BASE".equals(e.code()) && e.message().contains("i1235:full_plain")),
+                    "i1235 plain block with MBSO logs MBSO_BASE warning");
+
+                // 16d. appendContent: all 5 bases, vanilla + same-slot custom sounds, partial overrides,
+                //      unchanged BlockSetType/WoodType fields, BLOCK_OPENS_BY_HAND, and unknown/invalid guards.
+                McntDefs.BlockExtras ironExtras = new McntDefs.BlockExtras(
+                    McntDefs.MBLX_BLOCK_SET_IRON, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "", "", 0);
+                McntDefs.BlockDef[] defs = {
+                    // 0: pickaxe glass door with vanilla wooden door sounds (More Doors case).
+                    new McntDefs.BlockDef(0, "i1235:glass_door", Xxh64.hash("i1235:glass_door"),
+                        2.0f, 2.0f, 0, 1, McntDefs.RENDER_CUTOUT, McntDefs.TOOL_PICKAXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_DOOR, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_GLASS),
+                    // 1: wood door with plain WOOD break sound and cherry open/close (Macaw's Doors case).
+                    new McntDefs.BlockDef(1, "i1235:mcw_cherry_door", Xxh64.hash("i1235:mcw_cherry_door"),
+                        3.0f, 3.0f, 0, 0, McntDefs.RENDER_CUTOUT, McntDefs.TOOL_AXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_DOOR, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_WOOD),
+                    // 2: iron-flagged door with custom same-slot sound stays redstone-only (canOpenByHand=false).
+                    new McntDefs.BlockDef(2, "i1235:vault_door", Xxh64.hash("i1235:vault_door"),
+                        5.0f, 5.0f, 0, 0, McntDefs.RENDER_CUTOUT, McntDefs.TOOL_AXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_DOOR, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_IRON, ironExtras),
+                    // 3: trapdoor with open-only custom sound.
+                    new McntDefs.BlockDef(3, "i1235:slide_trapdoor", Xxh64.hash("i1235:slide_trapdoor"),
+                        3.0f, 3.0f, 0, 0, McntDefs.RENDER_CUTOUT, McntDefs.TOOL_PICKAXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_TRAPDOOR, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_STONE),
+                    // 4: fence gate with close-only custom fixed-range sound on cherry wood.
+                    new McntDefs.BlockDef(4, "i1235:slide_gate", Xxh64.hash("i1235:slide_gate"),
+                        2.0f, 3.0f, 0, 0, McntDefs.RENDER_SOLID, McntDefs.TOOL_AXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_FENCE_GATE, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_CHERRY_WOOD),
+                    // 5: wood button with custom click on/off keeps arrow activation and 30 ticks.
+                    new McntDefs.BlockDef(5, "i1235:wood_btn", Xxh64.hash("i1235:wood_btn"),
+                        0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, McntDefs.TOOL_AXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BUTTON, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_CHERRY_WOOD),
+                    // 6: stone button with vanilla wood click keeps 20 ticks and no arrow activation.
+                    new McntDefs.BlockDef(6, "i1235:stone_btn", Xxh64.hash("i1235:stone_btn"),
+                        0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BUTTON, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_STONE),
+                    // 7: stone pressure plate with custom click on/off keeps MOBS sensitivity.
+                    new McntDefs.BlockDef(7, "i1235:stone_plate", Xxh64.hash("i1235:stone_plate"),
+                        0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_PRESSURE_PLATE, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_STONE),
+                    // 8: door without MBSO keeps shared vanilla BlockSetType.STONE.
+                    new McntDefs.BlockDef(8, "i1235:untouched_door", Xxh64.hash("i1235:untouched_door"),
+                        3.0f, 3.0f, 0, 0, McntDefs.RENDER_CUTOUT, McntDefs.TOOL_PICKAXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_DOOR, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_STONE),
+                    // 9: door referencing unknown sound keeps shared vanilla BlockSetType.STONE + warns.
+                    new McntDefs.BlockDef(9, "i1235:unknown_snd_door", Xxh64.hash("i1235:unknown_snd_door"),
+                        3.0f, 3.0f, 0, 0, McntDefs.RENDER_CUTOUT, McntDefs.TOOL_PICKAXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_DOOR, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_STONE),
+                    // 10: unsupported slab base logs MBSO_BASE warning.
+                    new McntDefs.BlockDef(10, "i1235:slab", Xxh64.hash("i1235:slab"),
+                        2.0f, 2.0f, 0, 0, McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_SLAB, 0, ""), List.of(),
+                        McntDefs.BLOCK_SOUND_STONE),
+                };
+                McntDefs.SoundDef[] slotSounds = {
+                    new McntDefs.SoundDef(0, "i1235:vault_open", Xxh64.hash("i1235:vault_open"), "", 1.0f, 1.0f, 0.0f, 0),
+                    new McntDefs.SoundDef(1, "i1235:vault_close", Xxh64.hash("i1235:vault_close"), "", 1.0f, 1.0f, 32.0f,
+                        McntDefs.SOUND_FLAG_FIXED_RANGE),
+                };
+                byte[] appMbso = buildMbsoOnlyMcnt(
+                    new String[] {
+                        "i1235:glass_door", "i1235:mcw_cherry_door", "i1235:vault_door",
+                        "i1235:slide_trapdoor", "i1235:slide_gate", "i1235:wood_btn",
+                        "i1235:stone_btn", "i1235:stone_plate", "i1235:unknown_snd_door",
+                        "i1235:slab",
+                    },
+                    new String[] {
+                        "minecraft:block.wooden_door.open", "minecraft:block.cherry_wood_door.open", "i1235:vault_open",
+                        "i1235:vault_open", "", "i1235:vault_open",
+                        "minecraft:block.wooden_button.click_on", "i1235:vault_open", "i1235:does_not_exist",
+                        "i1235:vault_open",
+                    },
+                    new String[] {
+                        "minecraft:block.wooden_door.close", "minecraft:block.cherry_wood_door.close", "i1235:vault_close",
+                        "", "i1235:vault_close", "i1235:vault_close",
+                        "minecraft:block.wooden_button.click_off", "i1235:vault_close", "",
+                        "",
+                    });
+                runtime.diagnostics().clear();
+                runtime.mergeExtBlockDefs(com.marrow.hostcore.McntExtDir.parse(appMbso));
+                Mc264RegistrySwap.AppendResult app = Mc264ClientRegistrySwap.appendContent(
+                    adapter,
+                    new Mc264RegistrySwap.SlotContent(defs, null, null, slotSounds, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(app.ok() && app.addedBlocks() == defs.length && app.addedSounds() == 2,
+                    "i1235 appendContent succeeded: " + app.reason());
+
+                SoundEvent vaultOpen = BuiltInRegistries.SOUND_EVENT.getValue(Identifier.parse("i1235:vault_open"));
+                SoundEvent vaultClose = BuiltInRegistries.SOUND_EVENT.getValue(Identifier.parse("i1235:vault_close"));
+
+                var glassDoor = (net.minecraft.world.level.block.DoorBlock)
+                    BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:glass_door"));
+                check(glassDoor.type().doorOpen() == net.minecraft.sounds.SoundEvents.WOODEN_DOOR_OPEN
+                        && glassDoor.type().doorClose() == net.minecraft.sounds.SoundEvents.WOODEN_DOOR_CLOSE
+                        && glassDoor.type().canOpenByHand() == bstStone.canOpenByHand()
+                        && glassDoor.type().canOpenByWindCharge() == bstStone.canOpenByWindCharge()
+                        && glassDoor.type().canButtonBeActivatedByArrows() == bstStone.canButtonBeActivatedByArrows()
+                        && glassDoor.type().pressurePlateSensitivity() == bstStone.pressurePlateSensitivity()
+                        && glassDoor.type().blockSoundSet().equals(bstStone.blockSoundSet())
+                        && glassDoor.type().trapdoorOpen() == bstStone.trapdoorOpen()
+                        && glassDoor.defaultBlockState().getSounds().equals(Optional.of(BlockSoundSets.GLASS)),
+                    "i1235 glass door uses wooden open/close and keeps GLASS break sound and STONE fields");
+
+                var mcwDoor = (net.minecraft.world.level.block.DoorBlock)
+                    BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:mcw_cherry_door"));
+                check(mcwDoor.type().doorOpen() == net.minecraft.sounds.SoundEvents.CHERRY_WOOD_DOOR_OPEN
+                        && mcwDoor.type().doorClose() == net.minecraft.sounds.SoundEvents.CHERRY_WOOD_DOOR_CLOSE
+                        && mcwDoor.type().canOpenByHand() == bstWood.canOpenByHand()
+                        && mcwDoor.type().blockSoundSet().equals(bstWood.blockSoundSet())
+                        && mcwDoor.defaultBlockState().getSounds().equals(Optional.of(BlockSoundSets.WOOD)),
+                    "i1235 mcw cherry door keeps WOOD break sound with cherry open/close");
+
+                var vaultDoor = (net.minecraft.world.level.block.DoorBlock)
+                    BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:vault_door"));
+                check(vaultDoor.type().doorOpen() == vaultOpen
+                        && vaultDoor.type().doorClose() == vaultClose
+                        && vaultDoor.type().doorClose().fixedRange().equals(Optional.of(32.0f))
+                        && !vaultDoor.type().canOpenByHand()
+                        && vaultDoor.type().canOpenByWindCharge() == bstIron.canOpenByWindCharge()
+                        && vaultDoor.type().blockSoundSet().equals(bstIron.blockSoundSet())
+                        && BuiltInRegistries.SOUND_EVENT.wrapAsHolder(vaultDoor.type().doorOpen()) instanceof Holder.Reference<?>
+                        && BuiltInRegistries.SOUND_EVENT.wrapAsHolder(vaultDoor.type().doorClose()) instanceof Holder.Reference<?>,
+                    "i1235 vault door resolves same-slot custom sounds as Holder.Reference and keeps IRON canOpenByHand=false");
+
+                Block slideTd = BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:slide_trapdoor"));
+                var slideTdType = (net.minecraft.world.level.block.state.properties.BlockSetType) tdType.get(slideTd);
+                check(slideTdType.trapdoorOpen() == vaultOpen
+                        && slideTdType.trapdoorClose() == bstStone.trapdoorClose()
+                        && slideTdType.doorOpen() == bstStone.doorOpen()
+                        && slideTdType.canOpenByHand() == bstStone.canOpenByHand()
+                        && slideTdType.blockSoundSet().equals(bstStone.blockSoundSet()),
+                    "i1235 trapdoor open-only override keeps default close and STONE fields");
+
+                Block slideGate = BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:slide_gate"));
+                var slideGateWt = (net.minecraft.world.level.block.state.properties.WoodType) gateType.get(slideGate);
+                check(slideGateWt.fenceGateOpen() == wtCherry.fenceGateOpen()
+                        && slideGateWt.fenceGateClose() == vaultClose
+                        && slideGateWt.name().equals(wtCherry.name())
+                        && slideGateWt.setType() == wtCherry.setType()
+                        && slideGateWt.blockSoundSet().equals(wtCherry.blockSoundSet())
+                        && slideGateWt.hangingSignSoundSet().equals(wtCherry.hangingSignSoundSet())
+                        && slideGate.defaultBlockState().getSounds().equals(Optional.of(BlockSoundSets.CHERRY_WOOD)),
+                    "i1235 fence gate close-only override keeps default open and CHERRY WoodType fields");
+
+                Block woodBtn = BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:wood_btn"));
+                var woodBtnType = (net.minecraft.world.level.block.state.properties.BlockSetType) btnType.get(woodBtn);
+                check(woodBtnType.buttonClickOn() == vaultOpen
+                        && woodBtnType.buttonClickOff() == vaultClose
+                        && woodBtnType.canButtonBeActivatedByArrows() == bstCherry.canButtonBeActivatedByArrows()
+                        && woodBtnType.blockSoundSet().equals(bstCherry.blockSoundSet())
+                        && btnTicks.getInt(woodBtn) == 30,
+                    "i1235 wood button overrides click on/off and keeps 30-tick press and arrow activation");
+
+                Block stoneBtn = BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:stone_btn"));
+                var stoneBtnType = (net.minecraft.world.level.block.state.properties.BlockSetType) btnType.get(stoneBtn);
+                check(stoneBtnType.buttonClickOn() == net.minecraft.sounds.SoundEvents.WOODEN_BUTTON_CLICK_ON
+                        && stoneBtnType.buttonClickOff() == net.minecraft.sounds.SoundEvents.WOODEN_BUTTON_CLICK_OFF
+                        && !stoneBtnType.canButtonBeActivatedByArrows()
+                        && btnTicks.getInt(stoneBtn) == 20,
+                    "i1235 stone button overrides click on/off and keeps 20-tick press");
+
+                Block stonePlate = BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:stone_plate"));
+                var stonePlateType = (net.minecraft.world.level.block.state.properties.BlockSetType) plateType.get(stonePlate);
+                check(stonePlateType.pressurePlateClickOn() == vaultOpen
+                        && stonePlateType.pressurePlateClickOff() == vaultClose
+                        && stonePlateType.pressurePlateSensitivity() == bstStone.pressurePlateSensitivity()
+                        && stonePlateType.blockSoundSet().equals(bstStone.blockSoundSet()),
+                    "i1235 pressure plate overrides click on/off and keeps STONE sensitivity and sound set");
+
+                var untouchedDoor = (net.minecraft.world.level.block.DoorBlock)
+                    BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:untouched_door"));
+                var unknownDoor = (net.minecraft.world.level.block.DoorBlock)
+                    BuiltInRegistries.BLOCK.getValue(Identifier.parse("i1235:unknown_snd_door"));
+                check(untouchedDoor.type() == bstStone, "i1235 door without MBSO reuses shared BlockSetType.STONE");
+                check(unknownDoor.type() == bstStone, "i1235 door with unknown sound reuses shared BlockSetType.STONE");
+
+                // BLOCK_OPENS_BY_HAND (#1104) stays accurate on overridden doors/trapdoors/gates.
+                byte[] mbf1 = Mc264BlockFacts.buildMbf1(Map.of(0, glassDoor, 1, vaultDoor, 2, slideTd, 3, slideGate), false);
+                ByteBuffer mbfBuf = ByteBuffer.wrap(mbf1).order(ByteOrder.LITTLE_ENDIAN);
+                int openBit = com.marrow.hostcore.BlockFactsCodec.BLOCK_OPENS_BY_HAND;
+                int hdr = com.marrow.hostcore.BlockFactsCodec.MBF1_HEADER_BYTES;
+                check((mbfBuf.getInt(hdr + Block.BLOCK_STATE_REGISTRY.getId(glassDoor.defaultBlockState()) * 16) & openBit) != 0,
+                    "i1235 glassDoor keeps BLOCK_OPENS_BY_HAND=true");
+                check((mbfBuf.getInt(hdr + Block.BLOCK_STATE_REGISTRY.getId(vaultDoor.defaultBlockState()) * 16) & openBit) == 0,
+                    "i1235 vaultDoor keeps BLOCK_OPENS_BY_HAND=false");
+                check((mbfBuf.getInt(hdr + Block.BLOCK_STATE_REGISTRY.getId(slideTd.defaultBlockState()) * 16) & openBit) != 0,
+                    "i1235 slideTd keeps BLOCK_OPENS_BY_HAND=true");
+                check((mbfBuf.getInt(hdr + Block.BLOCK_STATE_REGISTRY.getId(slideGate.defaultBlockState()) * 16) & openBit) != 0,
+                    "i1235 slideGate keeps BLOCK_OPENS_BY_HAND=true");
+
+                List<HostDiagRing.Entry> diags = runtime.diagnostics().snapshot();
+                check(diags.stream().anyMatch(e -> "MBSO_SOUND".equals(e.code()) && e.message().contains("i1235:does_not_exist")),
+                    "i1235 unknown sound logs MBSO_SOUND warning");
+                check(diags.stream().anyMatch(e -> "MBSO_BASE".equals(e.code()) && e.message().contains("i1235:slab")),
+                    "i1235 slab with MBSO logs MBSO_BASE warning");
+
+                // Direct invalid-ID guard on blockSetTypeFor(bd, def, ...).
+                runtime.diagnostics().clear();
+                var badDef = new com.marrow.hostcore.McntExtDir.BlockOpenSoundsDef(
+                    defs[8].idHash(), "i1235:BadId", "i1235:../evil");
+                check(MarrowBlockBases.blockSetTypeFor(defs[8], badDef, runtime) == bstStone,
+                    "i1235 invalid sound IDs rejected fail-closed and keep shared BlockSetType.STONE");
+                check(runtime.diagnostics().snapshot().stream().anyMatch(e -> "MBSO_SOUND".equals(e.code())),
+                    "i1235 invalid sound ID logs MBSO_SOUND warning");
+            } finally {
+                runtime.clearContentDefs();
+                Mc264ClientRegistrySwap.fullRebuild(adapter);
             }
         }
 
@@ -3257,6 +3645,11 @@ public final class Mc264RegistrySwapTest {
             return this;
         }
 
+        McntBuilder blockBase(int blockIdx, int kind) {
+            bases.add(new Base(blockIdx, kind, ""));
+            return this;
+        }
+
         McntBuilder itemMeta(int itemIdx, String repair, String asset, String sound) {
             metas.add(new Meta(itemIdx, repair, asset, sound));
             return this;
@@ -3301,7 +3694,10 @@ public final class Mc264RegistrySwapTest {
             }
 
             int[][] baseOfStr = new int[bases.size()][];
-            for (int i = 0; i < bases.size(); i++) baseOfStr[i] = addStr(pool, bases.get(i).of());
+            for (int i = 0; i < bases.size(); i++) {
+                String of = bases.get(i).of();
+                baseOfStr[i] = of.isEmpty() ? new int[] { 0, 0 } : addStr(pool, of);
+            }
             int[][] metaRepStr = new int[metas.size()][];
             int[][] metaAstStr = new int[metas.size()][];
             int[][] metaSndStr = new int[metas.size()][];

@@ -1575,6 +1575,36 @@ public final class CrossLangWireTest {
         check(apOn != null && apOn.cfgKey().isEmpty(),
             "C4 MBAP v2 ungated sibling empty cfgKey");
 
+        // Cross-language MEXT/MBSO v1 (block open/close sounds, 24 B) decode.
+        byte[] mbsoV1 = Files.readAllBytes(ioDir.resolve("c4_mbso_v1.bin"));
+        McntExtDir.Parsed so1 = McntExtDir.parse(mbsoV1);
+        McntExtDir.DirEntry se1 = so1.entries().get(Integer.valueOf(McntExtDir.MBSO_MAGIC));
+        check(se1 != null && se1.version() == McntExtDir.MBSO_VERSION, "C4 MBSO v1 dir version == 1");
+        if (se1 != null) {
+            checkEq(McntExtDir.STRIDE_BLOCK_OPEN_SOUNDS, le32(mbsoV1, se1.offset() + 8), "C4 MBSO v1 stride == 24");
+            checkEq(McntExtDir.MBSO_VERSION, le32(mbsoV1, se1.offset() + 12), "C4 MBSO v1 header version == 1");
+        }
+        checkEq(3L, so1.blockOpenSounds().length, "C4 MBSO v1 count == 3");
+        Map<Long, McntExtDir.BlockOpenSoundsDef> soByHash = new HashMap<Long, McntExtDir.BlockOpenSoundsDef>();
+        for (McntExtDir.BlockOpenSoundsDef d : so1.blockOpenSounds()) {
+            soByHash.put(Long.valueOf(d.blockHash()), d);
+        }
+        McntExtDir.BlockOpenSoundsDef soPaper = soByHash.get(Long.valueOf(Xxh64.hash("mcwdoors:paper_door")));
+        McntExtDir.BlockOpenSoundsDef soOpen = soByHash.get(Long.valueOf(Xxh64.hash("mcwdoors:open_only")));
+        McntExtDir.BlockOpenSoundsDef soClose = soByHash.get(Long.valueOf(Xxh64.hash("mcwdoors:close_only")));
+        check(soPaper != null
+            && "mcwdoors:block.shoji.open".equals(soPaper.openSound())
+            && "mcwdoors:block.shoji.close".equals(soPaper.closeSound()),
+            "C4 MBSO v1 both open and close decoded");
+        check(soOpen != null
+            && "minecraft:block.wooden_trapdoor.open".equals(soOpen.openSound())
+            && soOpen.closeSound().isEmpty(),
+            "C4 MBSO v1 open-only decoded");
+        check(soClose != null
+            && soClose.openSound().isEmpty()
+            && "minecraft:block.cherry_wood_fence_gate.close".equals(soClose.closeSound()),
+            "C4 MBSO v1 close-only decoded");
+
         // Cross-language MBLB BLOCK_BASE_FALLING (19) and optional 24-bit RGB dust color parity.
         checkEq(McntDefs.BLOCK_BASE_FALLING, meta[35] & 0xFF, "C4 BLOCK_BASE_FALLING Blood == Java");
         checkEq(McntDefs.BLOCK_BASE_MAX, meta[36] & 0xFF, "C4 BLOCK_BASE_MAX Blood == Java");
@@ -3093,6 +3123,15 @@ public final class CrossLangWireTest {
         s.append("    content.ContentPackBuilder.set_block_anim_particle(mut cb_ap2, \"quartzelv\", \"always_on\", \"minecraft:smoke\", 0.5f32, 0u32)\n");
         s.append("    let mcnt_ap2: Vec<u8> = content.ContentPackBuilder.finish(move cb_ap2)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mbap_v2.bin\", mcnt_ap2.view_of())?\n");
+        s.append("    let cb_so: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_so, \"mcwdoors\", \"paper_door\", bx_def, .Door)\n");
+        s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_so, \"mcwdoors\", \"open_only\", bx_def, .Trapdoor)\n");
+        s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_so, \"mcwdoors\", \"close_only\", bx_def, .FenceGate)\n");
+        s.append("    assert content.ContentPackBuilder.set_block_open_sounds(mut cb_so, \"mcwdoors\", \"paper_door\", \"mcwdoors:block.shoji.open\", \"mcwdoors:block.shoji.close\")\n");
+        s.append("    assert content.ContentPackBuilder.set_block_open_sounds(mut cb_so, \"mcwdoors\", \"open_only\", \"minecraft:block.wooden_trapdoor.open\", \"\")\n");
+        s.append("    assert content.ContentPackBuilder.set_block_open_sounds(mut cb_so, \"mcwdoors\", \"close_only\", \"\", \"minecraft:block.cherry_wood_fence_gate.close\")\n");
+        s.append("    let mcnt_so: Vec<u8> = content.ContentPackBuilder.finish(move cb_so)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mbso_v1.bin\", mcnt_so.view_of())?\n");
         s.append("    let cb_fb: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"dust\", bx_def, content.BlockBase.falling())\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"silt\", bx_def, content.BlockBase.falling_colored(0x00DBD3A0u32))\n");

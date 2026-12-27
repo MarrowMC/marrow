@@ -1,5 +1,6 @@
 package com.marrow.bridge;
 
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -18,6 +19,12 @@ public interface MarrowRegistryReset {
 
     /** Returns the current {@code registryLifecycle} object as an opaque reference. */
     Object marrow$lifecycle();
+
+    /**
+     * Returns an unmodifiable view of {@code byValue} ({@code value -> Holder.Reference}) so
+     * callers can resolve exact registered instances for standalone holders before {@code freeze()}.
+     */
+    Map<?, ?> marrow$byValue();
 
     /** Returns an immutable identity-based snapshot of the current {@code frozenTags} keys. */
     Set<?> marrow$frozenTagKeys();

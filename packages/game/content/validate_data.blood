@@ -167,7 +167,7 @@ pub fn is_allowed_vanilla_creative_tab_path(path: [u8]) -> bool {
         || std.bytes.eq(path, "spawn_eggs")
 }
 
-/// Returns `true` when `tag` is one of the 18 recognized `MEXT` v1 sub-table FourCC magics.
+/// Returns `true` when `tag` is one of the 19 recognized `MEXT` v1 sub-table FourCC magics.
 @budget(max_heap_allocs: 0)
 pub fn is_known_mext_tag(tag: u32) -> bool {
     tag == GAME_EVENT_MAGIC
@@ -188,6 +188,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == POI_TYPE_MAGIC
         || tag == VILLAGER_PROF_MAGIC
         || tag == VANILLA_BLOCK_LIGHT_MAGIC
+        || tag == BLOCK_OPEN_SOUNDS_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -2239,6 +2240,34 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += vlc.to_u64()
+
+    // MBSO (block-owned open/close sound overrides; at least one non-empty strict ns:path ID).
+    let bsc: u32 = view.block_open_sounds_count()
+    if bsc.to_u64() > BLOCK_OPEN_SOUNDS_MAX_COUNT {
+        return .Err("MBSO record count ${bsc} exceeds limit of ${BLOCK_OPEN_SOUNDS_MAX_COUNT}")
+    }
+    let prev_bs: u64 = 0u64
+    i = 0u32
+    while i < bsc {
+        let .Some(d) = view.block_open_sounds_at(raw, i) else { return .Err("MBSO[${i}]: unreadable") }
+        if d.block_hash == 0u64 || (i > 0u32 && d.block_hash <= prev_bs) {
+            return .Err("MBSO[${i}]: zero, duplicate, or unsorted block_hash")
+        }
+        prev_bs = d.block_hash
+        if !vd_table_has_hash(raw, view, TBL_BLOCK, d.block_hash) {
+            return .Err("MBSO[${i}]: block_hash must reference a block defined in this content.mcnt")
+        }
+        if d.open_len == 0u32 && d.close_len == 0u32 {
+            return .Err("MBSO[${i}]: at least one of open or close sound must be non-empty")
+        }
+        if (d.open_len == 0u32 && d.open_off != 0u32) || (d.close_len == 0u32 && d.close_off != 0u32) {
+            return .Err("MBSO[${i}]: empty sound ID must have zero string-pool offset")
+        }
+        match vd_check_opt_ref_id(raw, view, d.open_off, d.open_len, false, mut expanded, "MBSO[${i}].open") { .Ok { .. } => (), .Err { error } => return .Err(move error) }
+        match vd_check_opt_ref_id(raw, view, d.close_off, d.close_len, false, mut expanded, "MBSO[${i}].close") { .Ok { .. } => (), .Err { error } => return .Err(move error) }
+        i += 1u32
+    }
+    total_recs += bsc.to_u64()
     .Ok(())
 }
 
@@ -2575,6 +2604,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_ids(mut exts, raw, view, view.poi_types, "MPOI", "poi_type", mut nss, mut defined, mut total)
     vd_push_ext_ids(mut exts, raw, view, view.villager_profs, "MVPR", "villager_profession", mut nss, mut defined, mut total)
     vd_push_ext_ids(mut exts, raw, view, view.vanilla_block_lights, "MVBL", "vanilla_block_light", mut nss, mut defined, mut total)
+    vd_push_ext_count(mut exts, "MBSO", "block_open_sounds", view.block_open_sounds.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

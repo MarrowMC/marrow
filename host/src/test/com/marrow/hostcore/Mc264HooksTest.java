@@ -12149,6 +12149,7 @@ public final class Mc264HooksTest {
                             "marrow$isIntrusive()Z",
                             "marrow$isFrozen()Z",
                             "marrow$lifecycle()Ljava/lang/Object;",
+                            "marrow$byValue()Ljava/util/Map;",
                             "marrow$frozenTagKeys()Ljava/util/Set;",
                             "marrow$captureBoundTags()Ljava/lang/Object;",
                             "marrow$restoreBoundTags(Ljava/lang/Object;)V",

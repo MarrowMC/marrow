@@ -2102,6 +2102,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.PoiTypeDef[] poiTypeDefs = new McntExtDir.PoiTypeDef[0];
     private volatile McntExtDir.VillagerProfDef[] villagerProfDefs = new McntExtDir.VillagerProfDef[0];
     private volatile McntExtDir.VanillaBlockLightDef[] vanillaBlockLightDefs = new McntExtDir.VanillaBlockLightDef[0];
+    private volatile Map<Long, McntExtDir.BlockOpenSoundsDef> blockOpenSoundsByHash = Collections.emptyMap();
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
     private volatile NativeBackend.HostSyncCallHandler hostSyncCallHandler;
@@ -6173,6 +6174,7 @@ public final class HostCoreRuntime {
         this.poiTypeDefs = new McntExtDir.PoiTypeDef[0];
         this.villagerProfDefs = new McntExtDir.VillagerProfDef[0];
         this.vanillaBlockLightDefs = new McntExtDir.VanillaBlockLightDef[0];
+        this.blockOpenSoundsByHash = Collections.emptyMap();
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
             this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -6474,6 +6476,7 @@ public final class HostCoreRuntime {
         this.poiTypeDefs = new McntExtDir.PoiTypeDef[0];
         this.villagerProfDefs = new McntExtDir.VillagerProfDef[0];
         this.vanillaBlockLightDefs = new McntExtDir.VanillaBlockLightDef[0];
+        this.blockOpenSoundsByHash = Collections.emptyMap();
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
         this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -16089,6 +16092,8 @@ public final class HostCoreRuntime {
     public McntExtDir.VillagerProfDef[] villagerProfDefs() { return villagerProfDefs.clone(); }
     /** Returns a defensive copy of loaded {@code MEXT}/{@code MVBL} vanilla block light overrides (higher value wins). */
     public McntExtDir.VanillaBlockLightDef[] vanillaBlockLightDefs() { return vanillaBlockLightDefs.clone(); }
+    /** Returns the {@code MEXT}/{@code MBSO} open/close sound override for {@code blockHash}, or {@code null}. */
+    public McntExtDir.BlockOpenSoundsDef blockOpenSounds(long blockHash) { return blockOpenSoundsByHash.get(Long.valueOf(blockHash)); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
     public boolean hasBlockAnimParticles() { return !blockAnimParticlesByHash.isEmpty(); }
     /** Returns {@code true} when at least one loaded {@code MEXT}/{@code MBAP} binding is currently enabled. */
@@ -16392,6 +16397,27 @@ public final class HostCoreRuntime {
                 }
             }
             this.vanillaBlockLightDefs = byHash.values().toArray(new McntExtDir.VanillaBlockLightDef[0]);
+        }
+        McntExtDir.BlockOpenSoundsDef[] addMbso = ext.blockOpenSounds();
+        if (addMbso.length > 0) {
+            HashMap<Long, McntExtDir.BlockOpenSoundsDef> m = new HashMap<>(this.blockOpenSoundsByHash);
+            for (McntExtDir.BlockOpenSoundsDef d : addMbso) {
+                if (d == null || d.blockHash() == 0L) {
+                    continue;
+                }
+                Long key = Long.valueOf(d.blockHash());
+                if (m.containsKey(key)) {
+                    continue;
+                }
+                if (m.size() < McntExtDir.BLOCK_OPEN_SOUNDS_MAX_COUNT) {
+                    m.put(key, d);
+                } else {
+                    diagRing.warn("MBSO_LIMIT",
+                        "Ignoring block open/close sound override for 0x" + Long.toHexString(d.blockHash())
+                            + ": exceeds cap of " + McntExtDir.BLOCK_OPEN_SOUNDS_MAX_COUNT);
+                }
+            }
+            this.blockOpenSoundsByHash = Collections.unmodifiableMap(m);
         }
     }
     /** Merges {@code MPRJ}, {@code MIT2}, and {@code MIAM} sub-tables from a parsed {@code MEXT} bundle. */

@@ -1,13 +1,17 @@
 package com.marrow.mc264;
 
+import com.marrow.bridge.MarrowRegistryReset;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.McntDefs;
+import com.marrow.hostcore.McntExtDir;
 import com.marrow.hostcore.WorldEventGate;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
@@ -16,6 +20,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.Stats;
@@ -282,6 +287,183 @@ public final class MarrowBlockBases {
         };
     }
 
+    /** Returns {@code true} when {@code kind} accepts {@code MEXT}/{@code MBSO} open/close sound overrides. */
+    static boolean supportsOpenSounds(int kind) {
+        return kind == McntDefs.BLOCK_BASE_DOOR
+            || kind == McntDefs.BLOCK_BASE_TRAPDOOR
+            || kind == McntDefs.BLOCK_BASE_FENCE_GATE
+            || kind == McntDefs.BLOCK_BASE_BUTTON
+            || kind == McntDefs.BLOCK_BASE_PRESSURE_PLATE;
+    }
+
+    /**
+     * Resolves the exact registered {@link SoundEvent} instance for {@code id} from
+     * {@link BuiltInRegistries#SOUND_EVENT}, including before {@code freeze()} binds standalone
+     * {@link Holder.Reference} values. Keeping the exact registered instance preserves fixed-range
+     * settings and ensures {@code SOUND_EVENT.wrapAsHolder} yields a {@link Holder.Reference}
+     * (compact registry ID on the network) instead of a direct holder.
+     */
+    static SoundEvent resolveRegisteredSound(Identifier id) {
+        if (id == null) {
+            return null;
+        }
+        Optional<Holder.Reference<SoundEvent>> opt = BuiltInRegistries.SOUND_EVENT.get(id);
+        if (opt.isEmpty()) {
+            return null;
+        }
+        Holder.Reference<SoundEvent> ref = opt.get();
+        if (ref.isBound()) {
+            return ref.value();
+        }
+        if (BuiltInRegistries.SOUND_EVENT instanceof MarrowRegistryReset reset) {
+            for (Map.Entry<?, ?> entry : reset.marrow$byValue().entrySet()) {
+                if (entry.getValue() == ref && entry.getKey() instanceof SoundEvent se) {
+                    return se;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static SoundEvent resolveOpenSound(
+        String blockId,
+        String role,
+        String soundId,
+        HostCoreRuntime runtime
+    ) {
+        if (soundId == null || soundId.isEmpty()) {
+            return null;
+        }
+        Identifier id = McntExtDir.isValidBlockOpenSoundId(soundId) ? Identifier.tryParse(soundId) : null;
+        if (id == null) {
+            if (runtime != null && runtime.diagnostics() != null) {
+                runtime.diagnostics().warn("MBSO_SOUND",
+                    "Block " + blockId + " has invalid " + role + " sound '" + soundId + "'; keeping default");
+            }
+            return null;
+        }
+        SoundEvent resolved = resolveRegisteredSound(id);
+        if (resolved == null && runtime != null && runtime.diagnostics() != null) {
+            runtime.diagnostics().warn("MBSO_SOUND",
+                "Block " + blockId + " references unknown " + role + " sound '" + soundId + "'; keeping default");
+        }
+        return resolved;
+    }
+
+    /**
+     * Returns {@code base} with only the open/close (or click on/off) sound pair for {@code kind}
+     * replaced, keeping every other {@link BlockSetType} field identical. Returns {@code base}
+     * itself when nothing changes.
+     */
+    static BlockSetType withOpenSounds(BlockSetType base, int kind, SoundEvent open, SoundEvent close) {
+        if (open == null && close == null) {
+            return base;
+        }
+        SoundEvent doorClose = base.doorClose();
+        SoundEvent doorOpen = base.doorOpen();
+        SoundEvent trapdoorClose = base.trapdoorClose();
+        SoundEvent trapdoorOpen = base.trapdoorOpen();
+        SoundEvent plateOff = base.pressurePlateClickOff();
+        SoundEvent plateOn = base.pressurePlateClickOn();
+        SoundEvent btnOff = base.buttonClickOff();
+        SoundEvent btnOn = base.buttonClickOn();
+        switch (kind) {
+            case McntDefs.BLOCK_BASE_DOOR -> {
+                if (open != null) doorOpen = open;
+                if (close != null) doorClose = close;
+            }
+            case McntDefs.BLOCK_BASE_TRAPDOOR -> {
+                if (open != null) trapdoorOpen = open;
+                if (close != null) trapdoorClose = close;
+            }
+            case McntDefs.BLOCK_BASE_BUTTON -> {
+                if (open != null) btnOn = open;
+                if (close != null) btnOff = close;
+            }
+            case McntDefs.BLOCK_BASE_PRESSURE_PLATE -> {
+                if (open != null) plateOn = open;
+                if (close != null) plateOff = close;
+            }
+            default -> {
+                return base;
+            }
+        }
+        if (doorClose == base.doorClose() && doorOpen == base.doorOpen()
+            && trapdoorClose == base.trapdoorClose() && trapdoorOpen == base.trapdoorOpen()
+            && plateOff == base.pressurePlateClickOff() && plateOn == base.pressurePlateClickOn()
+            && btnOff == base.buttonClickOff() && btnOn == base.buttonClickOn()) {
+            return base;
+        }
+        return new BlockSetType(
+            base.canOpenByHand(),
+            base.canOpenByWindCharge(),
+            base.canButtonBeActivatedByArrows(),
+            base.pressurePlateSensitivity(),
+            base.blockSoundSet(),
+            doorClose,
+            doorOpen,
+            trapdoorClose,
+            trapdoorOpen,
+            plateOff,
+            plateOn,
+            btnOff,
+            btnOn
+        );
+    }
+
+    /**
+     * Returns {@code base} with only {@code fenceGateOpen}/{@code fenceGateClose} replaced, keeping
+     * every other {@link WoodType} field identical. Returns {@code base} itself when nothing changes.
+     */
+    static WoodType withOpenSounds(WoodType base, SoundEvent open, SoundEvent close) {
+        if (open == null && close == null) {
+            return base;
+        }
+        SoundEvent gateClose = close != null ? close : base.fenceGateClose();
+        SoundEvent gateOpen = open != null ? open : base.fenceGateOpen();
+        if (gateClose == base.fenceGateClose() && gateOpen == base.fenceGateOpen()) {
+            return base;
+        }
+        return new WoodType(
+            base.name(),
+            base.setType(),
+            base.blockSoundSet(),
+            base.hangingSignSoundSet(),
+            gateClose,
+            gateOpen
+        );
+    }
+
+    /** Picks the {@link BlockSetType} for {@code bd}, applying an optional {@code MBSO} override. */
+    static BlockSetType blockSetTypeFor(
+        McntDefs.BlockDef bd,
+        McntExtDir.BlockOpenSoundsDef openSounds,
+        HostCoreRuntime runtime
+    ) {
+        BlockSetType base = blockSetTypeFor(bd);
+        if (openSounds == null) {
+            return base;
+        }
+        SoundEvent open = resolveOpenSound(bd.id(), "open", openSounds.openSound(), runtime);
+        SoundEvent close = resolveOpenSound(bd.id(), "close", openSounds.closeSound(), runtime);
+        return withOpenSounds(base, bd.base().kind(), open, close);
+    }
+
+    /** Picks the {@link WoodType} for a fence gate {@code bd}, applying an optional {@code MBSO} override. */
+    static WoodType woodTypeFor(
+        McntDefs.BlockDef bd,
+        McntExtDir.BlockOpenSoundsDef openSounds,
+        HostCoreRuntime runtime
+    ) {
+        WoodType base = woodTypeFor(bd);
+        if (openSounds == null) {
+            return base;
+        }
+        SoundEvent open = resolveOpenSound(bd.id(), "open", openSounds.openSound(), runtime);
+        SoundEvent close = resolveOpenSound(bd.id(), "close", openSounds.closeSound(), runtime);
+        return withOpenSounds(base, open, close);
+    }
+
     /**
      * Resolves a vanilla or custom {@link WoodType} for a sign {@code "ns:path"} identifier.
      * Custom IDs use {@code "ns/path"} as {@link WoodType#name()} so {@code SignEditScreen}'s
@@ -381,8 +563,13 @@ public final class MarrowBlockBases {
         int kind = bd.base().kind();
         long blockHash = Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id());
         boolean entityInsideEvent = bd.extras() != null && bd.extras().hasFlag(McntDefs.MBLX_ENTITY_INSIDE_EVENT);
-        com.marrow.hostcore.McntExtDir.BlockExt2Def ext2 = runtime != null ? runtime.blockExt2(blockHash) : null;
+        McntExtDir.BlockExt2Def ext2 = runtime != null ? runtime.blockExt2(blockHash) : null;
         int lightConfig = MarrowBlock.packLightConfig(bd.extras(), ext2 != null && ext2.lightDampenFull());
+        McntExtDir.BlockOpenSoundsDef openSounds = runtime != null ? runtime.blockOpenSounds(blockHash) : null;
+        if (openSounds != null && !supportsOpenSounds(kind) && runtime.diagnostics() != null) {
+            runtime.diagnostics().warn("MBSO_BASE",
+                "Ignoring open/close sound override on block " + bd.id() + " (unsupported base kind " + kind + ")");
+        }
         // Door, trapdoor, button, pressure plate, and fence gate constructors overwrite props.sound(...)
         // with their BlockSetType/WoodType sound set. Keep an explicit non-default BlockSound instead,
         // while leaving default (STONE = 0) blocks on their existing BlockSetType/WoodType sound.
@@ -400,19 +587,23 @@ public final class MarrowBlockBases {
             case McntDefs.BLOCK_BASE_WALL -> new MarrowWallBlock(defId, props, runtime);
             case McntDefs.BLOCK_BASE_FENCE -> new MarrowFenceBlock(defId, props, runtime);
             case McntDefs.BLOCK_BASE_FENCE_GATE ->
-                new MarrowFenceGateBlock(defId, woodTypeFor(bd), props, runtime, soundOverride);
+                new MarrowFenceGateBlock(
+                    defId, woodTypeFor(bd, openSounds, runtime), props, runtime, soundOverride);
             case McntDefs.BLOCK_BASE_PANE -> new MarrowPaneBlock(defId, props, runtime);
             case McntDefs.BLOCK_BASE_DOOR ->
-                new MarrowDoorBlock(defId, blockSetTypeFor(bd), props, runtime, soundOverride);
+                new MarrowDoorBlock(
+                    defId, blockSetTypeFor(bd, openSounds, runtime), props, runtime, soundOverride);
             case McntDefs.BLOCK_BASE_TRAPDOOR ->
-                new MarrowTrapDoorBlock(defId, blockSetTypeFor(bd), props, runtime, soundOverride);
+                new MarrowTrapDoorBlock(
+                    defId, blockSetTypeFor(bd, openSounds, runtime), props, runtime, soundOverride);
             case McntDefs.BLOCK_BASE_BUTTON -> {
-                BlockSetType setType = blockSetTypeFor(bd);
+                BlockSetType setType = blockSetTypeFor(bd, openSounds, runtime);
                 int ticks = setType.canButtonBeActivatedByArrows() ? 30 : 20;
                 yield new MarrowButtonBlock(defId, setType, ticks, props, runtime, soundOverride);
             }
             case McntDefs.BLOCK_BASE_PRESSURE_PLATE ->
-                new MarrowPressurePlateBlock(defId, blockSetTypeFor(bd), props, runtime, soundOverride);
+                new MarrowPressurePlateBlock(
+                    defId, blockSetTypeFor(bd, openSounds, runtime), props, runtime, soundOverride);
             case McntDefs.BLOCK_BASE_PILLAR -> new MarrowPillarBlock(defId, props, runtime);
             case McntDefs.BLOCK_BASE_STANDING_SIGN ->
                 new MarrowStandingSignBlock(defId, woodTypeForSign(bd.base().of()), resolveSignColor(bd.base().defaultTextColorId()), props, runtime);

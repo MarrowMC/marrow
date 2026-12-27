@@ -7666,6 +7666,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         HashMap<Integer, Block> byDefId = new HashMap<>(Math.max(16, blocks.length * 2));
         int registered = Mc264Fluids.registerLoadedFluids(
             runtime, runtime.fluidDefs(), blocks, items, byId, registeredBlocksByHash);
+        // Register sound events before blocks and items so MBSO open/close sounds resolve mod SoundEvents.
+        McntDefs.SoundDef[] sounds = runtime.soundDefs();
+        nextSoundDefId = Math.max(nextSoundDefId, sounds.length);
+        registered += registerLoadedSounds(sounds);
         // Register non-dependent blocks (including mutually-linked growing plants, which resolve
         // lazily) first so Stairs.of / WallSign.of / FlowerPot.of resolve in any declaration order.
         for (int pass = 0; pass < 2; pass++) {
@@ -7784,9 +7788,6 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         nextEffectDefId = Math.max(nextEffectDefId, effects.length);
         registered += registerLoadedEffects(effects);
         registered += Mc264Potions.registerPotions(runtime.potionDefs(), runtime.diagnostics());
-        McntDefs.SoundDef[] sounds = runtime.soundDefs();
-        nextSoundDefId = Math.max(nextSoundDefId, sounds.length);
-        registered += registerLoadedSounds(sounds);
         McntDefs.ParticleDef[] particles = runtime.particleDefs();
         nextParticleDefId = Math.max(nextParticleDefId, particles.length);
         registered += registerLoadedParticles(particles);
@@ -7961,6 +7962,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             mb.applyExtraFlags(bd.flags());
             if (ext2 != null && ext2.lightDampenFull()) {
                 mb.setLightDampenFull(true);
+            }
+            if (runtime != null && runtime.blockOpenSounds(blkHash) != null && runtime.diagnostics() != null) {
+                runtime.diagnostics().warn("MBSO_BASE",
+                    "Ignoring open/close sound override on block " + bd.id() + " (unsupported base kind 0)");
             }
             blk = registerBlockInstance(bd.defId(), key, mb);
             if (blk.defaultBlockState().isAir()) {

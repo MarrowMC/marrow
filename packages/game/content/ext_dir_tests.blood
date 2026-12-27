@@ -1116,3 +1116,222 @@ test "MIT2 craft damage needs an item and preserves adjacent fields across versi
         }
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mbso_zero_alloc_probe(v: ContentPackView, raw: [u8], h: u64) -> u64 {
+    let acc: u64 = v.block_open_sounds_count().to_u64()
+    if v.block_open_sounds_at(raw, 0u32) is .Some(d0) {
+        acc += d0.open_len.to_u64() + d0.close_len.to_u64()
+    }
+    if v.block_open_sounds_for(raw, h) is .Some(df) {
+        acc += df.open_len.to_u64() + df.close_len.to_u64()
+    }
+    if v.block_open_sounds_for(raw, 0u64) is .None {
+        acc += 1u64
+    }
+    acc
+}
+
+priv fn mbso_test_block() -> BlockDef {
+    BlockDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        hardness: 2.0f32
+        blast_res: 3.0f32
+        light_level: 0u8
+        min_tool_tier: 0u8
+        tool_kind_mask: TOOL_AXE
+        render_layer: RENDER_CUTOUT
+        flags: BLK_TICKLESS
+        state_bits: 0u16
+        model_id: 0u32
+        loot_table_id: 0u32
+        map_color: 0u32
+    }
+}
+
+test "mext_mbso_block_open_sounds_roundtrip_merge_and_validation" {
+    assert BLOCK_OPEN_SOUNDS_MAGIC == 0x4F53_424Du32
+    assert BLOCK_OPEN_SOUNDS_VERSION == 1u32
+    assert STRIDE_BLOCK_OPEN_SOUNDS == 24u32
+    assert BLOCK_OPEN_SOUNDS_MAX_COUNT == 8192u64
+
+    // 1. Fail-closed builder validation (and no MEXT emitted when rejected or unused).
+    let b_bad: ContentPackBuilder = ContentPackBuilder.new()
+    let blk: BlockDef = mbso_test_block()
+    assert !b_bad.set_block_open_sounds("ember", "missing", "minecraft:block.wooden_door.open", "")
+    b_bad.add_block_with_base("ember", "door", blk, .Door)
+    assert !b_bad.set_block_open_sounds("ember", "door", "", "")
+    assert !b_bad.set_block_open_sounds("Ember", "door", "ember:open", "")
+    assert !b_bad.set_block_open_sounds("ember", "../door", "ember:open", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "open", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", ":open", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "ember:", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "ember:a:b", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "ember:Open", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "Ember:open", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "ember:open door", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "ember:open\n", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", ".ember:open", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "ember.:open", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "em..ber:open", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "", "ember:/close")
+    assert !b_bad.set_block_open_sounds("ember", "door", "", "ember:close/")
+    assert !b_bad.set_block_open_sounds("ember", "door", "", "ember:a//b")
+    assert !b_bad.set_block_open_sounds("ember", "door", "", "ember:.")
+    assert !b_bad.set_block_open_sounds("ember", "door", "", "ember:a/./b")
+    assert !b_bad.set_block_open_sounds("ember", "door", "", "ember:../evil")
+    assert !b_bad.set_block_open_sounds("ember", "door", "", "ember:a..b")
+    let ns64: str = ""
+    while ns64.len() < 64u64 { ns64.push("a") }
+    let p191: str = ""
+    while p191.len() < 191u64 { p191.push("b") }
+    let max_ok: str = "${ns64}:${p191}"
+    assert max_ok.len() == BLOCK_OPEN_SOUNDS_MAX_ID_BYTES
+    assert !b_bad.set_block_open_sounds("ember", "door", "${ns64}a:b", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "a:${p191}b", "")
+    assert !b_bad.set_block_open_sounds("ember", "door", "${ns64}:${p191}b", "")
+    let .Ok { value: r_bad } = ContentPackBuilder.finish_checked(move b_bad) else { assert false; return }
+    assert (wire.get_u32_le(r_bad.view_of(), 8u64) & CONTENT_FLAG_EXT_DIR) == 0u32
+    let .Ok { value: v_bad } = ContentPackView.open(r_bad.view_of()) else { assert false; return }
+    assert v_bad.block_open_sounds_count() == 0u32
+
+    // 2. Round-trip (both, open-only, close-only, max-len, replace-in-place, order-independent sort).
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    b1.add_block_with_base("ember", "paper_door", blk, .Door)
+    b1.add_block_with_base("ember", "stone_td", blk, .Trapdoor)
+    b1.add_block_with_base("ember", "gate", blk, .FenceGate)
+    assert b1.set_block_open_sounds("ember", "paper_door", "ember:old_open", "ember:old_close")
+    assert b1.set_block_open_sounds("ember", "paper_door", "ember:door/shoji.open", "ember:door/shoji.close")
+    assert b1.set_block_open_sounds("ember", "stone_td", "minecraft:block.wooden_trapdoor.open", "")
+    assert b1.set_block_open_sounds("ember", "gate", "", max_ok)
+    let .Ok { value: r1 } = ContentPackBuilder.finish_checked(move b1) else { assert false; return }
+    let .Ok { value: v1 } = ContentPackView.open(r1.view_of()) else { assert false; return }
+    assert v1.block_open_sounds_count() == 3u32
+    assert v1.block_open_sounds_at(r1.view_of(), 3u32) is .None
+    assert v1.block_open_sounds_for(r1.view_of(), 0u64) is .None
+    assert v1.block_open_sounds_for(r1.view_of(), id_hash("ember", "none")) is .None
+
+    let .Some(dp) = v1.block_open_sounds_for(r1.view_of(), id_hash("ember", "paper_door")) else { assert false; return }
+    assert std.bytes.eq(v1.read_str(r1.view_of(), dp.open_off, dp.open_len), "ember:door/shoji.open")
+    assert std.bytes.eq(v1.read_str(r1.view_of(), dp.close_off, dp.close_len), "ember:door/shoji.close")
+    let .Some(dt) = v1.block_open_sounds_for(r1.view_of(), id_hash("ember", "stone_td")) else { assert false; return }
+    assert std.bytes.eq(v1.read_str(r1.view_of(), dt.open_off, dt.open_len), "minecraft:block.wooden_trapdoor.open")
+    assert dt.close_off == 0u32 && dt.close_len == 0u32
+    let .Some(dg) = v1.block_open_sounds_for(r1.view_of(), id_hash("ember", "gate")) else { assert false; return }
+    assert dg.open_off == 0u32 && dg.open_len == 0u32
+    assert std.bytes.eq(v1.read_str(r1.view_of(), dg.close_off, dg.close_len), max_ok)
+    assert mbso_zero_alloc_probe(v1, r1.view_of(), id_hash("ember", "paper_door")) > 0u64
+
+    let prev_h: u64 = 0u64
+    let i: u32 = 0u32
+    while i < 3u32 {
+        let .Some(d) = v1.block_open_sounds_at(r1.view_of(), i) else { assert false; return }
+        if i > 0u32 { assert d.block_hash > prev_h }
+        prev_h = d.block_hash
+        i += 1u32
+    }
+
+    // 3. Merge: strict merges disjoint, rejects duplicate MBSO hash; keep-first preserves slot 0.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block_with_base("ember", "btn", blk, .Button)
+    b2.add_block_with_base("ember", "plate", blk, .PressurePlate)
+    assert b2.set_block_open_sounds("ember", "btn", "minecraft:block.cherry_wood_button.click_on", "minecraft:block.cherry_wood_button.click_off")
+    assert b2.set_block_open_sounds("ember", "plate", "minecraft:block.bamboo_wood_pressure_plate.click_on", "")
+    let .Ok { value: r2 } = ContentPackBuilder.finish_checked(move b2) else { assert false; return }
+    let .Ok { value: rm } = merge_content_packs_strict([r1.clone(), r2]) else { assert false; return }
+    let .Ok { value: vm } = ContentPackView.open(rm.view_of()) else { assert false; return }
+    assert vm.block_open_sounds_count() == 5u32
+
+    let b_dup: ContentPackBuilder = ContentPackBuilder.new()
+    assert upsert_block_open_sounds_hash(mut b_dup, id_hash("ember", "paper_door"), "ember:hijack", "", false)
+    let .Ok { value: r_dup } = ContentPackBuilder.finish_checked(move b_dup) else { assert false; return }
+    assert merge_content_packs_strict([r1.clone(), r_dup.clone()]) is .Err(.DuplicateId { .. })
+    let .Ok { value: r_kf } = merge_content_packs_keep_first([r1.clone(), r_dup]) else { assert false; return }
+    let .Ok { value: v_kf } = ContentPackView.open(r_kf.view_of()) else { assert false; return }
+    let .Some(dp_kf) = v_kf.block_open_sounds_for(r_kf.view_of(), id_hash("ember", "paper_door")) else { assert false; return }
+    assert std.bytes.eq(v_kf.read_str(r_kf.view_of(), dp_kf.open_off, dp_kf.open_len), "ember:door/shoji.open")
+
+    // 4. Corrupt wire rejection via open_fast.
+    let mext_off: u64 = wire.get_u32_le(r1.view_of(), MCNT_MEXT_DIR_EXT_OFF).to_u64()
+    assert wire.get_u32_le(r1.view_of(), mext_off + 16u64) == BLOCK_OPEN_SOUNDS_MAGIC
+    let mbso_off: u64 = wire.get_u32_le(r1.view_of(), mext_off + 20u64).to_u64()
+    let rec0: u64 = mbso_off + 16u64
+
+    let bad_ver: Vec<u8> = r1.clone()
+    let bv_sl = bad_ver.items.slice_mut(0u64, bad_ver.len())
+    wire.put_u16_le(mut bv_sl, mext_off + 28u64, 2u16)
+    assert ContentPackView.open_fast(bad_ver.view_of()) is .Err(.BadVersion)
+
+    let bad_stride: Vec<u8> = r1.clone()
+    let bs_sl = bad_stride.items.slice_mut(0u64, bad_stride.len())
+    wire.put_u32_le(mut bs_sl, mbso_off + 8u64, 16u32)
+    assert ContentPackView.open_fast(bad_stride.view_of()) is .Err(.BadStride)
+
+    let bad_zero: Vec<u8> = r1.clone()
+    let bz_sl = bad_zero.items.slice_mut(0u64, bad_zero.len())
+    wire.put_u64_le(mut bz_sl, rec0, 0u64)
+    assert ContentPackView.open_fast(bad_zero.view_of()) is .Err(.TableOutOfBounds)
+
+    let bad_empty: Vec<u8> = r1.clone()
+    let be_sl = bad_empty.items.slice_mut(0u64, bad_empty.len())
+    wire.put_u32_le(mut be_sl, rec0 + 8u64, 0u32)
+    wire.put_u32_le(mut be_sl, rec0 + 12u64, 0u32)
+    wire.put_u32_le(mut be_sl, rec0 + 16u64, 0u32)
+    wire.put_u32_le(mut be_sl, rec0 + 20u64, 0u32)
+    assert ContentPackView.open_fast(bad_empty.view_of()) is .Err(.MalformedPacket)
+
+    let bad_off: Vec<u8> = r1.clone()
+    let bo_sl = bad_off.items.slice_mut(0u64, bad_off.len())
+    let .Some(r0) = v1.block_open_sounds_at(r1.view_of(), 0u32) else { assert false; return }
+    if r0.open_len == 0u32 {
+        wire.put_u32_le(mut bo_sl, rec0 + 8u64, 1u32)
+    } else {
+        wire.put_u32_le(mut bo_sl, rec0 + 16u64, 1u32)
+        wire.put_u32_le(mut bo_sl, rec0 + 20u64, 0u32)
+    }
+    assert ContentPackView.open_fast(bad_off.view_of()) is .Err(.MalformedPacket)
+
+    let bad_order: Vec<u8> = r1.clone()
+    let k: u64 = 0u64
+    while k < 24u64 {
+        let tmp: u8 = bad_order[rec0 + k]
+        bad_order[rec0 + k] = bad_order[rec0 + 24u64 + k]
+        bad_order[rec0 + 24u64 + k] = tmp
+        k += 1u64
+    }
+    assert ContentPackView.open_fast(bad_order.view_of()) is .Err(.TableOutOfBounds)
+
+    let bad_char: Vec<u8> = r1.clone()
+    let po: u64 = v1.str_pool_off.to_u64()
+    bad_char[po + dp.open_off.to_u64()] = 'E'
+    assert ContentPackView.open_fast(bad_char.view_of()) is .Err(.MalformedPacket)
+
+    // 5. 8192-entry cap in builder (updates allowed at cap) and across merge.
+    let b_cap: ContentPackBuilder = ContentPackBuilder.new()
+    let sid_ok: u32 = intern_string(mut b_cap.pool_strs, mut b_cap.pool_map, "a:b")
+    let ci: u64 = 0u64
+    while ci < BLOCK_OPEN_SOUNDS_MAX_COUNT {
+        b_cap.block_open_sounds.push(BlockOpenSoundsEntry {
+            seq: ci
+            def: BlockOpenSoundsDef {
+                block_hash: ci + 1u64
+                open_off: sid_ok
+                open_len: 0u32
+                close_off: EMPTY_STR_ID
+                close_len: 0u32
+            }
+        })
+        ci += 1u64
+    }
+    assert upsert_block_open_sounds_hash(mut b_cap, 1u64, "a:c", "", false)
+    assert !upsert_block_open_sounds_hash(mut b_cap, BLOCK_OPEN_SOUNDS_MAX_COUNT + 1u64, "a:b", "", false)
+    let .Ok { value: r_cap } = ContentPackBuilder.finish_checked(move b_cap) else { assert false; return }
+    let .Ok { value: v_cap } = ContentPackView.open(r_cap.view_of()) else { assert false; return }
+    assert v_cap.block_open_sounds_count() == 8192u32
+    let b_extra: ContentPackBuilder = ContentPackBuilder.new()
+    assert upsert_block_open_sounds_hash(mut b_extra, BLOCK_OPEN_SOUNDS_MAX_COUNT + 1u64, "a:b", "", false)
+    let .Ok { value: r_extra } = ContentPackBuilder.finish_checked(move b_extra) else { assert false; return }
+    assert merge_content_packs_keep_first([r_cap, r_extra]) is .Err(.InvalidInput { error: .TableOutOfBounds, .. })
+}

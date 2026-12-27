@@ -597,6 +597,17 @@ pub const VANILLA_BLOCK_LIGHT_MAX: u8 = 15u8
 /// Maximum UTF-8 byte length of a `"minecraft:<path>"` identifier in an `MVBL` record (`256`).
 pub const VANILLA_BLOCK_LIGHT_MAX_ID_BYTES: u64 = 256u64
 
+/// Little-endian 4-byte magic word (`"MBSO"`, `0x4F53424D`) for the `MEXT` block open/close sounds sub-table.
+pub const BLOCK_OPEN_SOUNDS_MAGIC: u32 = 0x4F53_424Du32
+/// Binary format version of the `MBSO` sub-table (`1`).
+pub const BLOCK_OPEN_SOUNDS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MBSO` record (`24` bytes).
+pub const STRIDE_BLOCK_OPEN_SOUNDS: u32 = 24u32
+/// Maximum `MBSO` records in one sub-table (`8192`).
+pub const BLOCK_OPEN_SOUNDS_MAX_COUNT: u64 = 8192u64
+/// Maximum UTF-8 byte length of a sound event `"ns:path"` identifier in an `MBSO` record (`256`).
+pub const BLOCK_OPEN_SOUNDS_MAX_ID_BYTES: u64 = 256u64
+
 /// Total number of fixed-stride definition tables in an `MCNT` v1 blob.
 pub const TABLE_COUNT: u64 = 16u64
 

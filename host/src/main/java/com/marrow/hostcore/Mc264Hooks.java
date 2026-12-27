@@ -6663,6 +6663,15 @@ public final class Mc264Hooks {
                 cb.getfield(cdSelf, "registryLifecycle", cdLifecycle);
                 cb.areturn();
             }),
+            new ClassFileHooker.MethodSpec(ACC_PUBLIC_SYNTHETIC, "marrow$byValue", "()Ljava/util/Map;", cb -> {
+                cb.aload(0);
+                cb.getfield(cdSelf, "byValue", cdMap);
+                cb.invokestatic(
+                    java.lang.constant.ClassDesc.ofInternalName("java/util/Collections"),
+                    "unmodifiableMap",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(Ljava/util/Map;)Ljava/util/Map;"));
+                cb.areturn();
+            }),
             new ClassFileHooker.MethodSpec(ACC_PUBLIC_SYNTHETIC, "marrow$frozenTagKeys", "()Ljava/util/Set;", cb -> {
                 cb.aload(0);
                 cb.getfield(cdSelf, "frozenTags", cdMap);

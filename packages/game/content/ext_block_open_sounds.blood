@@ -1,0 +1,432 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBSO` v1: per-block open/close (and click on/off) sound overrides
+// for `Door`, `Trapdoor`, `FenceGate`, `Button`, and `PressurePlate` block bases.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBSO" (0x4F53424D)
+//   4..8   count    u32  0..=8192 (BLOCK_OPEN_SOUNDS_MAX_COUNT)
+//   8..12  stride   u32  24 (STRIDE_BLOCK_OPEN_SOUNDS)
+//   12..16 version  u32  1 (BLOCK_OPEN_SOUNDS_VERSION)
+//
+// Record layout (24 B, LE, sorted strictly ascending by unsigned `block_hash`):
+//   0..8   block_hash  u64  xxh64("ns:path", 0), non-zero
+//   8..12  open_off    u32  UTF-8 string-pool offset for open/click-on sound ID (0 when open_len == 0)
+//   12..16 open_len    u32  byte length of open/click-on sound ID (0 = keep default, else 3..=256)
+//   16..20 close_off   u32  UTF-8 string-pool offset for close/click-off sound ID (0 when close_len == 0)
+//   20..24 close_len   u32  byte length of close/click-off sound ID (0 = keep default, else 3..=256)
+//
+// At least one of `open_len` or `close_len` must be non-zero.
+
+/// Declarative open/close (or click on/off) sound override for a block stored in `MEXT`/`MBSO` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct BlockOpenSoundsDef {
+    /// Target block `xxh64("ns:path", 0)` lookup key.
+    pub block_hash: u64
+    /// Byte offset of the UTF-8 open (or click-on) sound event ID in the `MCNT` string pool (`0` when unset).
+    pub open_off: u32
+    /// Byte length of the UTF-8 open (or click-on) sound event ID (`0` keeps the block's default sound).
+    pub open_len: u32
+    /// Byte offset of the UTF-8 close (or click-off) sound event ID in the `MCNT` string pool (`0` when unset).
+    pub close_off: u32
+    /// Byte length of the UTF-8 close (or click-off) sound event ID (`0` keeps the block's default sound).
+    pub close_len: u32
+}
+
+@derive(Copy)
+priv struct BlockOpenSoundsEntry {
+    pub seq: u64
+    pub def: BlockOpenSoundsDef
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbso_is_valid_opt_sound_id(raw: [u8]) -> bool {
+    if raw.len() == 0u64 {
+        return true
+    }
+    raw.len() <= BLOCK_OPEN_SOUNDS_MAX_ID_BYTES && is_strict_resource_id(raw)
+}
+
+priv fn mbso_has_block_hash(b: ContentPackBuilder, block_hash: u64) -> bool {
+    let i: u64 = 0u64
+    while i < b.block_open_sounds.len() {
+        if b.block_open_sounds[i].def.block_hash == block_hash {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn upsert_block_open_sounds_hash(
+    mut b: ContentPackBuilder,
+    block_hash: u64,
+    open: str,
+    close: str,
+    keep_first: bool,
+) -> bool {
+    if block_hash == 0u64 {
+        return false
+    }
+    if open.len() == 0u64 && close.len() == 0u64 {
+        return false
+    }
+    if !mbso_is_valid_opt_sound_id(open) || !mbso_is_valid_opt_sound_id(close) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < b.block_open_sounds.len() {
+        if b.block_open_sounds[i].def.block_hash == block_hash {
+            if !keep_first {
+                let oid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, open)
+                let cid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, close)
+                b.block_open_sounds[i].def.open_off = oid
+                b.block_open_sounds[i].def.open_len = 0u32
+                b.block_open_sounds[i].def.close_off = cid
+                b.block_open_sounds[i].def.close_len = 0u32
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if b.block_open_sounds.len() >= BLOCK_OPEN_SOUNDS_MAX_COUNT {
+        return false
+    }
+    let oid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, open)
+    let cid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, close)
+    b.block_open_sounds.push(BlockOpenSoundsEntry {
+        seq: b.block_open_sounds.len()
+        def: BlockOpenSoundsDef {
+            block_hash: block_hash
+            open_off: oid
+            open_len: 0u32
+            close_off: cid
+            close_len: 0u32
+        }
+    })
+    true
+}
+
+/// Sets or replaces the open and close (or click-on and click-off) sound events for an already-added
+/// `Door`, `Trapdoor`, `FenceGate`, `Button`, or `PressurePlate` block matching `ns:path`.
+///
+/// Pass strict lowercase `"ns:path"` sound event IDs (either vanilla `minecraft:*` sounds or custom
+/// sounds registered with `add_sound`). Pass `""` for `open` or `close` to keep the block's default
+/// sound for that slot; at least one of the two must be non-empty. Every other `BlockSetType` and
+/// `WoodType` field (including `canOpenByHand`, break/step/place sounds, arrow activation, and
+/// pressure plate sensitivity) stays unchanged.
+///
+/// Stored in the optional `MEXT`/`MBSO` v1 sub-table (at most `BLOCK_OPEN_SOUNDS_MAX_COUNT` = `8192`
+/// distinct blocks per pack). Returns `false` and leaves the builder unchanged when `ns:path` is
+/// invalid or has not been added to this builder, when both `open` and `close` are empty, when a
+/// non-empty sound ID is not a valid strict lowercase `"ns:path"` identifier (up to `256` bytes),
+/// or when the `8192`-block cap is full.
+pub fn ContentPackBuilder.set_block_open_sounds(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    open: str,
+    close: str,
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    if find_latest_block_seq(b, ns, path) is .None {
+        return false
+    }
+    upsert_block_open_sounds_hash(mut b, id_hash(ns, path), open, close, false)
+}
+
+priv fn append_mbso_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.block_open_sounds.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > BLOCK_OPEN_SOUNDS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: BlockOpenSoundsDef = b.block_open_sounds[i].def
+        if d.block_hash == 0u64 {
+            return .Err(.MalformedPacket)
+        }
+        let osp: StrSpan = resolve_span(spans, d.open_off)
+        let csp: StrSpan = resolve_span(spans, d.close_off)
+        if osp.len == 0u32 && csp.len == 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        if osp.len > 0u32 {
+            let oo: u64 = osp.off.to_u64()
+            let ol: u64 = osp.len.to_u64()
+            if oo > pool_view.len() || ol > pool_view.len() - oo {
+                return .Err(.PoolOutOfBounds)
+            }
+            if !mbso_is_valid_opt_sound_id(pool_view[oo..oo + ol]) {
+                return .Err(.MalformedPacket)
+            }
+        }
+        if csp.len > 0u32 {
+            let co: u64 = csp.off.to_u64()
+            let cl: u64 = csp.len.to_u64()
+            if co > pool_view.len() || cl > pool_view.len() - co {
+                return .Err(.PoolOutOfBounds)
+            }
+            if !mbso_is_valid_opt_sound_id(pool_view[co..co + cl]) {
+                return .Err(.MalformedPacket)
+            }
+        }
+        b.block_open_sounds[i].def.open_off = if osp.len == 0u32 { 0u32 } else { osp.off }
+        b.block_open_sounds[i].def.open_len = osp.len
+        b.block_open_sounds[i].def.close_off = if csp.len == 0u32 { 0u32 } else { csp.off }
+        b.block_open_sounds[i].def.close_len = csp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.block_open_sounds.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: BlockOpenSoundsEntry, c: BlockOpenSoundsEntry| -> Ordering {
+            if a.def.block_hash < c.def.block_hash { .Less }
+            else if a.def.block_hash > c.def.block_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    let uniq: Vec<BlockOpenSoundsDef> = Vec.with_capacity<BlockOpenSoundsDef>(n)
+    i = 0u64
+    while i < n {
+        let d: BlockOpenSoundsDef = b.block_open_sounds[i].def
+        if uniq.len() == 0u64 || uniq[uniq.len() - 1u64].block_hash != d.block_hash {
+            uniq.push(d)
+        } else {
+            uniq[uniq.len() - 1u64] = d
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(BLOCK_OPEN_SOUNDS_MAGIC)
+    out.push_u32_le(uniq.len().to_u32())
+    out.push_u32_le(STRIDE_BLOCK_OPEN_SOUNDS)
+    out.push_u32_le(BLOCK_OPEN_SOUNDS_VERSION)
+    i = 0u64
+    while i < uniq.len() {
+        let d: BlockOpenSoundsDef = uniq[i]
+        out.push_u64_le(d.block_hash)
+        out.push_u32_le(d.open_off)
+        out.push_u32_le(d.open_len)
+        out.push_u32_le(d.close_off)
+        out.push_u32_le(d.close_len)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: BLOCK_OPEN_SOUNDS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: BLOCK_OPEN_SOUNDS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbso_at(raw: [u8], at: u64) -> BlockOpenSoundsDef {
+    BlockOpenSoundsDef {
+        block_hash: wire.get_u64_le(raw, at)
+        open_off: wire.get_u32_le(raw, at + 8u64)
+        open_len: wire.get_u32_le(raw, at + 12u64)
+        close_off: wire.get_u32_le(raw, at + 16u64)
+        close_len: wire.get_u32_le(raw, at + 20u64)
+    }
+}
+
+priv fn validate_mbso_sound_span(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    off: u32,
+    len: u32,
+) -> Result<(), ContentError> {
+    if len == 0u32 {
+        if off != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        return .Ok(())
+    }
+    let o: u64 = off.to_u64()
+    let l: u64 = len.to_u64()
+    if l > BLOCK_OPEN_SOUNDS_MAX_ID_BYTES {
+        return .Err(.MalformedPacket)
+    }
+    if check_pool_span(raw, po, pl, o, l) is .Err(e) {
+        return .Err(e)
+    }
+    if !is_strict_resource_id(raw[po + o..po + o + l]) {
+        return .Err(.MalformedPacket)
+    }
+    .Ok(())
+}
+
+priv fn validate_mext_block_open_sounds_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mbso {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mbso.count {
+        let d: BlockOpenSoundsDef = read_mbso_at(raw, spans.mbso.off + i * spans.mbso.stride)
+        if d.block_hash == 0u64 || (i > 0u64 && d.block_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if d.open_len == 0u32 && d.close_len == 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        if validate_mbso_sound_span(raw, po, pl, d.open_off, d.open_len) is .Err(e) {
+            return .Err(e)
+        }
+        if validate_mbso_sound_span(raw, po, pl, d.close_off, d.close_len) is .Err(e) {
+            return .Err(e)
+        }
+        prev_h = d.block_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_block_open_sounds_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.block_open_sounds_count()
+    let had_prior: bool = b.block_open_sounds.len() > 0u64
+    let prev_h: u64 = 0u64
+    let i: u32 = 0u32
+    while i < n {
+        if view.block_open_sounds_at(raw, i) is .Some(d) {
+            if d.block_hash == 0u64 || (d.open_len == 0u32 && d.close_len == 0u32) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let open_s: str = if d.open_len == 0u32 {
+                ""
+            } else {
+                let ob: [u8] = view.read_str(raw, d.open_off, d.open_len)
+                if !mbso_is_valid_opt_sound_id(ob) || ob.len() == 0u64 {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+                }
+                try { std.text.from_utf8_slice(ob)? } catch { std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }) }
+            }
+            let close_s: str = if d.close_len == 0u32 {
+                ""
+            } else {
+                let cb: [u8] = view.read_str(raw, d.close_off, d.close_len)
+                if !mbso_is_valid_opt_sound_id(cb) || cb.len() == 0u64 {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+                }
+                try { std.text.from_utf8_slice(cb)? } catch { std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }) }
+            }
+            if !had_prior && (i == 0u32 || d.block_hash > prev_h) {
+                if b.block_open_sounds.len() >= BLOCK_OPEN_SOUNDS_MAX_COUNT {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+                }
+                let oid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, open_s)
+                let cid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, close_s)
+                b.block_open_sounds.push(BlockOpenSoundsEntry {
+                    seq: b.block_open_sounds.len()
+                    def: BlockOpenSoundsDef {
+                        block_hash: d.block_hash
+                        open_off: oid
+                        open_len: 0u32
+                        close_off: cid
+                        close_len: 0u32
+                    }
+                })
+                prev_h = d.block_hash
+            } else {
+                if strict && mbso_has_block_hash(b, d.block_hash) {
+                    return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TABLE_COUNT.to_u32() + 5u32, id_hash: d.block_hash })
+                }
+                if !upsert_block_open_sounds_hash(mut b, d.block_hash, open_s, close_s, true) {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+                }
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of block open/close sound overrides in this view's `MEXT`/`MBSO` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_open_sounds_count(v: ContentPackView) -> u32 {
+    v.block_open_sounds.count.to_u32()
+}
+
+/// Returns the `BlockOpenSoundsDef` at sorted index `idx` from this view's `MEXT`/`MBSO` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_open_sounds_at(
+    v: ContentPackView,
+    raw: [u8],
+    idx: u32,
+) -> Option<BlockOpenSoundsDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.block_open_sounds.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbso_at(raw, v.block_open_sounds.off + i * v.block_open_sounds.stride))
+}
+
+/// Looks up the `BlockOpenSoundsDef` for `block_hash` in `MEXT`/`MBSO` via binary search.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_open_sounds_for(
+    v: ContentPackView,
+    raw: [u8],
+    block_hash: u64,
+) -> Option<BlockOpenSoundsDef> {
+    if v.block_open_sounds.count == 0u64 || raw.len() < v.total_bytes || block_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.block_open_sounds.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.block_open_sounds.off + mid * v.block_open_sounds.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == block_hash {
+            return .Some(read_mbso_at(raw, at))
+        }
+        if h < block_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}

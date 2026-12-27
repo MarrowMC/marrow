@@ -70,6 +70,18 @@ pack.add_block_spec("ember", "oak_slab", slab_def().with_base(.Slab).sound(.Wood
 let _ = pack.set_block_sound("ember", "pedestal", .Deepslate)
 ```
 
+To give a `Door`, `Trapdoor`, `FenceGate`, `Button`, or `PressurePlate` its own open and close (or click-on and click-off) sounds without changing its break/step/place `BlockSound`, call `set_block_open_sounds` after adding the block (stored in the optional `MEXT`/`MBSO` v1 sub-table, up to `8192` blocks per pack). Pass vanilla `minecraft:*` sound event IDs or custom sound events registered with `add_sound`, and pass `""` for either slot to keep that slot's default sound. Every other `BlockSetType` and `WoodType` field (including `canOpenByHand`, arrow activation, button press duration, and pressure plate sensitivity) stays unchanged, and blocks without a call keep the shared vanilla type. It returns `false` when the block has not been added, both IDs are empty, a non-empty ID is not a strict lowercase `ns:path` identifier (up to `256` bytes), or the table is full; an unregistered sound ID logs an `MBSO_SOUND` warning and keeps the default sound:
+
+```blood
+let _ = pack.set_block_open_sounds(
+    "ember", "paper_door",
+    "ember:block.paper_door.open",
+    "ember:block.paper_door.close",
+)
+// Override only the open sound and keep the default close sound:
+let _ = pack.set_block_open_sounds("ember", "stone_door", "minecraft:block.wooden_door.open", "")
+```
+
 To change the emitted light level (`0..=15`) of a vanilla block without adding a new block, call `set_vanilla_block_light` with a lowercase `minecraft:<path>` ID (stored in the optional `MEXT`/`MVBL` v1 sub-table, up to `1024` blocks per pack). It returns `false` on invalid IDs, values above `15`, or a full table. When two mods set the same block, the higher value wins, and both `marrow fuse` and `marrow doctor` report the overlap. The host applies the override before the first world loads, syncs it with server `MCNT` content, keeps remote vanilla servers untouched, and restores the original per-state light levels on pack swap, disconnect, or unload:
 
 ```blood
