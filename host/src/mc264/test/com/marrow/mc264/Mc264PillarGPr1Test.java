@@ -143,6 +143,35 @@ public final class Mc264PillarGPr1Test {
         checkEq(0, Mc264XpOps.firstLevelUpSoundMilestone(5, 9), "5->9 no milestone");
         checkEq(0, Mc264XpOps.firstLevelUpSoundMilestone(10, 5), "10->5 level drop no milestone");
         checkEq(5, Mc264XpOps.firstLevelUpSoundMilestone(-3, 6), "-3->6 clamps base to 0");
+
+        // #1384: XP_KEEP_SCORE score-delta predicate and SYNC_OP_PLAYER_ADD_XP_EX wire validation.
+        checkEq(536, com.marrow.hostcore.CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX, "xpex: op == 536");
+        checkEq(0, com.marrow.hostcore.CombatEntityCodec.XP_FLAG_NONE, "xpex: NONE == 0");
+        checkEq(1, com.marrow.hostcore.CombatEntityCodec.XP_KEEP_SCORE, "xpex: KEEP_SCORE == 1");
+        checkEq(1, com.marrow.hostcore.CombatEntityCodec.XP_FLAGS_MASK, "xpex: MASK == 1");
+        check(Mc264XpOps.shouldApplyScoreDelta(-100, false, false), "xpex: neg applies by default");
+        check(Mc264XpOps.shouldApplyScoreDelta(100, false, false), "xpex: pos applies by default");
+        check(!Mc264XpOps.shouldApplyScoreDelta(-100, true, false), "xpex: neg skipped when dying");
+        check(Mc264XpOps.shouldApplyScoreDelta(100, true, false), "xpex: pos applies when dying");
+        check(!Mc264XpOps.shouldApplyScoreDelta(0, false, false), "xpex: zero skipped");
+        check(!Mc264XpOps.shouldApplyScoreDelta(-100, false, true), "xpex: KEEP_SCORE skips neg");
+        check(!Mc264XpOps.shouldApplyScoreDelta(100, false, true), "xpex: KEEP_SCORE skips pos");
+        check(!Mc264XpOps.shouldApplyScoreDelta(100, true, true), "xpex: KEEP_SCORE skips pos dying");
+
+        byte[] req = new byte[12];
+        byte[] out = new byte[4];
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264XpOps.syncPlayerAddXpEx(null, null, null, 12, out, 4), "xpex: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264XpOps.syncPlayerAddXpEx(null, null, req, 11, out, 4), "xpex: short inLen");
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(req, 8, 2);
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264XpOps.syncPlayerAddXpEx(null, null, req, 12, out, 4), "xpex: unknown flag bit 1");
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(req, 8, com.marrow.hostcore.CombatEntityCodec.XP_KEEP_SCORE);
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264XpOps.syncPlayerAddXpEx(null, null, req, 12, out, 3), "xpex: outCap < 4");
+        checkEq(4, Mc264XpOps.syncPlayerAddXpEx(null, null, req, 12, out, 4), "xpex: null srv -> 4B -1");
+        checkEq(-1, com.marrow.hostcore.PlayerOpsCodec.le32(out, 0), "xpex: null srv val == -1");
     }
 
     private static void testBarWidthMath() {
@@ -390,6 +419,64 @@ public final class Mc264PillarGPr1Test {
 
             // 4. MarrowBlockItem placement guard defaults to false outside place().
             check(!MarrowBlockItem.isInsideBlockItemPlace(), "not inside BlockItem.place");
+
+            // 5. #1384: Mc264XpOps.applyAddExperiencePoints respects keepScore for negative and positive deltas.
+            // Build the ServerPlayer subclass via ClassFile at runtime so the 18-JAR compile-only CP
+            // does not need com.mojang.authlib.GameProfile from ServerPlayer's constructor.
+            final net.minecraft.server.level.ServerPlayer sp;
+            final java.lang.reflect.Field scoreField;
+            final java.lang.reflect.Field callsField;
+            try {
+                var cdSelf = java.lang.constant.ClassDesc.of("com.marrow.mc264.ScoreTrackingPlayerStub");
+                var cdSuper = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+                var cdInt = java.lang.constant.ConstantDescs.CD_int;
+                var cf = java.lang.classfile.ClassFile.of();
+                int pub = java.lang.classfile.ClassFile.ACC_PUBLIC;
+                byte[] bytes = cf.build(cdSelf, cb -> {
+                    cb.withFlags(pub | java.lang.classfile.ClassFile.ACC_FINAL);
+                    cb.withSuperclass(cdSuper);
+                    cb.withField("score", cdInt, pub);
+                    cb.withField("increaseCalls", cdInt, pub);
+                    cb.withMethodBody("getScore", java.lang.constant.MethodTypeDesc.ofDescriptor("()I"), pub,
+                        code -> code.aload(0).getfield(cdSelf, "score", cdInt).ireturn());
+                    cb.withMethodBody("increaseScore", java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"), pub,
+                        code -> code
+                            .aload(0).aload(0).getfield(cdSelf, "score", cdInt).iload(1).iadd().putfield(cdSelf, "score", cdInt)
+                            .aload(0).aload(0).getfield(cdSelf, "increaseCalls", cdInt).iconst_1().iadd().putfield(cdSelf, "increaseCalls", cdInt)
+                            .return_());
+                    cb.withMethodBody("isDeadOrDying", java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"), pub,
+                        code -> code.iconst_0().ireturn());
+                    cb.withMethodBody("giveExperienceLevels", java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"), pub,
+                        code -> code.return_());
+                });
+                Class<?> stubCls = java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+                Class<?> uc = Class.forName("sun.misc.Unsafe");
+                java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object u = uf.get(null);
+                sp = (net.minecraft.server.level.ServerPlayer) uc.getMethod("allocateInstance", Class.class).invoke(u, stubCls);
+                scoreField = stubCls.getField("score");
+                callsField = stubCls.getField("increaseCalls");
+                sp.experienceLevel = 20; // 550 XP
+                sp.experienceProgress = 0.0f;
+                sp.totalExperience = 550;
+                scoreField.setInt(sp, 500);
+                checkEq(450, Mc264XpOps.applyAddExperiencePoints(sp, -100, true), "xpex-boot: 550 - 100 keepScore");
+                checkEq(500, scoreField.getInt(sp), "xpex-boot: score stays 500 on neg keepScore");
+                checkEq(0, callsField.getInt(sp), "xpex-boot: increaseScore not called on neg keepScore");
+                checkEq(500, Mc264XpOps.applyAddExperiencePoints(sp, 50, true), "xpex-boot: 450 + 50 keepScore");
+                checkEq(500, scoreField.getInt(sp), "xpex-boot: score stays 500 on pos keepScore");
+                checkEq(0, callsField.getInt(sp), "xpex-boot: increaseScore not called on pos keepScore");
+                checkEq(400, Mc264XpOps.applyAddExperiencePoints(sp, -100, false), "xpex-boot: 500 - 100 default");
+                checkEq(400, scoreField.getInt(sp), "xpex-boot: score drops to 400 when keepScore=false");
+                checkEq(1, callsField.getInt(sp), "xpex-boot: increaseScore called once");
+                checkEq(450, Mc264XpOps.applyAddExperiencePoints(sp, 50), "xpex-boot: 2-arg overload adds score");
+                checkEq(450, scoreField.getInt(sp), "xpex-boot: score rises to 450");
+                checkEq(450, Mc264XpOps.applyAddExperiencePoints(sp, 0, true), "xpex-boot: delta 0 no-op");
+                checkEq(2, callsField.getInt(sp), "xpex-boot: delta 0 does not touch score");
+            } catch (Exception ex) {
+                throw new AssertionError("xpex-boot: ScoreTrackingPlayerStub failed", ex);
+            }
         }
     }
 }

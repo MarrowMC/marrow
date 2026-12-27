@@ -8372,6 +8372,9 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
     fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
         provide { RuntimeWorld(h) } { RtWorld.player_add_xp(player_id, delta_points) }
     }
+    fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32 {
+        rtw_player_add_xp_ex(h, player_id, delta_points, flags)
+    }
     fn player_teleport(player_id: u32, dim: i32, pos: marrow.Vec3d, yaw: f32, pitch: f32) -> bool {
         provide { RuntimeWorld(h) } { RtWorld.player_teleport(player_id, dim, pos, yaw, pitch) }
     }

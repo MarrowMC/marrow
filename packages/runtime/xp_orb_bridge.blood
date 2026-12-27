@@ -13,6 +13,8 @@ pub const SYNC_OP_XP_ORB_SET: u32 = 4u32
 pub const SYNC_OP_ENTITY_DATA_GET: u32 = 5u32
 /// Synchronous host upcall opcode: write or delete mod-scoped entity `DataComponents.CUSTOM_DATA` bytes.
 pub const SYNC_OP_ENTITY_DATA_SET: u32 = 6u32
+/// Synchronous host upcall opcode (`CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX = 531`): apply signed raw XP delta with `XP_*` flags (mutating, Server).
+pub const SYNC_OP_PLAYER_ADD_XP_EX: u32 = 536u32
 
 /// Maximum UTF-8 byte length of a mod ID key inside `marrow:mods`.
 pub const ENTITY_DATA_MOD_ID_MAX_BYTES: u64 = 128u64
@@ -337,6 +339,96 @@ pub fn rtw_entity_data_set(
         return rc == 1i32 && resp[0u64] == 1u8
     }
     marrow.sim_entity_data_set_locked(mut b.sim, entity, mod_id, data)
+}
+
+priv fn rtx_player_add_xp_ex_denied(b: HostBridge, uses_live: bool) -> bool {
+    b.mod_cfg.remote_session
+        || (b.sim.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || (uses_live && !b.is_server_hook)
+}
+
+/// Runtime implementation of `WorldWrite.player_add_xp_ex` (boxed handle so `HostBridge` is
+/// released across the synchronous `SYNC_OP_PLAYER_ADD_XP_EX` upcall).
+pub fn rtw_player_add_xp_ex(bh: u64, player_id: u32, delta_points: i32, flags: u32) -> i32 needs { sys.SysC } {
+    if bh == 0u64 || (flags & (~marrow.XP_FLAGS_MASK)) != 0u32 {
+        return 0i32
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let uses_live: bool = rt_bridge_uses_live_world(b_sl0[0u64]) || b_sl0[0u64].host_sync_call_fn != 0u64
+    if rtx_player_add_xp_ex_denied(b_sl0[0u64], uses_live) {
+        rt_box_put<HostBridge>(bh, move b_bx0)
+        return 0i32
+    }
+    if !uses_live {
+        if b_sl0[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            rt_box_put<HostBridge>(bh, move b_bx0)
+            return -1i32
+        }
+        let tot: i32 = marrow.sim_player_add_xp_ex_locked(mut b_sl0[0u64].sim, player_id, delta_points, flags)
+        rt_box_put<HostBridge>(bh, move b_bx0)
+        return tot
+    }
+    let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b_sl0[0u64])
+    let eid: u64 = rt_resolve_player_entity_id(b_sl0[0u64], player_id)
+    let mc_id: u32 = if player_id != 0u32 { player_id } else { (eid & 0xFFFF_FFFFu64).to_u32() }
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if mc_id == 0u32 {
+        return -1i32
+    }
+    let req: [u8; 12] = [0u8; 12]
+    if !marrow.encode_player_add_xp_ex_req(mc_id, delta_points, flags, mut req) {
+        return 0i32
+    }
+    let resp: [u8; 4] = [0u8; 4]
+    let rc: i32 = rt_host_sync_call_mut_ctx(sync_ctx, SYNC_OP_PLAYER_ADD_XP_EX, req, mut resp)
+    if rc != 4i32 {
+        return -1i32
+    }
+    let next: i32 = wire.get_i32_le(resp, 0u64)
+    if next < 0i32 {
+        return -1i32
+    }
+    if delta_points != 0i32 && eid != 0u64 {
+        let (lvl, prog, tot): (i32, f32, i32) = rt_recompute_xp(next)
+        let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
+        let _ok: bool = world_mirror.set_player_xp(mut b_sl1[0u64].world_mirror.players, eid, lvl, prog, tot)
+        rt_box_put<HostBridge>(bh, move b_bx1)
+    }
+    next
+}
+
+/// Dispatches server-only, mutating `OP_WW_PLAYER_ADD_XP_EX` (`WorldWrite.player_add_xp_ex`).
+priv fn svc_ww_player_add_xp_ex(
+    bh: u64,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let uses_live: bool = rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64
+    let denied: bool = rtx_player_add_xp_ex_denied(b_sl[0u64], uses_live)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let .Some((pid, delta, flags)) = marrow.decode_player_add_xp_ex_req(in_bytes) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 4u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let tot: i32 = rtw_player_add_xp_ex(bh, pid, delta, flags)
+    svc_reply_i32(out_ptr, out_cap, tot)
 }
 
 /// Runtime implementation of `WorldWrite.player_add_xp_levels`.

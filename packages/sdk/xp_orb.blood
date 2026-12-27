@@ -261,6 +261,8 @@ pub struct SimXpState {
     pub take_events: Vec<SimTakeEvent>
     /// Simulated `Player.takeXpDelay` keyed by `player_id`.
     pub xp_delays: Map<u32, i32>
+    /// Simulated `Player.getScore()` keyed by `player_id` (defaults to `0`).
+    pub player_scores: Map<u32, i32>
     /// Active mod ID used to scope `entity_data_get`/`entity_data_set` in `SimHost` (defaults to `"sim"`).
     pub active_mod_id: str
     /// Simulated mod-scoped per-entity persistent blobs.
@@ -275,6 +277,7 @@ pub fn SimXpState.new() -> SimXpState {
         spawned_orbs: Vec.new<SimSpawnedXpOrb>(),
         take_events: Vec.new<SimTakeEvent>(),
         xp_delays: Map.new<u32, i32>(),
+        player_scores: Map.new<u32, i32>(),
         active_mod_id: "sim",
         entity_data: Vec.new<SimEntityDataEntry>(),
     }
@@ -484,6 +487,91 @@ pub fn sim_player_absorb_xp_batch_locked(
     let next_tot: i32 = if next_u > max_i32 { 2147483647i32 } else { next_u.to_i32() }
     st.players[pi].xp_total = next_tot
     true
+}
+
+/// `WorldWrite.player_add_xp_ex` flag: default behavior (identical to `WorldWrite.player_add_xp`).
+pub const XP_FLAG_NONE: u32 = 0u32
+/// `WorldWrite.player_add_xp_ex` flag bit 0: skip `Player.increaseScore` for all deltas (negative and positive), leaving `player.getScore()` unchanged.
+pub const XP_KEEP_SCORE: u32 = 1u32 << 0u32
+/// Bitmask of all valid `WorldWrite.player_add_xp_ex` flags.
+pub const XP_FLAGS_MASK: u32 = 0x1u32
+/// Wire byte size of a `WorldWrite.player_add_xp_ex` request (`player_id: u32, delta_points: i32, flags: u32`).
+pub const PLAYER_ADD_XP_EX_REQ_WIRE_BYTES: u64 = 12u64
+/// Wire byte size of a `WorldWrite.player_add_xp_ex` response (`new_total: i32`, or `-1` on live failure).
+pub const PLAYER_ADD_XP_EX_RESP_WIRE_BYTES: u64 = 4u64
+
+/// Encodes a 12-byte little-endian `WorldWrite.player_add_xp_ex` request into `out`.
+/// Returns `false` when `out` is shorter than `12` bytes or `flags` has bits outside `XP_FLAGS_MASK`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_add_xp_ex_req(player_id: u32, delta_points: i32, flags: u32, mut out: [u8]) -> bool {
+    if out.len() < PLAYER_ADD_XP_EX_REQ_WIRE_BYTES || (flags & (~XP_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_i32_le(mut out, 4u64, delta_points)
+    wire.put_u32_le(mut out, 8u64, flags)
+    true
+}
+
+/// Decodes a 12-byte little-endian `WorldWrite.player_add_xp_ex` request, rejecting unknown `flags`.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_add_xp_ex_req(src: [u8]) -> Option<(u32, i32, u32)> {
+    if src.len() != PLAYER_ADD_XP_EX_REQ_WIRE_BYTES {
+        return .None
+    }
+    let flags: u32 = wire.get_u32_le(src, 8u64)
+    if (flags & (~XP_FLAGS_MASK)) != 0u32 {
+        return .None
+    }
+    .Some((wire.get_u32_le(src, 0u64), wire.get_i32_le(src, 4u64), flags))
+}
+
+/// Applies simulated `WorldWrite.player_add_xp_ex` on a locked `SimState`.
+/// Returns `0` when `flags` has unknown bits or `player_id` is absent.
+pub fn sim_player_add_xp_ex_locked(mut st: SimState, player_id: u32, delta_points: i32, flags: u32) -> i32 {
+    if (flags & (~XP_FLAGS_MASK)) != 0u32 {
+        return 0i32
+    }
+    let .Some(i) = find_player_idx(st, player_id) else {
+        return 0i32
+    }
+    let cur: i64 = xp_from_level_progress(st.players[i].xp_level, st.players[i].xp_progress)
+    let cur_clamped: i64 = if cur <= 0i64 { 0i64 } else if cur > SIM_I32_MAX_I64 { SIM_I32_MAX_I64 } else { cur }
+    if delta_points == 0i32 {
+        return cur_clamped.to_i32()
+    }
+    let sum: i64 = cur + delta_points.to_i64()
+    let clamped: i32 = if sum <= 0i64 { 0i32 } else if sum > SIM_I32_MAX_I64 { SIM_I32_MAX } else { sum.to_i32() }
+    let (lvl, prog, tot): (i32, f32, i32) = recompute_xp(clamped)
+    st.players[i].xp_level = lvl
+    st.players[i].xp_progress = prog
+    st.players[i].xp_total = tot
+    if (flags & XP_KEEP_SCORE) == 0u32 {
+        let pid_key: u32 = st.players[i].id
+        let cur_score: i64 = (st.xp.player_scores.lookup(pid_key) ?? 0i32).to_i64()
+        let applied: i64 = clamped.to_i64() - cur_clamped
+        let min_i32: i64 = -2147483648i64
+        let ns0: i64 = cur_score + applied
+        let next_score: i32 = if ns0 < min_i32 { -2147483648i32 } else if ns0 > SIM_I32_MAX_I64 { SIM_I32_MAX } else { ns0.to_i32() }
+        if next_score.to_i64() != cur_score {
+            st.xp.player_scores.insert(pid_key, next_score)
+        }
+    }
+    tot
+}
+
+/// Sets the simulated `Player.getScore()` for `player_id` on `s`.
+pub fn sim_set_player_score(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32, score: i32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.xp.player_scores.insert(player_id, score)
+    })
+}
+
+/// Returns the simulated `Player.getScore()` for `player_id` on `s` (`0` when unset).
+pub fn sim_player_score(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> i32 {
+    std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+        st.xp.player_scores.lookup(player_id) ?? 0i32
+    })
 }
 
 /// Applies simulated `WorldWrite.player_add_xp_levels` on a locked `SimState` (matches vanilla

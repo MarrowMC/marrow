@@ -10538,15 +10538,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
         std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
-            let .Some(i) = find_player_idx(st, player_id) else { return 0i32 }
-            let cur: i64 = xp_from_level_progress(st.players[i].xp_level, st.players[i].xp_progress)
-            let sum: i64 = cur + delta_points.to_i64()
-            let clamped: i32 = if sum <= 0i64 { 0i32 } else if sum > SIM_I32_MAX_I64 { SIM_I32_MAX } else { sum.to_i32() }
-            let (lvl, prog, tot): (i32, f32, i32) = recompute_xp(clamped)
-            st.players[i].xp_level = lvl
-            st.players[i].xp_progress = prog
-            st.players[i].xp_total = tot
-            tot
+            sim_player_add_xp_ex_locked(mut st, player_id, delta_points, XP_FLAG_NONE)
+        })
+    }
+    fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32 {
+        if (flags & (~XP_FLAGS_MASK)) != 0u32 {
+            return 0i32
+        }
+        std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return 0i32
+            }
+            sim_player_add_xp_ex_locked(mut st, player_id, delta_points, flags)
         })
     }
     fn player_teleport(player_id: u32, dim: i32, pos: Vec3d, yaw: f32, pitch: f32) -> bool {

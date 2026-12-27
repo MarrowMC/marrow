@@ -3030,7 +3030,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return st == null || (st.isAir() && !(st.getBlock() instanceof MarrowBlockBases.MarrowBlockRef));
     }
 
-    private void streamJoinedPlayer(ServerPlayer player) {
+    void streamJoinedPlayer(ServerPlayer player) {
         if (player == null || Mc264FakePlayer.isSyntheticPlayer(player)) {
             return;
         }

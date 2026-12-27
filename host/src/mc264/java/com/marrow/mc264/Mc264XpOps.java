@@ -1,6 +1,10 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.CombatEntityCodec;
+import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.PlayerOpsCodec;
 import net.minecraft.network.protocol.game.ClientboundSetExperiencePacket;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
 /**
@@ -107,6 +111,15 @@ final class Mc264XpOps {
         return (int) (nextScore - (long) currentScore);
     }
 
+    /** Returns {@code true} when {@code Player.increaseScore(scoreDelta)} should be called. */
+    static boolean shouldApplyScoreDelta(int scoreDelta, boolean deadOrDying, boolean keepScore) {
+        if (keepScore || scoreDelta == 0) {
+            return false;
+        }
+        // Preserve the death-screen Score when a death hook clears a dying player's XP.
+        return !(scoreDelta < 0 && deadOrDying);
+    }
+
     /**
      * Applies a signed raw-XP delta to {@code sp} using exact integer level/remainder math,
      * preserving overflow-clamped {@code increaseScore} and sending an experience packet when
@@ -115,6 +128,17 @@ final class Mc264XpOps {
      * @return the resulting clamped total XP in {@code 0..=Integer.MAX_VALUE}
      */
     static int applyAddExperiencePoints(ServerPlayer sp, int delta) {
+        return applyAddExperiencePoints(sp, delta, false);
+    }
+
+    /**
+     * Applies a signed raw-XP delta to {@code sp} using exact integer level/remainder math.
+     * When {@code keepScore} is {@code true}, skips {@code Player.increaseScore} for all deltas
+     * (both negative and positive) so {@code player.getScore()} stays unchanged.
+     *
+     * @return the resulting clamped total XP in {@code 0..=Integer.MAX_VALUE}
+     */
+    static int applyAddExperiencePoints(ServerPlayer sp, int delta, boolean keepScore) {
         if (sp == null) {
             return 0;
         }
@@ -129,10 +153,11 @@ final class Mc264XpOps {
         float oldProg = sp.experienceProgress;
         int oldTotal = sp.totalExperience;
 
-        int scoreDelta = computeClampedScoreDelta(sp.getScore(), cur, next);
-        // Preserve the death-screen Score when a death hook clears a dying player's XP.
-        if (scoreDelta != 0 && !(scoreDelta < 0 && sp.isDeadOrDying())) {
-            sp.increaseScore(scoreDelta);
+        if (!keepScore) {
+            int scoreDelta = computeClampedScoreDelta(sp.getScore(), cur, next);
+            if (shouldApplyScoreDelta(scoreDelta, sp.isDeadOrDying(), false)) {
+                sp.increaseScore(scoreDelta);
+            }
         }
         int milestone = firstLevelUpSoundMilestone(oldLvl, lvl);
         if (milestone > 0) {
@@ -153,5 +178,54 @@ final class Mc264XpOps {
                 sp.experienceProgress, sp.totalExperience, sp.experienceLevel));
         }
         return next;
+    }
+
+    /**
+     * Synchronous server-thread handler for {@link CombatEntityCodec#SYNC_OP_PLAYER_ADD_XP_EX}
+     * ({@code WorldWrite.player_add_xp_ex}).
+     */
+    static int syncPlayerAddXpEx(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.PLAYER_ADD_XP_EX_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int flags = PlayerOpsCodec.le32(in, 8);
+        if ((flags & ~CombatEntityCodec.XP_FLAGS_MASK) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < CombatEntityCodec.PLAYER_ADD_XP_EX_RESP_BYTES
+            || out.length < CombatEntityCodec.PLAYER_ADD_XP_EX_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (srv == null || !srv.isSameThread() || adapter == null
+            || adapter.isServerStoppingOrStopped() || srv.isStopped() || !srv.isRunning()) {
+            PlayerOpsCodec.putLe32(out, 0, -1);
+            return CombatEntityCodec.PLAYER_ADD_XP_EX_RESP_BYTES;
+        }
+        int playerId = PlayerOpsCodec.le32(in, 0);
+        int delta = PlayerOpsCodec.le32(in, 4);
+        if (playerId == 0) {
+            PlayerOpsCodec.putLe32(out, 0, -1);
+            return CombatEntityCodec.PLAYER_ADD_XP_EX_RESP_BYTES;
+        }
+        ServerPlayer sp = adapter.findServerPlayerOnThread(playerId);
+        if (sp == null || sp.isRemoved() || sp.connection == null || sp.hasDisconnected()
+            || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            PlayerOpsCodec.putLe32(out, 0, -1);
+            return CombatEntityCodec.PLAYER_ADD_XP_EX_RESP_BYTES;
+        }
+        boolean keepScore = (flags & CombatEntityCodec.XP_KEEP_SCORE) != 0;
+        int next = applyAddExperiencePoints(sp, delta, keepScore);
+        if (delta != 0 && adapter.runtime().isEntityMirrorActive()) {
+            adapter.streamJoinedPlayer(sp);
+        }
+        PlayerOpsCodec.putLe32(out, 0, next);
+        return CombatEntityCodec.PLAYER_ADD_XP_EX_RESP_BYTES;
     }
 }

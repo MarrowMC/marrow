@@ -131,3 +131,71 @@ test "sim_host_xp_orb_mending_levels_spawn_and_entity_data" {
     assert sim_player_xp_delay(s, pid) == 0i32
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn xp_test_add_xp_ex_codec_zero_alloc() -> bool {
+    if XP_FLAG_NONE != 0u32 || XP_KEEP_SCORE != 1u32 || XP_FLAGS_MASK != 1u32 { return false }
+    let short: [u8; 11] = [0u8; 11]
+    if encode_player_add_xp_ex_req(7u32, -100i32, XP_KEEP_SCORE, mut short) { return false }
+    let buf: [u8; 12] = [0u8; 12]
+    if encode_player_add_xp_ex_req(7u32, -100i32, 2u32, mut buf) { return false }
+    if !encode_player_add_xp_ex_req(7u32, -100i32, XP_KEEP_SCORE, mut buf) { return false }
+    if decode_player_add_xp_ex_req(short).is_some() { return false }
+    if decode_player_add_xp_ex_req(buf) != .Some((7u32, -100i32, XP_KEEP_SCORE)) { return false }
+    wire.put_u32_le(mut buf, 8u64, 0x80u32)
+    decode_player_add_xp_ex_req(buf).is_none()
+}
+
+test "issue_1384_player_add_xp_ex_codec_and_sim_host" {
+    assert PLAYER_ADD_XP_EX_REQ_WIRE_BYTES == 12u64
+    assert PLAYER_ADD_XP_EX_RESP_WIRE_BYTES == 4u64
+    assert xp_test_add_xp_ex_codec_zero_alloc()
+
+    let s = sim_new()
+    defer sim_close(move s)
+    let pid: u32 = 7u32
+    let _ = sim_add_player(s, pid, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].xp_level = 20i32 // 550 XP
+        st.players[0u64].xp_progress = 0.0f32
+        st.players[0u64].xp_total = 550i32
+    })
+    sim_set_player_score(s, pid, 500i32)
+
+    provide { SimHost(s) } {
+        // XP_KEEP_SCORE preserves score for both negative and positive deltas.
+        assert WorldWrite.player_add_xp_ex(pid, -100i32, XP_KEEP_SCORE) == 450i32
+        assert sim_player_score(s, pid) == 500i32
+        assert WorldWrite.player_add_xp_ex(pid, 50i32, XP_KEEP_SCORE) == 500i32
+        assert sim_player_score(s, pid) == 500i32
+
+        // XP_FLAG_NONE matches player_add_xp (updates score, clamped to i32 bounds).
+        assert WorldWrite.player_add_xp_ex(pid, -100i32, XP_FLAG_NONE) == 400i32
+        assert sim_player_score(s, pid) == 400i32
+        assert WorldWrite.player_add_xp(pid, 100i32) == 500i32
+        assert sim_player_score(s, pid) == 500i32
+
+        // Zero delta, clamp at 0, unknown flags, and unknown player.
+        assert WorldWrite.player_add_xp_ex(pid, 0i32, XP_KEEP_SCORE) == 500i32
+        assert WorldWrite.player_add_xp_ex(pid, -100i32, 2u32) == 0i32
+        assert sim_player_score(s, pid) == 500i32
+        assert WorldWrite.player_add_xp_ex(pid, -9999i32, XP_KEEP_SCORE) == 0i32
+        assert sim_player_score(s, pid) == 500i32
+        assert WorldWrite.player_add_xp_ex(999u32, 10i32, XP_FLAG_NONE) == 0i32
+    }
+
+    // Overflow clamp on score when flags == 0.
+    sim_set_player_score(s, pid, 2147483640i32)
+    provide { SimHost(s) } {
+        assert WorldWrite.player_add_xp_ex(pid, 100i32, XP_FLAG_NONE) == 100i32
+        assert sim_player_score(s, pid) == 2147483647i32
+    }
+
+    // Missing SVC_BIT_WORLD_WRITE returns 0 without mutating.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_add_xp_ex(pid, 50i32, XP_KEEP_SCORE) == 0i32
+    }
+}

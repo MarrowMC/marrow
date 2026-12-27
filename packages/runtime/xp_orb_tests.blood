@@ -190,3 +190,82 @@ test "xp_orb MSE1 mailbox, hook classification, mod-scoped entity_data, and clie
         assert rt_decode_xp_orb_event() is .None
     }
 }
+
+test "rt_issue_1384_player_add_xp_ex_gates_and_dispatch" {
+    provide { sys.SysC, RtC } {
+        let out_addr: u64 = sys.SysC.msys_mem_alloc_zero(64u64)
+        assert out_addr != 0u64
+        defer sys.SysC.msys_mem_free(out_addr)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.is_headless_sim = false
+        b0.is_server_hook = true
+        let p: marrow.SimPlayer = marrow.SimPlayer.new(7u32, 0i32, marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, ai.EntityId { bits: 7u64 })
+        p.xp_level = 20i32
+        p.xp_progress = 0.0f32
+        p.xp_total = 550i32
+        b0.sim.players.push(move p)
+        b0.sim.xp.player_scores.insert(7u32, 500i32)
+        let bh: u64 = rt_slot_new_local<HostBridge>(move b0)
+        defer { let _drop: HostBridge = rt_slot_take<HostBridge>(bh) }
+
+        let req: [u8; 12] = [0u8; 12]
+        assert marrow.encode_player_add_xp_ex_req(7u32, -100i32, marrow.XP_KEEP_SCORE, mut req)
+        let bad_flags: [u8; 12] = [0u8; 12]
+        wire.put_u32_le(mut bad_flags, 0u64, 7u32)
+        wire.put_i32_le(mut bad_flags, 4u64, -100i32)
+        wire.put_u32_le(mut bad_flags, 8u64, 2u32)
+        let short_req: [u8; 8] = [0u8; 8]
+
+        assert svc_ww_player_add_xp_ex(0u64, req, out_addr, 4u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert svc_ww_player_add_xp_ex(bh, short_req, out_addr, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_ww_player_add_xp_ex(bh, bad_flags, out_addr, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_ww_player_add_xp_ex(bh, req, 0u64, 3u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_ww_player_add_xp_ex(bh, req, 0u64, 4u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Offline SimState: KEEP_SCORE preserves score, FLAG_NONE lowers score.
+        assert svc_ww_player_add_xp_ex(bh, req, out_addr, 4u32) == 4i32
+        let r4: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_i32_le(r4, 0u64) == 450i32
+        assert rtw_player_add_xp_ex(bh, 7u32, -50i32, marrow.XP_FLAG_NONE) == 400i32
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert (b1.sim.xp.player_scores.lookup(7u32) ?? 0i32) == 450i32
+
+        // Suppressed outside SIM_CMD_LIVE.
+        b1.sim_cmd_mode = SIM_CMD_FORECAST
+        rt_slot_put<HostBridge>(bh, move b1)
+        assert rtw_player_add_xp_ex(bh, 7u32, -50i32, marrow.XP_KEEP_SCORE) == -1i32
+
+        let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+        b2.sim_cmd_mode = SIM_CMD_COALESCE
+        rt_slot_put<HostBridge>(bh, move b2)
+        assert rtw_player_add_xp_ex(bh, 7u32, -50i32, marrow.XP_KEEP_SCORE) == -1i32
+
+        // remote_session and live client hook return SVC_ERR_DENIED.
+        let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+        b3.sim_cmd_mode = SIM_CMD_LIVE
+        b3.mod_cfg.remote_session = true
+        rt_slot_put<HostBridge>(bh, move b3)
+        assert svc_ww_player_add_xp_ex(bh, req, out_addr, 4u32) == abi_vtable.SVC_ERR_DENIED
+
+        let b4: HostBridge = rt_slot_take<HostBridge>(bh)
+        b4.mod_cfg.remote_session = false
+        b4.frame_addr = out_addr
+        b4.is_server_hook = false
+        rt_slot_put<HostBridge>(bh, move b4)
+        assert svc_ww_player_add_xp_ex(bh, req, out_addr, 4u32) == abi_vtable.SVC_ERR_DENIED
+
+        // Live server hook with unbound host_sync_call_fn returns -1 (no offline leak).
+        let b5: HostBridge = rt_slot_take<HostBridge>(bh)
+        b5.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move b5)
+        assert svc_ww_player_add_xp_ex(bh, req, out_addr, 4u32) == 4i32
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_i32_le(r4, 0u64) == -1i32
+
+        // Classified mutating (not read-only) in sim_sink.blood.
+        assert rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_ADD_XP_EX)
+        assert !rt_host_sync_op_is_read_only(SYNC_OP_PLAYER_ADD_XP_EX)
+    }
+}

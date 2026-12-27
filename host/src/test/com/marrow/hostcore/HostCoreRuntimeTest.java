@@ -18519,7 +18519,17 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-838.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x552B3AAE462F4064L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1382: prior 838-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 210, "i1382: at least 210 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-839.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x132F6466B73E7A5EL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1384: prior 839-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 211, "i1384: at least 211 compatible ABI v4 hashes");
+        checkEq(536, CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX, "i1384: SYNC_OP_PLAYER_ADD_XP_EX == 536");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX), "i1384: 536 in range");
+        checkEq(12, CombatEntityCodec.PLAYER_ADD_XP_EX_REQ_BYTES, "i1384: req == 12");
+        checkEq(4, CombatEntityCodec.PLAYER_ADD_XP_EX_RESP_BYTES, "i1384: resp == 4");
+        checkEq(0, CombatEntityCodec.XP_FLAG_NONE, "i1384: NONE == 0");
+        checkEq(1, CombatEntityCodec.XP_KEEP_SCORE, "i1384: KEEP_SCORE == 1");
+        checkEq(1, CombatEntityCodec.XP_FLAGS_MASK, "i1384: MASK == 1");
         checkEq(535, CombatEntityCodec.SYNC_OP_ANVIL_ADJUST, "i1382: SYNC_OP_ANVIL_ADJUST == 535");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "i1382: 535 in range");
         checkEq(8, CombatEntityCodec.ANVIL_ADJUST_REQ_BYTES, "i1382: req == 8");

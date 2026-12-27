@@ -9026,6 +9026,8 @@ priv fn svc_dispatch_world_write(
         let delta: i32 = wire.get_i32_le(in_bytes, 4u64)
         let tot: i32 = provide { RuntimeWorldWrite(bh) } { marrow.WorldWrite.player_add_xp(pid, delta) }
         svc_reply_i32(out_ptr, out_cap, tot)
+    } else if op == marrow.OP_WW_PLAYER_ADD_XP_EX {
+        svc_ww_player_add_xp_ex(bh, in_bytes, out_ptr, out_cap)
     } else if op == marrow.OP_WW_PLAYER_TELEPORT {
         if in_bytes.len() != 40u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }

@@ -6688,6 +6688,23 @@ pub shareable service WorldWrite {
     /// Adds signed `delta_points` to `player_id`'s total XP (clamped to `>= 0`) and returns the new total,
     /// or `-1` on a live world when `player_id` is unknown or the server command ring is unbound or full.
     fn player_add_xp(_player_id: u32, _delta_points: i32) -> i32
+    /// Adds signed `delta_points` to `player_id`'s total XP (clamped to `0..=i32::MAX`) using exact
+    /// integer level/remainder math and `XP_*` flags, returning the new total XP.
+    ///
+    /// - `XP_FLAG_NONE` (`0`): same XP, level-up milestone sound, and overflow-clamped
+    ///   `Player.increaseScore` behavior as `player_add_xp` (including preserving score when a
+    ///   dying player loses XP).
+    /// - `XP_KEEP_SCORE` (`1 << 0`): skips `Player.increaseScore` for all deltas (both negative
+    ///   and positive), leaving `player.getScore()` (the death-screen score) unchanged, like
+    ///   vanilla enchanting and anvil level payments.
+    ///
+    /// Server-only and synchronous (mutating; suppressed when `sim_cmd_mode != SIM_CMD_LIVE`).
+    /// Rejects unknown bits outside `XP_FLAGS_MASK` (`0x1`) with `SVC_ERR_BAD_ARG` (returning `0`
+    /// in the SDK layer), and denies client hooks and remote sessions with `SVC_ERR_DENIED` (`0`).
+    /// Returns `-1` on a live world when `player_id` is unknown, removed, disconnected, or
+    /// synthetic, the server is stopping or off-thread, the sync upcall is unbound, or the call is
+    /// suppressed outside live command mode (`0` in `SimHost` for an unknown player).
+    fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32
     /// Teleports `player_id` to `(dim, pos, yaw, pitch)`; returns `false` for non-finite coords or unknown player.
     fn player_teleport(_player_id: u32, _dim: i32, _pos: Vec3d, _yaw: f32, _pitch: f32) -> bool
     /// Applies locomotion override flags, speeds, step height, and velocity thrust to `player_id`.

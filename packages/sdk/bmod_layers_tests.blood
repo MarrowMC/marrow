@@ -1998,6 +1998,14 @@ priv fn mock_dispatch(
             wire.put_u64_le(mut out, 17u64, (1u64 << 32u64) | 30u64)
             mock_finish(lm, 25u64)
         },
+        0x08C2u32 => {
+            let .Some((pid, delta, _flags)) = decode_player_add_xp_ex_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
+            let res: i32 = if pid == 7u32 { 500i32 + delta } else { -1i32 }
+            wire.put_i32_le(mut out, 0u64, res)
+            mock_finish(lm, 4u64)
+        },
         0x08BBu32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((dim, _pos, _range, _slen)) = decode_firework_burst_hdr(in_bytes) else {
@@ -11023,6 +11031,39 @@ test "issue_1382_bmod_anvil_adjust_wire_and_gates" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.anvil_adjust(0i32, 1i32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1384_bmod_player_add_xp_ex_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.player_add_xp_ex(7u32, -100i32, XP_KEEP_SCORE) == 400i32
+            assert decode_player_add_xp_ex_req(mock_last_req(s).view_of()) == .Some((7u32, -100i32, XP_KEEP_SCORE))
+            assert WorldWrite.player_add_xp_ex(7u32, 25i32, XP_FLAG_NONE) == 525i32
+            assert WorldWrite.player_add_xp_ex(999u32, 10i32, XP_KEEP_SCORE) == -1i32
+            let before: u64 = mock_call_count(s)
+            assert WorldWrite.player_add_xp_ex(7u32, -10i32, 2u32) == 0i32
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 321u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert WorldWrite.player_add_xp_ex(7u32, -10i32, XP_KEEP_SCORE) == 0i32
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert WorldWrite.player_add_xp_ex(7u32, -10i32, XP_KEEP_SCORE) == 0i32
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert WorldWrite.player_add_xp_ex(7u32, -10i32, XP_KEEP_SCORE) == 0i32
         }
         assert mock_call_count(s) == before_no
     }

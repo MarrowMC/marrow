@@ -10493,6 +10493,17 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_i32_le(mut req, 4u64, delta_points)
         bmod_call_i32(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP, req)
     }
+    fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return 0i32
+        }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_player_add_xp_ex_req(player_id, delta_points, flags, mut req) {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP_EX, abi_vtable.SVC_ERR_BAD_ARG)
+            return 0i32
+        }
+        bmod_call_i32(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP_EX, req)
+    }
     fn player_teleport(player_id: u32, dim: i32, pos: Vec3d, yaw: f32, pitch: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false

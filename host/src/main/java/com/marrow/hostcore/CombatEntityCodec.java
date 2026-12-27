@@ -145,6 +145,19 @@ public final class CombatEntityCodec {
     /** Server-only: send a harmless, entity-free firework burst to nearby confirmed Marrow clients (36 + len B -> 1 B bool). */
     public static final int SYNC_OP_FIREWORK_BURST = 530;
 
+    /** Server-only, mutating: add signed raw XP points to a player with {@code XP_*} flags (12 B -> 4 B i32 new total, or -1). */
+    public static final int SYNC_OP_PLAYER_ADD_XP_EX = 536;
+    /** Exact request byte length for {@link #SYNC_OP_PLAYER_ADD_XP_EX} ({@code player_id:u32, delta_points:i32, flags:u32}). */
+    public static final int PLAYER_ADD_XP_EX_REQ_BYTES = 12;
+    /** Exact response byte length for {@link #SYNC_OP_PLAYER_ADD_XP_EX} ({@code new_total:i32}, or {@code -1}). */
+    public static final int PLAYER_ADD_XP_EX_RESP_BYTES = 4;
+    /** {@link #SYNC_OP_PLAYER_ADD_XP_EX} flag: identical to {@code player_add_xp}. */
+    public static final int XP_FLAG_NONE = 0;
+    /** {@link #SYNC_OP_PLAYER_ADD_XP_EX} flag bit 0: skip {@code Player.increaseScore} for all deltas. */
+    public static final int XP_KEEP_SCORE = 1 << 0;
+    /** Bitmask of all valid {@link #SYNC_OP_PLAYER_ADD_XP_EX} flags. */
+    public static final int XP_FLAGS_MASK = XP_KEEP_SCORE;
+
     // --- WorldWrite.firework_burst & MBS1_FIREWORK_BURST bounds ---
     /** Maximum broadcast radius in blocks for {@link #SYNC_OP_FIREWORK_BURST} (larger finite values clamp). */
     public static final float FIREWORK_BURST_MAX_RANGE = 256.0f;
