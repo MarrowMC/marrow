@@ -13,6 +13,7 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -32,7 +33,9 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.placement.PlacementContext;
@@ -327,6 +330,79 @@ public final class Mc264CustomFeatures {
         }
         HostCallCodec.putLe32(out, 0, sid);
         return 4;
+    }
+
+    /** Handles {@link com.marrow.hostcore.WorldGenCodec#SYNC_OP_FEATURE_GET_BLOCKS} (28 B box -> 4 B {@code state_id} per cell). */
+    static int hcFeatureGetBlocks(byte[] in, int inLen, byte[] out, int outCap) {
+        FeaturePlaceScope scope = ACTIVE_SCOPE.get();
+        return readFeatureBlocks(scope == null ? null : scope.level, scope == null ? 0 : scope.dim, in, inLen, out, outCap);
+    }
+
+    /**
+     * Copies a box ({@code x} fastest, then {@code z}, then {@code y}) out of {@code level} without loading a chunk.
+     * During generation that covers the chunk and its direct neighbors: farther ones can still get their terrain from
+     * another worker, although {@link WorldGenRegion#hasChunk} already knows them. Those cells, cells outside the build
+     * height, and every cell of a request for another dimension are {@code BLOCK_UNLOADED}.
+     */
+    static int readFeatureBlocks(WorldGenLevel level, int dim, byte[] in, int inLen, byte[] out, int outCap) {
+        if (inLen != 28 || in == null || in.length < inLen || out == null) return HostCallCodec.HC_ERR_BAD_ARG;
+        int sx = HostCallCodec.getLe32(in, 16);
+        int sy = HostCallCodec.getLe32(in, 20);
+        int sz = HostCallCodec.getLe32(in, 24);
+        if (sx == 0 || sy == 0 || sz == 0) return 0;
+        if (sx < 0 || sy < 0 || sz < 0) return HostCallCodec.HC_ERR_BAD_ARG;
+        if ((long) sx * sz > Math.min(outCap, out.length) / 4 / sy) return HostCallCodec.HC_ERR_TOO_SMALL;
+        int bytes = sx * sz * sy * 4;
+        Arrays.fill(out, 0, bytes, (byte) 0xff);
+        if (level == null || HostCallCodec.getLe32(in, 0) != dim) return bytes;
+        int x0 = HostCallCodec.getLe32(in, 4);
+        int y0 = HostCallCodec.getLe32(in, 8);
+        int z0 = HostCallCodec.getLe32(in, 12);
+        int minY = Math.max(y0, level.getMinY());
+        int maxY = (int) Math.min((long) y0 + sy - 1, level.getMaxY());
+        if (minY > maxY) return bytes;
+        int maxX = (int) Math.min((long) x0 + sx - 1, Integer.MAX_VALUE);
+        int maxZ = (int) Math.min((long) z0 + sz - 1, Integer.MAX_VALUE);
+        for (int cz = z0 >> 4; cz <= maxZ >> 4; cz++) {
+            for (int cx = x0 >> 4; cx <= maxX >> 4; cx++) {
+                ChunkAccess chunk;
+                if (level instanceof WorldGenRegion region) {
+                    if (!region.isWithinWriteZone(new BlockPos(cx << 4, minY, cz << 4)) || !region.hasChunk(cx, cz)) continue;
+                    chunk = region.getChunk(cx, cz);
+                } else {
+                    ServerLevel live = level.getLevel();
+                    chunk = live == null ? null : live.getChunkSource().getChunkNow(cx, cz);
+                }
+                if (chunk == null) continue;
+                int startX = Math.max(x0, cx << 4);
+                int startZ = Math.max(z0, cz << 4);
+                int width = Math.min(maxX, (cx << 4) + 15) - startX + 1;
+                int depth = Math.min(maxZ, (cz << 4) + 15) - startZ + 1;
+                LevelChunkSection[] sections = chunk.getSections();
+                for (int cy = minY >> 4; cy <= maxY >> 4; cy++) {
+                    int index = chunk.getSectionIndexFromSectionY(cy);
+                    LevelChunkSection section = index >= 0 && index < sections.length ? sections[index] : null;
+                    if (section == null) continue;
+                    boolean air = section.hasOnlyAir();
+                    int endY = Math.min(maxY, (cy << 4) + 15);
+                    for (int y = Math.max(minY, cy << 4); y <= endY; y++) {
+                        for (int dz = 0; dz < depth; dz++) {
+                            int z = startZ + dz;
+                            int at = (((y - y0) * sz + (z - z0)) * sx + (startX - x0)) * 4;
+                            if (air) {
+                                Arrays.fill(out, at, at + width * 4, (byte) 0);
+                            } else {
+                                for (int dx = 0; dx < width; dx++) {
+                                    int id = Block.getId(section.getBlockState((startX + dx) & 15, y & 15, z & 15));
+                                    HostCallCodec.putLe32(out, at + dx * 4, id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return bytes;
     }
 
     /** Handles {@link HostCallCodec#HC_FEATURE_SET_BLOCK} (20 B -> 1 B {@code bool}). */

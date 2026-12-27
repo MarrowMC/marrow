@@ -48,6 +48,8 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_DIM_WORLDGEN_INFO = 715;
     /** Read-only bounded/chunked UTF-8 JSON export of a dimension's {@code NoiseGeneratorSettings}, {@code BiomeSource}, or {@code MaterialRule} (server-only). */
     public static final int SYNC_OP_DIM_WORLDGEN_JSON = 716;
+    /** Block box read from the level of the running {@code .FeaturePlace} (28 B {@code (dim, x, y, z, size_x, size_y, size_z)} -> 4 B per cell). */
+    public static final int SYNC_OP_FEATURE_GET_BLOCKS = 717;
     /** SDK vtable request byte size for {@code OP_WW_SET_STRUCTURE_ENABLED} ({@code set_hash:u64, enabled:u8}). */
     public static final int STRUCTURE_ENABLED_SDK_REQ_BYTES = 9;
     /** Host-call request byte size for {@link #SYNC_OP_SET_STRUCTURE_ENABLED} ({@code slot:u32, set_hash:u64, enabled:u8}). */

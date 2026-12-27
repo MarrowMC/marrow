@@ -1861,6 +1861,26 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
         if out_addr == 0u64 || out_cap <= 0i32 {
             return 0i32
         }
+        if op_u == SYNC_OP_FEATURE_GET_BLOCKS && in_len == 28i32 {
+            let req: [u8; 28] = [0u8; 28]
+            sys.SysC.msys_mem_copy(in_addr, mut req)
+            let x = wire.get_i32_le(req, 4u64)
+            let y = wire.get_i32_le(req, 8u64)
+            let z = wire.get_i32_le(req, 12u64)
+            let sx = wire.get_u32_le(req, 16u64).to_u64()
+            let sy = wire.get_u32_le(req, 20u64).to_u64()
+            let sz = wire.get_u32_le(req, 24u64).to_u64()
+            if wire.get_i32_le(req, 0u64) != 0i32 || out_cap.to_u64() != sx * sy * sz * 4u64 { return -1i32 }
+            let cell: [u8; 4] = [0u8; 4]
+            for i in 0u64..sx * sy * sz {
+                let wx = x.to_i64() + (i % sx).to_i64()
+                let wy = y.to_i64() + (i / (sx * sz)).to_i64()
+                let wz = z.to_i64() + (i / sx % sz).to_i64()
+                wire.put_u32_le(mut cell, 0u64, (wx + 2i64 * wy + 100i64 * wz + 12i64).to_u32())
+                sys.SysC.msys_mem_write(out_addr + i * 4u64, cell)
+            }
+            return out_cap
+        }
         if op_u == HC_BLOCK_TOOL_CHECK && out_cap >= 4i32 {
             let r: [u8; 4] = [0u8; 4]
             wire.put_u32_le(mut r, 0u64, 0x0Fu32)
@@ -2613,7 +2633,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 140] = [
+        let read_ops: [u32; 141] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2654,6 +2674,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             HC_REDSTONE_SIGNAL,
             HC_COMPARATOR_SIGNAL,
             HC_FEATURE_GET_BLOCK,
+            SYNC_OP_FEATURE_GET_BLOCKS,
             HC_ENTITY_SOUNDS,
             HC_ENTITY_CONTAINER_SLOTS,
             HC_WORLD_TELEMETRY,
@@ -5493,5 +5514,82 @@ test "issue_1695_chunk_stages_biomes_and_dim_worldgen_gates" {
         }
         assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, abi_vtable.SVC_BIT_DATA, fl, 0u64, 1u32, marrow.OP_DATA_DIMENSION_WORLDGEN_INFO, p_in, 4u32, p_out, 37u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
         assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, abi_vtable.SVC_BIT_DATA, fl, 0u64, 1u32, marrow.OP_DATA_DIMENSION_WORLDGEN_JSON, p_in, 16u32, p_out, 72u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+test "feature_place_get_blocks_reads_host_without_mirror" {
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let spy: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(spy)
+        let saved: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved)
+        let b: HostBridge = HostBridge.new()
+        b.is_headless_sim = false
+        b.ring_routes.is_dual = true
+        b.is_server_hook = true
+        b.current_event.hook_id = wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_FEATURE_PLACE.to_u16()
+        b.host_sync_call_fn = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert rt_in_feature_place(b)
+        let bh: u64 = rt_slot_new<HostBridge>(move b)
+        defer { let _: bool = rt_slot_try_drop<HostBridge>(bh) }
+        let cells: [u32; 4] = [99u32; 4]
+        provide { RuntimeWorldRead(bh) } {
+            let count: u32 = marrow.WorldRead.get_blocks(0i32, -1i32, 15i32, 0i32, 2u32, 2u32, 1u32, mut cells)
+            assert count == 4u32
+            assert cells[0u64] == 41u32 && cells[3u64] == 44u32
+            assert marrow.WorldRead.get_blocks(0i32, 0i32, 0i32, 0i32, 0u32, 1u32, 1u32, mut cells) == 0u32
+            assert marrow.WorldRead.get_blocks(0i32, 0i32, 0i32, 0i32, 2u32, 2u32, 2u32, mut cells) == 0u32
+            assert marrow.WorldRead.get_blocks(0i32, 0i32, 0i32, 0i32, std.u32.MAX, std.u32.MAX, std.u32.MAX, mut cells) == 0u32
+            assert tlt_spy_read(spy) == (1u64, SYNC_OP_FEATURE_GET_BLOCKS)
+            assert marrow.WorldRead.get_blocks(1i32, 0i32, 0i32, 0i32, 1u32, 1u32, 1u32, mut cells) == 0u32
+            let big = Vec.filled<u32>(20000u64, 0u32)
+            // The last number is the host calls: whole layers, whole rows, and parts of a row in turn.
+            for shape in [[26u32, 26u32, 26u32, 5u32], [1u32, 1u32, 17576u32, 5u32], [17576u32, 1u32, 1u32, 5u32], [200u32, 2u32, 50u32, 6u32], [6000u32, 1u32, 3u32, 6u32]] {
+                tlt_spy_reset(spy)
+                let sx = shape[0u64].to_u64()
+                let sz = shape[2u64].to_u64()
+                let volume = shape[0u64] * shape[1u64] * shape[2u64]
+                assert marrow.WorldRead.get_blocks(0i32, -1i32, 15i32, 0i32, shape[0u64], shape[1u64], shape[2u64], mut big.view_of_mut()) == volume
+                assert tlt_spy_read(spy) == (shape[3u64].to_u64(), SYNC_OP_FEATURE_GET_BLOCKS)
+                for i in 0u64..volume.to_u64() {
+                    assert big[i] == (41u64 + i % sx + 2u64 * (i / (sx * sz)) + 100u64 * (i / sx % sz)).to_u32()
+                }
+            }
+            tlt_spy_reset(spy)
+            let x = 2_147_483_647i32 - 16383i32
+            assert marrow.WorldRead.get_blocks(0i32, x, 0i32, 0i32, 16385u32, 1u32, 1u32, mut big.view_of_mut()) == 16385u32
+            assert big[16383u64] == 2_147_483_659u32 && big[16384u64] == marrow.BLOCK_UNLOADED
+            assert tlt_spy_read(spy) == (4u64, SYNC_OP_FEATURE_GET_BLOCKS)
+        }
+        tlt_spy_reset(spy)
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_i32_le(mut req, 4u64, -1i32)
+        wire.put_i32_le(mut req, 8u64, 15i32)
+        wire.put_u32_le(mut req, 16u64, 16u32)
+        wire.put_u32_le(mut req, 20u64, 17u32)
+        wire.put_u32_le(mut req, 24u64, 16u32)
+        let src = RtC.mrt_alloc_zero(28u64)
+        defer RtC.mrt_free(src)
+        sys.SysC.msys_mem_write(src, req)
+        let dst = RtC.mrt_alloc_zero(17412u64)
+        defer RtC.mrt_free(dst)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_GET_BLOCKS, src, 28u32, dst, 17412u32, 0u64, bh) == 17412i32
+        assert tlt_spy_read(spy) == (2u64, SYNC_OP_FEATURE_GET_BLOCKS)
+        let reply = Vec.filled<u8>(17412u64, 0u8)
+        let bytes = reply.view_of_mut()
+        sys.SysC.msys_mem_copy(dst, mut bytes)
+        assert wire.get_u32_le(bytes, 0u64) == 4352u32
+        for i in 0u64..4352u64 {
+            assert wire.get_u32_le(bytes, 4u64 + i * 4u64) == (41u64 + i % 16u64 + 2u64 * (i / 256u64) + 100u64 * (i / 16u64 % 16u64)).to_u32()
+        }
+        let restored = rt_slot_take<HostBridge>(bh)
+        restored.current_event.hook_id = 0u16
+        rt_slot_put<HostBridge>(bh, move restored)
+        provide { RuntimeWorldRead(bh) } {
+            assert marrow.WorldRead.get_blocks(0i32, -1i32, 15i32, 0i32, 2u32, 2u32, 1u32, mut cells) == 4u32
+            for cell in cells { assert cell == marrow.BLOCK_UNLOADED }
+        }
+        assert tlt_spy_read(spy).0 == 2u64
     }
 }

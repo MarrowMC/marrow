@@ -10,6 +10,8 @@ pub const HC_FEATURE_SET_BLOCK: u32 = 153u32
 /// Host sync opcode (mutating): invoke a registered `worldgen/feature` by `xxh64("ns:path", 0)`.
 pub const HC_PLACE_FEATURE: u32 = 154u32
 
+/// Host sync opcode (read-only): block box from the active `.FeaturePlace` level.
+priv const SYNC_OP_FEATURE_GET_BLOCKS: u32 = 717u32
 priv const FEATURE_FILL_BOX_MAX: u64 = 32_768u64
 
 @inline
@@ -29,6 +31,55 @@ priv fn rtw_feature_get_block(b: HostBridge, dim: i32, x: i32, y: i32, z: i32) -
     let resp: [u8; 4] = [0u8; 4]
     let rc: i32 = rt_host_sync_call_read(b, HC_FEATURE_GET_BLOCK, req, mut resp)
     if rc == 4i32 { wire.get_u32_le(resp, 0u64) } else { 0u32 }
+}
+
+/// Reads a block box (`x` fastest, then `z`, then `y`) from the active `.FeaturePlace` level, up to `4_096` cells per host call.
+@budget(max_heap_allocs: 0)
+priv fn rtw_feature_get_blocks(
+    b: HostBridge, dim: i32, x: i32, y: i32, z: i32,
+    size_x: u32, size_y: u32, size_z: u32, mut out: [u32],
+) -> u32 needs { sys.SysC } {
+    if size_x == 0u32 || size_y == 0u32 || size_z == 0u32 { return 0u32 }
+    let sx = size_x.to_u64()
+    let sz = size_z.to_u64()
+    let xz = sx * sz
+    if xz > std.u32.MAX.to_u64() / size_y.to_u64() { return 0u32 }
+    let volume = xz * size_y.to_u64()
+    if volume > out.len() { return 0u32 }
+
+    let req: [u8; 28] = [0u8; 28]
+    wire.put_i32_le(mut req, 0u64, dim)
+    let resp: [u8; 16384] = [0u8; 16384]
+    let cap = resp.len() / 4u64
+    let at = 0u64
+    while at < volume {
+        let dx = at % sx
+        let dz = (at / sx) % sz
+        let dy = at / xz
+        let nx = std.num.min(sx - dx, cap)
+        let nz = if nx == sx { std.num.min(sz - dz, cap / sx) } else { 1u64 }
+        let ny = if nx * nz == xz { std.num.min(size_y.to_u64() - dy, cap / xz) } else { 1u64 }
+        let count = nx * nz * ny
+        let wx = x.to_i64() + dx.to_i64()
+        let wy = y.to_i64() + dy.to_i64()
+        let wz = z.to_i64() + dz.to_i64()
+        if wx > 2_147_483_647i64 || wy > 2_147_483_647i64 || wz > 2_147_483_647i64 {
+            for i in at..at + count { out[i] = marrow.BLOCK_UNLOADED }
+        } else {
+            wire.put_i32_le(mut req, 4u64, wx.to_i32())
+            wire.put_i32_le(mut req, 8u64, wy.to_i32())
+            wire.put_i32_le(mut req, 12u64, wz.to_i32())
+            wire.put_u32_le(mut req, 16u64, nx.to_u32())
+            wire.put_u32_le(mut req, 20u64, ny.to_u32())
+            wire.put_u32_le(mut req, 24u64, nz.to_u32())
+            let bytes = count * 4u64
+            let rc = rt_host_sync_call_read(b, SYNC_OP_FEATURE_GET_BLOCKS, req, mut resp[0u64..bytes])
+            if rc != bytes.to_i32() { return 0u32 }
+            for i in 0u64..count { out[at + i] = wire.get_u32_le(resp, i * 4u64) }
+        }
+        at += count
+    }
+    volume.to_u32()
 }
 
 priv fn rtw_feature_set_block(b: HostBridge, dim: i32, x: i32, y: i32, z: i32, state_id: u32) -> bool needs { sys.SysC } {

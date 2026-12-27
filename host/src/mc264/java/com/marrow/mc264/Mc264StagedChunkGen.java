@@ -254,6 +254,7 @@ public final class Mc264StagedChunkGen {
             case WorldGenCodec.SYNC_OP_SAMPLE_GEN_COLUMNS -> syncSampleGenColumns(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_CHUNK_STRUCTURE_REFS -> syncChunkStructureRefs(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_WORLD_SPAWN -> Mc264WorldSpawn.syncSetWorldSpawn(srv, ad, in, inLen, out, outCap);
+            case WorldGenCodec.SYNC_OP_FEATURE_GET_BLOCKS -> Mc264CustomFeatures.hcFeatureGetBlocks(in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_READ_STAGED_BLOCKS -> syncReadStagedBlocks(in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_STAGED_SET_LOOT_TABLE -> syncStagedSetLootTable(ad, in, inLen, out, outCap);
             case WorldGenCodec.SYNC_OP_SET_SPAWNER_ENTITY -> Mc264SpawnerOps.syncSetSpawnerEntity(ad, in, inLen, out, outCap);

@@ -1467,7 +1467,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_MUSIC_STATE
         || op == SYNC_OP_MUSIC_DISC_PLAYING
         || op == SYNC_OP_LECTERN_GET
-        // 700..799: WorldGenCodec (5 read-only)
+        // 700..799: WorldGenCodec (8 read-only)
         || op == SYNC_OP_SAMPLE_GEN_COLUMNS
         || op == SYNC_OP_CHUNK_STRUCTURE_REFS
         || op == SYNC_OP_READ_STAGED_BLOCKS
@@ -1475,6 +1475,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_WORLD_SPAWN
         || op == SYNC_OP_DIM_WORLDGEN_INFO
         || op == SYNC_OP_DIM_WORLDGEN_JSON
+        || op == SYNC_OP_FEATURE_GET_BLOCKS
 }
 
 /// Returns `true` for every `CFG_HOST_SYNC_CALL` opcode that mutates live JVM state

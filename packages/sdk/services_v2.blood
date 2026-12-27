@@ -5014,6 +5014,9 @@ pub shareable service WorldRead {
     fn block_break_ticks(player_id: u32, slot: u32, states: [u32], mut out: [i32]) -> u32
     /// Writes block-state IDs for `[x..x+size_x) x [y..y+size_y) x [z..z+size_z)` in `dim` into
     /// `out` with `x` fastest, then `z`, then `y` (`out[((dy * size_z) + dz) * size_x + dx]`).
+    /// Inside `.FeaturePlace`, reads the active `WorldGenLevel` like `get_block`, including blocks the
+    /// feature has just written. During generation that is the write zone of the feature. Farther chunks
+    /// may still get their terrain from another worker, so they and other dimensions are `BLOCK_UNLOADED`.
     /// Cells in unloaded sections or outside build height receive `BLOCK_UNLOADED` (`0xFFFF_FFFF`).
     /// Returns the number of cells written, or `0` when any extent is `0`, the volume overflows
     /// `u32`, or `out` is too small.
