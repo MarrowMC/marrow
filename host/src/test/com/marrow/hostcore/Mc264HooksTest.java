@@ -13611,6 +13611,23 @@ public final class Mc264HooksTest {
                                 Mc264Hooks.HUD_PHASES + ".onChatBeforeUpdatePose",
                                 "net/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess.updatePose"),
                             "patched 26.4.1 ChatComponent.extractRenderState calls onChatBeforeUpdatePose before updatePose");
+                        String msgDesc = "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V";
+                        for (String[] m : new String[][] {
+                            { "addMessageToDisplayQueue", msgDesc },
+                            { "addMessageToQueue", msgDesc },
+                            { "addRecentChat", "(Ljava/lang/String;)V" },
+                        }) {
+                            check(methodInvokes(patched, m[0], m[1]).contains(Mc264Hooks.CHAT_POLICY + ".historyLimit"),
+                                "patched 26.4.1 ChatComponent." + m[0] + " calls Mc264ChatPolicy.historyLimit");
+                            boolean has100 = ClassFile.of().parse(patched).methods().stream()
+                                .filter(mm -> m[0].equals(mm.methodName().stringValue()) && m[1].equals(mm.methodType().stringValue()))
+                                .flatMap(mm -> mm.code().stream().flatMap(c -> c.elementStream()))
+                                .anyMatch(ce -> ce instanceof java.lang.classfile.instruction.ConstantInstruction ci
+                                    && Integer.valueOf(100).equals(ci.constantValue()));
+                            check(!has100, "patched 26.4.1 ChatComponent." + m[0] + " has no hardcoded 100 left");
+                        }
+                        check(Mc264Hooks.patchChatComponentHistoryLimit(patched, resolver) == null,
+                            "patchChatComponentHistoryLimit is idempotent");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ChatComponent");
                     } else if (Mc264Hooks.CLS_EQUIPMENT_LAYER_RENDERER.equals(internal)) {

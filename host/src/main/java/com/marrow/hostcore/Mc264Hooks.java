@@ -65,6 +65,7 @@ public final class Mc264Hooks {
     public static final String OPTIONS_ACCESS = "com/marrow/hostcore/OptionsAccess";
     public static final String SCREEN_HOOKS = "com/marrow/mc264/Mc264ScreenHooks";
     public static final String SCREEN_OFFSET = "com/marrow/mc264/Mc264ScreenOffset";
+    public static final String CHAT_POLICY = "com/marrow/mc264/Mc264ChatPolicy";
     public static final String EMI_MENU = "com/marrow/mc264/Mc264EmiMenu";
     public static final String SCREEN_ACCESS = "com/marrow/hostcore/ScreenAccess";
     public static final String OPTIONS_SUB_SCREEN_ACCESS = "com/marrow/hostcore/OptionsSubScreenAccess";
@@ -6472,6 +6473,11 @@ public final class Mc264Hooks {
             byte[] screenNext = patchAnvilScreen(cur != null ? cur : classBytes, resolver);
             return screenNext != null ? screenNext : cur;
         }
+        if (!dedicatedServer && CLS_CHAT_COMPONENT.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = patchChatComponentHistoryLimit(base, resolver);
+            return next != null ? next : patched;
+        }
         if (!dedicatedServer && CLS_HUD.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;
             byte[] next = ClassFileHooker.implementFieldAccessors(
@@ -8234,6 +8240,74 @@ public final class Mc264Hooks {
                     c -> c.aload(0).iload(1).putfield(cdSelf, "marrow$entityId", cdInt).return_());
             }
         });
+    }
+
+    /**
+     * Replaces the hardcoded {@code 100} ({@code MAX_CHAT_HISTORY}) constant in
+     * {@code ChatComponent.addMessageToDisplayQueue}, {@code addMessageToQueue}, and
+     * {@code addRecentChat} with {@code Mc264ChatPolicy.historyLimit()} (idempotent, fail-loud).
+     * {@code <init>}'s {@code new ArrayListDeque(100)} is only the initial capacity and grows
+     * dynamically, so it is left untouched.
+     */
+    static byte[] patchChatComponentHistoryLimit(byte[] classBytes, ClassHierarchyResolver resolver) {
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        java.lang.classfile.ClassModel model = cf.parse(classBytes);
+        String msgDesc = "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V";
+        String strDesc = "(Ljava/lang/String;)V";
+        int found = 0;
+        int already = 0;
+        for (java.lang.classfile.MethodModel mm : model.methods()) {
+            String n = mm.methodName().stringValue();
+            String d = mm.methodType().stringValue();
+            boolean target = (("addMessageToDisplayQueue".equals(n) || "addMessageToQueue".equals(n)) && msgDesc.equals(d))
+                || ("addRecentChat".equals(n) && strDesc.equals(d));
+            if (!target) {
+                continue;
+            }
+            found++;
+            if (mm.code().isPresent()) {
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                        && CHAT_POLICY.equals(ii.owner().asInternalName())
+                        && "historyLimit".equals(ii.name().stringValue())) {
+                        already++;
+                        break;
+                    }
+                }
+            }
+        }
+        if (found != 3) {
+            throw new IllegalArgumentException("ChatComponent history-limit methods missing (found=" + found + ")");
+        }
+        if (already == 3) {
+            return null;
+        }
+        java.lang.constant.ClassDesc cdPolicy = java.lang.constant.ClassDesc.ofInternalName(CHAT_POLICY);
+        java.lang.constant.MethodTypeDesc mtd = java.lang.constant.MethodTypeDesc.ofDescriptor("()I");
+        int[] replaced = new int[1];
+        byte[] out = cf.transformClass(model, java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> {
+                String n = mm.methodName().stringValue();
+                String d = mm.methodType().stringValue();
+                return (("addMessageToDisplayQueue".equals(n) || "addMessageToQueue".equals(n)) && msgDesc.equals(d))
+                    || ("addRecentChat".equals(n) && strDesc.equals(d));
+            },
+            (cb, ce) -> {
+                if (ce instanceof java.lang.classfile.instruction.ConstantInstruction ci
+                    && Integer.valueOf(100).equals(ci.constantValue())) {
+                    cb.invokestatic(cdPolicy, "historyLimit", mtd);
+                    replaced[0]++;
+                } else {
+                    cb.with(ce);
+                }
+            }));
+        if (replaced[0] + already != 3) {
+            throw new IllegalArgumentException(
+                "ChatComponent expected 3 MAX_CHAT_HISTORY=100 constants, replaced=" + replaced[0] + " already=" + already);
+        }
+        return out;
     }
 
     /**

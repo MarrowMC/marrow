@@ -430,7 +430,8 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET), "219 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD), "220 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_EDITOR_INSERT), "221 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(222), "222 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT), "222 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(223), "223 outside debug sync range");
         byte[] eiOut = new byte[1];
         checkEq(1, Mc264ScreenText.handleEditorInsert(null, null, new byte[] { 'a' }, 1, eiOut, 1), "i1563: null mc -> 1 B");
         checkEq(0, eiOut[0], "i1563: null mc -> false");
@@ -681,6 +682,45 @@ public final class Mc264BuilderOpsTest {
         // #1521: Ui.chat_history (219) & Ui.chat_history_add (220) contract & ArrayListDeque ordering.
         checkEq(219, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, "SYNC_OP_CHAT_HISTORY_GET == 219");
         checkEq(220, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD, "SYNC_OP_CHAT_HISTORY_ADD == 220");
+        // #1633: Ui.set_chat_history_limit (SYNC_OP_SET_CHAT_HISTORY_LIMIT = 222) contract & max-wins state.
+        Mc264ChatPolicy.reset();
+        checkEq(222, DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT, "SYNC_OP_SET_CHAT_HISTORY_LIMIT == 222");
+        checkEq(100, Mc264ChatPolicy.historyLimit(), "chat limit default 100");
+        byte[] clReq = new byte[DebugScreenCodec.CHAT_HISTORY_LIMIT_SYNC_BYTES];
+        checkEq(-1, Mc264ChatPolicy.handleSetHistoryLimit(null, null, 8, out, 1), "chat limit null in");
+        checkEq(-1, Mc264ChatPolicy.handleSetHistoryLimit(null, clReq, 7, out, 1), "chat limit short len");
+        checkEq(-1, Mc264ChatPolicy.handleSetHistoryLimit(null, new byte[4], 8, out, 1), "chat limit short backing");
+        checkEq(-1, Mc264ChatPolicy.handleSetHistoryLimit(null, clReq, 8, null, 1), "chat limit null out");
+        checkEq(-1, Mc264ChatPolicy.handleSetHistoryLimit(null, clReq, 8, out, 0), "chat limit zero outCap");
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(clReq, 0, 1);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(clReq, 4, 2000);
+        checkEq(1, Mc264ChatPolicy.handleSetHistoryLimit(null, clReq, 8, out, 1), "chat limit early-init null mc");
+        checkEq(1, out[0], "chat limit early-init ok");
+        checkEq(2000, Mc264ChatPolicy.historyLimit(), "chat limit 2000");
+        check(!Mc264ChatPolicy.setHistoryLimit(-1, 500), "chat limit neg slot");
+        check(!Mc264ChatPolicy.setHistoryLimit(1024, 500), "chat limit over slot");
+        check(!Mc264ChatPolicy.setHistoryLimit(1, 1), "chat limit 1 rejected");
+        check(!Mc264ChatPolicy.setHistoryLimit(1, 99), "chat limit 99 rejected");
+        check(!Mc264ChatPolicy.setHistoryLimit(1, 16_385), "chat limit 16385 rejected");
+        check(!Mc264ChatPolicy.setHistoryLimit(1, -1), "chat limit u32 max rejected");
+        checkEq(2000, Mc264ChatPolicy.historyLimit(), "invalid keeps prior 2000");
+        check(Mc264ChatPolicy.setHistoryLimit(2, 500), "slot 2 500");
+        checkEq(2000, Mc264ChatPolicy.historyLimit(), "max wins (2000 > 500)");
+        check(Mc264ChatPolicy.setHistoryLimit(2, 16_384), "slot 2 16384");
+        checkEq(16_384, Mc264ChatPolicy.historyLimit(), "max wins 16384");
+        Mc264ChatPolicy.clearSlot(2);
+        checkEq(2000, Mc264ChatPolicy.historyLimit(), "clearSlot 2 falls back to 2000");
+        check(Mc264ChatPolicy.setHistoryLimit(1, 0), "slot 1 clear via 0");
+        checkEq(100, Mc264ChatPolicy.historyLimit(), "empty restores 100");
+        checkEq(0, Mc264ChatPolicy.activeLimitSlotCount(), "no active limit slots");
+        // ArrayListDeque grows past initial 100 and trimRecent evicts oldest.
+        net.minecraft.util.ArrayListDeque<String> bigDq = new net.minecraft.util.ArrayListDeque<>(100);
+        for (int i = 0; i < 250; i++) bigDq.addLast("line-" + i);
+        checkEq(250, bigDq.size(), "ArrayListDeque grows past 100");
+        Mc264ChatPolicy.trimRecent(bigDq, 100);
+        checkEq(100, bigDq.size(), "trimRecent shrinks to 100");
+        check("line-150".equals(bigDq.peekFirst()) && "line-249".equals(bigDq.peekLast()), "trimRecent keeps newest 100");
+        Mc264ChatPolicy.reset();
         byte[] chReq = new byte[4];
         byte[] chOut = new byte[64];
         checkEq(-1, Mc264ScreenText.handleChatHistoryGet(null, null, 4, chOut, 64), "chat_history null in");

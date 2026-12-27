@@ -2394,6 +2394,7 @@ public final class Mc264PackSyncClient {
         Mc264ItemMarks.resetAll();
         Mc264DebugScreen.clearAllHiddenLines();
         Mc264ScreenOffset.reset();
+        Mc264ChatPolicy.reset();
         Mc264HiddenBlocks.reset(adapter.clientInstance());
         Mc264BlockScene.clearAllBlockEntityData();
         Mc264MimicModels.reset();

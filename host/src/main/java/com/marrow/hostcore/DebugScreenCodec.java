@@ -84,6 +84,18 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_EDITOR_INSERT = 221;
     /** Maximum UTF-8 byte length accepted by {@link #SYNC_OP_EDITOR_INSERT}. */
     public static final int EDITOR_INSERT_MAX_BYTES = 256;
+    /** Client-only: set or clear one mod slot's {@code ChatComponent} history line limit (8 B -> 1 B bool). */
+    public static final int SYNC_OP_SET_CHAT_HISTORY_LIMIT = 222;
+    /** Fixed request byte length for {@link #SYNC_OP_SET_CHAT_HISTORY_LIMIT} ({@code owner_slot:u32, lines:u32}). */
+    public static final int CHAT_HISTORY_LIMIT_SYNC_BYTES = 8;
+    /** Default vanilla {@code ChatComponent} history line limit. */
+    public static final int CHAT_HISTORY_LIMIT_DEFAULT = 100;
+    /** Minimum non-zero {@code Ui.set_chat_history_limit} value. */
+    public static final int CHAT_HISTORY_LIMIT_MIN = 100;
+    /** Maximum {@code Ui.set_chat_history_limit} value. */
+    public static final int CHAT_HISTORY_LIMIT_MAX = 16_384;
+    /** Maximum valid mod slot count (exclusive) for client chat policy sync ops. */
+    public static final int CHAT_POLICY_MAX_MOD_SLOTS = 1024;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
@@ -106,7 +118,12 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_EDITOR_INSERT;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_CHAT_HISTORY_LIMIT;
+    }
+
+    /** Returns {@code true} when {@code lines} is {@code 0} (clear) or in {@code [100, 16384]}. */
+    public static boolean isValidChatHistoryLimit(int lines) {
+        return lines == 0 || (lines >= CHAT_HISTORY_LIMIT_MIN && lines <= CHAT_HISTORY_LIMIT_MAX);
     }
 
     /**

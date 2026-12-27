@@ -2428,6 +2428,22 @@ pub shareable service Ui {
     /// servers, unregistered/disabled/quarantined slots, and remote server-pushed mods not also
     /// installed locally, so a server cannot plant commands into up-arrow history.
     fn chat_history_add(line: str) -> bool
+    /// Requests a higher line limit for vanilla `ChatComponent` (both displayed/retained received
+    /// messages in `allMessages`/`trimmedMessages` and sent lines recalled with the up arrow in
+    /// `recentChat`).
+    ///
+    /// Pass `0` to clear the calling mod slot's request, or `100..=16_384`
+    /// (`CHAT_HISTORY_LIMIT_MIN..=CHAT_HISTORY_LIMIT_MAX`). Values in `1..=99` or above `16_384`
+    /// are rejected and return `false` without changing the slot's prior request. The highest
+    /// value across active slots wins (defaulting to `CHAT_HISTORY_LIMIT_DEFAULT = 100` when no
+    /// slot holds a request). Kept across worlds and disconnects for local mods; cleared on slot
+    /// disable, quarantine, unload, pack swap, client close, and adapter uninstall.
+    ///
+    /// Client-only (`.Hud`), `.Init`-safe (queued if called before `CFG_HOST_SYNC_CALL` is bound),
+    /// suppressed outside live command mode, and strictly denied with `SVC_ERR_DENIED` on `.Server`
+    /// hooks, dedicated servers, unregistered/disabled/quarantined slots, and remote server-pushed
+    /// mods not also installed locally.
+    fn set_chat_history_limit(lines: u32) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

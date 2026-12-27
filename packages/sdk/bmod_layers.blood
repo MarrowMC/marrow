@@ -4577,6 +4577,15 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         let raw: [u8] = line
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_CHAT_HISTORY_ADD, raw)
     }
+    fn set_chat_history_limit(lines: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
+        if !chat_history_limit_valid(lines) {
+            return false
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, lines)
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_CHAT_HISTORY_LIMIT, req)
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {

@@ -77,6 +77,7 @@ public final class DedicatedServerTest {
         "Mc264ModMeta",
         "Mc264ScreenHooks",
         "Mc264ScreenOffset",
+        "Mc264ChatPolicy",
         "Mc264ContainerScreen",
         "Mc264DebugScreen",
         "Mc264EntityGlow",

@@ -867,3 +867,65 @@ test "issue_1521_ui_chat_history_sim_host" {
         assert !Ui.chat_history_add("hi")
     }
 }
+
+test "issue_1633_ui_set_chat_history_limit_sim_host" {
+    assert OP_UI_SET_CHAT_HISTORY_LIMIT == 0x05A2u32
+    assert CHAT_HISTORY_LIMIT_DEFAULT == 100u32
+    assert CHAT_HISTORY_LIMIT_MIN == 100u32
+    assert CHAT_HISTORY_LIMIT_MAX == 16_384u32
+    assert chat_history_limit_valid(0u32)
+    assert !chat_history_limit_valid(1u32)
+    assert !chat_history_limit_valid(99u32)
+    assert chat_history_limit_valid(100u32)
+    assert chat_history_limit_valid(16_384u32)
+    assert !chat_history_limit_valid(16_385u32)
+
+    let s = sim_new()
+    defer sim_close(move s)
+    assert sim_chat_history_limit(s) == 100u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert Ui.set_chat_history_limit(300u32)
+        assert sim_chat_history_limit(s) == 300u32
+        // Invalid values rejected without wiping prior value.
+        assert !Ui.set_chat_history_limit(1u32)
+        assert !Ui.set_chat_history_limit(99u32)
+        assert !Ui.set_chat_history_limit(16_385u32)
+        assert sim_chat_history_limit(s) == 300u32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        // Highest across active slots wins.
+        assert Ui.set_chat_history_limit(150u32)
+        assert sim_chat_history_limit(s) == 300u32
+        assert Ui.set_chat_history_limit(500u32)
+        assert sim_chat_history_limit(s) == 500u32
+        // Add 200 alternating lines; all 200 fit.
+        let i: u32 = 0u32
+        while i < 200u32 {
+            let line: str = if (i % 2u32) == 0u32 { "even" } else { "odd" }
+            assert Ui.chat_history_add(line)
+            i += 1u32
+        }
+        let buf: [u8; 8] = [0u8; 8]
+        assert Ui.chat_history(199u32, mut buf) == 4i64
+        // Clearing slot 2 falls back to slot 1 (300).
+        assert Ui.set_chat_history_limit(0u32)
+        assert sim_chat_history_limit(s) == 300u32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        // Clearing slot 1 restores default 100 and trims excess oldest lines.
+        assert Ui.set_chat_history_limit(0u32)
+        assert sim_chat_history_limit(s) == 100u32
+        let buf: [u8; 8] = [0u8; 8]
+        assert Ui.chat_history(99u32, mut buf) == 4i64
+        assert Ui.chat_history(100u32, mut buf) == -1i64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert !Ui.set_chat_history_limit(500u32)
+    }
+}

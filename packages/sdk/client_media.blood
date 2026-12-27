@@ -627,6 +627,10 @@ pub struct SimClientMediaState {
     pub screen_offset_sum: (f32, f32)
     /// Simulated `ChatComponent.getRecentChat()` entries (oldest first, newest last, capped at 100).
     pub chat_history: Vec<str>
+    /// Active per-mod-slot `Ui.set_chat_history_limit` requests in `SimHost`.
+    pub chat_history_limits: Vec<SimChatHistoryLimit>
+    /// Effective simulated chat history line limit (highest active slot, default `100`).
+    pub chat_history_limit: u32
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -656,6 +660,8 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         screen_offsets: Vec.new<SimScreenOffset>(),
         screen_offset_sum: (0.0f32, 0.0f32),
         chat_history: Vec.new<str>(),
+        chat_history_limits: Vec.new<SimChatHistoryLimit>(),
+        chat_history_limit: CHAT_HISTORY_LIMIT_DEFAULT,
     }
 }
 
@@ -1524,13 +1530,9 @@ pub fn sim_chat_history_add_locked(mut st: SimState, line: str) -> bool {
     if n > 0u64 && st.client_media.chat_history[n - 1u64] == line {
         return true
     }
-    if n >= CHAT_HISTORY_MAX_ENTRIES {
-        let i: u64 = 1u64
-        while i < n {
-            st.client_media.chat_history[i - 1u64] = st.client_media.chat_history[i].clone()
-            i += 1u64
-        }
-        let _drop: str = st.client_media.chat_history.pop() ?? ""
+    let cap: u64 = st.client_media.chat_history_limit.to_u64()
+    if cap > 0u64 && n >= cap {
+        sim_trim_chat_history_locked(mut st, cap - 1u64)
     }
     st.client_media.chat_history.push(line.clone())
     true
@@ -1540,6 +1542,125 @@ pub fn sim_chat_history_add_locked(mut st: SimState, line: str) -> bool {
 pub fn sim_clear_chat_history(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_media.chat_history.clear()
+    })
+}
+
+/// Default vanilla `ChatComponent` history limit (`100` lines).
+pub const CHAT_HISTORY_LIMIT_DEFAULT: u32 = 100u32
+/// Minimum non-zero `Ui.set_chat_history_limit` value (`100` lines).
+pub const CHAT_HISTORY_LIMIT_MIN: u32 = 100u32
+/// Maximum `Ui.set_chat_history_limit` value (`16_384` lines).
+pub const CHAT_HISTORY_LIMIT_MAX: u32 = 16_384u32
+/// Fixed little-endian wire byte length of an `OP_UI_SET_CHAT_HISTORY_LIMIT` request (`lines: u32`).
+pub const CHAT_HISTORY_LIMIT_REQ_BYTES: u64 = 4u64
+/// Maximum valid mod slot count (exclusive) for `Ui.set_chat_history_limit`.
+pub const CHAT_POLICY_MAX_MOD_SLOTS: u32 = 1024u32
+
+/// Simulated per-mod-slot `Ui.set_chat_history_limit` request stored on `SimHost`.
+pub struct SimChatHistoryLimit {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Requested limit in `100..=16_384`.
+    pub lines: u32
+}
+
+/// Returns `true` when `lines` is accepted by `Ui.set_chat_history_limit` (`0` to clear, or `100..=16_384`).
+@budget(max_heap_allocs: 0)
+pub fn chat_history_limit_valid(lines: u32) -> bool {
+    lines == 0u32 || (lines >= CHAT_HISTORY_LIMIT_MIN && lines <= CHAT_HISTORY_LIMIT_MAX)
+}
+
+priv fn sim_trim_chat_history_locked(mut st: SimState, keep_max: u64) {
+    let n: u64 = st.client_media.chat_history.len()
+    if n <= keep_max {
+        return
+    }
+    let drop_n: u64 = n - keep_max
+    let i: u64 = 0u64
+    while i < keep_max {
+        st.client_media.chat_history[i] = st.client_media.chat_history[i + drop_n].clone()
+        i += 1u64
+    }
+    let k: u64 = 0u64
+    while k < drop_n {
+        let _drop: str = st.client_media.chat_history.pop() ?? ""
+        k += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_chat_history_limit_locked(mut st: SimState) {
+    let best: u32 = CHAT_HISTORY_LIMIT_DEFAULT
+    let i: u64 = 0u64
+    while i < st.client_media.chat_history_limits.len() {
+        let v: u32 = st.client_media.chat_history_limits[i].lines
+        if v > best {
+            best = v
+        }
+        i += 1u64
+    }
+    st.client_media.chat_history_limit = best
+}
+
+/// Applies `Ui.set_chat_history_limit(lines)` for `slot` on a locked `SimState`.
+/// `0` clears `slot`; `1..=99` and `> 16_384` return `false` without wiping `slot`'s prior value.
+/// Highest active slot wins (default `100`).
+pub fn sim_set_chat_history_limit_locked(mut st: SimState, slot: u32, lines: u32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot >= CHAT_POLICY_MAX_MOD_SLOTS
+        || !chat_history_limit_valid(lines)
+    {
+        return false
+    }
+    let prev: u32 = st.client_media.chat_history_limit
+    if lines == 0u32 {
+        sim_clear_chat_history_limit_slot_locked(mut st, slot)
+        if st.client_media.chat_history_limit < prev {
+            let cap: u64 = st.client_media.chat_history_limit.to_u64()
+            sim_trim_chat_history_locked(mut st, cap)
+        }
+        return true
+    }
+    let i: u64 = 0u64
+    let updated: bool = false
+    while i < st.client_media.chat_history_limits.len() {
+        if st.client_media.chat_history_limits[i].slot == slot {
+            st.client_media.chat_history_limits[i].lines = lines
+            updated = true
+            break
+        }
+        i += 1u64
+    }
+    if !updated {
+        st.client_media.chat_history_limits.push(SimChatHistoryLimit { slot: slot, lines: lines })
+    }
+    sim_recompute_chat_history_limit_locked(mut st)
+    if st.client_media.chat_history_limit < prev {
+        let cap: u64 = st.client_media.chat_history_limit.to_u64()
+        sim_trim_chat_history_locked(mut st, cap)
+    }
+    true
+}
+
+/// Removes `slot`'s simulated `Ui.set_chat_history_limit` request on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_chat_history_limit_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_media.chat_history_limits.len() {
+        if st.client_media.chat_history_limits[i].slot == slot {
+            let _rm: SimChatHistoryLimit = st.client_media.chat_history_limits.swap_remove(i)
+                ?? SimChatHistoryLimit { slot: 0u32, lines: 0u32 }
+            sim_recompute_chat_history_limit_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the effective simulated chat history limit in lines on `SimHost` (default `100`).
+pub fn sim_chat_history_limit(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.client_media.chat_history_limit
     })
 }
 

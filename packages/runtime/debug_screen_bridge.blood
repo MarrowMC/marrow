@@ -57,6 +57,8 @@ pub const SYNC_OP_CHAT_HISTORY_GET: u32 = 219u32
 pub const SYNC_OP_CHAT_HISTORY_ADD: u32 = 220u32
 /// `CFG_HOST_SYNC_CALL` opcode: insert UTF-8 text at the active chat/sign/book/anvil editor caret.
 pub const SYNC_OP_EDITOR_INSERT: u32 = 221u32
+/// `CFG_HOST_SYNC_CALL` opcode: set or clear one mod slot's `ChatComponent` history line limit.
+pub const SYNC_OP_SET_CHAT_HISTORY_LIMIT: u32 = 222u32
 
 priv const DBG_MAX_PENDING_OPS: u64 = 128u64
 priv const DBG_MAX_REQ_BYTES: u32 = 1024u32
@@ -105,6 +107,7 @@ pub fn rt_debug_clear_slot(mut b: HostBridge, slot: u32) {
     if slot >= MAX_MOD_SLOTS {
         return
     }
+    marrow.sim_clear_chat_history_limit_slot_locked(mut b.sim, slot)
     let word: u64 = (slot / 64u32).to_u64()
     let bit: u64 = 1u64 << (slot % 64u32).to_u64()
     if (b.debug_screen.active_entry_slots[word] & bit) != 0u64 {
@@ -1001,6 +1004,93 @@ pub fn rt_dispatch_ui_chat_history_add(
     let out1: [u8; 1] = [0u8; 1]
     let rc: i32 = rt_host_sync_call_mut_ctx(sync_ctx, SYNC_OP_CHAT_HISTORY_ADD, buf[0u64..ilen], mut out1)
     svc_reply_bool(out_ptr, out_cap, rc == 1i32 && out1[0u64] == 1u8)
+}
+
+priv fn dbg_queue_or_replace(mut b: HostBridge, slot: u32, sync_op: u32, move payload: Vec<u8>) -> bool needs { sys.SysC } {
+    if b.host_sync_call_fn != 0u64 {
+        return dbg_queue_or_call(mut b, slot, sync_op, move payload)
+    }
+    let i: u64 = 0u64
+    while i < b.debug_screen.pending_ops.len() {
+        if b.debug_screen.pending_ops[i].slot == slot && b.debug_screen.pending_ops[i].sync_op == sync_op {
+            b.debug_screen.pending_ops[i].payload = move payload
+            return true
+        }
+        i += 1u64
+    }
+    dbg_queue_or_call(mut b, slot, sync_op, move payload)
+}
+
+/// Dispatches client-only, `.Init`-safe `Ui.set_chat_history_limit`
+/// (`OP_UI_SET_CHAT_HISTORY_LIMIT`) via `CFG_HOST_SYNC_CALL`
+/// (`SYNC_OP_SET_CHAT_HISTORY_LIMIT = 222`). Strictly denies server hooks, dedicated servers, and
+/// remote server-pushed mods via `rt_client_session_slot_allowed`, rejects `1..=99` and `> 16_384`
+/// with `false` without clearing prior state, and suppresses outside `SIM_CMD_LIVE`.
+pub fn rt_dispatch_ui_set_chat_history_limit(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if mod_slot >= MAX_MOD_SLOTS {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let denied: bool = rt_host_bridge_is_server_side(b_sl0[0u64])
+        || svc_recipes_is_dedicated_server(b_sl0[0u64])
+        || (b_sl0[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || !rt_client_session_slot_allowed(b_sl0[0u64], mod_slot)
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if in_len.to_u64() != marrow.CHAT_HISTORY_LIMIT_REQ_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let in_buf: [u8; 4] = [0u8; 4]
+    sys.SysC.msys_mem_copy(in_ptr, mut in_buf)
+    let lines: u32 = wire.get_u32_le(in_buf, 0u64)
+    if !marrow.chat_history_limit_valid(lines) {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let payload: Vec<u8> = Vec.filled<u8>(8u64, 0u8)
+    let pv: [u8] = payload.view_of_mut()
+    wire.put_u32_le(mut pv, 0u64, mod_slot)
+    wire.put_u32_le(mut pv, 4u64, lines)
+    let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
+    let ok: bool = if b_sl1[0u64].frame_addr == 0u64 && b_sl1[0u64].host_sync_call_fn == 0u64 {
+        let sok: bool = marrow.sim_set_chat_history_limit_locked(mut b_sl1[0u64].sim, mod_slot, lines)
+        if sok {
+            let _q: bool = dbg_queue_or_replace(mut b_sl1[0u64], mod_slot, SYNC_OP_SET_CHAT_HISTORY_LIMIT, move payload)
+        }
+        sok
+    } else {
+        dbg_queue_or_replace(mut b_sl1[0u64], mod_slot, SYNC_OP_SET_CHAT_HISTORY_LIMIT, move payload)
+    }
+    if ok && lines != 0u32 {
+        dbg_mark_slot_active(mut b_sl1[0u64].debug_screen, mod_slot)
+    }
+    rt_box_put<HostBridge>(bh, move b_bx1)
+    svc_reply_bool(out_ptr, out_cap, ok)
 }
 
 /// Dispatches client-only, write-only `InputWrite.editor_insert` (`OP_INPUT_WRITE_EDITOR_INSERT`)
