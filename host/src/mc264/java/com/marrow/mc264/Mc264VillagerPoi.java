@@ -32,6 +32,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.entity.ai.Brain;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.ai.village.poi.PoiType;
 import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.entity.Entity;
@@ -764,6 +766,62 @@ public final class Mc264VillagerPoi {
                 av.showProgressBar(),
                 av.canRestock()
             );
+        }
+        return true;
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_VILLAGER_RELEASE_POIS}
+     * ({@code 8 B: entity:u64 -> 1 B bool}). Releases {@code HOME}, {@code JOB_SITE},
+     * {@code POTENTIAL_JOB_SITE}, and {@code MEETING_POINT} POI claims (matching
+     * {@code Villager.releaseAllPois()}) and erases all four brain memories on a loaded,
+     * non-removed {@link Villager}.
+     */
+    static int syncVillagerReleasePois(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || out == null
+            || inLen != CombatEntityCodec.VILLAGER_RELEASE_POIS_REQ_BYTES
+            || in.length < CombatEntityCodec.VILLAGER_RELEASE_POIS_REQ_BYTES
+            || outCap < 1 || out.length < 1) {
+            return -2;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        if (entityBits == 0L || srv == null || adapter == null
+            || adapter.isServerStoppingOrStopped() || !srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (!(e instanceof Villager villager) || villager.isRemoved()
+            || !(villager.level() instanceof ServerLevel sl)
+            || !sl.hasChunk(villager.getBlockX() >> 4, villager.getBlockZ() >> 4)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = applyVillagerReleasePois(villager) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Releases all four villager POI memories ({@code HOME}, {@code JOB_SITE},
+     * {@code POTENTIAL_JOB_SITE}, {@code MEETING_POINT}) and erases them from the villager's
+     * {@link Brain}. Package-private for tests.
+     */
+    static boolean applyVillagerReleasePois(Villager villager) {
+        if (villager == null || villager.isRemoved()) {
+            return false;
+        }
+        villager.releasePoi(MemoryModuleType.HOME);
+        villager.releasePoi(MemoryModuleType.JOB_SITE);
+        villager.releasePoi(MemoryModuleType.POTENTIAL_JOB_SITE);
+        villager.releasePoi(MemoryModuleType.MEETING_POINT);
+        Brain<Villager> brain = villager.getBrain();
+        if (brain != null) {
+            brain.eraseMemory(MemoryModuleType.HOME);
+            brain.eraseMemory(MemoryModuleType.JOB_SITE);
+            brain.eraseMemory(MemoryModuleType.POTENTIAL_JOB_SITE);
+            brain.eraseMemory(MemoryModuleType.MEETING_POINT);
         }
         return true;
     }

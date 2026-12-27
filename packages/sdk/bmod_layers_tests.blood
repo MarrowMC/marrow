@@ -2285,6 +2285,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, slen >= 2u64 && in_bytes[12u64] == 0x7Bu8)
             mock_finish(lm, 1u64)
         },
+        0x08E0u32 => {
+            if in_bytes.len() != VILLAGER_RELEASE_POIS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
+            let _ = encode_bool_resp(mut out, wire.get_u64_le(in_bytes, 0u64) != 0u64)
+            mock_finish(lm, 1u64)
+        },
         0x08BEu32 => {
             if in_bytes.len() != TRADE_SET_PRICE_DIFF_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if ctx.mod_slot == 321u32 { return abi_vtable.SVC_ERR_DENIED }
@@ -12387,6 +12393,34 @@ test "issue_1585_bmod_boss_bar_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.boss_bar_remove(5u64)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1598_bmod_villager_release_pois_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx_ww: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let eid: ai.EntityId = ai.EntityId.from_parts(77u32, 2u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_ww) } {
+            assert WorldWrite.villager_release_pois(eid)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_RELEASE_POIS)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 8u64 && wire.get_u64_le(req.view_of(), 0u64) == eid.bits
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.villager_release_pois(ai.ENTITY_NULL)
+            assert mock_call_count(s) == before
+        }
+        let denied: VtableCallCtx = VtableCallCtx { vtable_addr: ctx_ww.vtable_addr, host_ctx: 0u64, mod_slot: 321u32, granted_caps: abi_vtable.SVC_BIT_WORLD_WRITE }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(denied) } {
+            assert !WorldWrite.villager_release_pois(eid)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.villager_release_pois(eid)
         }
         assert mock_call_count(s) == before_no
     }

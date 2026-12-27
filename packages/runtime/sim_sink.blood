@@ -1585,6 +1585,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
     if op == SYNC_OP_TRADE_SET_PRICE_DIFF
         || op == SYNC_OP_VILLAGER_ROLL_OFFERS
         || op == SYNC_OP_VILLAGER_SET_OFFERS
+        || op == SYNC_OP_VILLAGER_RELEASE_POIS
         || op == SYNC_OP_TICK_BLOCK_ENTITY
         || op == SYNC_OP_ENTITY_SET_FLAGS
         || op == SYNC_OP_ENTITY_SET_TARGET

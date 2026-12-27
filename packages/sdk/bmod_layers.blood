@@ -12581,6 +12581,12 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         while i < sb.len() { rm[12u64 + i] = sb[i]; i += 1u64 }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_SET_OFFERS, rv.view_of())
     }
+    fn villager_release_pois(entity: ai.EntityId) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || ai.EntityId.is_null(entity) { return false }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_VILLAGER_RELEASE_POIS, req)
+    }
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || ai.EntityId.is_null(entity)
             || size < CUBE_MOB_MIN_SIZE || size > CUBE_MOB_MAX_SIZE

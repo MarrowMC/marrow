@@ -11969,6 +11969,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_villager_set_offers_locked(mut st, entity, copy)
         })
     }
+    fn villager_release_pois(entity: ai.EntityId) -> bool {
+        if ai.EntityId.is_null(entity) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_villager_release_pois_locked(mut st, entity)
+        })
+    }
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool {
         if ai.EntityId.is_null(entity) || size < CUBE_MOB_MIN_SIZE || size > CUBE_MOB_MAX_SIZE {
             return false

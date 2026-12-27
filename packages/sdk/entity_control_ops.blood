@@ -546,6 +546,8 @@ pub struct SimEntityControlState {
     pub villager_roll_offers: Vec<SimVillagerRollOffer>
     /// Stored merchant-offer SNBT payloads written by `WorldWrite.villager_set_offers`, keyed by `entity.bits`.
     pub villager_offers: Map<u64, str>
+    /// Count of `WorldWrite.villager_release_pois` calls per resolved `entity.bits` in `SimHost`.
+    pub villager_pois_released: Map<u64, u32>
     /// Active per-`(owner_slot, mob_id)` `WorldWrite.entity_set_melee` goals.
     pub melee_goals: Vec<SimEntityMelee>
     /// Entity IDs marked ineligible for `WorldWrite.entity_set_melee` (brain-driven or non-`PathfinderMob`).
@@ -565,6 +567,7 @@ pub fn SimEntityControlState.new() -> SimEntityControlState {
         break_speeds: Vec.new<SimBreakSpeedOverride>(),
         villager_roll_offers: Vec.new<SimVillagerRollOffer>(),
         villager_offers: Map.new<u64, str>(),
+        villager_pois_released: Map.new<u64, u32>(),
         melee_goals: Vec.new<SimEntityMelee>(),
         melee_ineligible: Set.new<u64>(),
     }
@@ -1575,5 +1578,34 @@ pub fn sim_villager_set_offers_locked(
     let .Some(idx) = ai.EntityWorld.index_of(st.entities, resolved) else { return false }
     if sim_ei_is_player(st, resolved) || (st.entities.flags[idx.to_u64()] & ENTITY_FLAG_PLAYER) != 0u32 { return false }
     let _ = st.world_ops.entity_ctrl.villager_offers.insert(resolved.bits, snbt.clone())
+    true
+}
+
+/// Fixed request wire size in bytes for `OP_WW_VILLAGER_RELEASE_POIS` (`entity: u64` LE).
+pub const VILLAGER_RELEASE_POIS_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Returns how many times `WorldWrite.villager_release_pois` succeeded for `entity` in `SimHost`.
+pub fn sim_villager_pois_released_count(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+) -> u32 {
+    if ai.EntityId.is_null(entity) { return 0u32 }
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        let bits: u64 = sim_resolve_entity_locked(st, entity).bits
+        if bits == 0u64 { return 0u32 }
+        st.world_ops.entity_ctrl.villager_pois_released.lookup(bits) ?? 0u32
+    })
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.villager_release_pois`.
+pub fn sim_villager_release_pois_locked(mut st: SimState, entity: ai.EntityId) -> bool {
+    if ai.EntityId.is_null(entity) { return false }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 { return false }
+    let .Some(idx) = ai.EntityWorld.index_of(st.entities, resolved) else { return false }
+    if sim_ei_is_player(st, resolved) || (st.entities.flags[idx.to_u64()] & ENTITY_FLAG_PLAYER) != 0u32 { return false }
+    let prev: u32 = st.world_ops.entity_ctrl.villager_pois_released.lookup(resolved.bits) ?? 0u32
+    let next: u32 = if prev == 0xFFFF_FFFFu32 { prev } else { prev + 1u32 }
+    let _ = st.world_ops.entity_ctrl.villager_pois_released.insert(resolved.bits, next)
     true
 }

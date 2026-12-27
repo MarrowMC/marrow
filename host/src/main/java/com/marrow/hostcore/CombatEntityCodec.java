@@ -140,6 +140,10 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_CHAT_MESSAGE_TEXT = 543;
     /** Server-only, mutating: stage, commit, or roll back a {@code .ChatMessage} JSON component override (1 + len B -> 1 B bool). */
     public static final int SYNC_OP_CHAT_MESSAGE_SET = 544;
+    /** Server-only, mutating: release a loaded {@code Villager}'s 4 POI claims and erase their memories (8 B -> 1 B bool). */
+    public static final int SYNC_OP_VILLAGER_RELEASE_POIS = 545;
+    /** Exact request byte length for {@link #SYNC_OP_VILLAGER_RELEASE_POIS} ({@code entity: u64} LE). */
+    public static final int VILLAGER_RELEASE_POIS_REQ_BYTES = 8;
     /** Maximum UTF-8 byte length of the active {@code .ChatMessage} signed text. */
     public static final int CHAT_MESSAGE_TEXT_MAX_BYTES = 1_024;
     /** Fixed reply header byte length for {@link #SYNC_OP_CHAT_MESSAGE_TEXT} ({@code total_len: i32} LE). */

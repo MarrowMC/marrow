@@ -40,11 +40,13 @@ public final class Mc264PillarPPr4Test {
         testTradePricesContract();
         testVillagerOffersContract();
         testAnimalBreedContract();
+        testVillagerReleasePoisContract();
         if (hasRuntimeCp()) {
             EntityNavBootstrapChecks.run();
             TradePricesBootstrapChecks.run();
             VillagerOffersBootstrapChecks.run();
             AnimalBreedBootstrapChecks.run();
+            VillagerReleasePoisBootstrapChecks.run();
         }
         testFireworkBurstGuardsAndBudgets();
         if (hasBootstrapRuntimeDeps()) {
@@ -1436,6 +1438,113 @@ public final class Mc264PillarPPr4Test {
                     });
                 }
             }
+        }
+    }
+
+    private static void testVillagerReleasePoisContract() {
+        checkEq(545, CombatEntityCodec.SYNC_OP_VILLAGER_RELEASE_POIS, "i1598: 545");
+        check(CombatEntityCodec.isCombatEntitySyncOp(545), "i1598: in range");
+        checkEq(8, CombatEntityCodec.VILLAGER_RELEASE_POIS_REQ_BYTES, "i1598: req bytes");
+        int op = CombatEntityCodec.SYNC_OP_VILLAGER_RELEASE_POIS;
+        byte[] in = new byte[8];
+        byte[] out = new byte[1];
+        PlayerOpsCodec.putLe64(in, 0, 42L);
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, null, 8, out, 1), "i1598: null in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, in, 7, out, 1), "i1598: short in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, in, 9, out, 1), "i1598: long in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, in, 8, out, 0), "i1598: short out");
+        checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, op, in, 8, out, 1), "i1598: null srv");
+        checkEq(0, out[0], "i1598: null srv false");
+        check(!Mc264VillagerPoi.applyVillagerReleasePois(null), "i1598: apply null false");
+        try (var is = Mc264PillarPPr4Test.class.getResourceAsStream("/com/marrow/mc264/Mc264VillagerPoi.class")) {
+            check(is != null, "i1598: class present");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            int audited = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if ((!"syncVillagerReleasePois".equals(mn) && !"applyVillagerReleasePois".equals(mn)) || mm.code().isEmpty()) continue;
+                audited++;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1598: no reflect in " + mn);
+                        check(!owner.startsWith("java/lang/invoke/"), "i1598: no invoke in " + mn);
+                        check(!owner.startsWith("net/minecraft/client/"), "i1598: no client in " + mn);
+                    }
+                }
+            }
+            checkEq(2, audited, "i1598: audited 2 methods");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("i1598: read classfile failed", ex);
+        }
+    }
+
+    /** Lazy full-runtime check verifying all 4 POI memories are released and erased on a 26.4.1 Villager. */
+    private static final class VillagerReleasePoisBootstrapChecks {
+        static void run() {
+            try { runChecked(); } catch (Exception ex) { throw new AssertionError("i1598: bootstrap failed", ex); }
+        }
+        private static void runChecked() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+            var listDesc = java.lang.constant.ClassDesc.of("java.util.List");
+            var mmtDesc = java.lang.constant.ClassDesc.of("net.minecraft.world.entity.ai.memory.MemoryModuleType");
+            var brainDesc = java.lang.constant.ClassDesc.of("net.minecraft.world.entity.ai.Brain");
+            var vDesc = java.lang.constant.ClassDesc.of("com.marrow.mc264.I1598SpyVillager");
+            var bDesc = java.lang.constant.ClassDesc.of("com.marrow.mc264.I1598SpyBrain");
+            var mtdAdd = java.lang.constant.MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)Z");
+            byte[] bBytes = java.lang.classfile.ClassFile.of().build(bDesc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(brainDesc);
+                cb.withField("erased", listDesc, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("eraseMemory",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/ai/memory/MemoryModuleType;)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(bDesc, "erased", listDesc).aload(1)
+                        .invokeinterface(listDesc, "add", mtdAdd).pop().return_());
+            });
+            byte[] vBytes = java.lang.classfile.ClassFile.of().build(vDesc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(java.lang.constant.ClassDesc.of("net.minecraft.world.entity.npc.villager.Villager"));
+                cb.withField("released", listDesc, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withField("spyBrain", brainDesc, java.lang.classfile.ClassFile.ACC_PUBLIC);
+                cb.withMethodBody("releasePoi",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/ai/memory/MemoryModuleType;)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(vDesc, "released", listDesc).aload(1)
+                        .invokeinterface(listDesc, "add", mtdAdd).pop().return_());
+                cb.withMethodBody("getBrain",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/world/entity/ai/Brain;"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    c -> c.aload(0).getfield(vDesc, "spyBrain", brainDesc).areturn());
+            });
+            var lookup = java.lang.invoke.MethodHandles.lookup();
+            Class<?> bCls = lookup.defineClass(bBytes);
+            Class<?> vCls = lookup.defineClass(vBytes);
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            var uf = uc.getDeclaredField("theUnsafe"); uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = uc.getMethod("allocateInstance", Class.class);
+            var brain = alloc.invoke(unsafe, bCls);
+            var vill = (net.minecraft.world.entity.npc.villager.Villager) alloc.invoke(unsafe, vCls);
+            var released = new java.util.ArrayList<>();
+            var erased = new java.util.ArrayList<>();
+            bCls.getField("erased").set(brain, erased);
+            vCls.getField("released").set(vill, released);
+            vCls.getField("spyBrain").set(vill, brain);
+            check(mmtDesc != null, "i1598/bs: mmtDesc");
+            var expected = java.util.List.of(
+                net.minecraft.world.entity.ai.memory.MemoryModuleType.HOME,
+                net.minecraft.world.entity.ai.memory.MemoryModuleType.JOB_SITE,
+                net.minecraft.world.entity.ai.memory.MemoryModuleType.POTENTIAL_JOB_SITE,
+                net.minecraft.world.entity.ai.memory.MemoryModuleType.MEETING_POINT);
+            check(Mc264VillagerPoi.applyVillagerReleasePois(vill), "i1598/bs: apply ok");
+            check(released.equals(expected), "i1598/bs: released all 4 POIs");
+            check(erased.equals(expected), "i1598/bs: erased all 4 memories");
+            var rf = net.minecraft.world.entity.Entity.class.getDeclaredField("removalReason");
+            rf.setAccessible(true);
+            rf.set(vill, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            check(!Mc264VillagerPoi.applyVillagerReleasePois(vill), "i1598/bs: removed rejected");
         }
     }
 

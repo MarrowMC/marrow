@@ -8049,6 +8049,15 @@ pub shareable service WorldWrite {
     /// open, the host immediately calls `updateSellItem()` and `sendMerchantOffers(...)` so the
     /// open screen updates at once. Server-only (`SVC_ERR_DENIED` on client / `remote_session`).
     fn villager_set_offers(entity: ai.EntityId, snbt: str) -> bool
+    /// Releases a loaded, non-removed `Villager`'s claimed `HOME` (bed), `JOB_SITE` (workstation),
+    /// `POTENTIAL_JOB_SITE`, and `MEETING_POINT` (bell) POIs via `Villager.releasePoi` and erases
+    /// all four memories from its `Brain` (matching `Villager.releaseAllPois()`).
+    ///
+    /// Call this before `entity_despawn` when picking up or removing a villager so other villagers
+    /// can claim those blocks right away. Returns `false` for a null, missing, removed, unloaded,
+    /// or non-`Villager` entity, while the server is stopping, or when timeline simulation
+    /// suppresses mutations. Server-only (`SVC_ERR_DENIED` on client / `remote_session`).
+    fn villager_release_pois(entity: ai.EntityId) -> bool
     /// Sets the size (`1..=127`) of a live `AbstractCubeMob` (vanilla slime/magma cube or `ENT_BASE_SLIME`),
     /// optionally resetting health to the new size's max health. Server-only.
     fn entity_set_size(entity: ai.EntityId, size: i32, reset_health: bool) -> bool

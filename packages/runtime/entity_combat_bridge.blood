@@ -62,6 +62,8 @@ pub const SYNC_OP_TRADE_SET_PRICE_DIFF: u32 = 533u32
 pub const SYNC_OP_VILLAGER_ROLL_OFFERS: u32 = 537u32
 /// Host sync opcode: synchronously replace an `AbstractVillager`'s offers from bounded SNBT (`WorldWrite.villager_set_offers`, mutating, server-only).
 pub const SYNC_OP_VILLAGER_SET_OFFERS: u32 = 538u32
+/// Host sync opcode: release a loaded villager's 4 POI claims and erase their memories (`WorldWrite.villager_release_pois`, mutating, server-only).
+pub const SYNC_OP_VILLAGER_RELEASE_POIS: u32 = 545u32
 
 /// Runtime implementation of server-only, read-only `WorldRead.trade_price_offers` (`SYNC_OP_TRADE_PRICE_OFFERS = 532`).
 pub fn rtw_trade_price_offers(
@@ -213,6 +215,21 @@ pub fn rtw_villager_set_offers(
     let i: u64 = 0u64
     while i < sb.len() { rm[12u64 + i] = sb[i]; i += 1u64 }
     rt_host_sync_call_mut(b, SYNC_OP_VILLAGER_SET_OFFERS, rv.view_of(), mut resp) == 1i32 && resp[0u64] == 1u8
+}
+
+/// Runtime implementation of server-only, mutating `WorldWrite.villager_release_pois` (`SYNC_OP_VILLAGER_RELEASE_POIS = 545`).
+pub fn rtw_villager_release_pois(mut b: HostBridge, entity: ai.EntityId) -> bool needs { sys.SysC } {
+    if rt_entity_nav_denied(b) || b.sim_cmd_mode != SIM_CMD_LIVE || ai.EntityId.is_null(entity) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        return marrow.sim_villager_release_pois_locked(mut b.sim, entity)
+    }
+    let req: [u8; 8] = [0u8; 8]
+    wire.put_u64_le(mut req, 0u64, entity.bits)
+    let resp: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, SYNC_OP_VILLAGER_RELEASE_POIS, req, mut resp) == 1i32 && resp[0u64] == 1u8
 }
 /// Synchronous host upcall opcode: read an entity's live owner ID (read-only, server and client).
 pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
@@ -1570,6 +1587,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_TRADE_SET_PRICE_DIFF
         || op == marrow.OP_WW_VILLAGER_ROLL_OFFERS
         || op == marrow.OP_WW_VILLAGER_SET_OFFERS
+        || op == marrow.OP_WW_VILLAGER_RELEASE_POIS
         || op == marrow.OP_WW_FIREWORK_BURST
         || op == marrow.OP_WW_LOOT_ENTITIES
         || op == marrow.OP_WW_ANVIL_ADJUST
@@ -2200,6 +2218,21 @@ priv fn rt_dispatch_ww_entity_combat(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_villager_set_offers(mut b_sl[0u64], eid, snbt)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_VILLAGER_RELEASE_POIS {
+        if in_bytes.len() != marrow.VILLAGER_RELEASE_POIS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_entity_nav_denied(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let ok: bool = rtw_villager_release_pois(mut b_sl[0u64], eid)
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }
