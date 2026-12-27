@@ -1566,7 +1566,7 @@ const KEYBIND_KEY_TYPES = new Set(["Keyboard", "Mouse"]);
 const KEYBIND_CONTEXTS = new Set(["InGame", "Gui", "Universal", "Any"]);
 const KEYBIND_MODS = new Set(["Shift", "Ctrl", "Alt", "Super"]);
 
-function isValidKeybindPart(s: string, maxLen: number, allowSlash: boolean): boolean {
+function isValidKeybindPart(s: string, maxLen: number, allowSlash: boolean, allowUpper = false): boolean {
   if (s.length === 0 || s.length > maxLen) return false;
   let prevSep = true;
   for (let i = 0; i < s.length; i++) {
@@ -1576,6 +1576,7 @@ function isValidKeybindPart(s: string, maxLen: number, allowSlash: boolean): boo
       prevSep = true;
     } else if (
       (c >= 0x61 && c <= 0x7a) ||
+      (allowUpper && c >= 0x41 && c <= 0x5a) ||
       (c >= 0x30 && c <= 0x39) ||
       c === 0x5f ||
       c === 0x2d
@@ -1596,7 +1597,7 @@ function isValidKeybindId(id: string): boolean {
   const path = id.slice(colon + 1);
   if (!isValidKeybindPart(ns, KEYBIND_MAX_NS_BYTES, false)) return false;
   if (ns === "minecraft" || ns === "marrow") return false;
-  return isValidKeybindPart(path, KEYBIND_MAX_PATH_BYTES, true);
+  return isValidKeybindPart(path, KEYBIND_MAX_PATH_BYTES, true, true);
 }
 
 function isValidKeybindCategory(category: string): boolean {
@@ -1770,7 +1771,7 @@ function parseKeybindsList(cur: Cursor): number {
     }
     if (!isValidKeybindId(kbId)) {
       throw new ParseError(
-        `invalid Keybind id '${kbId}' at line ${cLine} (expected lowercase <ns>:<path>, ns 1..=64 and not minecraft/marrow, path 1..=128)`,
+        `invalid Keybind id '${kbId}' at line ${cLine} (expected <ns>:<path>, lowercase ns 1..=64 and not minecraft/marrow, path 1..=128 [a-zA-Z0-9_./-])`,
         cLine
       );
     }

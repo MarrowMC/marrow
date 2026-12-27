@@ -4398,6 +4398,11 @@ priv fn kb_validators_zero_alloc_probe() -> u32 {
         k += 1u32
     }
     if !is_valid_keybind_id("jade:show_overlay") { return 0u32 }
+    if !is_valid_keybind_id("jei:maxTransferRecipeGui") { return 0u32 }
+    if !is_valid_keybind_id("jei:showRecipe2") { return 0u32 }
+    if is_valid_keybind_id("Jei:show") { return 0u32 }
+    if is_valid_keybind_id("jei:a..b") { return 0u32 }
+    if is_valid_keybind_id("jei:a//b") { return 0u32 }
     if is_valid_keybind_id("minecraft:jump") { return 0u32 }
     if is_valid_keybind_id("marrow:debug") { return 0u32 }
     if !is_valid_keybind_category("key.category.jade.jade") { return 0u32 }
@@ -4571,7 +4576,8 @@ test "manifest keybinds parse, clone, format round-trip, and enforce strict boun
         "Mod { id: \"x\", version: \"1.0.0\", keybinds: [Keybind { id: \"x:\", category: \"misc\" }] }",
         "Mod { id: \"x\", version: \"1.0.0\", keybinds: [Keybind { id: \"x:a:b\", category: \"misc\" }] }",
         "Mod { id: \"x\", version: \"1.0.0\", keybinds: [Keybind { id: \"X:a\", category: \"misc\" }] }",
-        "Mod { id: \"x\", version: \"1.0.0\", keybinds: [Keybind { id: \"x:A\", category: \"misc\" }] }",
+        "Mod { id: \"jei\", version: \"1.0.0\", keybinds: [Keybind { id: \"Jei:show\", category: \"misc\" }] }",
+        "Mod { id: \"jei\", version: \"1.0.0\", keybinds: [Keybind { id: \"jei:a..b\", category: \"misc\" }] }",
         "Mod { id: \"x\", version: \"1.0.0\", keybinds: [Keybind { id: \"x/y:a\", category: \"misc\" }] }",
         "Mod { id: \"x\", version: \"1.0.0\", keybinds: [Keybind { id: \"x:../a\", category: \"misc\" }] }",
         "Mod { id: \"x\", version: \"1.0.0\", keybinds: [Keybind { id: \"x:a//b\", category: \"misc\" }] }",

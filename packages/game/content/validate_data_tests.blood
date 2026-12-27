@@ -1370,3 +1370,43 @@ test "validate_data_only_mcnt_mbtc_tool_changes" {
         assert validate_data_only_mcnt_with_deps(rb.view_of(), owned, deps, true, true) is .Err { .. }
     }
 }
+
+test "validate_data_only_mcnt_allows_uppercase_in_keybind_path_only" {
+    let kd: KeybindDef = KeybindDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        category_off: 0u32, category_len: 0u32,
+        default_key: 82u16, mod_mask: 0u16,
+        context: KEYCTX_GUI, key_type: KEYTYPE_KEYBOARD,
+    }
+    let ok_b: ContentPackBuilder = ContentPackBuilder.new()
+    ok_b.add_keybind("jei", "maxTransferRecipeGui", "key.category.jei.overlays", kd)
+    ok_b.add_keybind("jei", "showRecipe2", "key.category.jei.overlays", kd)
+    let ok_raw: Vec<u8> = ContentPackBuilder.finish(move ok_b)
+    let .Ok { value: canon } = validate_data_only_mcnt(ok_raw.view_of(), ["jei"], true, true) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(canon.view_of(), ok_raw.view_of())
+
+    // Uppercase namespace is still rejected for TBL_KEYBIND.
+    let bad_ns: ContentPackBuilder = ContentPackBuilder.new()
+    bad_ns.add_keybind("Jei", "show", "misc", kd)
+    vdt_expect_err(ContentPackBuilder.finish(move bad_ns).view_of(), ["jei"], true, "invalid keybind identifier syntax")
+
+    // Consecutive dots, slashes, whitespace, and control chars are rejected in TBL_KEYBIND path.
+    for bad_p in ["a..b", "a//b", "/Show", "Show/", ".Show", "Show.", "show Recipe", "show\tRecipe"] {
+        let bp: ContentPackBuilder = ContentPackBuilder.new()
+        bp.add_keybind("jei", bad_p, "misc", kd)
+        vdt_expect_err(ContentPackBuilder.finish(move bp).view_of(), ["jei"], true, "invalid keybind identifier syntax")
+    }
+
+    // Uppercase keybind category is still rejected (26.4.1 KeyMapping.Category uses Identifier).
+    let bad_cat: ContentPackBuilder = ContentPackBuilder.new()
+    bad_cat.add_keybind("jei", "showRecipe", "key.category.jei.Overlays", kd)
+    vdt_expect_err(ContentPackBuilder.finish(move bad_cat).view_of(), ["jei"], true, "invalid keybind category syntax")
+
+    // All other MCNT tables (e.g. TBL_ITEM) remain strictly lowercase.
+    let bad_item: ContentPackBuilder = ContentPackBuilder.new()
+    bad_item.add_item("jei", "ShowItem", vdt_item(0u8))
+    vdt_expect_err(ContentPackBuilder.finish(move bad_item).view_of(), ["jei"], true, "invalid resource identifier syntax")
+}

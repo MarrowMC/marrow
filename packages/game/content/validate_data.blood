@@ -340,7 +340,7 @@ pub fn is_safe_mcnt_text(s: [u8], max_bytes: u64) -> bool {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn vd_kb_part_ok(raw: [u8], max_len: u64, allow_slash: bool) -> bool {
+priv fn vd_kb_part_ok(raw: [u8], max_len: u64, allow_slash: bool, allow_upper: bool) -> bool {
     let n: u64 = raw.len()
     if n == 0u64 || n > max_len {
         return false
@@ -354,7 +354,7 @@ priv fn vd_kb_part_ok(raw: [u8], max_len: u64, allow_slash: bool) -> bool {
                 return false
             }
             prev_sep = true
-        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+        } else if (c >= 'a' && c <= 'z') || (allow_upper && c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
             prev_sep = false
         } else {
             return false
@@ -380,21 +380,21 @@ priv fn vd_is_valid_kb_category(cat: [u8]) -> bool {
         let i: u64 = 0u64
         while i < rest.len() {
             if rest[i] == '.' {
-                return vd_kb_part_ok(rest[0u64..i], VD_MAX_NS_BYTES, false)
-                    && vd_kb_part_ok(rest[(i + 1u64)..rest.len()], VD_MAX_KB_CAT_BYTES, true)
+                return vd_kb_part_ok(rest[0u64..i], VD_MAX_NS_BYTES, false, false)
+                    && vd_kb_part_ok(rest[(i + 1u64)..rest.len()], VD_MAX_KB_CAT_BYTES, true, false)
             }
             i += 1u64
         }
-        return vd_kb_part_ok(rest, VD_MAX_KB_CAT_BYTES, true)
+        return vd_kb_part_ok(rest, VD_MAX_KB_CAT_BYTES, true, false)
     }
     if vd_starts_with(cat, "key.categories.") {
-        return vd_kb_part_ok(cat[15u64..n], VD_MAX_KB_CAT_BYTES, true)
+        return vd_kb_part_ok(cat[15u64..n], VD_MAX_KB_CAT_BYTES, true, false)
     }
     if vd_find_colon(cat) is .Some(colon) {
-        return vd_kb_part_ok(cat[0u64..colon], VD_MAX_NS_BYTES, false)
-            && vd_kb_part_ok(cat[(colon + 1u64)..n], VD_MAX_KB_CAT_BYTES, true)
+        return vd_kb_part_ok(cat[0u64..colon], VD_MAX_NS_BYTES, false, false)
+            && vd_kb_part_ok(cat[(colon + 1u64)..n], VD_MAX_KB_CAT_BYTES, true, false)
     }
-    vd_kb_part_ok(cat, VD_MAX_KB_CAT_BYTES, true)
+    vd_kb_part_ok(cat, VD_MAX_KB_CAT_BYTES, true, false)
 }
 
 @budget(max_heap_allocs: 0)
@@ -781,9 +781,45 @@ priv fn vd_check_defined_id(
     mut expanded: u64,
     label: str,
 ) -> Result<bool, str> {
-    let s: [u8] = match vd_check_req_ref_id(raw, view, off, len, mut expanded, label) {
-        .Ok { value } => value,
-        .Err { error } => return .Err(move error),
+    vd_check_defined_id_inner(raw, view, declared_hash, off, len, owned, check_ownership, allow_vanilla_tab, false, mut expanded, label)
+}
+
+priv fn vd_check_defined_id_inner(
+    raw: [u8],
+    view: ContentPackView,
+    declared_hash: u64,
+    off: u32,
+    len: u32,
+    owned: [str],
+    check_ownership: bool,
+    allow_vanilla_tab: bool,
+    is_keybind: bool,
+    mut expanded: u64,
+    label: str,
+) -> Result<bool, str> {
+    let s: [u8] = if is_keybind {
+        if len == 0u32 {
+            return .Err("${label}: required resource identifier is empty")
+        }
+        let ks: [u8] = match vd_check_opt_span(raw, view, off, len, VD_MAX_ID_BYTES, mut expanded, label) {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        let .Some(kc) = vd_find_colon(ks) else {
+            return .Err("${label}: invalid keybind identifier syntax")
+        }
+        if !is_strict_resource_namespace(ks[0u64..kc])
+            || !vd_kb_part_ok(ks[0u64..kc], VD_MAX_NS_BYTES, false, false)
+            || !vd_kb_part_ok(ks[(kc + 1u64)..ks.len()], VD_MAX_KB_PATH_BYTES, true, true)
+        {
+            return .Err("${label}: invalid keybind identifier syntax")
+        }
+        ks
+    } else {
+        match vd_check_req_ref_id(raw, view, off, len, mut expanded, label) {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
     }
     let .Some(colon) = vd_find_colon(s) else {
         return .Err("${label}: invalid resource identifier")
@@ -1284,8 +1320,8 @@ priv fn vd_check_core_tables(
                 }
             }
             prev_h = h
-            let is_vanilla_tab: bool = match vd_check_defined_id(
-                raw, view, h, noff, nlen, owned, check_ownership, t == TBL_CREATIVE_TAB, mut expanded, label,
+            let is_vanilla_tab: bool = match vd_check_defined_id_inner(
+                raw, view, h, noff, nlen, owned, check_ownership, t == TBL_CREATIVE_TAB, t == TBL_KEYBIND, mut expanded, label,
             ) {
                 .Ok { value } => value,
                 .Err { error } => return .Err(move error),
@@ -1461,8 +1497,8 @@ priv fn vd_check_core_tables(
                 let .Some(colon) = vd_find_colon(id_b) else {
                     return .Err("${label}: invalid keybind id")
                 }
-                if !vd_kb_part_ok(id_b[0u64..colon], VD_MAX_NS_BYTES, false)
-                    || !vd_kb_part_ok(id_b[(colon + 1u64)..id_b.len()], VD_MAX_KB_PATH_BYTES, true)
+                if !vd_kb_part_ok(id_b[0u64..colon], VD_MAX_NS_BYTES, false, false)
+                    || !vd_kb_part_ok(id_b[(colon + 1u64)..id_b.len()], VD_MAX_KB_PATH_BYTES, true, true)
                 {
                     return .Err("${label}: invalid keybind id syntax or length")
                 }

@@ -168,7 +168,7 @@ priv fn kb_find_byte(raw: [u8], needle: u8) -> Option<u64> {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn kb_is_valid_part(raw: [u8], max_len: u64, allow_slash: bool) -> bool {
+priv fn kb_is_valid_part(raw: [u8], max_len: u64, allow_slash: bool, allow_upper: bool) -> bool {
     let n: u64 = raw.len()
     if n == 0u64 || n > max_len {
         return false
@@ -182,7 +182,7 @@ priv fn kb_is_valid_part(raw: [u8], max_len: u64, allow_slash: bool) -> bool {
                 return false
             }
             prev_sep = true
-        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+        } else if (c >= 'a' && c <= 'z') || (allow_upper && c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
             prev_sep = false
         } else {
             return false
@@ -198,10 +198,12 @@ pub fn is_reserved_keybind_namespace(ns: str) -> bool {
     ns == "minecraft" || ns == "marrow"
 }
 
-/// Returns `true` when `id` is a valid, non-reserved lowercase `<ns>:<path>` keybind identifier.
+/// Returns `true` when `id` is a valid, non-reserved `<ns>:<path>` keybind identifier.
 ///
-/// Requires `ns` in `1..=64` bytes (`[a-z0-9_.-]`, not `"minecraft"` or `"marrow"`) and `path` in
-/// `1..=128` bytes (`[a-z0-9_./-]`), with no leading, trailing, or consecutive `.` or `/` separators.
+/// Requires lowercase `ns` in `1..=64` bytes (`[a-z0-9_.-]`, not `"minecraft"` or `"marrow"`) and
+/// `path` in `1..=128` bytes (`[a-zA-Z0-9_./-]`), with no leading, trailing, or consecutive `.` or
+/// `/` separators. Uppercase ASCII is permitted in `path` because `KeyMapping` names are plain
+/// translation-key strings (such as `key.jei.showRecipe`), never `Identifier` registry entries.
 @budget(max_heap_allocs: 0)
 pub fn is_valid_keybind_id(id: str) -> bool {
     let raw: [u8] = id
@@ -213,13 +215,13 @@ pub fn is_valid_keybind_id(id: str) -> bool {
     }
     let ns: [u8] = raw[0u64..colon]
     let path: [u8] = raw[(colon + 1u64)..raw.len()]
-    if !kb_is_valid_part(ns, KEYBIND_MAX_NS_BYTES, false) {
+    if !kb_is_valid_part(ns, KEYBIND_MAX_NS_BYTES, false, false) {
         return false
     }
     if bytes_eq(ns, "minecraft") || bytes_eq(ns, "marrow") {
         return false
     }
-    kb_is_valid_part(path, KEYBIND_MAX_PATH_BYTES, true)
+    kb_is_valid_part(path, KEYBIND_MAX_PATH_BYTES, true, true)
 }
 
 /// Returns `true` when `category` is a valid lowercase `TBL_KEYBIND` category string (`1..=128` bytes).
@@ -239,21 +241,21 @@ pub fn is_valid_keybind_category(category: str) -> bool {
         if kb_find_byte(rest, '.') is .Some(dot) {
             let ns: [u8] = rest[0u64..dot]
             let path: [u8] = rest[(dot + 1u64)..rest.len()]
-            return kb_is_valid_part(ns, KEYBIND_MAX_NS_BYTES, false)
-                && kb_is_valid_part(path, KEYBIND_MAX_CATEGORY_BYTES, true)
+            return kb_is_valid_part(ns, KEYBIND_MAX_NS_BYTES, false, false)
+                && kb_is_valid_part(path, KEYBIND_MAX_CATEGORY_BYTES, true, false)
         }
-        return kb_is_valid_part(rest, KEYBIND_MAX_CATEGORY_BYTES, true)
+        return kb_is_valid_part(rest, KEYBIND_MAX_CATEGORY_BYTES, true, false)
     }
     if kb_starts_with(raw, "key.categories.") {
-        return kb_is_valid_part(raw[15u64..n], KEYBIND_MAX_CATEGORY_BYTES, true)
+        return kb_is_valid_part(raw[15u64..n], KEYBIND_MAX_CATEGORY_BYTES, true, false)
     }
     if kb_find_byte(raw, ':') is .Some(colon) {
         let ns: [u8] = raw[0u64..colon]
         let path: [u8] = raw[(colon + 1u64)..n]
-        return kb_is_valid_part(ns, KEYBIND_MAX_NS_BYTES, false)
-            && kb_is_valid_part(path, KEYBIND_MAX_CATEGORY_BYTES, true)
+        return kb_is_valid_part(ns, KEYBIND_MAX_NS_BYTES, false, false)
+            && kb_is_valid_part(path, KEYBIND_MAX_CATEGORY_BYTES, true, false)
     }
-    kb_is_valid_part(raw, KEYBIND_MAX_CATEGORY_BYTES, true)
+    kb_is_valid_part(raw, KEYBIND_MAX_CATEGORY_BYTES, true, false)
 }
 
 /// Returns `true` when `key` is `0` (unbound) or a GLFW keyboard keycode mapped by

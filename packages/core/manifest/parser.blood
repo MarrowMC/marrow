@@ -1019,7 +1019,7 @@ priv fn parse_keybinds_list(src: str, mut pos: u64, mut line: u32, collect: bool
             fail ManifestError.MissingField { line: cl }
         }
         if !is_valid_keybind_id(kb_id) {
-            if collect { detail = "invalid Keybind id '${kb_id}' at line ${cl} (expected lowercase <ns>:<path>, ns 1..=64 and not minecraft/marrow, path 1..=128)" }
+            if collect { detail = "invalid Keybind id '${kb_id}' at line ${cl} (expected <ns>:<path>, lowercase ns 1..=64 and not minecraft/marrow, path 1..=128 [a-zA-Z0-9_./-])" }
             fail ManifestError.Syntax { line: cl }
         }
         if !has_cat || kb_cat.len() == 0u64 {
