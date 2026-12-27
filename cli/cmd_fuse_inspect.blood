@@ -3989,9 +3989,13 @@ priv fn fuse_stage_flush_tags(mut st: FuseAssetStage, mut cb: pack.ClotBuilder, 
     while oi < order.len() {
         let (bidx, sidx) = order[oi]
         if buckets.get_view(bidx) is .Some(b) {
-            if datapack.parse_tag_path(b.path) is .Some((kind, tag_id)) {
-                if st.tc.add_json(kind, tag_id, b.sources[sidx].view_of(), mut st.warnings) {
-                    st.has_dp_tags = true
+            let src_raw: [u8] = b.sources[sidx].view_of()
+            // Skip config-gated tag sources in static MTAG; TagLoader evaluates them dynamically.
+            if !fuse_json_has_root_marrow_conditions(src_raw) {
+                if datapack.parse_tag_path(b.path) is .Some((kind, tag_id)) {
+                    if st.tc.add_json(kind, tag_id, src_raw, mut st.warnings) {
+                        st.has_dp_tags = true
+                    }
                 }
             }
         }
@@ -4018,22 +4022,94 @@ priv fn fuse_stage_flush_tags(mut st: FuseAssetStage, mut cb: pack.ClotBuilder, 
             } else if total_n >= 2u64 {
                 let files: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(total_n)
                 let paths: Vec<str> = Vec.with_capacity<str>(total_n)
+                let any_cond: bool = false
                 if b.base_c_tag is .Some(base_bytes) {
                     files.push(fuse_clone_slice(base_bytes.view_of()))
                     paths.push(b.path.clone())
                 }
                 let si: u64 = 0u64
                 while si < src_n {
-                    files.push(fuse_clone_slice(b.sources[si].view_of()))
+                    let sraw: [u8] = b.sources[si].view_of()
+                    if !any_cond && fuse_json_has_root_marrow_conditions(sraw) {
+                        any_cond = true
+                    }
+                    files.push(fuse_clone_slice(sraw))
                     paths.push(b.path.clone())
                     si += 1u64
                 }
-                let merged: Vec<u8> = importer.merge_tag_json(files.view_of(), paths.view_of(), mut item_warnings)
-                let _ = fuse_stage_emit_vfs_raw(mut st, mut cb, b.path, merged.view_of())
-                st.staged_tag_checks.push(StagedTagCheck {
-                    path: b.path.clone()
-                    raw: move merged
-                })
+                if !any_cond {
+                    let merged: Vec<u8> = importer.merge_tag_json(files.view_of(), paths.view_of(), mut item_warnings)
+                    let _ = fuse_stage_emit_vfs_raw(mut st, mut cb, b.path, merged.view_of())
+                    st.staged_tag_checks.push(StagedTagCheck {
+                        path: b.path.clone()
+                        raw: move merged
+                    })
+                } else {
+                    // Keep conditional tag files on separate marrow_layers/<k> layers in exact
+                    // ingestion order so marrow:conditions is neither dropped nor leaked onto
+                    // another mod's entries; coalesce adjacent unconditional sources.
+                    let segments: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+                    let pending_files: Vec<Vec<u8>> = Vec.new<Vec<u8>>()
+                    let pending_paths: Vec<str> = Vec.new<str>()
+                    let fi: u64 = 0u64
+                    while fi < files.len() {
+                        let fraw: [u8] = files[fi].view_of()
+                        if fuse_json_has_root_marrow_conditions(fraw) {
+                            if pending_files.len() == 1u64 {
+                                segments.push(fuse_clone_slice(pending_files[0u64].view_of()))
+                                pending_files.clear()
+                                pending_paths.clear()
+                            } else if pending_files.len() >= 2u64 {
+                                let m: Vec<u8> = importer.merge_tag_json(pending_files.view_of(), pending_paths.view_of(), mut item_warnings)
+                                segments.push(move m)
+                                pending_files.clear()
+                                pending_paths.clear()
+                            }
+                            let dup_prev: bool = segments.len() > 0u64
+                                && std.bytes.eq(segments[segments.len() - 1u64].view_of(), fraw)
+                            if !dup_prev {
+                                segments.push(fuse_clone_slice(fraw))
+                            }
+                        } else {
+                            pending_files.push(fuse_clone_slice(fraw))
+                            pending_paths.push(b.path.clone())
+                        }
+                        fi += 1u64
+                    }
+                    if pending_files.len() == 1u64 {
+                        segments.push(fuse_clone_slice(pending_files[0u64].view_of()))
+                    } else if pending_files.len() >= 2u64 {
+                        let m: Vec<u8> = importer.merge_tag_json(pending_files.view_of(), pending_paths.view_of(), mut item_warnings)
+                        segments.push(move m)
+                    }
+                    let h: u64 = std.hash.xxh64(b.path, 0u64)
+                    let emitted_extra: u32 = 0u32
+                    let gi: u64 = 0u64
+                    while gi < segments.len() {
+                        let seg_raw: [u8] = segments[gi].view_of()
+                        if gi == 0u64 {
+                            let _ = fuse_stage_emit_vfs_raw(mut st, mut cb, b.path, seg_raw)
+                            st.staged_tag_checks.push(StagedTagCheck {
+                                path: b.path.clone()
+                                raw: fuse_clone_slice(seg_raw)
+                            })
+                        } else if emitted_extra < FUSE_MAX_EXTRA_DATA_LAYERS {
+                            emitted_extra += 1u32
+                            let layer_path: str = "${FUSE_DATA_LAYER_PREFIX}${emitted_extra}/${b.path}"
+                            if fuse_stage_emit_vfs_raw(mut st, mut cb, layer_path, seg_raw) {
+                                st.data_layer_counts.insert(h, emitted_extra)
+                                st.staged_tag_checks.push(StagedTagCheck {
+                                    path: b.path.clone()
+                                    raw: fuse_clone_slice(seg_raw)
+                                })
+                            }
+                        } else {
+                            item_warnings.push("${b.path}: exceeded max stacked data layers (${FUSE_MAX_EXTRA_DATA_LAYERS}) for conditional tag; skipping remaining source")
+                            break
+                        }
+                        gi += 1u64
+                    }
+                }
             }
         }
         bi += 1u64
@@ -16332,5 +16408,94 @@ test "cli_fuse_merges_colliding_atlas_json_959" {
                 rblk,
                 "{\"sources\":[{\"resource\":\"gamma:block/head\",\"type\":\"minecraft:single\"},{\"border\":0,\"scale\":3,\"source\":\"minecraft:block/oak_log_top\",\"sprite\":\"alpha:block/oak_rings\",\"type\":\"marrow:concentric_rings\"},{\"prefix\":\"slots/\",\"source\":\"slots\",\"type\":\"minecraft:directory\"},{\"resource\":\"beta:block/extra\",\"type\":\"minecraft:single\"},{\"resource\":\"clot:block/from_clot\",\"type\":\"minecraft:single\"},{\"resource\":\"ext:block/from_dir\",\"type\":\"minecraft:single\"}]}",
             )
+    }
+}
+
+test "cli_fuse_stacks_conditional_tag_json_1247" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-fuse-cond-tag-1247-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let mods_dir: str = pjoin(base, "mods")
+        let alpha: str = pjoin(mods_dir, "alpha")
+        let beta: str = pjoin(mods_dir, "beta")
+        let gamma: str = pjoin(mods_dir, "gamma")
+
+        let t_alpha: str = "{\"values\":[\"minecraft:stone\"]}"
+        let t_beta: str = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"beta\",\"key\":\"extra\",\"value\":\"true\"}],\"replace\":true,\"values\":[\"minecraft:bedrock\"]}"
+        let t_gamma: str = "{\"values\":[\"minecraft:diorite\"]}"
+
+        assert fs_write_text(
+            pjoin(alpha, "marrow.blood"),
+            "Mod {\n    id: \"alpha\"\n    name: \"Alpha\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n",
+        )
+        assert fs_write_text(pjoin(alpha, "data/c/tags/item/stones.json"), t_alpha)
+        assert fs_write_text(pjoin(alpha, "data/alpha/tags/item/plain.json"), t_alpha)
+
+        assert fs_write_text(
+            pjoin(beta, "marrow.blood"),
+            "Mod {\n    id: \"beta\"\n    name: \"Beta\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n",
+        )
+        assert fs_write_text(pjoin(beta, "data/c/tags/item/stones.json"), t_beta)
+        assert fs_write_text(pjoin(beta, "data/alpha/tags/item/plain.json"), t_gamma)
+
+        assert fs_write_text(
+            pjoin(gamma, "marrow.blood"),
+            "Mod {\n    id: \"gamma\"\n    name: \"Gamma\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n",
+        )
+        assert fs_write_text(pjoin(gamma, "data/c/tags/item/stones.json"), t_gamma)
+
+        let run: FuseRunResult = fuse_mods_from_dir_with_outputs_tasks(
+            mods_dir, "", "26.4.1", false, false, fuse_extra_opts_empty(), Vec.new<str>(),
+        )
+        assert run.summary.err.len() == 0u64
+        let raw: [u8] = run.summary.image.view_of()
+        assert_vfs_hashes_strictly_sorted(raw)
+
+        // Conditional beta tag stays isolated on marrow_layers/1; alpha (plus seeded c:stones base)
+        // and gamma stay unconditional without leaking beta's minecraft:bedrock or condition.
+        assert pack.lookup_asset(raw, "data/c/tags/item/stones.json") is .Some(l0)
+            && !fuse_json_has_root_marrow_conditions(l0)
+            && fuse_bytes_contain_ascii(l0, "minecraft:stone")
+            && !fuse_bytes_contain_ascii(l0, "minecraft:bedrock")
+        assert pack.lookup_asset(raw, "marrow_layers/1/data/c/tags/item/stones.json") is .Some(l1)
+            && std.bytes.eq(l1, t_beta)
+        assert pack.lookup_asset(raw, "marrow_layers/2/data/c/tags/item/stones.json") is .Some(l2)
+            && std.bytes.eq(l2, t_gamma)
+        assert pack.lookup_asset(raw, "marrow_layers/3/data/c/tags/item/stones.json") is .None
+
+        // Unconditional colliding tags still merge into a single layer-0 file.
+        assert pack.lookup_asset(raw, "data/alpha/tags/item/plain.json") is .Some(pl)
+            && fuse_bytes_contain_ascii(pl, "minecraft:stone")
+            && fuse_bytes_contain_ascii(pl, "minecraft:diorite")
+        assert pack.lookup_asset(raw, "marrow_layers/1/data/alpha/tags/item/plain.json") is .None
+
+        // Re-fusing the produced .clot via --merge-clot preserves the conditional layer and coalesces
+        // adjacent unconditional delta + alpha into layer 0.
+        let fused_path: str = pjoin(base, "fused.clot")
+        assert fs_write_bytes(fused_path, raw)
+        let delta: str = pjoin(base, "delta")
+        assert fs_write_text(
+            pjoin(delta, "marrow.blood"),
+            "Mod {\n    id: \"delta\"\n    name: \"Delta\"\n    version: \"0.1.0\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n",
+        )
+        assert fs_write_text(pjoin(delta, "data/c/tags/item/stones.json"), "{\"values\":[\"minecraft:andesite\"]}")
+        let re_extra: FuseExtraOptions = fuse_extra_opts_empty()
+        re_extra.merge_clots.push(fused_path)
+        let re_run: FuseRunResult = fuse_mods_from_dir_with_outputs_tasks(
+            delta, "", "26.4.1", false, false, re_extra, Vec.new<str>(),
+        )
+        assert re_run.summary.err.len() == 0u64
+        let rraw: [u8] = re_run.summary.image.view_of()
+        assert pack.lookup_asset(rraw, "data/c/tags/item/stones.json") is .Some(rl0)
+            && !fuse_json_has_root_marrow_conditions(rl0)
+            && fuse_bytes_contain_ascii(rl0, "minecraft:andesite")
+            && fuse_bytes_contain_ascii(rl0, "minecraft:stone")
+            && !fuse_bytes_contain_ascii(rl0, "minecraft:bedrock")
+        assert pack.lookup_asset(rraw, "marrow_layers/1/data/c/tags/item/stones.json") is .Some(rl1)
+            && std.bytes.eq(rl1, t_beta)
+        assert pack.lookup_asset(rraw, "marrow_layers/2/data/c/tags/item/stones.json") is .Some(rl2)
+            && std.bytes.eq(rl2, t_gamma)
     }
 }

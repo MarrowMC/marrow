@@ -12,9 +12,12 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.NativeBackend;
+import com.marrow.hostcore.VersionPolicy;
 import com.marrow.hostcore.Xxh64;
+import com.mojang.datafixers.util.Either;
 import com.mojang.serialization.DataResult;
 import com.mojang.serialization.Decoder;
+import com.mojang.serialization.Dynamic;
 import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.JsonOps;
 import com.mojang.serialization.Lifecycle;
@@ -79,8 +82,13 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.stats.RecipeBookSettings;
 import net.minecraft.stats.ServerRecipeBook;
+import net.minecraft.server.packs.resources.Resource;
+import net.minecraft.tags.TagEntry;
+import net.minecraft.tags.TagFile;
 import net.minecraft.tags.TagKey;
 import net.minecraft.tags.TagLoader;
+import net.minecraft.world.level.storage.loot.LootTable;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParamSets;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.world.item.CreativeModeTab;
@@ -156,6 +164,7 @@ public final class Mc264PillarNPr1Test {
         testVanillaCatalogCreativeTabIsolationBytecode();
         testCustomRecipeUnboundTagGuardBytecode();
         testSyncComponentInternBlood();
+        testMcatNamespaceOwnersCodec();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             testShrinkPattern();
@@ -164,6 +173,95 @@ public final class Mc264PillarNPr1Test {
             System.out.println("[Mc264PillarNPr1Test] NOTE: skipped Bootstrap-dependent checks (compile-only CP)");
         }
         System.out.println("[Mc264PillarNPr1Test] PASS (" + checks + " checks)");
+    }
+
+    private static void putMcatStr(ByteBuffer bb, String s) {
+        byte[] b = s.getBytes(StandardCharsets.UTF_8);
+        bb.putInt(b.length);
+        bb.put(b);
+    }
+
+    private static byte[] buildTestMcatV1(String modId, List<String> namespaces, boolean withDummyParent) {
+        ByteBuffer inner = ByteBuffer.allocate(2048).order(ByteOrder.LITTLE_ENDIAN);
+        inner.putInt(VersionPolicy.FOURCC_MMET);
+        inner.putShort((short) 1);
+        inner.putShort((short) 0);
+        inner.putInt(1); // 1 record
+        inner.put(new byte[40]); // fixed 40-byte prefix
+        putMcatStr(inner, modId);
+        for (int i = 0; i < 10; i++) {
+            putMcatStr(inner, i == 0 ? "Name" : "");
+        }
+        // licenses, authors, provides
+        inner.putInt(0);
+        inner.putInt(0);
+        inner.putInt(0);
+        // namespaces
+        inner.putInt(namespaces.size());
+        for (String ns : namespaces) {
+            putMcatStr(inner, ns);
+        }
+        // deps, optional_deps, breaks, links
+        inner.putInt(0);
+        inner.putInt(0);
+        inner.putInt(0);
+        inner.putInt(0);
+        // credits: 1 role with 1 person
+        inner.putInt(1);
+        putMcatStr(inner, "Author");
+        inner.putInt(1);
+        putMcatStr(inner, "Dev");
+        putMcatStr(inner, "");
+        putMcatStr(inner, "");
+        // dummy_parent
+        if (withDummyParent) {
+            inner.put((byte) 1);
+            putMcatStr(inner, "suite");
+            putMcatStr(inner, "Suite");
+            putMcatStr(inner, "");
+            putMcatStr(inner, "");
+            inner.putInt(0);
+        } else {
+            inner.put((byte) 0);
+        }
+        int innerLen = inner.position();
+        ByteBuffer outer = ByteBuffer.allocate(16 + innerLen).order(ByteOrder.LITTLE_ENDIAN);
+        outer.putInt(VersionPolicy.FOURCC_MCAT);
+        outer.putShort((short) 1);
+        outer.putShort((short) 0);
+        outer.putInt(innerLen);
+        outer.put(inner.array(), 0, innerLen);
+        outer.putInt(0); // 0 provides_config_for pairs
+        return outer.array();
+    }
+
+    private static void testMcatNamespaceOwnersCodec() {
+        byte[] raw = buildTestMcatV1(
+            "alchemy-mod",
+            List.of("alchemy", "alchemy_extra", "minecraft", "c", "marrow", "forge", ".."),
+            true
+        );
+        Map<String, Set<String>> owners = Mc264PackSync.decodeMcatNamespaceOwners(raw, Set.of("alchemy-mod"));
+        checkEq(Set.of("alchemy-mod"), owners.get("alchemy"), "i1247: MCAT maps alchemy -> alchemy-mod");
+        checkEq(Set.of("alchemy-mod"), owners.get("alchemy_extra"), "i1247: MCAT maps alchemy_extra -> alchemy-mod");
+        check(!owners.containsKey("minecraft"), "i1247: MCAT ignores minecraft");
+        check(!owners.containsKey("c"), "i1247: MCAT ignores c");
+        check(!owners.containsKey("marrow"), "i1247: MCAT ignores marrow");
+        check(!owners.containsKey("forge"), "i1247: MCAT ignores forge");
+        check(!owners.containsKey(".."), "i1247: MCAT ignores ..");
+
+        // Disallowed/client-only mod not in allowedServerMods is ignored.
+        check(Mc264PackSync.decodeMcatNamespaceOwners(raw, Set.of("other")).isEmpty(),
+            "i1247: MCAT binds strictly to allowedServerMods");
+        // Truncated and trailing-byte payloads fail closed.
+        check(Mc264PackSync.decodeMcatNamespaceOwners(Arrays.copyOf(raw, raw.length - 1), Set.of("alchemy-mod")).isEmpty(),
+            "i1247: truncated MCAT fails closed");
+        check(Mc264PackSync.decodeMcatNamespaceOwners(Arrays.copyOf(raw, raw.length + 1), Set.of("alchemy-mod")).isEmpty(),
+            "i1247: trailing-byte MCAT fails closed");
+        byte[] noParent = buildTestMcatV1("alchemy-mod", List.of("alchemy"), false);
+        checkEq(Set.of("alchemy-mod"),
+            Mc264PackSync.decodeMcatNamespaceOwners(noParent, Set.of("alchemy-mod")).get("alchemy"),
+            "i1247: MCAT without dummy_parent decodes");
     }
 
     private static void testCodecAndMoveFlags() {
@@ -1190,6 +1288,11 @@ public final class Mc264PillarNPr1Test {
             // concurrent lookups, mod-namespaced items, frozenTags, and recipe_unlocked advancements.
             testMarrowRecipeConditionsLifecycle(regs);
 
+            // 6b. Issue #1247: standalone marrow:config across recipes, loot tables, advancements,
+            // and tags, /reload toggling, defaults, data/minecraft/ stack fallback, MCAT owner
+            // scoping, host-only/secret/client_config refusals, and malformed fail-closed warnings.
+            testMarrowConfigConditionsLifecycle(regs);
+
             // 7. Issue #958: Mc264VanillaCatalog integrated-server isolation, dedicated-server
             // parity, disconnect/registry-swap reset, and concurrent CreativeModeTabs rebuild +
             // in-place ObjectLinkedOpenCustomHashSet rehash stress test.
@@ -1938,10 +2041,10 @@ public final class Mc264PillarNPr1Test {
                         return DataResult.success(com.mojang.datafixers.util.Pair.of("ok", o.empty()));
                     }
                 };
-                ResourceKey<?> lootKey = ResourceKey.create(Registries.LOOT_TABLE, Identifier.parse("demo:any"));
-                checkEq("ok", MarrowRecipeConditions.parseRegistryElement(passthrough, ops1, callerObj, lootKey).getOrThrow(),
-                    "i945: non-RECIPE key passes through");
-                check(nonRecSawKey[0], "i945: non-RECIPE key keeps input untouched");
+                ResourceKey<?> predKey = ResourceKey.create(Registries.PREDICATE, Identifier.parse("demo:any"));
+                checkEq("ok", MarrowRecipeConditions.parseRegistryElement(passthrough, ops1, callerObj, predKey).getOrThrow(),
+                    "i945: unsupported registry key passes through");
+                check(nonRecSawKey[0], "i945: unsupported registry key keeps input untouched");
 
                 // Non-RegistryOps and RegistryOps missing minecraft:item fail closed.
                 check(MarrowRecipeConditions.parseRegistryElement(
@@ -2239,6 +2342,421 @@ public final class Mc264PillarNPr1Test {
                 deleteTree(layer1);
                 deleteTree(modPack1);
                 deleteTree(modPack2);
+            }
+        }
+
+        private static String cfgCond(String key, String rawValJson) {
+            return "[{\"type\":\"marrow:config\",\"key\":\"" + key + "\",\"value\":" + rawValJson + "}]";
+        }
+
+        private static String cfgShapeless(String condsJson, String resultId, int count) {
+            return "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":" + condsJson
+                + ",\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"" + resultId
+                + "\",\"count\":" + count + "}}";
+        }
+
+        private static String cfgLoot(String condsJson) {
+            return "{\"type\":\"minecraft:chest\",\"marrow:conditions\":" + condsJson
+                + ",\"pools\":[{\"rolls\":1,\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:stone\"}]}]}";
+        }
+
+        private static String cfgAdv(String condsJson) {
+            return "{\"marrow:conditions\":" + condsJson
+                + ",\"display\":{\"icon\":{\"id\":\"minecraft:stone\"},\"title\":\"Grave\",\"description\":\"Craft one\",\"background\":\"minecraft:gui/advancements/backgrounds/stone\"},"
+                + "\"criteria\":{\"imp\":{\"trigger\":\"minecraft:impossible\"}},"
+                + "\"rewards\":{\"experience\":5}}";
+        }
+
+        private static void writePackFile(Path packRoot, String rel, String content) throws Exception {
+            Path p = packRoot.resolve(rel);
+            Files.createDirectories(p.getParent());
+            Files.writeString(p, content, StandardCharsets.UTF_8);
+        }
+
+        private static int lootPoolCount(RegistryOps<JsonElement> ops, LootTable lt) {
+            JsonObject enc = LootTable.DIRECT_CODEC.encodeStart(ops, lt).getOrThrow().getAsJsonObject();
+            return enc.has("pools") ? enc.getAsJsonArray("pools").size() : 0;
+        }
+
+        private static List<String> loadStackedTagIds(
+            MultiPackResourceManager rm, Identifier fileId, Object loaderScope
+        ) throws Exception {
+            List<TagEntry> entries = new ArrayList<>();
+            for (Resource res : rm.getResourceStack(fileId)) {
+                try (var reader = res.openAsReader()) {
+                    JsonElement json = JsonParser.parseReader(reader);
+                    TagFile tf = MarrowRecipeConditions.parseTagFile(
+                        TagFile.CODEC, new Dynamic<>(JsonOps.INSTANCE, json), fileId, loaderScope
+                    ).getOrThrow();
+                    if (tf.replace()) {
+                        entries.clear();
+                    }
+                    entries.addAll(tf.entries());
+                }
+            }
+            List<String> out = new ArrayList<>(entries.size());
+            for (TagEntry te : entries) {
+                out.add(te.toString());
+            }
+            return out;
+        }
+
+        private static boolean diagContains(HostDiagRing diag, long sinceSeq, String needle) {
+            for (HostDiagRing.Entry e : diag.snapshotSince(sinceSeq)) {
+                if (e.message() != null && e.message().contains(needle)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static long latestDiagSeq(HostDiagRing diag) {
+            List<HostDiagRing.Entry> snap = diag.snapshot();
+            return snap.isEmpty() ? 0L : snap.get(snap.size() - 1).seq();
+        }
+
+        private static void testMarrowConfigConditionsLifecycle(RegistryAccess.Frozen regs) throws Exception {
+            Path serverDir = Files.createTempDirectory("marrow-i1247-srv-");
+            Path vanillaPack = Files.createTempDirectory("marrow-i1247-van-");
+            Path modPack = Files.createTempDirectory("marrow-i1247-mod-");
+            Path topPack = Files.createTempDirectory("marrow-i1247-top-");
+            try {
+                Path cfgDir = serverDir.resolve("config");
+                Files.createDirectories(cfgDir);
+                HostDiagRing diag = new HostDiagRing(256, 0L);
+
+                // Decode MCAT ownership for alchemy-mod -> alchemy, plus shared ambiguous namespace.
+                Map<String, Set<String>> nsOwners = new HashMap<>(
+                    Mc264PackSync.decodeMcatNamespaceOwners(
+                        buildTestMcatV1("alchemy-mod", List.of("alchemy"), false),
+                        Set.of("alchemy-mod")
+                    )
+                );
+                nsOwners.put("gravestones", Set.of("gravestones"));
+                nsOwners.put("six_stairs", Set.of("six_stairs"));
+                nsOwners.put("jei", Set.of("jei"));
+                nsOwners.put("shared_ns", Set.of("gravestones", "six_stairs"));
+
+                Mc264PackSync.ServerConfigOwnership ownership = new Mc264PackSync.ServerConfigOwnership(
+                    Set.of("gravestones", "six_stairs", "alchemy-mod", "jei"),
+                    nsOwners,
+                    Set.of("gravestones.hud_color")
+                );
+                MarrowRecipeConditions.setConfigContextForTest(
+                    new MarrowRecipeConditions.ConfigContext(serverDir, ownership, diag)
+                );
+
+                // 1. Missing .bcfg file: absent without default -> false; with default -> compared to default.
+                RegistryOps<JsonElement> opsMissing = RegistryOps.create(JsonOps.INSTANCE, regs);
+                String recNoDef = cfgShapeless(cfgCond("aesthetic_gravestones", "\"true\""), "minecraft:cobblestone", 1);
+                String recDefTrue = cfgShapeless(
+                    "[{\"type\":\"marrow:config\",\"key\":\"aesthetic_gravestones\",\"value\":\"true\",\"default\":\"true\"}]",
+                    "minecraft:cobblestone", 1);
+                String recDefFalse = cfgShapeless(
+                    "[{\"type\":\"marrow:config\",\"key\":\"aesthetic_gravestones\",\"value\":true,\"default\":false}]",
+                    "minecraft:cobblestone", 1);
+                String recWantFalseDefFalse = cfgShapeless(
+                    "[{\"type\":\"marrow:config\",\"key\":\"aesthetic_gravestones\",\"value\":false,\"default\":false}]",
+                    "minecraft:cobblestone", 1);
+                check(parseConditionalRecipe(opsMissing, "gravestones:no_def", recNoDef) instanceof MarrowCustomRecipe,
+                    "i1247: missing key without default is disabled");
+                check(parseConditionalRecipe(opsMissing, "gravestones:def_true", recDefTrue) instanceof ShapelessRecipe,
+                    "i1247: missing key with matching default is enabled");
+                check(parseConditionalRecipe(opsMissing, "gravestones:def_false", recDefFalse) instanceof MarrowCustomRecipe,
+                    "i1247: missing key with non-matching default is disabled");
+                check(parseConditionalRecipe(opsMissing, "gravestones:want_false", recWantFalseDefFalse) instanceof ShapelessRecipe,
+                    "i1247: missing key matching false default is enabled");
+
+                // 2. Write .bcfg files (including [section] dotted key, quoted string, bool, number, MCAT mod).
+                Path graveCfg = cfgDir.resolve("gravestones.bcfg");
+                Path stairsCfg = cfgDir.resolve("six_stairs.bcfg");
+                Path alchemyCfg = cfgDir.resolve("alchemy-mod.bcfg");
+                Files.writeString(graveCfg,
+                    "# Gravestones config\n"
+                    + "aesthetic_gravestones = true\n"
+                    + "mode = \"hard\"\n"
+                    + "hud_color = \"red\"\n"
+                    + "api_token = \"s3cr3t\"\n"
+                    + "[recipes]\n"
+                    + "tier = 2\n"
+                    + "tag_replace = true\n",
+                    StandardCharsets.UTF_8);
+                Files.writeString(stairsCfg, "enabled = true\ncount = 6\n", StandardCharsets.UTF_8);
+                Files.writeString(alchemyCfg, "brew = true\n", StandardCharsets.UTF_8);
+
+                // Prepare multi-pack ResourceManager: vanilla (4 stairs) + mod (6 stairs override + gated tag) + top.
+                writePackFile(vanillaPack, "data/minecraft/recipe/oak_stairs.json",
+                    "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:oak_planks\"],"
+                        + "\"result\":{\"id\":\"minecraft:oak_stairs\",\"count\":4}}");
+                writePackFile(modPack, "data/minecraft/recipe/oak_stairs.json",
+                    cfgShapeless(
+                        "[{\"type\":\"marrow:config\",\"mod\":\"six_stairs\",\"key\":\"enabled\",\"value\":true},"
+                            + "{\"type\":\"marrow:config\",\"mod\":\"six_stairs\",\"key\":\"count\",\"value\":6}]",
+                        "minecraft:oak_stairs", 6));
+                writePackFile(modPack, "data/gravestones/recipe/grave_a.json", recNoDef);
+                writePackFile(modPack, "data/gravestones/recipe/malformed.json",
+                    cfgShapeless("[{\"type\":\"marrow:config\",\"key\":\"aesthetic_gravestones\"}]", "minecraft:stone", 1));
+                writePackFile(vanillaPack, "data/minecraft/recipe/broken_override.json",
+                    "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:oak_planks\"],"
+                        + "\"result\":{\"id\":\"minecraft:stick\",\"count\":4}}");
+                writePackFile(modPack, "data/minecraft/recipe/broken_override.json",
+                    cfgShapeless(cfgCond("enabled", "true"), "minecraft:stick", 9)); // missing 'mod'
+
+                // Stacked tag: vanilla stone, mod conditional replace:true granite, top diorite.
+                writePackFile(vanillaPack, "data/c/tags/item/stones.json", "{\"values\":[\"minecraft:stone\"]}");
+                writePackFile(modPack, "data/c/tags/item/stones.json",
+                    "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"gravestones\",\"key\":\"recipes.tag_replace\",\"value\":\"true\"}],"
+                        + "\"replace\":true,\"values\":[\"minecraft:granite\"]}");
+                writePackFile(topPack, "data/c/tags/item/stones.json", "{\"values\":[\"minecraft:diorite\"]}");
+
+                // 3. Reload 1: enabled = true across recipe, loot_table, advancement, tag, MCAT, and vanilla override.
+                RegistryOps<JsonElement> ops1 = RegistryOps.create(JsonOps.INSTANCE, regs);
+                check(parseConditionalRecipe(ops1, "gravestones:r_str", recNoDef) instanceof ShapelessRecipe,
+                    "i1247: reload1 recipe string 'true' enabled");
+                check(parseConditionalRecipe(ops1, "gravestones:r_bool",
+                    cfgShapeless(cfgCond("aesthetic_gravestones", "true"), "minecraft:cobblestone", 1)) instanceof ShapelessRecipe,
+                    "i1247: reload1 recipe JSON bool true matches bcfg true");
+                check(parseConditionalRecipe(ops1, "gravestones:r_num",
+                    cfgShapeless(cfgCond("recipes.tier", "2"), "minecraft:cobblestone", 1)) instanceof ShapelessRecipe,
+                    "i1247: reload1 recipe dotted [section] key matches JSON number 2");
+                check(parseConditionalRecipe(ops1, "gravestones:r_quoted",
+                    cfgShapeless(cfgCond("mode", "\"hard\""), "minecraft:cobblestone", 1)) instanceof ShapelessRecipe,
+                    "i1247: reload1 recipe matches quoted bcfg string");
+                check(parseConditionalRecipe(ops1, "alchemy:brew",
+                    cfgShapeless(cfgCond("brew", "true"), "minecraft:glass_bottle", 1)) instanceof ShapelessRecipe,
+                    "i1247: MCAT namespace alchemy resolves to alchemy-mod.bcfg");
+
+                ResourceKey<LootTable> ltKeyA = ResourceKey.create(Registries.LOOT_TABLE, Identifier.parse("gravestones:blocks/a"));
+                ResourceKey<LootTable> ltKeyB = ResourceKey.create(Registries.LOOT_TABLE, Identifier.parse("gravestones:blocks/b"));
+                LootTable lt1 = MarrowRecipeConditions.parseRegistryElement(
+                    LootTable.DIRECT_CODEC, ops1, JsonParser.parseString(cfgLoot(cfgCond("aesthetic_gravestones", "true"))), ltKeyA
+                ).getOrThrow();
+                check(lt1.getParamSet() == LootContextParamSets.CHEST && lootPoolCount(ops1, lt1) == 1,
+                    "i1247: reload1 loot_table enabled with 1 pool");
+
+                ResourceKey<Advancement> advKeyA = ResourceKey.create(Registries.ADVANCEMENT, Identifier.parse("gravestones:a"));
+                ResourceKey<Advancement> advKeyB = ResourceKey.create(Registries.ADVANCEMENT, Identifier.parse("gravestones:b"));
+                Advancement adv1 = MarrowRecipeConditions.parseRegistryElement(
+                    Advancement.CODEC, ops1, JsonParser.parseString(cfgAdv(cfgCond("aesthetic_gravestones", "\"true\""))), advKeyA
+                ).getOrThrow();
+                check(adv1.display().isPresent() && adv1.rewards().experience() == 5
+                    && !MarrowRecipeConditions.isDisabledAdvancement(adv1),
+                    "i1247: reload1 advancement enabled with display and rewards");
+
+                List<PackResources> packList = List.of(
+                    new PathPackResources(new PackLocationInfo("vanilla", Component.literal("vanilla"), PackSource.BUILT_IN, Optional.empty()), vanillaPack),
+                    new PathPackResources(new PackLocationInfo("marrow:virtual", Component.literal("mod"), PackSource.BUILT_IN, Optional.empty()), modPack),
+                    new PathPackResources(new PackLocationInfo("top", Component.literal("top"), PackSource.WORLD, Optional.empty()), topPack)
+                );
+                Identifier stairsFile = Identifier.parse("minecraft:recipe/oak_stairs.json");
+                ResourceKey<Recipe<?>> stairsKey = recipeKey("minecraft:oak_stairs");
+                Identifier graveFile = Identifier.parse("gravestones:recipe/grave_a.json");
+                Identifier malFile = Identifier.parse("gravestones:recipe/malformed.json");
+                Identifier brokenOvFile = Identifier.parse("minecraft:recipe/broken_override.json");
+                Identifier stonesTagFile = Identifier.parse("c:tags/item/stones.json");
+
+                try (MultiPackResourceManager rm = new MultiPackResourceManager(PackType.SERVER_DATA, packList)) {
+                    Recipe<?> stairs1 = MarrowRecipeConditions.loadRegistryResource(
+                        Recipe.DIRECT_CODEC, ops1, stairsKey, rm.getResourceOrThrow(stairsFile), rm, stairsFile
+                    ).left().orElseThrow();
+                    check(stairs1 instanceof ShapelessRecipe sr && sr.assemble(CraftingInput.EMPTY).getCount() == 6,
+                        "i1247: reload1 minecraft:oak_stairs override produces 6");
+
+                    // Malformed override without 'mod' warns and falls back to vanilla (4 sticks), never crashes.
+                    long seqBefore = latestDiagSeq(diag);
+                    Either<Recipe<?>, Exception> brokenRes = MarrowRecipeConditions.loadRegistryResource(
+                        Recipe.DIRECT_CODEC, ops1, recipeKey("minecraft:broken_override"),
+                        rm.getResourceOrThrow(brokenOvFile), rm, brokenOvFile
+                    );
+                    check(brokenRes.left().isPresent()
+                        && brokenRes.left().get() instanceof ShapelessRecipe bsr
+                        && bsr.assemble(CraftingInput.EMPTY).getCount() == 4,
+                        "i1247: malformed minecraft override falls back to vanilla without crashing /reload");
+                    check(diagContains(diag, seqBefore, "requires 'mod'"),
+                        "i1247: malformed minecraft override logs warning");
+
+                    // Malformed standalone recipe warns and becomes disabled placeholder, never crashes /reload.
+                    long seqMal = latestDiagSeq(diag);
+                    Either<Recipe<?>, Exception> malRes = MarrowRecipeConditions.loadRegistryResource(
+                        Recipe.DIRECT_CODEC, ops1, recipeKey("gravestones:malformed"),
+                        rm.getResourceOrThrow(malFile), rm, malFile
+                    );
+                    check(malRes.left().isPresent() && malRes.left().get() instanceof MarrowCustomRecipe,
+                        "i1247: malformed standalone recipe returns disabled placeholder without error");
+                    check(diagContains(diag, seqMal, "'value'"),
+                        "i1247: malformed standalone recipe logs warning");
+
+                    // Tag when tag_replace=true: replace:true clears stone, keeps granite + diorite.
+                    checkEq(List.of("minecraft:granite", "minecraft:diorite"),
+                        loadStackedTagIds(rm, stonesTagFile, new Object()),
+                        "i1247: reload1 conditional tag enabled applies replace:true");
+
+                    // 4. Reload 2: toggle configs to false, use fresh RegistryOps (same as /reload).
+                    Files.writeString(graveCfg,
+                        "aesthetic_gravestones = false\n[recipes]\ntier = 1\ntag_replace = false\n",
+                        StandardCharsets.UTF_8);
+                    Files.writeString(stairsCfg, "enabled = false\ncount = 6\n", StandardCharsets.UTF_8);
+                    RegistryOps<JsonElement> ops2 = RegistryOps.create(JsonOps.INSTANCE, regs);
+
+                    Recipe<?> grave2 = MarrowRecipeConditions.loadRegistryResource(
+                        Recipe.DIRECT_CODEC, ops2, recipeKey("gravestones:grave_a"),
+                        rm.getResourceOrThrow(graveFile), rm, graveFile
+                    ).left().orElseThrow();
+                    check(grave2 instanceof MarrowCustomRecipe,
+                        "i1247: reload2 recipe toggled off becomes disabled");
+                    RecipeManager rman2 = new RecipeManager(withRecipes(regs, Map.of("gravestones:grave_a", grave2)));
+                    rman2.finalizeRecipeLoading(FeatureFlags.DEFAULT_FLAGS);
+                    checkEq(0, countDisplays(rman2, "gravestones:grave_a"),
+                        "i1247: reload2 disabled recipe hidden from RecipeManager");
+                    check(parseConditionalRecipe(ops2, "gravestones:def_true", recDefTrue) instanceof MarrowCustomRecipe,
+                        "i1247: explicit false overrides default true");
+                    check(parseConditionalRecipe(ops2, "gravestones:r_num",
+                        cfgShapeless(cfgCond("recipes.tier", "2"), "minecraft:cobblestone", 1)) instanceof MarrowCustomRecipe,
+                        "i1247: reload2 number mismatch disables recipe");
+
+                    // Disabled minecraft:oak_stairs override falls back to vanilla 4 stairs!
+                    Recipe<?> stairs2 = MarrowRecipeConditions.loadRegistryResource(
+                        Recipe.DIRECT_CODEC, ops2, stairsKey, rm.getResourceOrThrow(stairsFile), rm, stairsFile
+                    ).left().orElseThrow();
+                    check(stairs2 instanceof ShapelessRecipe sr2 && sr2.assemble(CraftingInput.EMPTY).getCount() == 4,
+                        "i1247: reload2 disabled minecraft:oak_stairs falls back to vanilla 4");
+
+                    // Two disabled loot tables register in one MappedRegistry without duplicate-value error.
+                    LootTable lt2a = MarrowRecipeConditions.parseRegistryElement(
+                        LootTable.DIRECT_CODEC, ops2, JsonParser.parseString(cfgLoot(cfgCond("aesthetic_gravestones", "true"))), ltKeyA
+                    ).getOrThrow();
+                    LootTable lt2b = MarrowRecipeConditions.parseRegistryElement(
+                        LootTable.DIRECT_CODEC, ops2, JsonParser.parseString(cfgLoot(cfgCond("aesthetic_gravestones", "true"))), ltKeyB
+                    ).getOrThrow();
+                    check(lt2a != lt2b && lt2a.getParamSet() == LootContextParamSets.EMPTY && lootPoolCount(ops2, lt2a) == 0,
+                        "i1247: reload2 disabled loot_tables are distinct empty instances");
+                    MappedRegistry<LootTable> ltReg = new MappedRegistry<>(Registries.LOOT_TABLE, Lifecycle.stable());
+                    ltReg.register(ltKeyA, lt2a, RegistrationInfo.BUILT_IN);
+                    ltReg.register(ltKeyB, lt2b, RegistrationInfo.BUILT_IN);
+                    ltReg.freeze();
+                    VanillaRegistries.validateLootData(
+                        HolderLookup.Provider.create(Stream.concat(regs.listRegistries(), Stream.of(ltReg))));
+
+                    // Two disabled advancements + child referencing disabled parent load cleanly in ServerAdvancementManager.
+                    Advancement adv2a = MarrowRecipeConditions.parseRegistryElement(
+                        Advancement.CODEC, ops2, JsonParser.parseString(cfgAdv(cfgCond("aesthetic_gravestones", "true"))), advKeyA
+                    ).getOrThrow();
+                    Advancement adv2b = MarrowRecipeConditions.parseRegistryElement(
+                        Advancement.CODEC, ops2, JsonParser.parseString(cfgAdv(cfgCond("aesthetic_gravestones", "true"))), advKeyB
+                    ).getOrThrow();
+                    check(adv2a != adv2b && MarrowRecipeConditions.isDisabledAdvancement(adv2a)
+                        && MarrowRecipeConditions.isDisabledAdvancement(adv2b),
+                        "i1247: reload2 disabled advancements are distinct hidden impossible instances");
+                    Advancement childAdv = Advancement.CODEC.parse(ops2, JsonParser.parseString(
+                        "{\"parent\":\"gravestones:a\",\"criteria\":{\"imp\":{\"trigger\":\"minecraft:impossible\"}}}"
+                    )).getOrThrow();
+                    MappedRegistry<Advancement> advReg = new MappedRegistry<>(Registries.ADVANCEMENT, Lifecycle.stable());
+                    advReg.register(advKeyA, adv2a, RegistrationInfo.BUILT_IN);
+                    advReg.register(advKeyB, adv2b, RegistrationInfo.BUILT_IN);
+                    advReg.register(ResourceKey.create(Registries.ADVANCEMENT, Identifier.parse("gravestones:child")),
+                        childAdv, RegistrationInfo.BUILT_IN);
+                    advReg.freeze();
+                    ServerAdvancementManager sam = new ServerAdvancementManager(
+                        HolderLookup.Provider.create(Stream.concat(regs.listRegistries(), Stream.of(advReg))));
+                    check(sam.tree().get(Identifier.parse("gravestones:child")) != null,
+                        "i1247: child of disabled advancement stays attached without error");
+
+                    // Tag when tag_replace=false: skipped (including replace:true), stone + diorite stay intact!
+                    checkEq(List.of("minecraft:stone", "minecraft:diorite"),
+                        loadStackedTagIds(rm, stonesTagFile, new Object()),
+                        "i1247: reload2 disabled conditional tag leaves other mods' entries intact");
+
+                    // Tag with marrow:tag_not_empty or malformed marrow:config fails closed with warning.
+                    long seqTag = latestDiagSeq(diag);
+                    TagFile badTne = MarrowRecipeConditions.parseTagFile(
+                        TagFile.CODEC,
+                        new Dynamic<>(JsonOps.INSTANCE, JsonParser.parseString(
+                            "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:ingots/tin\"}],"
+                                + "\"replace\":true,\"values\":[\"minecraft:bedrock\"]}")),
+                        Identifier.parse("gravestones:tags/item/bad.json"),
+                        new Object()
+                    ).getOrThrow();
+                    check(!badTne.replace() && badTne.entries().isEmpty(),
+                        "i1247: tag with marrow:tag_not_empty returns empty non-replacing TagFile");
+                    check(diagContains(diag, seqTag, "not supported on tag"),
+                        "i1247: tag with marrow:tag_not_empty logs warning");
+
+                    // 5. Reload 3: toggle back to true.
+                    Files.writeString(graveCfg, "aesthetic_gravestones = true\n", StandardCharsets.UTF_8);
+                    RegistryOps<JsonElement> ops3 = RegistryOps.create(JsonOps.INSTANCE, regs);
+                    check(parseConditionalRecipe(ops3, "gravestones:r_str", recNoDef) instanceof ShapelessRecipe,
+                        "i1247: reload3 toggles recipe back on");
+                }
+
+                // 6. Owner-mod scoping & security refusals (all fail closed with clear warnings).
+                RegistryOps<JsonElement> opsSec = RegistryOps.create(JsonOps.INSTANCE, regs);
+                String[][] refused = {
+                    // Cross-mod read from mod-owned namespace
+                    { "gravestones:x", "[{\"type\":\"marrow:config\",\"mod\":\"six_stairs\",\"key\":\"enabled\",\"value\":true}]" },
+                    // Unmounted / client-only mod
+                    { "client_only:x", cfgCond("flag", "true") },
+                    { "minecraft:x", "[{\"type\":\"marrow:config\",\"mod\":\"client_only\",\"key\":\"flag\",\"value\":true}]" },
+                    // Ambiguous shared MCAT namespace without mod
+                    { "shared_ns:x", cfgCond("aesthetic_gravestones", "true") },
+                    // Host-only, ephemeral, traversal, denied mod, secret, and client_config keys
+                    { "gravestones:x", cfgCond("marrow.ctl.dev_flags", "\"1\"") },
+                    { "gravestones:x", cfgCond("marrow.dev", "\"1\"") },
+                    { "gravestones:x", cfgCond("ui.vanilla_tags_mtag_hex", "\"1\"") },
+                    { "gravestones:x", cfgCond("game_dir", "\"1\"") },
+                    { "gravestones:x", cfgCond("world_dir", "\"1\"") },
+                    { "gravestones:x", cfgCond("clot_path", "\"1\"") },
+                    { "gravestones:x", cfgCond("__tmp", "\"1\"") },
+                    { "gravestones:x", cfgCond("../marrow", "\"1\"") },
+                    { "gravestones:x", cfgCond("a/b", "\"1\"") },
+                    { "jei:x", cfgCond("search", "\"1\"") },
+                    { "minecraft:x", "[{\"type\":\"marrow:config\",\"mod\":\"marrow\",\"key\":\"x\",\"value\":\"1\"}]" },
+                    { "minecraft:x", "[{\"type\":\"marrow:config\",\"mod\":\"ui\",\"key\":\"x\",\"value\":\"1\"}]" },
+                    { "minecraft:x", "[{\"type\":\"marrow:config\",\"mod\":\"con\",\"key\":\"x\",\"value\":\"1\"}]" },
+                    { "gravestones:x", cfgCond("hud_color", "\"red\"") },
+                    { "gravestones:x", cfgCond("api_token", "\"s3cr3t\"") },
+                    { "gravestones:x", cfgCond("db_password", "\"pw\"") },
+                    { "gravestones:x", cfgCond("webhook_url", "\"https://example.invalid\"") },
+                    // Malformed marrow:config shapes
+                    { "gravestones:x", "[{\"type\":\"marrow:config\",\"value\":\"true\"}]" },
+                    { "gravestones:x", "[{\"type\":\"marrow:config\",\"key\":\"a\"}]" },
+                    { "gravestones:x", "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":null}]" },
+                    { "gravestones:x", "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":[]}]" },
+                    { "gravestones:x", "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":{}}]" },
+                    { "gravestones:x", "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":\"1\",\"default\":null}]" },
+                    { "gravestones:x", "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":\"1\",\"unknown\":true}]" },
+                    { "gravestones:x", "[{\"type\":\"marrow:unknown_cond\",\"key\":\"a\",\"value\":\"1\"}]" }
+                };
+                for (String[] tc : refused) {
+                    long s = latestDiagSeq(diag);
+                    DataResult<Recipe<?>> dr = MarrowRecipeConditions.parseRegistryElement(
+                        Recipe.DIRECT_CODEC, opsSec,
+                        JsonParser.parseString(cfgShapeless(tc[1], "minecraft:stone", 1)),
+                        recipeKey(tc[0])
+                    );
+                    check(dr.isError(), "i1247: refuses " + tc[0] + " " + tc[1]);
+                    check(latestDiagSeq(diag) > s, "i1247: logs warning for " + tc[0] + " " + tc[1]);
+                }
+                // Ambiguous shared MCAT namespace succeeds when explicit mod matches a declaring owner.
+                check(parseConditionalRecipe(opsSec, "shared_ns:ok",
+                    cfgShapeless("[{\"type\":\"marrow:config\",\"mod\":\"gravestones\",\"key\":\"aesthetic_gravestones\",\"value\":true}]",
+                        "minecraft:stone", 1)) instanceof ShapelessRecipe,
+                    "i1247: ambiguous MCAT namespace allows explicit declaring owner");
+
+                // 7. Invalid UTF-8 .bcfg fails closed and does NOT fall back to default.
+                Files.write(graveCfg, new byte[] { 'a', '=', (byte) 0xFF, (byte) 0xFE });
+                RegistryOps<JsonElement> opsBadUtf8 = RegistryOps.create(JsonOps.INSTANCE, regs);
+                long seqUtf8 = latestDiagSeq(diag);
+                DataResult<Recipe<?>> badUtf8Res = MarrowRecipeConditions.parseRegistryElement(
+                    Recipe.DIRECT_CODEC, opsBadUtf8, JsonParser.parseString(recDefTrue), recipeKey("gravestones:bad_utf8")
+                );
+                check(badUtf8Res.isError() && diagContains(diag, seqUtf8, "invalid UTF-8"),
+                    "i1247: invalid UTF-8 .bcfg fails closed without using default");
+            } finally {
+                MarrowRecipeConditions.setConfigContextForTest(null);
+                deleteTree(serverDir);
+                deleteTree(vanillaPack);
+                deleteTree(modPack);
+                deleteTree(topPack);
             }
         }
 

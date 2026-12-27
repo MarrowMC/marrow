@@ -126,9 +126,13 @@ pub fn build_recipes() -> craft.RecipeIndex {
 }
 ```
 
-### Gate vanilla recipes on populated tags {#conditions}
+### Gate data files on tags or mod config {#conditions}
 
-For optional cross-mod datapack recipes under `data/<ns>/recipe/`, add a root `marrow:conditions` array with `marrow:tag_not_empty` (Minecraft `26.4.1+`). It works on any vanilla recipe type (`crafting_shaped`, `crafting_shapeless`, `smelting`, `blasting`, `stonecutting`, `smithing_transform`, and others) without converting the recipe to `marrow:custom_crafting`.
+Add a root `marrow:conditions` array (1 to 64 objects, all must pass) to gate recipes (`data/<ns>/recipe/`), loot tables (`data/<ns>/loot_table/`), advancements (`data/<ns>/advancement/`), and tags (`data/<ns>/tags/`) on Minecraft `26.4.1+`. Conditions work on integrated and dedicated servers, across stacked `marrow_layers/<k>`, and are re-evaluated on every `/reload` with zero FFM overhead and no new capability.
+
+#### `marrow:tag_not_empty`
+
+Requires an item tag to exist and contain at least one item. Supported on recipes, loot tables, and advancements (rejected on tag files because tags are not resolved yet during tag loading). It works on any vanilla recipe type without converting the recipe to `marrow:custom_crafting`.
 
 ```json title=ember/data/ember/recipe/constantan_frame.json
 {
@@ -146,9 +150,34 @@ For optional cross-mod datapack recipes under `data/<ns>/recipe/`, add a root `m
 }
 ```
 
-- **Schema:** `marrow:conditions` takes 1 to 64 objects. Each object accepts only `type` (`"marrow:tag_not_empty"`) and `tag` (an explicit lowercase `ns:path`, with one optional leading `#`). Malformed entries, unknown condition types, unknown fields, and loader-namespaced IDs (`forge:`, `neoforge:`, `fabric:`, `quilt:`) fail closed in `marrow fuse`, `VirtualPackV2`, and server recipe loading.
-- **When all tags are non-empty:** Marrow strips `marrow:conditions` and loads the normal vanilla recipe with zero FFM overhead, including across integrated servers, dedicated servers, stacked `marrow_layers/<k>`, and `/reload`.
-- **When any tag is missing or empty:** Marrow silently replaces the recipe with an inactive special recipe (no `can't be placed due to empty ingredients` warning, no `unloaded_server_data` entry, and hidden from the recipe book and JEI). The recipe key stays bound in `minecraft:recipe`, so `minecraft:recipe_unlocked` advancements referencing it still load without errors when the tag file exists.
+#### `marrow:config`
+
+Compares an unprefixed key in the owning mod's server config (`<serverDir>/config/<mod_id>.bcfg`, including dotted `[section]` keys) against `value`. Supported on recipes, loot tables, advancements, and tags.
+
+```json title=gravestones/data/gravestones/recipe/stone_gravestone.json
+{
+  "type": "minecraft:crafting_shaped",
+  "marrow:conditions": [
+    {
+      "type": "marrow:config",
+      "key": "aesthetic_gravestones",
+      "value": "true",
+      "default": "true"
+    }
+  ],
+  "pattern": [" S ", "SSS"],
+  "key": { "S": "minecraft:stone" },
+  "result": { "id": "gravestones:stone_gravestone" }
+}
+```
+
+- **Fields:** `type` (`"marrow:config"`), `key` (required unprefixed `.bcfg` key, up to 256 UTF-8 bytes), `value` (required JSON string, boolean, or finite number, compared by exact string equality after normalizing booleans to `"true"`/`"false"` and numbers to their JSON text), optional `default` (same scalar types), and optional `mod`.
+- **Missing keys:** If `config/<mod_id>.bcfg` or `key` is absent, Marrow compares `default` against `value` when `default` is set; otherwise the condition evaluates to `false`. An unreadable, symlinked, invalid UTF-8, or oversized (over 1 MiB) `.bcfg` file fails closed with a warning and does not fall back to `default`.
+- **Owner-mod scoping:** Marrow resolves the owning mounted server mod (`side: .Server` or `side: .Both`) from the file's namespace using its mod ID and declared `namespaces` in `marrow.blood` (`MCAT`). Files under shared namespaces `minecraft` or `c` (for example `data/minecraft/recipe/oak_stairs.json` or `data/c/tags/item/stones.json`) must set `"mod": "<mod_id>"`. Files under a mod-owned namespace cannot use `mod` to read a different mod's config.
+- **Blocked keys:** Marrow refuses `side: .Client` mods, reserved/host mod IDs (`marrow`, `ui`, `host`, `agent`, `minecraft`, `c`, loader namespaces, Windows device names), host-only keys (`marrow`, `marrow.*`, `ui.vanilla_*`, `game_dir`, `world_dir`, `clot_path*`), ephemeral keys (`__*` and shared JEI UI keys), path separators or `..`, declared `client_config` keys, and secret-like keys (the same filter used by server config sync).
+- **When all conditions pass:** Marrow strips `marrow:conditions` and decodes the file through its normal vanilla codec.
+- **When a condition is false:** For recipes, loot tables, and advancements, Marrow first falls back to any lower-priority pack in the resource stack (so a disabled `data/minecraft/recipe/oak_stairs.json` override restores the vanilla recipe). If no lower pack applies, Marrow keeps the registry key bound with a fresh inactive placeholder: an inactive special recipe (hidden from the recipe book and JEI, no empty-ingredient warning, safe for `minecraft:recipe_unlocked`), an empty loot table, or a hidden `minecraft:impossible` advancement with no display or rewards. For tags, only the skipped contributing file is ignored (including its `replace: true`), leaving other mods' entries intact; `marrow fuse` and `VirtualPackV2` keep conditional tag files in separate `marrow_layers/<k>` layers instead of merging them into unconditional tag files.
+- **Fail-closed errors:** Malformed entries, unknown condition types, unknown fields, loader-namespaced IDs (`forge:`, `neoforge:`, `fabric:`, `quilt:`), blocked keys, and unresolvable owner mods fail closed in `marrow fuse`, `VirtualPackV2`, and server reload (logging a warning and skipping the file without crashing `/reload`).
 
 ### Ship an optional data pack {#optional-data-packs}
 

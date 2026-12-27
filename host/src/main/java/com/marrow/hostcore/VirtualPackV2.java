@@ -423,17 +423,45 @@ public final class VirtualPackV2 {
     private static final String COLON_QUILT = "quilt:";
     private static final String KEY_FABRIC_LOAD_CONDITIONS = "fabric:load_conditions";
     private static final String KEY_QUILT_LOAD_CONDITIONS = "quilt:load_conditions";
-    /** Root JSON key for standalone Marrow recipe load conditions (Minecraft {@code 26.4.1+}). */
+    /** Root JSON key for standalone Marrow data-file load conditions (Minecraft {@code 26.4.1+}). */
     public static final String KEY_MARROW_CONDITIONS = "marrow:conditions";
     /** Condition {@code type} requiring an item tag to exist and contain at least one item. */
     public static final String MARROW_TAG_NOT_EMPTY_TYPE = "marrow:tag_not_empty";
+    /** Condition {@code type} comparing an owning mod's server {@code .bcfg} option against a value. */
+    public static final String MARROW_CONFIG_TYPE = "marrow:config";
     /** Maximum number of entries permitted in a single {@code marrow:conditions} array. */
     public static final int MAX_MARROW_CONDITIONS = 64;
+    /** Maximum UTF-8 byte length of a {@code marrow:config} {@code mod} identifier. */
+    public static final int MAX_CONDITION_MOD_ID_BYTES = 64;
+    /** Maximum UTF-8 byte length of an unprefixed {@code marrow:config} {@code key}. */
+    public static final int MAX_CONDITION_CONFIG_KEY_BYTES = 256;
+    /** Maximum dot-separated segment depth of a {@code marrow:config} {@code key}. */
+    public static final int MAX_CONDITION_CONFIG_KEY_DEPTH = 64;
+    /** Maximum UTF-8 byte length of a normalized {@code marrow:config} {@code value} or {@code default}. */
+    public static final int MAX_CONDITION_CONFIG_VAL_BYTES = 16_384;
+    private static final byte[] MARROW_CONDITIONS_MARKER =
+        KEY_MARROW_CONDITIONS.getBytes(StandardCharsets.US_ASCII);
+    private static final Set<String> DENIED_CONDITION_MOD_IDS = Set.of(
+        "marrow", "ui", "shader", "hud", "agent", "bloodstream", "vessel",
+        "dev", "fuzz", "runtime", "host", "game_dir", "world_dir", "clot_path",
+        "marrow-server-sync", "minecraft", "c", "realms",
+        "forge", "neoforge", "fabric", "quilt"
+    );
+    private static final Set<String> WINDOWS_RESERVED_MOD_IDS = Set.of(
+        "con", "prn", "aux", "nul",
+        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"
+    );
+    private static final Set<String> SHARED_EPHEMERAL_UI_CFG_KEYS = Set.of(
+        "jei.open_category", "jei.show_recipes", "jei.show_uses", "jei.search"
+    );
     private static final int SD_KIND_NONE = 0;
     private static final int SD_KIND_RECIPE = 1;
     private static final int SD_KIND_ADVANCEMENT = 2;
     private static final int SD_KIND_LOOT_TABLE = 3;
     private static final int SD_KIND_MINECRAFT_RECIPE = 4;
+    private static final int SD_KIND_MINECRAFT_ADVANCEMENT = 5;
+    private static final int SD_KIND_MINECRAFT_LOOT_TABLE = 6;
     private static final int WG_KIND_NONE = 0;
     private static final int WG_KIND_CONFIGURED = 1;
     private static final int WG_KIND_PLACED = 2;
@@ -1411,7 +1439,10 @@ public final class VirtualPackV2 {
         }
         int kind = classifyServerDataEntry(ns, rel);
         if (kind != SD_KIND_NONE) {
-            return !shouldDeferServerDataEntry(kind, bytes, mcVersion, null, null, null);
+            return !shouldDeferServerDataEntry(kind, ns, bytes, mcVersion, null, null, null);
+        }
+        if (isServerTagPath(rel)) {
+            return tagMarrowConditionsSkipReason(bytes, ns, mcVersion) == null;
         }
         return true;
     }
@@ -2798,6 +2829,9 @@ public final class VirtualPackV2 {
                 if (synth != null) {
                     return synth.clone();
                 }
+                if (idx.excludedServerKeys.contains(primaryKey)) {
+                    return null;
+                }
                 if (!idx.published.devDataOverrides.isEmpty()) {
                     byte[] override = idx.published.devDataOverrides.get(primaryKey);
                     if (override != null) {
@@ -3026,6 +3060,9 @@ public final class VirtualPackV2 {
                 primaryKey = prefix + namespace + "/" + path;
                 if (idx.synthesizedServerData.containsKey(primaryKey)) {
                     return true;
+                }
+                if (idx.excludedServerKeys.contains(primaryKey)) {
+                    return false;
                 }
                 if (!idx.published.devDataOverrides.isEmpty()
                     && idx.published.devDataOverrides.containsKey(primaryKey)) {
@@ -4138,6 +4175,16 @@ public final class VirtualPackV2 {
                     String rel = relIt.next();
                     int kind = classifyServerDataEntry(ns, rel);
                     if (kind == SD_KIND_NONE) {
+                        if (isServerTagPath(rel)) {
+                            String tagFullKey = keyPrefix + ns + "/" + rel;
+                            byte[] tagPayload = lookupExactAcrossSlots(snap, mounted, tagFullKey);
+                            String tagSkip = tagMarrowConditionsSkipReason(tagPayload, ns, mcVersion);
+                            if (tagSkip != null) {
+                                relIt.remove();
+                                excludedServerKeys.add(tagFullKey);
+                                unloadedReasons.put(tagFullKey, tagSkip);
+                            }
+                        }
                         continue;
                     }
                     String fullKey = keyPrefix + ns + "/" + rel;
@@ -4147,7 +4194,7 @@ public final class VirtualPackV2 {
                         (adapt264 && (kind == SD_KIND_ADVANCEMENT || kind == SD_KIND_LOOT_TABLE)) ? new byte[1][] : null;
                     List<String> outAdvRecipes = (adapt264 && kind == SD_KIND_ADVANCEMENT) ? new ArrayList<String>(1) : null;
                     String skipReason = serverDataSkipReason(
-                        kind, payload, mcVersion, knownItemIds, knownItemNamespaces, knownEntityIds, packItemTags,
+                        kind, ns, payload, mcVersion, knownItemIds, knownItemNamespaces, knownEntityIds, packItemTags,
                         snap, outAdvParent, outRewritten, outAdvRecipes
                     );
                     if (skipReason != null) {
@@ -4159,6 +4206,8 @@ public final class VirtualPackV2 {
                         } else if (kind == SD_KIND_ADVANCEMENT) {
                             deferredCounts[5]++;
                             recordExcludedAdvancement(packKeptAdvCounts, packExcludedAdv, extractAdvancementId(ns, rel), false);
+                        } else if (kind == SD_KIND_MINECRAFT_ADVANCEMENT) {
+                            deferredCounts[5]++;
                         } else {
                             deferredCounts[6]++;
                         }
@@ -5153,6 +5202,63 @@ public final class VirtualPackV2 {
                         sourcesLowToHigh.add(synthTag);
                     }
                     appendExplicitTagSourcesLowToHigh(snap, pub, tagFirstSlot, tagMultiSlots, tagKey, sourcesLowToHigh);
+                    if (sourcesLowToHigh.size() >= 2 && anyTagSourceHasMarrowConditions(sourcesLowToHigh)) {
+                        int nsSep = tagKey.indexOf('/', PFX_DATA.length());
+                        String tagNs = tagKey.substring(PFX_DATA.length(), nsSep);
+                        String tagRel = tagKey.substring(nsSep + 1);
+                        if (extraDataLayerMaps != null) {
+                            for (int el = 1; el <= maxExtraDataLayer; el++) {
+                                Map<String, TreeSet<String>> elm = extraDataLayerMaps.get(Integer.valueOf(el));
+                                TreeSet<String> erels = elm != null ? elm.get(tagNs) : null;
+                                if (erels != null && erels.remove(tagRel)) {
+                                    if (erels.isEmpty()) {
+                                        elm.remove(tagNs);
+                                    }
+                                    String layerKey = PFX_DATA_LAYERS + el + "/" + tagKey;
+                                    byte[] lp = synthesizedServerData != null
+                                        ? synthesizedServerData.remove(layerKey)
+                                        : null;
+                                    if (lp == null) {
+                                        lp = lookupExactAcrossSlots(snap, mounted, layerKey);
+                                    }
+                                    if (lp != null) {
+                                        sourcesLowToHigh.add(lp);
+                                    }
+                                }
+                            }
+                        }
+                        List<byte[]> segments = buildConditionalTagSegments(tagKey, tagNs, sourcesLowToHigh, mcVersion);
+                        if (segments.isEmpty()) {
+                            removeLayerPath(serverMap, extraDataLayerMaps, 0, tagNs, tagRel);
+                            excludedServerKeys.add(tagKey);
+                            unloadedReasons.put(tagKey, "all conditional tag sources were invalid");
+                        } else {
+                            if (synthesizedServerData == null) {
+                                synthesizedServerData = new HashMap<String, byte[]>();
+                            }
+                            synthesizedServerData.put(tagKey, segments.get(0));
+                            for (int si = 1; si < segments.size(); si++) {
+                                if (si > MAX_EXTRA_DATA_LAYERS) {
+                                    warnMalformedTagMerge(
+                                        tagKey, "exceeded max stacked data layers (" + MAX_EXTRA_DATA_LAYERS + ")"
+                                    );
+                                    break;
+                                }
+                                String layerKey = PFX_DATA_LAYERS + si + "/" + tagKey;
+                                synthesizedServerData.put(layerKey, segments.get(si));
+                                if (extraDataLayerMaps == null) {
+                                    extraDataLayerMaps = new HashMap<Integer, Map<String, TreeSet<String>>>();
+                                }
+                                Map<String, TreeSet<String>> lm = extraDataLayerMaps.computeIfAbsent(
+                                    Integer.valueOf(si), k -> new HashMap<String, TreeSet<String>>());
+                                addPath(lm, tagNs, tagRel);
+                                if (si > maxExtraDataLayer) {
+                                    maxExtraDataLayer = si;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     byte[] merged = null;
                     if (sourcesLowToHigh.size() >= 2) {
                         merged = mergeTagJsonSources(tagKey, sourcesLowToHigh);
@@ -5164,6 +5270,51 @@ public final class VirtualPackV2 {
                             synthesizedServerData = new HashMap<String, byte[]>();
                         }
                         synthesizedServerData.put(tagKey, merged);
+                    }
+                }
+            }
+
+            // Validate root marrow:conditions on remaining single-source and stacked-layer tag JSONs
+            // (fast ASCII marker scan keeps unconditional tags zero-parse).
+            int tagMaxLayer = extraDataLayerMaps != null ? maxExtraDataLayer : 0;
+            for (int layer = 0; layer <= tagMaxLayer; layer++) {
+                Map<String, TreeSet<String>> layerMap =
+                    layer == 0 ? serverMap : extraDataLayerMaps.get(Integer.valueOf(layer));
+                if (layerMap == null || layerMap.isEmpty()) {
+                    continue;
+                }
+                String keyPrefix = layer == 0 ? PFX_DATA : (PFX_DATA_LAYERS + layer + "/" + PFX_DATA);
+                Iterator<Map.Entry<String, TreeSet<String>>> tnsIt = layerMap.entrySet().iterator();
+                while (tnsIt.hasNext()) {
+                    Map.Entry<String, TreeSet<String>> tnsEntry = tnsIt.next();
+                    String tns = tnsEntry.getKey();
+                    TreeSet<String> trels = tnsEntry.getValue();
+                    Iterator<String> trelIt = trels.iterator();
+                    while (trelIt.hasNext()) {
+                        String trel = trelIt.next();
+                        if (!isServerTagPath(trel)) {
+                            continue;
+                        }
+                        String fullKey = keyPrefix + tns + "/" + trel;
+                        byte[] payload = synthesizedServerData != null ? synthesizedServerData.get(fullKey) : null;
+                        if (payload == null && layer == 0 && !pub.devDataOverrides.isEmpty()) {
+                            payload = pub.devDataOverrides.get(fullKey);
+                        }
+                        if (payload == null) {
+                            payload = lookupExactAcrossSlots(snap, mounted, fullKey);
+                        }
+                        String tagSkip = tagMarrowConditionsSkipReason(payload, tns, mcVersion);
+                        if (tagSkip != null) {
+                            trelIt.remove();
+                            if (synthesizedServerData != null) {
+                                synthesizedServerData.remove(fullKey);
+                            }
+                            excludedServerKeys.add(fullKey);
+                            unloadedReasons.put(fullKey, tagSkip);
+                        }
+                    }
+                    if (trels.isEmpty()) {
+                        tnsIt.remove();
                     }
                 }
             }
@@ -5216,14 +5367,14 @@ public final class VirtualPackV2 {
                             (adapt264 && (kind == SD_KIND_ADVANCEMENT || kind == SD_KIND_LOOT_TABLE)) ? new byte[1][] : null;
                         List<String> outAdvRecipes = (adapt264 && kind == SD_KIND_ADVANCEMENT) ? new ArrayList<String>(1) : null;
                         String skipReason = serverDataSkipReason(
-                            kind, payload, mcVersion, knownItemIds, knownItemNamespaces, knownEntityIds, vfsItemTags,
+                            kind, ns, payload, mcVersion, knownItemIds, knownItemNamespaces, knownEntityIds, vfsItemTags,
                             snap, outAdvParent, outRewritten, outAdvRecipes
                         );
                         if (skipReason != null) {
                             if (layer == 0 && kind == SD_KIND_RECIPE && allowCustomEnchantments && rel.startsWith(PFX_RECIPE)) {
                                 byte[] synthesized = VanillaRecipeSynthesizer.trySynthesizeVanilla(fullKey, payload, mcVersion);
                                 if (synthesized != null
-                                    && serverDataSkipReason(SD_KIND_RECIPE, synthesized, mcVersion, knownItemIds, knownItemNamespaces, vfsItemTags, null) == null) {
+                                    && serverDataSkipReason(SD_KIND_RECIPE, ns, synthesized, mcVersion, knownItemIds, knownItemNamespaces, vfsItemTags, null) == null) {
                                     if (synthesizedServerData == null) {
                                         synthesizedServerData = new HashMap<String, byte[]>();
                                     }
@@ -5247,6 +5398,8 @@ public final class VirtualPackV2 {
                                 recordExcludedAdvancement(
                                     keptAdvancementCounts, excludedAdvancements, extractAdvancementId(ns, rel), false
                                 );
+                            } else if (kind == SD_KIND_MINECRAFT_ADVANCEMENT) {
+                                deferredAdvancement++;
                             } else {
                                 deferredLoot++;
                             }
@@ -6634,6 +6787,120 @@ public final class VirtualPackV2 {
         return serializeJson(out);
     }
 
+    private static boolean containsAscii(byte[] haystack, byte[] needle) {
+        if (haystack == null || needle == null || needle.length == 0 || haystack.length < needle.length) {
+            return false;
+        }
+        int limit = haystack.length - needle.length;
+        byte first = needle[0];
+        outer:
+        for (int i = 0; i <= limit; i++) {
+            if (haystack[i] != first) {
+                continue;
+            }
+            for (int j = 1; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) {
+                    continue outer;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean hasRootMarrowConditions(byte[] raw) {
+        if (!containsAscii(raw, MARROW_CONDITIONS_MARKER)) {
+            return false;
+        }
+        String text = decodeStrictUtf8(raw);
+        if (text == null) {
+            return false;
+        }
+        JsonVal parsed = new StrictJsonParser(text, MAX_REGISTRY_JSON_DEPTH).parse();
+        return parsed instanceof JsonObj && ((JsonObj) parsed).fields.containsKey(KEY_MARROW_CONDITIONS);
+    }
+
+    private static boolean anyTagSourceHasMarrowConditions(List<byte[]> sources) {
+        for (int i = 0; i < sources.size(); i++) {
+            if (hasRootMarrowConditions(sources.get(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Splits colliding tag sources (lowest to highest precedence) into ordered {@code TagLoader}
+     * layers, coalescing adjacent unconditional sources while keeping each valid
+     * {@code marrow:conditions}-gated source isolated so its condition is never dropped or leaked
+     * onto another mod's entries. Malformed conditional sources are warned and skipped.
+     */
+    private static List<byte[]> buildConditionalTagSegments(
+        String tagKey,
+        String namespace,
+        List<byte[]> sourcesLowToHigh,
+        int mcVersion
+    ) {
+        List<byte[]> segments = new ArrayList<byte[]>(sourcesLowToHigh.size());
+        List<byte[]> pendingUncond = new ArrayList<byte[]>(sourcesLowToHigh.size());
+        for (int i = 0; i < sourcesLowToHigh.size(); i++) {
+            byte[] src = sourcesLowToHigh.get(i);
+            if (hasRootMarrowConditions(src)) {
+                String err = tagMarrowConditionsSkipReason(src, namespace, mcVersion);
+                if (err != null) {
+                    warnMalformedTagMerge(tagKey, err);
+                    continue;
+                }
+                flushUnconditionalTagSegment(tagKey, pendingUncond, segments);
+                if (segments.isEmpty() || !Arrays.equals(segments.get(segments.size() - 1), src)) {
+                    segments.add(src);
+                }
+            } else {
+                pendingUncond.add(src);
+            }
+        }
+        flushUnconditionalTagSegment(tagKey, pendingUncond, segments);
+        return segments;
+    }
+
+    private static void flushUnconditionalTagSegment(
+        String tagKey,
+        List<byte[]> pendingUncond,
+        List<byte[]> outSegments
+    ) {
+        if (pendingUncond.isEmpty()) {
+            return;
+        }
+        if (pendingUncond.size() == 1) {
+            outSegments.add(pendingUncond.get(0));
+        } else {
+            byte[] merged = mergeTagJsonSources(tagKey, pendingUncond);
+            if (merged != null) {
+                outSegments.add(merged);
+            }
+        }
+        pendingUncond.clear();
+    }
+
+    private static String tagMarrowConditionsSkipReason(byte[] rawBytes, String namespace, int mcVersion) {
+        if (!containsAscii(rawBytes, MARROW_CONDITIONS_MARKER)) {
+            return null;
+        }
+        String text = decodeStrictUtf8(rawBytes);
+        if (text == null) {
+            return "invalid UTF-8 or empty file";
+        }
+        JsonVal parsed = new StrictJsonParser(text, MAX_REGISTRY_JSON_DEPTH).parse();
+        if (!(parsed instanceof JsonObj)) {
+            return "invalid JSON (expected a JSON object)";
+        }
+        JsonObj root = (JsonObj) parsed;
+        if (!root.fields.containsKey(KEY_MARROW_CONDITIONS)) {
+            return null;
+        }
+        return rootLoadConditionReason(root, namespace, mcVersion, false, null);
+    }
+
     private static void warnMalformedTagMerge(String tagKey, String reason) {
         PrintStream out = System.out;
         if (out != null) {
@@ -7961,6 +8228,12 @@ public final class VirtualPackV2 {
             if (rel.startsWith(PFX_RECIPE) || rel.startsWith(PFX_RECIPES)) {
                 return SD_KIND_MINECRAFT_RECIPE;
             }
+            if (rel.startsWith(PFX_ADVANCEMENT) || rel.startsWith(PFX_ADVANCEMENTS)) {
+                return SD_KIND_MINECRAFT_ADVANCEMENT;
+            }
+            if (rel.startsWith(PFX_LOOT_TABLE) || rel.startsWith(PFX_LOOT_TABLES)) {
+                return SD_KIND_MINECRAFT_LOOT_TABLE;
+            }
             return SD_KIND_NONE;
         }
         if (rel.startsWith(PFX_RECIPE) || rel.startsWith(PFX_RECIPES)) {
@@ -8021,6 +8294,145 @@ public final class VirtualPackV2 {
             return null;
         }
         return s;
+    }
+
+    /**
+     * Returns {@code true} when {@code namespace} is a shared data-pack namespace
+     * ({@code minecraft} or {@code c}) that requires an explicit {@code mod} field in
+     * {@code marrow:config}.
+     */
+    public static boolean isSharedConditionNamespace(String namespace) {
+        return NS_MINECRAFT.equals(namespace) || "c".equals(namespace);
+    }
+
+    /**
+     * Returns {@code true} when {@code modId} is a safe, non-reserved mod config identifier
+     * permitted as the owner of a {@code marrow:config} condition ({@code 1..64} ASCII bytes in
+     * {@code [a-z0-9_-]}, excluding Windows device names, host/internal prefixes, shared
+     * namespaces, and third-party loader namespaces).
+     */
+    public static boolean isValidConditionModId(String modId) {
+        if (modId == null || modId.isEmpty() || modId.length() > MAX_CONDITION_MOD_ID_BYTES) {
+            return false;
+        }
+        if (DENIED_CONDITION_MOD_IDS.contains(modId)
+            || modId.startsWith("clot_path")
+            || WINDOWS_RESERVED_MOD_IDS.contains(modId)) {
+            return false;
+        }
+        for (int i = 0; i < modId.length(); i++) {
+            char c = modId.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9')
+                || c == '_' || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns {@code true} when {@code key} is a valid unprefixed {@code .bcfg} key permitted in
+     * {@code marrow:config}. Rejects empty/oversized keys, path separators, {@code ..}, leading or
+     * trailing dots, control/whitespace/BOM bytes, {@code .bcfg} syntax delimiters, ephemeral
+     * {@code __*} subkeys, shared ephemeral UI keys, and host-only keys ({@code marrow},
+     * {@code marrow.*}, {@code ui.vanilla_*}, {@code game_dir}, {@code world_dir},
+     * {@code clot_path*}).
+     */
+    public static boolean isValidConditionConfigKey(String key) {
+        if (key == null || key.isEmpty()) {
+            return false;
+        }
+        if (key.startsWith("__")
+            || SHARED_EPHEMERAL_UI_CFG_KEYS.contains(key)
+            || "marrow".equals(key)
+            || key.startsWith("marrow.")
+            || key.startsWith("ui.vanilla_")
+            || "game_dir".equals(key)
+            || "world_dir".equals(key)
+            || key.startsWith("clot_path")) {
+            return false;
+        }
+        byte[] raw = key.getBytes(StandardCharsets.UTF_8);
+        if (raw.length == 0 || raw.length > MAX_CONDITION_CONFIG_KEY_BYTES) {
+            return false;
+        }
+        if (raw[0] == '.' || raw[raw.length - 1] == '.') {
+            return false;
+        }
+        boolean prevDot = false;
+        int depth = 1;
+        for (int i = 0; i < raw.length; i++) {
+            int c = raw[i] & 0xFF;
+            if (c <= 0x20 || c == 0x7F) {
+                return false;
+            }
+            if (c == 0xEF && i + 2 < raw.length && (raw[i + 1] & 0xFF) == 0xBB && (raw[i + 2] & 0xFF) == 0xBF) {
+                return false;
+            }
+            if (c == '=' || c == ':' || c == '"' || c == '[' || c == ']'
+                || c == '\\' || c == '/' || c == '#' || c == ';') {
+                return false;
+            }
+            if (c == '.') {
+                if (prevDot) {
+                    return false;
+                }
+                depth++;
+                if (depth > MAX_CONDITION_CONFIG_KEY_DEPTH) {
+                    return false;
+                }
+                prevDot = true;
+            } else {
+                prevDot = false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Returns {@code true} when {@code (modId, key)} passes both {@link #isValidConditionModId}
+     * and {@link #isValidConditionConfigKey} and does not form a shared ephemeral UI key.
+     */
+    public static boolean isValidConditionConfigScoped(String modId, String key) {
+        return isValidConditionModId(modId)
+            && isValidConditionConfigKey(key)
+            && !SHARED_EPHEMERAL_UI_CFG_KEYS.contains(modId + "." + key);
+    }
+
+    /**
+     * Returns {@code true} when {@code val} fits within {@link #MAX_CONDITION_CONFIG_VAL_BYTES}
+     * and contains no NUL, DEL, or ASCII control bytes other than {@code \t}, {@code \n}, and
+     * {@code \r}.
+     */
+    public static boolean isValidConditionConfigValue(String val) {
+        if (val == null) {
+            return false;
+        }
+        byte[] raw = val.getBytes(StandardCharsets.UTF_8);
+        if (raw.length > MAX_CONDITION_CONFIG_VAL_BYTES) {
+            return false;
+        }
+        for (byte b : raw) {
+            int c = b & 0xFF;
+            if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7F) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Returns {@code true} when a raw JSON number literal parses as a finite {@code double}. */
+    public static boolean isFiniteJsonNumber(String raw) {
+        if (raw == null || raw.isEmpty() || !isValidConditionConfigValue(raw)) {
+            return false;
+        }
+        try {
+            return Double.isFinite(Double.parseDouble(raw));
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     private static boolean isRegistryLoaderKey(String key, boolean is264) {
@@ -8182,17 +8594,21 @@ public final class VirtualPackV2 {
 
     private static boolean shouldDeferServerDataEntry(
         int kind,
+        String namespace,
         byte[] rawBytes,
         int mcVersion,
         Set<String> knownItemIds,
         Set<String> knownItemNamespaces,
         Set<String> vfsItemTags
     ) {
-        return serverDataSkipReason(kind, rawBytes, mcVersion, knownItemIds, knownItemNamespaces, vfsItemTags, null) != null;
+        return serverDataSkipReason(
+            kind, namespace, rawBytes, mcVersion, knownItemIds, knownItemNamespaces, vfsItemTags, null
+        ) != null;
     }
 
     private static String serverDataSkipReason(
         int kind,
+        String namespace,
         byte[] rawBytes,
         int mcVersion,
         Set<String> knownItemIds,
@@ -8201,13 +8617,14 @@ public final class VirtualPackV2 {
         String[] outAdvancementParent
     ) {
         return serverDataSkipReason(
-            kind, rawBytes, mcVersion, knownItemIds, knownItemNamespaces, null, vfsItemTags,
+            kind, namespace, rawBytes, mcVersion, knownItemIds, knownItemNamespaces, null, vfsItemTags,
             null, outAdvancementParent, null, null
         );
     }
 
     private static String serverDataSkipReason(
         int kind,
+        String namespace,
         byte[] rawBytes,
         int mcVersion,
         Set<String> knownItemIds,
@@ -8219,6 +8636,10 @@ public final class VirtualPackV2 {
         byte[][] outRewritten,
         List<String> outAdvancementRecipes
     ) {
+        if ((kind == SD_KIND_MINECRAFT_ADVANCEMENT || kind == SD_KIND_MINECRAFT_LOOT_TABLE)
+            && !containsAscii(rawBytes, MARROW_CONDITIONS_MARKER)) {
+            return null;
+        }
         String text = decodeStrictUtf8(rawBytes);
         if (text == null) {
             return "invalid UTF-8 or empty file";
@@ -8229,16 +8650,24 @@ public final class VirtualPackV2 {
         }
         JsonObj root = (JsonObj) parsed;
         if (kind == SD_KIND_MINECRAFT_RECIPE) {
-            return rootLoadConditionReason(root, mcVersion, null);
+            return rootLoadConditionReason(root, namespace, mcVersion, true, null);
+        }
+        if (kind == SD_KIND_MINECRAFT_ADVANCEMENT || kind == SD_KIND_MINECRAFT_LOOT_TABLE) {
+            return root.fields.containsKey(KEY_MARROW_CONDITIONS)
+                ? rootLoadConditionReason(root, namespace, mcVersion, true, null)
+                : null;
         }
         if (containsLoaderPrefixedKey(root, null, 0)) {
             return "contains loader-prefixed key (forge:/neoforge:)";
         }
         if (kind == SD_KIND_RECIPE) {
-            return recipeSkipReason(root, mcVersion, knownItemIds, knownItemNamespaces, vfsItemTags);
+            return recipeSkipReason(root, namespace, mcVersion, knownItemIds, knownItemNamespaces, vfsItemTags);
         }
         if (root.fields.containsKey(KEY_MARROW_CONDITIONS)) {
-            return "'" + KEY_MARROW_CONDITIONS + "' is only supported on recipe JSONs";
+            String condReason = rootLoadConditionReason(root, namespace, mcVersion, true, null);
+            if (condReason != null) {
+                return condReason;
+            }
         }
         if (kind == SD_KIND_LOOT_TABLE) {
             String reason = lootValSkipReason(
@@ -8284,19 +8713,40 @@ public final class VirtualPackV2 {
         return null;
     }
 
-    private static String rootLoadConditionReason(JsonObj root, int mcVersion, Set<String> outGuardedTags) {
+    private static String rootLoadConditionReason(
+        JsonObj root,
+        String namespace,
+        int mcVersion,
+        boolean allowTagNotEmpty,
+        Set<String> outGuardedTags
+    ) {
         if (root.fields.containsKey(KEY_FABRIC_LOAD_CONDITIONS)) {
             return "unsupported loader condition '" + KEY_FABRIC_LOAD_CONDITIONS + "'";
         }
         if (root.fields.containsKey(KEY_QUILT_LOAD_CONDITIONS)) {
             return "unsupported loader condition '" + KEY_QUILT_LOAD_CONDITIONS + "'";
         }
-        return marrowConditionsSkipReason(root, mcVersion, outGuardedTags);
+        return marrowConditionsSkipReason(root, namespace, mcVersion, allowTagNotEmpty, outGuardedTags);
+    }
+
+    private static boolean isValidConditionScalar(JsonVal val) {
+        if (val instanceof JsonStr) {
+            return isValidConditionConfigValue(((JsonStr) val).value);
+        }
+        if (val instanceof JsonBool) {
+            return true;
+        }
+        if (val instanceof JsonNum) {
+            return isFiniteJsonNumber(((JsonNum) val).raw);
+        }
+        return false;
     }
 
     private static String marrowConditionsSkipReason(
         JsonObj root,
+        String namespace,
         int mcVersion,
+        boolean allowTagNotEmpty,
         Set<String> outGuardedTags
     ) {
         if (!root.fields.containsKey(KEY_MARROW_CONDITIONS)) {
@@ -8320,30 +8770,78 @@ public final class VirtualPackV2 {
                 return KEY_MARROW_CONDITIONS + "[" + i + "]: expected a JSON object";
             }
             JsonObj cond = (JsonObj) elem;
-            for (String k : cond.fields.keySet()) {
-                if (!"type".equals(k) && !"tag".equals(k)) {
-                    return KEY_MARROW_CONDITIONS + "[" + i + "]: unknown field '" + k + "'";
-                }
-            }
             JsonVal typeVal = cond.get("type");
             if (!(typeVal instanceof JsonStr)) {
                 return KEY_MARROW_CONDITIONS + "[" + i + "]: missing string 'type'";
             }
             String type = ((JsonStr) typeVal).value;
-            if (!MARROW_TAG_NOT_EMPTY_TYPE.equals(type)) {
+            if (MARROW_TAG_NOT_EMPTY_TYPE.equals(type)) {
+                if (!allowTagNotEmpty) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: '" + MARROW_TAG_NOT_EMPTY_TYPE
+                        + "' is not supported on tag JSONs";
+                }
+                for (String k : cond.fields.keySet()) {
+                    if (!"type".equals(k) && !"tag".equals(k)) {
+                        return KEY_MARROW_CONDITIONS + "[" + i + "]: unknown field '" + k + "'";
+                    }
+                }
+                JsonVal tagVal = cond.get("tag");
+                if (!(tagVal instanceof JsonStr)) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: missing string 'tag'";
+                }
+                String rawTag = ((JsonStr) tagVal).value;
+                String normTag = normalizeConditionTagId(rawTag);
+                if (normTag == null) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: invalid or loader-namespaced tag '" + rawTag + "'";
+                }
+                if (outGuardedTags != null) {
+                    outGuardedTags.add(normTag);
+                }
+            } else if (MARROW_CONFIG_TYPE.equals(type)) {
+                for (String k : cond.fields.keySet()) {
+                    if (!"type".equals(k) && !"key".equals(k) && !"value".equals(k)
+                        && !"default".equals(k) && !"mod".equals(k)) {
+                        return KEY_MARROW_CONDITIONS + "[" + i + "]: unknown field '" + k + "'";
+                    }
+                }
+                JsonVal keyVal = cond.get("key");
+                if (!(keyVal instanceof JsonStr)) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: missing string 'key'";
+                }
+                String cfgKey = ((JsonStr) keyVal).value;
+                if (!isValidConditionConfigKey(cfgKey)) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: invalid or restricted config key '"
+                        + sanitizeShortLabel(cfgKey) + "'";
+                }
+                if (!cond.fields.containsKey("value") || !isValidConditionScalar(cond.get("value"))) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: 'value' must be a string, boolean, or finite number";
+                }
+                if (cond.fields.containsKey("default") && !isValidConditionScalar(cond.get("default"))) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: 'default' must be a string, boolean, or finite number";
+                }
+                if (cond.fields.containsKey("mod")) {
+                    JsonVal modVal = cond.get("mod");
+                    if (!(modVal instanceof JsonStr)) {
+                        return KEY_MARROW_CONDITIONS + "[" + i + "]: 'mod' must be a string";
+                    }
+                    String modId = ((JsonStr) modVal).value;
+                    if (!isValidConditionModId(modId)) {
+                        return KEY_MARROW_CONDITIONS + "[" + i + "]: invalid or restricted mod id '"
+                            + sanitizeShortLabel(modId) + "'";
+                    }
+                    if (!isValidConditionConfigScoped(modId, cfgKey)) {
+                        return KEY_MARROW_CONDITIONS + "[" + i + "]: restricted config key '"
+                            + sanitizeShortLabel(modId + "." + cfgKey) + "'";
+                    }
+                } else if (namespace != null && isSharedConditionNamespace(namespace)) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: '" + MARROW_CONFIG_TYPE
+                        + "' on shared namespace '" + namespace + "' requires 'mod'";
+                } else if (namespace != null && ("marrow".equals(namespace) || isLoaderNamespace(namespace))) {
+                    return KEY_MARROW_CONDITIONS + "[" + i + "]: '" + MARROW_CONFIG_TYPE
+                        + "' is not allowed on reserved namespace '" + namespace + "'";
+                }
+            } else {
                 return KEY_MARROW_CONDITIONS + "[" + i + "]: unsupported condition type '" + type + "'";
-            }
-            JsonVal tagVal = cond.get("tag");
-            if (!(tagVal instanceof JsonStr)) {
-                return KEY_MARROW_CONDITIONS + "[" + i + "]: missing string 'tag'";
-            }
-            String rawTag = ((JsonStr) tagVal).value;
-            String normTag = normalizeConditionTagId(rawTag);
-            if (normTag == null) {
-                return KEY_MARROW_CONDITIONS + "[" + i + "]: invalid or loader-namespaced tag '" + rawTag + "'";
-            }
-            if (outGuardedTags != null) {
-                outGuardedTags.add(normTag);
             }
         }
         return null;
@@ -8351,13 +8849,14 @@ public final class VirtualPackV2 {
 
     private static String recipeSkipReason(
         JsonObj root,
+        String namespace,
         int mcVersion,
         Set<String> knownItemIds,
         Set<String> knownItemNamespaces,
         Set<String> vfsItemTags
     ) {
         Set<String> guardedTags = root.fields.containsKey(KEY_MARROW_CONDITIONS) ? new HashSet<String>(4) : null;
-        String condReason = rootLoadConditionReason(root, mcVersion, guardedTags);
+        String condReason = rootLoadConditionReason(root, namespace, mcVersion, true, guardedTags);
         if (condReason != null) {
             return condReason;
         }
@@ -8657,7 +9156,8 @@ public final class VirtualPackV2 {
             boolean inComponentMap = isComponentOrPredicateMapKey(parentKey);
             for (Map.Entry<String, JsonVal> e : obj.fields.entrySet()) {
                 String k = e.getKey();
-                if ((inComponentMap && isOpaqueComponentKey(k, is264))
+                if ((depth == 0 && KEY_MARROW_CONDITIONS.equals(k))
+                    || (inComponentMap && isOpaqueComponentKey(k, is264))
                     || (isSetCustomData && "tag".equals(k))) {
                     continue;
                 }

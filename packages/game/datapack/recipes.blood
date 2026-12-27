@@ -840,11 +840,150 @@ priv fn rc_normalize_marrow_cond_tag(raw: [u8]) -> Option<[u8]> from { raw } {
     .Some(s)
 }
 
-/// Evaluates or validates a standalone `marrow:conditions` array (`1..=64` entries,
-/// each strictly `{"type":"marrow:tag_not_empty","tag":"[#]ns:path"}`).
+priv const RC_MAX_COND_MOD_ID_BYTES: u64 = 64u64
+priv const RC_MAX_COND_CFG_KEY_BYTES: u64 = 256u64
+priv const RC_MAX_COND_CFG_KEY_DEPTH: u64 = 64u64
+priv const RC_MAX_COND_CFG_VAL_BYTES: u64 = 16384u64
+
+priv fn rc_is_shared_ephemeral_ui_key(k: [u8]) -> bool {
+    std.bytes.eq(k, "jei.open_category")
+        || std.bytes.eq(k, "jei.show_recipes")
+        || std.bytes.eq(k, "jei.show_uses")
+        || std.bytes.eq(k, "jei.search")
+}
+
+priv fn rc_is_windows_reserved_mod_id(id: [u8]) -> bool {
+    if std.bytes.eq(id, "con") || std.bytes.eq(id, "prn") || std.bytes.eq(id, "aux") || std.bytes.eq(id, "nul") {
+        return true
+    }
+    if id.len() == 4u64 && id[3u64] >= '1' && id[3u64] <= '9' {
+        let pfx: [u8] = id[0u64..3u64]
+        return std.bytes.eq(pfx, "com") || std.bytes.eq(pfx, "lpt")
+    }
+    false
+}
+
+priv fn rc_is_valid_cond_mod_id(id: [u8]) -> bool {
+    let n: u64 = id.len()
+    if n == 0u64 || n > RC_MAX_COND_MOD_ID_BYTES {
+        return false
+    }
+    if std.bytes.eq(id, "marrow") || std.bytes.eq(id, "ui") || std.bytes.eq(id, "shader")
+        || std.bytes.eq(id, "hud") || std.bytes.eq(id, "agent") || std.bytes.eq(id, "bloodstream")
+        || std.bytes.eq(id, "vessel") || std.bytes.eq(id, "dev") || std.bytes.eq(id, "fuzz")
+        || std.bytes.eq(id, "runtime") || std.bytes.eq(id, "host") || std.bytes.eq(id, "game_dir")
+        || std.bytes.eq(id, "world_dir") || std.bytes.starts_with(id, "clot_path")
+        || std.bytes.eq(id, "marrow-server-sync") || std.bytes.eq(id, "minecraft")
+        || std.bytes.eq(id, "c") || std.bytes.eq(id, "realms")
+        || rc_is_loader_ns(id) || rc_is_windows_reserved_mod_id(id)
+    {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = id[i]
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn rc_is_valid_cond_cfg_key(key: [u8]) -> bool {
+    let n: u64 = key.len()
+    if n == 0u64 || n > RC_MAX_COND_CFG_KEY_BYTES {
+        return false
+    }
+    if std.bytes.starts_with(key, "__")
+        || rc_is_shared_ephemeral_ui_key(key)
+        || std.bytes.eq(key, "marrow")
+        || std.bytes.starts_with(key, "marrow.")
+        || std.bytes.starts_with(key, "ui.vanilla_")
+        || std.bytes.eq(key, "game_dir")
+        || std.bytes.eq(key, "world_dir")
+        || std.bytes.starts_with(key, "clot_path")
+    {
+        return false
+    }
+    if key[0u64] == '.' || key[n - 1u64] == '.' {
+        return false
+    }
+    let prev_dot: bool = false
+    let depth: u64 = 1u64
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = key[i]
+        if c <= 0x20u8 || c == 0x7Fu8 {
+            return false
+        }
+        if c == 0xEFu8 && i + 2u64 < n && key[i + 1u64] == 0xBBu8 && key[i + 2u64] == 0xBFu8 {
+            return false
+        }
+        if c == '=' || c == ':' || c == '"' || c == '[' || c == ']'
+            || c == '\\' || c == '/' || c == '#' || c == ';'
+        {
+            return false
+        }
+        if c == '.' {
+            if prev_dot {
+                return false
+            }
+            depth += 1u64
+            if depth > RC_MAX_COND_CFG_KEY_DEPTH {
+                return false
+            }
+            prev_dot = true
+        } else {
+            prev_dot = false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn rc_is_valid_cond_cfg_val(val: [u8]) -> bool {
+    let n: u64 = val.len()
+    if n > RC_MAX_COND_CFG_VAL_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = val[i]
+        if (c < 0x20u8 && c != '\t' && c != '\n' && c != '\r') || c == 0x7Fu8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn rc_is_valid_cond_scalar(cur: std.json.Cursor) -> bool {
+    let vk: std.json.Kind = try { cur.kind()? } catch { std.json.Bad { .. } => return false }
+    if vk is .Str {
+        let s: str = try { cur.as_str()? } catch { std.json.Bad { .. } => return false }
+        return rc_is_valid_cond_cfg_val(s)
+    }
+    if vk is .Bool {
+        return true
+    }
+    if vk is .Number {
+        let raw_num: [u8] = try { cur.raw()? } catch { std.json.Bad { .. } => return false }
+        if raw_num.len() == 0u64 || !rc_is_valid_cond_cfg_val(raw_num) {
+            return false
+        }
+        let fv: f64 = try { cur.as_f64()? } catch { std.json.Bad { .. } => return false }
+        return std.f64.is_finite(fv)
+    }
+    false
+}
+
+/// Evaluates or validates a standalone `marrow:conditions` array (`1..=64` entries of
+/// `marrow:tag_not_empty` or `marrow:config`). `marrow:config` is validated strictly and
+/// deferred to host-side server-config evaluation on load and `/reload`.
 /// Returns `0` when malformed, `1` when valid and at least one tag is empty in `mtag`,
-/// or `2` when valid and all tags are non-empty (or when `eval_tags` is `false`).
-priv fn rc_check_marrow_conditions(arr: std.json.Cursor, eval_tags: bool, mtag: [u8]) -> u8 {
+/// or `2` when valid and all tag conditions pass (or when `eval_tags` is `false`).
+priv fn rc_check_marrow_conditions(arr: std.json.Cursor, eval_tags: bool, mtag: [u8], require_mod: bool) -> u8 {
     let kind: std.json.Kind = try { arr.kind()? } catch { std.json.Bad { .. } => return 0u8 }
     if !(kind is .Array) {
         return 0u8
@@ -866,21 +1005,33 @@ priv fn rc_check_marrow_conditions(arr: std.json.Cursor, eval_tags: bool, mtag: 
                     return 0u8
                 }
                 let fit: std.json.Cursor = el
-                let saw_type: bool = false
+                // 0 = unset, 1 = marrow:tag_not_empty, 2 = marrow:config
+                let cond_kind: u8 = 0u8
                 let saw_tag: bool = false
+                let saw_key: bool = false
+                let saw_value: bool = false
+                let saw_default: bool = false
+                let saw_mod: bool = false
                 let tag_ok: bool = false
+                let cfg_key: str = ""
+                let cfg_mod: str = ""
                 loop {
                     let f_opt: Option<std.json.Field> = try { fit.next_field()? } catch { std.json.Bad { .. } => return 0u8 }
                     match f_opt {
                         .None => break,
                         .Some(f) => {
                             if f.key_eq("type") {
-                                if saw_type { return 0u8 }
-                                saw_type = true
+                                if cond_kind != 0u8 { return 0u8 }
                                 let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return 0u8 }
                                 if !(vk is .Str) { return 0u8 }
                                 let ty: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return 0u8 }
-                                if !std.bytes.eq(ty, "marrow:tag_not_empty") { return 0u8 }
+                                if std.bytes.eq(ty, "marrow:tag_not_empty") {
+                                    cond_kind = 1u8
+                                } else if std.bytes.eq(ty, "marrow:config") {
+                                    cond_kind = 2u8
+                                } else {
+                                    return 0u8
+                                }
                             } else if f.key_eq("tag") {
                                 if saw_tag { return 0u8 }
                                 saw_tag = true
@@ -889,17 +1040,57 @@ priv fn rc_check_marrow_conditions(arr: std.json.Cursor, eval_tags: bool, mtag: 
                                 let raw_tag: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return 0u8 }
                                 let .Some(norm) = rc_normalize_marrow_cond_tag(raw_tag) else { return 0u8 }
                                 tag_ok = !eval_tags || !tag_is_empty(mtag, .Item, dp_hash_norm_id(norm))
+                            } else if f.key_eq("key") {
+                                if saw_key { return 0u8 }
+                                saw_key = true
+                                let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return 0u8 }
+                                if !(vk is .Str) { return 0u8 }
+                                let ks: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return 0u8 }
+                                if !rc_is_valid_cond_cfg_key(ks) { return 0u8 }
+                                cfg_key = move ks
+                            } else if f.key_eq("value") {
+                                if saw_value { return 0u8 }
+                                saw_value = true
+                                if !rc_is_valid_cond_scalar(f.value) { return 0u8 }
+                            } else if f.key_eq("default") {
+                                if saw_default { return 0u8 }
+                                saw_default = true
+                                if !rc_is_valid_cond_scalar(f.value) { return 0u8 }
+                            } else if f.key_eq("mod") {
+                                if saw_mod { return 0u8 }
+                                saw_mod = true
+                                let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => return 0u8 }
+                                if !(vk is .Str) { return 0u8 }
+                                let ms: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return 0u8 }
+                                if !rc_is_valid_cond_mod_id(ms) { return 0u8 }
+                                cfg_mod = move ms
                             } else {
                                 return 0u8
                             }
                         },
                     }
                 }
-                if !saw_type || !saw_tag {
+                if cond_kind == 1u8 {
+                    if !saw_tag || saw_key || saw_value || saw_default || saw_mod {
+                        return 0u8
+                    }
+                    if !tag_ok {
+                        all_ok = false
+                    }
+                } else if cond_kind == 2u8 {
+                    if saw_tag || !saw_key || !saw_value {
+                        return 0u8
+                    }
+                    if saw_mod {
+                        let scoped: str = "${cfg_mod}.${cfg_key}"
+                        if rc_is_shared_ephemeral_ui_key(scoped) {
+                            return 0u8
+                        }
+                    } else if require_mod {
+                        return 0u8
+                    }
+                } else {
                     return 0u8
-                }
-                if !tag_ok {
-                    all_ok = false
                 }
             },
         }
@@ -939,7 +1130,7 @@ pub fn classify_recipe_route(raw: [u8], loaded_mods: [u64]) -> RecipeRoute {
                     let ty_norm_r: str = dp_norm_id(ty)
                     if !is_vanilla_recipe_type(ty_norm_r) && !std.bytes.eq(ty_norm_r, "marrow:custom_crafting") && !std.bytes.eq(ty_norm_r, "marrow:custom_brewing") && !std.bytes.eq(ty_norm_r, "marrow:custom_smithing") && !std.bytes.eq(ty_norm_r, "marrow:tag_smelting") && !std.bytes.eq(ty_norm_r, "marrow:tag_blasting") { mv = true }
                 } else if std.bytes.eq(k, "marrow:conditions") {
-                    if saw_marrow_conds || rc_check_marrow_conditions(f.value, false, empty_mtag[0u64..0u64]) == 0u8 {
+                    if saw_marrow_conds || rc_check_marrow_conditions(f.value, false, empty_mtag[0u64..0u64], false) == 0u8 {
                         return .Malformed
                     }
                     saw_marrow_conds = true
@@ -2136,7 +2327,8 @@ pub fn RecipeCompiler.add_json(
                         warnings.push(dp_concat("marrow:conditions requires Minecraft 26.4.1+ in ", recipe_id))
                         return false
                     }
-                    let mc_st: u8 = rc_check_marrow_conditions(mf.value, true, mtag)
+                    let req_mod: bool = recipe_id.starts_with("minecraft:") || recipe_id.starts_with("c:")
+                    let mc_st: u8 = rc_check_marrow_conditions(mf.value, true, mtag, req_mod)
                     if mc_st == 0u8 {
                         warnings.push(dp_concat("invalid marrow:conditions in ", recipe_id))
                         return false

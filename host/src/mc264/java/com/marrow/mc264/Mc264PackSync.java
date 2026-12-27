@@ -16,6 +16,7 @@ import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.McntExtDir;
 import com.marrow.hostcore.PackSyncCodec;
 import com.marrow.hostcore.VersionPolicy;
+import com.marrow.hostcore.VirtualPackV2;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
@@ -2481,7 +2482,322 @@ public final class Mc264PackSync {
         return out.isEmpty() ? Set.of() : Set.copyOf(out);
     }
 
+    private static final int MCAT_FORMAT_VERSION = 1;
+    private static final int MCAT_MIN_BYTES = 16 + 12;
+    private static final int MCAT_MAX_BYTES = 4_194_304;
+    private static final int MCAT_MAX_STR_BYTES = 16_384;
+    private static final int MCAT_MAX_LIST_LEN = 256;
+    private static final int MCAT_MAX_MODS = 1_024;
+    private static final int MCAT_MAX_CFG_PROVIDERS = 1_024;
+    private static final int MCAT_RECORD_FIXED_BYTES = 40;
+
+    /**
+     * Server-side mod config ownership snapshot collected from mounted {@code .clot} archives for
+     * {@code marrow:config} evaluation (excludes {@code side: .Client} mods and records declared
+     * {@code MCAT} namespaces plus {@code MCFG} {@code client_config} keys).
+     */
+    public record ServerConfigOwnership(
+        Set<String> serverModIds,
+        Map<String, Set<String>> namespaceOwners,
+        Set<String> clientConfigKeys
+    ) {
+        public static final ServerConfigOwnership EMPTY =
+            new ServerConfigOwnership(Set.of(), Map.of(), Set.of());
+
+        public ServerConfigOwnership {
+            serverModIds = serverModIds != null ? Set.copyOf(serverModIds) : Set.of();
+            if (namespaceOwners == null || namespaceOwners.isEmpty()) {
+                namespaceOwners = Map.of();
+            } else {
+                HashMap<String, Set<String>> copy = new HashMap<>(namespaceOwners.size());
+                for (Map.Entry<String, Set<String>> e : namespaceOwners.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                        copy.put(e.getKey(), Set.copyOf(e.getValue()));
+                    }
+                }
+                namespaceOwners = Collections.unmodifiableMap(copy);
+            }
+            clientConfigKeys = clientConfigKeys != null ? Set.copyOf(clientConfigKeys) : Set.of();
+        }
+    }
+
+    /**
+     * Collects mounted server-side mod IDs ({@code side != SIDE_CLIENT}), their owned resource
+     * namespaces (mod ID plus any {@code MCAT} v1 {@code namespaces}), and declared scoped
+     * {@code MCFG} v1 {@code client_config} keys across {@code clotPaths}.
+     */
+    public static ServerConfigOwnership collectServerConfigOwnership(List<Path> clotPaths) {
+        if (clotPaths == null || clotPaths.isEmpty()) {
+            return ServerConfigOwnership.EMPTY;
+        }
+        HashSet<String> serverMods = new HashSet<>();
+        HashMap<String, Set<String>> nsOwners = new HashMap<>();
+        HashSet<String> clientKeys = new HashSet<>();
+        for (Path p : clotPaths) {
+            if (p == null) {
+                continue;
+            }
+            Path abs = p.toAbsolutePath().normalize();
+            if (!Files.isRegularFile(abs, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            try {
+                ClotSummary summary = inspectClot(abs);
+                if (summary.mods().isEmpty()) {
+                    continue;
+                }
+                HashSet<String> clotServerMods = new HashSet<>();
+                HashSet<String> clotClientCfgMods = new HashSet<>();
+                for (ClotModEntry m : summary.mods()) {
+                    if (m.side() != SIDE_CLIENT && VirtualPackV2.isValidConditionModId(m.id())) {
+                        clotServerMods.add(m.id());
+                        serverMods.add(m.id());
+                        nsOwners.computeIfAbsent(m.id(), k -> new LinkedHashSet<>()).add(m.id());
+                    }
+                    if (m.side() != SIDE_SERVER) {
+                        clotClientCfgMods.add(m.id());
+                    }
+                }
+                if (!clotServerMods.isEmpty()) {
+                    byte[] mcatRaw = readBinSubtable(abs, VersionPolicy.FOURCC_MCAT, MCAT_MIN_BYTES, MCAT_MAX_BYTES);
+                    if (mcatRaw != null) {
+                        Map<String, Set<String>> decoded = decodeMcatNamespaceOwners(mcatRaw, clotServerMods);
+                        for (Map.Entry<String, Set<String>> e : decoded.entrySet()) {
+                            nsOwners.computeIfAbsent(e.getKey(), k -> new LinkedHashSet<>()).addAll(e.getValue());
+                        }
+                    }
+                }
+                if (!clotClientCfgMods.isEmpty()) {
+                    byte[] mcfgRaw = readMcfgSubtable(abs);
+                    if (mcfgRaw != null) {
+                        clientKeys.addAll(MarrowServerConfigSync.decodeMcfgScopedKeys(mcfgRaw, clotClientCfgMods));
+                    }
+                }
+            } catch (IOException | IllegalArgumentException ignored) {
+                // Skip unreadable or malformed .clot.
+            }
+        }
+        if (serverMods.isEmpty() && nsOwners.isEmpty() && clientKeys.isEmpty()) {
+            return ServerConfigOwnership.EMPTY;
+        }
+        return new ServerConfigOwnership(serverMods, nsOwners, clientKeys);
+    }
+
+    /**
+     * Strictly decodes an {@code MCAT} v1 {@code SECT_BIN_TABLES} payload (mirroring
+     * {@code manifest.decode_mcat_v1}) and returns {@code namespace -> owning mod_id} entries
+     * restricted to {@code allowedServerMods}. Shared/reserved namespaces ({@code minecraft},
+     * {@code c}, {@code marrow}, and loader namespaces) are ignored; malformed payloads return an
+     * empty map (fail-closed, bounded).
+     */
+    public static Map<String, Set<String>> decodeMcatNamespaceOwners(byte[] raw, Set<String> allowedServerMods) {
+        if (raw == null || raw.length < MCAT_MIN_BYTES || raw.length > MCAT_MAX_BYTES
+            || allowedServerMods == null || allowedServerMods.isEmpty()) {
+            return Map.of();
+        }
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        if (bb.getInt() != VersionPolicy.FOURCC_MCAT
+            || (bb.getShort() & 0xFFFF) != MCAT_FORMAT_VERSION
+            || (bb.getShort() & 0xFFFF) != 0) {
+            return Map.of();
+        }
+        long innerLen = Integer.toUnsignedLong(bb.getInt());
+        if (innerLen < 12L || innerLen > bb.remaining() - 4L) {
+            return Map.of();
+        }
+        int innerStart = bb.position();
+        int innerEnd = innerStart + (int) innerLen;
+        ByteBuffer inner = ByteBuffer.wrap(raw, innerStart, (int) innerLen).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.position(innerEnd);
+        if (inner.getInt() != VersionPolicy.FOURCC_MMET
+            || (inner.getShort() & 0xFFFF) != MCAT_FORMAT_VERSION
+            || (inner.getShort() & 0xFFFF) != 0) {
+            return Map.of();
+        }
+        long modCount = Integer.toUnsignedLong(inner.getInt());
+        if (modCount > MCAT_MAX_MODS || modCount * (long) MCAT_RECORD_FIXED_BYTES > inner.remaining()) {
+            return Map.of();
+        }
+        var utf8 = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT);
+        HashMap<String, Set<String>> out = new HashMap<>();
+        for (int mi = 0; mi < (int) modCount; mi++) {
+            if (inner.remaining() < MCAT_RECORD_FIXED_BYTES) {
+                return Map.of();
+            }
+            inner.position(inner.position() + MCAT_RECORD_FIXED_BYTES);
+            String modId = readMcatStr(inner, raw, utf8);
+            if (modId == null) {
+                return Map.of();
+            }
+            // Skip name, version, description, parent_id, icon_path, website, issues, source,
+            // trap_reason, config_provider_id (10 strings).
+            for (int s = 0; s < 10; s++) {
+                if (!skipMcatStr(inner)) {
+                    return Map.of();
+                }
+            }
+            // Skip licenses, authors, provides (3 string lists).
+            for (int l = 0; l < 3; l++) {
+                if (!skipMcatTupleList(inner, 1)) {
+                    return Map.of();
+                }
+            }
+            // Read namespaces string list.
+            if (inner.remaining() < 4) {
+                return Map.of();
+            }
+            long nsCount = Integer.toUnsignedLong(inner.getInt());
+            if (nsCount > MCAT_MAX_LIST_LEN || nsCount * 4L > inner.remaining()) {
+                return Map.of();
+            }
+            boolean keep = allowedServerMods.contains(modId) && VirtualPackV2.isValidConditionModId(modId);
+            for (int ni = 0; ni < (int) nsCount; ni++) {
+                if (keep) {
+                    String ns = readMcatStr(inner, raw, utf8);
+                    if (ns == null) {
+                        return Map.of();
+                    }
+                    if (isOwnableMcatNamespace(ns)) {
+                        out.computeIfAbsent(ns, k -> new LinkedHashSet<>()).add(modId);
+                    }
+                } else if (!skipMcatStr(inner)) {
+                    return Map.of();
+                }
+            }
+            // Skip deps, optional_deps, breaks, links (4 lists of 2-string tuples).
+            for (int l = 0; l < 4; l++) {
+                if (!skipMcatTupleList(inner, 2)) {
+                    return Map.of();
+                }
+            }
+            // Skip credits: role + list of (name, email, homepage).
+            if (inner.remaining() < 4) {
+                return Map.of();
+            }
+            long creditCount = Integer.toUnsignedLong(inner.getInt());
+            if (creditCount > MCAT_MAX_LIST_LEN || creditCount * 8L > inner.remaining()) {
+                return Map.of();
+            }
+            for (int ci = 0; ci < (int) creditCount; ci++) {
+                if (!skipMcatStr(inner) || !skipMcatTupleList(inner, 3)) {
+                    return Map.of();
+                }
+            }
+            // Skip optional dummy_parent (0 = none, 1 = 4 strings + u32 badges_mask).
+            if (inner.remaining() < 1) {
+                return Map.of();
+            }
+            int dpTag = inner.get() & 0xFF;
+            if (dpTag == 1) {
+                for (int s = 0; s < 4; s++) {
+                    if (!skipMcatStr(inner)) {
+                        return Map.of();
+                    }
+                }
+                if (inner.remaining() < 4) {
+                    return Map.of();
+                }
+                inner.getInt();
+            } else if (dpTag != 0) {
+                return Map.of();
+            }
+        }
+        if (inner.hasRemaining()) {
+            return Map.of();
+        }
+        // Validate trailing provides_config_for pairs.
+        long provCount = Integer.toUnsignedLong(bb.getInt());
+        if (provCount > MCAT_MAX_CFG_PROVIDERS || provCount * 8L > bb.remaining()) {
+            return Map.of();
+        }
+        for (int pi = 0; pi < (int) provCount; pi++) {
+            if (!skipMcatStr(bb) || !skipMcatStr(bb)) {
+                return Map.of();
+            }
+        }
+        if (bb.hasRemaining() || out.isEmpty()) {
+            return Map.of();
+        }
+        return out;
+    }
+
+    private static boolean isOwnableMcatNamespace(String ns) {
+        if (ns == null || ns.isEmpty() || ns.length() > 128
+            || ".".equals(ns) || "..".equals(ns)
+            || "marrow".equals(ns) || "realms".equals(ns)
+            || VirtualPackV2.isSharedConditionNamespace(ns)
+            || VirtualPackV2.isLoaderNamespace(ns)) {
+            return false;
+        }
+        for (int i = 0; i < ns.length(); i++) {
+            char c = ns.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String readMcatStr(ByteBuffer bb, byte[] backing, java.nio.charset.CharsetDecoder utf8) {
+        if (bb.remaining() < 4) {
+            return null;
+        }
+        long len = Integer.toUnsignedLong(bb.getInt());
+        if (len > MCAT_MAX_STR_BYTES || len > bb.remaining()) {
+            return null;
+        }
+        int pos = bb.position();
+        bb.position(pos + (int) len);
+        try {
+            utf8.reset();
+            return utf8.decode(ByteBuffer.wrap(backing, pos, (int) len)).toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+    }
+
+    private static boolean skipMcatStr(ByteBuffer bb) {
+        if (bb.remaining() < 4) {
+            return false;
+        }
+        long len = Integer.toUnsignedLong(bb.getInt());
+        if (len > MCAT_MAX_STR_BYTES || len > bb.remaining()) {
+            return false;
+        }
+        bb.position(bb.position() + (int) len);
+        return true;
+    }
+
+    private static boolean skipMcatTupleList(ByteBuffer bb, int arity) {
+        if (bb.remaining() < 4) {
+            return false;
+        }
+        long count = Integer.toUnsignedLong(bb.getInt());
+        if (count > MCAT_MAX_LIST_LEN || count * (4L * arity) > bb.remaining()) {
+            return false;
+        }
+        for (int i = 0; i < (int) count; i++) {
+            for (int a = 0; a < arity; a++) {
+                if (!skipMcatStr(bb)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     private static byte[] readMcfgSubtable(Path abs) throws IOException {
+        return readBinSubtable(
+            abs,
+            MarrowServerConfigSync.FOURCC_MCFG,
+            MarrowServerConfigSync.MCFG_HEADER_BYTES,
+            MarrowServerConfigSync.MCFG_MAX_BYTES
+        );
+    }
+
+    private static byte[] readBinSubtable(Path abs, int fourcc, int minBytes, int maxBytes) throws IOException {
         try (RandomAccessFile raf = new RandomAccessFile(abs.toFile(), "r")) {
             if (raf.length() < CLOT_HEADER_AND_DIR_BYTES) {
                 return null;
@@ -2500,13 +2816,13 @@ public final class Mc264PackSync {
             long dirBytes = 16L + count * 16L;
             for (int i = 0; i < (int) count; i++) {
                 int e = i * 16;
-                if (le32(dir, e) == MarrowServerConfigSync.FOURCC_MCFG) {
+                if (le32(dir, e) == fourcc) {
                     long off = Integer.toUnsignedLong(le32(dir, e + 4));
                     long len = Integer.toUnsignedLong(le32(dir, e + 8));
                     if (off < dirBytes || off > binBound.byteLen()
-                        || len < MarrowServerConfigSync.MCFG_HEADER_BYTES
+                        || len < minBytes
                         || len > binBound.byteLen() - off
-                        || len > MarrowServerConfigSync.MCFG_MAX_BYTES) {
+                        || len > maxBytes) {
                         return null;
                     }
                     return readFullyAt(raf, binBound.offset() + off, (int) len);

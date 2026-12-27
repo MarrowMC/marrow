@@ -100,6 +100,7 @@ public final class VirtualPackV2Test {
             testIssue897InlineMarrowPlacementModifiers();
             testIssue914BiomeModifiersAndLoaderNamespaces();
             testIssue945MarrowRecipeConditions();
+            testIssue1247MarrowConfigConditionsAndTagStacking();
             testIssue984McrtTriggerValidationAndAdvancementDiagnostics();
 
             testChunkIngestHeaderAndLayout(backend);
@@ -11625,17 +11626,34 @@ public final class VirtualPackV2Test {
             "data/mymod/recipe/mnf.json", mixedNf.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
             "i945: rejects mixed neoforge:conditions + marrow:conditions");
 
-        // Non-recipe advancement/loot_table with root marrow:conditions fails closed.
-        String badAdv = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:ingots/tin\"}],"
+        // Advancement/loot_table with valid root marrow:conditions are accepted on 26.4.1+ (#1247),
+        // rejected on pre-26.4.1, and malformed root marrow:conditions still fail closed.
+        String okAdv = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:ingots/tin\"}],"
             + "\"criteria\":{\"imp\":{\"trigger\":\"minecraft:impossible\"}}}";
-        String badLoot = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:ingots/tin\"}],"
+        String okLoot = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:ingots/tin\"}],"
+            + "\"type\":\"minecraft:empty\"}";
+        check(VirtualPackV2.isSafeVanillaServerData(
+            "data/mymod/advancement/ok_cond.json", okAdv.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: accepts valid marrow:conditions on advancement (26.4.1)");
+        check(VirtualPackV2.isSafeVanillaServerData(
+            "data/mymod/loot_table/ok_cond.json", okLoot.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: accepts valid marrow:conditions on loot_table (26.4.1)");
+        check(!VirtualPackV2.isSafeVanillaServerData(
+            "data/mymod/advancement/ok_cond.json", okAdv.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_1_2),
+            "i1247: rejects marrow:conditions on advancement pre-26.4.1");
+        check(!VirtualPackV2.isSafeVanillaServerData(
+            "data/mymod/loot_table/ok_cond.json", okLoot.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_1_2),
+            "i1247: rejects marrow:conditions on loot_table pre-26.4.1");
+        String badAdv = "{\"marrow:conditions\":[{\"type\":\"marrow:nope\",\"tag\":\"c:ingots/tin\"}],"
+            + "\"criteria\":{\"imp\":{\"trigger\":\"minecraft:impossible\"}}}";
+        String badLoot = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"forge:ingots/tin\"}],"
             + "\"type\":\"minecraft:empty\"}";
         check(!VirtualPackV2.isSafeVanillaServerData(
             "data/mymod/advancement/bad_cond.json", badAdv.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
-            "i945: rejects marrow:conditions on advancement");
+            "i945: rejects malformed marrow:conditions on advancement");
         check(!VirtualPackV2.isSafeVanillaServerData(
             "data/mymod/loot_table/bad_cond.json", badLoot.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
-            "i945: rejects marrow:conditions on loot_table");
+            "i945: rejects malformed marrow:conditions on loot_table");
 
         // 3. Mounted VirtualPackV2 (layer 0 + marrow_layers/<k>): guarded missing tags incur zero
         // unloaded_server_data, unguarded missing tags still fail closed, layer tags join vfsItemTags,
@@ -11721,6 +11739,169 @@ public final class VirtualPackV2Test {
         check(unloaded.containsKey("data/mymod/advancement/bad_cond.json"), "i945: bad advancement recorded");
         check(unloaded.containsKey("data/mymod/loot_table/bad_cond.json"), "i945: bad loot_table recorded");
         check(unloaded.containsKey("data/minecraft/recipe/override_bad.json"), "i945: bad minecraft recipe recorded");
+    }
+
+    private static void testIssue1247MarrowConfigConditionsAndTagStacking() {
+        // 1. Valid marrow:config across recipe, loot_table, advancement, tag, and shared namespaces.
+        String okRecStr = "{\"type\":\"minecraft:crafting_shapeless\","
+            + "\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"aesthetic_gravestones\",\"value\":\"true\"}],"
+            + "\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"minecraft:cobblestone\"}}";
+        String okRecBoolDef = "{\"type\":\"minecraft:crafting_shapeless\","
+            + "\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"recipes.enabled\",\"value\":true,\"default\":false}],"
+            + "\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"minecraft:cobblestone\"}}";
+        String okMcRec = "{\"type\":\"minecraft:crafting_shapeless\","
+            + "\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"six_stairs\",\"key\":\"count\",\"value\":6,\"default\":4}],"
+            + "\"ingredients\":[\"minecraft:oak_planks\"],\"result\":{\"id\":\"minecraft:oak_stairs\",\"count\":6}}";
+        String okLoot = "{\"type\":\"minecraft:block\","
+            + "\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"extra_drops\",\"value\":true}],"
+            + "\"pools\":[{\"rolls\":1,\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:stone\"}]}]}";
+        String okAdv = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"adv.enabled\",\"value\":\"yes\",\"default\":\"no\"}],"
+            + "\"criteria\":{\"imp\":{\"trigger\":\"minecraft:impossible\"}}}";
+        String okMcLoot = "{\"type\":\"minecraft:empty\","
+            + "\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"six_stairs\",\"key\":\"loot\",\"value\":true}]}";
+        String okMcAdv = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"six_stairs\",\"key\":\"adv\",\"value\":true}],"
+            + "\"criteria\":{\"imp\":{\"trigger\":\"minecraft:impossible\"}}}";
+        String okTag = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"aesthetic_gravestones\",\"value\":\"true\"}],"
+            + "\"values\":[\"minecraft:stone\"]}";
+        String okCTag = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"gravestones\",\"key\":\"tag_on\",\"value\":true}],"
+            + "\"values\":[\"minecraft:stone\"]}";
+
+        check(VirtualPackV2.isSafeVanillaServerData("data/gravestones/recipe/a.json", okRecStr.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: recipe string value");
+        check(VirtualPackV2.isSafeVanillaServerData("data/gravestones/recipe/b.json", okRecBoolDef.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: recipe bool value + default + dotted key");
+        check(VirtualPackV2.isSafeVanillaServerData("data/minecraft/recipe/oak_stairs.json", okMcRec.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: minecraft recipe with mod + number value");
+        check(VirtualPackV2.isSafeVanillaServerData("data/gravestones/loot_table/blocks/g.json", okLoot.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: loot_table with marrow:config not rejected as unsupported loot type");
+        check(VirtualPackV2.isSafeVanillaServerData("data/gravestones/advancement/g.json", okAdv.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: advancement with marrow:config");
+        check(VirtualPackV2.isSafeVanillaServerData("data/minecraft/loot_table/blocks/stone.json", okMcLoot.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: minecraft loot_table with mod");
+        check(VirtualPackV2.isSafeVanillaServerData("data/minecraft/advancement/story/x.json", okMcAdv.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: minecraft advancement with mod");
+        check(VirtualPackV2.isSafeVanillaServerData("data/gravestones/tags/item/graves.json", okTag.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: tag with marrow:config");
+        check(VirtualPackV2.isSafeVanillaServerData("data/c/tags/item/stones.json", okCTag.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: c tag with marrow:config + mod");
+        check(!VirtualPackV2.isSafeVanillaServerData("data/gravestones/tags/item/graves.json", okTag.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_1_2),
+            "i1247: tag marrow:conditions rejected pre-26.4.1");
+
+        // Shared namespaces (minecraft, c) require explicit mod; tag files reject marrow:tag_not_empty.
+        check(!VirtualPackV2.isSafeVanillaServerData("data/minecraft/recipe/oak_stairs.json", okRecStr.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: minecraft recipe without mod rejected");
+        check(!VirtualPackV2.isSafeVanillaServerData("data/minecraft/loot_table/blocks/stone.json", okLoot.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: minecraft loot_table without mod rejected");
+        check(!VirtualPackV2.isSafeVanillaServerData("data/minecraft/advancement/story/x.json", okAdv.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: minecraft advancement without mod rejected");
+        check(!VirtualPackV2.isSafeVanillaServerData("data/c/tags/item/stones.json", okTag.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: c tag without mod rejected");
+        check(!VirtualPackV2.isSafeVanillaServerData("data/minecraft/tags/block/mineable/pickaxe.json", okTag.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: minecraft tag without mod rejected");
+        check(!VirtualPackV2.isSafeVanillaServerData("data/marrow/recipe/x.json", okRecStr.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: marrow namespace rejected");
+        String tagWithTne = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:ingots/tin\"}],\"values\":[\"minecraft:stone\"]}";
+        check(!VirtualPackV2.isSafeVanillaServerData("data/gravestones/tags/item/bad.json", tagWithTne.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+            "i1247: tag rejects marrow:tag_not_empty");
+
+        // 2. Host-only keys, ephemeral keys, path traversal, denied mod IDs, and malformed scalars.
+        String[] badConds = {
+            "[{\"type\":\"marrow:config\",\"value\":\"true\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"\",\"value\":\"true\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":123,\"value\":\"true\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":null}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":[]}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":{}}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":1e999}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":\"true\",\"default\":null}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":\"true\",\"extra\":1}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"marrow\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"marrow.ctl.dev_flags\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"marrow.dev\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"ui.vanilla_tags_mtag_hex\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"game_dir\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"world_dir\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"clot_path_0\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"__ephemeral\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"jei.search\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"../marrow\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a/b\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a\\\\b\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a..b\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\".a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a.\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"key\":\"a b\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"marrow\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"ui\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"host\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"agent\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"con\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"minecraft\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"c\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"forge\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"../evil\",\"key\":\"a\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":\"jei\",\"key\":\"search\",\"value\":\"1\"}]",
+            "[{\"type\":\"marrow:config\",\"mod\":true,\"key\":\"a\",\"value\":\"1\"}]"
+        };
+        for (String bc : badConds) {
+            String rec = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":" + bc
+                + ",\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"minecraft:stick\"}}";
+            check(!VirtualPackV2.isSafeVanillaServerData("data/gravestones/recipe/bad.json",
+                rec.getBytes(StandardCharsets.UTF_8), HostAbi.MC_26_4_1),
+                "i1247: rejects malformed/blocked " + bc);
+        }
+
+        // 3. Multi-slot conditional tag stacking: slot 2 (lowest) uncond, slot 1 cond, slot 0 (highest) uncond.
+        // Plus a malformed conditional tag source is skipped without dropping the other mod's entries,
+        // and a standalone malformed tag is excluded from getResource/hasResource.
+        String tLow = "{\"values\":[\"minecraft:stone\"]}";
+        String tCond = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"gravestones\",\"key\":\"extra\",\"value\":\"true\"}],"
+            + "\"replace\":true,\"values\":[\"minecraft:granite\"]}";
+        String tHigh = "{\"values\":[\"minecraft:diorite\"]}";
+        String tBadCond = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"marrow.dev\",\"value\":\"1\"}],"
+            + "\"values\":[\"minecraft:bedrock\"]}";
+
+        VfsSection s2 = buildVfsList(List.of(
+            entry("data/c/tags/item/stones.json", tLow),
+            entry("data/c/tags/item/safe.json", tLow)
+        ));
+        VfsSection s1 = buildVfsList(List.of(
+            entry("data/c/tags/item/stones.json", tCond),
+            entry("data/c/tags/item/safe.json", tBadCond)
+        ));
+        VfsSection s0 = buildVfsList(List.of(
+            entry("data/c/tags/item/stones.json", tHigh),
+            entry("data/gravestones/tags/item/bad_solo.json", tagWithTne),
+            entry("data/gravestones/loot_table/blocks/g.json", okLoot),
+            entry("data/minecraft/recipe/oak_stairs.json", okMcRec)
+        ));
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        vp.mountSlot(0, s0.vfs, s0.arena);
+        vp.mountSlot(1, s1.vfs, s1.arena);
+        vp.mountSlot(2, s2.vfs, s2.arena);
+
+        checkEq(2, vp.extraDataLayerCount(), "i1247: 3-segment conditional tag uses 2 extra layers");
+        checkStr(tLow, vp.getResource(true, "c", "tags/item/stones.json"),
+            "i1247: layer 0 keeps lowest unconditional tag without condition leak");
+        checkStr(tCond, vp.getExtraDataLayerResource(1, "c", "tags/item/stones.json"),
+            "i1247: layer 1 keeps conditional tag byte-identical");
+        checkStr(tHigh, vp.getExtraDataLayerResource(2, "c", "tags/item/stones.json"),
+            "i1247: layer 2 keeps highest unconditional tag without condition leak");
+        checkStr(tLow, vp.getResource(true, "c", "tags/item/safe.json"),
+            "i1247: malformed conditional tag source skipped, unconditional source kept");
+        check(vp.getExtraDataLayerResource(1, "c", "tags/item/safe.json") == null,
+            "i1247: malformed conditional tag source not emitted as extra layer");
+        check(vp.getResource(true, "gravestones", "tags/item/bad_solo.json") == null,
+            "i1247: standalone malformed tag excluded from getResource");
+        check(!vp.resourceExists(true, "gravestones", "tags/item/bad_solo.json"),
+            "i1247: standalone malformed tag excluded from resourceExists");
+        check(vp.unloadedServerData().containsKey("data/gravestones/tags/item/bad_solo.json"),
+            "i1247: standalone malformed tag recorded in unloadedServerData");
+        checkStr(okLoot, vp.getResource(true, "gravestones", "loot_table/blocks/g.json"),
+            "i1247: conditional loot_table preserved intact");
+        checkStr(okMcRec, vp.getResource(true, "minecraft", "recipe/oak_stairs.json"),
+            "i1247: conditional minecraft recipe override preserved intact");
     }
 
     private static void testIssue984McrtTriggerValidationAndAdvancementDiagnostics() throws Exception {

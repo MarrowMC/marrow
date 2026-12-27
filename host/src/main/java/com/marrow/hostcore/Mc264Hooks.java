@@ -266,6 +266,8 @@ public final class Mc264Hooks {
     public static final String CLS_TAG_LOADER = "net/minecraft/tags/TagLoader";
     public static final String CLS_REGISTRY_PENDING_REGISTRATION =
         "net/minecraft/resources/RegistryLoadTask$PendingRegistration";
+    public static final String CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK =
+        "net/minecraft/resources/ResourceManagerRegistryLoadTask";
     public static final String CLS_LEVEL_CHUNK = "net/minecraft/world/level/chunk/LevelChunk";
     public static final String CLS_BLOCK_ENTITY = "net/minecraft/world/level/block/entity/BlockEntity";
     public static final String CLS_BASE_CONTAINER_BLOCK_ENTITY =
@@ -2121,6 +2123,19 @@ public final class Mc264Hooks {
                 "(IILnet/minecraft/world/item/crafting/Recipe;Ljava/lang/Iterable;Lnet/minecraft/recipebook/PlaceRecipeHelper$Output;)V")
         )),
         Map.entry(CLS_TAG_LOADER, List.of(
+            // Evaluate standalone marrow:conditions (marrow:config) on each contributing tag JSON
+            // before TagFile.CODEC runs; skipped/malformed files yield an empty non-replacing TagFile
+            // so other mods' entries in the same tag stay intact.
+            Hook.redirectInvoke(
+                "load",
+                "(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;",
+                InvokeMatch.first(
+                    "com/mojang/serialization/Codec",
+                    "parse",
+                    "(Lcom/mojang/serialization/Dynamic;)Lcom/mojang/serialization/DataResult;"),
+                RECIPE_CONDITIONS, "parseTagFile",
+                "(Lcom/mojang/serialization/Codec;Lcom/mojang/serialization/Dynamic;Lnet/minecraft/resources/Identifier;Ljava/lang/Object;)Lcom/mojang/serialization/DataResult;",
+                Arg.aload(6), Arg.THIS),
             // Record resolved non-empty item tags keyed by PendingTags.lookup() so marrow:tag_not_empty
             // evaluates before PendingTags.apply() without touching unbound HolderSet.Named contents.
             Hook.redirectInvoke(
@@ -2134,8 +2149,8 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/core/Registry;Lnet/minecraft/tags/TagLoader$LoadResult;)Lnet/minecraft/core/Registry$PendingTags;")
         )),
         Map.entry(CLS_REGISTRY_PENDING_REGISTRATION, List.of(
-            // Evaluate standalone marrow:conditions (marrow:tag_not_empty) on Registries.RECIPE JSONs
-            // before Recipe.DIRECT_CODEC runs; disabled recipes become inactive special recipes.
+            // Evaluate standalone marrow:conditions on RECIPE, LOOT_TABLE, and ADVANCEMENT JSONs
+            // before the element codec runs when PendingRegistration.loadFromResource is called directly.
             Hook.redirectInvoke(
                 "loadFromResource",
                 "(Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;)Lcom/mojang/datafixers/util/Either;",
@@ -2146,6 +2161,23 @@ public final class Mc264Hooks {
                 RECIPE_CONDITIONS, "parseRegistryElement",
                 "(Lcom/mojang/serialization/Decoder;Lcom/mojang/serialization/DynamicOps;Ljava/lang/Object;Lnet/minecraft/resources/ResourceKey;)Lcom/mojang/serialization/DataResult;",
                 Arg.aload(2))
+        )),
+        Map.entry(CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK, List.of(
+            // Evaluate standalone marrow:conditions on RECIPE, LOOT_TABLE, and ADVANCEMENT resources
+            // during ReloadableServerRegistries.reload, falling back to lower-priority packs (such as
+            // vanilla overrides) when skipped and failing closed with a warning without crashing /reload.
+            Hook.redirectInvoke(
+                "lambda$load$2",
+                "(Lnet/minecraft/resources/FileToIdConverter;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/Identifier;Lnet/minecraft/server/packs/resources/Resource;)Lnet/minecraft/resources/RegistryLoadTask$PendingRegistration;",
+                InvokeMatch.first(
+                    "net/minecraft/resources/RegistryLoadTask$PendingRegistration",
+                    "loadFromResource",
+                    "(Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;)Lcom/mojang/datafixers/util/Either;"),
+                RECIPE_CONDITIONS, "loadRegistryResource",
+                "(Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/resources/Identifier;)Lcom/mojang/datafixers/util/Either;",
+                Arg.field(CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK, "resourceManager",
+                    "Lnet/minecraft/server/packs/resources/ResourceManager;"),
+                Arg.aload(3))
         )),
         Map.entry(CLS_LOOT_TABLE, List.of(
             // Zero-tax global loot modifier hook (HOOK_LOOT_MODIFY) wrapping outermost getRandomItemsRaw.

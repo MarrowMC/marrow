@@ -550,10 +550,238 @@ priv fn fuse_is_valid_marrow_cond_tag(raw: str) -> bool {
     fuse_is_valid_id_path(s[(colon + 1u64)..n])
 }
 
+priv const FUSE_MAX_COND_MOD_ID_BYTES: u64 = 64u64
+priv const FUSE_MAX_COND_CFG_KEY_BYTES: u64 = 256u64
+priv const FUSE_MAX_COND_CFG_KEY_DEPTH: u64 = 64u64
+priv const FUSE_MAX_COND_CFG_VAL_BYTES: u64 = 16384u64
+
+priv fn fuse_is_shared_ephemeral_ui_key(k: [u8]) -> bool {
+    std.bytes.eq(k, "jei.open_category")
+        || std.bytes.eq(k, "jei.show_recipes")
+        || std.bytes.eq(k, "jei.show_uses")
+        || std.bytes.eq(k, "jei.search")
+}
+
+priv fn fuse_is_windows_reserved_mod_id(id: [u8]) -> bool {
+    if std.bytes.eq(id, "con") || std.bytes.eq(id, "prn") || std.bytes.eq(id, "aux") || std.bytes.eq(id, "nul") {
+        return true
+    }
+    if id.len() == 4u64 && id[3u64] >= '1' && id[3u64] <= '9' {
+        let pfx: [u8] = id[0u64..3u64]
+        return std.bytes.eq(pfx, "com") || std.bytes.eq(pfx, "lpt")
+    }
+    false
+}
+
+priv fn fuse_is_valid_cond_mod_id(id: [u8]) -> bool {
+    let n: u64 = id.len()
+    if n == 0u64 || n > FUSE_MAX_COND_MOD_ID_BYTES {
+        return false
+    }
+    if std.bytes.eq(id, "marrow") || std.bytes.eq(id, "ui") || std.bytes.eq(id, "shader")
+        || std.bytes.eq(id, "hud") || std.bytes.eq(id, "agent") || std.bytes.eq(id, "bloodstream")
+        || std.bytes.eq(id, "vessel") || std.bytes.eq(id, "dev") || std.bytes.eq(id, "fuzz")
+        || std.bytes.eq(id, "runtime") || std.bytes.eq(id, "host") || std.bytes.eq(id, "game_dir")
+        || std.bytes.eq(id, "world_dir") || std.bytes.starts_with(id, "clot_path")
+        || std.bytes.eq(id, "marrow-server-sync") || std.bytes.eq(id, "minecraft")
+        || std.bytes.eq(id, "c") || std.bytes.eq(id, "realms")
+        || fuse_is_loader_ns(id) || fuse_is_windows_reserved_mod_id(id)
+    {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = id[i]
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn fuse_is_valid_cond_cfg_key(key: [u8]) -> bool {
+    let n: u64 = key.len()
+    if n == 0u64 || n > FUSE_MAX_COND_CFG_KEY_BYTES {
+        return false
+    }
+    if std.bytes.starts_with(key, "__")
+        || fuse_is_shared_ephemeral_ui_key(key)
+        || std.bytes.eq(key, "marrow")
+        || std.bytes.starts_with(key, "marrow.")
+        || std.bytes.starts_with(key, "ui.vanilla_")
+        || std.bytes.eq(key, "game_dir")
+        || std.bytes.eq(key, "world_dir")
+        || std.bytes.starts_with(key, "clot_path")
+    {
+        return false
+    }
+    if key[0u64] == '.' || key[n - 1u64] == '.' {
+        return false
+    }
+    let prev_dot: bool = false
+    let depth: u64 = 1u64
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = key[i]
+        if c <= 0x20u8 || c == 0x7Fu8 {
+            return false
+        }
+        if c == 0xEFu8 && i + 2u64 < n && key[i + 1u64] == 0xBBu8 && key[i + 2u64] == 0xBFu8 {
+            return false
+        }
+        if c == '=' || c == ':' || c == '"' || c == '[' || c == ']'
+            || c == '\\' || c == '/' || c == '#' || c == ';'
+        {
+            return false
+        }
+        if c == '.' {
+            if prev_dot {
+                return false
+            }
+            depth += 1u64
+            if depth > FUSE_MAX_COND_CFG_KEY_DEPTH {
+                return false
+            }
+            prev_dot = true
+        } else {
+            prev_dot = false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn fuse_is_valid_cond_cfg_val(val: [u8]) -> bool {
+    let n: u64 = val.len()
+    if n > FUSE_MAX_COND_CFG_VAL_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = val[i]
+        if (c < 0x20u8 && c != '\t' && c != '\n' && c != '\r') || c == 0x7Fu8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn fuse_is_valid_cond_scalar_node(node: std.json.DocNode) -> bool {
+    if node.as_str() is .Some(s) {
+        return fuse_is_valid_cond_cfg_val(s)
+    }
+    if node.as_bool().is_some() {
+        return true
+    }
+    if node.as_f64() is .Some(fv) {
+        return std.f64.is_finite(fv)
+    }
+    false
+}
+
+priv fn fuse_data_path_namespace(pack_path: str) -> str {
+    let canon: str = fuse_unwrap_data_layer_path(pack_path)
+    let raw: [u8] = canon
+    if raw.len() <= 5u64 || !std.bytes.starts_with(raw, "data/") {
+        return ""
+    }
+    let i: u64 = 5u64
+    while i < raw.len() && raw[i] != '/' {
+        i += 1u64
+    }
+    if i <= 5u64 || i >= raw.len() {
+        return ""
+    }
+    canon[5u64..i].clone()
+}
+
+priv fn fuse_is_loot_or_adv_pack_path(pack_path: str) -> bool {
+    let raw: [u8] = pack_path
+    if raw.len() <= 10u64 || !std.bytes.starts_with(raw, "data/") || !pack_path.ends_with(".json") {
+        return false
+    }
+    let i: u64 = 5u64
+    while i < raw.len() && raw[i] != '/' {
+        i += 1u64
+    }
+    if i <= 5u64 || i + 1u64 >= raw.len() {
+        return false
+    }
+    let rest: [u8] = raw[(i + 1u64)..raw.len()]
+    std.bytes.starts_with(rest, "loot_table/")
+        || std.bytes.starts_with(rest, "loot_tables/")
+        || std.bytes.starts_with(rest, "advancement/")
+        || std.bytes.starts_with(rest, "advancements/")
+}
+
+priv fn fuse_bytes_contain_ascii(haystack: [u8], needle: [u8]) -> bool {
+    let hn: u64 = haystack.len()
+    let nn: u64 = needle.len()
+    if nn == 0u64 || hn < nn {
+        return false
+    }
+    let limit: u64 = hn - nn
+    let first: u8 = needle[0u64]
+    let i: u64 = 0u64
+    while i <= limit {
+        if haystack[i] == first && std.bytes.eq(haystack[i..(i + nn)], needle) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn fuse_json_has_root_marrow_conditions(raw: [u8]) -> bool {
+    if !fuse_bytes_contain_ascii(raw, "marrow:conditions") {
+        return false
+    }
+    let body: [u8] = fuse_strip_bom_bytes(raw)
+    let doc_opt: Option<std.json.Doc> = try {
+        .Some(std.json.Doc.parse_bytes(body)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(doc) = doc_opt else { return false }
+    let root: std.json.DocNode = doc.root()
+    root.is_object() && root.get("marrow:conditions").is_some()
+}
+
+priv fn fuse_validate_data_marrow_conditions(
+    pack_path: str,
+    raw: [u8],
+    mc_code: u32,
+    allow_tag_not_empty: bool,
+) -> Vec<FuseDataDiag> {
+    let out: Vec<FuseDataDiag> = Vec.new<FuseDataDiag>()
+    if !fuse_bytes_contain_ascii(raw, "marrow:conditions") {
+        return out
+    }
+    let body: [u8] = fuse_strip_bom_bytes(raw)
+    let doc_opt: Option<std.json.Doc> = try {
+        .Some(std.json.Doc.parse_bytes(body)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(doc) = doc_opt else {
+        return out
+    }
+    let root: std.json.DocNode = doc.root()
+    if root.is_object() {
+        if root.get("marrow:conditions") is .Some(mc_node) {
+            fuse_validate_marrow_conditions(mc_node, pack_path, mc_code, allow_tag_not_empty, mut out)
+        }
+    }
+    out
+}
+
 priv fn fuse_validate_marrow_conditions(
     node: std.json.DocNode,
     pack_path: str,
     mc_code: u32,
+    allow_tag_not_empty: bool,
     mut out: Vec<FuseDataDiag>,
 ) {
     if mc_code != 0u32 && mc_code < wire.MC_26_4_1 {
@@ -569,41 +797,102 @@ priv fn fuse_validate_marrow_conditions(
         fuse_push_diag(mut out, pack_path, "'marrow:conditions' must contain 1..64 entries (got ${n})", true)
         return
     }
+    let ns: str = fuse_data_path_namespace(pack_path)
+    let is_shared_ns: bool = ns == "minecraft" || ns == "c"
     let i: u64 = 0u64
     while i < n {
         if node.at(i) is .Some(elem) {
             if !elem.is_object() {
                 fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: expected a JSON object", true)
             } else {
-                let fit: std.json.DocFields = elem.fields()
-                loop {
-                    let .Some(df) = fit.next(elem) else { break }
-                    let fk: str = df.key_str()
-                    if fk != "type" && fk != "tag" {
-                        fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: unknown field '${fk}'", true)
-                    }
+                let ty_opt: Option<str> = match elem.get("type") {
+                    .Some(tn) => tn.as_str(),
+                    .None => .None,
                 }
-                match elem.get("type") {
-                    .Some(tn) => match tn.as_str() {
-                        .Some(ty) => {
-                            if ty != "marrow:tag_not_empty" {
-                                fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: unsupported condition type '${ty}'", true)
-                            }
-                        },
-                        .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'type'", true),
-                    },
+                match ty_opt {
                     .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'type'", true),
-                }
-                match elem.get("tag") {
-                    .Some(gn) => match gn.as_str() {
-                        .Some(tag_s) => {
-                            if !fuse_is_valid_marrow_cond_tag(tag_s) {
-                                fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: invalid or loader-namespaced tag '${tag_s}'", true)
+                    .Some(ty) => {
+                        if ty == "marrow:tag_not_empty" {
+                            if !allow_tag_not_empty {
+                                fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'marrow:tag_not_empty' is not supported on tag JSONs", true)
                             }
-                        },
-                        .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'tag'", true),
+                            let fit: std.json.DocFields = elem.fields()
+                            loop {
+                                let .Some(df) = fit.next(elem) else { break }
+                                let fk: str = df.key_str()
+                                if fk != "type" && fk != "tag" {
+                                    fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: unknown field '${fk}'", true)
+                                }
+                            }
+                            match elem.get("tag") {
+                                .Some(gn) => match gn.as_str() {
+                                    .Some(tag_s) => {
+                                        if !fuse_is_valid_marrow_cond_tag(tag_s) {
+                                            fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: invalid or loader-namespaced tag '${tag_s}'", true)
+                                        }
+                                    },
+                                    .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'tag'", true),
+                                },
+                                .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'tag'", true),
+                            }
+                        } else if ty == "marrow:config" {
+                            let fit: std.json.DocFields = elem.fields()
+                            loop {
+                                let .Some(df) = fit.next(elem) else { break }
+                                let fk: str = df.key_str()
+                                if fk != "type" && fk != "key" && fk != "value" && fk != "default" && fk != "mod" {
+                                    fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: unknown field '${fk}'", true)
+                                }
+                            }
+                            let cfg_key: str = ""
+                            match elem.get("key") {
+                                .Some(kn) => match kn.as_str() {
+                                    .Some(ks) => {
+                                        if !fuse_is_valid_cond_cfg_key(ks) {
+                                            fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: invalid or restricted config key '${ks}'", true)
+                                        }
+                                        cfg_key = move ks
+                                    },
+                                    .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'key'", true),
+                                },
+                                .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'key'", true),
+                            }
+                            match elem.get("value") {
+                                .Some(vn) => {
+                                    if !fuse_is_valid_cond_scalar_node(vn) {
+                                        fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'value' must be a string, boolean, or finite number", true)
+                                    }
+                                },
+                                .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing 'value'", true),
+                            }
+                            if elem.get("default") is .Some(dn) {
+                                if !fuse_is_valid_cond_scalar_node(dn) {
+                                    fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'default' must be a string, boolean, or finite number", true)
+                                }
+                            }
+                            match elem.get("mod") {
+                                .Some(mn) => match mn.as_str() {
+                                    .Some(ms) => {
+                                        if !fuse_is_valid_cond_mod_id(ms) {
+                                            fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: invalid or restricted mod id '${ms}'", true)
+                                        } else if cfg_key.len() > 0u64 && fuse_is_shared_ephemeral_ui_key("${ms}.${cfg_key}") {
+                                            fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: restricted config key '${ms}.${cfg_key}'", true)
+                                        }
+                                    },
+                                    .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'mod' must be a string", true),
+                                },
+                                .None => {
+                                    if is_shared_ns {
+                                        fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'marrow:config' on shared namespace '${ns}' requires 'mod'", true)
+                                    } else if ns == "marrow" || fuse_is_loader_ns(ns) {
+                                        fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: 'marrow:config' is not allowed on reserved namespace '${ns}'", true)
+                                    }
+                                },
+                            }
+                        } else {
+                            fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: unsupported condition type '${ty}'", true)
+                        }
                     },
-                    .None => fuse_push_diag(mut out, pack_path, "marrow:conditions[${i}]: missing string 'tag'", true),
                 }
             }
         }
@@ -649,7 +938,7 @@ priv fn fuse_validate_recipe_json(pack_path: str, raw: [u8], mc_code: u32) -> Ve
         fuse_push_diag(mut out, pack_path, "unsupported loader condition 'forge:conditions' (will not be loaded by vanilla)", false)
     }
     if root.get("marrow:conditions") is .Some(mc_node) {
-        fuse_validate_marrow_conditions(mc_node, pack_path, mc_code, mut out)
+        fuse_validate_marrow_conditions(mc_node, pack_path, mc_code, true, mut out)
     }
 
     let rtype: str = match root.get("type") {
@@ -994,6 +1283,15 @@ priv fn fuse_validate_tag_json(
         warnings.push("${pack_path}: invalid tag JSON (expected a JSON object)")
         return
     }
+    if root.get("marrow:conditions") is .Some(mc_node) {
+        let mc_diags: Vec<FuseDataDiag> = Vec.new<FuseDataDiag>()
+        fuse_validate_marrow_conditions(mc_node, pack_path, 0u32, false, mut mc_diags)
+        let mdi: u64 = 0u64
+        while mdi < mc_diags.len() {
+            warnings.push("${mc_diags[mdi].path}: ${mc_diags[mdi].reason}")
+            mdi += 1u64
+        }
+    }
     if !check_entries {
         return
     }
@@ -1171,7 +1469,34 @@ priv fn fuse_validate_mod_dir_data(
             }
         } else if fuse_is_tag_pack_path(pack_path) {
             if fs_read_bytes(pjoin(ddir, rels[i])) is .Some(raw) {
-                fuse_validate_tag_json(pack_path, raw.view_of(), empty_ids, empty_ids, empty_vfs, false, mut warnings)
+                let cdiags: Vec<FuseDataDiag> = fuse_validate_data_marrow_conditions(pack_path, raw.view_of(), mc_code, false)
+                let cdi: u64 = 0u64
+                while cdi < cdiags.len() {
+                    let line: str = "${cdiags[cdi].path}: ${cdiags[cdi].reason}"
+                    if cdiags[cdi].is_error {
+                        errors.push(move line)
+                    } else {
+                        warnings.push(move line)
+                    }
+                    cdi += 1u64
+                }
+                if cdiags.len() == 0u64 {
+                    fuse_validate_tag_json(pack_path, raw.view_of(), empty_ids, empty_ids, empty_vfs, false, mut warnings)
+                }
+            }
+        } else if fuse_is_loot_or_adv_pack_path(pack_path) {
+            if fs_read_bytes(pjoin(ddir, rels[i])) is .Some(raw) {
+                let cdiags: Vec<FuseDataDiag> = fuse_validate_data_marrow_conditions(pack_path, raw.view_of(), mc_code, true)
+                let cdi: u64 = 0u64
+                while cdi < cdiags.len() {
+                    let line: str = "${cdiags[cdi].path}: ${cdiags[cdi].reason}"
+                    if cdiags[cdi].is_error {
+                        errors.push(move line)
+                    } else {
+                        warnings.push(move line)
+                    }
+                    cdi += 1u64
+                }
             }
         }
         i += 1u64
@@ -2134,6 +2459,37 @@ test "cli_fuse_recipe_and_tag_validation_164" {
         let dm: Vec<FuseDataDiag> = fuse_validate_recipe_json("data/demo/recipe/mc_bad.json", bad_mcs[mci], wire.MC_26_4_1)
         assert dm.len() >= 1u64 && dm[0u64].is_error
         mci += 1u64
+    }
+
+    // Issue #1247: marrow:config on recipes, loot tables, advancements, and tags.
+    let ok_cfg_rec: str = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"aesthetic_gravestones\",\"value\":\"true\",\"default\":true}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:grave\"}}"
+    assert fuse_validate_recipe_json("data/demo/recipe/cfg_ok.json", ok_cfg_rec, wire.MC_26_4_1).len() == 0u64
+    let d_mc_nomod: Vec<FuseDataDiag> = fuse_validate_recipe_json("data/minecraft/recipe/oak_stairs.json", ok_cfg_rec, wire.MC_26_4_1)
+    assert d_mc_nomod.len() == 1u64 && d_mc_nomod[0u64].is_error && d_mc_nomod[0u64].reason.contains("requires 'mod'")
+    let ok_cfg_mc: str = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"six_stairs\",\"key\":\"count\",\"value\":6,\"default\":4}],\"ingredients\":[\"minecraft:oak_planks\"],\"result\":{\"id\":\"minecraft:oak_stairs\"}}"
+    assert fuse_validate_recipe_json("data/minecraft/recipe/oak_stairs.json", ok_cfg_mc, wire.MC_26_4_1).len() == 0u64
+    let ok_cfg_loot: str = "{\"type\":\"minecraft:empty\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"drops.enabled\",\"value\":false}]}"
+    assert fuse_validate_data_marrow_conditions("data/demo/loot_table/x.json", ok_cfg_loot, wire.MC_26_4_1, true).len() == 0u64
+    let ok_cfg_tag: str = "{\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"demo\",\"key\":\"tag_on\",\"value\":true}],\"values\":[\"minecraft:stone\"]}"
+    assert fuse_validate_data_marrow_conditions("data/c/tags/item/stones.json", ok_cfg_tag, wire.MC_26_4_1, false).len() == 0u64
+    let bad_tne_tag: str = "{\"marrow:conditions\":[{\"type\":\"marrow:tag_not_empty\",\"tag\":\"c:ingots/tin\"}],\"values\":[\"minecraft:stone\"]}"
+    let d_tne_tag: Vec<FuseDataDiag> = fuse_validate_data_marrow_conditions("data/demo/tags/item/x.json", bad_tne_tag, wire.MC_26_4_1, false)
+    assert d_tne_tag.len() == 1u64 && d_tne_tag[0u64].is_error && d_tne_tag[0u64].reason.contains("not supported on tag")
+    let bad_cfg_recs: [str; 8] = [
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"a\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"value\":\"true\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":null}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"marrow.dev\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"ui.vanilla_tags_mtag_hex\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"../marrow\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"marrow\",\"key\":\"a\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":\"1\",\"extra\":true}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+    ]
+    let bci: u64 = 0u64
+    while bci < bad_cfg_recs.len() {
+        let dc: Vec<FuseDataDiag> = fuse_validate_recipe_json("data/demo/recipe/cfg_bad.json", bad_cfg_recs[bci], wire.MC_26_4_1)
+        assert dc.len() >= 1u64 && dc[0u64].is_error
+        bci += 1u64
     }
 
     // Tag validation against MCNT warns only on required unregistered non-minecraft non-# entries.

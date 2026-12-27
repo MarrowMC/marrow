@@ -9586,7 +9586,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 164, "expected 164 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 165, "expected 165 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_NOTE_BLOCK, true), "server targets NoteBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DOOR_BLOCK, true), "server targets DoorBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TRAP_DOOR_BLOCK, true), "server targets TrapDoorBlock");
@@ -9601,17 +9601,23 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 269,
-            "expected 269 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 270,
+            "expected 270 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 270,
-            "expected 270 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 271,
+            "expected 271 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 271, "expected 271 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 272, "expected 272 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, false, false, false), "base client targets TagLoader");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TAG_LOADER, true).stream().anyMatch(hook ->
+            hook.methodName().equals("load")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.RECIPE_CONDITIONS)
+                && hook.targetName().equals("parseTagFile")),
+            "server hooks TagLoader.load redirectInvoke");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TAG_LOADER, true).stream().anyMatch(hook ->
             hook.methodName().equals("loadPendingTags")
                 && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
@@ -9628,6 +9634,16 @@ public final class Mc264HooksTest {
                 && hook.targetOwner().equals(Mc264Hooks.RECIPE_CONDITIONS)
                 && hook.targetName().equals("parseRegistryElement")),
             "server hooks RegistryLoadTask$PendingRegistration.loadFromResource redirectInvoke");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK, true),
+            "server targets ResourceManagerRegistryLoadTask");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK, false, false, false),
+            "base client targets ResourceManagerRegistryLoadTask");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK, true).stream().anyMatch(hook ->
+            hook.methodName().equals("lambda$load$2")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.RECIPE_CONDITIONS)
+                && hook.targetName().equals("loadRegistryResource")),
+            "server hooks ResourceManagerRegistryLoadTask.lambda$load$2 redirectInvoke");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SPECIAL_MODEL_RENDERERS, false),
             "client targets SpecialModelRenderers");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SPECIAL_MODEL_RENDERERS, true),
@@ -9913,6 +9929,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_SERVER_PLACE_RECIPE,
             Mc264Hooks.CLS_TAG_LOADER,
             Mc264Hooks.CLS_REGISTRY_PENDING_REGISTRATION,
+            Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK,
             Mc264Hooks.CLS_ENTITY_STORAGE,
             Mc264Hooks.CLS_SERVER_ENTITY_CALLBACKS,
             Mc264Hooks.CLS_ORE_FEATURE,
@@ -11888,6 +11905,12 @@ public final class Mc264HooksTest {
                                 .contains(Mc264Hooks.ADAPTER + ".filterBakedDimensions"),
                             "patched 26.4.1 WorldDimensions.bake calls Mc264Adapter.filterBakedDimensions");
                     } else if (Mc264Hooks.CLS_TAG_LOADER.equals(internal)) {
+                        Set<String> tlLoadInv = methodInvokes(patched, "load",
+                            "(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;");
+                        check(tlLoadInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".parseTagFile"),
+                            "patched 26.4.1 TagLoader.load calls parseTagFile");
+                        check(!tlLoadInv.contains("com/mojang/serialization/Codec.parse"),
+                            "patched 26.4.1 TagLoader.load redirects Codec.parse");
                         Set<String> tlInv = methodInvokes(patched, "loadPendingTags",
                             "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/core/Registry;)Ljava/util/Optional;");
                         check(tlInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".prepareTagReloadAndRecord"),
@@ -11901,6 +11924,13 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 PendingRegistration.loadFromResource calls parseRegistryElement");
                         check(!prInv.contains("com/mojang/serialization/Decoder.parse"),
                             "patched 26.4.1 PendingRegistration.loadFromResource redirects Decoder.parse");
+                    } else if (Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK.equals(internal)) {
+                        Set<String> rmInv = methodInvokes(patched, "lambda$load$2",
+                            "(Lnet/minecraft/resources/FileToIdConverter;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/Identifier;Lnet/minecraft/server/packs/resources/Resource;)Lnet/minecraft/resources/RegistryLoadTask$PendingRegistration;");
+                        check(rmInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".loadRegistryResource"),
+                            "patched 26.4.1 ResourceManagerRegistryLoadTask.lambda$load$2 calls loadRegistryResource");
+                        check(!rmInv.contains("net/minecraft/resources/RegistryLoadTask$PendingRegistration.loadFromResource"),
+                            "patched 26.4.1 ResourceManagerRegistryLoadTask.lambda$load$2 redirects loadFromResource");
                     } else if (Mc264Hooks.CLS_END_PLATFORM_FEATURE.equals(internal)) {
                         check(methodInvokes(patched, "createEndPlatform",
                                 "(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/core/BlockPos;Z)V")
@@ -13256,6 +13286,7 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_SERVER_PLACE_RECIPE.equals(internal)
                         || Mc264Hooks.CLS_TAG_LOADER.equals(internal)
                         || Mc264Hooks.CLS_REGISTRY_PENDING_REGISTRATION.equals(internal)
+                        || Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK.equals(internal)
                         || Mc264Hooks.CLS_ORE_FEATURE.equals(internal)
                         || Mc264Hooks.CLS_WORLD_DIMENSIONS.equals(internal)
                         || Mc264Hooks.CLS_MAPPED_REGISTRY.equals(internal)

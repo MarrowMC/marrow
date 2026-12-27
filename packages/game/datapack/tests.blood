@@ -2260,4 +2260,37 @@ test "marrow:conditions tag_not_empty routes as VanillaOk, fails closed, and fil
     let rc_old: RecipeCompiler = RecipeCompiler.new(wire.MC_1_21_1)
     assert !rc_old.add_json("demo:old", ok_bare, loaded[0u64..2u64], mtag.view_of(), mut rw)
     assert rw.len() == 3u64
+
+    // Issue #1247: marrow:config routes as VanillaOk with string/bool/number scalars, optional
+    // default and mod, and fails closed on malformed, host-only, traversal, or missing-mod entries.
+    let ok_cfg_str: str = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"aesthetic_gravestones\",\"value\":\"true\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:grave\"}}"
+    let ok_cfg_bool: str = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"recipes.enabled\",\"value\":true,\"default\":false}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:grave2\"}}"
+    let ok_cfg_num: str = "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"six_stairs\",\"key\":\"count\",\"value\":6,\"default\":4}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"minecraft:oak_stairs\"}}"
+    assert classify_recipe_route(ok_cfg_str, loaded[0u64..2u64]) == .VanillaOk
+    assert classify_recipe_route(ok_cfg_bool, loaded[0u64..2u64]) == .VanillaOk
+    assert classify_recipe_route(ok_cfg_num, loaded[0u64..2u64]) == .VanillaOk
+    assert rc.add_json("demo:grave", ok_cfg_str, loaded[0u64..2u64], mtag.view_of(), mut rw)
+    assert rc.add_json("minecraft:oak_stairs", ok_cfg_num, loaded[0u64..2u64], mtag.view_of(), mut rw)
+    assert !rc.add_json("minecraft:oak_stairs_nomod", ok_cfg_str, loaded[0u64..2u64], mtag.view_of(), mut rw)
+    assert !rc.add_json("c:shared_nomod", ok_cfg_str, loaded[0u64..2u64], mtag.view_of(), mut rw)
+
+    let bad_cfgs: [str; 12] = [
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"value\":\"true\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"a\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":null}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":\"1\",\"default\":null}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"marrow.ctl.x\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"ui.vanilla_tags_mtag_hex\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"game_dir\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"../marrow\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"__tmp\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"marrow\",\"key\":\"x\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"mod\":\"jei\",\"key\":\"search\",\"value\":\"1\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+        "{\"type\":\"minecraft:crafting_shapeless\",\"marrow:conditions\":[{\"type\":\"marrow:config\",\"key\":\"a\",\"value\":\"1\",\"tag\":\"c:ingots/tin\"}],\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"demo:x\"}}",
+    ]
+    let bci: u64 = 0u64
+    while bci < bad_cfgs.len() {
+        assert classify_recipe_route(bad_cfgs[bci], loaded[0u64..2u64]) == .Malformed
+        bci += 1u64
+    }
 }
