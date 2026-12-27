@@ -42,6 +42,8 @@ import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.entity.vehicle.boat.Boat;
 import net.minecraft.world.entity.vehicle.boat.ChestBoat;
+import net.minecraft.world.entity.vehicle.boat.ChestRaft;
+import net.minecraft.world.entity.vehicle.boat.Raft;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -58,7 +60,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
  */
 public final class Mc264Boats {
     /** Registered boat/chest-boat metadata consumed by {@link Mc264BoatsClient}. */
-    record RegisteredBoat(Identifier id, EntityType<? extends AbstractBoat> type, boolean chest, long dropItemHash, boolean autoDispense) {}
+    record RegisteredBoat(Identifier id, EntityType<? extends AbstractBoat> type, boolean chest, boolean raft, long dropItemHash, boolean autoDispense) {}
 
     /** Registered custom {@link Zombie} metadata consumed by {@link Mc264BoatsClient}. */
     record RegisteredZombie(
@@ -129,32 +131,58 @@ public final class Mc264Boats {
         REGISTERED_SPAWN_TYPES.clear();
     }
 
-    /** Registers a {@code KIND_BOAT} or {@code KIND_CHEST_BOAT} {@link EntityType} and indexes its drop item hash. */
+    /** Registers a {@code KIND_BOAT} or {@code KIND_CHEST_BOAT} (or raft with {@link EntityBase#FLAG_RAFT}) {@link EntityType} and indexes its drop item hash. */
     public static EntityType<? extends AbstractBoat> registerBoat(McntDefs.EntityDef ed, Identifier id) {
         boolean chest = ed.base.isChestBoat();
+        boolean raft = ed.base.isRaft();
         long dropHash = ed.base.defaultItemHash;
         ResourceKey<EntityType<?>> key = ResourceKey.create(Registries.ENTITY_TYPE, id);
-        EntityType<? extends AbstractBoat> type;
-        if (chest) {
-            EntityType.Builder<ChestBoat> b = EntityType.Builder.<ChestBoat>of(
-                (t, lvl) -> new ChestBoat(t, lvl, () -> resolveDropItem(dropHash, true)),
-                MobCategory.MISC
-            ).noLootTable().sized(1.375f, 0.5625f).eyeHeight(0.5625f).clientTrackingRange(10);
-            type = Registry.register(BuiltInRegistries.ENTITY_TYPE, key, buildNoDfu(b, key));
-        } else {
-            EntityType.Builder<Boat> b = EntityType.Builder.<Boat>of(
-                (t, lvl) -> new Boat(t, lvl, () -> resolveDropItem(dropHash, false)),
-                MobCategory.MISC
-            ).noLootTable().sized(1.375f, 0.5625f).eyeHeight(0.5625f).clientTrackingRange(10);
-            type = Registry.register(BuiltInRegistries.ENTITY_TYPE, key, buildNoDfu(b, key));
-        }
-        RegisteredBoat rb = new RegisteredBoat(id, type, chest, dropHash, ed.base.autoDispense());
+        EntityType<? extends AbstractBoat> type =
+            Registry.register(BuiltInRegistries.ENTITY_TYPE, key, buildBoatType(ed, key));
+        RegisteredBoat rb = new RegisteredBoat(id, type, chest, raft, dropHash, ed.base.autoDispense());
         BOATS.add(rb);
         if (dropHash != 0L) {
             BOAT_BY_ITEM_HASH.put(Long.valueOf(dropHash), rb);
         }
         BY_DEF_ID.put(Integer.valueOf(ed.defId), type);
         return type;
+    }
+
+    /** Builds the unregistered {@link EntityType} for a boat, chest boat, raft, or chest raft. */
+    static EntityType<? extends AbstractBoat> buildBoatType(McntDefs.EntityDef ed, ResourceKey<EntityType<?>> key) {
+        boolean chest = ed.base.isChestBoat();
+        boolean raft = ed.base.isRaft();
+        boolean fireImmune = (ed.flags & McntDefs.ENT_FIRE_IMMUNE) != 0;
+        long dropHash = ed.base.defaultItemHash;
+        if (raft && chest) {
+            return buildNoDfu(configureBoatBuilder(EntityType.Builder.<ChestRaft>of(
+                (t, lvl) -> new ChestRaft(t, lvl, () -> resolveDropItem(dropHash, true, true)),
+                MobCategory.MISC), fireImmune), key);
+        }
+        if (raft) {
+            return buildNoDfu(configureBoatBuilder(EntityType.Builder.<Raft>of(
+                (t, lvl) -> new Raft(t, lvl, () -> resolveDropItem(dropHash, false, true)),
+                MobCategory.MISC), fireImmune), key);
+        }
+        if (chest) {
+            return buildNoDfu(configureBoatBuilder(EntityType.Builder.<ChestBoat>of(
+                (t, lvl) -> new ChestBoat(t, lvl, () -> resolveDropItem(dropHash, true, false)),
+                MobCategory.MISC), fireImmune), key);
+        }
+        return buildNoDfu(configureBoatBuilder(EntityType.Builder.<Boat>of(
+            (t, lvl) -> new Boat(t, lvl, () -> resolveDropItem(dropHash, false, false)),
+            MobCategory.MISC), fireImmune), key);
+    }
+
+    private static <T extends AbstractBoat> EntityType.Builder<T> configureBoatBuilder(
+        EntityType.Builder<T> b, boolean fireImmune
+    ) {
+        // Matches vanilla 26.4.1 EntityTypes.OAK_BOAT / OAK_CHEST_BOAT / BAMBOO_RAFT / BAMBOO_CHEST_RAFT.
+        b.noLootTable().sized(1.375f, 0.5625f).eyeHeight(0.5625f).clientTrackingRange(10);
+        if (fireImmune) {
+            b.fireImmune();
+        }
+        return b;
     }
 
     /** Registers a {@code KIND_ZOMBIE} {@link EntityType} and builds its {@link AttributeSupplier}. */
@@ -250,11 +278,24 @@ public final class Mc264Boats {
 
     /** Resolves the canonical boat texture {@link Identifier} for an entity ID (e.g. {@code ns:baobab_boat -> ns:textures/entity/boat/baobab.png}). */
     public static Identifier boatTextureFor(Identifier entityId, boolean chest) {
+        return boatTextureFor(entityId, chest, false);
+    }
+
+    /**
+     * Resolves the canonical boat or raft texture {@link Identifier} for an entity ID.
+     * Matches vanilla {@code 26.4.1} {@code bamboo_raft -> textures/entity/boat/bamboo.png} and
+     * {@code bamboo_chest_raft -> textures/entity/chest_boat/bamboo.png}.
+     */
+    public static Identifier boatTextureFor(Identifier entityId, boolean chest, boolean raft) {
         String path = entityId.getPath();
-        String suffix = chest ? "_chest_boat" : "_boat";
-        String wood = (path.endsWith(suffix) && path.length() > suffix.length())
-            ? path.substring(0, path.length() - suffix.length())
-            : path;
+        String wood = path;
+        String raftSuffix = chest ? "_chest_raft" : "_raft";
+        String boatSuffix = chest ? "_chest_boat" : "_boat";
+        if (raft && path.endsWith(raftSuffix) && path.length() > raftSuffix.length()) {
+            wood = path.substring(0, path.length() - raftSuffix.length());
+        } else if (path.endsWith(boatSuffix) && path.length() > boatSuffix.length()) {
+            wood = path.substring(0, path.length() - boatSuffix.length());
+        }
         String dir = chest ? "textures/entity/chest_boat/" : "textures/entity/boat/";
         return Identifier.fromNamespaceAndPath(entityId.getNamespace(), dir + wood + ".png");
     }
@@ -352,10 +393,13 @@ public final class Mc264Boats {
         return new ArrayList<>(ZOMBIES);
     }
 
-    private static Item resolveDropItem(long itemHash, boolean chest) {
+    private static Item resolveDropItem(long itemHash, boolean chest, boolean raft) {
         Item it = Mc264ThrownItem.resolveItem(itemHash);
         if (it != null && it != Items.AIR) {
             return it;
+        }
+        if (raft) {
+            return chest ? Items.BAMBOO_CHEST_RAFT : Items.BAMBOO_RAFT;
         }
         return chest ? Items.OAK_CHEST_BOAT : Items.OAK_BOAT;
     }

@@ -7,6 +7,7 @@ import net.minecraft.client.model.Model;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.model.monster.zombie.ZombieModel;
 import net.minecraft.client.model.object.boat.BoatModel;
+import net.minecraft.client.model.object.boat.RaftModel;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.AbstractBoatRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
@@ -38,10 +39,11 @@ public final class Mc264BoatsClient {
         if (registry == null) return;
         for (Mc264Boats.RegisteredBoat rb : Mc264Boats.registeredBoats()) {
             if (registry.containsKey(rb.id())) continue;
-            final Identifier tex = Mc264Boats.boatTextureFor(rb.id(), rb.chest());
             final boolean chest = rb.chest();
+            final boolean raft = rb.raft();
+            final Identifier tex = Mc264Boats.boatTextureFor(rb.id(), chest, raft);
             EntityRendererProvider<net.minecraft.world.entity.vehicle.boat.AbstractBoat> provider =
-                ctx -> new MarrowBoatRenderer(ctx, tex, chest);
+                ctx -> new MarrowBoatRenderer(ctx, tex, chest, raft);
             Registry.register(registry, rb.id(), provider);
         }
         VirtualPackV2 vpack = Mc264Adapter.activeVirtualPack();
@@ -79,18 +81,30 @@ public final class Mc264BoatsClient {
         return null;
     }
 
-    /** {@link AbstractBoatRenderer} backed by {@link BoatModel#createBoatModel()} / {@link BoatModel#createChestBoatModel()}. */
+    /** Bakes the {@link BoatModel} or {@link RaftModel} for a registered boat/raft entity. */
+    static EntityModel<BoatRenderState> createBoatOrRaftModel(boolean chest, boolean raft) {
+        if (raft) {
+            return new RaftModel(
+                (chest ? RaftModel.createChestRaftModel() : RaftModel.createRaftModel()).bakeRoot());
+        }
+        return new BoatModel(
+            (chest ? BoatModel.createChestBoatModel() : BoatModel.createBoatModel()).bakeRoot());
+    }
+
+    /**
+     * {@link AbstractBoatRenderer} backed by {@link BoatModel} (with water patch, matching
+     * {@code BoatRenderer}) or {@link RaftModel} (no water patch, matching {@code RaftRenderer}).
+     */
     static final class MarrowBoatRenderer extends AbstractBoatRenderer {
         private final Model.Simple waterPatchModel;
         private final EntityModel<BoatRenderState> model;
 
-        MarrowBoatRenderer(EntityRendererProvider.Context ctx, Identifier texture, boolean chest) {
+        MarrowBoatRenderer(EntityRendererProvider.Context ctx, Identifier texture, boolean chest, boolean raft) {
             super(ctx, texture);
-            this.waterPatchModel = new Model.Simple(
+            this.waterPatchModel = raft ? null : new Model.Simple(
                 ctx.bakeLayer(ModelLayers.BOAT_WATER_PATCH),
                 _ -> RenderTypes.waterMask());
-            this.model = new BoatModel(
-                (chest ? BoatModel.createChestBoatModel() : BoatModel.createBoatModel()).bakeRoot());
+            this.model = createBoatOrRaftModel(chest, raft);
         }
 
         @Override
@@ -105,7 +119,7 @@ public final class Mc264BoatsClient {
             SubmitNodeCollector collector,
             int lightCoords
         ) {
-            if (!state.isUnderWater) {
+            if (this.waterPatchModel != null && !state.isUnderWater) {
                 collector.submitModel(
                     this.waterPatchModel,
                     Unit.INSTANCE,

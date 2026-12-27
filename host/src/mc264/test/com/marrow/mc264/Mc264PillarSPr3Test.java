@@ -79,7 +79,11 @@ public final class Mc264PillarSPr3Test {
         checkEq(6, EntityBase.KIND_CHEST_BOAT, "KIND_CHEST_BOAT");
         checkEq(7, EntityBase.KIND_ZOMBIE, "KIND_ZOMBIE");
         checkEq(10, EntityBase.KIND_MAX, "KIND_MAX");
+        checkEq(1 << 6, EntityBase.FLAG_RAFT, "FLAG_RAFT");
+        checkEq(EntityBase.FLAG_RAFT, EntityBase.BOAT_FLAG_RAFT, "BOAT_FLAG_RAFT alias");
+        checkEq(0x7F, EntityBase.FLAGS_MASK, "EntityBase.FLAGS_MASK");
         checkEq(1 << 11, McntDefs.PART_FLAG_COLORED, "PART_FLAG_COLORED");
+        testMenbRaftAndFlags();
         checkEq(0x4E50_534D, McntExtDir.MSPN_MAGIC, "MSPN_MAGIC");
         checkEq(0x424D_5A4D, McntExtDir.MZMB_MAGIC, "MZMB_MAGIC");
         checkEq(0x3258_424D, McntExtDir.MBX2_MAGIC, "MBX2_MAGIC");
@@ -178,6 +182,77 @@ public final class Mc264PillarSPr3Test {
         check(rejected, "MBX2 rejects speed_factor > 16");
     }
 
+    private static byte[] buildBoatMenbMcnt(String idStr, int entFlags, int kind, int baseFlags, long dropHash) {
+        byte[] id = idStr.getBytes(StandardCharsets.UTF_8);
+        int entOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolOff = entOff + McntDefs.STRIDE_ENTITY;
+        int menbOff = (poolOff + id.length + 7) & ~7;
+        int total = menbOff + EntityBase.HEADER_BYTES + EntityBase.ENTRY_STRIDE;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, EntityBase.CONTENT_FLAG_ENTITY_BASES);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, id.length);
+        int dir = ItemDef88.MCNT_HEADER_BYTES + McntDefs.TBL_ENTITY * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+        bb.putInt(dir, entOff);
+        bb.putInt(dir + 4, 1);
+        bb.putInt(dir + 8, McntDefs.STRIDE_ENTITY);
+        bb.putInt(EntityBase.MCNT_MENB_DIR_EXT_OFF, menbOff);
+
+        bb.putLong(entOff, Xxh64.hash(idStr));
+        bb.putInt(entOff + 8, 0);
+        bb.putInt(entOff + 12, id.length);
+        bb.putFloat(entOff + 16, 1.375f);
+        bb.putFloat(entOff + 20, 0.5625f);
+        bb.putInt(entOff + 48, entFlags);
+        System.arraycopy(id, 0, raw, poolOff, id.length);
+
+        bb.putInt(menbOff, EntityBase.MAGIC);
+        bb.putShort(menbOff + 4, (short) EntityBase.VERSION);
+        bb.putShort(menbOff + 6, (short) EntityBase.ENTRY_STRIDE);
+        bb.putInt(menbOff + 8, 1);
+        int rec = menbOff + EntityBase.HEADER_BYTES;
+        bb.putInt(rec, 0);
+        raw[rec + 4] = (byte) kind;
+        raw[rec + 6] = (byte) baseFlags;
+        bb.putFloat(rec + 16, 1.0f);
+        bb.putLong(rec + 24, dropHash);
+        return raw;
+    }
+
+    private static void testMenbRaftAndFlags() {
+        long dh = Xxh64.hash("bb:blazing_bamboo_raft");
+        McntDefs.EntityDef[] raft = McntDefs.parseEntities(
+            buildBoatMenbMcnt("bb:blazing_bamboo_raft", McntDefs.ENT_FIRE_IMMUNE,
+                EntityBase.KIND_BOAT, EntityBase.BOAT_FLAG_RAFT, dh));
+        check(raft[0].base.isBoat() && raft[0].base.isRaft() && !raft[0].base.isChestBoat(), "i1415: raft decoded");
+        check((raft[0].flags & McntDefs.ENT_FIRE_IMMUNE) != 0, "i1415: ENT_FIRE_IMMUNE preserved");
+
+        McntDefs.EntityDef[] craft = McntDefs.parseEntities(
+            buildBoatMenbMcnt("bb:blazing_bamboo_chest_raft", 0,
+                EntityBase.KIND_CHEST_BOAT, EntityBase.BOAT_FLAG_RAFT, dh));
+        check(craft[0].base.isChestBoat() && craft[0].base.isRaft(), "i1415: chest raft decoded");
+
+        McntDefs.EntityDef[] boat = McntDefs.parseEntities(
+            buildBoatMenbMcnt("bb:plain_boat", 0, EntityBase.KIND_BOAT, 0, dh));
+        check(boat[0].base.isBoat() && !boat[0].base.isRaft(), "i1415: v0.3.15 boat not raft");
+
+        for (byte[] bad : List.of(
+            buildBoatMenbMcnt("bb:bad1", 0, EntityBase.KIND_BOAT, 0x80, dh),
+            buildBoatMenbMcnt("bb:bad2", 0, EntityBase.KIND_THROWN_ITEM, EntityBase.BOAT_FLAG_RAFT, dh),
+            buildBoatMenbMcnt("bb:bad3", 0, EntityBase.KIND_ZOMBIE, EntityBase.BOAT_FLAG_RAFT, 0L),
+            buildBoatMenbMcnt("bb:bad4", 0, EntityBase.KIND_BOAT, EntityBase.BOAT_FLAG_RAFT, 0L)
+        )) {
+            boolean threw = false;
+            try { McntDefs.parseEntities(bad); } catch (IllegalArgumentException expected) { threw = true; }
+            check(threw, "i1415: MENB rejects invalid raft/unknown flag");
+        }
+    }
+
     private static final class BootstrapRunner {
         private BootstrapRunner() {}
 
@@ -190,6 +265,53 @@ public final class Mc264PillarSPr3Test {
                     Mc264Boats.boatTextureFor(Identifier.parse("ru:baobab_boat"), false).toString()), "boat texture path");
                 check("ru:textures/entity/chest_boat/baobab.png".equals(
                     Mc264Boats.boatTextureFor(Identifier.parse("ru:baobab_chest_boat"), true).toString()), "chest boat texture path");
+                check("bb:textures/entity/boat/blazing_bamboo.png".equals(
+                    Mc264Boats.boatTextureFor(Identifier.parse("bb:blazing_bamboo_raft"), false, true).toString()),
+                    "i1415: raft texture path");
+                check("bb:textures/entity/chest_boat/blazing_bamboo.png".equals(
+                    Mc264Boats.boatTextureFor(Identifier.parse("bb:blazing_bamboo_chest_raft"), true, true).toString()),
+                    "i1415: chest raft texture path");
+                check("bb:textures/entity/boat/foo_raft.png".equals(
+                    Mc264Boats.boatTextureFor(Identifier.parse("bb:foo_raft"), false, false).toString()),
+                    "i1415: non-raft keeps _raft suffix");
+
+                // Issue #1415: buildBoatType for all 4 (chest, raft) x fireImmune combinations + entity class + model.
+                net.minecraft.world.level.Level stubLvl = allocStubLevel();
+                long dh = Xxh64.hash("minecraft:bamboo_raft");
+                withIntrusiveEntityHolders(() -> {
+                    for (boolean raft : new boolean[] { false, true }) {
+                        for (boolean chest : new boolean[] { false, true }) {
+                            for (boolean fire : new boolean[] { false, true }) {
+                                String idStr = "bb:t_" + (raft ? "r" : "b") + (chest ? "c" : "n") + (fire ? "f" : "p");
+                                int kind = chest ? EntityBase.KIND_CHEST_BOAT : EntityBase.KIND_BOAT;
+                                int bf = raft ? EntityBase.BOAT_FLAG_RAFT : 0;
+                                int ef = fire ? McntDefs.ENT_FIRE_IMMUNE : 0;
+                                McntDefs.EntityDef ed = McntDefs.parseEntities(buildBoatMenbMcnt(idStr, ef, kind, bf, dh))[0];
+                                var key = ResourceKey.create(Registries.ENTITY_TYPE, Identifier.parse(idStr));
+                                var et = Mc264Boats.buildBoatType(ed, key);
+                                check(et.fireImmune() == fire, "i1415: fireImmune " + idStr);
+                                check(et.getWidth() == 1.375f && et.getHeight() == 0.5625f
+                                    && et.getDimensions().eyeHeight() == 0.5625f, "i1415: dims " + idStr);
+                                var inst = et.create(stubLvl, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                                Class<?> want = raft
+                                    ? (chest ? net.minecraft.world.entity.vehicle.boat.ChestRaft.class
+                                             : net.minecraft.world.entity.vehicle.boat.Raft.class)
+                                    : (chest ? net.minecraft.world.entity.vehicle.boat.ChestBoat.class
+                                             : net.minecraft.world.entity.vehicle.boat.Boat.class);
+                                check(inst != null && inst.getClass() == want, "i1415: class " + idStr);
+                                check(inst.fireImmune() == fire, "i1415: instance fireImmune " + idStr);
+                            }
+                            var model = Mc264BoatsClient.createBoatOrRaftModel(chest, raft);
+                            if (raft) {
+                                check(model instanceof net.minecraft.client.model.object.boat.RaftModel,
+                                    "i1415: RaftModel chest=" + chest);
+                            } else {
+                                check(model instanceof net.minecraft.client.model.object.boat.BoatModel,
+                                    "i1415: BoatModel chest=" + chest);
+                            }
+                        }
+                    }
+                });
 
                 // MarrowColorParticleType -> ColorParticleOption.
                 Mc264BiomeClimate.MarrowColorParticleType ct = new Mc264BiomeClimate.MarrowColorParticleType(false);
@@ -255,6 +377,53 @@ public final class Mc264PillarSPr3Test {
             } finally {
                 Mc264Boats.reset();
                 Mc264BlockPolish.reset();
+            }
+        }
+
+        private static void withIntrusiveEntityHolders(Runnable body) {
+            try {
+                var reg = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE;
+                var ff = MappedRegistry.class.getDeclaredField("frozen");
+                ff.setAccessible(true);
+                boolean prevFrozen = ff.getBoolean(reg);
+                var f = MappedRegistry.class.getDeclaredField("unregisteredIntrusiveHolders");
+                f.setAccessible(true);
+                Object prev = f.get(reg);
+                ff.setBoolean(reg, false);
+                f.set(reg, new java.util.IdentityHashMap<>());
+                try {
+                    body.run();
+                } finally {
+                    f.set(reg, prev);
+                    ff.setBoolean(reg, prevFrozen);
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("withIntrusiveEntityHolders failed", e);
+            }
+        }
+
+        private static net.minecraft.world.level.Level allocStubLevel() {
+            try {
+                Class<?> uc = Class.forName("sun.misc.Unsafe");
+                var uf = uc.getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object u = uf.get(null);
+                var lvl = (net.minecraft.world.level.Level) uc.getMethod("allocateInstance", Class.class)
+                    .invoke(u, net.minecraft.client.multiplayer.ClientLevel.class);
+                var f = net.minecraft.world.level.Level.class.getDeclaredField("isClientSide");
+                f.setAccessible(true);
+                f.setBoolean(lvl, true);
+                var cpl = uc.getMethod("allocateInstance", Class.class)
+                    .invoke(u, net.minecraft.client.multiplayer.ClientPacketListener.class);
+                var ef = net.minecraft.client.multiplayer.ClientPacketListener.class.getDeclaredField("enabledFeatures");
+                ef.setAccessible(true);
+                ef.set(cpl, net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+                var cf = net.minecraft.client.multiplayer.ClientLevel.class.getDeclaredField("connection");
+                cf.setAccessible(true);
+                cf.set(lvl, cpl);
+                return lvl;
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("allocStubLevel failed", e);
             }
         }
 

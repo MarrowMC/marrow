@@ -1811,6 +1811,12 @@ priv fn vd_check_direct_extensions(
             let rec: u64 = view.entity_bases.off + i * view.entity_bases.stride
             let kind: u8 = raw[rec + 4u64]
             let efl: u8 = raw[rec + 6u64]
+            if (efl & (~ENT_BASE_FLAGS_MASK)) != 0u8 {
+                return .Err("MENB[${i}]: unknown flags bit")
+            }
+            if (efl & ENT_BASE_FLAG_RAFT) != 0u8 && kind != ENT_BASE_BOAT && kind != ENT_BASE_CHEST_BOAT {
+                return .Err("MENB[${i}]: BOAT_FLAG_RAFT is only valid on ENT_BASE_BOAT or ENT_BASE_CHEST_BOAT")
+            }
             let hd: f32 = f32.from_bits(wire.get_u32_le(raw, rec + 8u64))
             let gr: f32 = f32.from_bits(wire.get_u32_le(raw, rec + 12u64))
             let def_item: u64 = wire.get_u64_le(raw, rec + 24u64)

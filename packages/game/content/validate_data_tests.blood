@@ -497,6 +497,20 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     bboat.add_entity("alchemy", "boat", vdt_entity())
     assert bboat.set_entity_boat("alchemy", "boat", id_hash("victim", "sword"))
     vdt_expect_err(ContentPackBuilder.finish(move bboat).view_of(), owned, true, "default_item_hash")
+    let braft: ContentPackBuilder = ContentPackBuilder.new()
+    braft.add_entity("alchemy", "raft", vdt_entity())
+    assert braft.set_entity_raft("alchemy", "raft", id_hash("victim", "sword"))
+    vdt_expect_err(ContentPackBuilder.finish(move braft).view_of(), owned, true, "default_item_hash")
+    let braft_ok: ContentPackBuilder = ContentPackBuilder.new()
+    braft_ok.add_item("alchemy", "reed_raft", vdt_item(ITEM_PLAIN))
+    braft_ok.add_item("alchemy", "reed_chest_raft", vdt_item(ITEM_PLAIN))
+    let rf_ent: EntityDef = vdt_entity()
+    rf_ent.flags = rf_ent.flags | ENT_FIRE_IMMUNE
+    braft_ok.add_entity("alchemy", "reed_raft", rf_ent)
+    assert braft_ok.set_entity_raft("alchemy", "reed_raft", id_hash("alchemy", "reed_raft"))
+    braft_ok.add_entity("alchemy", "reed_chest_raft", rf_ent)
+    assert braft_ok.set_entity_chest_raft("alchemy", "reed_chest_raft", id_hash("alchemy", "reed_chest_raft"))
+    assert validate_data_only_mcnt(ContentPackBuilder.finish(move braft_ok).view_of(), owned, true, true) is .Ok { .. }
 
     // 5. MSEG hijacking another mod's item, or targeting command_block_minecart
     let bse1: ContentPackBuilder = ContentPackBuilder.new()

@@ -44,7 +44,11 @@ public final class EntityBase {
     public static final int FLAG_TICK_HOOK = 1 << 3;
     public static final int FLAG_BOUNCE = 1 << 4;
     public static final int FLAG_NO_DESPAWN = 1 << 5;
-    public static final int FLAGS_MASK = 0x3F;
+    /** For {@link #KIND_BOAT} / {@link #KIND_CHEST_BOAT}: instantiate {@code Raft} / {@code ChestRaft} and render with {@code RaftModel}. */
+    public static final int FLAG_RAFT = 1 << 6;
+    /** Alias of {@link #FLAG_RAFT} matching {@code content.BOAT_FLAG_RAFT}. */
+    public static final int BOAT_FLAG_RAFT = FLAG_RAFT;
+    public static final int FLAGS_MASK = 0x7F;
 
     public static final int MAX_BREAK_PARTICLES = 64;
 
@@ -88,6 +92,7 @@ public final class EntityBase {
     public boolean isBoat() { return kind == KIND_BOAT; }
     public boolean isChestBoat() { return kind == KIND_CHEST_BOAT; }
     public boolean isAnyBoat() { return kind == KIND_BOAT || kind == KIND_CHEST_BOAT; }
+    public boolean isRaft() { return isAnyBoat() && (flags & FLAG_RAFT) != 0; }
     public boolean isZombie() { return kind == KIND_ZOMBIE; }
     public boolean isCustomProjectile() { return kind == KIND_ARROW || kind == KIND_THROWN_WEAPON || kind == KIND_FUSED_THROWN; }
     public boolean isSlime() { return kind == KIND_SLIME; }
@@ -176,6 +181,7 @@ public final class EntityBase {
                 || kind == KIND_NONE || kind > KIND_MAX
                 || particles > MAX_BREAK_PARTICLES
                 || (flags & ~FLAGS_MASK) != 0
+                || ((flags & FLAG_RAFT) != 0 && kind != KIND_BOAT && kind != KIND_CHEST_BOAT)
                 || !Float.isFinite(dmg) || dmg < 0.0f
                 || !Float.isFinite(grav) || grav < 0.0f
                 || !Float.isFinite(scale) || scale < 0.0f || scale > 16.0f

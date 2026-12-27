@@ -114,3 +114,81 @@ test "MITX_FLAG_HAS_ATTACK_KNOCKBACK round-trips signed i16 milli-units and reje
     mitd_rehash(mut bad)
     assert ContentPackView.open(bad.view_of()) is .Err(.MalformedPacket)
 }
+
+test "MENB BOAT_FLAG_RAFT, set_entity_raft, set_entity_chest_raft, and fail-closed flag checks" {
+    assert ENT_BASE_FLAG_RAFT == (1u8 << 6u8)
+    assert BOAT_FLAG_RAFT == ENT_BASE_FLAG_RAFT
+    assert ENT_BASE_FLAGS_MASK == 0x7Fu8
+
+    let fire_ent: EntityDef = menb_test_entity()
+    fire_ent.flags = ENT_SUMMONABLE | ENT_SAVEABLE | ENT_FIRE_IMMUNE
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    b1.add_entity("bb", "blazing_bamboo_raft", fire_ent)
+    assert b1.set_entity_raft("bb", "blazing_bamboo_raft", id_hash("bb", "blazing_bamboo_raft"))
+    b1.add_entity("bb", "blazing_bamboo_chest_raft", fire_ent)
+    assert b1.set_entity_chest_raft("bb", "blazing_bamboo_chest_raft", id_hash("bb", "blazing_bamboo_chest_raft"))
+    let .Ok(r1) = b1.finish_checked() else { assert false; return }
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_entity("bb", "plain_boat", menb_test_entity())
+    assert b2.set_entity_boat("bb", "plain_boat", id_hash("bb", "plain_boat"))
+    let .Ok(r2) = b2.finish_checked() else { assert false; return }
+
+    let .Ok(merged) = merge_content_packs_strict([r1.clone(), r2]) else { assert false; return }
+    let mv: [u8] = merged.view_of()
+    let .Ok(vm) = ContentPackView.open(mv) else { assert false; return }
+    assert vm.entity_base_count() == 3u32
+
+    let .Some(ri) = menb_find_ent_idx(vm, mv, id_hash("bb", "blazing_bamboo_raft")) else { assert false; return }
+    let .Some(rd) = vm.entity_base(mv, ri) else { assert false; return }
+    assert rd.kind == ENT_BASE_BOAT && rd.flags == BOAT_FLAG_RAFT && rd.default_item_hash == id_hash("bb", "blazing_bamboo_raft")
+
+    let .Some(ci) = menb_find_ent_idx(vm, mv, id_hash("bb", "blazing_bamboo_chest_raft")) else { assert false; return }
+    let .Some(cd) = vm.entity_base(mv, ci) else { assert false; return }
+    assert cd.kind == ENT_BASE_CHEST_BOAT && cd.flags == BOAT_FLAG_RAFT && cd.default_item_hash == id_hash("bb", "blazing_bamboo_chest_raft")
+
+    let .Some(pi) = menb_find_ent_idx(vm, mv, id_hash("bb", "plain_boat")) else { assert false; return }
+    let .Some(pd) = vm.entity_base(mv, pi) else { assert false; return }
+    assert pd.kind == ENT_BASE_BOAT && pd.flags == 0u8
+
+    // Reject unknown bit 7 (0x80), BOAT_FLAG_RAFT on non-boat kinds, and zero drop_item_hash.
+    let bad_bit: ContentPackBuilder = ContentPackBuilder.new()
+    bad_bit.add_entity("bb", "x", menb_test_entity())
+    assert bad_bit.set_entity_base("bb", "x", EntityBaseDef {
+        kind: ENT_BASE_BOAT, break_particle_count: 0u8, flags: 0x80u8,
+        hit_damage: 0.0f32, gravity: 0.0f32, render_scale: 1.0f32,
+        default_item_hash: 1u64, hit_sound_hash: 0u64,
+    })
+    assert bad_bit.finish_checked() is .Err(.MalformedPacket)
+
+    let bad_kind: ContentPackBuilder = ContentPackBuilder.new()
+    bad_kind.add_entity("bb", "x", menb_test_entity())
+    assert bad_kind.set_entity_base("bb", "x", EntityBaseDef {
+        kind: ENT_BASE_THROWN_ITEM, break_particle_count: 0u8, flags: BOAT_FLAG_RAFT,
+        hit_damage: 0.0f32, gravity: 0.0f32, render_scale: 1.0f32,
+        default_item_hash: 1u64, hit_sound_hash: 0u64,
+    })
+    assert bad_kind.finish_checked() is .Err(.MalformedPacket)
+
+    let bad_z: ContentPackBuilder = ContentPackBuilder.new()
+    bad_z.add_entity("bb", "x", menb_test_entity())
+    assert bad_z.set_entity_base("bb", "x", EntityBaseDef {
+        kind: ENT_BASE_ZOMBIE, break_particle_count: 0u8, flags: BOAT_FLAG_RAFT,
+        hit_damage: 0.0f32, gravity: 0.0f32, render_scale: 1.0f32,
+        default_item_hash: 0u64, hit_sound_hash: 0u64,
+    })
+    assert bad_z.finish_checked() is .Err(.MalformedPacket)
+
+    let bad_drop: ContentPackBuilder = ContentPackBuilder.new()
+    bad_drop.add_entity("bb", "x", menb_test_entity())
+    assert bad_drop.set_entity_raft("bb", "x", 0u64)
+    assert bad_drop.finish_checked() is .Err(.MalformedPacket)
+
+    // Raw-byte tamper: flip bit 7 on a valid raft entry -> ContentPackView.open fails closed.
+    let tamper: Vec<u8> = r1.clone()
+    let moff: u64 = wire.get_u32_le(tamper.view_of(), MCNT_MENB_DIR_EXT_OFF).to_u64()
+    tamper[moff + ENTITY_BASE_HEADER_BYTES + 6u64] = 0x80u8
+    mitd_rehash(mut tamper)
+    assert ContentPackView.open(tamper.view_of()) is .Err(.MalformedPacket)
+}
