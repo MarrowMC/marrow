@@ -1995,3 +1995,20 @@ test "issue_1566_fuzz_sinks_oracle_step_gating_and_clot_mfzs" {
         assert loaded.len() == 2u64 && loaded[0u64] == coin_id && loaded[1u64] == "numismatic-overhaul:silver_coin"
     }
 }
+
+test "issue_1656_world_load_blocked_includes_last_error" {
+    assert fh_format_world_load_blocked(false, false, "", "trap: SVC_ERR_DENIED\nline2")
+        == "WORLD_LOAD_BLOCKED: last_error=trap: SVC_ERR_DENIED line2"
+    assert fh_format_world_load_blocked(true, true, "same", "same")
+        == "WORLD_LOAD_BLOCKED: missing_wdir; stale_msav_tmp"
+    assert fh_format_world_load_blocked(false, true, "old", "new")
+        == "WORLD_LOAD_BLOCKED: stale_msav_tmp; last_error=new"
+    let long_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(300u64)
+    let i: u64 = 0u64
+    while i < 300u64 { long_b.push_byte('x'); i += 1u64 }
+    let long_s: str = slice_to_str_lossy(long_b.view_of())
+    let fmt: str = fh_format_world_load_blocked(false, false, "", long_s)
+    assert fmt.starts_with("WORLD_LOAD_BLOCKED: last_error=")
+    assert fmt.ends_with("...")
+    assert fmt.len() == 31u64 + 256u64 + 3u64
+}

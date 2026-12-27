@@ -5292,6 +5292,45 @@ priv fn fh_leave_and_save_current_world(mut h: FuzzHost) needs { sys.SysC } {
     }
 }
 
+/// Formats a single-line `WORLD_LOAD_BLOCKED` rejection code, including the runtime's
+/// `QUERY_LAST_ERROR` text when it changed across the transition so traps are diagnosable.
+pub fn fh_format_world_load_blocked(
+    missing_wdir: bool,
+    stale_tmp: bool,
+    err_before: str,
+    err_after: str,
+) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    b.push_bytes("WORLD_LOAD_BLOCKED")
+    let has_detail: bool = false
+    if missing_wdir {
+        b.push_bytes(": missing_wdir")
+        has_detail = true
+    }
+    if stale_tmp {
+        b.push_bytes(if has_detail { "; stale_msav_tmp" } else { ": stale_msav_tmp" })
+        has_detail = true
+    }
+    if err_after.len() > 0u64 && err_after != err_before {
+        b.push_bytes(if has_detail { "; last_error=" } else { ": last_error=" })
+        let eb: [u8] = err_after
+        let cap: u64 = if eb.len() < 256u64 { eb.len() } else { 256u64 }
+        let i: u64 = 0u64
+        while i < cap {
+            let c: u8 = eb[i]
+            if c == '\n' || c == '\r' || c == '\t' || c < 0x20u8 || c == 0x7Fu8 {
+                b.push_byte(' ')
+            } else {
+                b.push_byte(c)
+            }
+            i += 1u64
+        }
+        if eb.len() > cap {
+            b.push_bytes("...")
+        }
+    }
+    slice_to_str_lossy(b.view_of())
+}
 priv fn fh_load_fresh_empty_world(mut h: FuzzHost) -> bool needs { sys.SysC, std.sys.Fs } {
     h.last_world_load_err = ""
     fh_clear_faults(mut h)
@@ -5378,8 +5417,9 @@ priv fn fh_load_fresh_empty_world(mut h: FuzzHost) -> bool needs { sys.SysC, std
     // deleting old_dir (so the worker recycles instead of running against stale mod state).
     let err_after: str = fh_rt_query_str(h.rt, wire.QUERY_LAST_ERROR, 0u64)
     let stale_tmp: bool = old_dir.len() > 0u64 && fh_has_stale_msav_tmp(old_dir)
-    if !fs_exists(wdir) || stale_tmp || (err_after.len() > 0u64 && err_after != err_before) {
-        h.last_world_load_err = "WORLD_LOAD_BLOCKED"
+    let missing_wdir: bool = !fs_exists(wdir)
+    if missing_wdir || stale_tmp || (err_after.len() > 0u64 && err_after != err_before) {
+        h.last_world_load_err = fh_format_world_load_blocked(missing_wdir, stale_tmp, err_before, err_after)
         return false
     }
 

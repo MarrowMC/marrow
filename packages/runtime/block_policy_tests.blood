@@ -3049,3 +3049,132 @@ test "issue_1640_map_create_image_dispatch_and_gates" {
         assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_MAP_CREATE_IMAGE)
     }
 }
+
+test "issue_1656_live_bridge_init_and_config_reload_policy_ops" {
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let p_in: u64 = RtC.mrt_alloc_zero(128u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert frame_addr != 0u64 && p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert spy_fn != 0u64
+
+        // Mirror FuzzHost / live singleplayer: rt_bridge_uses_live_world(b) == true, is_server_hook == false.
+        let b0: HostBridge = HostBridge.new()
+        b0.frame_addr = frame_addr
+        b0.world_borrowed = true
+        b0.is_headless_sim = false
+        b0.is_server_hook = false
+        b0.host_sync_call_fn = 0u64
+        b0.mods.push(cst_make_mod_meta(1u32, "sparse_structures"))
+        assert rt_bridge_uses_live_world(b0)
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let ww: u32 = abi_vtable.SVC_WORLD_WRITE
+        let ww_bit: u64 = abi_vtable.SVC_BIT_WORLD_WRITE
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let out_b: [u8; 1] = [0u8; 1]
+
+        let sp_req: [u8; 12] = [0u8; 12]
+        assert marrow.encode_structure_spacing_req(mut sp_req, 0u64, 2.0f32)
+        let .Some(rf_req) = marrow.encode_recipe_filter_req(["minecraft:tnt"]) else { assert false; return }
+        let gr_req: [u8; 73] = [0u8; 73]
+        let .Some(gr_n) = marrow.encode_game_rule_req(mut gr_req, std.hash.xxh64("minecraft:keep_inventory", 0u64), "true", true) else { assert false; return }
+        let im_req: [u8; 16] = [0u8; 16]
+        assert marrow.encode_item_merge_rule_req(mut im_req, 0u64, 1.0f32, 0.5f32)
+
+        let hooks: [u64; 2] = [wire.HOOK_INIT, wire.HOOK_CONFIG_RELOAD]
+        let hi: u64 = 0u64
+        while hi < 2u64 {
+            {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                b_sl[0u64].active_hook_id = std.u64.trailing_zeros(hooks[hi]).to_u16()
+                b_sl[0u64].host_sync_call_fn = 0u64
+                b_sl[0u64].mod_cfg.remote_session = false
+                rt_box_put<HostBridge>(bh, move b_bx)
+            }
+            // FuzzHost (no host_sync_call_fn): returns false (rc=1, out=0), NEVER SVC_ERR_DENIED!
+            sys.SysC.msys_mem_write(p_in, sp_req)
+            assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh) == 1i32
+            sys.SysC.msys_mem_copy(p_out, mut out_b)
+            assert out_b[0u64] == 0u8
+
+            sys.SysC.msys_mem_write(p_in, rf_req.view_of())
+            assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_RECIPE_FILTER, p_in, rf_req.len().to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+            sys.SysC.msys_mem_copy(p_out, mut out_b)
+            assert out_b[0u64] == 0u8
+
+            sys.SysC.msys_mem_write(p_in, gr_req[0u64..gr_n])
+            assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, gr_n.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+            sys.SysC.msys_mem_copy(p_out, mut out_b)
+            assert out_b[0u64] == 0u8
+
+            // Server-hook-only set_item_merge_rule remains denied in HOOK_INIT / HOOK_CONFIG_RELOAD.
+            sys.SysC.msys_mem_write(p_in, im_req)
+            assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_ITEM_MERGE_RULE, p_in, 16u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+            // Live singleplayer host (host_sync_call_fn bound): all 3 forward to their sync op.
+            {
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                b_sl[0u64].host_sync_call_fn = spy_fn
+                rt_box_put<HostBridge>(bh, move b_bx)
+            }
+            tlt_spy_reset(spy_mem)
+            sys.SysC.msys_mem_write(p_in, sp_req)
+            assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh) == 1i32
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_STRUCTURE_SPACING)
+
+            tlt_spy_reset(spy_mem)
+            sys.SysC.msys_mem_write(p_in, rf_req.view_of())
+            assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_RECIPE_FILTER, p_in, rf_req.len().to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_RECIPE_FILTER)
+
+            tlt_spy_reset(spy_mem)
+            sys.SysC.msys_mem_write(p_in, gr_req[0u64..gr_n])
+            assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, gr_n.to_u32(), p_out, 1u32, 0u64, bh) == 1i32
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_SET_GAME_RULE_DEFAULT)
+
+            hi += 1u64
+        }
+
+        // Client-only hook and remote_session stay strictly denied on a live bridge.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CLIENT_TICK).to_u16()
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        sys.SysC.msys_mem_write(p_in, sp_req)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        sys.SysC.msys_mem_write(p_in, rf_req.view_of())
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_RECIPE_FILTER, p_in, rf_req.len().to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        sys.SysC.msys_mem_write(p_in, gr_req[0u64..gr_n])
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, gr_n.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].active_hook_id = std.u64.trailing_zeros(wire.HOOK_CONFIG_RELOAD).to_u16()
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        sys.SysC.msys_mem_write(p_in, sp_req)
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_STRUCTURE_SPACING, p_in, 12u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        sys.SysC.msys_mem_write(p_in, rf_req.view_of())
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_RECIPE_FILTER, p_in, rf_req.len().to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        sys.SysC.msys_mem_write(p_in, gr_req[0u64..gr_n])
+        assert svc_dispatch_with_handles(ww, ww_bit, fl, 0u64, 1u32, marrow.OP_WW_SET_GAME_RULE_DEFAULT, p_in, gr_n.to_u32(), p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

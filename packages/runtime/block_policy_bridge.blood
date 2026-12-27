@@ -1680,7 +1680,14 @@ pub fn rt_dispatch_ww_block_policy_raw(
     let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     defer rt_box_put<HostBridge>(bh, move b_bx)
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-    if rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook {
+    // These ops enforce their own on_init / on_config_reload context gates below
+    // (rt_recipe_filter_context_allowed / rt_game_rule_default_context_allowed), which still deny
+    // remote_session and client-only hooks while allowing HOOK_INIT and HOOK_CONFIG_RELOAD when
+    // is_server_hook is false on a live bridge (including singleplayer and FuzzHost).
+    let has_init_reload_gate: bool = op == marrow.OP_WW_RECIPE_FILTER
+        || op == marrow.OP_WW_SET_STRUCTURE_SPACING
+        || op == marrow.OP_WW_SET_GAME_RULE_DEFAULT
+    if !has_init_reload_gate && rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook {
         return abi_vtable.SVC_ERR_DENIED
     }
     let il: u64 = in_len.to_u64()
