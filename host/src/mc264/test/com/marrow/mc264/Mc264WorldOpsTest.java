@@ -59,6 +59,7 @@ public final class Mc264WorldOpsTest {
         Mc264WorldOps.resetAll();
         try {
             checkEq(13, com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_SET, "MBS1_ITEM_DEFAULTS_SET == 13");
+            Mc264WorldOps.onAfterServerComponentsReload();
             checkEq(12, com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_HDR_BYTES, "MBS1_ITEM_DEFAULTS_HDR_BYTES");
             checkEq(20, com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_REC_BYTES, "MBS1_ITEM_DEFAULTS_REC_BYTES");
 

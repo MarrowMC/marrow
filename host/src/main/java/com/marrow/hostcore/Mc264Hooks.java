@@ -256,6 +256,7 @@ public final class Mc264Hooks {
     public static final String CLS_INTERACT_WITH_DOOR = "net/minecraft/world/entity/ai/behavior/InteractWithDoor";
     public static final String CLS_RAID = "net/minecraft/world/entity/raid/Raid";
     public static final String CLS_VILLAGER_HOSTILES_SENSOR = "net/minecraft/world/entity/ai/sensing/VillagerHostilesSensor";
+    public static final String CLS_RELOADABLE_SERVER_RESOURCES = "net/minecraft/server/ReloadableServerResources";
     public static final String CLS_TRAP_DOOR_BLOCK = "net/minecraft/world/level/block/TrapDoorBlock";
     public static final String CLS_FENCE_GATE_BLOCK = "net/minecraft/world/level/block/FenceGateBlock";
     public static final String CLS_BLOCK_STATE_BASE = "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase";
@@ -3380,6 +3381,14 @@ public final class Mc264Hooks {
                 BLOCK_LIFECYCLE, "onNoteBlockPlay",
                 "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
                 Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4))
+        )),
+        // #1720: refresh ORIGINAL_ITEM_COMPONENTS and re-apply item_set_default_components* after /reload.
+        Map.entry(CLS_RELOADABLE_SERVER_RESOURCES, List.of(
+            Hook.tail(
+                "updateComponentsAndStaticRegistryTags",
+                "()V",
+                WORLD_OPS, "onAfterServerComponentsReload",
+                "()V")
         )),
         // #1647: MEXT/MVTH custom villager-threat flee distances (zero reflection, zero boxing).
         Map.entry(CLS_VILLAGER_HOSTILES_SENSOR, List.of(

@@ -647,6 +647,68 @@ public final class Mc264ItemComponentsTest {
                         checkEq(8, new ItemStack(Items.POTION).getMaxStackSize(), "i1380 server potion not clobbered");
                         Mc264CollisionPolicy.resetRemoteClient();
                         checkEq(8, new ItemStack(Items.POTION).getMaxStackSize(), "i1380 resetRemoteClient keeps server potion");
+
+                        // 6f. Issue #1720: /reload (PendingComponents.apply) refreshes ORIGINAL_ITEM_COMPONENTS,
+                        // re-applies typed and SNBT overrides, and marks MBS1_ITEM_DEFAULTS_SET full re-sync dirty.
+                        Mc264WorldOps.resetAll();
+                        long hPearl = Xxh64.hash("minecraft:ender_pearl");
+                        DataComponentMap origPearl = Items.ENDER_PEARL.components();
+                        try {
+                            check(Mc264WorldOps.applyItemDefaultComponents(Items.ENDER_PEARL,
+                                com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 64, 0, 0f, false, lookup),
+                                "i1720: pearl=64");
+                            Mc264WorldOps.recordServerItemDefault(hPearl,
+                                com.marrow.hostcore.PlayerOpsCodec.ITEM_DEFAULT_MAX_STACK, 64, 0, 0f, false);
+                            Mc264WorldOps.drainPendingItemDefaultFrames();
+                            byte[] snbt = "{\"minecraft:enchantment_glint_override\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            check(Mc264WorldOps.applyItemDefaultComponentsSnbt(1, Items.APPLE, snbt, 0, snbt.length, lookup),
+                                "i1720: apple snbt glint");
+                            checkEq(64, new ItemStack(Items.ENDER_PEARL).getMaxStackSize(), "i1720: pearl 64 pre-reload");
+                            check(Boolean.TRUE.equals(Items.APPLE.components().get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE)),
+                                "i1720: apple glint pre-reload");
+
+                            // Simulate /reload binding a NEW data-pack baseline (max_stack=16, repair_cost=7 on pearl).
+                            DataComponentMap reloadedPearl = DataComponentMap.builder().addAll(origPearl)
+                                .set(DataComponents.REPAIR_COST, Integer.valueOf(7)).build();
+                            BuiltInRegistries.ITEM.getOrThrow(BuiltInRegistries.ITEM.getResourceKey(Items.ENDER_PEARL).orElseThrow())
+                                .bindComponents(reloadedPearl);
+                            BuiltInRegistries.ITEM.getOrThrow(BuiltInRegistries.ITEM.getResourceKey(Items.APPLE).orElseThrow())
+                                .bindComponents(origApple);
+                            checkEq(16, new ItemStack(Items.ENDER_PEARL).getMaxStackSize(), "i1720: reload wiped pearl");
+                            check(Items.APPLE.components().get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE) == null,
+                                "i1720: reload wiped apple glint");
+
+                            Mc264WorldOps.reapplyServerItemDefaultsAfterReload(
+                                h -> h == hPearl ? Items.ENDER_PEARL : resolver.apply(h), lookup);
+                            checkEq(64, new ItemStack(Items.ENDER_PEARL).getMaxStackSize(), "i1720: pearl 64 restored");
+                            checkEq(7, Items.ENDER_PEARL.components().get(DataComponents.REPAIR_COST).intValue(),
+                                "i1720: reloaded baseline component kept");
+                            check(Boolean.TRUE.equals(Items.APPLE.components().get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE)),
+                                "i1720: apple snbt glint restored");
+
+                            // Full RESET_FIRST MBS1_ITEM_DEFAULTS_SET frame is queued for remote clients.
+                            List<byte[]> resync = Mc264WorldOps.drainPendingItemDefaultFrames();
+                            check(resync.size() == 1 && Mc264WorldOps.isValidItemDefaultsFrame(resync.get(0)),
+                                "i1720: resync frame queued");
+                            check((com.marrow.hostcore.HostCallCodec.getLe16(resync.get(0), 10)
+                                & com.marrow.hostcore.HostCallCodec.MBS1_ITEM_DEFAULTS_FLAG_RESET_FIRST) != 0,
+                                "i1720: resync frame has RESET_FIRST");
+
+                            // Clearing with mask=0 restores the NEW reloaded baseline (not the stale pre-reload map).
+                            check(Mc264WorldOps.applyItemDefaultComponents(Items.ENDER_PEARL, 0, 0, 0, 0f, false, lookup),
+                                "i1720: clear pearl");
+                            check(Items.ENDER_PEARL.components() == reloadedPearl,
+                                "i1720: mask=0 restores reloaded baseline");
+
+                            // Failed SNBT re-apply (null registries) warns once and does not throw.
+                            Mc264WorldOps.reapplyServerItemDefaultsAfterReload(resolver, null);
+                        } finally {
+                            Mc264WorldOps.resetAll();
+                            BuiltInRegistries.ITEM.getOrThrow(BuiltInRegistries.ITEM.getResourceKey(Items.ENDER_PEARL).orElseThrow())
+                                .bindComponents(origPearl);
+                            BuiltInRegistries.ITEM.getOrThrow(BuiltInRegistries.ITEM.getResourceKey(Items.APPLE).orElseThrow())
+                                .bindComponents(origApple);
+                        }
                     } finally {
                         Mc264WorldOps.resetAll();
                     }
