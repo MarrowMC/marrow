@@ -57,6 +57,8 @@ pub const TEX_FLAG_NEAREST: u32 = 0u32
 pub const TEX_FLAG_LINEAR: u32 = 1u32 << 0u32
 /// `Gpu.tex_create` flag bit selecting repeating texture wrap on both axes.
 pub const TEX_FLAG_REPEAT: u32 = 1u32 << 1u32
+/// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit that allocates, builds, and samples a full mipmap chain.
+pub const TEX_FLAG_MIPMAPS: u32 = 1u32 << 2u32
 
 /// `World.player_set_move` flag enabling creative-style flight capability.
 pub const MOVE_ALLOW_FLIGHT: u32 = 1u32 << 0u32

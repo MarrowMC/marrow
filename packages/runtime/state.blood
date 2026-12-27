@@ -12135,7 +12135,8 @@ pub struct MrhiPendingUpload {
     pub replaces_live: bool,
     /// Next byte offset (`kind == 0`) or row index (`kind == 1`) to push.
     pub cursor: u64,
-    /// Non-zero when finishing this upload publishes `mesh_id -> mesh_ic` into `mrhi_mesh_indices`.
+    /// Non-zero when finishing a buffer upload publishes `mesh_id -> mesh_ic` into `mrhi_mesh_indices`;
+    /// stores normalized `marrow.GPU_TEX_FLAG_MASK` flags for `kind == 1` and `dst_x` for `kind == 2`.
     pub mesh_id: u32,
     /// Triangle index count published when `mesh_id != 0`.
     pub mesh_ic: u32,

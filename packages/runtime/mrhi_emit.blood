@@ -355,12 +355,23 @@ priv fn mrhi_emit_tex_chunked(b: HostBridge, up: marrow.TexUploadRgba8) -> bool 
     let row_bytes: u64 = up.width.to_u64() * 4u64
     if row_bytes == 0u64 || up.height == 0u32 || up.rgba.len() != row_bytes * up.height.to_u64() { return false }
     if row_bytes > MRHI_CHUNK_BYTES { return false }
-    let hdr: [u8; 16] = [0u8; 16]
-    wire.put_u32_le(mut hdr, 0u64, MRHI_RES_CREATE_TEXTURE_RGBA8)
-    wire.put_u32_le(mut hdr, 4u64, handle)
-    wire.put_u32_le(mut hdr, 8u64, up.width)
-    wire.put_u32_le(mut hdr, 12u64, up.height)
-    if !mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, hdr) { return false }
+    let tf: u32 = up.flags & marrow.GPU_TEX_FLAG_MASK
+    if (tf & marrow.TEX_FLAG_MIPMAPS) != 0u32 {
+        let hdr20: [u8; 20] = [0u8; 20]
+        wire.put_u32_le(mut hdr20, 0u64, MRHI_RES_CREATE_TEXTURE_RGBA8)
+        wire.put_u32_le(mut hdr20, 4u64, handle)
+        wire.put_u32_le(mut hdr20, 8u64, up.width)
+        wire.put_u32_le(mut hdr20, 12u64, up.height)
+        wire.put_u32_le(mut hdr20, 16u64, tf)
+        if !mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, hdr20) { return false }
+    } else {
+        let hdr: [u8; 16] = [0u8; 16]
+        wire.put_u32_le(mut hdr, 0u64, MRHI_RES_CREATE_TEXTURE_RGBA8)
+        wire.put_u32_le(mut hdr, 4u64, handle)
+        wire.put_u32_le(mut hdr, 8u64, up.width)
+        wire.put_u32_le(mut hdr, 12u64, up.height)
+        if !mrhi_push_client_cmd(b, wire.CMD_MRHI_RESOURCE, hdr) { return false }
+    }
     let max_rows: u64 = MRHI_CHUNK_BYTES / row_bytes
     let y: u64 = 0u64
     let h: u64 = up.height.to_u64()
@@ -430,14 +441,19 @@ priv fn mrhi_queue_buf(mut b: HostBridge, handle: u32, usage: u32, move data: Ve
 }
 
 priv fn mrhi_queue_tex(mut b: HostBridge, handle: u32, width: u32, height: u32, move rgba: Vec<u8>) -> bool {
+    mrhi_queue_tex_with_flags(mut b, handle, width, height, 0u32, move rgba)
+}
+
+priv fn mrhi_queue_tex_with_flags(mut b: HostBridge, handle: u32, width: u32, height: u32, flags: u32, move rgba: Vec<u8>) -> bool {
     let rb: u64 = width.to_u64() * 4u64
     if rb == 0u64 || height == 0u32 || width > 4096u32 || height > 4096u32 || rgba.len() < rb * height.to_u64() || rb > 49152u64 { return false }
     let was_ready: bool = b.mrhi_ready_textures.remove(handle)
     let (_prev_pend, prev_live): (bool, bool) = mrhi_cancel_uploads(mut b, handle)
+    // Reuses mesh_id for normalized GPU_TEX_FLAG_MASK bits (zero struct growth).
     b.mrhi_uploads.push(MrhiPendingUpload {
         kind: 1u8, handle: handle, aux0: width, aux1: height,
         created: false, replaces_live: was_ready || prev_live, cursor: 0u64,
-        mesh_id: 0u32, mesh_ic: 0u32, data: move rgba,
+        mesh_id: flags & marrow.GPU_TEX_FLAG_MASK, mesh_ic: 0u32, data: move rgba,
     })
     true
 }
@@ -602,20 +618,34 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
         let aux0: u32 = b.mrhi_uploads[done].aux0
         let aux1: u32 = b.mrhi_uploads[done].aux1
         if !b.mrhi_uploads[done].created {
-            let hdr: [u8; 16] = [0u8; 16]
-            if kind == 0u8 || kind == 4u8 {
+            let pushed: bool = if kind == 0u8 || kind == 4u8 {
+                let hdr: [u8; 16] = [0u8; 16]
                 let bsz: u32 = if kind == 4u8 { aux1 } else { b.mrhi_uploads[done].data.len().to_u32() }
                 wire.put_u32_le(mut hdr, 0u64, MRHI_RES_CREATE_BUFFER)
                 wire.put_u32_le(mut hdr, 4u64, handle)
                 wire.put_u32_le(mut hdr, 8u64, aux0)
                 wire.put_u32_le(mut hdr, 12u64, bsz)
+                mrhi_try_push_upload(b, hdr)
             } else {
-                wire.put_u32_le(mut hdr, 0u64, MRHI_RES_CREATE_TEXTURE_RGBA8)
-                wire.put_u32_le(mut hdr, 4u64, handle)
-                wire.put_u32_le(mut hdr, 8u64, aux0)
-                wire.put_u32_le(mut hdr, 12u64, aux1)
+                let tf: u32 = if kind == 1u8 { b.mrhi_uploads[done].mesh_id & marrow.GPU_TEX_FLAG_MASK } else { 0u32 }
+                if (tf & marrow.TEX_FLAG_MIPMAPS) != 0u32 {
+                    let hdr20: [u8; 20] = [0u8; 20]
+                    wire.put_u32_le(mut hdr20, 0u64, MRHI_RES_CREATE_TEXTURE_RGBA8)
+                    wire.put_u32_le(mut hdr20, 4u64, handle)
+                    wire.put_u32_le(mut hdr20, 8u64, aux0)
+                    wire.put_u32_le(mut hdr20, 12u64, aux1)
+                    wire.put_u32_le(mut hdr20, 16u64, tf)
+                    mrhi_try_push_upload(b, hdr20)
+                } else {
+                    let hdr: [u8; 16] = [0u8; 16]
+                    wire.put_u32_le(mut hdr, 0u64, MRHI_RES_CREATE_TEXTURE_RGBA8)
+                    wire.put_u32_le(mut hdr, 4u64, handle)
+                    wire.put_u32_le(mut hdr, 8u64, aux0)
+                    wire.put_u32_le(mut hdr, 12u64, aux1)
+                    mrhi_try_push_upload(b, hdr)
+                }
             }
-            if !mrhi_try_push_upload(b, hdr) { full = true; break }
+            if !pushed { full = true; break }
             b.mrhi_uploads[done].created = true
         }
         let use_arena: bool = b.mrhi_arena_addr != 0u64
@@ -1296,6 +1326,9 @@ priv fn mrhi_find_mesh_tex_id(binds: [marrow.MeshTexBind], mesh_id: u32) -> u32 
 }
 
 /// Selects the built-in `MRHI` sampler handle for `marrow.TEX_FLAG_*` bits (`LINEAR` and `REPEAT`).
+/// All four built-in Renderpearl samplers use `OptionalDouble.empty()` (`maxLod = 1000.0`, linear
+/// mipmap filtering on Vulkan and Metal 3), so `TEX_FLAG_MIPMAPS` textures automatically sample
+/// their full `GpuTextureView` mip chain while 1-level textures read only level 0.
 @budget(max_heap_allocs: 0)
 pub fn mrhi_sampler_for_flags(flags: u32) -> u64 {
     let linear: bool = (flags & marrow.TEX_FLAG_LINEAR) != 0u32
@@ -2890,7 +2923,7 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
             let th: u32 = tex_ups[tu].height
             let tf: u32 = tex_ups[tu].flags & marrow.GPU_TEX_FLAG_MASK
             let px: Vec<u8> = std.mem.replace<Vec<u8>>(mut tex_ups[tu].rgba, Vec.new<u8>())
-            if mrhi_queue_tex(mut b, h, tw, th, move px) && tid != 0u32 {
+            if mrhi_queue_tex_with_flags(mut b, h, tw, th, tf, move px) && tid != 0u32 {
                 let _ = b.mrhi_tex_flags.insert(tid, tf)
             }
             tu += 1u64

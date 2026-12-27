@@ -220,6 +220,11 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private boolean uboEpochReadyThisWorldPost;
     private final Long2ObjectOpenHashMap<GpuTexture> textures = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<GpuTextureView> views = new Long2ObjectOpenHashMap<>();
+    private final LongOpenHashSet dirtyMipTextures = new LongOpenHashSet();
+    private final LongOpenHashSet mipInitialPending = new LongOpenHashSet();
+    private long liveUserTextureBytes;
+    private CompiledRenderPipeline mipDownPipeline;
+    private boolean mipDownCompileFailed;
     private final Long2ObjectOpenHashMap<GpuSampler> samplers = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<CompiledRenderPipeline> pipelines = new Long2ObjectOpenHashMap<>();
     private final LongOpenHashSet pipelinesWithoutSceneColor = new LongOpenHashSet();
@@ -265,9 +270,23 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private static final java.util.function.Supplier<String> DBG_MAIN_TRANSLUCENT = () -> "marrow_main_translucent";
     /** Maximum concurrent mods holding non-empty terrain-pass bindings (matches {@code marrow.GPU_TERRAIN_MAX_MODS}). */
     public static final int MAX_TERRAIN_BINDING_MODS = 32;
-    private static final int TERRAIN_TEX_FLAG_LINEAR = 1;
-    private static final int TERRAIN_TEX_FLAG_REPEAT = 2;
-    private static final int TERRAIN_TEX_FLAG_MASK = TERRAIN_TEX_FLAG_LINEAR | TERRAIN_TEX_FLAG_REPEAT;
+    /** Matches {@code marrow.TEX_FLAG_LINEAR}. */
+    public static final int TEX_FLAG_LINEAR = 1;
+    /** Matches {@code marrow.TEX_FLAG_REPEAT}. */
+    public static final int TEX_FLAG_REPEAT = 2;
+    /** Matches {@code marrow.TEX_FLAG_MIPMAPS}. */
+    public static final int TEX_FLAG_MIPMAPS = 4;
+    /** Matches {@code marrow.GPU_TEX_FLAG_MASK} ({@code LINEAR | REPEAT | MIPMAPS}). */
+    public static final int TEX_FLAG_MASK = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS;
+    /** Usage flags for mipmapped RGBA8 user textures (supports ping-pong downsample and copies). */
+    public static final int MIPMAPPED_TEX_USAGE = GpuTexture.USAGE_TEXTURE_BINDING
+        | GpuTexture.USAGE_COPY_DST
+        | GpuTexture.USAGE_COPY_SRC
+        | GpuTexture.USAGE_RENDER_ATTACHMENT;
+    private static final int TERRAIN_TEX_FLAG_LINEAR = TEX_FLAG_LINEAR;
+    private static final int TERRAIN_TEX_FLAG_REPEAT = TEX_FLAG_REPEAT;
+    private static final int TERRAIN_TEX_FLAG_MASK = TEX_FLAG_MASK;
+    private static final java.util.function.Supplier<String> DBG_USER_MIPGEN = () -> "marrow:mipgen";
     /** {@code CMD_MRHI_RESOURCE} sub-op: 512-byte {@code BSV2} Bloodstream v2 shader state packet. */
     public static final int RES_BLOODSTREAM_STATE = com.marrow.hostcore.BloodstreamStatePacket.SUBOP;
     /** {@code CMD_MRHI_RESOURCE} sub-op: inline {@code BSZN} v1 {@code .bszp} bundle notification packet. */
@@ -820,14 +839,27 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         }
         GpuTextureView prevV = views.put(handle, Objects.requireNonNull(view, "view"));
         GpuTexture prevT = textures.put(handle, Objects.requireNonNull(tex, "tex"));
+        dirtyMipTextures.remove(handle);
+        mipInitialPending.remove(handle);
+        if (isUserTextureHandle(handle)) {
+            if (prevT != null) {
+                liveUserTextureBytes = Math.max(0L, liveUserTextureBytes - textureAccountedBytes(prevT));
+            }
+            liveUserTextureBytes += textureAccountedBytes(tex);
+        }
         if (prevV != null && prevV != view) prevV.close();
         if (prevT != null && prevT != tex) prevT.close();
     }
 
     public boolean destroyTexture(long handle) {
         if (Long.compareUnsigned(handle, FIRST_USER_HANDLE) < 0 || isBuiltinTexture(handle)) return false;
+        dirtyMipTextures.remove(handle);
+        mipInitialPending.remove(handle);
         GpuTextureView prevV = views.remove(handle);
         GpuTexture prevT = textures.remove(handle);
+        if (prevT != null && isUserTextureHandle(handle)) {
+            liveUserTextureBytes = Math.max(0L, liveUserTextureBytes - textureAccountedBytes(prevT));
+        }
         if (prevV != null) prevV.close();
         if (prevT != null) prevT.close();
         if (prevV != null || prevT != null) {
@@ -838,6 +870,85 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             return true;
         }
         return false;
+    }
+
+    private static boolean isUserTextureHandle(long handle) {
+        return (handle & 0xFFFF_FFFF_F000_0000L) == NS_TEXTURE;
+    }
+
+    /** Returns {@code 1 + (31 - Integer.numberOfLeadingZeros(Math.max(w, h)))} for positive dimensions. */
+    public static int computeMipLevels(int w, int h) {
+        if (w <= 0 || h <= 0) return 0;
+        return 1 + (31 - Integer.numberOfLeadingZeros(Math.max(w, h)));
+    }
+
+    /**
+     * Runs the hazard-free ping-pong 2x2 box mipmap downsample from level 0 of {@code dst} across
+     * all remaining mip levels using {@code scratch} (matching dimensions, format, and mip count)
+     * so a single {@link GpuTexture} is never simultaneously attached and sampled inside a
+     * {@code RenderPass}. Shared with {@code BloodstreamZipTargets.generateMipmaps}.
+     */
+    public static void downsampleMipChain(
+        CommandEncoder encoder,
+        GpuTexture dst,
+        GpuTextureView[] dstMipViews,
+        GpuTexture scratch,
+        GpuTextureView[] scratchMipViews,
+        CompiledRenderPipeline pipe,
+        RenderPassLayout layout,
+        GpuSampler nearestClamp,
+        java.util.function.Supplier<String> label
+    ) {
+        int mips = dst.getMipLevels();
+        for (int level = 1; level < mips; level++) {
+            boolean odd = (level & 1) == 1;
+            GpuTextureView srcView = odd ? dstMipViews[level - 1] : scratchMipViews[level - 1];
+            GpuTextureView dstView = odd ? scratchMipViews[level] : dstMipViews[level];
+            var b = com.mojang.renderpearl.api.commands.RenderPassDescriptor.builder(label, layout);
+            b.withAttachmentDontLoad(dstView);
+            try (var pass = encoder.createRenderPass(b.build())) {
+                pass.setPipeline(pipe);
+                pass.setUniform("uSrc", srcView, nearestClamp);
+                pass.draw(3, 1, 0, 0);
+            }
+            if (odd) {
+                int mw = dst.getWidth(level);
+                int mh = dst.getHeight(level);
+                encoder.copyTextureToTexture(scratch, dst, level, 0, 0, 0, 0, mw, mh);
+            }
+        }
+    }
+
+    /** Returns the exact RGBA8 byte footprint across {@code mipLevels} levels for {@code (w, h)}. */
+    public static long rgba8TextureBytes(int w, int h, int mipLevels) {
+        if (w <= 0 || h <= 0 || mipLevels <= 0) return 0L;
+        long total = 0L;
+        int cw = w;
+        int ch = h;
+        for (int lv = 0; lv < mipLevels; lv++) {
+            total += (long) cw * (long) ch * 4L;
+            cw = Math.max(1, cw >> 1);
+            ch = Math.max(1, ch >> 1);
+        }
+        return total;
+    }
+
+    private static long textureAccountedBytes(GpuTexture tex) {
+        return rgba8TextureBytes(tex.getWidth(0), tex.getHeight(0), Math.max(1, tex.getMipLevels()));
+    }
+
+    /** Returns total accounted RGBA8 bytes (including mip chains) across live {@link #NS_TEXTURE} handles. */
+    public long liveUserTextureBytes() {
+        return liveUserTextureBytes;
+    }
+
+    int dirtyMipTextureCount() {
+        return dirtyMipTextures.size();
+    }
+
+    void setMipDownPipelineForTest(CompiledRenderPipeline pipe) {
+        this.mipDownPipeline = pipe;
+        this.mipDownCompileFailed = false;
     }
 
     private static boolean isBuiltinRepeatSampler(long handle) {
@@ -1505,15 +1616,21 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 } else if (subop == RES_DESTROY_BUFFER) {
                     destroyBuffer(handle);
                 } else if (subop == RES_CREATE_TEXTURE_RGBA8) {
-                    if (isBuiltinTexture(handle)) continue;
+                    if (isBuiltinTexture(handle) || (recLen != 16 && recLen != 20)) continue;
                     int w = bb.getInt();
                     int h = bb.getInt();
-                    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) continue;
+                    int flags = recLen == 20 ? bb.getInt() : 0;
+                    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 || (flags & ~TEX_FLAG_MASK) != 0) continue;
+                    int mipLevels = (flags & TEX_FLAG_MIPMAPS) != 0 ? computeMipLevels(w, h) : 1;
+                    int usage = mipLevels > 1
+                        ? MIPMAPPED_TEX_USAGE
+                        : (GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST);
                     GpuTexture t = device.createTexture(
-                        "marrow_tex_" + handle,
-                        GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST,
-                        GpuFormat.RGBA8_UNORM, w, h, 1, 1);
+                        "marrow_tex_" + handle, usage, GpuFormat.RGBA8_UNORM, w, h, 1, mipLevels);
                     registerTexture(handle, t, device.createTextureView(t));
+                    if (mipLevels > 1) {
+                        mipInitialPending.add(handle);
+                    }
                 } else if (subop == RES_WRITE_TEXTURE_ROWS) {
                     int y = bb.getInt();
                     int rows = bb.getInt();
@@ -1525,6 +1642,16 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     if (need != (long) (recLen - 16)) continue;
                     ByteBuffer d = directSlice(rec, 16, (int) need);
                     encoder.writeToTexture(t, d, 0, 0, 0, y, tw, rows);
+                    if (t.getMipLevels() > 1) {
+                        // Wait for the final row strip of the initial upload (even across frames)
+                        // so mipmaps are built once from complete level-0 pixels.
+                        if (!mipInitialPending.contains(handle)) {
+                            dirtyMipTextures.add(handle);
+                        } else if (y + rows == th) {
+                            mipInitialPending.remove(handle);
+                            dirtyMipTextures.add(handle);
+                        }
+                    }
                     encoded = true;
                 } else if (subop == RES_WRITE_TEXTURE_SUBRECT && recLen >= 24) {
                     int x = bb.getInt();
@@ -1558,6 +1685,10 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     }
                     ByteBuffer d = directSlice(rec, 24, (int) need);
                     encoder.writeToTexture(t, d, 0, 0, x, y, w, rows);
+                    if (t.getMipLevels() > 1) {
+                        mipInitialPending.remove(handle);
+                        dirtyMipTextures.add(handle);
+                    }
                     encoded = true;
                 } else if (subop == RES_BAKE_ITEM_ICON && recLen >= 24) {
                     if (handle == HANDLE_TEX_UI_ITEM) {
@@ -1581,7 +1712,86 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (!dirtyUbos.isEmpty() && flushDirtyUbos(device, encoder)) {
             encoded = true;
         }
+        if (!dirtyMipTextures.isEmpty() && flushDirtyMipmaps(device, encoder, runtime)) {
+            encoded = true;
+        }
         return encoded;
+    }
+
+    private boolean flushDirtyMipmaps(GpuDevice device, CommandEncoder encoder, HostCoreRuntime runtime) {
+        long[] handles = dirtyMipTextures.toLongArray();
+        dirtyMipTextures.clear();
+        boolean encoded = false;
+        for (long handle : handles) {
+            GpuTexture dst = textures.get(handle);
+            if (dst == null || dst.isClosed() || dst.getMipLevels() <= 1) continue;
+            try {
+                if (generateTextureMipmaps(device, encoder, dst, runtime)) {
+                    encoded = true;
+                }
+            } catch (RuntimeException ex) {
+                if (runtime != null) {
+                    runtime.diagnostics().warn("MRHI_MIP_FAIL",
+                        "Failed mipmap generation for handle=" + handle + ": " + ex.getMessage());
+                }
+            }
+        }
+        return encoded;
+    }
+
+    private boolean generateTextureMipmaps(
+        GpuDevice device, CommandEncoder encoder, GpuTexture dst, HostCoreRuntime runtime
+    ) {
+        int mips = dst.getMipLevels();
+        if (mips <= 1) return false;
+        if (com.marrow.mc264.metal.MetalBackend.tryGenerateMipmaps(dst)) {
+            return true;
+        }
+        if (mipDownPipeline == null && mipDownCompileFailed) {
+            return false;
+        }
+        RenderPassLayout layout = layoutCache.computeIfAbsent(
+            List.of(GpuFormat.RGBA8_UNORM),
+            k -> RenderPassLayout.simple("marrow_mrhi_" + layoutCache.size(), GpuFormat.RGBA8_UNORM));
+        if (mipDownPipeline == null) {
+            try {
+                mipDownPipeline = com.marrow.mc264.bloodstream.zip.BloodstreamZipTargets.compileMipDownPipeline(
+                    device, "marrow:mipdown_rgba8", layout, null,
+                    com.marrow.mc264.bloodstream.zip.BloodstreamShaderc.TargetEnv.VULKAN_1_0);
+            } catch (ShaderCompileException | RuntimeException ex) {
+                mipDownCompileFailed = true;
+                if (runtime != null) {
+                    runtime.diagnostics().warn("MRHI_MIP_FAIL",
+                        "Failed to compile RGBA8 mipmap downsample pipeline: " + ex.getMessage());
+                }
+                return false;
+            }
+        }
+        ensureBuiltinSamplers(device);
+        int w = dst.getWidth(0);
+        int h = dst.getHeight(0);
+        GpuTexture scratch = null;
+        GpuTextureView[] dstViews = new GpuTextureView[mips];
+        GpuTextureView[] scratchViews = new GpuTextureView[mips];
+        try {
+            scratch = device.createTexture(
+                "marrow_mipscratch_" + w + "x" + h, MIPMAPPED_TEX_USAGE, GpuFormat.RGBA8_UNORM, w, h, 1, mips);
+            for (int m = 0; m < mips; m++) {
+                dstViews[m] = device.createTextureView(dst, m, 1);
+                scratchViews[m] = device.createTextureView(scratch, m, 1);
+            }
+            downsampleMipChain(
+                encoder, dst, dstViews, scratch, scratchViews,
+                mipDownPipeline, layout, nearestSampler, DBG_USER_MIPGEN);
+            return true;
+        } finally {
+            // Renderpearl Vulkan queues closed views/textures for deferred destruction after GPU completion.
+            for (int m = 0; m < mips; m++) {
+                if (dstViews[m] != null && !dstViews[m].isClosed()) dstViews[m].close();
+                if (scratchViews[m] != null && !scratchViews[m].isClosed()) scratchViews[m].close();
+            }
+            if (scratch != null && !scratch.isClosed()) scratch.close();
+        }
     }
 
     // Coalesces all queued writes per RingedUbo into one 4-byte-aligned (16-byte-aligned on frame rotation)
@@ -2200,6 +2410,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         return encoded;
     }
 
+    // OptionalDouble.empty() maps to maxLod = 1000.0f and LINEAR mipmap filtering on both
+    // VulkanGpuSampler and Metal 3 (metal_dispatch.m), so these four samplers handle both
+    // 1-level textures and full-chain TEX_FLAG_MIPMAPS textures without duplicate handles.
     private void ensureBuiltinSamplers(GpuDevice device) {
         if (nearestSampler == null) {
             nearestSampler = device.createSampler(
@@ -3128,6 +3341,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         views.clear();
         for (GpuTexture t : textures.values()) t.close();
         textures.clear();
+        dirtyMipTextures.clear();
+        mipInitialPending.clear();
+        liveUserTextureBytes = 0L;
         restorePreservedTexture(HANDLE_TEX_UI_FONT, keepFontTex, keepFontView);
         restorePreservedTexture(HANDLE_TEX_UI_KIT, keepKitTex, keepKitView);
         // Run after closing HANDLE_TEX_UI_ITEM so iconBaker drops its closed atlas reference.
@@ -3182,6 +3398,11 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         views.clear();
         for (GpuTexture t : textures.values()) t.close();
         textures.clear();
+        dirtyMipTextures.clear();
+        mipInitialPending.clear();
+        liveUserTextureBytes = 0L;
+        if (mipDownPipeline != null) { mipDownPipeline.close(); mipDownPipeline = null; }
+        mipDownCompileFailed = false;
         for (GpuSampler s : samplers.values()) s.close();
         samplers.clear();
         dirtyUbos.clear();

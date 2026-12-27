@@ -269,6 +269,53 @@ pub fn tex_upload_rgba8_dims_ok(width: u32, height: u32, byte_len: u64) -> bool 
     }
 }
 
+/// Returns the mipmap level count allocated for a `(width, height)` RGBA8 texture with `flags`
+/// (`0` when either axis is `0`, `1` when `TEX_FLAG_MIPMAPS` is clear or for `1x1`, otherwise
+/// `1 + floor(log2(max(width, height)))`).
+@budget(max_heap_allocs: 0)
+pub fn tex_rgba8_mip_levels(width: u32, height: u32, flags: u32) -> u32 {
+    if width == 0u32 || height == 0u32 {
+        return 0u32
+    }
+    if (flags & TEX_FLAG_MIPMAPS) == 0u32 {
+        return 1u32
+    }
+    let m: u32 = if width > height { width } else { height }
+    let levels: u32 = 1u32
+    while m > 1u32 {
+        m = m >> 1u32
+        levels += 1u32
+    }
+    levels
+}
+
+/// Returns the exact RGBA8 byte footprint across all mip levels for `(width, height, flags)` when
+/// both dimensions lie in `1..=GPU_TEX_MAX_DIM`, or `.None` on invalid dimensions or overflow.
+@budget(max_heap_allocs: 0)
+pub fn tex_rgba8_total_bytes(width: u32, height: u32, flags: u32) -> Option<u64> {
+    let .Some(base) = tex_upload_rgba8_byte_len(width, height) else {
+        return .None
+    }
+    let levels: u32 = tex_rgba8_mip_levels(width, height, flags)
+    if levels <= 1u32 {
+        return .Some(base)
+    }
+    let total: u64 = base
+    let w: u32 = width
+    let h: u32 = height
+    let lv: u32 = 1u32
+    while lv < levels {
+        w = if w > 1u32 { w >> 1u32 } else { 1u32 }
+        h = if h > 1u32 { h >> 1u32 } else { 1u32 }
+        let .Some(px) = prim.checked_mul_u64(w.to_u64(), h.to_u64()) else { return .None }
+        let .Some(lb) = prim.checked_mul_u64(px, 4u64) else { return .None }
+        let .Some(nt) = prim.checked_add_u64(total, lb) else { return .None }
+        total = nt
+        lv += 1u32
+    }
+    .Some(total)
+}
+
 /// Returns `true` when `pass_id <= GPU_TERRAIN_MAX_PASS_ID` and `byte_len` lies in
 /// `1..=GPU_TERRAIN_REGION_MAX_BYTES`.
 pub fn terrain_region_submit_ok(pass_id: u8, byte_len: u64) -> bool {

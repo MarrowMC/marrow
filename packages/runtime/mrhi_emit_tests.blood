@@ -4486,3 +4486,52 @@ test "mrhi OP_GPU_DROPPED_INSTANCES vtable isolation, server gate, submit drop, 
         }
     }
 }
+
+test "issue_1907_mrhi_tex_mipmaps_create_packet_and_flags" {
+    provide { sys.SysC, RtC } {
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(65536u64))
+        assert cc != 0u64
+        defer RtC.mrt_free(cc)
+        dual_ring_init(cc, 65536u64)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = cc
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let px: [u8; 16] = [0x44u8; 16]
+        let (t_plain, t_mip): (u32, u32) = {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            let a: u32 = svc_gpu_alloc_custom_tex_rgba8(mut sl[0u64], 1u32, 2u32, 2u32, marrow.TEX_FLAG_LINEAR, px)
+            let fl: u32 = (marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_MIPMAPS | (1u32 << 3u32)) & marrow.GPU_TEX_FLAG_MASK
+            let b: u32 = svc_gpu_alloc_custom_tex_rgba8(mut sl[0u64], 1u32, 2u32, 2u32, fl, px)
+            mrhi_stage_and_drain_resources(mut sl[0u64])
+            assert sl[0u64].mrhi_tex_flags.lookup(a) == .Some(marrow.TEX_FLAG_LINEAR)
+            assert sl[0u64].mrhi_tex_flags.lookup(b) == .Some(marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_MIPMAPS)
+            rt_box_put<HostBridge>(bh, move bx)
+            (a, b)
+        }
+        assert t_plain != 0u32 && t_mip != 0u32
+
+        let out: [u8; 64] = [0u8; 64]
+        // Plain texture keeps 16-byte RES_CREATE_TEXTURE_RGBA8 header.
+        let .Some((o0, _f0, l0)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert o0 == wire.CMD_MRHI_RESOURCE && l0 == 16u32
+        assert wire.get_u32_le(out, 0u64) == MRHI_RES_CREATE_TEXTURE_RGBA8
+        assert wire.get_u32_le(out, 4u64) == (rhi.MRHI_NS_TEXTURE | t_plain)
+        let .Some((o1, _f1, _l1)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert o1 == wire.CMD_MRHI_RESOURCE && wire.get_u32_le(out, 0u64) == MRHI_RES_WRITE_TEXTURE_ROWS
+
+        // Mipmapped texture emits 20-byte RES_CREATE_TEXTURE_RGBA8 header with normalized flags.
+        let .Some((o2, _f2, l2)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert o2 == wire.CMD_MRHI_RESOURCE && l2 == 20u32
+        assert wire.get_u32_le(out, 0u64) == MRHI_RES_CREATE_TEXTURE_RGBA8
+        assert wire.get_u32_le(out, 4u64) == (rhi.MRHI_NS_TEXTURE | t_mip)
+        assert wire.get_u32_le(out, 8u64) == 2u32 && wire.get_u32_le(out, 12u64) == 2u32
+        assert wire.get_u32_le(out, 16u64) == (marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_MIPMAPS)
+        let .Some((o3, _f3, _l3)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert o3 == wire.CMD_MRHI_RESOURCE && wire.get_u32_le(out, 0u64) == MRHI_RES_WRITE_TEXTURE_ROWS
+    }
+}

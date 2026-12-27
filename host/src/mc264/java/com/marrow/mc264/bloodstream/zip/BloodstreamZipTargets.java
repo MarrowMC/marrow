@@ -884,24 +884,31 @@ public final class BloodstreamZipTargets implements AutoCloseable {
             return;
         }
         RenderPassLayout layout = getOrCreateLayout(List.of(colortexFmt[c]), null);
-        for (int level = 1; level < mips; level++) {
-            boolean odd = (level & 1) == 1;
-            GpuTextureView srcView = odd ? ctMipView[c][side][level - 1] : ctScratchMipView[c][level - 1];
-            GpuTextureView dstView = odd ? ctScratchMipView[c][level] : ctMipView[c][side][level];
-            RenderPassDescriptor.Builder b = RenderPassDescriptor.builder(() -> "bsz:mipgen", layout);
-            b.withAttachmentDontLoad(dstView);
-            try (RenderPass pass = encoder.createRenderPass(b.build())) {
-                pass.setPipeline(pipe);
-                pass.setUniform("uSrc", srcView, nearestClamp);
-                pass.draw(3, 1, 0, 0);
-            }
-            if (odd) {
-                int mw = dst.getWidth(level);
-                int mh = dst.getHeight(level);
-                encoder.copyTextureToTexture(scratch, dst, level, 0, 0, 0, 0, mw, mh);
-            }
-        }
+        RenderpearlWorldBridge.downsampleMipChain(
+            encoder, dst, ctMipView[c][side], scratch, ctScratchMipView[c],
+            pipe, layout, nearestClamp, () -> "bsz:mipgen");
         ctMipDirty[c][side] = false;
+    }
+
+    /**
+     * Compiles the shared 2x2 box mipmap downsample pipeline for a single-color-attachment
+     * {@link RenderPassLayout} using {@link BloodstreamShaderc}.
+     */
+    public static CompiledRenderPipeline compileMipDownPipeline(
+        GpuDevice device,
+        String name,
+        RenderPassLayout layout,
+        Path cacheDir,
+        BloodstreamShaderc.TargetEnv env
+    ) throws ShaderCompileException {
+        byte[] vs = BloodstreamShaderc.compileSingle(
+            name + ".vert", ShaderType.VERTEX, FULLSCREEN_HELPER_VERT, cacheDir, env);
+        byte[] fs = BloodstreamShaderc.compileSingle(
+            name + ".frag", ShaderType.FRAGMENT, MIP_DOWN_FRAG, cacheDir, env);
+        return compileSimpleHelper(
+            device, name, vs, fs,
+            new DepthStencilState(CompareOp.ALWAYS_PASS, false),
+            List.of(ColorTargetState.DEFAULT), layout.subpass(0));
     }
 
     private GpuTexture ensureMipScratch(GpuDevice device, int c) {
@@ -1654,8 +1661,7 @@ public final class BloodstreamZipTargets implements AutoCloseable {
     }
 
     private static int computeMipCount(int w, int h) {
-        int m = Math.max(w, h);
-        return 32 - Integer.numberOfLeadingZeros(Math.max(1, m));
+        return RenderpearlWorldBridge.computeMipLevels(Math.max(1, w), Math.max(1, h));
     }
 
     private static int clamp(int v, int lo, int hi) {

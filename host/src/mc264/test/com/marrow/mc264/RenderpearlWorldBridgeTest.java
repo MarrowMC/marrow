@@ -70,19 +70,23 @@ public final class RenderpearlWorldBridgeTest {
         private final int h;
         private final GpuFormat fmt;
         private final int usage;
+        private final int mipLevels;
         private boolean closed;
         int closeCount;
 
         FakeTexture(String label, int w, int h) {
-            this(label, w, h, GpuFormat.RGBA8_UNORM, USAGE_TEXTURE_BINDING | USAGE_COPY_DST);
+            this(label, w, h, GpuFormat.RGBA8_UNORM, USAGE_TEXTURE_BINDING | USAGE_COPY_DST, 1);
         }
         FakeTexture(String label, int w, int h, GpuFormat fmt, int usage) {
-            this.label = label; this.w = w; this.h = h; this.fmt = fmt; this.usage = usage;
+            this(label, w, h, fmt, usage, 1);
         }
-        @Override public int getWidth(int mip) { return w; }
-        @Override public int getHeight(int mip) { return h; }
+        FakeTexture(String label, int w, int h, GpuFormat fmt, int usage, int mipLevels) {
+            this.label = label; this.w = w; this.h = h; this.fmt = fmt; this.usage = usage; this.mipLevels = mipLevels;
+        }
+        @Override public int getWidth(int mip) { return Math.max(1, w >> mip); }
+        @Override public int getHeight(int mip) { return Math.max(1, h >> mip); }
         @Override public int getDepthOrLayers() { return 1; }
-        @Override public int getMipLevels() { return 1; }
+        @Override public int getMipLevels() { return mipLevels; }
         @Override public GpuFormat getFormat() { return fmt; }
         @Override public int usage() { return usage; }
         @Override public String getLabel() { return label; }
@@ -92,14 +96,17 @@ public final class RenderpearlWorldBridgeTest {
 
     private static final class FakeTextureView implements GpuTextureView {
         private final GpuTexture tex;
+        private final int baseMip;
+        private final int mips;
         private boolean closed;
         int closeCount;
 
-        FakeTextureView(GpuTexture tex) { this.tex = tex; }
+        FakeTextureView(GpuTexture tex) { this(tex, 0, tex.getMipLevels()); }
+        FakeTextureView(GpuTexture tex, int baseMip, int mips) { this.tex = tex; this.baseMip = baseMip; this.mips = mips; }
         @Override public boolean isClosed() { return closed; }
         @Override public GpuTexture texture() { return tex; }
-        @Override public int baseMipLevel() { return 0; }
-        @Override public int mipLevels() { return 1; }
+        @Override public int baseMipLevel() { return baseMip; }
+        @Override public int mipLevels() { return mips; }
         @Override public int getWidth(int mip) { return tex.getWidth(mip); }
         @Override public int getHeight(int mip) { return tex.getHeight(mip); }
         @Override public void close() { closed = true; closeCount++; }
@@ -1726,7 +1733,7 @@ public final class RenderpearlWorldBridgeTest {
             bridge.enqueueResourceCommand(resTerrainBindings(2, ventoKey, null, null, null));
             bridge.enqueueResourceCommand(resTerrainBindings(0, 0L, new int[] {2, 0, 0, 0}, null, new int[] {uh, 0, 0, 0}));
             bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {2, 0, 0, 0}, null, new int[] {th, 0, 0, 0}));
-            bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {1, 0, 0, 0}, new int[] {4, 0, 0, 0}, new int[] {th, 0, 0, 0}));
+            bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {1, 0, 0, 0}, new int[] {8, 0, 0, 0}, new int[] {th, 0, 0, 0}));
             bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {3, 0, 0, 0}, null, new int[] {uh, 0, 0, 0}));
             bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {3, 0, 0, 0}, null, new int[] {0, 0, 0, 0}));
             byte[] badRes = resTerrainBindings(0, ventoKey, new int[] {2, 0, 0, 0}, null, new int[] {uh, 0, 0, 0});
@@ -5136,6 +5143,209 @@ public final class RenderpearlWorldBridgeTest {
         }
     }
 
+    private static byte[] resCreateTex(int handle, int w, int h, int flags) {
+        return ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_RGBA8)
+            .putInt(handle).putInt(w).putInt(h).putInt(flags).array();
+    }
+
+    private static byte[] resWriteTexRows(int handle, int y, int rows, int w) {
+        byte[] out = new byte[16 + w * rows * 4];
+        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(RenderpearlWorldBridge.RES_WRITE_TEXTURE_ROWS)
+            .putInt(handle).putInt(y).putInt(rows);
+        return out;
+    }
+
+    private static byte[] resWriteTexSubrect(int handle, int x, int y, int w, int rows) {
+        byte[] out = new byte[24 + w * rows * 4];
+        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(RenderpearlWorldBridge.RES_WRITE_TEXTURE_SUBRECT)
+            .putInt(handle).putInt(x).putInt(y).putInt(w).putInt(rows);
+        return out;
+    }
+
+    private static void testIssue1907TextureMipmapsAndCoalescing() {
+        check(RenderpearlWorldBridge.computeMipLevels(0, 4) == 0, "i1907: mipLevels(0,4)==0");
+        check(RenderpearlWorldBridge.computeMipLevels(1, 1) == 1, "i1907: mipLevels(1,1)==1");
+        check(RenderpearlWorldBridge.computeMipLevels(2, 1) == 2, "i1907: mipLevels(2,1)==2");
+        check(RenderpearlWorldBridge.computeMipLevels(3, 5) == 3, "i1907: mipLevels(3,5)==3");
+        check(RenderpearlWorldBridge.computeMipLevels(2048, 2048) == 12, "i1907: mipLevels(2048,2048)==12");
+        check(RenderpearlWorldBridge.rgba8TextureBytes(1, 1, 1) == 4L, "i1907: bytes(1,1,1)==4");
+        check(RenderpearlWorldBridge.rgba8TextureBytes(4, 4, 3) == 84L, "i1907: bytes(4,4,3)==84");
+        check(RenderpearlWorldBridge.rgba8TextureBytes(3, 5, 3) == 72L, "i1907: bytes(3,5,3)==72");
+        check(RenderpearlWorldBridge.rgba8TextureBytes(2048, 2048, 12) == 22_369_620L, "i1907: bytes(2048,2048,12)");
+
+        List<FakeTexture> createdTex = new ArrayList<>();
+        List<FakeTextureView> createdViews = new ArrayList<>();
+        List<String> copies = new ArrayList<>();
+        int[] mipPasses = {0};
+        int[] draws = {0};
+        int[] pipeCloses = {0};
+        List<GpuTexture[]> passPairs = new ArrayList<>();
+        GpuTexture[] activeDst = {null};
+
+        var fakePipe = (CompiledRenderPipeline) java.lang.reflect.Proxy.newProxyInstance(
+            RenderpearlWorldBridgeTest.class.getClassLoader(),
+            new Class<?>[] { CompiledRenderPipeline.class },
+            (p, m, a) -> {
+                if ("close".equals(m.getName())) pipeCloses[0]++;
+                if ("isClosed".equals(m.getName())) return pipeCloses[0] > 0;
+                return null;
+            });
+        var fakePass = (com.mojang.renderpearl.api.commands.RenderPass) java.lang.reflect.Proxy.newProxyInstance(
+            RenderpearlWorldBridgeTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.commands.RenderPass.class },
+            (p, m, a) -> {
+                String mn = m.getName();
+                if ("setUniform".equals(mn) && a != null && a.length == 3 && a[1] instanceof GpuTextureView sv) {
+                    passPairs.add(new GpuTexture[] { sv.texture(), activeDst[0] });
+                } else if ("draw".equals(mn)) {
+                    draws[0]++;
+                }
+                return null;
+            });
+        var fakeEnc = (com.mojang.renderpearl.api.commands.CommandEncoder) java.lang.reflect.Proxy.newProxyInstance(
+            RenderpearlWorldBridgeTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.commands.CommandEncoder.class },
+            (p, m, a) -> {
+                String mn = m.getName();
+                if ("createRenderPass".equals(mn) && a != null && a.length == 1
+                        && a[0] instanceof com.mojang.renderpearl.api.commands.RenderPassDescriptor rpd) {
+                    mipPasses[0]++;
+                    activeDst[0] = rpd.attachments().get(0).textureView().texture();
+                    return fakePass;
+                }
+                if ("copyTextureToTexture".equals(mn)) {
+                    copies.add(a[2] + ":" + a[7] + "x" + a[8]);
+                }
+                return null;
+            });
+        var dev = (com.mojang.renderpearl.api.device.GpuDevice) java.lang.reflect.Proxy.newProxyInstance(
+            RenderpearlWorldBridgeTest.class.getClassLoader(),
+            new Class<?>[] { com.mojang.renderpearl.api.device.GpuDevice.class },
+            (p, m, a) -> {
+                String mn = m.getName();
+                if ("createCommandEncoder".equals(mn)) return fakeEnc;
+                if ("createTexture".equals(mn)) {
+                    String label = String.valueOf(a[0]);
+                    FakeTexture ft = new FakeTexture(label, (Integer) a[3], (Integer) a[4],
+                        (GpuFormat) a[2], (Integer) a[1], (Integer) a[6]);
+                    createdTex.add(ft);
+                    return ft;
+                }
+                if ("createTextureView".equals(mn)) {
+                    FakeTextureView fv = a.length == 3
+                        ? new FakeTextureView((GpuTexture) a[0], (Integer) a[1], (Integer) a[2])
+                        : new FakeTextureView((GpuTexture) a[0]);
+                    createdViews.add(fv);
+                    return fv;
+                }
+                if ("createSampler".equals(mn)) return new FakeSampler();
+                return null;
+            });
+        FakeTextureView color = new FakeTextureView(new FakeTexture("main_color", 64, 64));
+
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            bridge.setMipDownPipelineForTest(fakePipe);
+
+            // 1. Unknown flag bit (1 << 3) and invalid packet lengths (18, 24) are rejected fail-closed.
+            int hBad = (int) (RenderpearlWorldBridge.NS_TEXTURE | 100L);
+            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, 1 << 3));
+            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | 0x10));
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_RGBA8).putInt(hBad).putInt(8).putInt(8).putInt(4).putInt(0).array());
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(18).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_RGBA8).putInt(hBad).putInt(8).putInt(8).putShort((short) 0).array());
+            bridge.flushPendingResources(dev, color, null, null);
+            check(bridge.textureView(hBad) == null && createdTex.isEmpty(), "i1907: invalid flags/lengths rejected");
+
+            // 2. 1x1 with TEX_FLAG_MIPMAPS allocates 1 level, plain usage, and runs 0 mip passes.
+            int h1 = (int) (RenderpearlWorldBridge.NS_TEXTURE | 1L);
+            bridge.enqueueResourceCommand(resCreateTex(h1, 1, 1, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
+            bridge.enqueueResourceCommand(resWriteTexRows(h1, 0, 1, 1));
+            bridge.flushPendingResources(dev, color, null, null);
+            FakeTexture t1 = (FakeTexture) bridge.textureView(h1).texture();
+            check(t1.getMipLevels() == 1, "i1907: 1x1 mipLevels == 1");
+            check(t1.usage() == (GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST), "i1907: 1x1 plain usage");
+            check(mipPasses[0] == 0 && bridge.liveUserTextureBytes() == 4L, "i1907: 1x1 no mipgen, 4 B");
+
+            // 3. 16x16 uploaded in 16 single-row strips across 2 frames generates mipmaps ONCE (4 passes: 8,4,2,1).
+            int h16 = (int) (RenderpearlWorldBridge.NS_TEXTURE | 2L);
+            bridge.enqueueResourceCommand(resCreateTex(h16, 16, 16,
+                RenderpearlWorldBridge.TEX_FLAG_LINEAR | RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
+            for (int y = 0; y < 8; y++) {
+                bridge.enqueueResourceCommand(resWriteTexRows(h16, y, 1, 16));
+            }
+            bridge.flushPendingResources(dev, color, null, null);
+            FakeTexture t16 = (FakeTexture) bridge.textureView(h16).texture();
+            check(t16.getMipLevels() == 5 && t16.usage() == RenderpearlWorldBridge.MIPMAPPED_TEX_USAGE,
+                "i1907: 16x16 has 5 mips and MIPMAPPED_TEX_USAGE");
+            check(bridge.textureView(h16).mipLevels() == 5, "i1907: full-chain view covers 5 mips");
+            check(mipPasses[0] == 0 && bridge.dirtyMipTextureCount() == 0,
+                "i1907: partial initial upload defers mipgen until final row");
+            long exp16 = RenderpearlWorldBridge.rgba8TextureBytes(16, 16, 5);
+            check(bridge.liveUserTextureBytes() == 4L + exp16, "i1907: liveUserTextureBytes includes mip chain");
+
+            for (int y = 8; y < 16; y++) {
+                bridge.enqueueResourceCommand(resWriteTexRows(h16, y, 1, 16));
+            }
+            bridge.flushPendingResources(dev, color, null, null);
+            check(mipPasses[0] == 4 && draws[0] == 4, "i1907: 16 strips coalesce to 1 mipgen (4 passes)");
+            check(copies.equals(List.of("1:8x8", "3:2x2")), "i1907: odd levels copied from scratch: " + copies);
+            for (GpuTexture[] pair : passPairs) {
+                check(pair[0] != pair[1], "i1907: never samples and attaches the same GpuTexture");
+            }
+            // Temporary scratch texture and per-mip views were closed immediately after encoding.
+            FakeTexture scratch16 = createdTex.stream().filter(t -> t.getLabel().startsWith("marrow_mipscratch_")).findFirst().orElse(null);
+            check(scratch16 != null && scratch16.isClosed(), "i1907: scratch texture closed after encode");
+            long openScratchViews = createdViews.stream().filter(v -> v.texture() == scratch16 && !v.isClosed()).count();
+            check(openScratchViews == 0L, "i1907: all scratch mip views closed");
+
+            // 4. Multiple subrect writes in one drain coalesce to 1 mipgen.
+            mipPasses[0] = 0;
+            copies.clear();
+            for (int i = 0; i < 6; i++) {
+                bridge.enqueueResourceCommand(resWriteTexSubrect(h16, i, i, 2, 2));
+            }
+            bridge.flushPendingResources(dev, color, null, null);
+            check(mipPasses[0] == 4 && copies.equals(List.of("1:8x8", "3:2x2")),
+                "i1907: 6 subrect writes coalesce to 1 mipgen");
+
+            // 5. NPOT 3x5 -> 3 mips (3x5, 1x2, 1x1), 2 passes, odd copy 1:1x2.
+            mipPasses[0] = 0;
+            copies.clear();
+            int hNpot = (int) (RenderpearlWorldBridge.NS_TEXTURE | 3L);
+            bridge.enqueueResourceCommand(resCreateTex(hNpot, 3, 5, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
+            bridge.enqueueResourceCommand(resWriteTexRows(hNpot, 0, 5, 3));
+            bridge.flushPendingResources(dev, color, null, null);
+            check(mipPasses[0] == 2 && copies.equals(List.of("1:1x2")), "i1907: NPOT 3x5 mipgen: " + copies);
+
+            // 6. Create + write + destroy in the same drain skips mipgen and restores byte accounting.
+            mipPasses[0] = 0;
+            long beforeTmp = bridge.liveUserTextureBytes();
+            int hTmp = (int) (RenderpearlWorldBridge.NS_TEXTURE | 4L);
+            bridge.enqueueResourceCommand(resCreateTex(hTmp, 8, 8, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
+            bridge.enqueueResourceCommand(resWriteTexRows(hTmp, 0, 8, 8));
+            bridge.enqueueResourceCommand(ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(RenderpearlWorldBridge.RES_DESTROY_TEXTURE).putInt(hTmp).putInt(0).putInt(0).array());
+            bridge.flushPendingResources(dev, color, null, null);
+            check(mipPasses[0] == 0 && bridge.liveUserTextureBytes() == beforeTmp,
+                "i1907: same-drain destroy skips mipgen and restores bytes");
+
+            // 7. Terrain binding accepts TEX_FLAG_MIPMAPS (7 = LINEAR|REPEAT|MIPMAPS).
+            bridge.enqueueResourceCommand(resTerrainBindings(0, 0x1907L, new int[] {1, 0, 0, 0}, new int[] {7, 0, 0, 0}, new int[] {h16, 0, 0, 0}));
+            bridge.flushPendingResources(dev, color, null, null);
+            check(bridge.terrainBindingModCount() == 1, "i1907: terrain binding accepts TEX_FLAG_MIPMAPS");
+
+            // 8. resetUserResources clears liveUserTextureBytes and dirty mip state.
+            bridge.resetUserResources();
+            check(bridge.liveUserTextureBytes() == 0L && bridge.dirtyMipTextureCount() == 0,
+                "i1907: resetUserResources zeroes byte count and dirty mip set");
+        }
+        check(pipeCloses[0] == 1, "i1907: close() closes mipDownPipeline");
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testV32InstancedPipelineAndRingedBuffer();
@@ -5158,6 +5368,7 @@ public final class RenderpearlWorldBridgeTest {
         testTerrainBindingsBridgeAndDummies();
         testTerrainShaderHooksCompositionAndCompile();
         testTerrainUvHookCompositionAndCompile();
+        testIssue1907TextureMipmapsAndCoalescing();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

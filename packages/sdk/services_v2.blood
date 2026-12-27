@@ -3829,8 +3829,8 @@ pub const MESH_UPLOAD_MAX_INDICES: u64 = 4u64 * 1024u64 * 1024u64
 pub const GPU_TEX_MAX_DIM: u32 = 2048u32
 /// Maximum number of live custom RGBA8 textures accepted by `Gpu.texture_upload_rgba8` (`256`).
 pub const GPU_TEX_MAX_LIVE: u32 = 256u32
-/// Canonical `TEX_FLAG_*` bitmask retained by `Gpu.texture_upload_rgba8` (`LINEAR | REPEAT`).
-pub const GPU_TEX_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT
+/// Canonical `TEX_FLAG_*` bitmask retained by `Gpu.texture_upload_rgba8` (`LINEAR | REPEAT | MIPMAPS`).
+pub const GPU_TEX_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS
 /// Highest valid terrain render pass index accepted by `Gpu.terrain_host_pass` and `Gpu.terrain_region_submit` (`4`).
 pub const GPU_TERRAIN_MAX_PASS_ID: u8 = 4u8
 /// Maximum payload byte length accepted by `Gpu.terrain_region_submit` (`16 MiB`).
@@ -3903,7 +3903,10 @@ pub shareable service Gpu {
     /// Uploads a custom tightly packed RGBA8 2D texture (`1..=GPU_TEX_MAX_DIM` on each axis,
     /// `rgba.len() == width * height * 4`, up to `GPU_TEX_MAX_LIVE` live textures) and returns
     /// its 1-based handle (`0` on invalid dimensions, overflow, cap exhaustion, or denial).
-    /// Sampling flags are masked to `GPU_TEX_FLAG_MASK`.
+    /// Sampling flags are masked to `GPU_TEX_FLAG_MASK`. When `TEX_FLAG_MIPMAPS` is set, the host
+    /// allocates the full mip chain (`1 + floor(log2(max(width, height)))` levels, about `4/3`
+    /// the memory of level 0) and rebuilds it once after the last row arrives and once per
+    /// resource drain after `Gpu.texture_write_rgba8`.
     fn texture_upload_rgba8(_width: u32, _height: u32, _rgba: [u8], _flags: u32) -> u32
     /// Creates a custom RGBA8 2D GPU texture from a host-published sprite (`sprite_key` is the
     /// same `xxh64(id, 0)` key accepted by `Ui.sprite`, such as `minecraft:hud/heart/full`,
@@ -3914,7 +3917,7 @@ pub shareable service Gpu {
     /// Animated sprites (fluid strips and sprites with `.png.mcmeta` `animation` metadata) upload
     /// static frame 0 (the top-left frame using the sprite's resolved frame size, or `w x w` for
     /// square vertical strips). `flags` accepts only `GPU_TEX_FLAG_MASK` (`TEX_FLAG_NEAREST`,
-    /// `TEX_FLAG_LINEAR`, `TEX_FLAG_REPEAT`); unknown flag bits are rejected and return `0`.
+    /// `TEX_FLAG_LINEAR`, `TEX_FLAG_REPEAT`, `TEX_FLAG_MIPMAPS`); unknown flag bits are rejected and return `0`.
     ///
     /// Shares the `GPU_TEX_MAX_DIM` (`2048`) per-axis limit, `GPU_TEX_MAX_LIVE` (`256`) live
     /// custom texture quota, per-mod ownership, and automatic cleanup on unload, reload,
