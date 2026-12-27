@@ -1385,6 +1385,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !absent)
             mock_finish(lm, 1u64)
         },
+        0x05A5u32 => {
+            let .Some((mid, _r)) = decode_ui_map_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, mid != 999i32)
+            mock_finish(lm, 1u64)
+        },
         0x05A2u32 => {
             if in_bytes.len() != CHAT_HISTORY_LIMIT_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -13009,6 +13014,37 @@ test "issue_1657_bmod_ui_set_heart_blink_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.set_heart_blink(false) }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.set_heart_blink(false) }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1641_bmod_ui_map_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let r: Rect = Rect { x: 4.0f32, y: 8.0f32, w: 16.0f32, h: 16.0f32 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.map(3i32, r)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_MAP)
+            assert mock_last_req(s).len() == 20u64
+            assert !Ui.map(999i32, r)
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.map(-1i32, r)
+            assert !Ui.map(3i32, Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 16.0f32 })
+            assert mock_call_count(s) == before_bad
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert !Ui.map(3i32, r)
+        }
+        provide { marrow.Ui = BmodUiLayer(unbound) } {
+            assert !Ui.map(3i32, r)
+        }
         assert mock_call_count(s) == before_no
     }
 }

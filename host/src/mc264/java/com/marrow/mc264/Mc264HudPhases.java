@@ -30,6 +30,12 @@ import net.minecraft.client.OptionInstance;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import com.marrow.hostcore.ClientVfxCodec;
+import net.minecraft.client.gui.render.GuiRenderer;
+import net.minecraft.client.renderer.MapRenderer;
+import net.minecraft.client.renderer.state.MapRenderState;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.gui.Hud;
 import net.minecraft.client.gui.components.DebugScreenOverlay;
@@ -231,6 +237,198 @@ public final class Mc264HudPhases {
 
     // Active replay target (render thread only, guarded by HostCoreRuntime.hudPhaseGuard).
     private static GuiGraphicsExtractor activeGraphics;
+
+    record UiMapCmd(int mapId, float rx, float ry, float rw, float rh, float cx, float cy, float cw, float ch) {}
+    private static final java.util.ArrayList<UiMapCmd> pendingPhaseMaps = new java.util.ArrayList<>();
+    private static final java.util.ArrayList<UiMapCmd> pendingHud2dMaps = new java.util.ArrayList<>();
+    private static boolean warnedUiMapFail;
+
+    /** Returns {@code true} when at least one {@code Ui.map} draw is queued for {@code HOOK_HUD_2D} flush. */
+    static boolean hasPendingHud2dMaps() {
+        return !pendingHud2dMaps.isEmpty();
+    }
+
+    /** Returns the queued {@code HOOK_HUD_2D} {@code Ui.map} count (for tests). */
+    static int pendingHud2dMapCount() {
+        return pendingHud2dMaps.size();
+    }
+
+    /** Clears queued {@code Ui.map} draws at frame end, disconnect, or reset. */
+    static void clearPendingHud2dMaps() {
+        pendingHud2dMaps.clear();
+        pendingPhaseMaps.clear();
+    }
+
+    /** Validates {@code Ui.map} arguments ({@code mapId >= 0}, finite rect/clip, positive {@code rw}/{@code rh}). */
+    static boolean isValidUiMapArgs(int mapId, float rx, float ry, float rw, float rh, float cx, float cy, float cw, float ch) {
+        return mapId >= 0
+            && Float.isFinite(rx) && Float.isFinite(ry)
+            && Float.isFinite(rw) && Float.isFinite(rh) && rw > 0.0f && rh > 0.0f
+            && Float.isFinite(cx) && Float.isFinite(cy)
+            && Float.isFinite(cw) && Float.isFinite(ch) && cw >= 0.0f && ch >= 0.0f;
+    }
+
+    /** Enqueues a validated {@code Ui.map} command into the active phase or {@code HOOK_HUD_2D} queue (capped at 64). */
+    static boolean enqueueUiMap(UiMapCmd cmd, boolean inPhase) {
+        java.util.ArrayList<UiMapCmd> q = inPhase ? pendingPhaseMaps : pendingHud2dMaps;
+        if (q.size() >= ClientVfxCodec.UI_MAP_MAX_PER_FRAME) {
+            return false;
+        }
+        q.add(cmd);
+        return true;
+    }
+
+    /** Applies the {@code 128x128 -> (rx, ry, rw, rh)} transform to {@code pose} (caller pushes/pops). */
+    static void applyMapPose(org.joml.Matrix3x2fStack pose, float rx, float ry, float rw, float rh) {
+        pose.translate(rx, ry);
+        pose.scale(rw / 128.0f, rh / 128.0f);
+    }
+
+    /**
+     * Handles {@link ClientVfxCodec#SYNC_OP_UI_MAP} (client render thread only). Returns {@code 0}
+     * in {@code out[0]} when the client has no {@link MapItemSavedData} for {@code map_id} yet or
+     * when the per-frame cap ({@code 64}) is reached.
+     */
+    static int syncUiMap(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientVfxCodec.UI_MAP_SYNC_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int mapId = HostCallCodec.getLe32(in, 0);
+        float rx = Float.intBitsToFloat(HostCallCodec.getLe32(in, 4));
+        float ry = Float.intBitsToFloat(HostCallCodec.getLe32(in, 8));
+        float rw = Float.intBitsToFloat(HostCallCodec.getLe32(in, 12));
+        float rh = Float.intBitsToFloat(HostCallCodec.getLe32(in, 16));
+        float cx = Float.intBitsToFloat(HostCallCodec.getLe32(in, 20));
+        float cy = Float.intBitsToFloat(HostCallCodec.getLe32(in, 24));
+        float cw = Float.intBitsToFloat(HostCallCodec.getLe32(in, 28));
+        float ch = Float.intBitsToFloat(HostCallCodec.getLe32(in, 32));
+        if (!isValidUiMapArgs(mapId, rx, ry, rw, rh, cx, cy, cw, ch)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (mc == null || !mc.isSameThread() || mc.level == null || mc.getMapRenderer() == null) {
+            return 1;
+        }
+        MapItemSavedData data = mc.level.getMapData(new MapId(mapId));
+        if (data == null) {
+            return 1;
+        }
+        boolean ok = enqueueUiMap(new UiMapCmd(mapId, rx, ry, rw, rh, cx, cy, cw, ch), activeGraphics != null);
+        out[0] = (byte) (ok ? 1 : 0);
+        return 1;
+    }
+
+    /** Draws one {@code 128x128} map scaled into {@code (rx, ry, rw, rh)} and scissored to {@code (cx, cy, cw, ch)}. */
+    static boolean drawMapRect(
+        GuiGraphicsExtractor g,
+        MapRenderer renderer,
+        MapId id,
+        MapItemSavedData data,
+        float rx, float ry, float rw, float rh,
+        float cx, float cy, float cw, float ch
+    ) {
+        if (g == null || renderer == null || id == null || data == null) {
+            return false;
+        }
+        int sx0 = (int) Math.floor(cx);
+        int sy0 = (int) Math.floor(cy);
+        int sx1 = (int) Math.ceil(cx + cw);
+        int sy1 = (int) Math.ceil(cy + ch);
+        if (sx1 <= sx0 || sy1 <= sy0) {
+            return false;
+        }
+        MapRenderState state = new MapRenderState();
+        renderer.extractRenderState(id, data, state);
+        if (state.texture == null) {
+            return false;
+        }
+        g.enableScissor(sx0, sy0, sx1, sy1);
+        org.joml.Matrix3x2fStack pose = g.pose();
+        pose.pushMatrix();
+        try {
+            applyMapPose(pose, rx, ry, rw, rh);
+            g.map(state);
+        } finally {
+            pose.popMatrix();
+            g.disableScissor();
+        }
+        return true;
+    }
+
+    private static void flushPendingPhaseMaps(Minecraft mc, GuiGraphicsExtractor g, HostCoreRuntime rt) {
+        if (pendingPhaseMaps.isEmpty()) {
+            return;
+        }
+        try {
+            if (mc == null || mc.level == null || g == null) {
+                return;
+            }
+            MapRenderer renderer = mc.getMapRenderer();
+            if (renderer == null) {
+                return;
+            }
+            for (int i = 0, n = pendingPhaseMaps.size(); i < n; i++) {
+                UiMapCmd cmd = pendingPhaseMaps.get(i);
+                MapId id = new MapId(cmd.mapId());
+                MapItemSavedData data = mc.level.getMapData(id);
+                if (data == null) continue;
+                drawMapRect(g, renderer, id, data, cmd.rx(), cmd.ry(), cmd.rw(), cmd.rh(),
+                    cmd.cx(), cmd.cy(), cmd.cw(), cmd.ch());
+            }
+        } catch (RuntimeException ex) {
+            if (!warnedUiMapFail && rt != null) {
+                warnedUiMapFail = true;
+                rt.diagnostics().warn("UI_MAP_RENDER_FAIL",
+                    "Failed rendering Ui.map in HUD phase: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            }
+        } finally {
+            pendingPhaseMaps.clear();
+        }
+    }
+
+    /** Flushes queued {@code HOOK_HUD_2D} {@code Ui.map} draws into {@code guiState} and renders via {@code gr}. */
+    static void flushPendingHud2dMaps(Minecraft mc, HostCoreRuntime rt, GuiRenderer gr, GuiRenderState guiState) {
+        if (pendingHud2dMaps.isEmpty()) {
+            return;
+        }
+        try {
+            if (mc == null || mc.level == null || gr == null || guiState == null) {
+                return;
+            }
+            MapRenderer renderer = mc.getMapRenderer();
+            if (renderer == null) {
+                return;
+            }
+            guiState.reset();
+            GuiGraphicsExtractor extractor = new GuiGraphicsExtractor(mc, guiState, 0, 0);
+            boolean drew = false;
+            for (int i = 0, n = pendingHud2dMaps.size(); i < n; i++) {
+                UiMapCmd cmd = pendingHud2dMaps.get(i);
+                MapId id = new MapId(cmd.mapId());
+                MapItemSavedData data = mc.level.getMapData(id);
+                if (data == null) continue;
+                if (drawMapRect(extractor, renderer, id, data, cmd.rx(), cmd.ry(), cmd.rw(), cmd.rh(),
+                    cmd.cx(), cmd.cy(), cmd.cw(), cmd.ch())) {
+                    drew = true;
+                }
+            }
+            if (drew) {
+                gr.render();
+            }
+        } catch (RuntimeException ex) {
+            if (guiState != null) guiState.reset();
+            if (!warnedUiMapFail && rt != null) {
+                warnedUiMapFail = true;
+                rt.diagnostics().warn("UI_MAP_RENDER_FAIL",
+                    "Failed rendering Ui.map preview: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            }
+        } finally {
+            pendingHud2dMaps.clear();
+        }
+    }
     private static Mc264Adapter activeReplayAdapter;
     private static Minecraft activeReplayMc;
     private static int activeReplayPhase;
@@ -2205,8 +2403,11 @@ public final class Mc264HudPhases {
         activeReplayMc = mc;
         activeReplayPhase = phase;
         try {
-            return rt.dispatchHudPhase(CTX_SCRATCH, tabHearts40, REPLAY_CONSUMER);
+            int phaseRc = rt.dispatchHudPhase(CTX_SCRATCH, tabHearts40, REPLAY_CONSUMER);
+            flushPendingPhaseMaps(mc, graphics, rt);
+            return phaseRc;
         } finally {
+            pendingPhaseMaps.clear();
             activeGraphics = null;
             activeReplayAdapter = null;
             activeReplayMc = null;

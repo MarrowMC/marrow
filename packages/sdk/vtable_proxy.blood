@@ -2958,6 +2958,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && sim_clipboard_set_screenshot_locked(mut st, id)
         })
     }
+    fn map(map_id: i32, r: Rect) -> bool {
+        if !ui_map_args_ok(map_id, r) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            sim_ui_map_locked(mut st, map_id, r)
+        })
+    }
     fn block_scene(id: str, scene_id: u32, rect: Rect, yaw_deg: f32, pitch_deg: f32, pan_x: f32, pan_y: f32, zoom: f32, flags: u32) -> bool {
         let _id_len: u64 = id.len()
         if !ui_block_scene_args_ok(scene_id, rect, yaw_deg, pitch_deg, pan_x, pan_y, zoom, flags) {

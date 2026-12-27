@@ -316,6 +316,10 @@ pub struct SimBlockPolicyState {
     pub map_create_frame: u64
     /// Number of maps created in `map_create_frame`.
     pub map_create_count: u32
+    /// Map IDs registered as cached on the simulated client for `Ui.map`.
+    pub known_client_maps: Vec<i32>
+    /// Recorded `Ui.map` draws when `SimState.record_draws` is `true`.
+    pub ui_map_draws: Vec<SimUiMapDraw>
     /// Mod slots currently holding `WorldWrite.set_map_off_map_marker(true)` (per-slot OR).
     pub map_off_map_marker_slots: Vec<u32>
     /// Active per-slot `WorldWrite.set_item_merge_rule` entries.
@@ -637,6 +641,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         next_map_id: 0i32,
         map_create_frame: 0u64,
         map_create_count: 0u32,
+        known_client_maps: Vec.new<i32>(),
+        ui_map_draws: Vec.new<SimUiMapDraw>(),
         map_off_map_marker_slots: Vec.new<u32>(),
         item_merge_rules: Vec.new<SimItemMergeRule>(),
         boss_bars: Vec.new<SimServerBossBar>(),
@@ -4431,5 +4437,119 @@ pub fn sim_raise_mob_grief(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.event_cancelled = false
+    })
+}
+
+/// Fixed little-endian request size for `Ui.map` (`20` bytes: `map_id:i32@0, x:f32@4, y:f32@8, w:f32@12, h:f32@16`).
+pub const UI_MAP_REQ_WIRE_BYTES: u64 = 20u64
+/// Fixed host-sync request size for `Ui.map` (`36` bytes: `20` B SDK payload + `16` B clip `Rect`).
+pub const UI_MAP_SYNC_WIRE_BYTES: u64 = 36u64
+/// Maximum `Ui.map` draws queued per HUD phase or `HOOK_HUD_2D` frame (`64`).
+pub const UI_MAP_MAX_PER_FRAME: u64 = 64u64
+
+/// Recorded `Ui.map` draw call in `SimHost` (only appended when `SimState.record_draws` is `true`).
+@derive(Copy)
+pub struct SimUiMapDraw {
+    /// Drawn filled-map ID (`>= 0`).
+    pub map_id: i32
+    /// Target GUI-space rectangle.
+    pub rect: Rect
+}
+
+/// Returns `true` when `(map_id, r)` is a valid `Ui.map` request (`map_id >= 0`, finite `r`, `w > 0`, `h > 0`).
+@budget(max_heap_allocs: 0)
+pub fn ui_map_args_ok(map_id: i32, r: Rect) -> bool {
+    map_id >= 0i32
+        && r.x.is_finite() && r.y.is_finite()
+        && r.w.is_finite() && r.h.is_finite()
+        && r.w > 0.0f32 && r.h > 0.0f32
+}
+
+/// Encodes a 20-byte little-endian `Ui.map` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_map_req(mut out: [u8], map_id: i32, r: Rect) -> bool {
+    if out.len() < UI_MAP_REQ_WIRE_BYTES || !ui_map_args_ok(map_id, r) {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, map_id)
+    wire.put_u32_le(mut out, 4u64, r.x.to_bits())
+    wire.put_u32_le(mut out, 8u64, r.y.to_bits())
+    wire.put_u32_le(mut out, 12u64, r.w.to_bits())
+    wire.put_u32_le(mut out, 16u64, r.h.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 20-byte little-endian `Ui.map` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_ui_map_req(raw: [u8]) -> Option<(i32, Rect)> {
+    if raw.len() != UI_MAP_REQ_WIRE_BYTES {
+        return .None
+    }
+    let map_id: i32 = wire.get_i32_le(raw, 0u64)
+    let r: Rect = Rect {
+        x: f32.from_bits(wire.get_u32_le(raw, 4u64)),
+        y: f32.from_bits(wire.get_u32_le(raw, 8u64)),
+        w: f32.from_bits(wire.get_u32_le(raw, 12u64)),
+        h: f32.from_bits(wire.get_u32_le(raw, 16u64)),
+    }
+    if !ui_map_args_ok(map_id, r) {
+        return .None
+    }
+    .Some((map_id, r))
+}
+
+/// Marks `map_id` as having cached client `MapItemSavedData` on `SimHost` (for `Ui.map` tests).
+pub fn sim_add_client_map(s: std.sync.Shared<std.sync.Mutex<SimState>>, map_id: i32) {
+    if map_id < 0i32 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if !st.block_policy.known_client_maps.contains(map_id) {
+            st.block_policy.known_client_maps.push(map_id)
+        }
+    })
+}
+
+/// Returns `true` when `SimState` has simulated map data for `map_id` (via `sim_add_client_map` or `map_create_image`).
+@budget(max_heap_allocs: 0)
+pub fn sim_has_client_map_locked(st: SimState, map_id: i32) -> bool {
+    if map_id < 0i32 { return false }
+    let i: u64 = 0u64
+    while i < st.block_policy.known_client_maps.len() {
+        if st.block_policy.known_client_maps[i] == map_id { return true }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < st.block_policy.map_images.len() {
+        if st.block_policy.map_images[j].id == map_id { return true }
+        j += 1u64
+    }
+    false
+}
+
+/// Applies `Ui.map` against `SimState`. Respects `st.record_draws` so calls make zero heap
+/// allocations when draw recording is disabled.
+pub fn sim_ui_map_locked(mut st: SimState, map_id: i32, r: Rect) -> bool {
+    if !ui_map_args_ok(map_id, r) || !sim_has_client_map_locked(st, map_id) {
+        return false
+    }
+    if st.record_draws {
+        if st.block_policy.ui_map_draws.len() >= UI_MAP_MAX_PER_FRAME {
+            return false
+        }
+        st.block_policy.ui_map_draws.push(SimUiMapDraw { map_id, rect: r })
+    }
+    st.draw_count += 1u64
+    true
+}
+
+/// Returns a copy of recorded `Ui.map` draws on `SimHost`.
+pub fn sim_ui_map_draws(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimUiMapDraw> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimUiMapDraw>>(s, |mut st: SimState| -> Vec<SimUiMapDraw> {
+        let out: Vec<SimUiMapDraw> = Vec.with_capacity<SimUiMapDraw>(st.block_policy.ui_map_draws.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.ui_map_draws.len() {
+            out.push(st.block_policy.ui_map_draws[i])
+            i += 1u64
+        }
+        out
     })
 }

@@ -2747,7 +2747,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_WORLD_SPAWN,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 230] = [
+        let mut_ops: [u32; 231] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2822,6 +2822,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_BLOCK_SCENE_DRAW,
             SYNC_OP_BLOCK_SCENE_FREE,
             SYNC_OP_UI_BLOCK_SCENE,
+            SYNC_OP_UI_MAP,
             SYNC_OP_SET_CLIENT_PARTICLE_WIND_FIELD,
             SYNC_OP_SET_WEATHER_LEAN,
             SYNC_OP_SET_BLOCK_TINT_BATCH,

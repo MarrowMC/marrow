@@ -682,6 +682,9 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_ANIMATED_BLOCKS"), "animated_blocks is a read-only buffer read");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ANIMATED_BLOCKS), "animated_blocks routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ANIMATED_BLOCKS), "animated_blocks not common");
+        check(mutatingOps.contains("SYNC_OP_UI_MAP"), "ui_map must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_UI_MAP), "ui_map routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_UI_MAP), "ui_map not common");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_OPEN_MENU"), "player_open_menu must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_EYE_HEIGHT"), "entity_eye_height must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_OWNER"), "entity_owner must stay read-only");

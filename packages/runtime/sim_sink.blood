@@ -1632,6 +1632,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_BLOCK_SCENE_DRAW
         || op == SYNC_OP_BLOCK_SCENE_FREE
         || op == SYNC_OP_UI_BLOCK_SCENE
+        || op == SYNC_OP_UI_MAP
         || op == SYNC_OP_SET_CLIENT_PARTICLE_WIND_FIELD
         || op == SYNC_OP_SET_WEATHER_LEAN
         || op == SYNC_OP_SET_BLOCK_TINT_BATCH

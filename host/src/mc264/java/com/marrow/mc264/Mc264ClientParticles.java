@@ -1413,6 +1413,7 @@ public final class Mc264ClientParticles {
                  ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW,
                  ClientVfxCodec.SYNC_OP_BLOCK_SCENE_FREE,
                  ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_UI_MAP -> Mc264HudPhases.syncUiMap(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_WEATHER_LEAN -> Mc264WeatherControl.syncSetWeatherLean(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_BLOCK_TINT_BATCH -> Mc264MimicModels.syncSetBlockTintBatch(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW -> Mc264WorldItemText.syncWorldEntityDraw(mc, in, inLen, out, outCap);

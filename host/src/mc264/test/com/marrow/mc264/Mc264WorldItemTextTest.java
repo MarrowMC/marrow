@@ -354,9 +354,71 @@ public final class Mc264WorldItemTextTest {
         }
     }
 
+    private static void testIssue1641UiMap() {
+        Mc264HudPhases.clearPendingHud2dMaps();
+        try {
+            byte[] req = new byte[com.marrow.hostcore.ClientVfxCodec.UI_MAP_SYNC_BYTES];
+            byte[] out = new byte[1];
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 0, 7);
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 4, Float.floatToRawIntBits(10f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 8, Float.floatToRawIntBits(20f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 12, Float.floatToRawIntBits(64f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 16, Float.floatToRawIntBits(32f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 20, Float.floatToRawIntBits(10f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 24, Float.floatToRawIntBits(20f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 28, Float.floatToRawIntBits(64f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 32, Float.floatToRawIntBits(32f));
+
+            check(Mc264HudPhases.syncUiMap(null, null, 36, out, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i1641: null in");
+            check(Mc264HudPhases.syncUiMap(null, req, 35, out, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i1641: short in");
+            check(Mc264HudPhases.syncUiMap(null, req, 36, out, 0) == com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL, "i1641: small out");
+            check(Mc264HudPhases.syncUiMap(null, req, 36, out, 1) == 1 && out[0] == 0, "i1641: null mc -> false");
+
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 0, -1);
+            check(Mc264HudPhases.syncUiMap(null, req, 36, out, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i1641: neg mapId");
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 0, 0);
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 12, Float.floatToRawIntBits(0f));
+            check(Mc264HudPhases.syncUiMap(null, req, 36, out, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i1641: zero w");
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 12, Float.floatToRawIntBits(Float.NaN));
+            check(Mc264HudPhases.syncUiMap(null, req, 36, out, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i1641: NaN w");
+            check(!Mc264HudPhases.isValidUiMapArgs(0, 0f, 0f, 16f, Float.POSITIVE_INFINITY, 0f, 0f, 16f, 16f), "i1641: inf h");
+            check(!Mc264HudPhases.isValidUiMapArgs(0, 0f, 0f, 16f, -4f, 0f, 0f, 16f, 16f), "i1641: neg h");
+            check(Mc264HudPhases.isValidUiMapArgs(0, -5f, 10f, 16f, 16f, 0f, 10f, 11f, 16f), "i1641: valid clipped");
+
+            org.joml.Matrix3x2fStack pose = new org.joml.Matrix3x2fStack(4);
+            pose.pushMatrix();
+            Mc264HudPhases.applyMapPose(pose, 10f, 20f, 64f, 32f);
+            checkNear(pose.m00, 0.5f, 1e-6f, "i1641: scale x");
+            checkNear(pose.m11, 0.25f, 1e-6f, "i1641: scale y");
+            checkNear(pose.m20, 10f, 1e-6f, "i1641: translate x");
+            checkNear(pose.m21, 20f, 1e-6f, "i1641: translate y");
+            pose.popMatrix();
+            checkNear(pose.m00, 1.0f, 1e-6f, "i1641: popped m00");
+            checkNear(pose.m20, 0.0f, 1e-6f, "i1641: popped m20");
+
+            try (Mc264WorldItemText wit = new Mc264WorldItemText(null, null)) {
+                check(!wit.hasPendingUiEntities(), "i1641: initially no pending");
+                for (int i = 0; i < 64; i++) {
+                    check(Mc264HudPhases.enqueueUiMap(new Mc264HudPhases.UiMapCmd(i, 0, 0, 16, 16, 0, 0, 16, 16), false),
+                        "i1641: enqueue " + i);
+                }
+                check(!Mc264HudPhases.enqueueUiMap(new Mc264HudPhases.UiMapCmd(64, 0, 0, 16, 16, 0, 0, 16, 16), false),
+                    "i1641: 65th rejected");
+                check(Mc264HudPhases.pendingHud2dMapCount() == 64, "i1641: count == 64");
+                check(wit.hasPendingUiEntities(), "i1641: wit sees pending maps");
+                wit.endFrame();
+                check(!Mc264HudPhases.hasPendingHud2dMaps(), "i1641: endFrame clears maps");
+                check(!wit.hasPendingUiEntities(), "i1641: wit empty after endFrame");
+            }
+        } finally {
+            Mc264HudPhases.clearPendingHud2dMaps();
+        }
+    }
+
     public static void main(String[] args) {
         testCodecsAndCaps();
         testHelpersAndBoatState();
+        testIssue1641UiMap();
         System.out.println("[Mc264WorldItemTextTest] PASS (" + checks + " checks)");
     }
 }

@@ -9808,6 +9808,9 @@ priv fn svc_dispatch_decoded(
         if op == marrow.OP_UI_BLOCK_SCENE {
             return rt_svc_dispatch_ui_block_scene(bh, uh, mod_slot, in_bytes, out_ptr, out_cap)
         }
+        if op == marrow.OP_UI_MAP {
+            return rt_svc_dispatch_ui_map(bh, uh, in_bytes, out_ptr, out_cap)
+        }
         if op == marrow.OP_UI_DRAW_GPU_TEX {
             return rt_svc_dispatch_ui_draw_gpu_tex(bh, uh, mod_slot, in_bytes, out_ptr, out_cap)
         }

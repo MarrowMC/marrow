@@ -238,7 +238,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
 
     /** Returns {@code true} when at least one {@code Ui.entity} preview is queued for post-GUI flush. */
     public boolean hasPendingUiEntities() {
-        return !uiEntities.isEmpty() || Mc264BlockScene.hasPendingUiScenes();
+        return !uiEntities.isEmpty() || Mc264BlockScene.hasPendingUiScenes() || Mc264HudPhases.hasPendingHud2dMaps();
     }
 
     /** Returns the queued world-space item count (for tests). */
@@ -1216,7 +1216,8 @@ public final class Mc264WorldItemText implements AutoCloseable {
      */
     public void flushUiEntities(Minecraft mc, HostCoreRuntime runtime) {
         boolean hasUiScenes = Mc264BlockScene.hasPendingUiScenes();
-        if (uiEntities.isEmpty() && !hasUiScenes) return;
+        boolean hasUiMaps = Mc264HudPhases.hasPendingHud2dMaps();
+        if (uiEntities.isEmpty() && !hasUiScenes && !hasUiMaps) return;
         try {
             if (mc == null || mc.level == null || mc.gameRenderer == null) return;
             FeatureRenderDispatcher frd = mc.gameRenderer.featureRenderDispatcher();
@@ -1278,12 +1279,16 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 if (hasUiScenes) {
                     Mc264BlockScene.flushUiScenes(this, mc, runtime, gr, entityGuiState);
                 }
+                if (hasUiMaps) {
+                    Mc264HudPhases.flushPendingHud2dMaps(mc, runtime, gr, entityGuiState);
+                }
                 gr.endFrame();
             } finally {
                 RenderSystem.restoreProjectionMatrix();
             }
         } finally {
             uiEntities.clear();
+            Mc264HudPhases.clearPendingHud2dMaps();
         }
     }
 
@@ -1300,6 +1305,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
         itemStateCursor = 0;
         blockStateCursor = 0;
         Mc264BlockScene.endFrame();
+        Mc264HudPhases.clearPendingHud2dMaps();
     }
 
     /** Clears queued commands and level-scoped caches on world change or disconnect. */

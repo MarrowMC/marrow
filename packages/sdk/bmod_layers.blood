@@ -3508,6 +3508,16 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         encode_ui_block_scene_req(mut req, scene_id, rect, yaw_deg, pitch_deg, pan_x, pan_y, zoom, flags)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_BLOCK_SCENE, req)
     }
+    fn map(map_id: i32, r: Rect) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) || !ui_map_args_ok(map_id, r) {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_ui_map_req(mut req, map_id, r) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_MAP, req)
+    }
     fn send_chat(text: str) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return false

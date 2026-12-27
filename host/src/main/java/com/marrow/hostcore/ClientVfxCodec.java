@@ -142,6 +142,14 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX = 446;
     /** Set or clear one mod slot's first-person fire-overlay override ({@code Gpu.set_fire_overlay}). */
     public static final int SYNC_OP_SET_FIRE_OVERLAY = 447;
+    /** {@code Ui.map(map_id, r) -> bool} (client-only; 36 B request with clip rect, 1 B bool response). */
+    public static final int SYNC_OP_UI_MAP = 448;
+    /** SDK vtable request byte size for {@code OP_UI_MAP} ({@code map_id:i32, r:f32[4]}). */
+    public static final int UI_MAP_SDK_REQ_BYTES = 20;
+    /** Host-sync request byte size for {@link #SYNC_OP_UI_MAP} (20 B + 16 B clip rect). */
+    public static final int UI_MAP_SYNC_BYTES = 36;
+    /** Maximum {@code Ui.map} draws queued per HUD phase or {@code HOOK_HUD_2D} frame. */
+    public static final int UI_MAP_MAX_PER_FRAME = 64;
     /** Fixed byte size of a {@link #SYNC_OP_SET_FIRE_OVERLAY} request ({@code slot: u32, offset_y: f32, alpha: f32}). */
     public static final int SET_FIRE_OVERLAY_SYNC_BYTES = 12;
     /** Minimum allowed {@code Gpu.set_fire_overlay} vertical offset (raises flames). */
@@ -291,7 +299,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_FIRE_OVERLAY);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_UI_MAP);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

@@ -1297,3 +1297,52 @@ test "issue_1642_mob_grief_codec_and_sim" {
     }
     assert !sim_mob_grief_is_watched(s, h_ender)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ui_map_zero_alloc_probe(map_id: i32, r: Rect) -> bool needs { Ui } {
+    Ui.map(map_id, r)
+}
+
+test "issue_1641_ui_map_codec_simhost_and_zero_alloc" {
+    assert UI_MAP_REQ_WIRE_BYTES == 20u64
+    assert UI_MAP_SYNC_WIRE_BYTES == 36u64
+    assert UI_MAP_MAX_PER_FRAME == 64u64
+    let r: Rect = Rect { x: 10.0f32, y: 20.0f32, w: 64.0f32, h: 32.0f32 }
+    assert ui_map_args_ok(0i32, r)
+    assert !ui_map_args_ok(-1i32, r)
+    assert !ui_map_args_ok(0i32, Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 16.0f32 })
+    assert !ui_map_args_ok(0i32, Rect { x: 0.0f32, y: 0.0f32, w: 16.0f32, h: -1.0f32 })
+    assert !ui_map_args_ok(0i32, Rect { x: f32.from_bits(0x7FC0_0000u32), y: 0.0f32, w: 16.0f32, h: 16.0f32 })
+    assert !ui_map_args_ok(0i32, Rect { x: 0.0f32, y: 0.0f32, w: f32.from_bits(0x7F80_0000u32), h: 16.0f32 })
+
+    let buf: [u8; 20] = [0u8; 20]
+    assert encode_ui_map_req(mut buf, 7i32, r)
+    let .Some((mid, dr)) = decode_ui_map_req(buf) else { assert false; return }
+    assert mid == 7i32 && dr.x == 10.0f32 && dr.y == 20.0f32 && dr.w == 64.0f32 && dr.h == 32.0f32
+    assert decode_ui_map_req(buf[0u64..19u64]) is .None
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    provide { SimHost(s) } {
+        assert !Ui.map(7i32, r)
+        sim_add_client_map(s, 7i32)
+        assert Ui.map(7i32, r)
+        assert !Ui.map(-1i32, r)
+        assert !Ui.map(7i32, Rect { x: 0.0f32, y: 0.0f32, w: 0.0f32, h: 16.0f32 })
+    }
+    assert sim_ui_map_draws(s).len() == 1u64
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.record_draws = false })
+    provide { SimHost(s) } {
+        assert ui_map_zero_alloc_probe(7i32, r)
+        assert !ui_map_zero_alloc_probe(99i32, r)
+    }
+    assert sim_ui_map_draws(s).len() == 1u64
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } {
+        assert !Ui.map(7i32, r)
+    }
+}

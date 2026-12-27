@@ -23,6 +23,8 @@ pub const SYNC_OP_BLOCK_SCENE_DRAW: u32 = 416u32
 pub const SYNC_OP_BLOCK_SCENE_FREE: u32 = 417u32
 /// Client-only host sync opcode: queue one `Ui.block_scene` PiP preview for this frame.
 pub const SYNC_OP_UI_BLOCK_SCENE: u32 = 418u32
+/// Host sync opcode: draw a filled map in a GUI rectangle (client-only, `HOOK_HUD_2D` and `HOOK_HUD_PHASE`).
+pub const SYNC_OP_UI_MAP: u32 = 448u32
 /// Client-only host sync opcode: chunked `Gpu.block_scene_draw_posed` (up to 4,096 poses/frame).
 pub const SYNC_OP_BLOCK_SCENE_DRAW_POSED: u32 = 435u32
 /// Client-only host sync opcode: set a retained scene's world-space baking home (`Gpu.block_scene_home`).
@@ -488,6 +490,71 @@ pub fn rt_svc_dispatch_ui_block_scene(
     let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_UI_BLOCK_SCENE, req, mut resp)
     let ok: bool = rc >= 1i32 && resp[0u64] != 0u8
     if ok {
+        rt_mrhi_mark_ui_preview(mut b_sl[0u64], cur_layer)
+    }
+    bs_reply_bool(out_ptr, out_cap, ok)
+}
+
+/// Dispatcher for `OP_UI_MAP` (works in `HOOK_HUD_2D` with active `UiContext` clip and in `HOOK_HUD_PHASE`).
+pub fn rt_svc_dispatch_ui_map(
+    bh: u64,
+    uh: u64,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let .Some((map_id, r)) = marrow.decode_ui_map_req(in_bytes) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let in_hud_phase: bool = b_sl[0u64].hud_phase.current_ctx.is_some()
+    let x0: f32 = r.x
+    let y0: f32 = r.y
+    let x1: f32 = r.x + r.w
+    let y1: f32 = r.y + r.h
+    let cur_layer: u8 = 0u8
+    if !in_hud_phase && uh != 0u64 {
+        let u_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+        let u_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut u_bx)
+        let clip: marrow.Rect = ui.current_clip_rect(u_sl[0u64])
+        cur_layer = ui.current_layer(u_sl[0u64])
+        rt_box_put<ui.UiContext>(uh, move u_bx)
+        x0 = std.f32.max(r.x, clip.x)
+        y0 = std.f32.max(r.y, clip.y)
+        x1 = std.f32.min(r.x + r.w, clip.x + clip.w)
+        y1 = std.f32.min(r.y + r.h, clip.y + clip.h)
+        if !(x1 > x0 && y1 > y0) {
+            return bs_reply_bool(out_ptr, out_cap, true)
+        }
+    }
+    if b_sl[0u64].host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            return bs_reply_bool(out_ptr, out_cap, false)
+        }
+        let ok: bool = marrow.sim_ui_map_locked(mut b_sl[0u64].sim, map_id, r)
+        if ok && !in_hud_phase && uh != 0u64 {
+            rt_mrhi_mark_ui_preview(mut b_sl[0u64], cur_layer)
+        }
+        return bs_reply_bool(out_ptr, out_cap, ok)
+    }
+    let req: [u8; 36] = [0u8; 36]
+    let i: u64 = 0u64
+    while i < 20u64 { req[i] = in_bytes[i]; i += 1u64 }
+    wire.put_u32_le(mut req, 20u64, x0.to_bits())
+    wire.put_u32_le(mut req, 24u64, y0.to_bits())
+    wire.put_u32_le(mut req, 28u64, (x1 - x0).to_bits())
+    wire.put_u32_le(mut req, 32u64, (y1 - y0).to_bits())
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_UI_MAP, req, mut resp)
+    let ok: bool = rc >= 1i32 && resp[0u64] != 0u8
+    if ok && !in_hud_phase && uh != 0u64 {
         rt_mrhi_mark_ui_preview(mut b_sl[0u64], cur_layer)
     }
     bs_reply_bool(out_ptr, out_cap, ok)
