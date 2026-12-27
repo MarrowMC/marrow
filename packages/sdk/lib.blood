@@ -962,6 +962,38 @@ pub fn entity_type(entity: ai.EntityId) -> Option<u64> needs { WorldRead } {
     .Some(e.type_hash)
 }
 
+/// Returns `true` when every chunk touching the inclusive block rectangle from `(min_x, min_z)` to
+/// `(max_x, max_z)` in `dim` is loaded. Returns `false` when `min_x > max_x` or `min_z > max_z`,
+/// and stops at the first unloaded chunk in ascending `(cx, cz)` order.
+@budget(max_heap_allocs: 0)
+pub fn is_area_loaded(dim: i32, min_x: i32, min_z: i32, max_x: i32, max_z: i32) -> bool needs { WorldRead } {
+    if min_x > max_x || min_z > max_z {
+        return false
+    }
+    let min_cx: i32 = min_x >> 4i32
+    let min_cz: i32 = min_z >> 4i32
+    let max_cx: i32 = max_x >> 4i32
+    let max_cz: i32 = max_z >> 4i32
+    let cx: i32 = min_cx
+    loop {
+        let cz: i32 = min_cz
+        loop {
+            if !WorldRead.is_loaded(dim, cx, cz) {
+                return false
+            }
+            if cz == max_cz {
+                break
+            }
+            cz += 1i32
+        }
+        if cx == max_cx {
+            break
+        }
+        cx += 1i32
+    }
+    true
+}
+
 /// Explicitly updates `player_id`'s flight capability (`allow_flight`), active `flying` state,
 /// and optional `fly_speed` (applied when `> 0.0`). Pass `LOCAL_PLAYER_ID` (`0`) for the local player.
 pub fn player_set_flight(player_id: u32, allow_flight: bool, flying: bool, fly_speed: f32) -> bool needs { WorldWrite } {

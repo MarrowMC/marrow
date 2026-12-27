@@ -474,3 +474,70 @@ test "issue_361_sim_host_chunk_snapshot_events_and_loaded_chunks" {
         assert WorldRead.chunk_snapshot(0i32, -1i32, 5i32, CHUNK_SNAPSHOT_ALLOW_UNLOADING, mut e0) == -1i64
     }
 }
+
+test "issue_1693_is_area_loaded" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+
+    // Arithmetic shift floor-division boundaries.
+    assert (-20i32 >> 4i32) == -2i32
+    assert (-17i32 >> 4i32) == -2i32
+    assert (-16i32 >> 4i32) == -1i32
+    assert (-1i32 >> 4i32) == -1i32
+    assert (0i32 >> 4i32) == 0i32
+    assert (40i32 >> 4i32) == 2i32
+
+    // Inverted bounds always return false, and i32.MIN..=i32.MAX short-circuits without overflow.
+    provide { SimHost(s) } {
+        assert !is_area_loaded(0i32, 1i32, 0i32, 0i32, 0i32)
+        assert !is_area_loaded(0i32, 0i32, 5i32, 0i32, 4i32)
+        assert !is_area_loaded(0i32, std.i32.MIN, std.i32.MIN, std.i32.MAX, std.i32.MAX)
+        assert !is_area_loaded(0i32, std.i32.MAX, std.i32.MAX, std.i32.MAX, std.i32.MAX)
+    }
+
+    // Single block at i32.MIN and i32.MAX chunk boundaries.
+    let min_c: i32 = std.i32.MIN >> 4i32
+    let max_c: i32 = std.i32.MAX >> 4i32
+    sim_set_chunk_loaded(s, 0i32, min_c, min_c, true)
+    sim_set_chunk_loaded(s, 0i32, max_c, max_c, true)
+    provide { SimHost(s) } {
+        assert is_area_loaded(0i32, std.i32.MIN, std.i32.MIN, std.i32.MIN, std.i32.MIN)
+        assert is_area_loaded(0i32, std.i32.MAX, std.i32.MAX, std.i32.MAX, std.i32.MAX)
+        // Still short-circuits on the second chunk (min_c, min_c + 1).
+        assert !is_area_loaded(0i32, std.i32.MIN, std.i32.MIN, std.i32.MAX, std.i32.MAX)
+    }
+
+    // Negative block boundaries: -16..-1 is chunk -1; -17 crosses into chunk -2.
+    sim_set_chunk_loaded(s, 0i32, -1i32, -1i32, true)
+    provide { SimHost(s) } {
+        assert is_area_loaded(0i32, -16i32, -16i32, -1i32, -1i32)
+        assert is_area_loaded(0i32, -1i32, -1i32, -1i32, -1i32)
+        assert !is_area_loaded(0i32, -17i32, -16i32, -1i32, -1i32)
+        assert !is_area_loaded(0i32, -16i32, -17i32, -1i32, -1i32)
+        assert !is_area_loaded(0i32, -16i32, -16i32, 0i32, -1i32)
+        assert !is_area_loaded(-1i32, -16i32, -16i32, -1i32, -1i32)
+        // Inverted bounds stay false even when the chunk is loaded.
+        assert !is_area_loaded(0i32, -1i32, -1i32, -2i32, -1i32)
+    }
+
+    // (-20, -20)..=(40, 40) touches 5x5 = 25 chunks (-2..=2 x -2..=2).
+    // Load 24 of 25, leaving interior chunk (0, 0) unloaded.
+    let cx: i32 = -2i32
+    while cx <= 2i32 {
+        let cz: i32 = -2i32
+        while cz <= 2i32 {
+            if !(cx == 0i32 && cz == 0i32) {
+                sim_set_chunk_loaded(s, 0i32, cx, cz, true)
+            }
+            cz += 1i32
+        }
+        cx += 1i32
+    }
+    provide { SimHost(s) } {
+        assert !is_area_loaded(0i32, -20i32, -20i32, 40i32, 40i32)
+    }
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        assert is_area_loaded(0i32, -20i32, -20i32, 40i32, 40i32)
+    }
+}
