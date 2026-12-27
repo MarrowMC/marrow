@@ -1324,6 +1324,8 @@ pub struct SimEntityInspectState {
     pub no_ai: Set<u64>
     /// Active simulated `WorldWrite.entity_move_to` targets keyed by `EntityId.bits`.
     pub nav_targets: Map<u64, SimNavTarget>
+    /// Explicit simulated `WorldRead.entity_navigation` snapshots keyed by `EntityId.bits`.
+    pub nav_states: Map<u64, SimEntityNav>
     /// Last simulated `WorldWrite.entity_look_at` targets keyed by `EntityId.bits`.
     pub look_targets: Map<u64, Vec3d>
     /// `SimState.world_time` of the current navigation path budget window.
@@ -1367,6 +1369,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         bees: Map.new<u64, BeeInfo>(),
         no_ai: Set.new<u64>(),
         nav_targets: Map.new<u64, SimNavTarget>(),
+        nav_states: Map.new<u64, SimEntityNav>(),
         look_targets: Map.new<u64, Vec3d>(),
         nav_paths_tick: 0i64,
         nav_paths_frame: 0u64,
@@ -3188,6 +3191,7 @@ pub fn sim_entity_move_to_locked(mut st: SimState, entity: ai.EntityId, pos: Vec
     }
     st.ei.nav_paths_used += 1u32
     let clamped: f32 = entity_nav_clamp_speed(speed)
+    let _ = st.ei.nav_states.remove(resolved.bits)
     st.ei.nav_targets.insert(resolved.bits, SimNavTarget { pos, speed: clamped })
     true
 }
@@ -3198,6 +3202,7 @@ pub fn sim_entity_stop_navigation_locked(mut st: SimState, entity: ai.EntityId) 
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
     if !sim_ei_is_live_mob(st, resolved) { return false }
     let _ = st.ei.nav_targets.remove(resolved.bits)
+    let _ = st.ei.nav_states.remove(resolved.bits)
     true
 }
 
@@ -3389,4 +3394,283 @@ pub fn sim_reset_entity_nav_budget(s: std.sync.Shared<std.sync.Mutex<SimState>>)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.ei.nav_paths_used = 0u32
     })
+}
+
+/// Maximum number of path `Vec3i` nodes copied by one `WorldRead.entity_navigation` call (`128`).
+pub const ENTITY_NAV_MAX_NODES: u32 = 128u32
+/// Fixed request wire size for `OP_WR_ENTITY_NAVIGATION` / `SYNC_OP_ENTITY_NAVIGATION` (`12` bytes: `entity_id: u64, max_nodes: u32`).
+pub const ENTITY_NAV_REQ_WIRE_BYTES: u64 = 12u64
+/// Fixed response header wire size for a present `EntityNavigation` (`28` bytes, followed by `12 * nodes_written` bytes).
+pub const ENTITY_NAV_HDR_WIRE_BYTES: u64 = 28u64
+/// Wire size of one `Vec3i` path node (`12` bytes: `x: i32, y: i32, z: i32`).
+pub const ENTITY_NAV_NODE_WIRE_BYTES: u64 = 12u64
+/// Maximum response wire size for `OP_WR_ENTITY_NAVIGATION` (`28 + 128 * 12 = 1564` bytes).
+pub const ENTITY_NAV_MAX_RESP_WIRE_BYTES: u64 = 1564u64
+/// `EntityNavigation` wire flag bit 0: `target_x`/`target_y`/`target_z` holds a valid target block position.
+pub const ENTITY_NAV_FLAG_HAS_TARGET: u8 = 1u8 << 0u8
+/// `EntityNavigation` wire flag bit 1: `PathNavigation.isInProgress()` is `true` (active, unfinished path).
+pub const ENTITY_NAV_FLAG_FOLLOWING: u8 = 1u8 << 1u8
+/// `EntityNavigation` wire flag bit 2: `Path.canReach()` is `true` for the current path.
+pub const ENTITY_NAV_FLAG_REACHES_TARGET: u8 = 1u8 << 2u8
+/// Bitmask of all valid `ENTITY_NAV_FLAG_*` bits.
+pub const ENTITY_NAV_FLAGS_MASK: u8 = 7u8
+
+/// Snapshot of a server-side `Mob`'s existing `PathNavigation` returned by `WorldRead.entity_navigation`.
+///
+/// Only reads the path the mob already holds; never computes a path or loads chunks.
+@derive(Copy, Eq)
+pub struct EntityNavigation {
+    /// `true` when `Path.getTarget()` (preferred) or `PathNavigation.getTargetPos()` is non-null.
+    pub has_target: bool
+    /// `true` when the mob currently holds a path and `PathNavigation.isInProgress()` is `true`.
+    pub following: bool
+    /// `true` when the mob currently holds a path and `Path.canReach()` is `true`.
+    pub reaches_target: bool
+    /// Target block X coordinate (`0` when `!has_target`).
+    pub target_x: i32
+    /// Target block Y coordinate (`0` when `!has_target`).
+    pub target_y: i32
+    /// Target block Z coordinate (`0` when `!has_target`).
+    pub target_z: i32
+    /// Index of the next node on the current path (`Path.getNextNodeIndex()`, `0` when no path).
+    pub next_node: u32
+    /// Full node count on the current path (`Path.getNodeCount()`, not capped to `ENTITY_NAV_MAX_NODES`).
+    pub node_count: u32
+    /// Number of leading nodes copied into the caller's `nodes` slice (`0..=ENTITY_NAV_MAX_NODES`).
+    pub nodes_written: u32
+}
+
+/// Simulated `WorldRead.entity_navigation` snapshot stored in `SimHost`.
+pub struct SimEntityNav {
+    /// Navigation summary fields (`nodes_written` is recomputed from the caller's output slice).
+    pub nav: EntityNavigation
+    /// Stored leading path nodes (capped to `ENTITY_NAV_MAX_NODES` on read).
+    pub nodes: Vec<Vec3i>
+}
+
+/// Returns an idle `EntityNavigation` snapshot with no target and no path.
+@budget(max_heap_allocs: 0)
+pub fn entity_navigation_idle() -> EntityNavigation {
+    EntityNavigation {
+        has_target: false,
+        following: false,
+        reaches_target: false,
+        target_x: 0i32,
+        target_y: 0i32,
+        target_z: 0i32,
+        next_node: 0u32,
+        node_count: 0u32,
+        nodes_written: 0u32,
+    }
+}
+
+/// Encodes a present `EntityNavigation` and `nodes` (up to `min(nodes.len(), nav.node_count, ENTITY_NAV_MAX_NODES)`)
+/// into `out`. Returns the total byte length written (`>= 28`), or `0` if `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_navigation_resp(nav: EntityNavigation, nodes: [Vec3i], mut out: [u8]) -> u64 {
+    let max_n: u64 = ENTITY_NAV_MAX_NODES.to_u64()
+    let c0: u64 = if nodes.len() < max_n { nodes.len() } else { max_n }
+    let nc: u64 = nav.node_count.to_u64()
+    let written: u64 = if c0 < nc { c0 } else { nc }
+    let total: u64 = ENTITY_NAV_HDR_WIRE_BYTES + written * ENTITY_NAV_NODE_WIRE_BYTES
+    if out.len() < total {
+        return 0u64
+    }
+    let flags: u8 = (if nav.has_target { ENTITY_NAV_FLAG_HAS_TARGET } else { 0u8 })
+        | (if nav.following { ENTITY_NAV_FLAG_FOLLOWING } else { 0u8 })
+        | (if nav.reaches_target { ENTITY_NAV_FLAG_REACHES_TARGET } else { 0u8 })
+    out[0u64] = 1u8
+    out[1u64] = flags
+    wire.put_u16_le(mut out, 2u64, 0u16)
+    wire.put_i32_le(mut out, 4u64, if nav.has_target { nav.target_x } else { 0i32 })
+    wire.put_i32_le(mut out, 8u64, if nav.has_target { nav.target_y } else { 0i32 })
+    wire.put_i32_le(mut out, 12u64, if nav.has_target { nav.target_z } else { 0i32 })
+    wire.put_u32_le(mut out, 16u64, nav.next_node)
+    wire.put_u32_le(mut out, 20u64, nav.node_count)
+    wire.put_u32_le(mut out, 24u64, written.to_u32())
+    let i: u64 = 0u64
+    while i < written {
+        let at: u64 = ENTITY_NAV_HDR_WIRE_BYTES + i * ENTITY_NAV_NODE_WIRE_BYTES
+        wire.put_i32_le(mut out, at, nodes[i].x)
+        wire.put_i32_le(mut out, at + 4u64, nodes[i].y)
+        wire.put_i32_le(mut out, at + 8u64, nodes[i].z)
+        i += 1u64
+    }
+    total
+}
+
+/// Decodes and validates an `OP_WR_ENTITY_NAVIGATION` / `SYNC_OP_ENTITY_NAVIGATION` response,
+/// copying up to `min(nodes_written, out_nodes.len())` nodes into `out_nodes`.
+/// Returns `.None` when `present == 0` or the payload is malformed.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_navigation_resp(src: [u8], mut out_nodes: [Vec3i]) -> Option<EntityNavigation> {
+    if src.len() < 1u64 || src[0u64] != 1u8 || src.len() < ENTITY_NAV_HDR_WIRE_BYTES {
+        return .None
+    }
+    let flags: u8 = src[1u64]
+    if (flags & (~ENTITY_NAV_FLAGS_MASK)) != 0u8 || wire.get_u16_le(src, 2u64) != 0u16 {
+        return .None
+    }
+    let next_node: u32 = wire.get_u32_le(src, 16u64)
+    let node_count: u32 = wire.get_u32_le(src, 20u64)
+    let wire_written: u32 = wire.get_u32_le(src, 24u64)
+    if wire_written > ENTITY_NAV_MAX_NODES || wire_written > node_count {
+        return .None
+    }
+    let need: u64 = ENTITY_NAV_HDR_WIRE_BYTES + wire_written.to_u64() * ENTITY_NAV_NODE_WIRE_BYTES
+    if src.len() < need {
+        return .None
+    }
+    let ww: u64 = wire_written.to_u64()
+    let copied: u64 = if out_nodes.len() < ww { out_nodes.len() } else { ww }
+    let i: u64 = 0u64
+    while i < copied {
+        let at: u64 = ENTITY_NAV_HDR_WIRE_BYTES + i * ENTITY_NAV_NODE_WIRE_BYTES
+        out_nodes[i] = Vec3i {
+            x: wire.get_i32_le(src, at),
+            y: wire.get_i32_le(src, at + 4u64),
+            z: wire.get_i32_le(src, at + 8u64),
+        }
+        i += 1u64
+    }
+    let has_target: bool = (flags & ENTITY_NAV_FLAG_HAS_TARGET) != 0u8
+    .Some(EntityNavigation {
+        has_target,
+        following: (flags & ENTITY_NAV_FLAG_FOLLOWING) != 0u8,
+        reaches_target: (flags & ENTITY_NAV_FLAG_REACHES_TARGET) != 0u8,
+        target_x: if has_target { wire.get_i32_le(src, 4u64) } else { 0i32 },
+        target_y: if has_target { wire.get_i32_le(src, 8u64) } else { 0i32 },
+        target_z: if has_target { wire.get_i32_le(src, 12u64) } else { 0i32 },
+        next_node,
+        node_count,
+        nodes_written: copied.to_u32(),
+    })
+}
+
+priv fn sim_ei_is_readable_mob(st: SimState, resolved: ai.EntityId) -> bool {
+    if ai.EntityId.is_null(resolved) || sim_ei_is_player(st, resolved) || sim_ei_is_dead(st, resolved) {
+        return false
+    }
+    if st.ei.details.lookup(resolved.bits) is .Some(d) {
+        return (d.flags & ED_FLAG_MOB) != 0u32
+    }
+    if st.ei.bees.contains(resolved.bits) || st.ei.anger.contains(resolved.bits) {
+        return true
+    }
+    if ai.EntityWorld.index_of(st.entities, resolved) is .Some(idx) {
+        return (st.entities.flags[idx.to_u64()] & ENTITY_FLAG_MOB) != 0u32
+    }
+    false
+}
+
+/// Sets the simulated `WorldRead.entity_navigation` snapshot and leading path nodes for `entity`
+/// on a locked `SimState`. `node_count` is raised to at least `nodes.len()` (preserving larger
+/// values to model paths longer than `ENTITY_NAV_MAX_NODES`).
+pub fn sim_set_entity_navigation_locked(
+    mut st: SimState,
+    entity: ai.EntityId,
+    nav: EntityNavigation,
+    nodes: [Vec3i],
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return }
+    let max_n: u64 = ENTITY_NAV_MAX_NODES.to_u64()
+    let keep: u64 = if nodes.len() < max_n { nodes.len() } else { max_n }
+    let stored: Vec<Vec3i> = Vec.with_capacity<Vec3i>(keep)
+    let i: u64 = 0u64
+    while i < keep {
+        stored.push(nodes[i])
+        i += 1u64
+    }
+    let nlen_u32: u32 = if nodes.len() > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { nodes.len().to_u32() }
+    let clean: EntityNavigation = EntityNavigation {
+        target_x: if nav.has_target { nav.target_x } else { 0i32 },
+        target_y: if nav.has_target { nav.target_y } else { 0i32 },
+        target_z: if nav.has_target { nav.target_z } else { 0i32 },
+        node_count: if nav.node_count >= nlen_u32 { nav.node_count } else { nlen_u32 },
+        nodes_written: 0u32,
+        ..nav
+    }
+    st.ei.nav_states.insert(resolved.bits, SimEntityNav { nav: clean, nodes: move stored })
+}
+
+/// Sets the simulated `WorldRead.entity_navigation` snapshot and leading path nodes for `entity` on `s`.
+pub fn sim_set_entity_navigation(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    nav: EntityNavigation,
+    nodes: [Vec3i],
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let max_n: u64 = ENTITY_NAV_MAX_NODES.to_u64()
+    let keep: u64 = if nodes.len() < max_n { nodes.len() } else { max_n }
+    let tmp: [Vec3i; 128] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 128]
+    let i: u64 = 0u64
+    while i < keep { tmp[i] = nodes[i]; i += 1u64 }
+    let nlen_u32: u32 = if nodes.len() > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { nodes.len().to_u32() }
+    let nav2: EntityNavigation = EntityNavigation {
+        node_count: if nav.node_count >= nlen_u32 { nav.node_count } else { nlen_u32 },
+        ..nav
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_entity_navigation_locked(mut st, entity, nav2, tmp[0u64..keep])
+    })
+}
+
+/// Clears any explicit simulated `WorldRead.entity_navigation` snapshot for `entity` on `s`.
+pub fn sim_clear_entity_navigation(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let _ = st.ei.nav_states.remove(resolved.bits)
+    })
+}
+
+/// Reads the simulated `WorldRead.entity_navigation` snapshot for `entity` from a locked `SimState`,
+/// copying up to `min(out_nodes.len(), ENTITY_NAV_MAX_NODES)` nodes into `out_nodes`.
+pub fn sim_entity_navigation_locked(
+    st: SimState,
+    entity: ai.EntityId,
+    mut out_nodes: [Vec3i],
+) -> Option<EntityNavigation> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if !sim_ei_is_readable_mob(st, resolved) { return .None }
+    let max_n: u64 = ENTITY_NAV_MAX_NODES.to_u64()
+    let cap: u64 = if out_nodes.len() < max_n { out_nodes.len() } else { max_n }
+    if st.ei.nav_states.get_view(resolved.bits) is .Some(entry) {
+        let avail: u64 = entry.nodes.len()
+        let copied: u64 = if avail < cap { avail } else { cap }
+        let i: u64 = 0u64
+        while i < copied {
+            out_nodes[i] = entry.nodes[i]
+            i += 1u64
+        }
+        return .Some(EntityNavigation { nodes_written: copied.to_u32(), ..entry.nav })
+    }
+    if st.ei.nav_targets.lookup(resolved.bits) is .Some(nt) {
+        let tx: i32 = pl_floor_i32(nt.pos.x)
+        let ty: i32 = pl_floor_i32(nt.pos.y)
+        let tz: i32 = pl_floor_i32(nt.pos.z)
+        let written: u32 = if cap > 0u64 {
+            out_nodes[0u64] = Vec3i { x: tx, y: ty, z: tz }
+            1u32
+        } else {
+            0u32
+        }
+        return .Some(EntityNavigation {
+            has_target: true,
+            following: true,
+            reaches_target: true,
+            target_x: tx,
+            target_y: ty,
+            target_z: tz,
+            next_node: 0u32,
+            node_count: 1u32,
+            nodes_written: written,
+        })
+    }
+    .Some(entity_navigation_idle())
 }

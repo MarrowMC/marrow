@@ -359,6 +359,7 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE), "furnace_award_experience routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ANGER_PIGLINS), "anger_piglins routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "block_placement_state_ex routed to hostCall");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "entity_navigation routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "entity_set_custom_name routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
             "player_set_movement_check routed to serverPolicy");
@@ -497,6 +498,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("HC_COMMAND_BLOCK_PREVIEW"), "command_block_preview must stay read-only");
         check(readOnlyOps.contains("HC_ENTITY_HAS_PENDING_LOOT"), "entity_has_pending_loot must stay read-only");
         check(readOnlyOps.contains("HC_BLOCK_PLACEMENT_STATE_EX"), "block_placement_state_ex must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_ENTITY_NAVIGATION"), "entity_navigation must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_EVENTS"), "client_damage_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_BLOCK_EVENTS"), "client_block_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_ENTITY_EVENTS"), "client_entity_events is a read-only ring read");

@@ -4485,6 +4485,19 @@ pub shareable service WorldRead {
     /// client hook (including in singleplayer with an integrated server) is denied on the vtable
     /// (`SVC_ERR_DENIED`) and returns `ai.ENTITY_NULL` through `WorldRead`.
     fn entity_target(entity: ai.EntityId) -> ai.EntityId
+    /// Reads the existing `PathNavigation` state of a server-side `Mob` without computing a path
+    /// or loading chunks, copying up to `min(nodes.len(), ENTITY_NAV_MAX_NODES)` (`128`) leading
+    /// path nodes into `nodes` (pass an empty slice when only the summary is needed).
+    ///
+    /// `EntityNavigation.node_count` always reports the full `Path.getNodeCount()`. When a path is
+    /// present, `target_x/y/z` comes from `Path.getTarget()`; otherwise it falls back to
+    /// `PathNavigation.getTargetPos()` (which vanilla retains after `stop()` until the next path
+    /// search, while `following` is `false`). Returns `.None` for null, missing, removed, or
+    /// non-`Mob` entities, off-thread calls, or a stopping/stopped server.
+    ///
+    /// Server-only: calling from a live client hook or `remote_session` is denied on the vtable
+    /// (`SVC_ERR_DENIED`) and returns `.None` through `WorldRead`.
+    fn entity_navigation(entity: ai.EntityId, mut nodes: [Vec3i]) -> Option<EntityNavigation>
     /// Returns the active `XpOrbEvent` during `HOOK_XP_ORB`, or `.None` outside `HOOK_XP_ORB`.
     fn xp_orb_event() -> Option<XpOrbEvent>
     /// Reads live `ExperienceOrb` `value`, `count`, `age`, and `health` for `entity`.

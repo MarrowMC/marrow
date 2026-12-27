@@ -48,6 +48,41 @@ pub const SYNC_OP_PLAYER_SET_BREAK_SPEED_MULT: u32 = 516u32
 pub const SYNC_OP_ENTITY_SET_SIZE: u32 = 517u32
 /// Synchronous host upcall opcode: set or clear a non-player entity's custom name (mutating, server-only).
 pub const SYNC_OP_ENTITY_SET_CUSTOM_NAME: u32 = 528u32
+/// Host sync opcode: read a `Mob`'s existing `PathNavigation` (`WorldRead.entity_navigation`, read-only, server-only).
+pub const SYNC_OP_ENTITY_NAVIGATION: u32 = 529u32
+
+priv fn rt_entity_nav_denied(b: HostBridge) -> bool {
+    b.mod_cfg.remote_session
+        || (b.sim.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || ((rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64) && !b.is_server_hook)
+}
+
+/// Runtime implementation of server-only, read-only `WorldRead.entity_navigation` (`SYNC_OP_ENTITY_NAVIGATION = 529`).
+pub fn rtw_entity_navigation(
+    b: HostBridge,
+    entity: ai.EntityId,
+    mut nodes: [marrow.Vec3i],
+) -> Option<marrow.EntityNavigation> needs { sys.SysC } {
+    if ai.EntityId.is_null(entity) || rt_entity_nav_denied(b) {
+        return .None
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return .None }
+        return marrow.sim_entity_navigation_locked(b.sim, entity, mut nodes)
+    }
+    let max_n: u64 = marrow.ENTITY_NAV_MAX_NODES.to_u64()
+    let want: u64 = if nodes.len() < max_n { nodes.len() } else { max_n }
+    let req: [u8; 12] = [0u8; 12]
+    wire.put_u64_le(mut req, 0u64, entity.bits)
+    wire.put_u32_le(mut req, 8u64, want.to_u32())
+    let need: u64 = marrow.ENTITY_NAV_HDR_WIRE_BYTES + want * marrow.ENTITY_NAV_NODE_WIRE_BYTES
+    let resp: [u8; 1564] = [0u8; 1564]
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_NAVIGATION, req, mut resp[0u64..need])
+    if rc <= 0i32 || rc.to_u64() > need {
+        return .None
+    }
+    marrow.decode_entity_navigation_resp(resp[0u64..rc.to_u64()], mut nodes)
+}
 
 /// Runtime implementation of `WorldRead.entity_save_nbt`.
 pub fn rtw_entity_save_nbt(b: HostBridge, entity: ai.EntityId, flags: u32, mut out: [u8]) -> i64 needs { sys.SysC } {
@@ -799,6 +834,7 @@ priv fn rt_is_wr_entity_combat_op(op: u32) -> bool {
         || (op >= marrow.OP_WR_LOCAL_PLAYER_USE_STATE && op <= marrow.OP_WR_POTION_ID)
         || op == marrow.OP_WR_ENTITY_SAVE_NBT
         || (op >= marrow.OP_WR_ENTITY_XP_REWARD && op <= marrow.OP_WR_ITEM_FIREWORKS_INFO)
+        || op == marrow.OP_WR_ENTITY_NAVIGATION
 }
 
 priv fn rt_dispatch_wr_entity_combat(
@@ -910,6 +946,34 @@ priv fn rt_dispatch_wr_entity_combat(
     }
     if op >= marrow.OP_WR_ENTITY_XP_REWARD && op <= marrow.OP_WR_ITEM_FIREWORKS_INFO {
         return rt_dispatch_wr_industry(bh, op, in_bytes, out_ptr, out_cap)
+    }
+    if op == marrow.OP_WR_ENTITY_NAVIGATION {
+        if in_bytes.len() != marrow.ENTITY_NAV_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let req_max: u32 = wire.get_u32_le(in_bytes, 8u64)
+        let want: u64 = if req_max > marrow.ENTITY_NAV_MAX_NODES { marrow.ENTITY_NAV_MAX_NODES.to_u64() } else { req_max.to_u64() }
+        let need: u64 = marrow.ENTITY_NAV_HDR_WIRE_BYTES + want * marrow.ENTITY_NAV_NODE_WIRE_BYTES
+        if out_cap.to_u64() < need { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_entity_nav_denied(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let tmp_nodes: [marrow.Vec3i; 128] = [marrow.Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 128]
+        let res: Option<marrow.EntityNavigation> = rtw_entity_navigation(b_sl[0u64], eid, mut tmp_nodes[0u64..want])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return match res {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some(nav) => {
+                let buf: [u8; 1564] = [0u8; 1564]
+                let nw: u64 = nav.nodes_written.to_u64()
+                let n: u64 = marrow.encode_entity_navigation_resp(nav, tmp_nodes[0u64..nw], mut buf)
+                if n == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+                svc_reply_bytes(out_ptr, out_cap, buf[0u64..n])
+            },
+        }
     }
     if op == marrow.OP_WR_ENTITY_SAVE_NBT {
         if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }

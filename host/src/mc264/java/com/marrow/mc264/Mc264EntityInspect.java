@@ -5,6 +5,7 @@ import com.marrow.bridge.MarrowMobEffectInstanceAccess;
 import com.marrow.bridge.MarrowTadpoleAccess;
 import com.marrow.bridge.MarrowVillagerAccess;
 import com.marrow.bridge.MarrowZombieVillagerAccess;
+import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.EntityAliasCodec;
 import com.marrow.hostcore.HostAbi;
@@ -68,6 +69,8 @@ import net.minecraft.world.entity.ai.control.LookControl;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
+import net.minecraft.world.level.pathfinder.Node;
+import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.entity.animal.armadillo.Armadillo;
 import net.minecraft.world.entity.animal.axolotl.Axolotl;
 import net.minecraft.world.entity.animal.bee.Bee;
@@ -981,6 +984,87 @@ public final class Mc264EntityInspect {
         float clamped = ServerEventCodec.clampNavSpeed(speed);
         out[0] = nav.moveTo(x, y, z, clamped) ? (byte) 1 : (byte) 0;
         return 1;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link CombatEntityCodec#SYNC_OP_ENTITY_NAVIGATION}
+     * ({@code WorldRead.entity_navigation}). Reads only the {@link Mob}'s existing
+     * {@link PathNavigation} and {@link Path}; never computes a path, never loads chunks, and uses
+     * zero reflection.
+     */
+    static int syncEntityNavigation(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || out == null || inLen != CombatEntityCodec.ENTITY_NAV_REQ_BYTES || outCap < 1) {
+            return -2;
+        }
+        long rawId = PlayerOpsCodec.le64(in, 0);
+        int reqMaxRaw = PlayerOpsCodec.le32(in, 8);
+        int want = reqMaxRaw < 0
+            ? CombatEntityCodec.ENTITY_NAV_MAX_NODES
+            : Math.min(reqMaxRaw, CombatEntityCodec.ENTITY_NAV_MAX_NODES);
+        int minCap = CombatEntityCodec.ENTITY_NAV_HDR_BYTES + want * CombatEntityCodec.ENTITY_NAV_NODE_BYTES;
+        if (outCap < minCap || out.length < minCap) {
+            return -2;
+        }
+        if (srv == null || adapter == null || rawId == 0L
+            || adapter.isServerStoppingOrStopped() || !srv.isRunning() || srv.isStopped()
+            || !srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity e = adapter.resolveTargetEntity(srv, rawId, (int) rawId);
+        if (!(e instanceof Mob mob) || mob.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        return encodeMobNavigation(mob, want, out);
+    }
+
+    /** Encodes {@code mob.getNavigation()}'s current state into {@code out} without searching or loading chunks. */
+    static int encodeMobNavigation(Mob mob, int want, byte[] out) {
+        if (mob == null || mob.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        PathNavigation nav = mob.getNavigation();
+        if (nav == null) {
+            out[0] = 0;
+            return 1;
+        }
+        Path path = nav.getPath();
+        BlockPos target = (path != null && path.getTarget() != null) ? path.getTarget() : nav.getTargetPos();
+        boolean hasTarget = target != null;
+        boolean following = path != null && nav.isInProgress();
+        boolean reachesTarget = path != null && path.canReach();
+        int nodeCount = path != null ? Math.max(0, path.getNodeCount()) : 0;
+        int nextNode = path != null ? Math.max(0, path.getNextNodeIndex()) : 0;
+        int clampedWant = Math.min(Math.max(0, want), CombatEntityCodec.ENTITY_NAV_MAX_NODES);
+        int written = Math.min(nodeCount, clampedWant);
+
+        int flags = 0;
+        if (hasTarget) flags |= CombatEntityCodec.ENTITY_NAV_FLAG_HAS_TARGET;
+        if (following) flags |= CombatEntityCodec.ENTITY_NAV_FLAG_FOLLOWING;
+        if (reachesTarget) flags |= CombatEntityCodec.ENTITY_NAV_FLAG_REACHES_TARGET;
+
+        out[0] = 1;
+        out[1] = (byte) flags;
+        out[2] = 0;
+        out[3] = 0;
+        PlayerOpsCodec.putLe32(out, 4, hasTarget ? target.getX() : 0);
+        PlayerOpsCodec.putLe32(out, 8, hasTarget ? target.getY() : 0);
+        PlayerOpsCodec.putLe32(out, 12, hasTarget ? target.getZ() : 0);
+        PlayerOpsCodec.putLe32(out, 16, nextNode);
+        PlayerOpsCodec.putLe32(out, 20, nodeCount);
+        PlayerOpsCodec.putLe32(out, 24, written);
+        for (int i = 0; i < written; i++) {
+            Node n = path.getNode(i);
+            int at = CombatEntityCodec.ENTITY_NAV_HDR_BYTES + i * CombatEntityCodec.ENTITY_NAV_NODE_BYTES;
+            PlayerOpsCodec.putLe32(out, at, n != null ? n.x : 0);
+            PlayerOpsCodec.putLe32(out, at + 4, n != null ? n.y : 0);
+            PlayerOpsCodec.putLe32(out, at + 8, n != null ? n.z : 0);
+        }
+        return CombatEntityCodec.ENTITY_NAV_HDR_BYTES + written * CombatEntityCodec.ENTITY_NAV_NODE_BYTES;
     }
 
     private int syncEntityStopNav(MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap) {

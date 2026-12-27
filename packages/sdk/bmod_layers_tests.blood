@@ -1527,6 +1527,25 @@ priv fn mock_dispatch(
             out[0u64] = 0u8
             mock_finish(lm, 1u64)
         },
+        0x07CFu32 => {
+            if in_bytes.len() != ENTITY_NAV_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let max_n: u32 = wire.get_u32_le(in_bytes, 8u64)
+            if max_n > ENTITY_NAV_MAX_NODES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let slot: u32 = ctx.mod_slot
+            if slot == 311u32 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            if slot == 312u32 { return abi_vtable.SVC_ERR_DENIED }
+            if slot == 313u32 { out[0u64] = 1u8; out[1u64] = 8u8; return mock_finish(lm, 28u64) }
+            let nav: EntityNavigation = EntityNavigation {
+                has_target: true, following: true, reaches_target: false,
+                target_x: 10i32, target_y: 64i32, target_z: -2i32,
+                next_node: 1u32, node_count: 2u32, nodes_written: 0u32,
+            }
+            let pts: [Vec3i; 2] = [Vec3i { x: 8i32, y: 64i32, z: -2i32 }, Vec3i { x: 9i32, y: 64i32, z: -2i32 }]
+            let take: u64 = if max_n < 2u32 { max_n.to_u64() } else { 2u64 }
+            let n: u64 = encode_entity_navigation_resp(nav, pts[0u64..take], mut out)
+            if n == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            mock_finish(lm, n)
+        },
         0x07CEu32 => {
             if in_bytes.len() != BLOCK_PLACEMENT_EX_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < BLOCK_PLACEMENT_EX_RESP_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -9798,6 +9817,61 @@ test "issue_1373_bmod_player_set_movement_check_wire_and_gates" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
             assert !WorldWrite.player_set_movement_check(42u32, false)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1376_bmod_entity_navigation_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let base: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let eid: ai.EntityId = ai.EntityId.from_parts(77u32, LIVE_ENTITY_GEN)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(base) } {
+            let pts: [Vec3i; 4] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 4]
+            let .Some(nav) = WorldRead.entity_navigation(eid, mut pts) else { assert false; return }
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_NAVIGATION)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 12u64
+            assert wire.get_u64_le(req.view_of(), 0u64) == eid.bits
+            assert wire.get_u32_le(req.view_of(), 8u64) == 4u32
+            assert nav.has_target && nav.following && !nav.reaches_target
+            assert nav.target_x == 10i32 && nav.target_y == 64i32 && nav.target_z == -2i32
+            assert nav.next_node == 1u32 && nav.node_count == 2u32 && nav.nodes_written == 2u32
+            assert pts[0u64] == Vec3i { x: 8i32, y: 64i32, z: -2i32 }
+            assert pts[1u64] == Vec3i { x: 9i32, y: 64i32, z: -2i32 }
+
+            // Empty slice requests max_nodes = 0 and still returns summary.
+            let e0: [Vec3i; 0] = []
+            let .Some(n0) = WorldRead.entity_navigation(eid, mut e0) else { assert false; return }
+            assert wire.get_u32_le(mock_last_req(s).view_of(), 8u64) == 0u32
+            assert n0.node_count == 2u32 && n0.nodes_written == 0u32
+
+            // Oversized slice clamps max_nodes to 128 on the wire.
+            let big: [Vec3i; 200] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 200]
+            assert WorldRead.entity_navigation(eid, mut big) is .Some { .. }
+            assert wire.get_u32_le(mock_last_req(s).view_of(), 8u64) == 128u32
+
+            // Null entity short-circuits without calling vtable.
+            let before: u64 = mock_call_count(s)
+            assert WorldRead.entity_navigation(ai.ENTITY_NULL, mut e0) is .None
+            assert mock_call_count(s) == before
+        }
+        for slot in [311u32, 312u32, 313u32] {
+            let c: VtableCallCtx = VtableCallCtx {
+                vtable_addr: base.vtable_addr, host_ctx: base.host_ctx, mod_slot: slot, granted_caps: base.granted_caps,
+            }
+            provide { marrow.WorldRead = BmodWorldReadLayer(c) } {
+                let e0: [Vec3i; 0] = []
+                assert WorldRead.entity_navigation(eid, mut e0) is .None
+            }
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            let e0: [Vec3i; 0] = []
+            assert WorldRead.entity_navigation(eid, mut e0) is .None
         }
         assert mock_call_count(s) == before_no
     }

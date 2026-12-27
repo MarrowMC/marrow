@@ -502,3 +502,99 @@ test "issue_1296_spawn_projectile_ex_owner_movement_flag_vtable" {
         rt_slot_put<HostBridge>(bh, move sb)
     }
 }
+
+test "issue_1376_rt_entity_navigation_vtable_and_gates" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(2048u64)
+        assert in_addr != 0u64 && out_addr != 0u64
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        defer {
+            let _db: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+        }
+
+        let nb: HostBridge = HostBridge.new()
+        nb.is_headless_sim = true
+        nb.is_server_hook = true
+        let mob: ai.EntityId = ai.EntityId.from_parts(55u32, 1u32)
+        let det: marrow.EntityDetails = marrow.entity_details_empty()
+        det.flags = marrow.ED_FLAG_MOB
+        nb.sim.ei.details.insert(mob.bits, det)
+        let pts: [marrow.Vec3i; 2] = [
+            marrow.Vec3i { x: 1i32, y: 64i32, z: 2i32 },
+            marrow.Vec3i { x: 2i32, y: 64i32, z: 2i32 },
+        ]
+        marrow.sim_set_entity_navigation_locked(mut nb.sim, mob, marrow.EntityNavigation {
+            has_target: true, following: true, reaches_target: false,
+            target_x: 9i32, target_y: 64i32, target_z: 2i32,
+            next_node: 1u32, node_count: 150u32, nodes_written: 0u32,
+        }, pts)
+        rt_slot_put<HostBridge>(bh, move nb)
+
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let wr: u32 = abi_vtable.SVC_WORLD_READ
+        let wr_cap: u64 = abi_vtable.SVC_BIT_WORLD_READ
+        let op: u32 = marrow.OP_WR_ENTITY_NAVIGATION
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_u64_le(mut req, 0u64, mob.bits)
+        wire.put_u32_le(mut req, 8u64, 2u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        // Missing cap, bad len, too-small out_cap, null out_ptr.
+        assert svc_dispatch_with_handles(wr, 0u64, fl, 0u64, 1u32, op, in_addr, 12u32, out_addr, 52u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 11u32, out_addr, 52u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 13u32, out_addr, 52u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 12u32, out_addr, 51u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 12u32, 0u64, 52u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Valid server-side read returns 28 + 2*12 = 52 B.
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 12u32, out_addr, 52u32, 0u64, bh) == 52i32
+        let raw: [u8; 52] = [0u8; 52]
+        sys.SysC.msys_mem_copy(out_addr, mut raw)
+        let got_pts: [marrow.Vec3i; 2] = [marrow.Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 2]
+        let .Some(got) = marrow.decode_entity_navigation_resp(raw, mut got_pts) else { assert false; return }
+        assert got.node_count == 150u32 && got.nodes_written == 2u32 && !got.reaches_target && got.following
+        assert got_pts[1u64] == pts[1u64]
+
+        // Missing entity returns 1-byte absent marker (0).
+        let req_miss: [u8; 12] = [0u8; 12]
+        wire.put_u64_le(mut req_miss, 0u64, 9999u64)
+        sys.SysC.msys_mem_write(in_addr, req_miss)
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 12u32, out_addr, 28u32, 0u64, bh) == 1i32
+        let r1: [u8; 1] = [0xFFu8; 1]
+        sys.SysC.msys_mem_copy(out_addr, mut r1)
+        assert r1[0u64] == 0u8
+
+        // remote_session -> SVC_ERR_DENIED; live client hook -> SVC_ERR_DENIED; client-only host mask -> SVC_ERR_DENIED.
+        sys.SysC.msys_mem_write(in_addr, req)
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        b1.mod_cfg.remote_session = true
+        rt_slot_put<HostBridge>(bh, move b1)
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 12u32, out_addr, 52u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let b2: HostBridge = rt_slot_take<HostBridge>(bh)
+        b2.mod_cfg.remote_session = false
+        b2.is_headless_sim = false
+        b2.is_server_hook = false
+        b2.host_sync_call_fn = 0x1000u64
+        rt_slot_put<HostBridge>(bh, move b2)
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 12u32, out_addr, 52u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        let b3: HostBridge = rt_slot_take<HostBridge>(bh)
+        b3.is_headless_sim = true
+        b3.is_server_hook = true
+        b3.host_sync_call_fn = 0u64
+        b3.sim.host_caps_mask = abi_vtable.SVC_BIT_WORLD_READ
+        rt_slot_put<HostBridge>(bh, move b3)
+        assert svc_dispatch_with_handles(wr, wr_cap, fl, 0u64, 1u32, op, in_addr, 12u32, out_addr, 52u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        assert rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_NAVIGATION)
+        assert !rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_NAVIGATION)
+    }
+}

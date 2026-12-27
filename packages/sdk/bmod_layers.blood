@@ -6881,6 +6881,22 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_u64_le(mut req, 0u64, entity.bits)
         ai.EntityId { bits: bmod_call_u64(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_TARGET, req) }
     }
+    fn entity_navigation(entity: ai.EntityId, mut nodes: [Vec3i]) -> Option<EntityNavigation> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) {
+            return .None
+        }
+        let max_n: u64 = ENTITY_NAV_MAX_NODES.to_u64()
+        let want: u64 = if nodes.len() < max_n { nodes.len() } else { max_n }
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        wire.put_u32_le(mut req, 8u64, want.to_u32())
+        let need: u64 = ENTITY_NAV_HDR_WIRE_BYTES + want * ENTITY_NAV_NODE_WIRE_BYTES
+        let resp: [u8; 1564] = [0u8; 1564]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_NAVIGATION, req, mut resp[0u64..need]) else {
+            return .None
+        }
+        decode_entity_navigation_resp(resp[0u64..n], mut nodes)
+    }
     fn entity_custom_name(entity: ai.EntityId, mut out: [u8]) -> i64 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || entity.bits == 0u64 {
             return -1i64

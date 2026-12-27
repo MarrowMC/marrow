@@ -2345,3 +2345,140 @@ test "issue_1209_mannequin_description_codec_and_sim_host" {
         assert st.ei.mannequin_descriptions.get_view(m_b.bits) is .None
     })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1376_entity_nav_zero_alloc_probe() -> bool {
+    let nav: EntityNavigation = EntityNavigation {
+        has_target: true,
+        following: true,
+        reaches_target: false,
+        target_x: -17i32,
+        target_y: 64i32,
+        target_z: 31i32,
+        next_node: 1u32,
+        node_count: 200u32,
+        nodes_written: 0u32,
+    }
+    let src_nodes: [Vec3i; 2] = [
+        Vec3i { x: -20i32, y: 64i32, z: 30i32 },
+        Vec3i { x: -19i32, y: 65i32, z: 31i32 },
+    ]
+    let buf: [u8; 64] = [0xAAu8; 64]
+    let n: u64 = encode_entity_navigation_resp(nav, src_nodes, mut buf)
+    if n != 52u64 { return false }
+    let dst: [Vec3i; 4] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 4]
+    let .Some(dec) = decode_entity_navigation_resp(buf[0u64..n], mut dst) else { return false }
+    dec == EntityNavigation { nodes_written: 2u32, ..nav }
+        && dst[0u64] == src_nodes[0u64]
+        && dst[1u64] == src_nodes[1u64]
+}
+
+test "issue_1376_entity_navigation_codec_and_sim_host_parity" {
+    assert ENTITY_NAV_MAX_NODES == 128u32
+    assert ENTITY_NAV_REQ_WIRE_BYTES == 12u64
+    assert ENTITY_NAV_HDR_WIRE_BYTES == 28u64
+    assert ENTITY_NAV_NODE_WIRE_BYTES == 12u64
+    assert ENTITY_NAV_MAX_RESP_WIRE_BYTES == 1564u64
+    assert i1376_entity_nav_zero_alloc_probe()
+
+    // Codec rejection cases.
+    let empty_nodes: [Vec3i; 0] = []
+    let out_nodes: [Vec3i; 2] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 2]
+    assert decode_entity_navigation_resp([0u8], mut out_nodes) is .None
+    assert decode_entity_navigation_resp([2u8], mut out_nodes) is .None
+    let nav: EntityNavigation = EntityNavigation {
+        has_target: true, following: true, reaches_target: true,
+        target_x: 5i32, target_y: 64i32, target_z: -3i32,
+        next_node: 0u32, node_count: 2u32, nodes_written: 0u32,
+    }
+    let pts: [Vec3i; 2] = [Vec3i { x: 1i32, y: 64i32, z: -1i32 }, Vec3i { x: 5i32, y: 64i32, z: -3i32 }]
+    let short_buf: [u8; 51] = [0u8; 51]
+    assert encode_entity_navigation_resp(nav, pts, mut short_buf) == 0u64
+    let buf: [u8; 52] = [0u8; 52]
+    assert encode_entity_navigation_resp(nav, pts, mut buf) == 52u64
+    assert decode_entity_navigation_resp(buf[0u64..27u64], mut out_nodes) is .None
+    assert decode_entity_navigation_resp(buf[0u64..51u64], mut out_nodes) is .None
+    let bad: [u8; 52] = buf
+    bad[1u64] = 8u8
+    assert decode_entity_navigation_resp(bad, mut out_nodes) is .None
+    bad = buf; wire.put_u16_le(mut bad, 2u64, 1u16)
+    assert decode_entity_navigation_resp(bad, mut out_nodes) is .None
+    bad = buf; wire.put_u32_le(mut bad, 24u64, 3u32)
+    assert decode_entity_navigation_resp(bad, mut out_nodes) is .None
+    bad = buf; wire.put_u32_le(mut bad, 20u64, 200u32); wire.put_u32_le(mut bad, 24u64, 129u32)
+    assert decode_entity_navigation_resp(bad, mut out_nodes) is .None
+
+    // SimHost parity: mob idle, move_to/stop_navigation, explicit >128 cap, empty slice, NoAI readable, non-mob/player/missing/client-mask/despawn -> .None.
+    let s = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let zombie: ai.EntityId = ai.EntityId.from_parts(101u32, LIVE_ENTITY_GEN)
+    let item_e: ai.EntityId = ai.EntityId.from_parts(102u32, LIVE_ENTITY_GEN)
+    let missing: ai.EntityId = ai.EntityId.from_parts(999u32, LIVE_ENTITY_GEN)
+    let player_e: ai.EntityId = ai.EntityId.from_parts(LOCAL_PLAYER_ID, LIVE_ENTITY_GEN)
+    let z_det: EntityDetails = entity_details_empty()
+    z_det.flags = ED_FLAG_MOB
+    sim_set_entity_details(s, zombie, .Some(z_det))
+    sim_set_entity_details(s, item_e, .Some(entity_details_empty()))
+
+    provide { SimHost(s) } {
+        let e0: [Vec3i; 0] = []
+        assert WorldRead.entity_navigation(ai.ENTITY_NULL, mut e0) is .None
+        assert WorldRead.entity_navigation(missing, mut e0) is .None
+        assert WorldRead.entity_navigation(item_e, mut e0) is .None
+        assert WorldRead.entity_navigation(player_e, mut e0) is .None
+        assert WorldRead.entity_navigation(zombie, mut e0) == .Some(entity_navigation_idle())
+
+        assert WorldWrite.entity_move_to(zombie, Vec3d { x: -2.2f64, y: 64.9f64, z: 7.1f64 }, 1.0f32)
+        let n1: [Vec3i; 4] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 4]
+        let .Some(mv) = WorldRead.entity_navigation(zombie, mut n1) else { assert false; return }
+        assert mv.has_target && mv.following && mv.reaches_target
+        assert mv.target_x == -3i32 && mv.target_y == 64i32 && mv.target_z == 7i32
+        assert mv.node_count == 1u32 && mv.next_node == 0u32 && mv.nodes_written == 1u32
+        assert n1[0u64] == Vec3i { x: -3i32, y: 64i32, z: 7i32 }
+
+        assert WorldWrite.entity_stop_navigation(zombie)
+        assert WorldRead.entity_navigation(zombie, mut e0) == .Some(entity_navigation_idle())
+    }
+
+    let many: [Vec3i; 140] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 140]
+    let i: u64 = 0u64
+    while i < 140u64 {
+        many[i] = Vec3i { x: i.to_i32(), y: 64i32, z: -i.to_i32() }
+        i += 1u64
+    }
+    let gap_nav: EntityNavigation = EntityNavigation {
+        has_target: true, following: true, reaches_target: false,
+        target_x: 200i32, target_y: 64i32, target_z: -200i32,
+        next_node: 5u32, node_count: 200u32, nodes_written: 0u32,
+    }
+    sim_set_entity_navigation(s, zombie, gap_nav, many)
+    sim_set_entity_no_ai(s, zombie, true)
+    provide { SimHost(s) } {
+        let big: [Vec3i; 150] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 150]
+        let .Some(g) = WorldRead.entity_navigation(zombie, mut big) else { assert false; return }
+        assert g.has_target && g.following && !g.reaches_target
+        assert g.node_count == 200u32 && g.next_node == 5u32 && g.nodes_written == 128u32
+        assert big[0u64] == Vec3i { x: 0i32, y: 64i32, z: 0i32 }
+        assert big[127u64] == Vec3i { x: 127i32, y: 64i32, z: -127i32 }
+
+        let .Some(g0) = WorldRead.entity_navigation(zombie, mut empty_nodes) else { assert false; return }
+        assert g0.node_count == 200u32 && g0.nodes_written == 0u32
+    }
+
+    // Client-only host mask denies.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_BIT_WORLD_READ
+    })
+    provide { SimHost(s) } {
+        let e0: [Vec3i; 0] = []
+        assert WorldRead.entity_navigation(zombie, mut e0) is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK
+    })
+    sim_clear_entity_navigation(s, zombie)
+    provide { SimHost(s) } {
+        let e0: [Vec3i; 0] = []
+        assert WorldRead.entity_navigation(zombie, mut e0) == .Some(entity_navigation_idle())
+    }
+}

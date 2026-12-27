@@ -6264,6 +6264,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_entity_target(mut b_sl[0u64], entity)
     }
+    fn entity_navigation(entity: ai.EntityId, mut nodes: [marrow.Vec3i]) -> Option<marrow.EntityNavigation> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_navigation(b_sl[0u64], entity, mut nodes)
+    }
     fn entity_custom_name(entity: ai.EntityId, mut out: [u8]) -> i64 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

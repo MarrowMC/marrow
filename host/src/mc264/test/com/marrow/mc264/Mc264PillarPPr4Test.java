@@ -36,6 +36,10 @@ public final class Mc264PillarPPr4Test {
         testMbx2Friction();
         testMblxFlagsHi();
         testDestroyStageAndGuards();
+        testEntityNavigationContract();
+        if (hasRuntimeCp()) {
+            EntityNavBootstrapChecks.run();
+        }
         try {
             for (int c = 0; c <= CombatEntityCodec.MOB_CAT_MAX; c++) {
                 check(Mc264IndustryOps.resolveMobCategory(c) != null, "mob cat " + c);
@@ -174,5 +178,247 @@ public final class Mc264PillarPPr4Test {
         check(!Mc264IndustryOps.filterPistonIsSticky(false, null), "sticky fast-path false");
         check(Mc264IndustryOps.filterPistonCanStick(true, null, null), "canStick fast-path true");
         check(!Mc264IndustryOps.isValidFungusBase(null, null), "fungus null false");
+    }
+
+    private static boolean hasRuntimeCp() {
+        try {
+            Class.forName("io.netty.handler.codec.DecoderException", false, Mc264PillarPPr4Test.class.getClassLoader());
+            Class.forName("org.slf4j.LoggerFactory", false, Mc264PillarPPr4Test.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
+    private static void testEntityNavigationContract() {
+        checkEq(529, CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION, "i1376: SYNC_OP_ENTITY_NAVIGATION == 529");
+        check(CombatEntityCodec.isCombatEntitySyncOp(529), "i1376: 529 in CombatEntityCodec range");
+        checkEq(128, CombatEntityCodec.ENTITY_NAV_MAX_NODES, "i1376: max nodes");
+        checkEq(12, CombatEntityCodec.ENTITY_NAV_REQ_BYTES, "i1376: req bytes");
+        checkEq(28, CombatEntityCodec.ENTITY_NAV_HDR_BYTES, "i1376: hdr bytes");
+        checkEq(12, CombatEntityCodec.ENTITY_NAV_NODE_BYTES, "i1376: node bytes");
+        checkEq(1564, CombatEntityCodec.ENTITY_NAV_MAX_RESP_BYTES, "i1376: max resp bytes");
+        checkEq(1, CombatEntityCodec.ENTITY_NAV_FLAG_HAS_TARGET, "i1376: flag has_target");
+        checkEq(2, CombatEntityCodec.ENTITY_NAV_FLAG_FOLLOWING, "i1376: flag following");
+        checkEq(4, CombatEntityCodec.ENTITY_NAV_FLAG_REACHES_TARGET, "i1376: flag reaches_target");
+        checkEq(7, CombatEntityCodec.ENTITY_NAV_FLAGS_MASK, "i1376: flags mask");
+
+        byte[] req = new byte[12];
+        byte[] out = new byte[CombatEntityCodec.ENTITY_NAV_MAX_RESP_BYTES];
+        int op = CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION;
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, null, 12, out, 28), "i1376: null in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, req, 12, null, 28), "i1376: null out");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, req, 11, out, 28), "i1376: short in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, req, 13, out, 28), "i1376: long in");
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, req, 12, out, 27), "i1376: short out 0 nodes");
+        PlayerOpsCodec.putLe32(req, 8, 2);
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, req, 12, out, 51), "i1376: short out 2 nodes");
+        // Unsigned max_nodes > 128 (including 0xFFFFFFFF) clamps to 128 (1564 B).
+        PlayerOpsCodec.putLe32(req, 8, -1);
+        checkEq(-2, Mc264EntityCombat.handleSyncCall(null, null, op, req, 12, out, 1563), "i1376: u32 max clamps to 128");
+        out[0] = 99;
+        checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, op, req, 12, out, 1564), "i1376: null srv -> absent");
+        checkEq(0, out[0], "i1376: absent byte 0");
+
+        // Bytecode audit: zero reflection, zero pathfinding, zero chunk loading, zero client refs.
+        try (var in = Mc264PillarPPr4Test.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/Mc264EntityInspect.class")) {
+            check(in != null, "i1376: Mc264EntityInspect.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+            int audited = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"syncEntityNavigation".equals(mn) && !"encodeMobNavigation".equals(mn)) continue;
+                audited++;
+                for (var ce : mm.code().orElseThrow()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        String name = ii.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1376: no reflect in " + mn);
+                        check(!owner.startsWith("java/lang/invoke/"), "i1376: no invoke in " + mn);
+                        check(!owner.startsWith("net/minecraft/client/"), "i1376: no client in " + mn);
+                        check(!"createPath".equals(name) && !"recomputePath".equals(name)
+                            && !"moveTo".equals(name) && !"findPath".equals(name)
+                            && !"getChunk".equals(name) && !"getChunkSource".equals(name),
+                            "i1376: forbidden call " + owner + "." + name + " in " + mn);
+                    }
+                }
+            }
+            checkEq(2, audited, "i1376: audited both entity navigation methods");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("i1376: failed to read classfile", ex);
+        }
+    }
+
+    /** Lazy full-runtime checks against real bootstrapped Minecraft 26.4.1 Mob/PathNavigation/Path/Node. */
+    private static final class EntityNavBootstrapChecks {
+        private static void setField(Object obj, Class<?> cls, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = cls.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(obj, val);
+        }
+
+        private static final class StubNavLevel extends net.minecraft.server.level.ServerLevel {
+            java.util.Map<Integer, net.minecraft.world.entity.Entity> byId;
+            private StubNavLevel() { super(null, null, null, null, null, null, null, false); }
+            @Override public net.minecraft.world.entity.Entity getEntity(int id) { return byId.get(id); }
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception ex) {
+                throw new AssertionError("i1376: EntityNavBootstrapChecks failed", ex);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            var uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = uc.getMethod("allocateInstance", Class.class);
+
+            var srv = (net.minecraft.server.dedicated.DedicatedServer)
+                alloc.invoke(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+            setField(srv, net.minecraft.server.MinecraftServer.class, "running", true);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "stopped", false);
+
+            StubNavLevel sl = (StubNavLevel) alloc.invoke(unsafe, StubNavLevel.class);
+            sl.byId = new java.util.HashMap<>();
+            java.util.Map<net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level>, net.minecraft.server.level.ServerLevel> levels =
+                new java.util.LinkedHashMap<>();
+            levels.put(net.minecraft.world.level.Level.OVERWORLD, sl);
+            setField(srv, net.minecraft.server.MinecraftServer.class, "levels", levels);
+
+            var zombie = (net.minecraft.world.entity.monster.zombie.Zombie)
+                alloc.invoke(unsafe, net.minecraft.world.entity.monster.zombie.Zombie.class);
+            setField(zombie, net.minecraft.world.entity.Entity.class, "id", 10);
+            setField(zombie, net.minecraft.world.entity.Entity.class, "level", sl);
+            setField(zombie, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+            var nav = (net.minecraft.world.entity.ai.navigation.GroundPathNavigation)
+                alloc.invoke(unsafe, net.minecraft.world.entity.ai.navigation.GroundPathNavigation.class);
+            setField(zombie, net.minecraft.world.entity.Mob.class, "navigation", nav);
+
+            var item = (net.minecraft.world.entity.item.ItemEntity)
+                alloc.invoke(unsafe, net.minecraft.world.entity.item.ItemEntity.class);
+            setField(item, net.minecraft.world.entity.Entity.class, "id", 11);
+            setField(item, net.minecraft.world.entity.Entity.class, "level", sl);
+            setField(item, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+            sl.byId.put(10, zombie);
+            sl.byId.put(11, item);
+
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-i1376-");
+            var rt = new com.marrow.hostcore.HostCoreRuntime(
+                com.marrow.hostcore.NativeBackend.create(), tmp,
+                com.marrow.hostcore.HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                byte[] req = new byte[12];
+                byte[] out = new byte[CombatEntityCodec.ENTITY_NAV_MAX_RESP_BYTES];
+                int op = CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION;
+                long zId = Mc264Adapter.liveEntityId(10);
+                long iId = Mc264Adapter.liveEntityId(11);
+
+                // 1. Idle mob (null path, null targetPos).
+                PlayerOpsCodec.putLe64(req, 0, zId);
+                PlayerOpsCodec.putLe32(req, 8, 8);
+                checkEq(28, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, out.length), "i1376/bs: idle len");
+                checkEq(1, out[0], "i1376/bs: idle present");
+                checkEq(0, out[1], "i1376/bs: idle flags");
+                checkEq(0, PlayerOpsCodec.le32(out, 20), "i1376/bs: idle node_count");
+                checkEq(0, PlayerOpsCodec.le32(out, 24), "i1376/bs: idle written");
+
+                // 2. Active unreachable path with 150 nodes -> capped to 128, full node_count=150, reaches_target=false.
+                java.util.List<net.minecraft.world.level.pathfinder.Node> nodes = new java.util.ArrayList<>();
+                for (int i = 0; i < 150; i++) {
+                    nodes.add(new net.minecraft.world.level.pathfinder.Node(i - 5, 64, -i));
+                }
+                var path = new net.minecraft.world.level.pathfinder.Path(
+                    nodes, new net.minecraft.core.BlockPos(200, 65, -200), false);
+                path.setNextNodeIndex(3);
+                setField(nav, net.minecraft.world.entity.ai.navigation.PathNavigation.class, "path", path);
+                setField(nav, net.minecraft.world.entity.ai.navigation.PathNavigation.class, "targetPos",
+                    new net.minecraft.core.BlockPos(999, 1, 999));
+
+                PlayerOpsCodec.putLe32(req, 8, 200);
+                checkEq(1564, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, out.length), "i1376/bs: 128-cap len");
+                checkEq(1, out[0], "i1376/bs: present");
+                checkEq(CombatEntityCodec.ENTITY_NAV_FLAG_HAS_TARGET | CombatEntityCodec.ENTITY_NAV_FLAG_FOLLOWING,
+                    out[1] & 0xFF, "i1376/bs: has_target|following, !reaches");
+                checkEq(200, PlayerOpsCodec.le32(out, 4), "i1376/bs: prefers path.getTarget x");
+                checkEq(65, PlayerOpsCodec.le32(out, 8), "i1376/bs: target y");
+                checkEq(-200, PlayerOpsCodec.le32(out, 12), "i1376/bs: target z");
+                checkEq(3, PlayerOpsCodec.le32(out, 16), "i1376/bs: next_node");
+                checkEq(150, PlayerOpsCodec.le32(out, 20), "i1376/bs: full node_count");
+                checkEq(128, PlayerOpsCodec.le32(out, 24), "i1376/bs: nodes_written=128");
+                checkEq(-5, PlayerOpsCodec.le32(out, 28), "i1376/bs: node[0].x");
+                checkEq(122, PlayerOpsCodec.le32(out, 28 + 127 * 12), "i1376/bs: node[127].x");
+                checkEq(-127, PlayerOpsCodec.le32(out, 28 + 127 * 12 + 8), "i1376/bs: node[127].z");
+
+                // 3. max_nodes = 0 returns header only with full node_count.
+                PlayerOpsCodec.putLe32(req, 8, 0);
+                checkEq(28, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: 0-node len");
+                checkEq(150, PlayerOpsCodec.le32(out, 20), "i1376/bs: 0-node count");
+                checkEq(0, PlayerOpsCodec.le32(out, 24), "i1376/bs: 0-node written");
+
+                // 4. Finished reachable path -> following=false, reaches_target=true.
+                var donePath = new net.minecraft.world.level.pathfinder.Path(
+                    java.util.List.of(new net.minecraft.world.level.pathfinder.Node(1, 64, 2)),
+                    new net.minecraft.core.BlockPos(1, 64, 2), true);
+                donePath.setNextNodeIndex(1);
+                setField(nav, net.minecraft.world.entity.ai.navigation.PathNavigation.class, "path", donePath);
+                checkEq(28, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: done len");
+                checkEq(CombatEntityCodec.ENTITY_NAV_FLAG_HAS_TARGET | CombatEntityCodec.ENTITY_NAV_FLAG_REACHES_TARGET,
+                    out[1] & 0xFF, "i1376/bs: done flags");
+
+                // 5. After stop(): path=null, falls back to nav.getTargetPos(), following=false, reaches=false.
+                nav.stop();
+                checkEq(28, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: stopped len");
+                checkEq(CombatEntityCodec.ENTITY_NAV_FLAG_HAS_TARGET, out[1] & 0xFF, "i1376/bs: stopped targetPos fallback");
+                checkEq(999, PlayerOpsCodec.le32(out, 4), "i1376/bs: stopped targetPos x");
+
+                // 6. Rejections: non-Mob, missing, removed, off-thread, stopping/stopped server.
+                PlayerOpsCodec.putLe64(req, 0, iId);
+                checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: non-mob");
+                checkEq(0, out[0], "i1376/bs: non-mob absent");
+                PlayerOpsCodec.putLe64(req, 0, Mc264Adapter.liveEntityId(999));
+                checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: missing");
+                checkEq(0, out[0], "i1376/bs: missing absent");
+                PlayerOpsCodec.putLe64(req, 0, zId);
+                setField(zombie, net.minecraft.world.entity.Entity.class, "removalReason",
+                    net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: removed");
+                checkEq(0, out[0], "i1376/bs: removed absent");
+                setField(zombie, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+                setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", new Thread("other"));
+                checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: off-thread");
+                checkEq(0, out[0], "i1376/bs: off-thread absent");
+                setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+
+                setField(srv, net.minecraft.server.MinecraftServer.class, "running", false);
+                checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: not running");
+                checkEq(0, out[0], "i1376/bs: not running absent");
+                setField(srv, net.minecraft.server.MinecraftServer.class, "running", true);
+
+                setField(ad, Mc264Adapter.class, "serverStopping", true);
+                checkEq(1, Mc264EntityCombat.handleSyncCall(srv, ad, op, req, 12, out, 28), "i1376/bs: stopping");
+                checkEq(0, out[0], "i1376/bs: stopping absent");
+            } finally {
+                rt.shutdown();
+                try (var walk = java.nio.file.Files.walk(tmp)) {
+                    walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+                    });
+                }
+            }
+        }
     }
 }

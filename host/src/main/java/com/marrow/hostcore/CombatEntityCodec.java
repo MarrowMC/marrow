@@ -70,6 +70,19 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_PLAYER_SPIN_ATTACK = 527;
     /** Server-only: set or clear a non-player entity's custom name (16 + len B -> 1 B bool). */
     public static final int SYNC_OP_ENTITY_SET_CUSTOM_NAME = 528;
+    /** Server-only, read-only: read a {@code Mob}'s existing {@code PathNavigation} (12 B -> 1 B absent or 28 + 12*N B, N <= 128). */
+    public static final int SYNC_OP_ENTITY_NAVIGATION = 529;
+
+    // --- WorldRead.entity_navigation wire bounds & flags ---
+    public static final int ENTITY_NAV_MAX_NODES = 128;
+    public static final int ENTITY_NAV_REQ_BYTES = 12;
+    public static final int ENTITY_NAV_HDR_BYTES = 28;
+    public static final int ENTITY_NAV_NODE_BYTES = 12;
+    public static final int ENTITY_NAV_MAX_RESP_BYTES = ENTITY_NAV_HDR_BYTES + ENTITY_NAV_MAX_NODES * ENTITY_NAV_NODE_BYTES;
+    public static final int ENTITY_NAV_FLAG_HAS_TARGET = 1 << 0;
+    public static final int ENTITY_NAV_FLAG_FOLLOWING = 1 << 1;
+    public static final int ENTITY_NAV_FLAG_REACHES_TARGET = 1 << 2;
+    public static final int ENTITY_NAV_FLAGS_MASK = 0x7;
 
     // --- WorldWrite.entity_set_custom_name flags & wire bounds ---
     /** Plain literal UTF-8 custom name (or empty string to clear). */

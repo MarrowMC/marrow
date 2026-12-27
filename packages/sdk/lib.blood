@@ -176,6 +176,17 @@ pub struct Vec3d {
     pub z: f64
 }
 
+/// Signed 32-bit integer 3D block-space coordinate or position vector.
+@derive(Copy, Eq)
+pub struct Vec3i {
+    /// Block X coordinate (east is positive).
+    pub x: i32
+    /// Block Y coordinate (up is positive).
+    pub y: i32
+    /// Block Z coordinate (south is positive).
+    pub z: i32
+}
+
 /// Result of a voxel raycast intersection returned by `World.raycast`.
 @derive(Copy)
 pub struct BlockHit {
