@@ -274,7 +274,7 @@ test "MBLB survives multi-pack merge_content_packs_strict and keep_first alongsi
 
 test "MBLB BLOCK_BASE_FALLING round-trip, optional dust color, validation, and merge" {
     assert BLOCK_BASE_FALLING == 19u8
-    assert BLOCK_BASE_MAX == 30u8
+    assert BLOCK_BASE_MAX == 31u8
     assert BLOCK_BASE_FALLING_DUST_COLOR_SET == 0x01u8
     assert BLOCK_BASE_DUST_COLOR_MAX == 0x00FF_FFFFu32
     assert !block_base_uses_of(BLOCK_BASE_FALLING)
@@ -485,13 +485,15 @@ test "MBLB BLOCK_BASE_FALLING round-trip, optional dust color, validation, and m
 test "MBLB BLOCK_BASE_CHEST and BLOCK_BASE_SHULKER_BOX round-trip, validation, and merge" {
     assert BLOCK_BASE_CHEST == 20u8
     assert BLOCK_BASE_SHULKER_BOX == 21u8
-    assert BLOCK_BASE_MAX == 30u8
+    assert BLOCK_BASE_MAX == 31u8
     assert BLOCK_BASE_CHEST_DOUBLE == 0x01u8
     assert !block_base_uses_of(BLOCK_BASE_CHEST) && !block_base_refs_block(BLOCK_BASE_CHEST)
     assert !block_base_uses_of(BLOCK_BASE_SHULKER_BOX) && !block_base_refs_block(BLOCK_BASE_SHULKER_BOX)
     assert block_base_param_valid(BLOCK_BASE_CHEST, 0u8, 0u8)
     assert block_base_param_valid(BLOCK_BASE_CHEST, BLOCK_BASE_CHEST_DOUBLE, 0u8)
-    assert !block_base_param_valid(BLOCK_BASE_CHEST, 2u8, 0u8)
+    assert block_base_param_valid(BLOCK_BASE_CHEST, 1u8 << BLOCK_BASE_CONTAINER_ROWS_SHIFT, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_CHEST, 29u8 << BLOCK_BASE_CONTAINER_ROWS_SHIFT, 0u8)
+    assert !block_base_param_valid(BLOCK_BASE_CHEST, 0x40u8, 0u8)
     assert !block_base_param_valid(BLOCK_BASE_CHEST, BLOCK_BASE_SIGN_COLOR_SET, 0u8)
     assert !block_base_param_valid(BLOCK_BASE_CHEST, 0u8, 1u8)
     assert !block_base_param_valid(BLOCK_BASE_CHEST, BLOCK_BASE_CHEST_DOUBLE, 1u8)
@@ -544,7 +546,7 @@ test "MBLB BLOCK_BASE_CHEST and BLOCK_BASE_SHULKER_BOX round-trip, validation, a
     let mblb_off: u64 = wire.get_u32_le(sl, CONTENT_HEADER_BYTES + TBL_FLUID * 16u64 + 12u64).to_u64()
     let rec0: u64 = mblb_off + BLOCK_BASE_HEADER_BYTES
     let bad_p: Vec<u8> = raw.clone()
-    bad_p[rec0 + 6u64] = 2u8
+    bad_p[rec0 + 6u64] = 29u8 << BLOCK_BASE_CONTAINER_ROWS_SHIFT
     assert ContentPackView.open_fast(bad_p.view_of()) is .Err(.InvalidBlockBase)
     let bad_off: Vec<u8> = raw.clone()
     bad_off[rec0 + 8u64] = 1u8
@@ -571,7 +573,7 @@ test "MBLB plant block bases round-trip, validation, canonical re-encode, and me
     assert BLOCK_BASE_GROWING_PLANT_BODY == 26u8
     assert BLOCK_BASE_DOUBLE_PLANT == 27u8
     assert BLOCK_BASE_LEAVES == 28u8
-    assert BLOCK_BASE_MAX == 30u8
+    assert BLOCK_BASE_MAX == 31u8
     assert BLOCK_BASE_CROP_MIN_AGE == 1u8 && BLOCK_BASE_CROP_MAX_AGE == 7u8
     assert BLOCK_BASE_GROWING_PLANT_UP == 0x01u8 && BLOCK_BASE_GROWING_PLANT_IN_WATER == 0x02u8
     assert BLOCK_BASE_GROWING_PLANT_PARAM_MASK == 0x03u8
@@ -746,7 +748,7 @@ test "MBLB plant block bases round-trip, validation, canonical re-encode, and me
 test "MBLB torch and wall torch block bases round-trip, validation, canonical re-encode, and merge" {
     assert BLOCK_BASE_TORCH == 29u8
     assert BLOCK_BASE_WALL_TORCH == 30u8
-    assert BLOCK_BASE_MAX == 30u8
+    assert BLOCK_BASE_MAX == 31u8
     assert BLOCK_BASE_TORCH_WATERLOGGABLE == 0x01u8
 
     assert !block_base_uses_of(BLOCK_BASE_TORCH) && !block_base_refs_block(BLOCK_BASE_TORCH)
@@ -873,4 +875,170 @@ test "MBLB torch and wall torch block bases round-trip, validation, canonical re
     let msl: [u8] = merged.view_of()
     assert find_block_base_by_hash(msl, id_hash("aqua", "aquatic_wall_torch")) is .Some(e) && e.is_waterloggable_torch()
     assert find_block_base_by_hash(msl, id_hash("other", "glow_torch")) is .Some(e) && e.is_waterloggable_torch() && e.of_len == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bb_container_slots_zero_alloc_probe() -> bool {
+    if !block_base_container_slots_valid(9u16) { return false }
+    if !block_base_container_slots_valid(27u16) { return false }
+    if !block_base_container_slots_valid(45u16) { return false }
+    if !block_base_container_slots_valid(108u16) { return false }
+    if !block_base_container_slots_valid(252u16) { return false }
+    if block_base_container_slots_valid(0u16) { return false }
+    if block_base_container_slots_valid(8u16) { return false }
+    if block_base_container_slots_valid(10u16) { return false }
+    if block_base_container_slots_valid(253u16) { return false }
+    if block_base_container_slots_valid(256u16) { return false }
+    if block_base_container_slots_valid(261u16) { return false }
+    if block_base_container_slots_valid(65535u16) { return false }
+    let e_def: BlockBaseEntry = BlockBaseEntry { kind: BLOCK_BASE_BARREL, flags: 0u8, param: 0u8, of_off: 0u32, of_len: 0u32 }
+    if e_def.container_slots() != .Some(27u16) { return false }
+    let e_max: BlockBaseEntry = BlockBaseEntry { kind: BLOCK_BASE_CHEST, flags: 0u8, param: (28u8 << 1u8) | 1u8, of_off: 0u32, of_len: 0u32 }
+    if e_max.container_slots() != .Some(252u16) { return false }
+    let e_bad: BlockBaseEntry = BlockBaseEntry { kind: BLOCK_BASE_BARREL, flags: 0u8, param: 29u8 << 1u8, of_off: 0u32, of_len: 0u32 }
+    if e_bad.container_slots().is_some() { return false }
+    let e_other: BlockBaseEntry = BlockBaseEntry { kind: BLOCK_BASE_SHULKER_BOX, flags: 0u8, param: 0u8, of_off: 0u32, of_len: 0u32 }
+    if e_other.container_slots().is_some() { return false }
+    true
+}
+
+test "MBLB sized BLOCK_BASE_CHEST and BLOCK_BASE_BARREL round-trip, validation, canonical re-encode, and merge" {
+    assert BLOCK_BASE_BARREL == 31u8
+    assert BLOCK_BASE_MAX == 31u8
+    assert BLOCK_BASE_CONTAINER_ROWS_SHIFT == 1u8
+    assert BLOCK_BASE_CONTAINER_ROWS_MASK == 0x3Eu8
+    assert BLOCK_BASE_CONTAINER_COLS == 9u8
+    assert BLOCK_BASE_CONTAINER_DEFAULT_ROWS == 3u8
+    assert BLOCK_BASE_CONTAINER_DEFAULT_SLOTS == 27u16
+    assert BLOCK_BASE_CONTAINER_MIN_ROWS == 1u8
+    assert BLOCK_BASE_CONTAINER_MAX_ROWS == 28u8
+    assert BLOCK_BASE_CONTAINER_MAX_SLOTS == 252u16
+    assert !block_base_uses_of(BLOCK_BASE_BARREL) && !block_base_refs_block(BLOCK_BASE_BARREL)
+    assert !block_base_refs_item(BLOCK_BASE_BARREL) && !block_base_is_torch(BLOCK_BASE_BARREL)
+    assert bb_container_slots_zero_alloc_probe()
+
+    // Exhaustive param byte validation for CHEST and BARREL (0..=255).
+    let p: u16 = 0u16
+    while p <= 255u16 {
+        let pb: u8 = p.to_u8()
+        let rows: u8 = (pb & BLOCK_BASE_CONTAINER_ROWS_MASK) >> BLOCK_BASE_CONTAINER_ROWS_SHIFT
+        let hi_zero: bool = (pb & 0xC0u8) == 0u8
+        let want_chest: bool = hi_zero && rows <= 28u8
+        let want_barrel: bool = hi_zero && (pb & 1u8) == 0u8 && rows <= 28u8
+        assert block_base_param_valid(BLOCK_BASE_CHEST, pb, 0u8) == want_chest
+        assert block_base_param_valid(BLOCK_BASE_BARREL, pb, 0u8) == want_barrel
+        assert !block_base_param_valid(BLOCK_BASE_CHEST, pb, 1u8)
+        assert !block_base_param_valid(BLOCK_BASE_BARREL, pb, 1u8)
+        p += 1u16
+    }
+
+    // Source-compatible helpers and canonical 27-slot encoding (param rows == 0).
+    assert BlockBase.chest().container_slots() == .Some(27u16)
+    assert BlockBase.chest_with_slots(27u16).param() == 0u8
+    assert BlockBase.double_chest_with_slots(27u16).param() == BLOCK_BASE_CHEST_DOUBLE
+    assert !BlockBase.chest_with_slots(45u16).is_double_chest()
+    assert BlockBase.double_chest_with_slots(45u16).is_double_chest()
+    assert BlockBase.double_chest_with_slots(108u16).container_slots() == .Some(108u16)
+    assert BlockBase.barrel().param() == 0u8 && BlockBase.barrel().container_slots() == .Some(27u16)
+    assert BlockBase.barrel_with_slots(27u16).param() == 0u8
+    assert (BlockBase.Barrel { slots: 45u16 }).container_slots() == .Some(45u16)
+    assert !BlockBase.barrel_with_slots(45u16).is_double_chest()
+    assert BlockBase.shulker_box().container_slots().is_none()
+
+    // Every valid row count 1..=28 round-trips for single chest, double chest, and barrel.
+    let r: u8 = 1u8
+    while r <= BLOCK_BASE_CONTAINER_MAX_ROWS {
+        let slots: u16 = r.to_u16() * 9u16
+        let b: ContentPackBuilder = ContentPackBuilder.new()
+        b.add_block_with_base("rb", "c", bb_plain_def(), BlockBase.chest_with_slots(slots))
+        b.add_block_with_base("rb", "dc", bb_plain_def(), BlockBase.double_chest_with_slots(slots))
+        b.add_block_with_base("rb", "br", bb_plain_def(), BlockBase.barrel_with_slots(slots))
+        let .Ok(raw) = b.finish_checked() else { assert false; return }
+        let sl: [u8] = raw.view_of()
+        let .Some(ec) = find_block_base_by_hash(sl, id_hash("rb", "c")) else { assert false; return }
+        let .Some(edc) = find_block_base_by_hash(sl, id_hash("rb", "dc")) else { assert false; return }
+        let .Some(ebr) = find_block_base_by_hash(sl, id_hash("rb", "br")) else { assert false; return }
+        assert ec.kind == BLOCK_BASE_CHEST && !ec.is_double_chest() && ec.container_slots() == .Some(slots)
+        assert edc.kind == BLOCK_BASE_CHEST && edc.is_double_chest() && edc.container_slots() == .Some(slots)
+        assert ebr.kind == BLOCK_BASE_BARREL && !ebr.is_double_chest() && ebr.container_slots() == .Some(slots)
+        if slots == 27u16 {
+            assert ec.param == 0u8 && edc.param == BLOCK_BASE_CHEST_DOUBLE && ebr.param == 0u8
+        }
+        r += 1u8
+    }
+
+    // Invalid slot counts, `of` string, and non-zero state_bits fail closed with InvalidBlockBase.
+    let bad_slots: [u16; 7] = [0u16, 1u16, 8u16, 10u16, 253u16, 256u16, 261u16]
+    let bi: u64 = 0u64
+    while bi < 7u64 {
+        let bs: u16 = bad_slots[bi]
+        let bc: ContentPackBuilder = ContentPackBuilder.new()
+        bc.add_block_with_base("rb", "bad_c", bb_plain_def(), BlockBase.chest_with_slots(bs))
+        assert bc.finish_checked() is .Err(.InvalidBlockBase)
+        let bdc: ContentPackBuilder = ContentPackBuilder.new()
+        bdc.add_block_with_base("rb", "bad_dc", bb_plain_def(), BlockBase.double_chest_with_slots(bs))
+        assert bdc.finish_checked() is .Err(.InvalidBlockBase)
+        let bbr: ContentPackBuilder = ContentPackBuilder.new()
+        bbr.add_block_with_base("rb", "bad_br", bb_plain_def(), BlockBase.barrel_with_slots(bs))
+        assert bbr.finish_checked() is .Err(.InvalidBlockBase)
+        bi += 1u64
+    }
+    let bof: ContentPackBuilder = ContentPackBuilder.new()
+    bof.add_block("rb", "bad_of", bb_plain_def())
+    assert bof.set_block_base_raw("rb", "bad_of", BLOCK_BASE_BARREL, 0u8, "minecraft:barrel")
+    assert bof.finish_checked() is .Err(.InvalidBlockBase)
+
+    let d_sb: BlockDef = bb_plain_def()
+    d_sb.state_bits = STATE_FACING_6
+    let bsb: ContentPackBuilder = ContentPackBuilder.new()
+    bsb.add_block_with_base("rb", "bad_sb", d_sb, BlockBase.barrel())
+    assert bsb.finish_checked() is .Err(.InvalidBlockBase)
+
+    // validate_data_only_mcnt canonical re-encode + multi-pack merge + explicit wire row=3 (27).
+    let p1: ContentPackBuilder = ContentPackBuilder.new()
+    p1.add_block_with_base("rb", "copper_barrel", bb_plain_def(), .Barrel { slots: 45u16 })
+    p1.add_block_with_base("rb", "netherite_chest", bb_plain_def(), .SizedChest { double: true, slots: 108u16 })
+    p1.add_block_with_base("rb", "max_barrel", bb_plain_def(), BlockBase.barrel_with_slots(252u16))
+    let .Ok(raw1) = p1.finish_checked() else { assert false; return }
+    let .Ok { value: canon1 } = validate_data_only_mcnt(raw1.view_of(), ["rb"], true, true) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(raw1.view_of(), canon1.view_of())
+
+    let p2: ContentPackBuilder = ContentPackBuilder.new()
+    p2.add_block_with_base("rc", "tiny_chest", bb_plain_def(), BlockBase.chest_with_slots(9u16))
+    p2.add_block_with_base("rc", "oak_barrel", bb_plain_def(), BlockBase.barrel())
+    let .Ok(raw2) = p2.finish_checked() else { assert false; return }
+    let .Ok(merged) = merge_content_packs_strict([raw1.clone(), raw2]) else { assert false; return }
+    let msl: [u8] = merged.view_of()
+    assert find_block_base_by_hash(msl, id_hash("rb", "copper_barrel")) is .Some(e) && e.container_slots() == .Some(45u16)
+    assert find_block_base_by_hash(msl, id_hash("rb", "netherite_chest")) is .Some(e) && e.is_double_chest() && e.container_slots() == .Some(108u16)
+    assert find_block_base_by_hash(msl, id_hash("rb", "max_barrel")) is .Some(e) && e.container_slots() == .Some(252u16)
+    assert find_block_base_by_hash(msl, id_hash("rc", "tiny_chest")) is .Some(e) && !e.is_double_chest() && e.container_slots() == .Some(9u16)
+    assert find_block_base_by_hash(msl, id_hash("rc", "oak_barrel")) is .Some(e) && e.container_slots() == .Some(27u16)
+
+    // Wire tamper: barrel with bit 0 set or rows=29 rejected; explicit rows=3 decodes to 27.
+    let mblb_off: u64 = wire.get_u32_le(raw1.view_of(), CONTENT_HEADER_BYTES + TBL_FLUID * 16u64 + 12u64).to_u64()
+    let rec0: u64 = mblb_off + BLOCK_BASE_HEADER_BYTES
+    let cnt: u64 = wire.get_u32_le(raw1.view_of(), mblb_off + 4u64).to_u64()
+    let ri: u64 = 0u64
+    let checked_barrel: bool = false
+    while ri < cnt {
+        let rec: u64 = rec0 + ri * 16u64
+        if !checked_barrel && raw1[rec + 4u64] == BLOCK_BASE_BARREL {
+            let t_bit0: Vec<u8> = raw1.clone()
+            t_bit0[rec + 6u64] = 1u8
+            assert ContentPackView.open_fast(t_bit0.view_of()) is .Err(.InvalidBlockBase)
+            let t_r29: Vec<u8> = raw1.clone()
+            t_r29[rec + 6u64] = 29u8 << 1u8
+            assert ContentPackView.open_fast(t_r29.view_of()) is .Err(.InvalidBlockBase)
+            let t_r3: Vec<u8> = raw1.clone()
+            t_r3[rec + 6u64] = 3u8 << 1u8
+            assert ContentPackView.open_fast(t_r3.view_of()) is .Ok(_)
+            checked_barrel = true
+        }
+        ri += 1u64
+    }
+    assert checked_barrel
 }

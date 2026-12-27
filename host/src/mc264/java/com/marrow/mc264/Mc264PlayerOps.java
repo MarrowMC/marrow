@@ -724,6 +724,14 @@ public final class Mc264PlayerOps {
         screenPeers.put(player.getUUID(), Long.MAX_VALUE);
     }
 
+    /** Returns {@code true} only after {@code player}'s client explicitly confirmed Marrow screen support (excludes the post-join grace window). */
+    boolean isConfirmedScreenClient(ServerPlayer player) {
+        if (player == null) {
+            return false;
+        }
+        return Long.valueOf(Long.MAX_VALUE).equals(screenPeers.get(player.getUUID()));
+    }
+
     /** Whether the game of {@code player} can show mod screens, or joined so recently that it may still say so. */
     private boolean canShowScreens(ServerPlayer player) {
         Long until = screenPeers.get(player.getUUID());

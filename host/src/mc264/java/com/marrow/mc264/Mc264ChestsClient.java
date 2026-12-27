@@ -46,6 +46,28 @@ public final class Mc264ChestsClient {
 
     private Mc264ChestsClient() {}
 
+    /**
+     * Tail hook for {@code BlockEntityRenderers.bootstrap} binding {@code marrow:chest}
+     * ({@link Mc264LargeContainers.MarrowChestBlockEntity}) to vanilla's {@code ChestRenderer}.
+     */
+    public static void onRegisterBlockEntityRenderers(
+        net.minecraft.core.WritableRegistry<net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider<?, ?>> registry
+    ) {
+        if (registry == null) {
+            return;
+        }
+        Identifier id = Mc264LargeContainers.chestTypeId();
+        if (!registry.containsKey(id)) {
+            var key = net.minecraft.resources.ResourceKey.create(
+                net.minecraft.client.core.registries.ClientRegistries.BLOCK_ENTITY_RENDERER, id);
+            net.minecraft.core.Registry.register(
+                registry, key,
+                (net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider<
+                    Mc264LargeContainers.MarrowChestBlockEntity, ChestRenderState>)
+                    net.minecraft.client.renderer.blockentity.ChestRenderer::new);
+        }
+    }
+
     /** Resolves and caches the stitched {@link Sheets#CHEST_SHEET} {@link SpriteId} for {@code id} and {@code type}. */
     public static SpriteId chestSpriteFor(Identifier id, ChestType type) {
         ChestSprites sprites = CHEST_SPRITES.computeIfAbsent(id, key -> new ChestSprites(

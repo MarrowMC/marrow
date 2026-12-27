@@ -15094,6 +15094,10 @@ public final class VirtualPackV2 {
                         out.put("waterlogged", PROP_BOOL);
                     }
                     break;
+                case McntDefs.BLOCK_BASE_BARREL:
+                    out.put("facing", PROP_FACING_6);
+                    out.put("open", PROP_BOOL);
+                    break;
                 default:
                     break;
             }

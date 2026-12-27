@@ -54,6 +54,7 @@ public final class DedicatedServerTest {
         "HudCacheBridge",
         "LightPass",
         "LightShaders",
+        "MarrowLargeContainerScreen",
         "MarrowPackConsentScreen",
         "MarrowScreen",
         "Mc264AgentDriver",

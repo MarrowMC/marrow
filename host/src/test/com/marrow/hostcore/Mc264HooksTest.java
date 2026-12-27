@@ -9803,13 +9803,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 271,
-            "expected 271 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 273,
+            "expected 273 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 272,
-            "expected 272 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 274,
+            "expected 274 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 273, "expected 273 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 275, "expected 275 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -10188,7 +10188,9 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_PLAYER_ITEM_IN_HAND_LAYER,
             Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_STATE,
             Mc264Hooks.CLS_CHEST_RENDERER,
-            Mc264Hooks.CLS_SHULKER_BOX_RENDERER
+            Mc264Hooks.CLS_SHULKER_BOX_RENDERER,
+            Mc264Hooks.CLS_BLOCK_ENTITY_RENDERERS,
+            Mc264Hooks.CLS_MENU_SCREENS
         )) {
             check(Mc264Hooks.isTargetClass(poseCls, false, false, false), "base client targets " + poseCls);
             check(!Mc264Hooks.isTargetClass(poseCls, true), "dedicated server skips " + poseCls);
@@ -13230,6 +13232,21 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 ShulkerBoxRenderer.submit calls Mc264ChestsClient.submitCustomShulkerBox: " + subInv);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ShulkerBoxRenderer");
+                    } else if (Mc264Hooks.CLS_BLOCK_ENTITY_RENDERERS.equals(internal)) {
+                        Set<String> bsInv = methodInvokes(
+                            patched, "bootstrap", "(Lnet/minecraft/core/WritableRegistry;)V");
+                        check(bsInv.contains(Mc264Hooks.CHESTS_CLIENT + ".onRegisterBlockEntityRenderers"),
+                            "patched 26.4.1 BlockEntityRenderers.bootstrap calls onRegisterBlockEntityRenderers: " + bsInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 BlockEntityRenderers");
+                    } else if (Mc264Hooks.CLS_MENU_SCREENS.equals(internal)) {
+                        Set<String> crInv = methodInvokes(
+                            patched, "create",
+                            "(Lnet/minecraft/world/inventory/MenuType;Lnet/minecraft/client/Minecraft;ILnet/minecraft/network/chat/Component;)V");
+                        check(crInv.contains(Mc264Hooks.LARGE_CONTAINER_SCREEN + ".tryOpen"),
+                            "patched 26.4.1 MenuScreens.create calls MarrowLargeContainerScreen.tryOpen: " + crInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 MenuScreens");
                     } else if (Mc264Hooks.CLS_LIVING_ENTITY_RENDERER.equals(internal)) {
                         Set<String> extInv = methodInvokes(
                             patched,

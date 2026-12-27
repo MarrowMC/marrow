@@ -216,8 +216,10 @@ pub const BLOCK_BASE_LEAVES: u8 = 28u8
 pub const BLOCK_BASE_TORCH: u8 = 29u8
 /// `MBLB` block-base kind: vanilla `WallTorchBlock` (`of` holds the paired standing `BLOCK_BASE_TORCH` block ID; `BLOCK_BASE_TORCH_WATERLOGGABLE` in `param` must match).
 pub const BLOCK_BASE_WALL_TORCH: u8 = 30u8
+/// `MBLB` block-base kind: vanilla `BarrelBlock` (6-way `facing` and `open`; `param` bits `1..=5` encode `0` for default 27 slots or `1..=28` rows of 9 slots, up to 252).
+pub const BLOCK_BASE_BARREL: u8 = 31u8
 /// Highest valid `MBLB` block-base kind ID.
-pub const BLOCK_BASE_MAX: u8 = 30u8
+pub const BLOCK_BASE_MAX: u8 = 31u8
 /// Sentinel `default_text_color` keeping vanilla's default black sign text.
 pub const SIGN_COLOR_DEFAULT: u8 = 0xFFu8
 /// `MBLB` `param` byte (offset `+6`) bit indicating an explicit `DyeColor` ID (`0..=15`) in the low nibble.
@@ -228,6 +230,22 @@ pub const BLOCK_BASE_FALLING_DUST_COLOR_SET: u8 = 0x01u8
 pub const BLOCK_BASE_DUST_COLOR_MAX: u32 = 0x00FF_FFFFu32
 /// `MBLB` `param` byte (offset `+6`) bit on `BLOCK_BASE_CHEST` enabling double-chest joining with adjacent blocks of the exact same `Block` and `facing`.
 pub const BLOCK_BASE_CHEST_DOUBLE: u8 = 0x01u8
+/// Bit shift inside `MBLB` `param` (offset `+6`) for the 5-bit row count (`0` = default 3 rows / 27 slots, or `1..=28` rows) on `BLOCK_BASE_CHEST` and `BLOCK_BASE_BARREL`.
+pub const BLOCK_BASE_CONTAINER_ROWS_SHIFT: u8 = 1u8
+/// Bitmask inside `MBLB` `param` (offset `+6`) for the 5-bit row count (bits `1..=5`) on `BLOCK_BASE_CHEST` and `BLOCK_BASE_BARREL`.
+pub const BLOCK_BASE_CONTAINER_ROWS_MASK: u8 = 0x1Fu8 << BLOCK_BASE_CONTAINER_ROWS_SHIFT
+/// Number of slots per row for `BLOCK_BASE_CHEST` and `BLOCK_BASE_BARREL` (`9`).
+pub const BLOCK_BASE_CONTAINER_COLS: u8 = 9u8
+/// Default row count for `BLOCK_BASE_CHEST` and `BLOCK_BASE_BARREL` (`3`, giving `27` slots).
+pub const BLOCK_BASE_CONTAINER_DEFAULT_ROWS: u8 = 3u8
+/// Default slot count for a single `BLOCK_BASE_CHEST` or `BLOCK_BASE_BARREL` (`27`).
+pub const BLOCK_BASE_CONTAINER_DEFAULT_SLOTS: u16 = 27u16
+/// Minimum valid row count for `BLOCK_BASE_CHEST` and `BLOCK_BASE_BARREL` (`1`, giving `9` slots).
+pub const BLOCK_BASE_CONTAINER_MIN_ROWS: u8 = 1u8
+/// Maximum valid row count for a single `BLOCK_BASE_CHEST` or `BLOCK_BASE_BARREL` (`28`, giving `252` slots; fits vanilla `ItemStackWithSlot` unsigned byte `0..=255` and `ItemContainerContents.MAX_SIZE = 256`).
+pub const BLOCK_BASE_CONTAINER_MAX_ROWS: u8 = 28u8
+/// Maximum valid slot count for a single `BLOCK_BASE_CHEST` or `BLOCK_BASE_BARREL` (`252`; a joined double chest holds up to `504`).
+pub const BLOCK_BASE_CONTAINER_MAX_SLOTS: u16 = 252u16
 /// Minimum valid `max_age` for `BlockBase.Crop` (`1`).
 pub const BLOCK_BASE_CROP_MIN_AGE: u8 = 1u8
 /// Maximum valid `max_age` for `BlockBase.Crop` (`7`).
@@ -870,6 +888,27 @@ pub enum BlockBase {
         /// Must match the paired standing torch's `waterloggable` flag (`SimpleWaterloggedBlock` when `true`).
         waterloggable: bool
     }
+    /// Vanilla `ChestBlock` (same `BLOCK_BASE_CHEST` wire kind as `Chest`) with an explicit slot count per single chest.
+    ///
+    /// `slots` must be a multiple of `9` in `9..=252` (`27` encodes identically to `Chest` and keeps vanilla's
+    /// `ChestBlockEntity`). Joined double chests hold `2 * slots` (up to `504`). Up to `54` total slots open
+    /// vanilla `ChestMenu` (`GENERIC_9x1..GENERIC_9x6`); above `54` slots open Marrow's scrollable 9x6 container
+    /// screen (requiring a Marrow client).
+    SizedChest {
+        /// When `true`, joins into a double chest only with an adjacent block of the exact same `Block` facing the same direction.
+        double: bool
+        /// Slot count for one single chest (multiple of `9` in `9..=252`).
+        slots: u16
+    }
+    /// Vanilla `BarrelBlock` (6-way `facing` and `open`) with a configurable slot count.
+    ///
+    /// `slots` must be a multiple of `9` in `9..=252` (`27` uses vanilla's `BarrelBlockEntity`; other sizes use
+    /// Marrow's `marrow:barrel` `RandomizableContainerBlockEntity`). Up to `54` slots open vanilla `ChestMenu`;
+    /// above `54` slots open Marrow's scrollable 9x6 container screen (requiring a Marrow client).
+    Barrel {
+        /// Slot count (multiple of `9` in `9..=252`).
+        slots: u16
+    }
 }
 
 /// Constructs a `BlockBase.Stairs` referencing `of` (`"ns:path"`).
@@ -929,6 +968,26 @@ pub fn BlockBase.chest() -> BlockBase { .Chest { double: false } }
 
 /// Constructs a `BlockBase.Chest` (`double: true`) that joins only with adjacent chests of the exact same `Block` and `facing`.
 pub fn BlockBase.double_chest() -> BlockBase { .Chest { double: true } }
+
+/// Constructs a single-only chest (`BLOCK_BASE_CHEST`) with `slots` (multiple of `9` in `9..=252`; invalid counts fail with `ContentError.InvalidBlockBase` in `finish_checked`).
+pub fn BlockBase.chest_with_slots(slots: u16) -> BlockBase {
+    .SizedChest { double: false, slots: slots }
+}
+
+/// Constructs a joinable double chest (`BLOCK_BASE_CHEST`) with `slots` per half (multiple of `9` in `9..=252`; `2 * slots` when joined).
+pub fn BlockBase.double_chest_with_slots(slots: u16) -> BlockBase {
+    .SizedChest { double: true, slots: slots }
+}
+
+/// Constructs a 27-slot `BlockBase.Barrel` (6-way `facing` and `open`, backed by vanilla `BarrelBlockEntity`).
+pub fn BlockBase.barrel() -> BlockBase {
+    .Barrel { slots: BLOCK_BASE_CONTAINER_DEFAULT_SLOTS }
+}
+
+/// Constructs a `BlockBase.Barrel` with `slots` (multiple of `9` in `9..=252`; invalid counts fail with `ContentError.InvalidBlockBase` in `finish_checked`).
+pub fn BlockBase.barrel_with_slots(slots: u16) -> BlockBase {
+    .Barrel { slots: slots }
+}
 
 /// Constructs a `BlockBase.ShulkerBox` (6-way `facing` with an animated lid).
 pub fn BlockBase.shulker_box() -> BlockBase { .ShulkerBox }
@@ -1026,6 +1085,8 @@ pub fn BlockBase.kind(base: BlockBase) -> u8 {
         .Leaves => BLOCK_BASE_LEAVES,
         .Torch { .. } => BLOCK_BASE_TORCH,
         .WallTorch { .. } => BLOCK_BASE_WALL_TORCH,
+        .SizedChest { .. } => BLOCK_BASE_CHEST,
+        .Barrel { .. } => BLOCK_BASE_BARREL,
     }
 }
 
@@ -1070,6 +1131,13 @@ pub fn BlockBase.param(base: BlockBase) -> u8 {
             if double { BLOCK_BASE_CHEST_DOUBLE }
             else { 0u8 }
         },
+        .SizedChest { double, slots } => {
+            let rp: u8 = encode_container_rows_param(slots)
+            if rp == 0xFFu8 { 0xFFu8 }
+            else if double { rp | BLOCK_BASE_CHEST_DOUBLE }
+            else { rp }
+        },
+        .Barrel { slots } => encode_container_rows_param(slots),
         .Crop { max_age, .. } => max_age,
         .GrowingPlant { up, in_water, .. } => {
             (if up { BLOCK_BASE_GROWING_PLANT_UP } else { 0u8 })
@@ -1097,11 +1165,42 @@ pub fn BlockBase.dust_color_rgb(base: BlockBase) -> Option<u32> {
     }
 }
 
-/// Returns `true` when `base` is `BlockBase.Chest { double: true }`.
+/// Returns `true` when `slots` is a valid single-block container size for `BLOCK_BASE_CHEST` or `BLOCK_BASE_BARREL` (a multiple of `9` in `9..=252`).
+@budget(max_heap_allocs: 0)
+pub fn block_base_container_slots_valid(slots: u16) -> bool {
+    let cols: u16 = BLOCK_BASE_CONTAINER_COLS.to_u16()
+    slots >= cols && slots <= BLOCK_BASE_CONTAINER_MAX_SLOTS && (slots % cols) == 0u16
+}
+
+@budget(max_heap_allocs: 0)
+priv fn encode_container_rows_param(slots: u16) -> u8 {
+    if !block_base_container_slots_valid(slots) {
+        return 0xFFu8
+    }
+    let rows: u8 = (slots / BLOCK_BASE_CONTAINER_COLS.to_u16()).to_u8()
+    if rows == BLOCK_BASE_CONTAINER_DEFAULT_ROWS {
+        0u8
+    } else {
+        rows << BLOCK_BASE_CONTAINER_ROWS_SHIFT
+    }
+}
+
+/// Returns `true` when `base` is a double-joinable `BlockBase.Chest` or `BlockBase.SizedChest`.
 pub fn BlockBase.is_double_chest(base: BlockBase) -> bool {
     match base {
         .Chest { double } => double,
+        .SizedChest { double, .. } => double,
         _ => false,
+    }
+}
+
+/// Returns the configured single-block slot count for `Chest`, `SizedChest`, or `Barrel`, or `.None` for other bases.
+pub fn BlockBase.container_slots(base: BlockBase) -> Option<u16> {
+    match base {
+        .Chest { .. } => .Some(BLOCK_BASE_CONTAINER_DEFAULT_SLOTS),
+        .SizedChest { slots, .. } => .Some(slots),
+        .Barrel { slots } => .Some(slots),
+        _ => .None,
     }
 }
 
@@ -1158,7 +1257,15 @@ pub fn block_base_param_valid(kind: u8, param: u8, rsv_hi: u8) -> bool {
         return param == 0u8 || param == BLOCK_BASE_FALLING_DUST_COLOR_SET
     }
     if kind == BLOCK_BASE_CHEST {
-        return param == 0u8 || param == BLOCK_BASE_CHEST_DOUBLE
+        let allowed: u8 = BLOCK_BASE_CHEST_DOUBLE | BLOCK_BASE_CONTAINER_ROWS_MASK
+        if (param & (0xFFu8 ^ allowed)) != 0u8 { return false }
+        let rows: u8 = (param & BLOCK_BASE_CONTAINER_ROWS_MASK) >> BLOCK_BASE_CONTAINER_ROWS_SHIFT
+        return rows <= BLOCK_BASE_CONTAINER_MAX_ROWS
+    }
+    if kind == BLOCK_BASE_BARREL {
+        if (param & (0xFFu8 ^ BLOCK_BASE_CONTAINER_ROWS_MASK)) != 0u8 { return false }
+        let rows: u8 = (param & BLOCK_BASE_CONTAINER_ROWS_MASK) >> BLOCK_BASE_CONTAINER_ROWS_SHIFT
+        return rows <= BLOCK_BASE_CONTAINER_MAX_ROWS
     }
     if kind == BLOCK_BASE_CROP {
         return param >= BLOCK_BASE_CROP_MIN_AGE && param <= BLOCK_BASE_CROP_MAX_AGE
@@ -1265,6 +1372,22 @@ pub fn BlockBaseEntry.dust_color_rgb(entry: BlockBaseEntry) -> Option<u32> {
 /// Returns `true` when `entry` is a `BLOCK_BASE_CHEST` with `BLOCK_BASE_CHEST_DOUBLE` enabled.
 pub fn BlockBaseEntry.is_double_chest(entry: BlockBaseEntry) -> bool {
     entry.kind == BLOCK_BASE_CHEST && (entry.param & BLOCK_BASE_CHEST_DOUBLE) != 0u8
+}
+
+/// Returns the single-block slot count (`9..=252`, default `27` when encoded rows are `0`) for `BLOCK_BASE_CHEST` or `BLOCK_BASE_BARREL`, or `.None` for other kinds or out-of-range rows.
+@budget(max_heap_allocs: 0)
+pub fn BlockBaseEntry.container_slots(entry: BlockBaseEntry) -> Option<u16> {
+    if entry.kind != BLOCK_BASE_CHEST && entry.kind != BLOCK_BASE_BARREL {
+        return .None
+    }
+    let rows: u8 = (entry.param & BLOCK_BASE_CONTAINER_ROWS_MASK) >> BLOCK_BASE_CONTAINER_ROWS_SHIFT
+    if rows == 0u8 {
+        .Some(BLOCK_BASE_CONTAINER_DEFAULT_SLOTS)
+    } else if rows <= BLOCK_BASE_CONTAINER_MAX_ROWS {
+        .Some(rows.to_u16() * BLOCK_BASE_CONTAINER_COLS.to_u16())
+    } else {
+        .None
+    }
 }
 
 /// Returns the `max_age` (`1..=7`) for `BLOCK_BASE_CROP`, or `.None` for other kinds.

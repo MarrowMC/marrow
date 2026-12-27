@@ -1141,6 +1141,10 @@ public final class HostCallCodec {
     public static final int MBS1_ENCHANT_ITEMS_SET = 10;
     /** Batched S2C merged enchantment pair compatibility rules ({@code 12 B} header + {@code count * 20 B}). */
     public static final int MBS1_ENCHANT_PAIRS_SET = 11;
+    /** S2C notice preceding {@code ClientboundOpenScreenPacket(GENERIC_9x6)} for a scrollable {@code > 54}-slot container ({@code 8 B} header + {@code containerId: u16} + {@code rows: u16}). */
+    public static final int MBS1_OPEN_LARGE_MENU = 12;
+    /** Exact wire byte size of {@link #MBS1_OPEN_LARGE_MENU}. */
+    public static final int MBS1_OPEN_LARGE_MENU_BYTES = 12;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

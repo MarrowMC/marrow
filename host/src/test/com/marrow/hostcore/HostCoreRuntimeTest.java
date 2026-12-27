@@ -5565,7 +5565,15 @@ public final class HostCoreRuntimeTest {
                 && McntDefs.BLK_NO_REDSTONE_CONDUCT == (1 << 15)
                 && McntDefs.BLK_ALWAYS_WATERLOGGED == (1 << 16)
                 && McntDefs.BLK_DISPENSER_TARGET == (1 << 17), "PR 3 BLK_* bits 13..17");
-            check(McntDefs.BLOCK_BASE_MAX == 30
+            check(McntDefs.BLOCK_BASE_MAX == 31
+                && McntDefs.BLOCK_BASE_BARREL == 31
+                && !McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_BARREL)
+                && !McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_BARREL)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_BARREL, 0, 0)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_BARREL, 28 << 1, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_BARREL, 1, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_BARREL, 29 << 1, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_BARREL, 0, 1)
                 && McntDefs.BLOCK_BASE_TORCH == 29
                 && McntDefs.BLOCK_BASE_WALL_TORCH == 30
                 && !McntDefs.blockBaseUsesOf(McntDefs.BLOCK_BASE_TORCH)
@@ -5612,7 +5620,10 @@ public final class HostCoreRuntimeTest {
                 && !McntDefs.blockBaseRefsBlock(McntDefs.BLOCK_BASE_SHULKER_BOX)
                 && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CHEST, 0, 0)
                 && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CHEST, McntDefs.BLOCK_BASE_CHEST_DOUBLE, 0)
-                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CHEST, 2, 0)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CHEST, 2, 0)
+                && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CHEST, (28 << 1) | 1, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CHEST, 29 << 1, 0)
+                && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CHEST, 0x40, 0)
                 && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_CHEST, 0, 1)
                 && McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 0, 0)
                 && !McntDefs.blockBaseParamValid(McntDefs.BLOCK_BASE_SHULKER_BOX, 1, 0)

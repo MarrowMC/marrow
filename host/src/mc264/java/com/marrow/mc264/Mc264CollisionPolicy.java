@@ -189,6 +189,7 @@ public final class Mc264CollisionPolicy {
         Mc264DynamicShapes.resetRemoteClient();
         Mc264EntityCarrier.resetRemoteClient();
         Mc264BlockEntityNbt.resetRemoteClient();
+        Mc264LargeContainers.clearPendingOpens();
     }
 
     static int handleHostCall(Mc264Adapter ad, int op, byte[] in, int inLen, byte[] out, int outCap) {
@@ -1244,6 +1245,9 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_ENCHANT_PAIRS_SET -> {
                 return Mc264EnchantRules.applyRemotePairsFrame(ad, data);
+            }
+            case HostCallCodec.MBS1_OPEN_LARGE_MENU -> {
+                return Mc264LargeContainers.onClientOpenFrame(data);
             }
             default -> {
                 return false;

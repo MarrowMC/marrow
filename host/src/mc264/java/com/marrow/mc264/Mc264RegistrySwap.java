@@ -857,6 +857,7 @@ public final class Mc264RegistrySwap {
                 case McntDefs.BLOCK_BASE_FALLING -> Blocks.GRAVEL;
                 case McntDefs.BLOCK_BASE_CHEST -> Blocks.CHEST;
                 case McntDefs.BLOCK_BASE_SHULKER_BOX -> Blocks.SHULKER_BOX;
+                case McntDefs.BLOCK_BASE_BARREL -> Blocks.BARREL;
                 case McntDefs.BLOCK_BASE_BERRY_BUSH -> Blocks.SWEET_BERRY_BUSH;
                 case McntDefs.BLOCK_BASE_VINE -> Blocks.VINE;
                 case McntDefs.BLOCK_BASE_GROWING_PLANT -> Blocks.KELP;
@@ -2051,6 +2052,12 @@ public final class Mc264RegistrySwap {
                 && prev.base().isDoubleChest() != incoming.base().isDoubleChest()) {
                 return "Block '" + incoming.id() + "' changed chest double flag from "
                     + prev.base().isDoubleChest() + " to " + incoming.base().isDoubleChest();
+            }
+            if ((prev.base().kind() == McntDefs.BLOCK_BASE_CHEST
+                    || prev.base().kind() == McntDefs.BLOCK_BASE_BARREL)
+                && prev.base().containerSlots() != incoming.base().containerSlots()) {
+                return "Block '" + incoming.id() + "' changed container slot count from "
+                    + prev.base().containerSlots() + " to " + incoming.base().containerSlots();
             }
             if (prev.base().kind() == McntDefs.BLOCK_BASE_CROP
                 && (prev.base().cropMaxAge() != incoming.base().cropMaxAge()

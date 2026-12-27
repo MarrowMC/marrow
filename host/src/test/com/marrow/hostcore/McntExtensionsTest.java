@@ -1678,7 +1678,7 @@ public final class McntExtensionsTest {
     private static void testMblbFallingBlock() {
         int k = McntDefs.BLOCK_BASE_FALLING;
         int set = McntDefs.BLOCK_BASE_FALLING_DUST_COLOR_SET;
-        check(k == 19 && McntDefs.BLOCK_BASE_MAX == 30, "BLOCK_BASE_FALLING == 19, BLOCK_BASE_MAX == 30");
+        check(k == 19 && McntDefs.BLOCK_BASE_MAX == 31, "BLOCK_BASE_FALLING == 19, BLOCK_BASE_MAX == 31");
 
         McntDefs.BlockDef[] def = McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:dust", 0, k, 0, 0, 0, 0, 0), 0);
@@ -1750,8 +1750,8 @@ public final class McntExtensionsTest {
         int ck = McntDefs.BLOCK_BASE_CHEST;
         int sk = McntDefs.BLOCK_BASE_SHULKER_BOX;
         int dbl = McntDefs.BLOCK_BASE_CHEST_DOUBLE;
-        check(ck == 20 && sk == 21 && dbl == 0x01 && McntDefs.BLOCK_BASE_MAX == 30,
-            "BLOCK_BASE_CHEST == 20, BLOCK_BASE_SHULKER_BOX == 21, BLOCK_BASE_MAX == 30");
+        check(ck == 20 && sk == 21 && dbl == 0x01 && McntDefs.BLOCK_BASE_MAX == 31,
+            "BLOCK_BASE_CHEST == 20, BLOCK_BASE_SHULKER_BOX == 21, BLOCK_BASE_MAX == 31");
 
         McntDefs.BlockDef[] singleChest = McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:iron_chest", 0, ck, 0, 0, 0, 0, 0), 0);
@@ -1771,7 +1771,7 @@ public final class McntExtensionsTest {
             "non-chest param bit 0 does not leak into isDoubleChest");
 
         checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
-            buildSingleMblbMcnt("ex:bad", 0, ck, 0, 2, 0, 0, 0), 0), "chest param 2");
+            buildSingleMblbMcnt("ex:bad", 0, ck, 0, 29 << 1, 0, 0, 0), 0), "chest param rows=29");
         checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
             buildSingleMblbMcnt("ex:bad", 0, ck, 0, dbl, 1, 0, 0), 0), "chest rsvHi 1");
         checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
@@ -1820,6 +1820,85 @@ public final class McntExtensionsTest {
             "shulker added to block/shulker_boxes");
         check(!csTags.containsKey("tags/item/shulker_boxes.json"),
             "shulker omitted from item/shulker_boxes to avoid vanilla dye downgrade");
+
+        // Sized BLOCK_BASE_CHEST (20) and BLOCK_BASE_BARREL (31) (#1317).
+        int bk = McntDefs.BLOCK_BASE_BARREL;
+        check(bk == 31 && McntDefs.BLOCK_BASE_CONTAINER_ROWS_SHIFT == 1
+            && McntDefs.BLOCK_BASE_CONTAINER_ROWS_MASK == 0x3E
+            && McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS == 27
+            && McntDefs.BLOCK_BASE_CONTAINER_MAX_ROWS == 28
+            && McntDefs.BLOCK_BASE_CONTAINER_MAX_SLOTS == 252,
+            "i1317: container constants");
+        check(singleChest[0].base().containerSlots() == 27 && doubleChest[0].base().containerSlots() == 27
+            && shulker[0].base().containerSlots() == -1,
+            "i1317: default chest slots == 27 and shulker == -1");
+        check(McntDefs.encodeContainerParam(27, false) == 0
+            && McntDefs.encodeContainerParam(27, true) == dbl
+            && McntDefs.encodeContainerParam(45, false) == (5 << 1)
+            && McntDefs.encodeContainerParam(252, true) == ((28 << 1) | dbl),
+            "i1317: encodeContainerParam canonical");
+        for (int bad : new int[] { -9, 0, 1, 8, 10, 253, 256, 261 }) {
+            check(!McntDefs.isValidContainerSlots(bad), "i1317: invalid slots " + bad);
+            checkThrows(() -> McntDefs.encodeContainerParam(bad, false), "i1317: encode rejects " + bad);
+        }
+        for (int rows = 0; rows <= 28; rows++) {
+            int wantSlots = rows == 0 ? 27 : rows * 9;
+            int rp = rows << McntDefs.BLOCK_BASE_CONTAINER_ROWS_SHIFT;
+            McntDefs.BlockDef[] sc = McntDefs.decodeBlocksFromMcnt(
+                buildSingleMblbMcnt("ex:c_" + rows, 0, ck, 0, rp, 0, 0, 0), 0);
+            McntDefs.BlockDef[] dc = McntDefs.decodeBlocksFromMcnt(
+                buildSingleMblbMcnt("ex:dc_" + rows, 0, ck, 0, rp | dbl, 0, 0, 0), 0);
+            McntDefs.BlockDef[] br = McntDefs.decodeBlocksFromMcnt(
+                buildSingleMblbMcnt("ex:b_" + rows, 0, bk, 0, rp, 0, 0, 0), 0);
+            check(sc[0].base().containerSlots() == wantSlots && !sc[0].base().isDoubleChest(),
+                "i1317: single chest rows=" + rows);
+            check(dc[0].base().containerSlots() == wantSlots && dc[0].base().isDoubleChest(),
+                "i1317: double chest rows=" + rows);
+            check(br[0].base().containerSlots() == wantSlots && !br[0].base().isDoubleChest(),
+                "i1317: barrel rows=" + rows);
+        }
+        for (int badP : new int[] { 29 << 1, 30 << 1, 31 << 1, 0x40, 0x80, 0xFF }) {
+            checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+                buildSingleMblbMcnt("ex:bad", 0, ck, 0, badP, 0, 0, 0), 0), "i1317: chest bad param " + badP);
+            checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+                buildSingleMblbMcnt("ex:bad", 0, bk, 0, badP, 0, 0, 0), 0), "i1317: barrel bad param " + badP);
+        }
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("ex:bad", 0, bk, 0, 1, 0, 0, 0), 0), "i1317: barrel bit 0 rejected");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("ex:bad", 0, bk, 0, 0, 1, 0, 0), 0), "i1317: barrel rsvHi 1");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("ex:bad", 0, bk, 0, 0, 0, 1, 0), 0), "i1317: barrel of_off 1");
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("ex:bad", McntDefs.STATE_FACING_6, bk, 0, 0, 0, 0, 0), 0), "i1317: barrel stateBits");
+
+        McntDefs.BlockDef[] copperBarrel = McntDefs.decodeBlocksFromMcnt(
+            buildSingleMblbMcnt("ex:copper_barrel", 0, bk, 0, McntDefs.encodeContainerParam(45, false), 0, 0, 0), 0);
+        Map<String, String> bAssets = BlockBaseAssets.synthesizeClientAssets(copperBarrel[0], Set.of(
+            "textures/block/copper_barrel_side.png",
+            "textures/block/copper_barrel_bottom.png",
+            "textures/block/copper_barrel_top.png",
+            "textures/block/copper_barrel_top_open.png"));
+        String bbs = bAssets.get("blockstates/copper_barrel.json");
+        check(bbs != null && bbs.contains("\"facing=up,open=false\":{\"model\":\"ex:block/copper_barrel\"}")
+            && bbs.contains("\"facing=down,open=true\":{\"model\":\"ex:block/copper_barrel_open\",\"x\":180}")
+            && bbs.contains("\"facing=west,open=true\":{\"model\":\"ex:block/copper_barrel_open\",\"x\":90,\"y\":270}"),
+            "i1317: barrel 12-variant blockstate synthesized");
+        check(bAssets.get("models/block/copper_barrel.json").contains("\"parent\":\"minecraft:block/cube_bottom_top\"")
+            && bAssets.get("models/block/copper_barrel.json").contains("\"top\":\"ex:block/copper_barrel_top\"")
+            && bAssets.get("models/block/copper_barrel_open.json").contains("\"top\":\"ex:block/copper_barrel_top_open\"")
+            && bAssets.get("items/copper_barrel.json").contains("\"ex:block/copper_barrel\""),
+            "i1317: barrel closed/open/item models synthesized");
+        Map<String, String> bFallback = BlockBaseAssets.synthesizeClientAssets(
+            copperBarrel[0], Set.of("textures/block/copper_barrel.png", "models/item/copper_barrel.json"));
+        check(bFallback.get("models/block/copper_barrel_open.json").contains("\"top\":\"ex:block/copper_barrel\"")
+            && !bFallback.containsKey("items/copper_barrel.json"),
+            "i1317: barrel falls back to <path>.png and skips explicit item model");
+        Map<String, String> bTags = BlockBaseAssets.synthesizeDefaultTags(
+            List.of(copperBarrel[0]), Set.of("ex:copper_barrel"));
+        check(bTags.get("tags/block/guarded_by_piglins.json").contains("\"ex:copper_barrel\"")
+            && !bTags.containsKey("tags/block/mineable/axe.json"),
+            "i1317: barrel joins guarded_by_piglins without forcing mineable/axe");
     }
 
     private static byte[] buildMultiMblbMcnt(String[] ids, int[] kinds, int[] flags, int[] params, String[] ofs) {

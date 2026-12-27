@@ -77,6 +77,7 @@ import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -1892,6 +1893,375 @@ public final class Mc264RegistrySwapTest {
                 List.of(), null, reloadableLookup);
             check(!failDblChange.ok() && failDblChange.needsRestart(),
                 "changing BLOCK_BASE_CHEST double flag fails closed with needsRestart=true");
+
+            // 9d3b. Sized BLOCK_BASE_CHEST and BLOCK_BASE_BARREL (#1317): BlockEntityTypes,
+            //       ChestRenderer registration, 27-slot vanilla compat, 9..252 NBT/component
+            //       round-trip (including unsigned slot > 127), 504-slot double chest, comparators,
+            //       ChestMenu (<= 54) vs MarrowLargeContainerMenu (> 54), quickMoveStack conservation,
+            //       scrollbar math, vanilla-client refusal, and reload compat guards.
+            {
+                var chestBeType = Mc264LargeContainers.chestType();
+                var barrelBeType = Mc264LargeContainers.barrelType();
+                check(BuiltInRegistries.BLOCK_ENTITY_TYPE.getValue(Mc264LargeContainers.chestTypeId()) == chestBeType
+                    && BuiltInRegistries.BLOCK_ENTITY_TYPE.getValue(Mc264LargeContainers.barrelTypeId()) == barrelBeType,
+                    "i1317: marrow:chest and marrow:barrel registered in BLOCK_ENTITY_TYPE");
+                check(BuiltInClientRegistries.BLOCK_ENTITY_RENDERER.containsKey(Mc264LargeContainers.chestTypeId()),
+                    "i1317: marrow:chest renderer registered in BuiltInClientRegistries.BLOCK_ENTITY_RENDERER");
+                check(!net.minecraft.client.gui.screens.MenuScreens.selfTest(),
+                    "i1317: MenuScreens.selfTest() reports no missing screens");
+
+                McntDefs.BlockDef[] sizedDefs = new McntDefs.BlockDef[] {
+                    new McntDefs.BlockDef(0, "ext:tiny_chest", Xxh64.hash("ext:tiny_chest"), 2.5f, 2.5f, 0, 0,
+                        McntDefs.RENDER_SOLID, McntDefs.TOOL_AXE, 0, 0, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CHEST, 0, "", McntDefs.encodeContainerParam(9, true)),
+                        List.of(), McntDefs.BLOCK_SOUND_WOOD),
+                    new McntDefs.BlockDef(1, "ext:med_chest", Xxh64.hash("ext:med_chest"), 3.0f, 6.0f, 0, 0,
+                        McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 1, McntDefs.BLK_REQUIRES_TOOL, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CHEST, 0, "", McntDefs.encodeContainerParam(36, true)),
+                        List.of(), McntDefs.BLOCK_SOUND_METAL),
+                    new McntDefs.BlockDef(2, "ext:copper_chest", Xxh64.hash("ext:copper_chest"), 3.0f, 6.0f, 0, 0,
+                        McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 1, McntDefs.BLK_REQUIRES_TOOL, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CHEST, 0, "", McntDefs.encodeContainerParam(45, false)),
+                        List.of(), McntDefs.BLOCK_SOUND_METAL),
+                    new McntDefs.BlockDef(3, "ext:max_chest", Xxh64.hash("ext:max_chest"), 5.0f, 1200.0f, 0, 0,
+                        McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 3, McntDefs.BLK_REQUIRES_TOOL, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CHEST, 0, "", McntDefs.encodeContainerParam(252, true)),
+                        List.of(), McntDefs.BLOCK_SOUND_METAL),
+                    new McntDefs.BlockDef(4, "ext:oak_barrel", Xxh64.hash("ext:oak_barrel"), 2.5f, 2.5f, 0, 0,
+                        McntDefs.RENDER_SOLID, McntDefs.TOOL_AXE, 0, McntDefs.BLK_OPAQUE, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BARREL, 0, "", 0),
+                        List.of(), McntDefs.BLOCK_SOUND_WOOD),
+                    new McntDefs.BlockDef(5, "ext:copper_barrel", Xxh64.hash("ext:copper_barrel"), 3.0f, 6.0f, 0, 0,
+                        McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 1, McntDefs.BLK_OPAQUE | McntDefs.BLK_REQUIRES_TOOL, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BARREL, 0, "", McntDefs.encodeContainerParam(45, false)),
+                        List.of(), McntDefs.BLOCK_SOUND_METAL),
+                    new McntDefs.BlockDef(6, "ext:netherite_barrel", Xxh64.hash("ext:netherite_barrel"), 5.0f, 1200.0f, 0, 0,
+                        McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 3, McntDefs.BLK_OPAQUE | McntDefs.BLK_REQUIRES_TOOL, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BARREL, 0, "", McntDefs.encodeContainerParam(108, false)),
+                        List.of(), McntDefs.BLOCK_SOUND_METAL),
+                    new McntDefs.BlockDef(7, "ext:max_barrel", Xxh64.hash("ext:max_barrel"), 5.0f, 1200.0f, 0, 0,
+                        McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 3, McntDefs.BLK_OPAQUE | McntDefs.BLK_REQUIRES_TOOL, 0, 0, 0,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BARREL, 0, "", McntDefs.encodeContainerParam(252, false)),
+                        List.of(), McntDefs.BLOCK_SOUND_METAL),
+                };
+                Mc264RegistrySwap.AppendResult sizedRes = Mc264ClientRegistrySwap.appendContent(
+                    adapter,
+                    new Mc264RegistrySwap.SlotContent(sizedDefs, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(sizedRes.ok(), "i1317: sized chests and barrels append cleanly: " + sizedRes.reason());
+
+                var tinyChest = (MarrowBlockBases.MarrowChestBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:tiny_chest"));
+                var medChest = (MarrowBlockBases.MarrowChestBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:med_chest"));
+                var copperChest = (MarrowBlockBases.MarrowChestBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:copper_chest"));
+                var maxChest = (MarrowBlockBases.MarrowChestBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:max_chest"));
+                var oakBarrel = (MarrowBlockBases.MarrowBarrelBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:oak_barrel"));
+                var copperBarrel = (MarrowBlockBases.MarrowBarrelBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:copper_barrel"));
+                var nethBarrel = (MarrowBlockBases.MarrowBarrelBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:netherite_barrel"));
+                var maxBarrel = (MarrowBlockBases.MarrowBarrelBlock) BuiltInRegistries.BLOCK.getValue(Identifier.parse("ext:max_barrel"));
+
+                check(oakBarrel.getStateDefinition().getPossibleStates().size() == 12
+                    && maxBarrel.getStateDefinition().getPossibleStates().size() == 12
+                    && !oakBarrel.defaultBlockState().getValue(net.minecraft.world.level.block.BarrelBlock.OPEN),
+                    "i1317: MarrowBarrelBlock has 12 states (6 facing x 2 open), default open=false");
+                check(tinyChest.chestCanConnectTo(tinyChest.defaultBlockState())
+                    && !tinyChest.chestCanConnectTo(medChest.defaultBlockState())
+                    && !tinyChest.chestCanConnectTo(spruceChest.defaultBlockState())
+                    && !tinyChest.chestCanConnectTo(Blocks.CHEST.defaultBlockState())
+                    && !copperChest.chestCanConnectTo(copperChest.defaultBlockState()),
+                    "i1317: sized chests only join with the exact same Block when double=true");
+
+                // BlockEntityType.isValid partitioning: 27 -> vanilla, != 27 -> marrow:*.
+                var vChestType = net.minecraft.world.level.block.entity.BlockEntityTypes.CHEST;
+                var vBarrelType = net.minecraft.world.level.block.entity.BlockEntityTypes.BARREL;
+                check(vChestType.isValid(ironChest.defaultBlockState())
+                    && !chestBeType.isValid(ironChest.defaultBlockState())
+                    && !vChestType.isValid(copperChest.defaultBlockState())
+                    && chestBeType.isValid(copperChest.defaultBlockState())
+                    && chestBeType.isValid(maxChest.defaultBlockState())
+                    && !chestBeType.isValid(Blocks.CHEST.defaultBlockState()),
+                    "i1317: CHEST vs marrow:chest isValid partitioned by slots == 27");
+                check(vBarrelType.isValid(oakBarrel.defaultBlockState())
+                    && !barrelBeType.isValid(oakBarrel.defaultBlockState())
+                    && !vBarrelType.isValid(copperBarrel.defaultBlockState())
+                    && barrelBeType.isValid(copperBarrel.defaultBlockState())
+                    && barrelBeType.isValid(maxBarrel.defaultBlockState())
+                    && !barrelBeType.isValid(Blocks.BARREL.defaultBlockState()),
+                    "i1317: BARREL vs marrow:barrel isValid partitioned by slots == 27");
+
+                BlockPos p0 = new BlockPos(10, 64, 10);
+                var ironBe = ironChest.newBlockEntity(p0, ironChest.defaultBlockState());
+                var oakBBe = oakBarrel.newBlockEntity(p0, oakBarrel.defaultBlockState());
+                var maxCBe1 = (Mc264LargeContainers.MarrowChestBlockEntity) maxChest.newBlockEntity(p0, maxChest.defaultBlockState());
+                var maxCBe2 = (Mc264LargeContainers.MarrowChestBlockEntity) maxChest.newBlockEntity(p0.east(), maxChest.defaultBlockState());
+                var maxBBe = (Mc264LargeContainers.MarrowBarrelBlockEntity) maxBarrel.newBlockEntity(p0, maxBarrel.defaultBlockState());
+                check(ironBe.getClass() == net.minecraft.world.level.block.entity.ChestBlockEntity.class
+                    && oakBBe.getClass() == net.minecraft.world.level.block.entity.BarrelBlockEntity.class,
+                    "i1317: 27-slot chest and barrel keep exact vanilla BlockEntity classes");
+                check(maxCBe1.getContainerSize() == 252 && maxBBe.getContainerSize() == 252
+                    && Mc264BlockExtras.supportsBlockLid(maxCBe1),
+                    "i1317: 252-slot chest/barrel BE sizes and lid support");
+                long vPolicy = adapter.classifyPortSlot(
+                    (net.minecraft.world.Container) ironBe, 0, net.minecraft.core.Direction.UP);
+                check(adapter.classifyPortSlot(maxCBe1, 251, net.minecraft.core.Direction.UP) == vPolicy
+                    && adapter.classifyPortSlot(maxBBe, 251, net.minecraft.core.Direction.DOWN) == vPolicy,
+                    "i1317: classifyPortSlot treats MarrowChest/BarrelBlockEntity as unfiltered PORT_DIR_BOTH");
+
+                // NBT saveWithFullMetadata + BlockEntity.loadStatic round-trip (slots 0, 27, 127, 128, 251).
+                int[] probeSlots = { 0, 27, 127, 128, 251 };
+                for (int i = 0; i < probeSlots.length; i++) {
+                    maxCBe1.setItem(probeSlots[i], new ItemStack(Items.DIAMOND, i + 1));
+                    maxBBe.setItem(probeSlots[i], new ItemStack(Items.EMERALD, i + 1));
+                }
+                var cNbt = maxCBe1.saveWithFullMetadata(reloadableLookup);
+                var bNbt = maxBBe.saveWithFullMetadata(reloadableLookup);
+                check("marrow:chest".equals(cNbt.getStringOr("id", ""))
+                    && "marrow:barrel".equals(bNbt.getStringOr("id", "")),
+                    "i1317: saved NBT carries marrow:chest and marrow:barrel IDs");
+                var cLoaded = (Mc264LargeContainers.MarrowChestBlockEntity)
+                    net.minecraft.world.level.block.entity.BlockEntity.loadStatic(
+                        p0, maxChest.defaultBlockState(), cNbt, reloadableLookup);
+                var bLoaded = (Mc264LargeContainers.MarrowBarrelBlockEntity)
+                    net.minecraft.world.level.block.entity.BlockEntity.loadStatic(
+                        p0, maxBarrel.defaultBlockState(), bNbt, reloadableLookup);
+                check(cLoaded != null && cLoaded.getContainerSize() == 252
+                    && bLoaded != null && bLoaded.getContainerSize() == 252,
+                    "i1317: BlockEntity.loadStatic restores 252-slot chest and barrel");
+                for (int i = 0; i < probeSlots.length; i++) {
+                    ItemStack cs = cLoaded.getItem(probeSlots[i]);
+                    ItemStack bs = bLoaded.getItem(probeSlots[i]);
+                    check(cs.is(Items.DIAMOND) && cs.getCount() == i + 1
+                        && bs.is(Items.EMERALD) && bs.getCount() == i + 1,
+                        "i1317: slot " + probeSlots[i] + " survives NBT round-trip");
+                }
+
+                // DataComponents.CONTAINER + CUSTOM_NAME copy (ItemContainerContents up to 252 <= 256).
+                var bComps = maxBBe.collectComponents();
+                var bCopy = (Mc264LargeContainers.MarrowBarrelBlockEntity) maxBarrel.newBlockEntity(p0, maxBarrel.defaultBlockState());
+                bCopy.applyComponents(bComps, net.minecraft.core.component.DataComponentPatch.EMPTY);
+                check(bCopy.getItem(251).is(Items.EMERALD) && bCopy.getItem(251).getCount() == 5,
+                    "i1317: DataComponents.CONTAINER copies slot 251 cleanly");
+
+                // Double chest CompoundContainer (252 + 252 = 504), independent half saves.
+                maxCBe2.setItem(0, new ItemStack(Items.GOLD_INGOT, 7));
+                maxCBe2.setItem(251, new ItemStack(Items.NETHERITE_INGOT, 3));
+                var dbl504 = new net.minecraft.world.CompoundContainer(maxCBe1, maxCBe2);
+                check(dbl504.getContainerSize() == 504
+                    && dbl504.getItem(251).is(Items.DIAMOND)
+                    && dbl504.getItem(252).is(Items.GOLD_INGOT)
+                    && dbl504.getItem(503).is(Items.NETHERITE_INGOT),
+                    "i1317: 252+252 double chest CompoundContainer addresses 0..503");
+
+                // Comparator signal on 252-slot barrel (empty=0, 1 item=1, full=15).
+                var compBe = (Mc264LargeContainers.MarrowBarrelBlockEntity) maxBarrel.newBlockEntity(p0, maxBarrel.defaultBlockState());
+                check(net.minecraft.world.inventory.AbstractContainerMenu.getRedstoneSignalFromContainer(compBe) == 0,
+                    "i1317: empty 252-slot barrel comparator == 0");
+                compBe.setItem(251, new ItemStack(Items.STONE, 1));
+                check(net.minecraft.world.inventory.AbstractContainerMenu.getRedstoneSignalFromContainer(compBe) == 1,
+                    "i1317: 1-item 252-slot barrel comparator == 1");
+                for (int i = 0; i < 252; i++) {
+                    compBe.setItem(i, new ItemStack(Items.STONE, 64));
+                }
+                check(net.minecraft.world.inventory.AbstractContainerMenu.getRedstoneSignalFromContainer(compBe) == 15,
+                    "i1317: full 252-slot barrel comparator == 15");
+
+                // Menu routing: 1..6 rows -> vanilla ChestMenu; 7..56 rows -> MarrowLargeContainerMenu.
+                var inv = new net.minecraft.world.entity.player.Inventory(
+                    null, new net.minecraft.world.entity.EntityEquipment());
+                var expectedVanilla = new net.minecraft.world.inventory.MenuType<?>[] {
+                    net.minecraft.world.inventory.MenuType.GENERIC_9x1,
+                    net.minecraft.world.inventory.MenuType.GENERIC_9x2,
+                    net.minecraft.world.inventory.MenuType.GENERIC_9x3,
+                    net.minecraft.world.inventory.MenuType.GENERIC_9x4,
+                    net.minecraft.world.inventory.MenuType.GENERIC_9x5,
+                    net.minecraft.world.inventory.MenuType.GENERIC_9x6,
+                };
+                for (int rows = 1; rows <= 6; rows++) {
+                    var m = Mc264LargeContainers.createContainerMenu(
+                        rows, inv, new net.minecraft.world.SimpleContainer(rows * 9));
+                    check(m instanceof net.minecraft.world.inventory.ChestMenu cm
+                        && cm.getType() == expectedVanilla[rows - 1]
+                        && cm.getRowCount() == rows,
+                        "i1317: " + (rows * 9) + " slots uses vanilla GENERIC_9x" + rows);
+                }
+                var tiny1 = (Mc264LargeContainers.MarrowChestBlockEntity) tinyChest.newBlockEntity(p0, tinyChest.defaultBlockState());
+                var tiny2 = (Mc264LargeContainers.MarrowChestBlockEntity) tinyChest.newBlockEntity(p0.east(), tinyChest.defaultBlockState());
+                var tinyDblMenu = Mc264LargeContainers.createContainerMenu(
+                    11, inv, new net.minecraft.world.CompoundContainer(tiny1, tiny2));
+                check(tinyDblMenu instanceof net.minecraft.world.inventory.ChestMenu
+                    && tinyDblMenu.getType() == net.minecraft.world.inventory.MenuType.GENERIC_9x2,
+                    "i1317: 9+9 double chest uses vanilla GENERIC_9x2");
+
+                for (int rows : new int[] { 7, 8, 12, 28, 56 }) {
+                    var m = Mc264LargeContainers.createContainerMenu(
+                        20, inv, new net.minecraft.world.SimpleContainer(rows * 9));
+                    check(m instanceof Mc264LargeContainers.MarrowLargeContainerMenu lm
+                        && lm.getType() == net.minecraft.world.inventory.MenuType.GENERIC_9x6
+                        && lm.getRowCount() == rows
+                        && lm.getContainerSlotCount() == rows * 9
+                        && lm.getMaxScrollRow() == rows - 6
+                        && lm.slots.size() == rows * 9 + 36
+                        && lm.slots.get(rows * 9).y == 139
+                        && lm.slots.get(rows * 9 + 27).y == 197,
+                        "i1317: " + (rows * 9) + " slots uses MarrowLargeContainerMenu with 6-row player layout");
+                }
+                check(Mc264LargeContainers.createContainerMenu(1, inv, new net.minecraft.world.SimpleContainer(0)) == null
+                    && Mc264LargeContainers.createContainerMenu(1, inv, new net.minecraft.world.SimpleContainer(10)) == null
+                    && Mc264LargeContainers.createContainerMenu(1, inv, new net.minecraft.world.SimpleContainer(513)) == null,
+                    "i1317: invalid container sizes return null menu");
+
+                // quickMoveStack across off-screen rows (108-slot barrel) with strict item conservation.
+                var nethBe = (Mc264LargeContainers.MarrowBarrelBlockEntity) nethBarrel.newBlockEntity(p0, nethBarrel.defaultBlockState());
+                for (int i = 0; i < 54; i++) {
+                    nethBe.setItem(i, new ItemStack(Items.STONE, 64));
+                }
+                nethBe.setItem(100, new ItemStack(Items.DIAMOND, 40));
+                var lm108 = new Mc264LargeContainers.MarrowLargeContainerMenu(30, inv, nethBe, 12);
+                lm108.getSlot(108).set(new ItemStack(Items.DIAMOND, 50));
+                ItemStack movedIn = lm108.quickMoveStack(null, 108);
+                check(!movedIn.isEmpty()
+                    && lm108.getSlot(108).getItem().isEmpty()
+                    && nethBe.getItem(100).getCount() == 64
+                    && nethBe.getItem(54).is(Items.DIAMOND) && nethBe.getItem(54).getCount() == 26,
+                    "i1317: quickMoveStack merges into off-screen slot 100 and spills to slot 54 (zero dupe)");
+                ItemStack movedOut = lm108.quickMoveStack(null, 100);
+                check(!movedOut.isEmpty()
+                    && nethBe.getItem(100).isEmpty()
+                    && lm108.getSlot(108 + 35).getItem().is(Items.DIAMOND)
+                    && lm108.getSlot(108 + 35).getItem().getCount() == 64,
+                    "i1317: quickMoveStack pulls off-screen slot 100 back to hotbar (zero dupe)");
+                for (int i = 0; i < 108; i++) {
+                    nethBe.setItem(i, new ItemStack(Items.STONE, 64));
+                }
+                check(lm108.quickMoveStack(null, 108 + 35).isEmpty()
+                    && lm108.getSlot(108 + 35).getItem().getCount() == 64,
+                    "i1317: quickMoveStack into full 108-slot container leaves stack intact");
+
+                // Scrollbar math & tryOpen pending-open consumption.
+                check(MarrowLargeContainerScreen.thumbOffsetY(0, 6) == 0
+                    && MarrowLargeContainerScreen.thumbOffsetY(6, 6) == 91
+                    && MarrowLargeContainerScreen.thumbOffsetY(3, 6) == 46
+                    && MarrowLargeContainerScreen.thumbOffsetY(50, 50) == 91
+                    && MarrowLargeContainerScreen.thumbOffsetY(0, 0) == 0,
+                    "i1317: scrollbar thumbOffsetY bounds");
+                check(MarrowLargeContainerScreen.rowForMouseY(0.0, 18, 50) == 0
+                    && MarrowLargeContainerScreen.rowForMouseY(18.0 + 7.5, 18, 50) == 0
+                    && MarrowLargeContainerScreen.rowForMouseY(18.0 + 7.5 + 91.0, 18, 50) == 50
+                    && MarrowLargeContainerScreen.rowForMouseY(500.0, 18, 50) == 50
+                    && MarrowLargeContainerScreen.scrollDeltaForWheel(1.0) == -1
+                    && MarrowLargeContainerScreen.scrollDeltaForWheel(-1.0) == 1
+                    && MarrowLargeContainerScreen.scrollDeltaForWheel(0.0) == 0
+                    && MarrowLargeContainerScreen.scrollDeltaForWheel(Double.NaN) == 0,
+                    "i1317: scrollbar rowForMouseY and scrollDeltaForWheel");
+                Mc264LargeContainers.recordPendingOpen(42, 12);
+                check(!MarrowLargeContainerScreen.tryOpen(
+                        net.minecraft.world.inventory.MenuType.GENERIC_9x3, null, 42,
+                        net.minecraft.network.chat.Component.literal("x"))
+                    && Mc264LargeContainers.consumePendingOpen(42) == 0,
+                    "i1317: tryOpen consumes stale pending open even on mismatched MenuType");
+                check(!Mc264Adapter.isConfirmedMarrowScreenClient(null)
+                    && Mc264LargeContainers.checkClientCanOpen(null, 54),
+                    "i1317: null player is not a confirmed Marrow screen client; <= 54 always allowed");
+
+                // Unconfirmed (vanilla) ServerPlayer refused for > 54 slots (including post-join grace window),
+                // and allowed once onScreenClient confirms Marrow support.
+                var uf = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+                uf.setAccessible(true);
+                Object unsafe = uf.get(null);
+                var alloc = unsafe.getClass().getMethod("allocateInstance", Class.class);
+                var fakeSp = (net.minecraft.server.level.ServerPlayer) alloc.invoke(
+                    unsafe, net.minecraft.server.level.ServerPlayer.class);
+                var uuidField = net.minecraft.world.entity.Entity.class.getDeclaredField("uuid");
+                uuidField.setAccessible(true);
+                uuidField.set(fakeSp, java.util.UUID.randomUUID());
+                fakeSp.setId(9001);
+                var gm = (net.minecraft.server.level.ServerPlayerGameMode) alloc.invoke(
+                    unsafe, net.minecraft.server.level.ServerPlayerGameMode.class);
+                var gmTypeField = net.minecraft.server.level.ServerPlayerGameMode.class.getDeclaredField("gameModeForPlayer");
+                gmTypeField.setAccessible(true);
+                gmTypeField.set(gm, net.minecraft.world.level.GameType.SURVIVAL);
+                var gmField = net.minecraft.server.level.ServerPlayer.class.getDeclaredField("gameMode");
+                gmField.setAccessible(true);
+                gmField.set(fakeSp, gm);
+                var spEq = new net.minecraft.world.entity.EntityEquipment();
+                var eqField = net.minecraft.world.entity.LivingEntity.class.getDeclaredField("equipment");
+                eqField.setAccessible(true);
+                eqField.set(fakeSp, spEq);
+                var poField = Mc264Adapter.class.getDeclaredField("playerOps");
+                poField.setAccessible(true);
+                Mc264PlayerOps po = (Mc264PlayerOps) poField.get(adapter);
+                po.onPlayerJoin(fakeSp);
+                check(!po.isConfirmedScreenClient(fakeSp)
+                    && !Mc264LargeContainers.checkClientCanOpen(fakeSp, 108)
+                    && Mc264LargeContainers.checkClientCanOpen(fakeSp, 54),
+                    "i1317: unconfirmed/vanilla ServerPlayer refused for > 54 slots even during grace window");
+                var spInv = new net.minecraft.world.entity.player.Inventory(fakeSp, spEq);
+                check(nethBe.createMenu(50, spInv, fakeSp) == null
+                    && Mc264LargeContainers.consumePendingOpen(50) == 0,
+                    "i1317: MarrowBarrelBlockEntity.createMenu returns null for vanilla client on 108 slots");
+                var med1 = (Mc264LargeContainers.MarrowChestBlockEntity) medChest.newBlockEntity(p0, medChest.defaultBlockState());
+                var med2 = (Mc264LargeContainers.MarrowChestBlockEntity) medChest.newBlockEntity(p0.east(), medChest.defaultBlockState());
+                var medDblProv = Mc264LargeContainers.chestMenuProviderCombiner().acceptDouble(med1, med2).orElseThrow();
+                check(medDblProv.createMenu(51, spInv, fakeSp) == null,
+                    "i1317: 36+36=72 double chest refuses vanilla client");
+                po.onScreenClient(fakeSp);
+                check(po.isConfirmedScreenClient(fakeSp)
+                    && Mc264LargeContainers.checkClientCanOpen(fakeSp, 108),
+                    "i1317: confirmed Marrow client allowed for > 54 slots");
+                var medDblMenu = medDblProv.createMenu(52, spInv, fakeSp);
+                check(medDblMenu instanceof Mc264LargeContainers.MarrowLargeContainerMenu lm72
+                    && lm72.getContainerSlotCount() == 72,
+                    "i1317: 36+36=72 double chest opens MarrowLargeContainerMenu for confirmed client");
+                fakeSp.containerMenu = medDblMenu;
+                check(Mc264LargeContainers.isMenuViewingContainer(fakeSp, med1)
+                    && Mc264LargeContainers.isMenuViewingContainer(fakeSp, med2)
+                    && !Mc264LargeContainers.isMenuViewingContainer(fakeSp, nethBe),
+                    "i1317: isMenuViewingContainer matches both halves of CompoundContainer");
+                po.onPlayerLeave(fakeSp);
+                check(!po.isConfirmedScreenClient(fakeSp), "i1317: onPlayerLeave clears confirmed screen peer");
+
+                // Reload compat guards: changing slot count requires restart; 0 vs rows=3 (both 27) matches.
+                McntDefs.BlockDef chest27to54 = new McntDefs.BlockDef(
+                    0, "ext:iron_chest", Xxh64.hash("ext:iron_chest"), 3.0f, 6.0f, 0, 0,
+                    McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 1, McntDefs.BLK_REQUIRES_TOOL, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_CHEST, 0, "", McntDefs.encodeContainerParam(54, false)),
+                    List.of(), McntDefs.BLOCK_SOUND_METAL);
+                var failChestSlots = Mc264ClientRegistrySwap.appendContent(
+                    adapter, new Mc264RegistrySwap.SlotContent(new McntDefs.BlockDef[] { chest27to54 }, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(!failChestSlots.ok() && failChestSlots.needsRestart(),
+                    "i1317: changing chest slot count fails closed with needsRestart=true");
+
+                McntDefs.BlockDef barrel45to54 = new McntDefs.BlockDef(
+                    0, "ext:copper_barrel", Xxh64.hash("ext:copper_barrel"), 3.0f, 6.0f, 0, 0,
+                    McntDefs.RENDER_SOLID, McntDefs.TOOL_PICKAXE, 1, McntDefs.BLK_OPAQUE | McntDefs.BLK_REQUIRES_TOOL, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BARREL, 0, "", McntDefs.encodeContainerParam(54, false)),
+                    List.of(), McntDefs.BLOCK_SOUND_METAL);
+                var failBarrelSlots = Mc264ClientRegistrySwap.appendContent(
+                    adapter, new Mc264RegistrySwap.SlotContent(new McntDefs.BlockDef[] { barrel45to54 }, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(!failBarrelSlots.ok() && failBarrelSlots.needsRestart(),
+                    "i1317: changing barrel slot count fails closed with needsRestart=true");
+
+                McntDefs.BlockDef barrel27Explicit = new McntDefs.BlockDef(
+                    0, "ext:oak_barrel", Xxh64.hash("ext:oak_barrel"), 2.5f, 2.5f, 0, 0,
+                    McntDefs.RENDER_SOLID, McntDefs.TOOL_AXE, 0, McntDefs.BLK_OPAQUE, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BARREL, 0, "", 3 << McntDefs.BLOCK_BASE_CONTAINER_ROWS_SHIFT),
+                    List.of(), McntDefs.BLOCK_SOUND_WOOD);
+                var okBarrel27 = Mc264ClientRegistrySwap.appendContent(
+                    adapter, new Mc264RegistrySwap.SlotContent(new McntDefs.BlockDef[] { barrel27Explicit }, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(okBarrel27.ok(), "i1317: explicit rows=3 matches default 27-slot barrel: " + okBarrel27.reason());
+
+                McntDefs.BlockDef badBarrel = new McntDefs.BlockDef(
+                    0, "ext:bad_barrel", Xxh64.hash("ext:bad_barrel"), 2.5f, 2.5f, 0, 0,
+                    McntDefs.RENDER_SOLID, McntDefs.TOOL_AXE, 0, McntDefs.BLK_OPAQUE, 0, 0, 0,
+                    new McntDefs.BlockBase(McntDefs.BLOCK_BASE_BARREL, 0, "", 1),
+                    List.of(), McntDefs.BLOCK_SOUND_WOOD);
+                var failBadBarrel = Mc264ClientRegistrySwap.appendContent(
+                    adapter, new Mc264RegistrySwap.SlotContent(new McntDefs.BlockDef[] { badBarrel }, null, null, null, null, null, false),
+                    List.of(), null, reloadableLookup);
+                check(!failBadBarrel.ok(), "i1317: invalid barrel param=1 rejected before mutation");
+            }
 
             // 9d4. MBLB plant block bases (#1230): crop (max_age 3/6/7), berry bush, vine,
             //      growing plant head+body (up/down/water, both orders), double plant, leaves,

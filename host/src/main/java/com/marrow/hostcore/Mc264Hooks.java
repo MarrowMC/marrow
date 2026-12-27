@@ -120,6 +120,7 @@ public final class Mc264Hooks {
     public static final String PICKUP_ANVIL = "com/marrow/mc264/Mc264PickupAnvil";
     public static final String SKULLS_CLIENT = "com/marrow/mc264/Mc264SkullsClient";
     public static final String CHESTS_CLIENT = "com/marrow/mc264/Mc264ChestsClient";
+    public static final String LARGE_CONTAINER_SCREEN = "com/marrow/mc264/MarrowLargeContainerScreen";
     public static final String BLOCK_ENTITY_RENDER_STATE_ACCESS = "com/marrow/mc264/BlockEntityRenderStateAccess";
     public static final String BLOCK_OPS = "com/marrow/mc264/Mc264BlockOps";
     public static final String BLOCK_OPS_CLIENT = "com/marrow/mc264/Mc264BlockOpsClient";
@@ -463,6 +464,9 @@ public final class Mc264Hooks {
         "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/BlockPos;)Z";
     public static final String CLS_DEFAULT_ATTRIBUTES = "net/minecraft/world/entity/ai/attributes/DefaultAttributes";
     public static final String CLS_ENTITY_RENDERERS = "net/minecraft/client/renderer/entity/EntityRenderers";
+    public static final String CLS_BLOCK_ENTITY_RENDERERS =
+        "net/minecraft/client/renderer/blockentity/BlockEntityRenderers";
+    public static final String CLS_MENU_SCREENS = "net/minecraft/client/gui/screens/MenuScreens";
     public static final String CLS_PARTICLE_RESOURCES = "net/minecraft/client/particle/ParticleResources";
     public static final String CLS_ITEM = "net/minecraft/world/item/Item";
     public static final String CLS_CRAFTING_RECIPE = "net/minecraft/world/item/crafting/CraftingRecipe";
@@ -4293,6 +4297,22 @@ public final class Mc264Hooks {
                 ADAPTER, "onRegisterEntityRenderers",
                 "(Lnet/minecraft/core/WritableRegistry;)V",
                 Arg.aload(0))
+        )),
+        Map.entry(CLS_BLOCK_ENTITY_RENDERERS, List.of(
+            Hook.tail(
+                "bootstrap",
+                "(Lnet/minecraft/core/WritableRegistry;)V",
+                CHESTS_CLIENT, "onRegisterBlockEntityRenderers",
+                "(Lnet/minecraft/core/WritableRegistry;)V",
+                Arg.aload(0))
+        )),
+        Map.entry(CLS_MENU_SCREENS, List.of(
+            Hook.headVeto(
+                "create",
+                "(Lnet/minecraft/world/inventory/MenuType;Lnet/minecraft/client/Minecraft;ILnet/minecraft/network/chat/Component;)V",
+                LARGE_CONTAINER_SCREEN, "tryOpen",
+                "(Lnet/minecraft/world/inventory/MenuType;Lnet/minecraft/client/Minecraft;ILnet/minecraft/network/chat/Component;)Z",
+                Arg.aload(0), Arg.aload(1), Arg.iload(2), Arg.aload(3))
         )),
         Map.entry(CLS_PARTICLE_RESOURCES, List.of(
             Hook.tail(

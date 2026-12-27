@@ -134,12 +134,20 @@ public final class MarrowBlockBases {
         void markDynamicAnalogOutput();
     }
 
-    /** Marker implemented by Marrow chests for {@code BlockEntityTypes.CHEST.isValid} and {@code Mc264ChestsClient}. */
+    /** Marker implemented by Marrow chests for {@code BlockEntityType.isValid} and {@code Mc264ChestsClient}. */
     public interface MarrowChestRef extends MarrowContainerBaseRef {
         /** Block identifier resolved through {@code Sheets.CHEST_MAPPER} ({@code entity/chest/<path>[_left|_right]}). */
         net.minecraft.resources.Identifier chestTextureId();
         /** Returns {@code true} when this chest joins into a double chest with the exact same {@link Block}. */
         boolean allowsDouble();
+        /** Returns the single-chest slot count ({@code 9..252}, multiple of {@code 9}, default {@code 27}). */
+        int containerSlots();
+    }
+
+    /** Marker implemented by Marrow barrels for {@code BlockEntityType.isValid}. */
+    public interface MarrowBarrelRef extends MarrowContainerBaseRef {
+        /** Returns the barrel slot count ({@code 9..252}, multiple of {@code 9}, default {@code 27}). */
+        int containerSlots();
     }
 
     /** Marker implemented by Marrow shulker boxes for {@code BlockEntityTypes.SHULKER_BOX.isValid} and {@code Mc264ChestsClient}. */
@@ -667,14 +675,32 @@ public final class MarrowBlockBases {
             }
             case McntDefs.BLOCK_BASE_FALLING ->
                 new MarrowFallingBlock(defId, bd.base().dustColorRgb(), props, runtime);
-            case McntDefs.BLOCK_BASE_CHEST ->
-                new MarrowChestBlock(
+            case McntDefs.BLOCK_BASE_CHEST -> {
+                if (!McntDefs.blockBaseParamValid(kind, bd.base().param(), 0)) {
+                    throw new IllegalArgumentException(
+                        "Chest block '" + bd.id() + "' has invalid param " + bd.base().param());
+                }
+                yield new MarrowChestBlock(
                     defId,
                     net.minecraft.resources.Identifier.parse(bd.id()),
                     bd.base().isDoubleChest(),
+                    bd.base().containerSlots(),
                     (bd.flags() & McntDefs.BLK_HAS_COMPARATOR) != 0,
                     props,
                     runtime);
+            }
+            case McntDefs.BLOCK_BASE_BARREL -> {
+                if (!McntDefs.blockBaseParamValid(kind, bd.base().param(), 0)) {
+                    throw new IllegalArgumentException(
+                        "Barrel block '" + bd.id() + "' has invalid param " + bd.base().param());
+                }
+                yield new MarrowBarrelBlock(
+                    defId,
+                    bd.base().containerSlots(),
+                    (bd.flags() & McntDefs.BLK_HAS_COMPARATOR) != 0,
+                    props,
+                    runtime);
+            }
             case McntDefs.BLOCK_BASE_SHULKER_BOX ->
                 new MarrowShulkerBoxBlock(
                     defId,
@@ -987,6 +1013,7 @@ public final class MarrowBlockBases {
         private final int defId;
         private final net.minecraft.resources.Identifier textureId;
         private final boolean allowDouble;
+        private final int slots;
         private final HostCoreRuntime runtime;
         private volatile boolean dynamicAnalogOutput;
         private volatile long blockHash;
@@ -1001,15 +1028,34 @@ public final class MarrowBlockBases {
             BlockBehaviour.Properties props,
             HostCoreRuntime runtime
         ) {
+            this(defId, textureId, allowDouble, McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS,
+                hasComparator, props, runtime);
+        }
+
+        MarrowChestBlock(
+            int defId,
+            net.minecraft.resources.Identifier textureId,
+            boolean allowDouble,
+            int slots,
+            boolean hasComparator,
+            BlockBehaviour.Properties props,
+            HostCoreRuntime runtime
+        ) {
             super(
-                () -> net.minecraft.world.level.block.entity.BlockEntityTypes.CHEST,
+                slots == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS
+                    ? () -> net.minecraft.world.level.block.entity.BlockEntityTypes.CHEST
+                    : Mc264LargeContainers::chestType,
                 net.minecraft.sounds.SoundEvents.CHEST_OPEN,
                 net.minecraft.sounds.SoundEvents.CHEST_CLOSE,
                 props
             );
+            if (!McntDefs.isValidContainerSlots(slots)) {
+                throw new IllegalArgumentException("Invalid chest slot count: " + slots);
+            }
             this.defId = defId;
             this.textureId = textureId;
             this.allowDouble = allowDouble;
+            this.slots = slots;
             this.dynamicAnalogOutput = hasComparator;
             this.runtime = runtime;
         }
@@ -1018,6 +1064,22 @@ public final class MarrowBlockBases {
         @Override public int wireDefId() { return defId + 1; }
         @Override public net.minecraft.resources.Identifier chestTextureId() { return textureId; }
         @Override public boolean allowsDouble() { return allowDouble; }
+        @Override public int containerSlots() { return slots; }
+
+        @Override public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+            return slots == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS
+                ? new net.minecraft.world.level.block.entity.ChestBlockEntity(pos, state)
+                : new Mc264LargeContainers.MarrowChestBlockEntity(pos, state);
+        }
+
+        @Override protected net.minecraft.world.MenuProvider getMenuProvider(BlockState state, Level level, BlockPos pos) {
+            if (slots == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS) {
+                return super.getMenuProvider(state, level, pos);
+            }
+            return combine(state, level, pos, false)
+                .apply(Mc264LargeContainers.chestMenuProviderCombiner())
+                .orElse(null);
+        }
         @Override public boolean hasDynamicAnalogOutput() { return dynamicAnalogOutput; }
         @Override public void markDynamicAnalogOutput() { this.dynamicAnalogOutput = true; }
 
@@ -1096,6 +1158,144 @@ public final class MarrowBlockBases {
             return fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY)
                 ? InteractionResult.SUCCESS_SERVER
                 : super.useWithoutItem(s, l, p, pl, h);
+        }
+        @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
+            if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            return super.useItemOn(st, s, l, p, pl, hd, h);
+        }
+        @Override public void setPlacedBy(Level l, BlockPos p, BlockState s, LivingEntity pl, ItemStack st) {
+            super.setPlacedBy(l, p, s, pl, st); firePlaced(runtime, this, s, l, p, pl, st);
+        }
+        @Override public BlockState playerWillDestroy(Level l, BlockPos p, BlockState s, Player pl) {
+            firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
+        }
+        @Override public void playerDestroy(ServerLevel l, ServerPlayer pl, BlockPos p, BlockState s, BlockEntity be, ItemStack tool) {
+            if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
+        }
+        @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
+            super.affectNeighborsAfterRemoval(s, l, p, m);
+            clearContainerBaseState(runtime, this, l, p);
+            fireRemoved(runtime, this, l, p);
+        }
+        @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
+            super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
+        }
+        @Override public void configureEntityInside(long blockHash, boolean enabled) {
+            this.blockHash = blockHash; this.entityInsideEvent = enabled;
+        }
+        @Override protected void entityInside(BlockState s, Level l, BlockPos p, Entity e, InsideBlockEffectApplier a, boolean i) {
+            super.entityInside(s, l, p, e, a, i);
+            MarrowBlock.fireEntityInside(runtime, defId, blockHash, entityInsideEvent, s, l, p, e);
+        }
+        @Override public void configureLight(int lightConfig) { this.lightConfig = lightConfig; }
+        @Override protected int getLightDampening(BlockState s) {
+            int ov = MarrowBlock.resolveBaseLightDampening(lightConfig, s);
+            return ov >= 0 ? ov : super.getLightDampening(s);
+        }
+        @Override protected boolean propagatesSkylightDown(BlockState s) {
+            int ov = MarrowBlock.resolveBasePropagatesSkylight(lightConfig, s);
+            return ov >= 0 ? ov != 0 : super.propagatesSkylightDown(s);
+        }
+    }
+
+    static final class MarrowBarrelBlock extends net.minecraft.world.level.block.BarrelBlock
+            implements MarrowBarrelRef, net.minecraft.world.WorldlyContainerHolder, EntityInsideTarget, LightConfigTarget {
+        private final int defId;
+        private final int slots;
+        private final HostCoreRuntime runtime;
+        private volatile boolean dynamicAnalogOutput;
+        private volatile long blockHash;
+        private volatile boolean entityInsideEvent;
+        private volatile int lightConfig;
+
+        MarrowBarrelBlock(
+            int defId,
+            int slots,
+            boolean hasComparator,
+            BlockBehaviour.Properties props,
+            HostCoreRuntime runtime
+        ) {
+            super(props);
+            if (!McntDefs.isValidContainerSlots(slots)) {
+                throw new IllegalArgumentException("Invalid barrel slot count: " + slots);
+            }
+            this.defId = defId;
+            this.slots = slots;
+            this.dynamicAnalogOutput = hasComparator;
+            this.runtime = runtime;
+        }
+
+        @Override public int defId() { return defId; }
+        @Override public int wireDefId() { return defId + 1; }
+        @Override public int containerSlots() { return slots; }
+        @Override public boolean hasDynamicAnalogOutput() { return dynamicAnalogOutput; }
+        @Override public void markDynamicAnalogOutput() { this.dynamicAnalogOutput = true; }
+
+        @Override public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+            return slots == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS
+                ? new net.minecraft.world.level.block.entity.BarrelBlockEntity(pos, state)
+                : new Mc264LargeContainers.MarrowBarrelBlockEntity(pos, state);
+        }
+
+        @Override protected void tick(
+            BlockState state, ServerLevel level, BlockPos pos, net.minecraft.util.RandomSource random
+        ) {
+            if (level.getBlockEntity(pos) instanceof Mc264LargeContainers.MarrowBarrelBlockEntity bbe) {
+                bbe.recheckOpen();
+                return;
+            }
+            super.tick(state, level, pos, random);
+        }
+
+        @Override public net.minecraft.world.WorldlyContainer getContainer(
+            BlockState state, net.minecraft.world.level.LevelAccessor level, BlockPos pos
+        ) {
+            if (!(level instanceof ServerLevel sl) || pos == null) {
+                return null;
+            }
+            if (runtime != null) {
+                net.minecraft.world.WorldlyContainer pub = Mc264Adapter.getPublishedContainer(sl, pos);
+                if (pub != null) return pub;
+                net.minecraft.world.WorldlyContainer port = MarrowPortWorldlyContainer.forBlock(runtime, sl, pos);
+                if (port != null) return port;
+            }
+            BlockEntity be = sl.getBlockEntity(pos);
+            return be instanceof net.minecraft.world.Container c
+                ? Mc264PublishedContainers.wrapAsWorldly(c)
+                : null;
+        }
+
+        @Override protected int getAnalogOutputSignal(
+            BlockState state, Level level, BlockPos pos, net.minecraft.core.Direction direction
+        ) {
+            if (dynamicAnalogOutput) {
+                if (runtime == null || level == null || level.isClientSide() || pos == null) return 0;
+                return Math.clamp(
+                    runtime.getEmittedComparator(Mc264Adapter.dimensionId(level), pos.getX(), pos.getY(), pos.getZ()),
+                    0, 15);
+            }
+            return super.getAnalogOutputSignal(state, level, pos, direction);
+        }
+
+        @Override protected VoxelShape getCollisionShape(BlockState s, BlockGetter l, BlockPos p, CollisionContext ctx) {
+            return applyCollisionPolicy(this, l, p, ctx, super.getCollisionShape(s, l, p, ctx));
+        }
+        @Override protected InteractionResult useWithoutItem(BlockState s, Level l, BlockPos p, Player pl, BlockHitResult h) {
+            if (fireInteract(runtime, this, s, l, p, pl, h, 0, ItemStack.EMPTY)) {
+                return InteractionResult.SUCCESS_SERVER;
+            }
+            if (slots == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS) {
+                return super.useWithoutItem(s, l, p, pl, h);
+            }
+            if (l instanceof ServerLevel sl
+                && sl.getBlockEntity(p) instanceof Mc264LargeContainers.MarrowBarrelBlockEntity bbe) {
+                pl.openMenu(bbe);
+                pl.awardStat(net.minecraft.stats.Stats.OPEN_BARREL);
+                net.minecraft.world.entity.monster.piglin.PiglinAi.angerNearbyPiglins(sl, pl, true);
+            }
+            return InteractionResult.SUCCESS;
         }
         @Override protected InteractionResult useItemOn(ItemStack st, BlockState s, Level l, BlockPos p, Player pl, InteractionHand hd, BlockHitResult h) {
             if (st != null && !st.isEmpty() && fireInteract(runtime, this, s, l, p, pl, h, hd.ordinal(), st)) {

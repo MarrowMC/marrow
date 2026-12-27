@@ -663,6 +663,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     };
     static Mc264Adapter activeAdapter() { return active; }
+
+    /** Returns {@code true} when {@code player} has explicitly confirmed Marrow client screen support. */
+    static boolean isConfirmedMarrowScreenClient(ServerPlayer player) {
+        Mc264Adapter ad = active;
+        return ad != null && ad.playerOps != null && ad.playerOps.isConfirmedScreenClient(player);
+    }
     HostCoreRuntime hostRuntime() { return runtime; }
     private int heldGlfwMouseButtons() {
         OffHeapRegion frame = runtime != null ? runtime.hostFrame() : null;
@@ -5158,8 +5164,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Class<?> cls = container.getClass();
         if (cls == ChestBlockEntity.class
             || cls == TrappedChestBlockEntity.class
+            || cls == Mc264LargeContainers.MarrowChestBlockEntity.class
             || cls == CompoundContainer.class
             || cls == BarrelBlockEntity.class
+            || cls == Mc264LargeContainers.MarrowBarrelBlockEntity.class
             || cls == DispenserBlockEntity.class
             || cls == DropperBlockEntity.class
             || cls == HopperBlockEntity.class
@@ -8740,6 +8748,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264BiomeModifiers.registerTypes();
         Mc264CustomFeatures.registerTypes();
         Mc264ChunkTickets.registerType();
+        Mc264LargeContainers.registerTypes();
         Mc264RegistrySwap.captureVanillaSnapshotOnce();
         Mc264Adapter ad = active;
         if (ad == null) {
@@ -10012,6 +10021,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     /** Tail hook on {@code Hud.onDisconnected()}; runs after delayed chat flush and clears mirrored HUD state. */
     public static void onHudDisconnected() {
         Mc264BlockOps.clearClientRenderStacks();
+        Mc264LargeContainers.clearPendingOpens();
         Mc264Adapter ad = active;
         if (ad == null) {
             return;

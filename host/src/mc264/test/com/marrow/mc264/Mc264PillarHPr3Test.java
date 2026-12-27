@@ -184,6 +184,37 @@ public final class Mc264PillarHPr3Test {
             && !MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_CHEST, false), "chest base follows props collision");
         check(MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_SHULKER_BOX, true)
             && !MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_SHULKER_BOX, false), "shulker base follows props collision");
+        check(MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_BARREL, true)
+            && !MarrowBlockBases.hasCollisionShape(McntDefs.BLOCK_BASE_BARREL, false), "barrel base follows props collision");
+
+        // #1317: MBS1_OPEN_LARGE_MENU codec + pending-open queue (safe on 18-JAR compile-only CP).
+        Mc264LargeContainers.clearPendingOpens();
+        check(com.marrow.hostcore.HostCallCodec.MBS1_OPEN_LARGE_MENU == 12
+            && com.marrow.hostcore.HostCallCodec.MBS1_OPEN_LARGE_MENU_BYTES == 12, "i1317: MBS1 constants");
+        byte[] open12 = Mc264LargeContainers.encodeOpenFrame(7, 12);
+        check(Mc264CollisionPolicy.onClientPayload(null, open12), "i1317: MBS1_OPEN_LARGE_MENU accepted");
+        check(Mc264LargeContainers.consumePendingOpen(7) == 12
+            && Mc264LargeContainers.consumePendingOpen(7) == 0, "i1317: consumePendingOpen is one-shot");
+        check(Mc264LargeContainers.onClientOpenFrame(Mc264LargeContainers.encodeOpenFrame(1, 7))
+            && Mc264LargeContainers.onClientOpenFrame(Mc264LargeContainers.encodeOpenFrame(100, 56)),
+            "i1317: boundary containerId/rows accepted");
+        Mc264CollisionPolicy.resetRemoteClient();
+        check(Mc264LargeContainers.consumePendingOpen(1) == 0
+            && Mc264LargeContainers.consumePendingOpen(100) == 0, "i1317: resetRemoteClient clears pending opens");
+        check(!Mc264LargeContainers.recordPendingOpen(0, 7)
+            && !Mc264LargeContainers.recordPendingOpen(101, 7)
+            && !Mc264LargeContainers.recordPendingOpen(1, 6)
+            && !Mc264LargeContainers.recordPendingOpen(1, 57)
+            && !Mc264LargeContainers.onClientOpenFrame(null)
+            && !Mc264LargeContainers.onClientOpenFrame(new byte[11])
+            && !Mc264LargeContainers.onClientOpenFrame(new byte[13]),
+            "i1317: invalid MBS1_OPEN_LARGE_MENU rejected fail-closed");
+        byte[] badRows = open12.clone();
+        badRows[10] = 57;
+        check(!Mc264LargeContainers.onClientOpenFrame(badRows), "i1317: rows=57 frame rejected");
+        byte[] badCid = open12.clone();
+        badCid[8] = 0;
+        check(!Mc264LargeContainers.onClientOpenFrame(badCid), "i1317: cid=0 frame rejected");
         for (int pk : new int[] {
             McntDefs.BLOCK_BASE_CROP, McntDefs.BLOCK_BASE_BERRY_BUSH, McntDefs.BLOCK_BASE_VINE,
             McntDefs.BLOCK_BASE_GROWING_PLANT, McntDefs.BLOCK_BASE_GROWING_PLANT_BODY,
@@ -1231,6 +1262,7 @@ public final class Mc264PillarHPr3Test {
             "com/marrow/mc264/MarrowBlockBases$MarrowHangingSignRef",
             "com/marrow/mc264/MarrowBlockBases$MarrowSkullRef",
             "com/marrow/mc264/MarrowBlockBases$MarrowChestRef",
+            "com/marrow/mc264/MarrowBlockBases$MarrowBarrelRef",
             "com/marrow/mc264/MarrowBlockBases$MarrowShulkerBoxRef"
         );
 
@@ -1757,6 +1789,7 @@ public final class Mc264PillarHPr3Test {
             "com/marrow/mc264/MarrowBlockBases$MarrowHangingSignRef",
             "com/marrow/mc264/MarrowBlockBases$MarrowSkullRef",
             "com/marrow/mc264/MarrowBlockBases$MarrowChestRef",
+            "com/marrow/mc264/MarrowBlockBases$MarrowBarrelRef",
             "com/marrow/mc264/MarrowBlockBases$MarrowShulkerBoxRef"
         );
 

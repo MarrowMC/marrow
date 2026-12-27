@@ -295,10 +295,21 @@ public final class Mc264CraftBlockOps {
             return b instanceof MarrowBlockBases.MarrowSkullRef;
         }
         if (self == BlockEntityTypes.CHEST) {
-            return b instanceof MarrowBlockBases.MarrowChestRef;
+            return b instanceof MarrowBlockBases.MarrowChestRef cr
+                && cr.containerSlots() == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
+        }
+        if (self == BlockEntityTypes.BARREL) {
+            return b instanceof MarrowBlockBases.MarrowBarrelRef br
+                && br.containerSlots() == McntDefs.BLOCK_BASE_CONTAINER_DEFAULT_SLOTS;
         }
         if (self == BlockEntityTypes.SHULKER_BOX) {
             return b instanceof MarrowBlockBases.MarrowShulkerBoxRef;
+        }
+        if (self == Mc264LargeContainers.chestTypeOrNull()) {
+            return Mc264LargeContainers.isSizedChestState(state);
+        }
+        if (self == Mc264LargeContainers.barrelTypeOrNull()) {
+            return Mc264LargeContainers.isSizedBarrelState(state);
         }
         return false;
     }

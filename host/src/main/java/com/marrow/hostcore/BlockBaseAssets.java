@@ -167,7 +167,7 @@ public final class BlockBaseAssets {
                 case McntDefs.BLOCK_BASE_FLOWER_POT -> {
                     addTag(buckets, "tags/block/flower_pots.json", id);
                 }
-                case McntDefs.BLOCK_BASE_CHEST -> {
+                case McntDefs.BLOCK_BASE_CHEST, McntDefs.BLOCK_BASE_BARREL -> {
                     addTag(buckets, "tags/block/guarded_by_piglins.json", id);
                 }
                 case McntDefs.BLOCK_BASE_SHULKER_BOX -> {
@@ -570,6 +570,36 @@ public final class BlockBaseAssets {
                         + "\"facing=south\":{\"model\":\"" + m + "\",\"y\":90},"
                         + "\"facing=west\":{\"model\":\"" + m + "\",\"y\":180}}}");
                 out.put("models/block/" + p + ".json", modelOne("minecraft:block/template_torch_wall", "torch", tex));
+            }
+            case McntDefs.BLOCK_BASE_BARREL -> {
+                String side = rels.contains("textures/block/" + p + "_side.png") ? (ns + ":block/" + p + "_side") : tex;
+                String bottom = rels.contains("textures/block/" + p + "_bottom.png") ? (ns + ":block/" + p + "_bottom") : side;
+                String top = rels.contains("textures/block/" + p + "_top.png") ? (ns + ":block/" + p + "_top") : tex;
+                String topOpen = rels.contains("textures/block/" + p + "_top_open.png") ? (ns + ":block/" + p + "_top_open") : top;
+                String mo = m + "_open";
+                out.put("blockstates/" + p + ".json",
+                    "{\"variants\":{"
+                        + "\"facing=down,open=false\":{\"model\":\"" + m + "\",\"x\":180},"
+                        + "\"facing=down,open=true\":{\"model\":\"" + mo + "\",\"x\":180},"
+                        + "\"facing=east,open=false\":{\"model\":\"" + m + "\",\"x\":90,\"y\":90},"
+                        + "\"facing=east,open=true\":{\"model\":\"" + mo + "\",\"x\":90,\"y\":90},"
+                        + "\"facing=north,open=false\":{\"model\":\"" + m + "\",\"x\":90},"
+                        + "\"facing=north,open=true\":{\"model\":\"" + mo + "\",\"x\":90},"
+                        + "\"facing=south,open=false\":{\"model\":\"" + m + "\",\"x\":90,\"y\":180},"
+                        + "\"facing=south,open=true\":{\"model\":\"" + mo + "\",\"x\":90,\"y\":180},"
+                        + "\"facing=up,open=false\":{\"model\":\"" + m + "\"},"
+                        + "\"facing=up,open=true\":{\"model\":\"" + mo + "\"},"
+                        + "\"facing=west,open=false\":{\"model\":\"" + m + "\",\"x\":90,\"y\":270},"
+                        + "\"facing=west,open=true\":{\"model\":\"" + mo + "\",\"x\":90,\"y\":270}}}");
+                out.put("models/block/" + p + ".json",
+                    "{\"parent\":\"minecraft:block/cube_bottom_top\",\"textures\":{\"bottom\":\"" + bottom
+                        + "\",\"side\":\"" + side + "\",\"top\":\"" + top + "\"}}");
+                out.put("models/block/" + p + "_open.json",
+                    "{\"parent\":\"minecraft:block/cube_bottom_top\",\"textures\":{\"bottom\":\"" + bottom
+                        + "\",\"side\":\"" + side + "\",\"top\":\"" + topOpen + "\"}}");
+                if (!hasExplicitItemModel) {
+                    out.put("items/" + p + ".json", itemDef(m));
+                }
             }
             default -> {
                 return Collections.emptyMap();
