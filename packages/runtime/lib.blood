@@ -11871,6 +11871,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     rt_pending_component_interns_clear(mut b_sl62[0u64])
     rt_pending_chunk_forces_clear(mut b_sl62[0u64])
     b_sl62[0u64].sim.block_policy.chunk_tickets.clear()
+    b_sl62[0u64].sim.block_policy.ticking_chunk_tickets.clear()
     rt_pending_redstone_clear(mut b_sl62[0u64])
     rt_input_write_clear_all(mut b_sl62[0u64])
     rt_flush_pending_movement_clears(mut b_sl62[0u64])

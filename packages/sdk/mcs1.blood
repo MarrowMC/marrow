@@ -1295,7 +1295,9 @@ pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [C
         return 0u32
     }
     let dim_idx: Option<u64> = find_dim_idx(st, dim)
-    let has_tickets: bool = st.block_policy.chunk_tickets.len() > 0u64
+    let plain_tickets: u64 = st.block_policy.chunk_tickets.len()
+    let total_tickets: u64 = plain_tickets + st.block_policy.ticking_chunk_tickets.len()
+    let has_tickets: bool = total_tickets > 0u64
     if dim_idx.is_none() && !has_tickets {
         return 0u32
     }
@@ -1338,8 +1340,12 @@ pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [C
         let seen_t: Set<u64> = Set.new<u64>()
         let now: u64 = st.frame
         let ti: u64 = 0u64
-        while ti < st.block_policy.chunk_tickets.len() {
-            let t: SimChunkTicket = st.block_policy.chunk_tickets[ti]
+        while ti < total_tickets {
+            let t: SimChunkTicket = if ti < plain_tickets {
+                st.block_policy.chunk_tickets[ti]
+            } else {
+                st.block_policy.ticking_chunk_tickets[ti - plain_tickets]
+            }
             if t.expires_at > now && t.dim == dim {
                 let r: i32 = t.radius.to_i32()
                 let tcx: i32 = t.cx - r

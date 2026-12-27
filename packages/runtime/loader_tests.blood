@@ -7978,13 +7978,16 @@ test "world_write_chunk_force_dispatch_coalesce_caps_and_zero_alloc" {
         assert b_live5.pending_chunk_forces.len() == marrow.WORLD_MAX_FORCED_CHUNKS
         assert !b_live5.pending_chunk_forces[0u64].force
         assert svc_sim_forced_chunk_count(b_live5.sim) == sim_before
+        assert marrow.sim_chunk_ticket_ticking_locked(mut b_live5.sim.block_policy, 0u64, 0u32, 0i32, 40i32, 40i32, 0u8, 200u32)
+        assert b_live5.sim.block_policy.ticking_chunk_tickets.len() == 1u64
         rt_slot_put<HostBridge>(bh, move b_live5)
 
-        // Reset clears both pending_chunk_forces and every dimension's sim forced_chunks.
+        // Reset clears pending_chunk_forces, every dimension's sim forced_chunks, and ticking_chunk_tickets.
         reset_all_bridge_slot_states()
         let b_rst: HostBridge = rt_slot_take<HostBridge>(bh)
         assert b_rst.pending_chunk_forces.len() == 0u64
         assert svc_sim_forced_chunk_count(b_rst.sim) == 0u64
+        assert b_rst.sim.block_policy.ticking_chunk_tickets.is_empty()
         rt_slot_put<HostBridge>(bh, move b_rst)
 
         // Forcing and releasing > 4096 distinct keys in sim mode never exhausts the cap while 0 remain forced.

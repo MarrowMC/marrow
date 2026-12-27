@@ -835,6 +835,11 @@ test "issue_1615_simhost_is_loaded_ticking_ticket" {
         assert WorldRead.is_loaded(-1i32, 12i32, -18i32)
         assert !WorldRead.is_loaded(-1i32, 13i32, -20i32)
         assert !WorldRead.is_loaded(-1i32, 10i32, -23i32)
+        // loaded_chunks includes ticking tickets (5x5 = 25) and deduplicates overlapping plain tickets.
+        let coords: [ChunkCoord; 32] = [ChunkCoord { cx: 0i32, cz: 0i32, generation: 0u32, section_count: 0u16, flags: 0u16 }; 32]
+        assert WorldRead.loaded_chunks(-1i32, 0u32, mut coords) == 25u32
+        assert WorldWrite.chunk_ticket(-1i32, 10i32, -20i32, 1u8, 2u32)
+        assert WorldRead.loaded_chunks(-1i32, 0u32, mut coords) == 25u32
     }
     sim_advance_frame(s)
     sim_advance_frame(s)
@@ -846,6 +851,8 @@ test "issue_1615_simhost_is_loaded_ticking_ticket" {
     provide { SimHost(s) } {
         assert !WorldRead.is_loaded(-1i32, 10i32, -20i32)
         assert !WorldRead.is_loaded(-1i32, 12i32, -18i32)
+        let coords_after: [ChunkCoord; 4] = [ChunkCoord { cx: 0i32, cz: 0i32, generation: 0u32, section_count: 0u16, flags: 0u16 }; 4]
+        assert WorldRead.loaded_chunks(-1i32, 0u32, mut coords_after) == 0u32
     }
     assert sim_ticking_chunk_ticket_count(s) == 0u64
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
