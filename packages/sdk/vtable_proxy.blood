@@ -8054,6 +8054,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.entity_combat.attack_strength
         })
     }
+    fn player_use_state(player_id: u32) -> PlayerUseState {
+        if player_id == 0u32 { return player_use_state_empty() }
+        std.sync.Shared.with_mutex<SimState, PlayerUseState>(s, |mut st: SimState| -> PlayerUseState {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
+                return player_use_state_empty()
+            }
+            sim_player_use_state_locked(st, player_id)
+        })
+    }
     fn local_player_use_state(partial_tick: f32) -> PlayerUseState {
         if !std.f32.is_finite(partial_tick) { return player_use_state_empty() }
         std.sync.Shared.with_mutex<SimState, PlayerUseState>(s, |mut st: SimState| -> PlayerUseState {

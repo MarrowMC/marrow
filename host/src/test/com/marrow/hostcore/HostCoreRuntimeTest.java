@@ -20069,6 +20069,13 @@ public final class HostCoreRuntimeTest {
     }
 
     private static void testIssue1420BlockBreakCommittedDispatch(Path tmp) throws Exception {
+        checkEq(35, HostCoreRuntime.EXT_HOOK_ID_HIT_BLOCKED, "i1543: ext hook id 35");
+        checkEq(0x314B_484D, HostCoreRuntime.HIT_BLOCKED_MAGIC, "i1543: MHK1 magic");
+        checkEq(1, HostCoreRuntime.HIT_BLOCKED_VERSION, "i1543: MHK1 version");
+        checkEq(56, HostCoreRuntime.HIT_BLOCKED_BYTES, "i1543: MHK1 bytes");
+        checkEq(1, HostCoreRuntime.HIT_BLOCKED_FULL, "i1543: HIT_BLOCKED_FULL");
+        checkEq(1, HostCoreRuntime.HIT_BLOCKED_FLAGS_MASK, "i1543: flags mask");
+        checkEq(1L << 34, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_HIT_BLOCKED), "i1543: bit 34");
         checkEq(28, HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED, "i1420: ext hook id 28");
         checkEq(0x3142_424D, HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, "i1420: MBB1 magic");
         checkEq(1, HostCoreRuntime.BLOCK_BREAK_COMMITTED_VERSION, "i1420: MBB1 version");
@@ -20201,7 +20208,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-883.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6011C5D02892C0C6L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1521: prior 883-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 242, "i1521: at least 242 compatible ABI v4 hashes");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 243, "i1543: at least 243 compatible ABI v4 hashes");
         checkEq(318, WearablesCodec.SYNC_OP_HELD_ITEM_TEXTURE_SET, "i1497: SYNC_OP_HELD_ITEM_TEXTURE_SET == 318");
         check(WearablesCodec.isClientSyncOp(318) && !WearablesCodec.isAttrSyncOp(318), "i1497: 318 client-only wearables");
         checkEq(913, ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX, "i1485: 913");

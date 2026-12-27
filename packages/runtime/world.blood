@@ -6746,6 +6746,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_local_player_use_state(b_sl[0u64], partial_tick)
     }
+    fn player_use_state(player_id: u32) -> marrow.PlayerUseState {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_use_state(b_sl[0u64], player_id)
+    }
     fn potion_list(offset: u32, mut out: [marrow.PotionInfo]) -> u32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

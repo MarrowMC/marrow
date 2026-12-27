@@ -1818,7 +1818,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 34u64
+pub const EXT_HOOK_COUNT: u64 = 35u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1922,6 +1922,9 @@ pub const EXT_HOOK_ID_CHAT_MESSAGE: u32 = 33u32
 /// 1-based extended hook ID for client-side `.ScreenshotSaved` (`on_screenshot_saved`).
 pub const EXT_HOOK_ID_SCREENSHOT_SAVED: u32 = 34u32
 
+/// 1-based extended hook ID for server-side non-cancellable `.HitBlocked` (`on_hit_blocked`).
+pub const EXT_HOOK_ID_HIT_BLOCKED: u32 = 35u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -2023,6 +2026,9 @@ pub const EXT_HOOK_CHAT_MESSAGE: u64 = 1u64 << 32u64
 
 /// Extended hook subscription bit (`33`, `BMH1` word 1 bit `1`) for client-side `.ScreenshotSaved` (`on_screenshot_saved`).
 pub const EXT_HOOK_SCREENSHOT_SAVED: u64 = 1u64 << 33u64
+
+/// Extended hook subscription bit (`34`) for server-side non-cancellable `.HitBlocked` (`on_hit_blocked`).
+pub const EXT_HOOK_HIT_BLOCKED: u64 = 1u64 << 34u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2273,6 +2279,17 @@ pub const CHAT_MESSAGE_BYTES: u64 = 24u64
 pub const CHAT_MESSAGE_TEXT_MAX_BYTES: u64 = 1024u64
 /// Maximum UTF-8 byte length of a JSON text component passed to `WorldWrite.chat_message_set`.
 pub const CHAT_MESSAGE_JSON_MAX_BYTES: u64 = 16_384u64
+
+/// Little-endian FourCC magic (`"MHK1"`) for `.HitBlocked` mailbox payloads.
+pub const HIT_BLOCKED_MAGIC: u32 = 0x314B_484Du32
+/// Wire format version for `MHK1` `.HitBlocked` mailbox payloads.
+pub const HIT_BLOCKED_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MHK1` payload (`<= PLAYER_LIFE_BYTES`).
+pub const HIT_BLOCKED_BYTES: u64 = 56u64
+/// `.HitBlocked` flag bit 0: the blocking item absorbed the full incoming hit (`blocked >= original`).
+pub const HIT_BLOCKED_FULL: u32 = 1u32 << 0u32
+/// Bitmask of all valid `HIT_BLOCKED_*` flag bits.
+pub const HIT_BLOCKED_FLAGS_MASK: u32 = HIT_BLOCKED_FULL
 
 /// Little-endian FourCC magic (`"MBR1"`) for `.BlockRandomTick` mailbox payloads.
 pub const BLOCK_RANDOM_TICK_MAGIC: u32 = 0x3152_424Du32

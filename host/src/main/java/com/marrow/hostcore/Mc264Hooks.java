@@ -955,6 +955,16 @@ public final class Mc264Hooks {
                 ADAPTER, "onLivingHurt",
                 "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)F",
                 Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.fload(3)),
+            // Dispatch opt-in, non-cancellable .HitBlocked when LivingEntity.applyItemBlocking absorbs > 0 damage.
+            Hook.redirectInvoke(
+                "hurtServer",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+                InvokeMatch.first(
+                    CLS_LIVING_ENTITY,
+                    "applyItemBlocking",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Ljava/util/Optional;"),
+                ENTITY_TRAITS, "onApplyItemBlocking",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Ljava/util/Optional;"),
             Hook.redirectInvoke(
                 "completeUsingItem",
                 "()V",

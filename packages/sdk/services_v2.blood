@@ -515,6 +515,8 @@ pub const HOOK_ID_ANIMAL_BREED: u16 = 1032u16
 /// Extended hook identifier of `.ChatMessage` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CHAT_MESSAGE`) stored in `EventContext.hook_id`.
 /// Fires on the server thread before a player chat message is broadcast; `Core.cancel_event()` (requires `.WorldWrite`) drops the message.
 pub const HOOK_ID_CHAT_MESSAGE: u16 = 1033u16
+/// Extended hook identifier of `.HitBlocked` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_HIT_BLOCKED`) stored in `EventContext.hook_id`.
+pub const HOOK_ID_HIT_BLOCKED: u16 = 1035u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16
@@ -5553,6 +5555,12 @@ pub shareable service WorldRead {
     fn player_attack_strength(player_id: u32, adjust_ticks: f32) -> f32
     /// Returns the local client player's sub-tick interpolated item-use state (idle on dedicated servers).
     fn local_player_use_state(partial_tick: f32) -> PlayerUseState
+    /// Reads the server-side item-use state of `player_id` (reusing `PlayerUseState`, with
+    /// `ticks_using` equal to `ServerPlayer.getTicksUsingItem()` as `f32`). Returns an idle
+    /// `player_use_state_empty()` for `player_id == 0`, unknown, removed, disconnected, synthetic,
+    /// or non-using players, or off-thread/stopping servers. Server-only, read-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn player_use_state(player_id: u32) -> PlayerUseState
     /// Copies up to `min(out.len(), POTION_LIST_MAX_BATCH)` entries from `BuiltInRegistries.POTION`
     /// starting at `offset`, returning the count written. Common (server and client).
     fn potion_list(offset: u32, mut out: [PotionInfo]) -> u32

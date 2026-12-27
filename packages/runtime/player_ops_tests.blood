@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 303] = [
+    let ops: [u32; 304] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -459,6 +459,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         HC_ANGER_PIGLINS,
         HC_BLOCK_PLACEMENT_STATE_EX,
         HC_PLAYER_MENU_DATA,
+        SYNC_OP_PLAYER_USE_STATE,
         SYNC_OP_PLAYER_MENU_SLOT_GET,
         // 211..212: client-only clipboard get/set_large (DebugScreenCodec 200..299)
         SYNC_OP_CLIPBOARD_GET,
@@ -577,6 +578,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert HC_ANGER_PIGLINS == 197u32
     assert HC_BLOCK_PLACEMENT_STATE_EX == 198u32
     assert HC_PLAYER_MENU_DATA == 199u32
+    assert SYNC_OP_PLAYER_USE_STATE == 916u32
     assert SYNC_OP_PLAYER_BREAK_BLOCK_LATER == 915u32
     assert SYNC_OP_PLAYER_MENU_SLOT_GET == 905u32
     assert SYNC_OP_ENTITY_NAVIGATION == 529u32

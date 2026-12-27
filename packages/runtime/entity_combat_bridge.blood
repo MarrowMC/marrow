@@ -28,6 +28,8 @@ pub const SYNC_OP_PLAYER_START_USING_ITEM: u32 = 506u32
 pub const SYNC_OP_ANVIL_SET_RESULT: u32 = 507u32
 /// Synchronous host upcall opcode: read the local client player's interpolated item-use state.
 pub const SYNC_OP_LOCAL_PLAYER_USE_STATE: u32 = 508u32
+/// Synchronous host-call opcode (`ServerPolicyCodec.SYNC_OP_PLAYER_USE_STATE = 916`): read a server player's item-use state (read-only, server-only).
+pub const SYNC_OP_PLAYER_USE_STATE: u32 = 916u32
 /// Synchronous host upcall opcode: list `BuiltInRegistries.POTION` summaries (common).
 pub const SYNC_OP_POTION_LIST: u32 = 509u32
 /// Synchronous host upcall opcode: resolve a potion `xxh64` hash to `"ns:path"` (common).
@@ -1072,6 +1074,24 @@ pub fn rtw_local_player_use_state(b: HostBridge, partial_tick: f32) -> marrow.Pl
     b.sim.entity_combat.local_use_state
 }
 
+/// Runtime implementation of server-only, read-only `WorldRead.player_use_state` (`SYNC_OP_PLAYER_USE_STATE = 916`).
+pub fn rtw_player_use_state(b: HostBridge, player_id: u32) -> marrow.PlayerUseState needs { sys.SysC } {
+    if player_id == 0u32 || b.mod_cfg.remote_session {
+        return marrow.player_use_state_empty()
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 {
+            return marrow.player_use_state_empty()
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        let resp: [u8; 20] = [0u8; 20]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_PLAYER_USE_STATE, req, mut resp)
+        return if rc == 20i32 { marrow.decode_player_use_state(resp) } else { marrow.player_use_state_empty() }
+    }
+    marrow.sim_player_use_state_locked(b.sim, player_id)
+}
+
 /// Runtime implementation of `WorldRead.potion_list`.
 pub fn rtw_potion_list(b: HostBridge, offset: u32, mut out: [marrow.PotionInfo]) -> u32 needs { sys.SysC } {
     if out.is_empty() { return 0u32 }
@@ -1252,6 +1272,7 @@ priv fn rt_is_wr_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WR_ENTITY_SAVE_NBT
         || (op >= marrow.OP_WR_ENTITY_XP_REWARD && op <= marrow.OP_WR_ITEM_FIREWORKS_INFO)
         || op == marrow.OP_WR_ENTITY_NAVIGATION
+        || op == marrow.OP_WR_PLAYER_USE_STATE
         || op == marrow.OP_WR_TRADE_PRICE_OFFERS
         || op == marrow.OP_WR_CHAT_MESSAGE_TEXT
 }
@@ -1321,6 +1342,36 @@ priv fn rt_dispatch_wr_entity_combat(
         rt_box_put<HostBridge>(bh, move b_bx)
         let buf: [u8; 4] = [0u8; 4]
         wire.put_u32_le(mut buf, 0u64, v.to_bits())
+        return svc_reply_bytes(out_ptr, out_cap, buf)
+    }
+    if op == marrow.OP_WR_PLAYER_USE_STATE {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if in_bytes.len() != 4u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 20u32 || out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
+        let us: marrow.PlayerUseState = rtw_player_use_state(b_sl[0u64], pid)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let buf: [u8; 20] = [0u8; 20]
+        buf[0u64] = if us.is_using { 1u8 } else { 0u8 }
+        buf[1u64] = us.hand
+        wire.put_u32_le(mut buf, 4u64, us.ticks_using.to_bits())
+        wire.put_i32_le(mut buf, 8u64, us.use_duration)
+        wire.put_u64_le(mut buf, 12u64, us.item_hash)
         return svc_reply_bytes(out_ptr, out_cap, buf)
     }
     if op == marrow.OP_WR_LOCAL_PLAYER_USE_STATE {

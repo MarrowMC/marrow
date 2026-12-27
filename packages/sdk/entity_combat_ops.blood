@@ -304,6 +304,8 @@ pub struct SimEntityCombatState {
     pub last_use_hand: u8
     /// Simulated `local_player_use_state`.
     pub local_use_state: PlayerUseState
+    /// Simulated per-player server-side `WorldRead.player_use_state` entries.
+    pub server_use_states: Vec<(u32, PlayerUseState)>
     /// Simulated `potion_list` entries.
     pub potions: Vec<PotionInfo>
     /// Parallel ID strings for `potions`.
@@ -343,6 +345,7 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         last_invuln_ticks: 0i32
         last_use_hand: 255u8
         local_use_state: player_use_state_empty()
+        server_use_states: Vec.new<(u32, PlayerUseState)>()
         potions: Vec.new<PotionInfo>()
         potion_ids: Vec.new<str>()
         last_pickup_consumed: 0u32

@@ -825,6 +825,18 @@ public final class HostCoreRuntime {
     public static final long MONSTER_REST_PREVENTS_OFF = 6L;
     /** 1-based extended hook ID for server-side cancellable {@code .ChatMessage} ({@code on_chat_message}). */
     public static final int EXT_HOOK_ID_CHAT_MESSAGE = 33;
+    /** 1-based extended hook ID for server-side non-cancellable {@code .HitBlocked} ({@code on_hit_blocked}). */
+    public static final int EXT_HOOK_ID_HIT_BLOCKED = 35;
+    /** Little-endian {@code "MHK1"} magic for {@code .HitBlocked} mailbox payloads (56 B). */
+    public static final int HIT_BLOCKED_MAGIC = 0x314B_484D;
+    /** Wire format version for {@code MHK1} {@code .HitBlocked} mailbox payloads. */
+    public static final int HIT_BLOCKED_VERSION = 1;
+    /** Fixed byte size of one {@code MHK1} {@code .HitBlocked} mailbox payload ({@code 56} bytes). */
+    public static final int HIT_BLOCKED_BYTES = 56;
+    /** {@code MHK1} flag bit 0: blocking item absorbed the full incoming hit ({@code blocked >= original}). */
+    public static final int HIT_BLOCKED_FULL = 1 << 0;
+    /** Bitmask of all valid {@code HIT_BLOCKED_*} flags. */
+    public static final int HIT_BLOCKED_FLAGS_MASK = HIT_BLOCKED_FULL;
     /** Little-endian {@code "MCM1"} magic for {@code .ChatMessage} mailbox payloads (24 B). */
     public static final int CHAT_MESSAGE_MAGIC = 0x314D_434D;
     /** Wire format version for {@code MCM1} mailbox payloads. */
@@ -8322,7 +8334,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_MONSTER_PREVENTS_REST
             || id == EXT_HOOK_ID_BLOCK_RANDOM_TICK
             || id == EXT_HOOK_ID_ANIMAL_BREED
-            || id == EXT_HOOK_ID_CHAT_MESSAGE;
+            || id == EXT_HOOK_ID_CHAT_MESSAGE
+            || id == EXT_HOOK_ID_HIT_BLOCKED;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10392,6 +10405,70 @@ public final class HostCoreRuntime {
             }
         }
         drainServerCommandsForActor(attackerId);
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .HitBlocked} extended hook
+     * ({@link #EXT_HOOK_ID_HIT_BLOCKED}, {@code MHK1}, 56 B) whenever
+     * {@code LivingEntity.applyItemBlocking} returns a positive blocked amount ({@code blocked > 0}).
+     * Ignores any cancellation flags returned by handlers.
+     */
+    public void dispatchHitBlocked(
+        long victimId,
+        long attackerId,
+        long directEntityId,
+        long damageTypeHash,
+        float blocked,
+        float original,
+        int flags
+    ) {
+        if (shutdownDone || !initialized || !Float.isFinite(blocked) || blocked <= 0.0f
+            || !hasActiveExtHook(EXT_HOOK_ID_HIT_BLOCKED)) {
+            return;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_HIT_BLOCKED", EXT_HOOK_ACTIVE_BIT)) {
+            return;
+        }
+        float safeOrig = (Float.isFinite(original) && original >= 0.0f) ? original : 0.0f;
+        int safeFlags = flags & HIT_BLOCKED_FLAGS_MASK;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_HIT_BLOCKED)) {
+                return;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            long s5 = frame.getLong(base + 40L);
+            long s6 = frame.getLong(base + 48L);
+            try {
+                frame.putInt(base, HIT_BLOCKED_MAGIC);
+                frame.putShort(base + 4L, (short) HIT_BLOCKED_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                frame.putInt(base + 8L, safeFlags);
+                frame.putInt(base + 12L, 0);
+                frame.putLong(base + 16L, victimId);
+                frame.putLong(base + 24L, attackerId);
+                frame.putLong(base + 32L, directEntityId);
+                frame.putLong(base + 40L, damageTypeHash);
+                frame.putFloat(base + 48L, blocked);
+                frame.putFloat(base + 52L, safeOrig);
+                int _ignored = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_HIT_BLOCKED))
+                    & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+                frame.putLong(base + 48L, s6);
+            }
+        }
+        drainServerCommandsForActor(victimId);
     }
 
     /**

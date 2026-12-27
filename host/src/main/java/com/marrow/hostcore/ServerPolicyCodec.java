@@ -347,6 +347,15 @@ public final class ServerPolicyCodec {
     public static final int PLAYER_BREAK_BLOCK_MAX_PER_DRAIN =
         PLAYER_BREAK_BLOCK_MAX_PENDING * PLAYER_BREAK_BLOCK_MAX_DEPTH;
 
+    /**
+     * {@code WorldRead.player_use_state(player_id) -> PlayerUseState} (read-only, server-only).
+     * Request: {@code player_id:u32@0} (4 B). Response: 20 B {@code PlayerUseState}.
+     */
+    public static final int SYNC_OP_PLAYER_USE_STATE = 916;
+
+    /** Request byte size for {@link #SYNC_OP_PLAYER_USE_STATE}. */
+    public static final int PLAYER_USE_STATE_REQ_BYTES = 4;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

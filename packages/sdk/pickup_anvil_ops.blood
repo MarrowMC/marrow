@@ -716,6 +716,38 @@ pub fn sim_set_local_player_use_state(s: std.sync.Shared<std.sync.Mutex<SimState
     })
 }
 
+/// Sets the simulated server-side `PlayerUseState` for `player_id` in `SimHost`.
+pub fn sim_set_player_use_state(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32, us: PlayerUseState) {
+    if player_id == 0u32 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.entity_combat.server_use_states.len() {
+            let (pid, _old) = st.entity_combat.server_use_states[i]
+            if pid == player_id {
+                st.entity_combat.server_use_states[i] = (player_id, us)
+                return
+            }
+            i += 1u64
+        }
+        st.entity_combat.server_use_states.push((player_id, us))
+    })
+}
+
+/// Reads the simulated server-side `PlayerUseState` for `player_id` on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_player_use_state_locked(st: SimState, player_id: u32) -> PlayerUseState {
+    if player_id == 0u32 { return player_use_state_empty() }
+    let i: u64 = 0u64
+    while i < st.entity_combat.server_use_states.len() {
+        let (pid, us) = st.entity_combat.server_use_states[i]
+        if pid == player_id {
+            return us
+        }
+        i += 1u64
+    }
+    player_use_state_empty()
+}
+
 /// Adds a simulated potion entry to `SimHost`.
 pub fn sim_add_potion(s: std.sync.Shared<std.sync.Mutex<SimState>>, id: str, info: PotionInfo) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {

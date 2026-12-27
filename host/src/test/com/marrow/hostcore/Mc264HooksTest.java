@@ -12410,6 +12410,12 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z")
                                 .contains(Mc264Hooks.ADAPTER + ".onLivingHurt"),
                             "patched 26.4.1 LivingEntity.hurtServer calls onLivingHurt");
+                        Set<String> hurtInv = methodInvokes(patched, "hurtServer",
+                            "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z");
+                        check(hurtInv.contains(Mc264Hooks.ENTITY_TRAITS + ".onApplyItemBlocking"),
+                            "patched 26.4.1 LivingEntity.hurtServer calls onApplyItemBlocking");
+                        check(!hurtInv.contains(Mc264Hooks.CLS_LIVING_ENTITY + ".applyItemBlocking"),
+                            "patched 26.4.1 LivingEntity.hurtServer redirects applyItemBlocking");
                         check(methodInvokes(patched, "checkTotemDeathProtection",
                                 "(Lnet/minecraft/world/damagesource/DamageSource;)Z")
                                 .contains(Mc264Hooks.ENTITY_INSPECT + ".onCheckTotemDeathProtection"),

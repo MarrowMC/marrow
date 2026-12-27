@@ -1367,3 +1367,111 @@ pub fn sim_chat_message_override(s: std.sync.Shared<std.sync.Mutex<SimState>>) -
         }
     })
 }
+
+
+/// Fixed little-endian byte size of one `MHK1` `.HitBlocked` mailbox payload (`56` bytes).
+pub const HIT_BLOCKED_BYTES: u64 = wire.HIT_BLOCKED_BYTES
+/// `.HitBlocked` flag bit 0: the blocking item absorbed the full incoming hit (`blocked >= original`).
+pub const HIT_BLOCKED_FULL: u32 = wire.HIT_BLOCKED_FULL
+/// Bitmask of all valid `HIT_BLOCKED_*` flag bits.
+pub const HIT_BLOCKED_FLAGS_MASK: u32 = wire.HIT_BLOCKED_FLAGS_MASK
+
+/// Typed server-side, non-cancellable event passed to `pub fn on_hit_blocked(ev: marrow.HitBlockedEvent)`.
+///
+/// Fired on the server inside `LivingEntity.hurtServer` whenever `LivingEntity.applyItemBlocking`
+/// returns a positive blocked amount (`blocked > 0.0`). Covers both full and partial blocks, and
+/// automatically respects custom data-pack `blocks_attacks` components, block angle, piercing
+/// arrows, and `BYPASSES_SHIELD`. Calling `Core.cancel_event()` is a no-op.
+@derive(Copy, Eq)
+pub struct HitBlockedEvent {
+    /// Blocking `LivingEntity`.
+    pub victim: ai.EntityId
+    /// Causing entity (`DamageSource.getEntity()`), or `ai.ENTITY_NULL` when absent.
+    pub attacker: ai.EntityId
+    /// Direct entity (`DamageSource.getDirectEntity()`, e.g. arrow), or `ai.ENTITY_NULL` when absent.
+    pub direct: ai.EntityId
+    /// `xxh64("ns:path", 0)` of the `DamageType`, or `0` when unregistered.
+    pub damage_type_hash: u64
+    /// Damage absorbed by `applyItemBlocking` (finite, `> 0.0`).
+    pub blocked: f32
+    /// Incoming damage passed into `applyItemBlocking` (finite, `>= 0.0`).
+    pub original: f32
+    /// Bitmask of `HIT_BLOCKED_*` flags (`HIT_BLOCKED_FULL` when `blocked >= original`).
+    pub flags: u32
+}
+
+/// Encodes `ev` as a 56-byte little-endian `MHK1` `.HitBlocked` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_hit_blocked_event(mut out: [u8], ev: HitBlockedEvent) -> bool {
+    if out.len() < HIT_BLOCKED_BYTES
+        || (ev.flags & (~HIT_BLOCKED_FLAGS_MASK)) != 0u32
+        || !std.f32.is_finite(ev.blocked) || ev.blocked <= 0.0f32
+        || !std.f32.is_finite(ev.original) || ev.original < 0.0f32
+    {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.HIT_BLOCKED_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.HIT_BLOCKED_VERSION)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_u32_le(mut out, 8u64, ev.flags)
+    wire.put_u32_le(mut out, 12u64, 0u32)
+    wire.put_u64_le(mut out, 16u64, ev.victim.bits)
+    wire.put_u64_le(mut out, 24u64, ev.attacker.bits)
+    wire.put_u64_le(mut out, 32u64, ev.direct.bits)
+    wire.put_u64_le(mut out, 40u64, ev.damage_type_hash)
+    wire.put_u32_le(mut out, 48u64, ev.blocked.to_bits())
+    wire.put_u32_le(mut out, 52u64, ev.original.to_bits())
+    true
+}
+
+/// Decodes and validates a 56-byte little-endian `MHK1` `.HitBlocked` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_hit_blocked_event(src: [u8]) -> Option<HitBlockedEvent> {
+    if src.len() < HIT_BLOCKED_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.HIT_BLOCKED_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.HIT_BLOCKED_VERSION
+        || wire.get_u16_le(src, 6u64) != 0u16
+        || wire.get_u32_le(src, 12u64) != 0u32
+    {
+        return .None
+    }
+    let flags: u32 = wire.get_u32_le(src, 8u64)
+    if (flags & (~HIT_BLOCKED_FLAGS_MASK)) != 0u32 {
+        return .None
+    }
+    let blocked: f32 = f32.from_bits(wire.get_u32_le(src, 48u64))
+    let original: f32 = f32.from_bits(wire.get_u32_le(src, 52u64))
+    if !std.f32.is_finite(blocked) || blocked <= 0.0f32 || !std.f32.is_finite(original) || original < 0.0f32 {
+        return .None
+    }
+    .Some(HitBlockedEvent {
+        victim: ai.EntityId { bits: wire.get_u64_le(src, 16u64) }
+        attacker: ai.EntityId { bits: wire.get_u64_le(src, 24u64) }
+        direct: ai.EntityId { bits: wire.get_u64_le(src, 32u64) }
+        damage_type_hash: wire.get_u64_le(src, 40u64)
+        blocked: blocked
+        original: original
+        flags: flags
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` during `.HitBlocked`.
+@budget(max_heap_allocs: 0)
+pub fn hit_blocked_event_context(ev: HitBlockedEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_HIT_BLOCKED
+    ctx.flags = ev.flags
+    ctx.player_id = (ev.victim.bits & 0xFFFF_FFFFu64).to_u32()
+    ctx
+}
+
+/// Stages a simulated `.HitBlocked` `EventContext` on `SimHost` for offline tests.
+pub fn sim_raise_hit_blocked(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: HitBlockedEvent) {
+    let ctx: EventContext = hit_blocked_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = ctx
+        st.event_cancelled = false
+    })
+}

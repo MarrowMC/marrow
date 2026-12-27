@@ -394,6 +394,8 @@ public final class SyncOpRegistryTest {
             "player_menu_slot_get routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_BREAK_BLOCK_LATER),
             "player_break_block_later routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_USE_STATE),
+            "player_use_state routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
             "set_map_scan routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING),
@@ -613,6 +615,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("HC_ENTITY_HAS_PENDING_LOOT"), "entity_has_pending_loot must stay read-only");
         check(readOnlyOps.contains("HC_BLOCK_PLACEMENT_STATE_EX"), "block_placement_state_ex must stay read-only");
         check(readOnlyOps.contains("HC_PLAYER_MENU_DATA"), "player_menu_data must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_PLAYER_USE_STATE"), "player_use_state must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_MENU_SLOT_GET"), "player_menu_slot_get must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_NAVIGATION"), "entity_navigation must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_TRADE_PRICE_OFFERS"), "trade_price_offers must stay read-only");

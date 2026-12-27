@@ -1223,4 +1223,101 @@ public final class Mc264EntityTraits {
             flags
         );
     }
+
+    /**
+     * Redirect target for {@code LivingEntity.applyItemBlocking} inside {@code LivingEntity.hurtServer}.
+     * Dispatches opt-in, non-cancellable {@code .HitBlocked} whenever {@code blocked > 0.0f} and
+     * returns vanilla's {@link Optional} result unchanged.
+     */
+    public static Optional<Float> onApplyItemBlocking(
+        LivingEntity victim, ServerLevel level, DamageSource source, float original
+    ) {
+        if (victim == null) {
+            return Optional.empty();
+        }
+        Optional<Float> res = victim.applyItemBlocking(level, source, original);
+        if (res == null || res.isEmpty() || level == null) {
+            return res;
+        }
+        float blocked = res.get().floatValue();
+        if (!Float.isFinite(blocked) || blocked <= 0.0f) {
+            return res;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return res;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_HIT_BLOCKED)) {
+            return res;
+        }
+        Entity attacker = source != null ? source.getEntity() : null;
+        Entity direct = source != null ? source.getDirectEntity() : null;
+        long dtHash = 0L;
+        if (source != null) {
+            Optional<ResourceKey<DamageType>> dtKey = source.typeHolder().unwrapKey();
+            if (dtKey.isPresent()) {
+                dtHash = Xxh64.hash(dtKey.get().identifier().toString());
+            }
+        }
+        if (victim instanceof ServerPlayer vsp) {
+            Mc264Adapter.refreshActingPlayer(vsp);
+        }
+        if (attacker instanceof ServerPlayer asp && asp != victim) {
+            Mc264Adapter.refreshActingPlayer(asp);
+        }
+        float safeOrig = (Float.isFinite(original) && original >= 0.0f) ? original : 0.0f;
+        int flags = blocked >= safeOrig ? HostCoreRuntime.HIT_BLOCKED_FULL : 0;
+        rt.dispatchHitBlocked(
+            Mc264Adapter.liveEntityId(victim.getId()),
+            attacker != null ? Mc264Adapter.liveEntityId(attacker.getId()) : 0L,
+            direct != null ? Mc264Adapter.liveEntityId(direct.getId()) : 0L,
+            dtHash,
+            blocked,
+            safeOrig,
+            flags
+        );
+        return res;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_PLAYER_USE_STATE}
+     * ({@code 4 B player_id -> 20 B PlayerUseState}).
+     */
+    static int syncPlayerUseState(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        final int respLen = com.marrow.hostcore.CombatEntityCodec.PLAYER_USE_STATE_BYTES;
+        if (in == null || inLen != com.marrow.hostcore.ServerPolicyCodec.PLAYER_USE_STATE_REQ_BYTES || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < respLen || out.length < respLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        java.util.Arrays.fill(out, 0, respLen, (byte) 0);
+        int playerId = Mc264PickupAnvil.le32(in, 0);
+        if (playerId == 0 || ad == null || ad.isServerStoppingOrStopped()) {
+            return respLen;
+        }
+        net.minecraft.server.MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return respLen;
+        }
+        ServerPlayer sp = ad.findServerPlayerOnThread(playerId);
+        if (sp == null || sp.isRemoved() || sp.connection == null || sp.hasDisconnected()
+            || Mc264FakePlayer.isSyntheticPlayer(sp) || !sp.isUsingItem()) {
+            return respLen;
+        }
+        ItemStack useItem = sp.getUseItem();
+        if (useItem == null || useItem.isEmpty()) {
+            return respLen;
+        }
+        float ticks = (float) Math.max(0, sp.getTicksUsingItem());
+        int dur = useItem.getUseDuration(sp);
+        long ih = Mc264PortBeOps.itemHashOf(useItem.getItem());
+        out[0] = 1;
+        out[1] = sp.getUsedItemHand() == net.minecraft.world.InteractionHand.OFF_HAND ? (byte) 1 : (byte) 0;
+        Mc264PickupAnvil.putLe32(out, 4, Float.floatToRawIntBits(ticks));
+        Mc264PickupAnvil.putLe32(out, 8, dur);
+        Mc264PickupAnvil.putLe64(out, 12, ih);
+        return respLen;
+    }
 }

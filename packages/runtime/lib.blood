@@ -8696,6 +8696,11 @@ priv fn rt_dispatch_ext_hook_with_core(
         }
     } else if ext_id == wire.EXT_HOOK_ID_CHAT_MESSAGE {
         marrow.decode_chat_message_event_context(mbox)
+    } else if ext_id == wire.EXT_HOOK_ID_HIT_BLOCKED {
+        match marrow.decode_hit_blocked_event(mbox) {
+            .Some(ev) => .Some(marrow.hit_blocked_event_context(ev)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED {
         let smbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.SCREENSHOT_SAVED_BYTES)]
         match marrow.decode_screenshot_saved_event(smbox) {
@@ -8725,6 +8730,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED
         || ext_id == wire.EXT_HOOK_ID_ITEM_LOST
         || ext_id == wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST
+        || ext_id == wire.EXT_HOOK_ID_HIT_BLOCKED
         || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
