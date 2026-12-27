@@ -268,6 +268,7 @@ public final class Mc264ClientRegistrySwap {
         Mc264LayeredItemModel.onModelsReloaded();
         Mc264EntityItemRenderer.reset();
         Mc264PatternedRenderer.reset();
+        Mc264ComponentNbtProperty.reset();
         Mc264ArmorLayers.onModelsReloaded();
         Mc264ConnectedModels.onModelsReloaded();
         Mc264ConnectedRadiusModel.onModelsReloaded();
@@ -319,6 +320,7 @@ public final class Mc264ClientRegistrySwap {
         Mc264LayeredItemModel.onModelsReloaded();
         Mc264EntityItemRenderer.reset();
         Mc264PatternedRenderer.reset();
+        Mc264ComponentNbtProperty.reset();
         Mc264ArmorLayers.onModelsReloaded();
         Mc264ConnectedModels.reset();
         Mc264ConnectedRadiusModel.reset();

@@ -3,6 +3,7 @@ package com.marrow.mc264;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.marrow.hostcore.BlockFactsCodec;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.ComponentInternBridge.ComponentEntry;
@@ -46,6 +47,7 @@ import net.minecraft.client.renderer.entity.state.BoatRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.item.ItemModel;
 import net.minecraft.client.renderer.item.SpecialModelWrapper;
+import net.minecraft.client.renderer.item.properties.conditional.ConditionalItemModelProperty;
 import net.minecraft.client.renderer.special.ShieldSpecialRenderer;
 import net.minecraft.client.renderer.special.SpecialModelRenderer;
 import net.minecraft.client.resources.model.ModelBaker;
@@ -67,8 +69,15 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.nbt.ByteTag;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.DoubleTag;
+import net.minecraft.nbt.FloatTag;
+import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.LongTag;
+import net.minecraft.nbt.ShortTag;
+import net.minecraft.nbt.StringTag;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
@@ -78,12 +87,15 @@ import net.minecraft.util.CommonColors;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.item.component.TypedEntityData;
 import net.minecraft.world.level.block.entity.BannerPattern;
 import net.minecraft.world.level.block.entity.BannerPatternLayers;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.entity.BlockEntityTypes;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
 
@@ -264,13 +276,15 @@ public final class Mc264MimicModelsTest {
         }
         testEntityItemRendererPure();
         testPatternedRendererPure();
+        testComponentNbtPropertyPure();
         boolean ranEntityItemBoot = false;
         if (hasBootstrapRuntimeDeps()) {
             EntityItemBootstrapChecks.run();
             PatternedBootstrapChecks.run();
+            ComponentNbtBootstrapChecks.run();
             ranEntityItemBoot = true;
         } else {
-            System.out.println("[Mc264MimicModelsTest] NOTE: skipped EntityItemBootstrapChecks/PatternedBootstrapChecks (compile-only MARROW_MC264_CP)");
+            System.out.println("[Mc264MimicModelsTest] NOTE: skipped EntityItemBootstrapChecks/PatternedBootstrapChecks/ComponentNbtBootstrapChecks (compile-only MARROW_MC264_CP)");
         }
         System.out.println("[Mc264MimicModelsTest] PASS (" + checks + " checks, entityItemBootstrap=" + ranEntityItemBoot + ")");
     }
@@ -1638,6 +1652,329 @@ public final class Mc264MimicModelsTest {
                     "#1236 onModelsReloaded clears mask and pattern caches");
             } finally {
                 Mc264PatternedRenderer.reset();
+            }
+        }
+    }
+
+    /** Pure #1358 tests that run on both the 18-JAR compile-only CP and the full runtime CP. */
+    private static void testComponentNbtPropertyPure() {
+        Mc264ComponentNbtProperty.reset();
+        try {
+            // 1. Path parsing and validation.
+            var single = Mc264ComponentNbtProperty.parsePath("Age");
+            check(single.isSuccess() && Arrays.equals(single.getOrThrow(), new String[] { "Age" }),
+                "#1358 parsePath single");
+            var nested = Mc264ComponentNbtProperty.parsePath("a.b.c");
+            check(nested.isSuccess() && Arrays.equals(nested.getOrThrow(), new String[] { "a", "b", "c" }),
+                "#1358 parsePath nested");
+            var depth8 = Mc264ComponentNbtProperty.parsePath("1.2.3.4.5.6.7.8");
+            check(depth8.isSuccess() && depth8.getOrThrow().length == 8, "#1358 parsePath max depth 8 ok");
+            check(Mc264ComponentNbtProperty.parsePath("1.2.3.4.5.6.7.8.9").isError(),
+                "#1358 parsePath rejects depth 9");
+            String len256 = "a".repeat(Mc264ComponentNbtProperty.MAX_PATH_LENGTH);
+            check(Mc264ComponentNbtProperty.parsePath(len256).isSuccess(), "#1358 parsePath len 256 ok");
+            check(Mc264ComponentNbtProperty.parsePath(len256 + "a").isError(), "#1358 parsePath rejects len 257");
+            for (String bad : new String[] { null, "", ".", "..", ".Age", "Age.", "a..b", "a.\nb", "a\u0000b", "a\u007Fb" }) {
+                check(Mc264ComponentNbtProperty.parsePath(bad).isError(),
+                    "#1358 parsePath rejects: " + String.valueOf(bad));
+            }
+
+            // 2. PATH_CODEC and FINITE_DOUBLE_CODEC validation (including NaN / +-Inf).
+            check(Mc264ComponentNbtProperty.PATH_CODEC.parse(JsonOps.INSTANCE, new JsonPrimitive("Age")).isSuccess(),
+                "#1358 PATH_CODEC accepts Age");
+            check(Mc264ComponentNbtProperty.PATH_CODEC.parse(JsonOps.INSTANCE, new JsonPrimitive("a..b")).isError(),
+                "#1358 PATH_CODEC rejects a..b");
+            check(Mc264ComponentNbtProperty.FINITE_DOUBLE_CODEC.parse(JsonOps.INSTANCE, new JsonPrimitive(-1.0)).isSuccess(),
+                "#1358 FINITE_DOUBLE_CODEC accepts -1");
+            check(Mc264ComponentNbtProperty.FINITE_DOUBLE_CODEC.parse(JsonOps.INSTANCE, new JsonPrimitive(Double.NaN)).isError(),
+                "#1358 FINITE_DOUBLE_CODEC rejects NaN");
+            check(Mc264ComponentNbtProperty.FINITE_DOUBLE_CODEC
+                .parse(JsonOps.INSTANCE, new JsonPrimitive(Double.POSITIVE_INFINITY)).isError(),
+                "#1358 FINITE_DOUBLE_CODEC rejects +Inf");
+            check(Mc264ComponentNbtProperty.FINITE_DOUBLE_CODEC
+                .parse(JsonOps.INSTANCE, new JsonPrimitive(Double.NEGATIVE_INFINITY)).isError(),
+                "#1358 FINITE_DOUBLE_CODEC rejects -Inf");
+
+            // 3. validateBounds and matchesBounds (inclusive, neither, min-only, max-only, both, -0.0, NaN/Inf).
+            check(Mc264ComponentNbtProperty.validateBounds(Optional.empty(), Optional.empty()).isSuccess(),
+                "#1358 bounds empty ok");
+            check(Mc264ComponentNbtProperty.validateBounds(Optional.of(5.0), Optional.of(5.0)).isSuccess(),
+                "#1358 bounds min == max ok");
+            check(Mc264ComponentNbtProperty.validateBounds(Optional.of(5.0), Optional.of(4.999)).isError(),
+                "#1358 bounds min > max rejected");
+            check(Mc264ComponentNbtProperty.validateBounds(Optional.of(Double.NaN), Optional.empty()).isError(),
+                "#1358 bounds NaN min rejected");
+            check(Mc264ComponentNbtProperty.validateBounds(Optional.empty(), Optional.of(Double.POSITIVE_INFINITY)).isError(),
+                "#1358 bounds +Inf max rejected");
+
+            check(Mc264ComponentNbtProperty.matchesBounds(0.0, false, 0, false, 0), "#1358 neither bound accepts 0");
+            check(!Mc264ComponentNbtProperty.matchesBounds(Double.NaN, false, 0, false, 0), "#1358 neither rejects NaN");
+            check(!Mc264ComponentNbtProperty.matchesBounds(Double.POSITIVE_INFINITY, false, 0, false, 0),
+                "#1358 neither rejects +Inf");
+            check(!Mc264ComponentNbtProperty.matchesBounds(Double.NEGATIVE_INFINITY, true, -10, false, 0),
+                "#1358 min-only rejects -Inf");
+            check(!Mc264ComponentNbtProperty.matchesBounds(Double.POSITIVE_INFINITY, true, 0, false, 0),
+                "#1358 min-only rejects +Inf");
+            check(Mc264ComponentNbtProperty.matchesBounds(-24000, false, 0, true, -1), "#1358 max=-1 accepts -24000");
+            check(Mc264ComponentNbtProperty.matchesBounds(-1, false, 0, true, -1), "#1358 max=-1 accepts -1 (inclusive)");
+            check(!Mc264ComponentNbtProperty.matchesBounds(0, false, 0, true, -1), "#1358 max=-1 rejects 0");
+            check(Mc264ComponentNbtProperty.matchesBounds(-0.0, true, 0.0, true, 0.0), "#1358 -0.0 matches [0,0]");
+            check(Mc264ComponentNbtProperty.matchesBounds(10.0, true, 10.0, true, 20.0), "#1358 [10,20] accepts 10");
+            check(Mc264ComponentNbtProperty.matchesBounds(20.0, true, 10.0, true, 20.0), "#1358 [10,20] accepts 20");
+            check(!Mc264ComponentNbtProperty.matchesBounds(9.999, true, 10.0, true, 20.0), "#1358 [10,20] rejects 9.999");
+            check(!Mc264ComponentNbtProperty.matchesBounds(20.001, true, 10.0, true, 20.0), "#1358 [10,20] rejects 20.001");
+
+            // 4. Epoch bump and Mc264MimicModels.reset propagation on compile-only CP.
+            long e0 = Mc264ComponentNbtProperty.cacheEpoch();
+            Mc264ComponentNbtProperty.onModelsReloaded();
+            long e1 = Mc264ComponentNbtProperty.cacheEpoch();
+            check(e1 > e0, "#1358 onModelsReloaded bumps epoch");
+            Mc264MimicModels.reset();
+            long e2 = Mc264ComponentNbtProperty.cacheEpoch();
+            check(e2 > e1, "#1358 Mc264MimicModels.reset bumps epoch");
+        } finally {
+            Mc264ComponentNbtProperty.reset();
+        }
+    }
+
+    /** Isolated #1358 checks requiring full Minecraft runtime classpath (codecs, registries, NBT, ItemStack). */
+    private static final class ComponentNbtBootstrapChecks {
+        private ComponentNbtBootstrapChecks() {}
+
+        private static boolean eval(Mc264ComponentNbtProperty.Property prop, ItemStack stack) {
+            return prop.get(stack, null, null, 0, ItemDisplayContext.GUI);
+        }
+
+        static void run() {
+            Mc264ComponentNbtProperty.reset();
+            try {
+                // 1. Registry bootstrap + dispatchMap codec round-trip (matches ConditionalItemModelProperties).
+                MappedRegistry<MapCodec<? extends ConditionalItemModelProperty>> reg =
+                    new MappedRegistry<>(
+                        ResourceKey.createRegistryKey(Identifier.fromNamespaceAndPath("marrow", "test_cimp_1358")),
+                        Lifecycle.stable());
+                Mc264ComponentNbtProperty.onConditionalItemModelPropertiesBootstrap(null);
+                Mc264ComponentNbtProperty.onConditionalItemModelPropertiesBootstrap(reg);
+                reg.freeze();
+                Identifier propId = Identifier.fromNamespaceAndPath("marrow", "component_nbt");
+                check(reg.getValue(propId) == Mc264ComponentNbtProperty.Property.MAP_CODEC,
+                    "#1358 registers marrow:component_nbt in ConditionalItemModelProperties registry");
+
+                com.mojang.serialization.Codec<ConditionalItemModelProperty> dispatchCodec = reg.byNameCodec()
+                    .<ConditionalItemModelProperty>dispatchMap(
+                        "property",
+                        (ConditionalItemModelProperty p) -> p.type(),
+                        (MapCodec<? extends ConditionalItemModelProperty> c) -> c)
+                    .codec();
+                JsonElement issueJson = JsonParser.parseString(
+                    "{\"property\":\"marrow:component_nbt\",\"component\":\"minecraft:bucket_entity_data\","
+                        + "\"path\":\"Age\",\"max\":-1}");
+                var dispRes = dispatchCodec.parse(JsonOps.INSTANCE, issueJson);
+                check(dispRes.isSuccess() && dispRes.getOrThrow() instanceof Mc264ComponentNbtProperty.Property,
+                    "#1358 dispatchMap parses issue JSON: " + dispRes);
+                var babyProp = (Mc264ComponentNbtProperty.Property) dispRes.getOrThrow();
+                check(babyProp.component().equals(Identifier.withDefaultNamespace("bucket_entity_data"))
+                    && "Age".equals(babyProp.path())
+                    && babyProp.segmentCount() == 1
+                    && babyProp.min().isEmpty()
+                    && babyProp.max().equals(Optional.of(-1.0)),
+                    "#1358 issue JSON fields");
+                var dispEnc = dispatchCodec.encodeStart(JsonOps.INSTANCE, babyProp).getOrThrow();
+                check(babyProp.equals(dispatchCodec.parse(JsonOps.INSTANCE, dispEnc).getOrThrow()),
+                    "#1358 dispatchMap round-trip");
+
+                // 2. Property.MAP_CODEC round-trips (min-only, both, neither) and invalid inputs.
+                var codec = Mc264ComponentNbtProperty.Property.MAP_CODEC.codec();
+                var bothProp = codec.parse(JsonOps.INSTANCE, JsonParser.parseString(
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"a.b.c\",\"min\":-2.5,\"max\":10.5}"))
+                    .getOrThrow();
+                check(bothProp.segmentCount() == 3
+                    && bothProp.equals(codec.parse(JsonOps.INSTANCE,
+                        codec.encodeStart(JsonOps.INSTANCE, bothProp).getOrThrow()).getOrThrow()),
+                    "#1358 both-bounds nested round-trip");
+                var minOnlyProp = codec.parse(JsonOps.INSTANCE, JsonParser.parseString(
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"tier\",\"min\":3}")).getOrThrow();
+                var neitherProp = codec.parse(JsonOps.INSTANCE, JsonParser.parseString(
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"tier\"}")).getOrThrow();
+                check(neitherProp.min().isEmpty() && neitherProp.max().isEmpty(), "#1358 neither-bound defaults");
+
+                for (String bad : new String[] {
+                    "{}",
+                    "{\"component\":\"minecraft:custom_data\"}",
+                    "{\"path\":\"Age\"}",
+                    "{\"component\":\"Bad ID!\",\"path\":\"Age\"}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"\"}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\".Age\"}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"Age.\"}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"a..b\"}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"1.2.3.4.5.6.7.8.9\"}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"" + "x".repeat(257) + "\"}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"Age\",\"min\":5,\"max\":4}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"Age\",\"min\":\"0\"}",
+                    "{\"component\":\"minecraft:custom_data\",\"path\":\"Age\",\"max\":true}"
+                }) {
+                    check(codec.parse(JsonOps.INSTANCE, JsonParser.parseString(bad)).isError(),
+                        "#1358 codec rejects: " + (bad.length() > 80 ? bad.substring(0, 80) + "..." : bad));
+                }
+                for (double nonFinite : new double[] { Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY }) {
+                    JsonObject objMin = new JsonObject();
+                    objMin.addProperty("component", "minecraft:custom_data");
+                    objMin.addProperty("path", "Age");
+                    objMin.add("min", new JsonPrimitive(nonFinite));
+                    check(codec.parse(JsonOps.INSTANCE, objMin).isError(), "#1358 codec rejects non-finite min " + nonFinite);
+
+                    JsonObject objMax = new JsonObject();
+                    objMax.addProperty("component", "minecraft:custom_data");
+                    objMax.addProperty("path", "Age");
+                    objMax.add("max", new JsonPrimitive(nonFinite));
+                    check(codec.parse(JsonOps.INSTANCE, objMax).isError(), "#1358 codec rejects non-finite max " + nonFinite);
+                }
+
+                // 3. bucket_entity_data: Age = -24000, -1, 0, missing, empty, null stack, and non-mutation.
+                check(!eval(babyProp, null), "#1358 null stack -> false");
+                check(!eval(babyProp, ItemStack.EMPTY), "#1358 empty stack -> false");
+                ItemStack bucket = new ItemStack(Items.AXOLOTL_BUCKET);
+                check(!eval(babyProp, bucket), "#1358 default axolotl bucket without Age -> false");
+                bucket.set(DataComponents.BUCKET_ENTITY_DATA, CustomData.EMPTY);
+                check(!eval(babyProp, bucket), "#1358 empty CustomData -> false");
+
+                CompoundTag babyTag = new CompoundTag();
+                babyTag.putInt("Age", -24000);
+                babyTag.putFloat("Health", 14.0f);
+                CompoundTag babySnapshot = babyTag.copy();
+                CustomData babyCd = CustomData.of(babyTag);
+                bucket.set(DataComponents.BUCKET_ENTITY_DATA, babyCd);
+                check(eval(babyProp, bucket), "#1358 bucket Age=-24000 matches max=-1");
+                // Second call hits weak-ref CustomData cache and returns the same result.
+                check(eval(babyProp, bucket) && Mc264ComponentNbtProperty.customCacheOccupiedCount() >= 1,
+                    "#1358 bucket cached hit");
+                check(bucket.get(DataComponents.BUCKET_ENTITY_DATA) == babyCd
+                    && babyCd.copyTag().equals(babySnapshot),
+                    "#1358 bucket_entity_data not mutated");
+
+                CompoundTag edgeTag = new CompoundTag();
+                edgeTag.putInt("Age", -1);
+                bucket.set(DataComponents.BUCKET_ENTITY_DATA, CustomData.of(edgeTag));
+                check(eval(babyProp, bucket), "#1358 bucket Age=-1 matches max=-1 (inclusive)");
+
+                CompoundTag adultTag = new CompoundTag();
+                adultTag.putInt("Age", 0);
+                bucket.set(DataComponents.BUCKET_ENTITY_DATA, CustomData.of(adultTag));
+                check(!eval(babyProp, bucket), "#1358 bucket Age=0 does not match max=-1");
+
+                // 4. custom_data: nested path, all 6 NumericTag types, min/max/both/neither, NaN/Inf/non-numeric/missing.
+                ItemStack item = new ItemStack(Items.STICK);
+                CompoundTag root = new CompoundTag();
+                CompoundTag a = new CompoundTag();
+                CompoundTag b = new CompoundTag();
+                b.putDouble("c", 10.5);
+                a.put("b", b);
+                root.put("a", a);
+                root.put("tier", IntTag.valueOf(3));
+                root.put("byte_v", ByteTag.valueOf((byte) 1));
+                root.put("short_v", ShortTag.valueOf((short) -50));
+                root.put("long_v", LongTag.valueOf(1_000_000_000_000L));
+                root.put("float_v", FloatTag.valueOf(2.5f));
+                root.put("double_v", DoubleTag.valueOf(-0.25));
+                root.put("nan_d", DoubleTag.valueOf(Double.NaN));
+                root.put("nan_f", FloatTag.valueOf(Float.NaN));
+                root.put("inf_d", DoubleTag.valueOf(Double.POSITIVE_INFINITY));
+                root.put("ninf_f", FloatTag.valueOf(Float.NEGATIVE_INFINITY));
+                root.put("str_num", StringTag.valueOf("-1"));
+                root.put("list_v", new ListTag());
+                root.put("comp_v", new CompoundTag());
+                CompoundTag rootSnapshot = root.copy();
+                item.set(DataComponents.CUSTOM_DATA, CustomData.of(root));
+
+                check(eval(bothProp, item), "#1358 nested a.b.c=10.5 in [-2.5,10.5]");
+                check(eval(minOnlyProp, item), "#1358 min-only tier=3 >= 3");
+                check(eval(neitherProp, item), "#1358 neither-bound tier=3 present");
+
+                Identifier cdId = Identifier.withDefaultNamespace("custom_data");
+                check(eval(new Mc264ComponentNbtProperty.Property(cdId, "byte_v", Optional.of(1.0), Optional.of(1.0)), item),
+                    "#1358 ByteTag");
+                check(eval(new Mc264ComponentNbtProperty.Property(cdId, "short_v", Optional.of(-50.0), Optional.of(-50.0)), item),
+                    "#1358 ShortTag");
+                check(eval(new Mc264ComponentNbtProperty.Property(cdId, "long_v", Optional.of(1e12), Optional.of(1e12)), item),
+                    "#1358 LongTag");
+                check(eval(new Mc264ComponentNbtProperty.Property(cdId, "float_v", Optional.of(2.5), Optional.of(2.5)), item),
+                    "#1358 FloatTag");
+                check(eval(new Mc264ComponentNbtProperty.Property(cdId, "double_v", Optional.of(-0.5), Optional.of(0.0)), item),
+                    "#1358 DoubleTag");
+
+                for (String missingOrBad : new String[] {
+                    "missing", "a.missing.c", "tier.sub", "nan_d", "nan_f", "inf_d", "ninf_f", "str_num", "list_v", "comp_v"
+                }) {
+                    var p = new Mc264ComponentNbtProperty.Property(cdId, missingOrBad, Optional.empty(), Optional.empty());
+                    check(!eval(p, item), "#1358 returns false for " + missingOrBad);
+                }
+                check(!eval(new Mc264ComponentNbtProperty.Property(cdId, "inf_d", Optional.of(0.0), Optional.empty()), item),
+                    "#1358 +Inf rejected even with min=0");
+                check(!eval(new Mc264ComponentNbtProperty.Property(cdId, "tier", Optional.of(4.0), Optional.empty()), item),
+                    "#1358 min-only tier=3 < 4 -> false");
+                check(!eval(new Mc264ComponentNbtProperty.Property(cdId, "a.b.c", Optional.of(-2.5), Optional.of(10.4)), item),
+                    "#1358 nested a.b.c=10.5 > 10.4 -> false");
+                check(item.get(DataComponents.CUSTOM_DATA).copyTag().equals(rootSnapshot),
+                    "#1358 custom_data not mutated");
+
+                // 5. entity_data and block_entity_data (TypedEntityData<?>, zero-copy read-only, non-mutation).
+                CompoundTag entTag = new CompoundTag();
+                entTag.putInt("Age", -12000);
+                CompoundTag entNested = new CompoundTag();
+                entNested.putInt("level", 4);
+                entTag.put("meta", entNested);
+                CompoundTag entSnapshot = entTag.copy();
+                ItemStack egg = new ItemStack(Items.AXOLOTL_SPAWN_EGG);
+                TypedEntityData<EntityType<?>> ted = TypedEntityData.of(EntityTypes.AXOLOTL, entTag);
+                egg.set(DataComponents.ENTITY_DATA, ted);
+                Identifier edId = Identifier.withDefaultNamespace("entity_data");
+                check(eval(new Mc264ComponentNbtProperty.Property(edId, "Age", Optional.empty(), Optional.of(-1.0)), egg),
+                    "#1358 entity_data Age=-12000 matches max=-1");
+                check(eval(new Mc264ComponentNbtProperty.Property(edId, "meta.level", Optional.of(4.0), Optional.of(4.0)), egg),
+                    "#1358 entity_data nested meta.level=4");
+                check(!eval(new Mc264ComponentNbtProperty.Property(edId, "nope", Optional.empty(), Optional.empty()), egg),
+                    "#1358 entity_data missing key -> false");
+                check(entTag.equals(entSnapshot) && ted.copyTagWithoutId().equals(entSnapshot),
+                    "#1358 entity_data not mutated");
+
+                CompoundTag beTag = new CompoundTag();
+                beTag.putShort("lit_time_remaining", (short) 120);
+                CompoundTag beSnapshot = beTag.copy();
+                ItemStack furnace = new ItemStack(Items.FURNACE);
+                TypedEntityData<BlockEntityType<?>> beData = TypedEntityData.of(BlockEntityTypes.FURNACE, beTag);
+                furnace.set(DataComponents.BLOCK_ENTITY_DATA, beData);
+                Identifier bedId = Identifier.withDefaultNamespace("block_entity_data");
+                check(eval(new Mc264ComponentNbtProperty.Property(bedId, "lit_time_remaining", Optional.of(1.0), Optional.empty()), furnace),
+                    "#1358 block_entity_data lit_time_remaining=120 >= 1");
+                check(!eval(new Mc264ComponentNbtProperty.Property(bedId, "lit_time_remaining", Optional.of(200.0), Optional.empty()), furnace),
+                    "#1358 block_entity_data lit_time_remaining=120 < 200 -> false");
+                check(beTag.equals(beSnapshot) && beData.copyTagWithoutId().equals(beSnapshot),
+                    "#1358 block_entity_data not mutated");
+
+                // 6. Unknown and unsupported components fail closed (false + one-time warning, never crash decode/reload).
+                var unknownRes = codec.parse(JsonOps.INSTANCE, JsonParser.parseString(
+                    "{\"component\":\"mymod:no_such_component\",\"path\":\"Age\"}"));
+                check(unknownRes.isSuccess(), "#1358 unknown component decodes cleanly without crashing reload");
+                var unknownProp = unknownRes.getOrThrow();
+                int w0 = Mc264ComponentNbtProperty.warnedKeyCount();
+                check(!eval(unknownProp, item) && !eval(unknownProp, item), "#1358 unknown component -> false");
+                check(Mc264ComponentNbtProperty.warnedKeyCount() == w0 + 1, "#1358 unknown component warned once");
+
+                var unsupportedProp = codec.parse(JsonOps.INSTANCE, JsonParser.parseString(
+                    "{\"component\":\"minecraft:damage\",\"path\":\"Age\"}")).getOrThrow();
+                ItemStack sword = new ItemStack(Items.IRON_SWORD);
+                sword.set(DataComponents.DAMAGE, 5);
+                check(!eval(unsupportedProp, sword) && !eval(unsupportedProp, sword),
+                    "#1358 unsupported component (Integer) -> false");
+                check(Mc264ComponentNbtProperty.warnedKeyCount() == w0 + 2, "#1358 unsupported component warned once");
+
+                // 7. Reset clears weak-ref cache and warning keys.
+                Mc264ComponentNbtProperty.onModelsReloaded();
+                check(Mc264ComponentNbtProperty.customCacheOccupiedCount() == 0
+                    && Mc264ComponentNbtProperty.warnedKeyCount() == 0,
+                    "#1358 onModelsReloaded clears cache and warned keys");
+            } finally {
+                Mc264ComponentNbtProperty.reset();
             }
         }
     }

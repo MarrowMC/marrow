@@ -256,3 +256,31 @@ Do not write `minecraft:lore` to describe an item. Lore only reaches stacks your
 - **Dynamic lines (`.Hud`, client-only, no new hook bit):** in your `.Hud2d` handler, call `marrow.Ui.hovered_tooltip()` to inspect the item currently under the cursor (or keyboard-focused slot). Filter with `ns_hash` or `item_hash` for your own items, or skip the filter to annotate every item including vanilla ones. Read `TOOLTIP_CTX_SHIFT`, `TOOLTIP_CTX_CTRL`, `TOOLTIP_CTX_ALT`, `TOOLTIP_CTX_ADVANCED`, `TOOLTIP_CTX_CREATIVE`, and `TOOLTIP_CTX_HAS_CUSTOM_DATA` from `flags`. When `slot >= 0`, read full stack details or `ITEM_TEXT_CUSTOM_DATA` with `marrow.Ui.menu_item_details` and `marrow.Ui.menu_item_text`.
 - **Append and bounds:** call `marrow.Ui.add_tooltip_line(text, color_rgb, flags)` (or the helpers `marrow.tooltip_line`, `tooltip_line_colored`, `tooltip_key`, and `tooltip_key_colored`). Lines clear every frame, accumulate across mods in dispatch order, and appear just before `F3+H` advanced lines only while the same item, components, and count stay hovered. Limits are `32` lines total per frame (`16` per live mod slot), `256` UTF-8 bytes per line, and `4,096` UTF-8 bytes total. Pass `""` without `TOOLTIP_LINE_TRANSLATABLE` for a blank spacer line.
 - **Tests:** drive dynamic tooltips in `SimHost` with `marrow.sim_set_hovered_tooltip`, `marrow.sim_tooltip_lines`, `marrow.sim_clear_tooltip_lines`, and `marrow.sim_clear_hovered_tooltip`.
+
+## 9. Choose an item model from a component number {#comp-item-model-nbt}
+
+Vanilla `minecraft:condition` item definitions can only match `minecraft:bucket_entity_data`, `minecraft:entity_data`, or `minecraft:block_entity_data` as a whole, and vanilla's custom-data predicate only reads `minecraft:custom_data`. Use the client-only `marrow:component_nbt` conditional property in `assets/<ns>/items/<id>.json` to switch models on a single numeric NBT field with no Blood code or server-side item edits.
+
+```json title=assets/minecraft/items/axolotl_bucket.json
+{
+  "model": {
+    "type": "minecraft:condition",
+    "property": "marrow:component_nbt",
+    "component": "minecraft:bucket_entity_data",
+    "path": "Age",
+    "max": -1,
+    "on_true": { "type": "minecraft:model", "model": "mymod:item/baby_axolotl_bucket" },
+    "on_false": { "type": "minecraft:model", "model": "minecraft:item/axolotl_bucket" }
+  }
+}
+```
+
+| Field | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `component` | Yes | None | Data component ID whose value is `CustomData` or `TypedEntityData` (`minecraft:bucket_entity_data`, `minecraft:entity_data`, `minecraft:block_entity_data`, `minecraft:custom_data`, or any registered component holding either type). |
+| `path` | Yes | None | Non-empty dot-separated `CompoundTag` key path (for example `"Age"` or `"stats.tier"`). Maximum `8` segments and `256` characters; no empty segments or control characters. |
+| `min` | No | Unbounded | Optional finite inclusive lower bound (`min <= value`). |
+| `max` | No | Unbounded | Optional finite inclusive upper bound (`value <= max`). Must satisfy `min <= max` when both are set. |
+
+- **Matching rules:** Evaluates to `true` only when a finite numeric NBT tag (`byte`, `short`, `int`, `long`, `float`, or `double`) exists at `path` and satisfies every supplied bound. When both `min` and `max` are omitted, it returns `true` whenever a finite numeric tag is present at `path`. Missing keys, non-compound intermediates, non-numeric tags (including numeric strings), `NaN`, and infinities return `false`.
+- **Fail-closed and read-only:** Invalid `path`, non-finite `min`/`max`, and `min > max` fail codec decoding cleanly. Unknown or unsupported component IDs never crash resource reload; they log a one-time warning and evaluate to `false`. Reads never mutate the `ItemStack` or its NBT, and `marrow check` validates both `on_true` and `on_false` branches automatically.

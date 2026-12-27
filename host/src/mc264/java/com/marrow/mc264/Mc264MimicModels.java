@@ -545,6 +545,7 @@ public final class Mc264MimicModels {
         Mc264LayeredItemModel.onModelsReloaded();
         Mc264EntityItemRenderer.onModelsReloaded();
         Mc264PatternedRenderer.onModelsReloaded();
+        Mc264ComponentNbtProperty.onModelsReloaded();
         Mc264ArmorLayers.onModelsReloaded();
         Mc264ConnectedModels.onModelsReloaded();
         Mc264ConnectedRadiusModel.onModelsReloaded();
@@ -568,6 +569,7 @@ public final class Mc264MimicModels {
         indexedItemCount = -1;
         Mc264EntityItemRenderer.reset();
         Mc264PatternedRenderer.reset();
+        Mc264ComponentNbtProperty.reset();
     }
 
     /** Applies a {@code CMD_MRHI_RESOURCE} packet ({@code 30..32}) on the client/render thread. */
