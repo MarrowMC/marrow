@@ -26,7 +26,7 @@ public final class HostCallCodec {
     //   200..299 DebugScreenCodec   (200..210 client-only F3 debug screen & options, 211..212 clipboard, 213..214 chat input; 215..299 reserved)
     //   300..399 WearablesCodec     (300..304 client wearables/mount, 305..314 attrs/traits/equip/trigger/dispense/trait-scalar, 315 client held-item tint, 316 attr base value, 317 client slot tint; 318..399 reserved)
     //   400..499 ClientVfxCodec     (400..409 client particles/filter/tint/events/weather/wind, 410..413 heightmap/climate/visual/item-attr, 414..418 client world-block/block-scene, 419 client particle wind field, 420 client weather lean, 421 block tint batch, 422 world entity draw, 423 entity glow overrides, 424 client entity events, 425 client sound events, 426 entity age ticks, 427 entity hidden overrides, 428 sky override, 429 entity invisible overrides, 430 hurt tilt; 431..499 reserved)
-    //   500..599 CombatEntityCodec  (500..510 cooking/default-snbt/explode/projectiles/attack-strength/start-use/anvil/use-state/potions, 511..516 entity-save-nbt/tick-be/entity-flags/entity-target/air-supply/break-speed-mult, 517 entity-set-size, 518..527 xp-reward/brewing/potion-effects/biome-mobs/fireworks/shear/roll-loot/enchant-random/destroy-progress/spin-attack, 528 entity-set-custom-name; 529 entity-navigation; 530..599 reserved for entity/combat/projectile/brewing ops)
+    //   500..599 CombatEntityCodec  (500..510 cooking/default-snbt/explode/projectiles/attack-strength/start-use/anvil/use-state/potions, 511..516 entity-save-nbt/tick-be/entity-flags/entity-target/air-supply/break-speed-mult, 517 entity-set-size, 518..527 xp-reward/brewing/potion-effects/biome-mobs/fireworks/shear/roll-loot/enchant-random/destroy-progress/spin-attack, 528 entity-set-custom-name; 529 entity-navigation; 530 firework-burst; 531..599 reserved for entity/combat/projectile/brewing ops)
     //   600..699 ClientMediaCodec   (600..611 client media/capture/canvas/potion tint/narrate/drop-held; 650..651 lectern get/set; rest reserved)
     //   700..799 WorldGenCodec      (700..706 staged chunk-gen, column sampling, structure refs, world spawn, staged reads/loot/spawner, 707 set biome, 708 set sign text, 709 structures at, 710 world spawn; 711..799 reserved)
     //   800..899 Command ops        (CommandResults 800..804 exec_cmd_req reserve/release/take/clear-slot/clear-all, CommandSuggestions 805..808 set/clear-slot/clear-all/clear-server; 809..899 reserved)
@@ -1163,6 +1163,8 @@ public final class HostCallCodec {
     public static final int MBS1_OPEN_LARGE_MENU = 12;
     /** Exact wire byte size of {@link #MBS1_OPEN_LARGE_MENU}. */
     public static final int MBS1_OPEN_LARGE_MENU_BYTES = 12;
+    /** S2C canonical binary firework burst ({@code WorldWrite.firework_burst}, no entity or damage; {@code 40 B} header + {@code 1..16} stars). */
+    public static final int MBS1_FIREWORK_BURST = 14;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

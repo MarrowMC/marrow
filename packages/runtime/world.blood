@@ -9196,6 +9196,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_player_spin_attack(mut b_sl[0u64], player_id, ticks, damage)
     }
+    fn firework_burst(dim: i32, pos: marrow.Vec3d, explosions_snbt: str, range: f32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_firework_burst(mut b_sl[0u64], dim, pos, explosions_snbt, range)
+    }
     fn player_set_break_speed_mult(player: ai.EntityId, dim: i32, x: i32, y: i32, z: i32, mult: f32) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

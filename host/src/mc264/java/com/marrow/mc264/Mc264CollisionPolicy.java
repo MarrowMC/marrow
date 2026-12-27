@@ -1528,6 +1528,9 @@ public final class Mc264CollisionPolicy {
             case HostCallCodec.MBS1_ITEM_DEFAULTS_SET -> {
                 return Mc264WorldOps.applyRemoteItemDefaultsFrame(ad, data, clientRegistries);
             }
+            case HostCallCodec.MBS1_FIREWORK_BURST -> {
+                return Mc264IndustryOps.onClientFireworkBurstFrame(ad, data);
+            }
             default -> {
                 return false;
             }

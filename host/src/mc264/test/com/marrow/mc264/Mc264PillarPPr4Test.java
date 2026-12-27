@@ -31,7 +31,7 @@ public final class Mc264PillarPPr4Test {
         }
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         testConstants();
         testMbx2Friction();
         testMblxFlagsHi();
@@ -39,6 +39,12 @@ public final class Mc264PillarPPr4Test {
         testEntityNavigationContract();
         if (hasRuntimeCp()) {
             EntityNavBootstrapChecks.run();
+        }
+        testFireworkBurstGuardsAndBudgets();
+        if (hasBootstrapRuntimeDeps()) {
+            FireworkBootstrapChecks.run();
+        } else {
+            System.out.println("[Mc264PillarPPr4Test] NOTE: skipped FireworkBootstrapChecks (compile-only MARROW_MC264_CP)");
         }
         try {
             for (int c = 0; c <= CombatEntityCodec.MOB_CAT_MAX; c++) {
@@ -419,6 +425,234 @@ public final class Mc264PillarPPr4Test {
                     });
                 }
             }
+        }
+    }
+
+    private static final String[] REQUIRED_RUNTIME_RESOURCES = {
+        "org/slf4j/LoggerFactory.class",
+        "com/mojang/logging/LogUtils.class",
+        "org/apache/logging/log4j/LogManager.class",
+        "org/apache/commons/lang3/StringUtils.class",
+        "com/mojang/authlib/GameProfile.class"
+    };
+
+    private static boolean hasBootstrapRuntimeDeps() {
+        ClassLoader cl = Mc264PillarPPr4Test.class.getClassLoader();
+        for (String res : REQUIRED_RUNTIME_RESOURCES) {
+            if (cl.getResource(res) == null) return false;
+        }
+        return true;
+    }
+
+    private static byte[] buildFwReq(int dim, double x, double y, double z, float range, byte[] snbt) {
+        byte[] req = new byte[CombatEntityCodec.FIREWORK_BURST_HDR_BYTES + snbt.length];
+        ByteBuffer bb = ByteBuffer.wrap(req).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, dim);
+        bb.putDouble(4, x);
+        bb.putDouble(12, y);
+        bb.putDouble(20, z);
+        bb.putFloat(28, range);
+        bb.putInt(32, snbt.length);
+        System.arraycopy(snbt, 0, req, CombatEntityCodec.FIREWORK_BURST_HDR_BYTES, snbt.length);
+        return req;
+    }
+
+    private static void testFireworkBurstGuardsAndBudgets() {
+        checkEq(530, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, "i1357: 530");
+        check(CombatEntityCodec.isCombatEntitySyncOp(530), "i1357: 530 in range");
+        checkEq(14, com.marrow.hostcore.HostCallCodec.MBS1_FIREWORK_BURST, "i1357: MBS1 14");
+
+        byte[] out = new byte[4];
+        byte[] sample = "[{shape:\"star\"}]".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] req = buildFwReq(0, 1.0, 64.0, 2.0, 192.0f, sample);
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264IndustryOps.syncFireworkBurst(null, null, req, req.length, out, 0), "i1357: outCap 0");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264IndustryOps.syncFireworkBurst(null, null, req, req.length, null, 1), "i1357: null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264IndustryOps.syncFireworkBurst(null, null, null, 36, out, 1), "i1357: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264IndustryOps.syncFireworkBurst(null, null, req, 35, out, 1), "i1357: short in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264IndustryOps.syncFireworkBurst(null, null, req, req.length - 1, out, 1), "i1357: len mismatch");
+        byte[] emptyReq = buildFwReq(0, 0, 0, 0, 64.0f, new byte[0]);
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264IndustryOps.syncFireworkBurst(null, null, emptyReq, emptyReq.length, out, 1), "i1357: empty snbt");
+        byte[] overReq = buildFwReq(0, 0, 0, 0, 64.0f, new byte[4097]);
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264IndustryOps.syncFireworkBurst(null, null, overReq, overReq.length, out, 1), "i1357: 4097 snbt");
+
+        out[0] = 1;
+        checkEq(1, Mc264EntityCombat.handleSyncCall(
+            null, null, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, req, req.length, out, 1),
+            "i1357: routed via Mc264EntityCombat");
+        checkEq(0, out[0], "i1357: null srv -> false");
+        out[0] = 1;
+        checkEq(1, Mc264IndustryOps.handleSyncCall(
+            null, null, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, req, req.length, out, 1),
+            "i1357: routed via Mc264IndustryOps");
+        checkEq(0, out[0], "i1357: null srv -> false (direct)");
+
+        // MBS1_FIREWORK_BURST dispatch through Mc264CollisionPolicy (ad == null, 18-JAR safe).
+        byte[] frame = CombatEntityCodec.encodeFireworkBurstFrame(
+            0, 10.0, 70.0, -5.0,
+            new CombatEntityCodec.FireworkStarSpec[] {
+                new CombatEntityCodec.FireworkStarSpec(2, true, true, new int[] { 0xFF0000 }, new int[] { 0x00FF00 })
+            });
+        check(Mc264CollisionPolicy.onClientPayload(null, frame), "i1357: MBS1_FIREWORK_BURST accepted");
+        byte[] badFrame = frame.clone();
+        badFrame[40] = 9;
+        check(!Mc264CollisionPolicy.onClientPayload(null, badFrame), "i1357: bad MBS1_FIREWORK_BURST rejected");
+
+        // Server per-tick cap (64/tick) and rollover on next tick.
+        Mc264IndustryOps.resetFireworkBurstBudgetForTest();
+        for (int i = 0; i < CombatEntityCodec.FIREWORK_BURST_MAX_PER_TICK; i++) {
+            check(Mc264IndustryOps.tryConsumeServerFireworkSlot(null, 10), "i1357: server slot " + i);
+        }
+        check(!Mc264IndustryOps.tryConsumeServerFireworkSlot(null, 10), "i1357: server slot 65 rejected");
+        check(Mc264IndustryOps.tryConsumeServerFireworkSlot(null, 11), "i1357: server slot resets on tick 11");
+        Mc264IndustryOps.resetFireworkBurstBudgetForTest();
+
+        // Client per-tick cap (64/tick) and reset on onClientTick / onWorldSwap / reset.
+        Mc264ClientParticles.reset();
+        for (int i = 0; i < CombatEntityCodec.FIREWORK_BURST_MAX_PER_TICK; i++) {
+            check(Mc264ClientParticles.tryAcquireFireworkBurstSlot(), "i1357: client slot " + i);
+        }
+        check(!Mc264ClientParticles.tryAcquireFireworkBurstSlot(), "i1357: client slot 65 rejected");
+        Mc264ClientParticles.onClientTick();
+        check(Mc264ClientParticles.tryAcquireFireworkBurstSlot(), "i1357: client slot resets on tick");
+        Mc264ClientParticles.reset();
+    }
+
+    /** Isolated so compile-only {@code MARROW_MC264_CP} never triggers {@code Bootstrap} or {@code TagParser}. */
+    private static final class FireworkBootstrapChecks {
+        private static final class RecordingClientLevel extends net.minecraft.client.multiplayer.ClientLevel {
+            int calls;
+            double lx, ly, lz, lxd, lyd, lzd;
+            java.util.List<net.minecraft.world.item.component.FireworkExplosion> lexps;
+            boolean lsound;
+
+            RecordingClientLevel() {
+                super(null, null, null, null, 0, 0, null, 0);
+            }
+
+            @Override
+            public void createFireworks(
+                double x, double y, double z, double xd, double yd, double zd,
+                java.util.List<net.minecraft.world.item.component.FireworkExplosion> explosions,
+                boolean playSound
+            ) {
+                calls++;
+                lx = x; ly = y; lz = z; lxd = xd; lyd = yd; lzd = zd;
+                lexps = explosions;
+                lsound = playSound;
+            }
+        }
+
+        private static java.util.List<net.minecraft.world.item.component.FireworkExplosion> parse(String s) {
+            byte[] b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return Mc264IndustryOps.parseFireworkExplosionsSnbt(b, 0, b.length);
+        }
+
+        private static void setField(Object o, Class<?> c, String name, Object val) throws Exception {
+            java.lang.reflect.Field f = c.getDeclaredField(name);
+            f.setAccessible(true);
+            f.set(o, val);
+        }
+
+        static void run() throws Exception {
+            net.minecraft.SharedConstants.tryDetectVersion();
+            net.minecraft.server.Bootstrap.bootStrap();
+
+            // All 5 shapes, IntArrayTag [I;...] and ListTag [...], empty colors, trail/twinkle.
+            String all5 = "["
+                + "{shape:\"small_ball\",colors:[I;11743532,14602026],fade_colors:[I;15790320],has_trail:1b,has_twinkle:0b},"
+                + "{shape:\"large_ball\",colors:[255,65280],has_twinkle:true},"
+                + "{shape:\"star\"},"
+                + "{shape:\"creeper\",colors:[I;3887386],has_trail:true,has_twinkle:true},"
+                + "{shape:\"burst\",fade_colors:[I;16777215]}"
+                + "]";
+            var exps = parse(all5);
+            check(exps != null && exps.size() == 5, "i1357: parsed all 5 shapes");
+            check(exps.get(0).shape() == net.minecraft.world.item.component.FireworkExplosion.Shape.SMALL_BALL
+                && exps.get(0).hasTrail() && !exps.get(0).hasTwinkle()
+                && exps.get(0).colors().size() == 2 && exps.get(0).fadeColors().size() == 1,
+                "i1357: star 0 fields");
+            check(exps.get(2).colors().isEmpty() && exps.get(2).fadeColors().isEmpty(), "i1357: empty colors ok");
+            check(exps.get(3).shape() == net.minecraft.world.item.component.FireworkExplosion.Shape.CREEPER, "i1357: creeper");
+            check(exps.get(4).shape() == net.minecraft.world.item.component.FireworkExplosion.Shape.BURST, "i1357: burst");
+
+            // Full canonical binary MBS1 round-trip matches FireworkExplosion.equals.
+            byte[] wire = CombatEntityCodec.encodeFireworkBurstFrame(0, 100.5, 72.0, -50.25, Mc264IndustryOps.toFireworkStarSpecs(exps));
+            check(wire != null, "i1357: encode 5 stars");
+            var dec = CombatEntityCodec.decodeFireworkBurstFrame(wire);
+            check(dec != null, "i1357: decode 5 stars");
+            var rt = Mc264IndustryOps.toFireworkExplosions(dec.stars());
+            check(exps.equals(rt), "i1357: FireworkExplosion list round-trip equal");
+
+            // Exact 16 explosions ok, 17 rejected.
+            String one = "{shape:\"star\"}";
+            check(parse("[" + String.join(",", java.util.Collections.nCopies(16, one)) + "]") != null, "i1357: 16 explosions ok");
+            check(parse("[" + String.join(",", java.util.Collections.nCopies(17, one)) + "]") == null, "i1357: 17 explosions rejected");
+
+            // Exact 64 colors / fade_colors ok, 65 rejected.
+            String c64 = String.join(",", java.util.Collections.nCopies(64, "1"));
+            String c65 = String.join(",", java.util.Collections.nCopies(65, "1"));
+            check(parse("[{shape:\"star\",colors:[I;" + c64 + "],fade_colors:[I;" + c64 + "]}]") != null, "i1357: 64 colors/fades ok");
+            check(parse("[{shape:\"star\",colors:[I;" + c65 + "]}]") == null, "i1357: 65 colors rejected");
+            check(parse("[{shape:\"star\",fade_colors:[I;" + c65 + "]}]") == null, "i1357: 65 fades rejected");
+
+            // Malformed / unsafe SNBT rejected.
+            check(parse("") == null, "i1357: empty");
+            check(parse("[]") == null, "i1357: empty list");
+            check(parse("{shape:\"star\"}") == null, "i1357: compound");
+            check(parse("[{shape:\"nope\"}]") == null, "i1357: unknown shape");
+            check(parse("[{}]") == null, "i1357: missing shape");
+            check(parse("[{shape:\"star\"}] trailing") == null, "i1357: trailing");
+            check(parse("[{shape:\"star\"},{shape:\"nope\"}]") == null, "i1357: partial error rejected");
+            check(parse("[".repeat(9) + "1" + "]".repeat(9)) == null, "i1357: depth 9 rejected");
+            check(parse("[I;1,2,3]") == null, "i1357: IntArrayTag root rejected");
+            check(parse("[{shape:\"star\"}" + " ".repeat(4090) + "]") == null, "i1357: >4096 B rejected");
+            byte[] nul = new byte[] { '[', '{', 0, '}', ']' };
+            check(Mc264IndustryOps.parseFireworkExplosionsSnbt(nul, 0, nul.length) == null, "i1357: raw NUL rejected");
+            byte[] badUtf8 = new byte[] { '[', (byte) 0xFF, ']' };
+            check(Mc264IndustryOps.parseFireworkExplosionsSnbt(badUtf8, 0, badUtf8.length) == null, "i1357: invalid UTF-8 rejected");
+
+            // ClientLevel.createFireworks dispatch and dim check (zero entity, zero damage, playSound=true).
+            java.lang.reflect.Field uf = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = unsafe.getClass().getMethod("allocateInstance", Class.class);
+            RecordingClientLevel cl = (RecordingClientLevel) alloc.invoke(unsafe, RecordingClientLevel.class);
+            setField(cl, net.minecraft.world.level.Level.class, "isClientSide", true);
+            setField(cl, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+            int owDim = Mc264Adapter.dimensionId(cl);
+            check(!Mc264ClientParticles.playFireworkBurstOnLevel(cl, owDim + 1, 1, 2, 3, rt), "i1357: dim mismatch skipped");
+            checkEq(0, cl.calls, "i1357: no createFireworks on dim mismatch");
+            check(!Mc264ClientParticles.playFireworkBurstOnLevel(null, owDim, 1, 2, 3, rt), "i1357: null level skipped");
+            check(!Mc264ClientParticles.playFireworkBurstOnLevel(cl, owDim, 1, 2, 3, java.util.List.of()), "i1357: empty list skipped");
+            check(!Mc264ClientParticles.playFireworkBurstOnLevel(cl, owDim, Double.NaN, 2, 3, rt), "i1357: NaN pos skipped");
+            check(Mc264ClientParticles.playFireworkBurstOnLevel(cl, owDim, 100.5, 72.0, -50.25, rt), "i1357: matching dim plays");
+            checkEq(1, cl.calls, "i1357: createFireworks called once");
+            check(cl.lx == 100.5 && cl.ly == 72.0 && cl.lz == -50.25
+                && cl.lxd == 0.0 && cl.lyd == 0.0 && cl.lzd == 0.0
+                && cl.lsound && cl.lexps.equals(exps),
+                "i1357: createFireworks exact args with playSound=true and zero velocity");
+
+            // Viewer eligibility: same level, within range (192 blocks), not removed/disconnected.
+            var sl = (net.minecraft.server.level.ServerLevel) alloc.invoke(unsafe, net.minecraft.server.level.ServerLevel.class);
+            var otherSl = (net.minecraft.server.level.ServerLevel) alloc.invoke(unsafe, net.minecraft.server.level.ServerLevel.class);
+            var sp = (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            setField(sp, net.minecraft.world.entity.Entity.class, "level", sl);
+            setField(sp, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(100.0, 64.0, 0.0));
+            check(Mc264IndustryOps.isEligibleFireworkViewer(sp, sl, 0.0, 64.0, 0.0, 192.0 * 192.0), "i1357: 100m within 192m");
+            check(!Mc264IndustryOps.isEligibleFireworkViewer(sp, sl, 0.0, 64.0, 0.0, 64.0 * 64.0), "i1357: 100m outside 64m");
+            check(!Mc264IndustryOps.isEligibleFireworkViewer(sp, otherSl, 0.0, 64.0, 0.0, 192.0 * 192.0), "i1357: other dim skipped");
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            check(!Mc264IndustryOps.isEligibleFireworkViewer(sp, sl, 0.0, 64.0, 0.0, 192.0 * 192.0), "i1357: removed skipped");
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", true);
+            check(!Mc264IndustryOps.isEligibleFireworkViewer(sp, sl, 0.0, 64.0, 0.0, 192.0 * 192.0), "i1357: disconnected skipped");
         }
     }
 }

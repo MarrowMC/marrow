@@ -662,10 +662,19 @@ public final class PlayerOpsCodec {
      * before invoking {@code TagParser.parseCompoundFully}.
      */
     public static boolean checkSnbtLexicalBounds(String trimmed, int maxDepth) {
+        return checkSnbtContainerLexicalBounds(trimmed, maxDepth, '{', '}');
+    }
+
+    /** Linear lexical check for a trimmed SNBT list ({@code [...]}) with balanced quotes/brackets and bounded depth. */
+    public static boolean checkSnbtListLexicalBounds(String trimmed, int maxDepth) {
+        return checkSnbtContainerLexicalBounds(trimmed, maxDepth, '[', ']');
+    }
+
+    private static boolean checkSnbtContainerLexicalBounds(String trimmed, int maxDepth, char open, char close) {
         if (trimmed == null || trimmed.isEmpty() || maxDepth <= 0) {
             return false;
         }
-        if (trimmed.charAt(0) != '{' || trimmed.charAt(trimmed.length() - 1) != '}') {
+        if (trimmed.charAt(0) != open || trimmed.charAt(trimmed.length() - 1) != close) {
             return false;
         }
         int depth = 0;

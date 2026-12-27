@@ -18322,7 +18322,73 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-819.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x895FF8E01328F567L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1395: prior 819-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 195, "i1395: at least 195 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-820.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x00184685AC4062A1L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1357: prior 820-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 196, "i1357: at least 196 compatible ABI v4 hashes");
+        checkEq(530, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, "i1357: SYNC_OP_FIREWORK_BURST == 530");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "i1357: 530 in range");
+        checkEq(14, HostCallCodec.MBS1_FIREWORK_BURST, "i1357: MBS1_FIREWORK_BURST == 14");
+        checkEq(36, CombatEntityCodec.FIREWORK_BURST_HDR_BYTES, "i1357: HDR == 36");
+        checkEq(4096, CombatEntityCodec.FIREWORK_BURST_SNBT_MAX_BYTES, "i1357: SNBT_MAX == 4096");
+        checkEq(4132, CombatEntityCodec.FIREWORK_BURST_MAX_REQ_BYTES, "i1357: MAX_REQ == 4132");
+        checkEq(16, CombatEntityCodec.FIREWORK_BURST_MAX_EXPLOSIONS, "i1357: MAX_EXPLOSIONS == 16");
+        checkEq(64, CombatEntityCodec.FIREWORK_BURST_MAX_COLORS, "i1357: MAX_COLORS == 64");
+        checkEq(64, CombatEntityCodec.FIREWORK_BURST_MAX_PER_TICK, "i1357: MAX_PER_TICK == 64");
+        checkEq(40, CombatEntityCodec.MBS1_FIREWORK_BURST_HDR_BYTES, "i1357: MBS1_HDR == 40");
+        checkEq(8296, CombatEntityCodec.MBS1_FIREWORK_BURST_MAX_BYTES, "i1357: MBS1_MAX == 8296");
+        check(CombatEntityCodec.FIREWORK_BURST_MAX_RANGE == 256.0f, "i1357: MAX_RANGE == 256");
+        check(PlayerOpsCodec.checkSnbtListLexicalBounds("[{shape:\"star\"}]", 8), "i1357: snbt list ok");
+        check(!PlayerOpsCodec.checkSnbtListLexicalBounds("{shape:\"star\"}", 8), "i1357: snbt compound rejected as list");
+        check(!PlayerOpsCodec.checkSnbtListLexicalBounds("[[[[[[[[[1]]]]]]]]]", 8), "i1357: snbt list depth 9 rejected");
+        {
+            var s0 = new CombatEntityCodec.FireworkStarSpec(3, true, false, new int[] { 0xB3312C, 0xDECF2A }, new int[] { 0xF0F0F0 });
+            var s1 = new CombatEntityCodec.FireworkStarSpec(4, false, true, new int[0], new int[0]);
+            byte[] enc = CombatEntityCodec.encodeFireworkBurstFrame(-1, 12.5, 64.25, -99.75, new CombatEntityCodec.FireworkStarSpec[] { s0, s1 });
+            check(enc != null && enc.length == 40 + (4 + 12) + 4, "i1357: encoded frame exact length");
+            var dec = CombatEntityCodec.decodeFireworkBurstFrame(enc);
+            check(dec != null && dec.dim() == -1 && dec.x() == 12.5 && dec.y() == 64.25 && dec.z() == -99.75
+                && dec.stars().length == 2
+                && dec.stars()[0].shape() == 3 && dec.stars()[0].hasTrail() && !dec.stars()[0].hasTwinkle()
+                && java.util.Arrays.equals(dec.stars()[0].colors(), new int[] { 0xB3312C, 0xDECF2A })
+                && java.util.Arrays.equals(dec.stars()[0].fadeColors(), new int[] { 0xF0F0F0 })
+                && dec.stars()[1].shape() == 4 && !dec.stars()[1].hasTrail() && dec.stars()[1].hasTwinkle()
+                && dec.stars()[1].colors().length == 0 && dec.stars()[1].fadeColors().length == 0,
+                "i1357: MBS1_FIREWORK_BURST round-trip");
+            var maxStars = new CombatEntityCodec.FireworkStarSpec[16];
+            java.util.Arrays.fill(maxStars, new CombatEntityCodec.FireworkStarSpec(1, true, true, new int[64], new int[64]));
+            byte[] maxEnc = CombatEntityCodec.encodeFireworkBurstFrame(0, 0, 0, 0, maxStars);
+            check(maxEnc != null && maxEnc.length == CombatEntityCodec.MBS1_FIREWORK_BURST_MAX_BYTES
+                && CombatEntityCodec.decodeFireworkBurstFrame(maxEnc) != null, "i1357: max 8296 B frame round-trip");
+            check(CombatEntityCodec.encodeFireworkBurstFrame(0, 0, 0, 0, new CombatEntityCodec.FireworkStarSpec[0]) == null, "i1357: enc 0 stars");
+            check(CombatEntityCodec.encodeFireworkBurstFrame(0, 0, 0, 0, new CombatEntityCodec.FireworkStarSpec[17]) == null, "i1357: enc 17 stars");
+            check(CombatEntityCodec.encodeFireworkBurstFrame(0, 0, 0, 0, new CombatEntityCodec.FireworkStarSpec[] {
+                new CombatEntityCodec.FireworkStarSpec(0, false, false, new int[65], new int[0]) }) == null, "i1357: enc 65 colors");
+            check(CombatEntityCodec.encodeFireworkBurstFrame(0, 0, 0, 0, new CombatEntityCodec.FireworkStarSpec[] {
+                new CombatEntityCodec.FireworkStarSpec(5, false, false, new int[0], new int[0]) }) == null, "i1357: enc shape 5");
+            check(CombatEntityCodec.decodeFireworkBurstFrame(java.util.Arrays.copyOf(enc, enc.length - 1)) == null, "i1357: truncated");
+            check(CombatEntityCodec.decodeFireworkBurstFrame(java.util.Arrays.copyOf(enc, enc.length + 1)) == null, "i1357: trailing byte");
+            byte[] mut = enc.clone(); mut[37] = 1;
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: non-zero frame_flags");
+            mut = enc.clone(); mut[38] = 1;
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: non-zero reserved");
+            mut = enc.clone(); mut[36] = 0;
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: count 0");
+            mut = enc.clone(); mut[36] = 17;
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: count 17");
+            mut = enc.clone(); mut[40] = 5;
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: shape 5");
+            mut = enc.clone(); mut[41] = 4;
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: unknown star flag");
+            mut = enc.clone(); mut[42] = 65;
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: 65 colors");
+            mut = enc.clone(); mut[43] = 65;
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: 65 fades");
+            mut = enc.clone(); HostCallCodec.putLe64(mut, 12, Double.doubleToRawLongBits(Double.NaN));
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: NaN x");
+            mut = enc.clone(); HostCallCodec.putLe64(mut, 12, Double.doubleToRawLongBits(30_000_000.0));
+            check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: OOB x");
+        }
         checkEq(529, CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION, "i1376: SYNC_OP_ENTITY_NAVIGATION == 529");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "i1376: 529 in range");
         checkEq(900, ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK, "i1373: SYNC_OP_PLAYER_SET_MOVEMENT_CHECK == 900");

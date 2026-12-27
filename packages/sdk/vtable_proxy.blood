@@ -11673,6 +11673,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_spin_attack_locked(mut st, player_id, ticks, damage)
         })
     }
+    fn firework_burst(dim: i32, pos: Vec3d, explosions_snbt: str, range: f32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_firework_burst_locked(mut st, dim, pos, explosions_snbt, range)
+        })
+    }
 
     fn place_feature(dim: i32, x: i32, y: i32, z: i32, feature_hash: u64) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

@@ -84,6 +84,221 @@ public final class CombatEntityCodec {
     public static final int ENTITY_NAV_FLAG_REACHES_TARGET = 1 << 2;
     public static final int ENTITY_NAV_FLAGS_MASK = 0x7;
 
+    /** Server-only: send a harmless, entity-free firework burst to nearby confirmed Marrow clients (36 + len B -> 1 B bool). */
+    public static final int SYNC_OP_FIREWORK_BURST = 530;
+
+    // --- WorldWrite.firework_burst & MBS1_FIREWORK_BURST bounds ---
+    /** Maximum broadcast radius in blocks for {@link #SYNC_OP_FIREWORK_BURST} (larger finite values clamp). */
+    public static final float FIREWORK_BURST_MAX_RANGE = 256.0f;
+    /** Maximum UTF-8 byte length of {@code explosions_snbt} ({@code 1..=4096}). */
+    public static final int FIREWORK_BURST_SNBT_MAX_BYTES = 4096;
+    /** Maximum SNBT bracket nesting depth for {@code explosions_snbt}. */
+    public static final int FIREWORK_BURST_SNBT_MAX_DEPTH = 8;
+    /** Maximum parsed NBT node count for {@code explosions_snbt}. */
+    public static final int FIREWORK_BURST_SNBT_MAX_NODES = 2560;
+    /** Maximum estimated parsed NBT byte budget for {@code explosions_snbt}. */
+    public static final int FIREWORK_BURST_SNBT_MAX_PARSED_BYTES = 32_768;
+    /** Maximum {@code FireworkExplosion} entries in a single burst ({@code 1..=16}). */
+    public static final int FIREWORK_BURST_MAX_EXPLOSIONS = 16;
+    /** Maximum {@code colors} or {@code fade_colors} entries per explosion ({@code 0..=64} each). */
+    public static final int FIREWORK_BURST_MAX_COLORS = 64;
+    /** Per-tick burst cap enforced independently on server and client. */
+    public static final int FIREWORK_BURST_MAX_PER_TICK = 64;
+    /** Fixed header byte length for {@link #SYNC_OP_FIREWORK_BURST} ({@code dim:i32, x/y/z:f64, range:f32, snbt_len:u32}). */
+    public static final int FIREWORK_BURST_HDR_BYTES = 36;
+    /** Maximum total request byte length for {@link #SYNC_OP_FIREWORK_BURST}. */
+    public static final int FIREWORK_BURST_MAX_REQ_BYTES =
+        FIREWORK_BURST_HDR_BYTES + FIREWORK_BURST_SNBT_MAX_BYTES;
+    /** Highest valid {@code FireworkExplosion.Shape} ID ({@code 0=SMALL_BALL..4=BURST}). */
+    public static final int FIREWORK_SHAPE_MAX = 4;
+    /** Per-explosion {@link HostCallCodec#MBS1_FIREWORK_BURST} flag bit 0: {@code has_trail}. */
+    public static final int FIREWORK_STAR_FLAG_TRAIL = 1 << 0;
+    /** Per-explosion {@link HostCallCodec#MBS1_FIREWORK_BURST} flag bit 1: {@code has_twinkle}. */
+    public static final int FIREWORK_STAR_FLAG_TWINKLE = 1 << 1;
+    /** Bitmask of valid per-explosion {@code FIREWORK_STAR_FLAG_*} bits. */
+    public static final int FIREWORK_STAR_FLAGS_MASK = FIREWORK_STAR_FLAG_TRAIL | FIREWORK_STAR_FLAG_TWINKLE;
+    /** Fixed header byte length of an {@link HostCallCodec#MBS1_FIREWORK_BURST} S2C frame. */
+    public static final int MBS1_FIREWORK_BURST_HDR_BYTES = 40;
+    /** Maximum wire byte length of an {@link HostCallCodec#MBS1_FIREWORK_BURST} S2C frame ({@code 8296}). */
+    public static final int MBS1_FIREWORK_BURST_MAX_BYTES =
+        MBS1_FIREWORK_BURST_HDR_BYTES
+            + FIREWORK_BURST_MAX_EXPLOSIONS * (4 + 4 * FIREWORK_BURST_MAX_COLORS * 2);
+
+    /** Pure-JDK decoded representation of one canonical firework explosion star. */
+    public record FireworkStarSpec(
+        int shape,
+        boolean hasTrail,
+        boolean hasTwinkle,
+        int[] colors,
+        int[] fadeColors
+    ) {}
+
+    /** Pure-JDK decoded representation of one {@link HostCallCodec#MBS1_FIREWORK_BURST} S2C frame. */
+    public record FireworkBurstFrame(
+        int dim,
+        double x,
+        double y,
+        double z,
+        FireworkStarSpec[] stars
+    ) {}
+
+    /** Returns {@code true} when {@code (x, y, z)} are finite and inside canonical world bounds. */
+    public static boolean isValidFireworkBurstPos(double x, double y, double z) {
+        return Double.isFinite(x)
+            && Double.isFinite(y)
+            && Double.isFinite(z)
+            && x >= -EXPLODE_MAX_XZ
+            && x < EXPLODE_MAX_XZ
+            && z >= -EXPLODE_MAX_XZ
+            && z < EXPLODE_MAX_XZ
+            && y >= -EXPLODE_MAX_Y
+            && y <= EXPLODE_MAX_Y;
+    }
+
+    /** Returns {@code true} when {@code (x, y, z, range)} satisfy {@code WorldWrite.firework_burst} bounds. */
+    public static boolean isValidFireworkBurstArgs(double x, double y, double z, float range) {
+        return isValidFireworkBurstPos(x, y, z) && Float.isFinite(range) && range > 0.0f;
+    }
+
+    /**
+     * Encodes a canonical binary {@link HostCallCodec#MBS1_FIREWORK_BURST} S2C frame (no raw SNBT).
+     * Returns {@code null} if any coordinate, count, shape, or color list violates bounds.
+     */
+    public static byte[] encodeFireworkBurstFrame(
+        int dim, double x, double y, double z, FireworkStarSpec[] stars
+    ) {
+        if (!isValidFireworkBurstPos(x, y, z)
+            || stars == null
+            || stars.length < 1
+            || stars.length > FIREWORK_BURST_MAX_EXPLOSIONS) {
+            return null;
+        }
+        int total = MBS1_FIREWORK_BURST_HDR_BYTES;
+        for (int i = 0; i < stars.length; i++) {
+            FireworkStarSpec s = stars[i];
+            if (s == null || s.shape() < 0 || s.shape() > FIREWORK_SHAPE_MAX) {
+                return null;
+            }
+            int cc = s.colors() != null ? s.colors().length : 0;
+            int fc = s.fadeColors() != null ? s.fadeColors().length : 0;
+            if (cc > FIREWORK_BURST_MAX_COLORS || fc > FIREWORK_BURST_MAX_COLORS) {
+                return null;
+            }
+            total += 4 + (cc + fc) * 4;
+        }
+        if (total > MBS1_FIREWORK_BURST_MAX_BYTES) {
+            return null;
+        }
+        byte[] out = new byte[total];
+        HostCallCodec.putLe32(out, 0, HostCallCodec.MBS1_MAGIC);
+        HostCallCodec.putLe16(out, 4, HostCallCodec.MBS1_VERSION);
+        HostCallCodec.putLe16(out, 6, HostCallCodec.MBS1_FIREWORK_BURST);
+        HostCallCodec.putLe32(out, 8, dim);
+        HostCallCodec.putLe64(out, 12, Double.doubleToRawLongBits(x));
+        HostCallCodec.putLe64(out, 20, Double.doubleToRawLongBits(y));
+        HostCallCodec.putLe64(out, 28, Double.doubleToRawLongBits(z));
+        out[36] = (byte) stars.length;
+        out[37] = 0;
+        HostCallCodec.putLe16(out, 38, 0);
+        int off = MBS1_FIREWORK_BURST_HDR_BYTES;
+        for (int i = 0; i < stars.length; i++) {
+            FireworkStarSpec s = stars[i];
+            int[] colors = s.colors();
+            int[] fades = s.fadeColors();
+            int cc = colors != null ? colors.length : 0;
+            int fc = fades != null ? fades.length : 0;
+            int flags = (s.hasTrail() ? FIREWORK_STAR_FLAG_TRAIL : 0)
+                | (s.hasTwinkle() ? FIREWORK_STAR_FLAG_TWINKLE : 0);
+            out[off] = (byte) s.shape();
+            out[off + 1] = (byte) flags;
+            out[off + 2] = (byte) cc;
+            out[off + 3] = (byte) fc;
+            off += 4;
+            for (int c = 0; c < cc; c++) {
+                HostCallCodec.putLe32(out, off, colors[c]);
+                off += 4;
+            }
+            for (int c = 0; c < fc; c++) {
+                HostCallCodec.putLe32(out, off, fades[c]);
+                off += 4;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Strictly decodes an inbound {@link HostCallCodec#MBS1_FIREWORK_BURST} S2C frame, returning
+     * {@code null} on any header, reserved-byte, coordinate, shape, flag, count, or length mismatch.
+     */
+    public static FireworkBurstFrame decodeFireworkBurstFrame(byte[] data) {
+        if (data == null
+            || data.length < MBS1_FIREWORK_BURST_HDR_BYTES
+            || data.length > MBS1_FIREWORK_BURST_MAX_BYTES) {
+            return null;
+        }
+        if (HostCallCodec.getLe32(data, 0) != HostCallCodec.MBS1_MAGIC
+            || HostCallCodec.getLe16(data, 4) != HostCallCodec.MBS1_VERSION
+            || HostCallCodec.getLe16(data, 6) != HostCallCodec.MBS1_FIREWORK_BURST) {
+            return null;
+        }
+        int dim = HostCallCodec.getLe32(data, 8);
+        double x = Double.longBitsToDouble(HostCallCodec.getLe64(data, 12));
+        double y = Double.longBitsToDouble(HostCallCodec.getLe64(data, 20));
+        double z = Double.longBitsToDouble(HostCallCodec.getLe64(data, 28));
+        if (!isValidFireworkBurstPos(x, y, z)) {
+            return null;
+        }
+        int count = data[36] & 0xFF;
+        int frameFlags = data[37] & 0xFF;
+        int reserved = HostCallCodec.getLe16(data, 38);
+        if (count < 1 || count > FIREWORK_BURST_MAX_EXPLOSIONS || frameFlags != 0 || reserved != 0) {
+            return null;
+        }
+        FireworkStarSpec[] stars = new FireworkStarSpec[count];
+        int off = MBS1_FIREWORK_BURST_HDR_BYTES;
+        for (int i = 0; i < count; i++) {
+            if (data.length - off < 4) {
+                return null;
+            }
+            int shape = data[off] & 0xFF;
+            int flags = data[off + 1] & 0xFF;
+            int cc = data[off + 2] & 0xFF;
+            int fc = data[off + 3] & 0xFF;
+            off += 4;
+            if (shape > FIREWORK_SHAPE_MAX
+                || (flags & ~FIREWORK_STAR_FLAGS_MASK) != 0
+                || cc > FIREWORK_BURST_MAX_COLORS
+                || fc > FIREWORK_BURST_MAX_COLORS) {
+                return null;
+            }
+            int need = (cc + fc) * 4;
+            if (data.length - off < need) {
+                return null;
+            }
+            int[] colors = new int[cc];
+            for (int c = 0; c < cc; c++) {
+                colors[c] = HostCallCodec.getLe32(data, off);
+                off += 4;
+            }
+            int[] fades = new int[fc];
+            for (int c = 0; c < fc; c++) {
+                fades[c] = HostCallCodec.getLe32(data, off);
+                off += 4;
+            }
+            stars[i] = new FireworkStarSpec(
+                shape,
+                (flags & FIREWORK_STAR_FLAG_TRAIL) != 0,
+                (flags & FIREWORK_STAR_FLAG_TWINKLE) != 0,
+                colors,
+                fades
+            );
+        }
+        if (off != data.length) {
+            return null;
+        }
+        return new FireworkBurstFrame(dim, x, y, z, stars);
+    }
+
     // --- WorldWrite.entity_set_custom_name flags & wire bounds ---
     /** Plain literal UTF-8 custom name (or empty string to clear). */
     public static final int ENTITY_NAME_FLAG_NONE = 0;

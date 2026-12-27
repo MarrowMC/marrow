@@ -7364,6 +7364,30 @@ pub shareable service WorldWrite {
     /// Triggers `Player.startAutoSpinAttack(ticks, damage, mainHand)` (Riptide spin) on `player_id`,
     /// clamped to `1..=SPIN_ATTACK_MAX_TICKS` and `0..=SPIN_ATTACK_MAX_DAMAGE`. Server-only.
     fn player_spin_attack(player_id: u32, ticks: i32, damage: f32) -> bool
+    /// Displays a firework explosion burst at `pos` in `dim` to nearby confirmed Marrow clients
+    /// within `range` blocks without spawning a `FireworkRocketEntity` or dealing any damage.
+    ///
+    /// `explosions_snbt` is the SNBT `explosions` list of the `minecraft:fireworks` component
+    /// (for example `[{shape:"large_ball",colors:[I;11743532],has_trail:true}]`), bounded to
+    /// `1..=FIREWORK_BURST_SNBT_MAX_BYTES` (`4096` B), nesting depth `<= 8`, `1..=16` explosions
+    /// (`FIREWORK_BURST_MAX_EXPLOSIONS`), and `0..=64` `colors` and `fade_colors` per explosion
+    /// (`FIREWORK_BURST_MAX_COLORS`), parsed on the server via `TagParser` and
+    /// `FireworkExplosion.CODEC.listOf()`. `range` must be finite and `> 0.0`, and is clamped to
+    /// `FIREWORK_BURST_MAX_RANGE` (`256.0`). `pos` must be finite with `x`/`z` in
+    /// `[-EXPLODE_MAX_XZ, EXPLODE_MAX_XZ)` and `y` in `[-EXPLODE_MAX_Y, EXPLODE_MAX_Y]`.
+    ///
+    /// The server encodes the validated explosions into a compact binary `MBS1_FIREWORK_BURST`
+    /// frame on `marrow:block_sync` (never raw SNBT) and sends it only to confirmed Marrow
+    /// `ServerPlayer`s in the same `ServerLevel` within `range` (never to unconfirmed vanilla
+    /// clients). For the singleplayer owner, the burst is scheduled straight onto the client
+    /// thread. Clients verify the dimension matches `mc.level` and call
+    /// `ClientLevel.createFireworks(x, y, z, 0, 0, 0, explosions, true)`. Both server and client
+    /// enforce a `FIREWORK_BURST_MAX_PER_TICK` (`64`) cap per tick. Returns `true` when validated
+    /// and accepted within the server tick budget (even if zero players are in range), or `false`
+    /// on invalid arguments, unknown `dim`, stopping server, off-thread calls, tick-budget
+    /// exhaustion, or non-live simulation modes. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn firework_burst(dim: i32, pos: Vec3d, explosions_snbt: str, range: f32) -> bool
     /// Attaches, replaces, or clears (`duration_ticks == 0`) a server-authoritative linear
     /// moving-platform carrier on `entity` in `dim` from `start` to `end` over `duration_ticks`
     /// (`1..=CARRIER_MAX_DURATION_TICKS`, bounded by `CARRIER_MAX_STEP_PER_TICK` blocks/tick per axis).

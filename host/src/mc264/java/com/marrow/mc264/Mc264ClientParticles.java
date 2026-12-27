@@ -1,6 +1,7 @@
 package com.marrow.mc264;
 
 import com.marrow.hostcore.ClientVfxCodec;
+import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HudPhaseCodec;
@@ -9,9 +10,11 @@ import com.marrow.hostcore.Xxh64;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.block.BlockTintSource;
@@ -47,6 +50,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.FireworkExplosion;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -112,6 +116,7 @@ public final class Mc264ClientParticles {
     private static final ArrayDeque<Entity> TICKING_STACK = new ArrayDeque<>();
     private static int tickingDepth;
     private static int spawnedThisTick;
+    private static final AtomicInteger FIREWORK_BURSTS_THIS_TICK = new AtomicInteger();
 
     // Cached particle registry hash maps (invalidated when registry size changes).
     private static final ConcurrentHashMap<ParticleType<?>, Long> HASH_BY_TYPE = new ConcurrentHashMap<>();
@@ -203,6 +208,7 @@ public final class Mc264ClientParticles {
     /** Resets the per-tick {@code Gpu.spawn_client_particle} budget and steps wind-coupled particles. */
     static void onClientTick() {
         spawnedThisTick = 0;
+        FIREWORK_BURSTS_THIS_TICK.set(0);
         Mc264BiomeClimate.tickClientEventRings();
         Mc264WeatherControl.onClientTick();
     }
@@ -210,6 +216,7 @@ public final class Mc264ClientParticles {
     /** Clears transient client event rings and queued intercepts on dimension swap, keeping active filters. */
     static void onWorldSwap() {
         spawnedThisTick = 0;
+        FIREWORK_BURSTS_THIS_TICK.set(0);
         animateTickDepth = 0;
         tickingEntity = null;
         TICKING_STACK.clear();
@@ -238,6 +245,7 @@ public final class Mc264ClientParticles {
         TICKING_STACK.clear();
         tickingDepth = 0;
         spawnedThisTick = 0;
+        FIREWORK_BURSTS_THIS_TICK.set(0);
         HASH_BY_TYPE.clear();
         Mc264EntityGlow.reset();
         typeByHash = null;
@@ -1055,5 +1063,76 @@ public final class Mc264ClientParticles {
             map = built;
         }
         return map.get(Long.valueOf(hash));
+    }
+
+    /** Atomically reserves one client-side firework burst slot for the current client tick ({@code 64}/tick). */
+    static boolean tryAcquireFireworkBurstSlot() {
+        while (true) {
+            int cur = FIREWORK_BURSTS_THIS_TICK.get();
+            if (cur >= CombatEntityCodec.FIREWORK_BURST_MAX_PER_TICK) {
+                return false;
+            }
+            if (FIREWORK_BURSTS_THIS_TICK.compareAndSet(cur, cur + 1)) {
+                return true;
+            }
+        }
+    }
+
+    /** Schedules a strictly decoded remote {@code MBS1_FIREWORK_BURST} frame on the client thread. */
+    static void scheduleFireworkBurstFrame(CombatEntityCodec.FireworkBurstFrame frame) {
+        if (frame == null || !tryAcquireFireworkBurstSlot()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            return;
+        }
+        if (mc.isSameThread()) {
+            List<FireworkExplosion> exps = Mc264IndustryOps.toFireworkExplosions(frame.stars());
+            playFireworkBurstOnLevel(mc.level, frame.dim(), frame.x(), frame.y(), frame.z(), exps);
+        } else {
+            mc.execute(() -> {
+                List<FireworkExplosion> exps = Mc264IndustryOps.toFireworkExplosions(frame.stars());
+                playFireworkBurstOnLevel(mc.level, frame.dim(), frame.x(), frame.y(), frame.z(), exps);
+            });
+        }
+    }
+
+    /** Schedules a singleplayer-owner {@code WorldWrite.firework_burst} on the client thread. */
+    static void scheduleFireworkBurst(
+        int dim, double x, double y, double z, List<FireworkExplosion> explosions
+    ) {
+        if (explosions == null || explosions.isEmpty() || !tryAcquireFireworkBurstSlot()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) {
+            return;
+        }
+        if (mc.isSameThread()) {
+            playFireworkBurstOnLevel(mc.level, dim, x, y, z, explosions);
+        } else {
+            mc.execute(() -> playFireworkBurstOnLevel(mc.level, dim, x, y, z, explosions));
+        }
+    }
+
+    /**
+     * Plays a firework burst on {@code level} via {@link ClientLevel#createFireworks} (with
+     * {@code playSound = true} and zero velocity) when {@code level}'s dimension matches {@code dim}.
+     * Spawns zero entities and deals zero damage.
+     */
+    static boolean playFireworkBurstOnLevel(
+        ClientLevel level, int dim, double x, double y, double z, List<FireworkExplosion> explosions
+    ) {
+        if (level == null
+            || explosions == null
+            || explosions.isEmpty()
+            || explosions.size() > CombatEntityCodec.FIREWORK_BURST_MAX_EXPLOSIONS
+            || !CombatEntityCodec.isValidFireworkBurstPos(x, y, z)
+            || Mc264Adapter.dimensionId(level) != dim) {
+            return false;
+        }
+        level.createFireworks(x, y, z, 0.0d, 0.0d, 0.0d, explosions, true);
+        return true;
     }
 }

@@ -665,10 +665,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     };
     static Mc264Adapter activeAdapter() { return active; }
 
+    /** Returns {@code true} when {@code player} has explicitly confirmed Marrow client support on this adapter. */
+    boolean isConfirmedScreenClient(ServerPlayer player) {
+        return this.playerOps != null && this.playerOps.isConfirmedScreenClient(player);
+    }
+
     /** Returns {@code true} when {@code player} has explicitly confirmed Marrow client screen support. */
     static boolean isConfirmedMarrowScreenClient(ServerPlayer player) {
         Mc264Adapter ad = active;
-        return ad != null && ad.playerOps != null && ad.playerOps.isConfirmedScreenClient(player);
+        return ad != null && ad.isConfirmedScreenClient(player);
     }
     HostCoreRuntime hostRuntime() { return runtime; }
     private int heldGlfwMouseButtons() {

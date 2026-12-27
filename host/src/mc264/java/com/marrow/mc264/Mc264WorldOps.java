@@ -2395,6 +2395,48 @@ public final class Mc264WorldOps {
         return tag;
     }
 
+    private static volatile TagParser<Tag> nbtTagParser;
+
+    /**
+     * Parses a strict, non-empty, NUL-free SNBT {@link ListTag} ({@code [...]}) with lexical depth
+     * pre-scan and iterative {@link #checkTagBudget} enforcement. Returns {@code null} on any error.
+     */
+    static ListTag parseBoundedSnbtList(
+        byte[] buf, int off, int len, int maxBytes, int maxDepth, int maxNodes, int maxParsedBytes
+    ) {
+        if (buf == null || off < 0 || len < 1 || len > maxBytes || off > buf.length - len) {
+            return null;
+        }
+        for (int i = 0; i < len; i++) {
+            if (buf[off + i] == 0) {
+                return null;
+            }
+        }
+        String s = decodeStrictUtf8(buf, off, len);
+        if (s == null || s.indexOf('\0') >= 0) {
+            return null;
+        }
+        String trimmed = s.trim();
+        if (trimmed.isEmpty() || !PlayerOpsCodec.checkSnbtListLexicalBounds(trimmed, maxDepth)) {
+            return null;
+        }
+        TagParser<Tag> parser = nbtTagParser;
+        if (parser == null) {
+            parser = TagParser.create(NbtOps.INSTANCE);
+            nbtTagParser = parser;
+        }
+        final Tag tag;
+        try {
+            tag = parser.parseFully(trimmed);
+        } catch (CommandSyntaxException | RuntimeException e) {
+            return null;
+        }
+        if (!(tag instanceof ListTag list) || !checkTagBudget(list, maxDepth, maxNodes, maxParsedBytes)) {
+            return null;
+        }
+        return list;
+    }
+
     /** Iterative depth, node-count, and byte-size audit on a parsed NBT {@link Tag}. */
     static boolean checkTagBudget(Tag root, int maxDepth, int maxNodes, int maxBytes) {
         if (root == null || root instanceof EndTag) {

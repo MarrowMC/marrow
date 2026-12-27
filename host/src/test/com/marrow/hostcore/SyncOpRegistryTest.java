@@ -362,6 +362,7 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PLACEMENT_STATE_EX), "block_placement_state_ex routed to hostCall");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "entity_navigation routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "entity_set_custom_name routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
             "player_set_movement_check routed to serverPolicy");
         check(!ServerPolicyCodec.isServerPolicySyncOp(899) && !ServerPolicyCodec.isServerPolicySyncOp(1000),
@@ -474,6 +475,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("HC_FURNACE_AWARD_EXPERIENCE"), "furnace_award_experience must be mutating");
         check(mutatingOps.contains("HC_ANGER_PIGLINS"), "anger_piglins must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENTITY_SET_CUSTOM_NAME"), "entity_set_custom_name must be mutating");
+        check(mutatingOps.contains("SYNC_OP_FIREWORK_BURST"), "firework_burst must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RESERVE"), "exec_cmd_reserve must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RELEASE"), "exec_cmd_release must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_TAKE"), "exec_cmd_take must be mutating");

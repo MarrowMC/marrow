@@ -1042,6 +1042,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_EFFECT_APPLY_SET_RESULT
         || (op >= marrow.OP_WW_ENTITY_SHEAR && op <= marrow.OP_WW_PLAYER_SPIN_ATTACK)
         || op == marrow.OP_WW_ENTITY_SET_CUSTOM_NAME
+        || op == marrow.OP_WW_FIREWORK_BURST
 }
 
 priv fn rt_dispatch_ww_entity_combat(
@@ -1204,7 +1205,9 @@ priv fn rt_dispatch_ww_entity_combat(
         if ok && slen > 0u64 { wb_mark_slot(bh, mod_slot, true) }
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }
-    if op >= marrow.OP_WW_ENTITY_SHEAR && op <= marrow.OP_WW_PLAYER_SPIN_ATTACK {
+    if (op >= marrow.OP_WW_ENTITY_SHEAR && op <= marrow.OP_WW_PLAYER_SPIN_ATTACK)
+        || op == marrow.OP_WW_FIREWORK_BURST
+    {
         return rt_dispatch_ww_industry(bh, op, in_bytes, out_ptr, out_cap)
     }
     if op == marrow.OP_WW_TICK_BLOCK_ENTITY {

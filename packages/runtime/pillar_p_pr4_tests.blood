@@ -65,3 +65,109 @@ test "pillar_p_pr4_industry_dispatch_and_client_denial" {
         assert rt_dispatch_wr_entity_combat(bh, marrow.OP_WR_ITEM_FIREWORKS_INFO, r_fw, out_addr, 64u32) == 12i32
     }
 }
+
+test "issue_1357_firework_burst_dispatch_and_gates" {
+    provide { sys.SysC, RtC } {
+        let out_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        defer RtC.mrt_free(out_addr)
+
+        let b: HostBridge = HostBridge.new()
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        assert rt_is_ww_entity_combat_op(marrow.OP_WW_FIREWORK_BURST)
+        assert rt_host_sync_op_is_mutating(SYNC_OP_FIREWORK_BURST)
+        assert !rt_host_sync_op_is_read_only(SYNC_OP_FIREWORK_BURST)
+
+        let pos: marrow.Vec3d = marrow.Vec3d { x: 4.0f64, y: 80.0f64, z: -4.0f64 }
+        let snbt: str = "[{shape:\"star\",colors:[I;16711680]}]"
+        let req: [u8; 128] = [0u8; 128]
+        let ob: [u8; 1] = [0u8; 1]
+        let n: u64 = marrow.encode_firework_burst_req(mut req, 0i32, pos, snbt, 300.0f32)
+        assert n == 36u64 + snbt.len()
+
+        // Buffer & handle guards.
+        assert rt_dispatch_ww_entity_combat(0u64, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..n], out_addr, 1u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..n], out_addr, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..n], 0u64, 1u32) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        // Framing / bounds / UTF-8 guards.
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..35u64], out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..(n - 1u64)], out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let empty_req: [u8; 36] = [0u8; 36]
+        wire.put_u32_le(mut empty_req, 28u64, 64.0f32.to_bits())
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, empty_req, out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let bad_range: [u8; 39] = [0u8; 39]
+        wire.put_u32_le(mut bad_range, 28u64, 0.0f32.to_bits())
+        wire.put_u32_le(mut bad_range, 32u64, 3u32)
+        bad_range[36u64] = '['; bad_range[37u64] = '1'; bad_range[38u64] = ']'
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, bad_range, out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let bad_utf8: [u8; 39] = [0u8; 39]
+        wire.put_u32_le(mut bad_utf8, 28u64, 64.0f32.to_bits())
+        wire.put_u32_le(mut bad_utf8, 32u64, 3u32)
+        bad_utf8[36u64] = '['; bad_utf8[37u64] = 0xFFu8; bad_utf8[38u64] = ']'
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, bad_utf8, out_addr, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Valid burst recorded (range clamped to 256.0); empty list "[]" returns false (0).
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..n], out_addr, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 1u8
+
+        let empty_list: [u8; 38] = [0u8; 38]
+        wire.put_u32_le(mut empty_list, 28u64, 64.0f32.to_bits())
+        wire.put_u32_le(mut empty_list, 32u64, 2u32)
+        empty_list[36u64] = '['; empty_list[37u64] = ']'
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, empty_list, out_addr, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Non-live sim_cmd_mode suppresses burst.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.world_ops.industry.firework_bursts.len() == 1u64
+            assert sl[0u64].sim.world_ops.industry.firework_bursts[0u64].range == 256.0f32
+            sl[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..n], out_addr, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_addr, mut ob)
+        assert ob[0u64] == 0u8
+
+        // Restore live and call through RuntimeWorldWrite.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.world_ops.industry.firework_bursts.len() == 1u64
+            sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        provide { marrow.WorldWrite = RuntimeWorldWrite(bh) } {
+            assert marrow.WorldWrite.firework_burst(-1i32, pos, snbt, 192.0f32)
+        }
+
+        // remote_session -> SVC_ERR_DENIED.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.world_ops.industry.firework_bursts.len() == 2u64
+            sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..n], out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // Live client hook -> SVC_ERR_DENIED.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].mod_cfg.remote_session = false
+            sl[0u64].is_headless_sim = false
+            sl[0u64].frame_addr = 0x1000u64
+            sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert rt_dispatch_ww_entity_combat(bh, 1u32, marrow.OP_WW_FIREWORK_BURST, req[0u64..n], out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}

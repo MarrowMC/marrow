@@ -212,6 +212,189 @@ pub struct SimSpinAttack {
     pub damage: f32
 }
 
+/// Maximum broadcast radius in blocks for `WorldWrite.firework_burst` (`256.0`; larger finite values clamp).
+pub const FIREWORK_BURST_MAX_RANGE: f32 = 256.0f32
+/// Maximum UTF-8 byte length of `explosions_snbt` accepted by `WorldWrite.firework_burst` (`4096`).
+pub const FIREWORK_BURST_SNBT_MAX_BYTES: u64 = 4096u64
+/// Maximum SNBT bracket nesting depth accepted by `WorldWrite.firework_burst` (`8`).
+pub const FIREWORK_BURST_SNBT_MAX_DEPTH: u32 = 8u32
+/// Maximum `FireworkExplosion` entries accepted in one `WorldWrite.firework_burst` call (`16`).
+pub const FIREWORK_BURST_MAX_EXPLOSIONS: u32 = 16u32
+/// Maximum `colors` or `fade_colors` entries accepted per explosion in `WorldWrite.firework_burst` (`64`).
+pub const FIREWORK_BURST_MAX_COLORS: u32 = 64u32
+/// Per-tick firework burst cap enforced independently on server and client (`64`).
+pub const FIREWORK_BURST_MAX_PER_TICK: u32 = 64u32
+/// Fixed wire header byte length for `OP_WW_FIREWORK_BURST` (`dim: i32`, `x/y/z: f64`, `range: f32`, `snbt_len: u32`).
+pub const FIREWORK_BURST_HDR_BYTES: u64 = 36u64
+/// Maximum total wire request byte length for `OP_WW_FIREWORK_BURST` (`4132`).
+pub const FIREWORK_BURST_MAX_REQ_BYTES: u64 = FIREWORK_BURST_HDR_BYTES + FIREWORK_BURST_SNBT_MAX_BYTES
+
+/// Recorded `WorldWrite.firework_burst` call in `SimHost`.
+@derive(Eq)
+pub struct SimFireworkBurst {
+    /// Target dimension ID.
+    pub dim: i32
+    /// Burst world position.
+    pub pos: Vec3d
+    /// Validated `explosions_snbt` payload passed by the caller.
+    pub explosions_snbt: str
+    /// Effective broadcast range clamped to `(0.0, FIREWORK_BURST_MAX_RANGE]`.
+    pub range: f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fw_is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+/// Zero-allocation lexical pre-check for a non-empty SNBT list (`[...]`) bounded to
+/// `1..=FIREWORK_BURST_SNBT_MAX_BYTES`, valid UTF-8, no NUL bytes, balanced quotes/brackets,
+/// and nesting depth `<= FIREWORK_BURST_SNBT_MAX_DEPTH`. Full `TagParser` and
+/// `FireworkExplosion.CODEC.listOf()` decoding runs on the host.
+@budget(max_heap_allocs: 0)
+pub fn firework_burst_snbt_lexical_ok(explosions_snbt: str) -> bool {
+    let raw: [u8] = explosions_snbt
+    if raw.len() == 0u64 || raw.len() > FIREWORK_BURST_SNBT_MAX_BYTES || !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    let start: u64 = 0u64
+    while start < raw.len() && fw_is_ascii_ws(raw[start]) {
+        start += 1u64
+    }
+    let end: u64 = raw.len()
+    while end > start && fw_is_ascii_ws(raw[end - 1u64]) {
+        end -= 1u64
+    }
+    if end - start < 3u64 || raw[start] != '[' || raw[end - 1u64] != ']' {
+        return false
+    }
+    let depth: u32 = 0u32
+    let quote: u8 = 0u8
+    let escape: bool = false
+    let has_inner: bool = false
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        if c == 0u8 {
+            return false
+        }
+        if i >= start && i < end {
+            if i > start && i + 1u64 < end && !fw_is_ascii_ws(c) {
+                has_inner = true
+            }
+            if quote != 0u8 {
+                if escape {
+                    escape = false
+                } else if c == '\\' {
+                    escape = true
+                } else if c == quote {
+                    quote = 0u8
+                }
+            } else if c == '"' || c == '\'' {
+                quote = c
+            } else if c == '{' || c == '[' {
+                depth += 1u32
+                if depth > FIREWORK_BURST_SNBT_MAX_DEPTH {
+                    return false
+                }
+            } else if c == '}' || c == ']' {
+                if depth == 0u32 {
+                    return false
+                }
+                depth -= 1u32
+            }
+        }
+        i += 1u64
+    }
+    has_inner && quote == 0u8 && !escape && depth == 0u32
+}
+
+/// Validates `WorldWrite.firework_burst` position, range, and lexical SNBT bounds.
+@budget(max_heap_allocs: 0)
+pub fn firework_burst_args_ok(pos: Vec3d, explosions_snbt: str, range: f32) -> bool {
+    std.f64.is_finite(pos.x)
+        && std.f64.is_finite(pos.y)
+        && std.f64.is_finite(pos.z)
+        && pos.x >= -EXPLODE_MAX_XZ
+        && pos.x < EXPLODE_MAX_XZ
+        && pos.z >= -EXPLODE_MAX_XZ
+        && pos.z < EXPLODE_MAX_XZ
+        && pos.y >= -EXPLODE_MAX_Y
+        && pos.y <= EXPLODE_MAX_Y
+        && std.f32.is_finite(range)
+        && range > 0.0f32
+        && firework_burst_snbt_lexical_ok(explosions_snbt)
+}
+
+/// Encodes an `OP_WW_FIREWORK_BURST` request into `out` and returns the byte count written
+/// (`36 + explosions_snbt.len()`), or `0` when arguments fail validation or `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_firework_burst_req(
+    mut out: [u8],
+    dim: i32,
+    pos: Vec3d,
+    explosions_snbt: str,
+    range: f32,
+) -> u64 {
+    if !firework_burst_args_ok(pos, explosions_snbt, range) {
+        return 0u64
+    }
+    let raw: [u8] = explosions_snbt
+    let slen: u64 = raw.len()
+    let total: u64 = FIREWORK_BURST_HDR_BYTES + slen
+    if out.len() < total {
+        return 0u64
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_u64_le(mut out, 4u64, pos.x.to_bits())
+    wire.put_u64_le(mut out, 12u64, pos.y.to_bits())
+    wire.put_u64_le(mut out, 20u64, pos.z.to_bits())
+    wire.put_u32_le(mut out, 28u64, range.to_bits())
+    wire.put_u32_le(mut out, 32u64, slen.to_u32())
+    let i: u64 = 0u64
+    while i < slen {
+        out[FIREWORK_BURST_HDR_BYTES + i] = raw[i]
+        i += 1u64
+    }
+    total
+}
+
+/// Decodes and validates the 36-byte framing header of an `OP_WW_FIREWORK_BURST` request,
+/// returning `(dim, pos, range, snbt_len)` when coordinates/range are valid and
+/// `36 + snbt_len == raw.len()` with `1 <= snbt_len <= FIREWORK_BURST_SNBT_MAX_BYTES`.
+@budget(max_heap_allocs: 0)
+pub fn decode_firework_burst_hdr(raw: [u8]) -> Option<(i32, Vec3d, f32, u64)> {
+    if raw.len() < FIREWORK_BURST_HDR_BYTES || raw.len() > FIREWORK_BURST_MAX_REQ_BYTES {
+        return .None
+    }
+    let dim: i32 = wire.get_i32_le(raw, 0u64)
+    let pos: Vec3d = Vec3d {
+        x: f64.from_bits(wire.get_u64_le(raw, 4u64)),
+        y: f64.from_bits(wire.get_u64_le(raw, 12u64)),
+        z: f64.from_bits(wire.get_u64_le(raw, 20u64)),
+    }
+    let range: f32 = f32.from_bits(wire.get_u32_le(raw, 28u64))
+    let slen: u64 = wire.get_u32_le(raw, 32u64).to_u64()
+    if slen < 1u64 || slen > FIREWORK_BURST_SNBT_MAX_BYTES || FIREWORK_BURST_HDR_BYTES + slen != raw.len() {
+        return .None
+    }
+    if !std.f64.is_finite(pos.x)
+        || !std.f64.is_finite(pos.y)
+        || !std.f64.is_finite(pos.z)
+        || pos.x < -EXPLODE_MAX_XZ
+        || pos.x >= EXPLODE_MAX_XZ
+        || pos.z < -EXPLODE_MAX_XZ
+        || pos.z >= EXPLODE_MAX_XZ
+        || pos.y < -EXPLODE_MAX_Y
+        || pos.y > EXPLODE_MAX_Y
+        || !std.f32.is_finite(range)
+        || range <= 0.0f32
+    {
+        return .None
+    }
+    .Some((dim, pos, range, slen))
+}
+
 /// Simulated state for Pillar P PR 4 industry/automation ops.
 pub struct SimIndustryState {
     /// Entity XP rewards keyed by `entity.bits`.
@@ -234,6 +417,8 @@ pub struct SimIndustryState {
     pub destroy_progress: Vec<SimDestroyProgress>
     /// Recorded `player_spin_attack` calls.
     pub spin_attacks: Vec<SimSpinAttack>
+    /// Recorded `firework_burst` calls.
+    pub firework_bursts: Vec<SimFireworkBurst>
 }
 
 /// Constructs an empty `SimIndustryState`.
@@ -249,6 +434,7 @@ pub fn SimIndustryState.new() -> SimIndustryState {
         enchant_results: Map.new<u64, StackHandle>(),
         destroy_progress: Vec.new<SimDestroyProgress>(),
         spin_attacks: Vec.new<SimSpinAttack>(),
+        firework_bursts: Vec.new<SimFireworkBurst>(),
     }
 }
 
@@ -357,4 +543,56 @@ pub fn sim_player_spin_attack_locked(mut st: SimState, player_id: u32, ticks: i3
     let cd: f32 = if damage > SPIN_ATTACK_MAX_DAMAGE { SPIN_ATTACK_MAX_DAMAGE } else { damage }
     st.world_ops.industry.spin_attacks.push(SimSpinAttack { player_id, ticks: ct, damage: cd })
     true
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.firework_burst`.
+///
+/// Validates `pos`, `range` (clamped to `FIREWORK_BURST_MAX_RANGE`), and lexical SNBT list bounds,
+/// and records accepted bursts in `st.world_ops.industry.firework_bursts` (full `FireworkExplosion.CODEC`
+/// decoding runs on the live Minecraft host).
+pub fn sim_firework_burst_locked(
+    mut st: SimState,
+    dim: i32,
+    pos: Vec3d,
+    explosions_snbt: str,
+    range: f32,
+) -> bool {
+    if !firework_burst_args_ok(pos, explosions_snbt, range) {
+        return false
+    }
+    let eff: f32 = if range > FIREWORK_BURST_MAX_RANGE { FIREWORK_BURST_MAX_RANGE } else { range }
+    st.world_ops.industry.firework_bursts.push(SimFireworkBurst {
+        dim,
+        pos,
+        explosions_snbt: explosions_snbt.clone(),
+        range: eff,
+    })
+    true
+}
+
+/// Returns a copy of all recorded `WorldWrite.firework_burst` calls on `s`.
+pub fn sim_firework_bursts(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimFireworkBurst> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimFireworkBurst>>(s, |mut st: SimState| -> Vec<SimFireworkBurst> {
+        let n: u64 = st.world_ops.industry.firework_bursts.len()
+        let out: Vec<SimFireworkBurst> = Vec.with_capacity<SimFireworkBurst>(n)
+        let i: u64 = 0u64
+        while i < n {
+            let b: SimFireworkBurst = SimFireworkBurst {
+                dim: st.world_ops.industry.firework_bursts[i].dim,
+                pos: st.world_ops.industry.firework_bursts[i].pos,
+                explosions_snbt: st.world_ops.industry.firework_bursts[i].explosions_snbt.clone(),
+                range: st.world_ops.industry.firework_bursts[i].range,
+            }
+            out.push(move b)
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears all recorded `WorldWrite.firework_burst` calls on `s`.
+pub fn sim_clear_firework_bursts(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.world_ops.industry.firework_bursts.clear()
+    })
 }

@@ -1802,6 +1802,14 @@ priv fn mock_dispatch(
             mock_finish(lm, 1u64)
         },
 
+        0x08BBu32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            let .Some((dim, _pos, _range, _slen)) = decode_firework_burst_hdr(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, dim != 999i32)
+            mock_finish(lm, 1u64)
+        },
         0x08BAu32 => {
             if in_bytes.len() != 21u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             let pid: u32 = wire.get_u32_le(in_bytes, 0u64)
@@ -10075,6 +10083,51 @@ test "issue_1367_bmod_ui_set_item_marks_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.set_item_marks([m]) }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.set_item_marks([m]) }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1357_bmod_firework_burst_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let pos: Vec3d = Vec3d { x: 1.5f64, y: 65.0f64, z: -2.5f64 }
+    let snbt: str = "[{shape:\"burst\",colors:[I;255]}]"
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.firework_burst(0i32, pos, snbt, 192.0f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_FIREWORK_BURST)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 36u64 + snbt.len()
+            let .Some((d, dp, dr, dl)) = decode_firework_burst_hdr(req.view_of()) else { assert false; return }
+            assert d == 0i32 && dp.x == 1.5f64 && dp.y == 65.0f64 && dp.z == -2.5f64 && dr == 192.0f32 && dl == snbt.len()
+            assert std.bytes.eq(req.view_of()[36u64..req.len()], snbt)
+
+            assert !WorldWrite.firework_burst(999i32, pos, snbt, 64.0f32)
+
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.firework_burst(0i32, pos, "", 64.0f32)
+            assert !WorldWrite.firework_burst(0i32, pos, "[]", 64.0f32)
+            assert !WorldWrite.firework_burst(0i32, pos, snbt, 0.0f32)
+            assert !WorldWrite.firework_burst(0i32, pos, snbt, f32.from_bits(0x7FC0_0000u32))
+            assert !WorldWrite.firework_burst(0i32, Vec3d { x: f64.from_bits(0x7FF8_0000_0000_0000u64), y: 0.0f64, z: 0.0f64 }, snbt, 64.0f32)
+            assert mock_call_count(s) == before
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert !WorldWrite.firework_burst(0i32, pos, snbt, 64.0f32)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.firework_burst(0i32, pos, snbt, 64.0f32)
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert !WorldWrite.firework_burst(0i32, pos, snbt, 64.0f32)
+        }
         assert mock_call_count(s) == before_no
     }
 }

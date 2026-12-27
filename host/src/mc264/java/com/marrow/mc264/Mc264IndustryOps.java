@@ -7,6 +7,9 @@ import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.PlayerOpsCodec;
 import com.marrow.hostcore.ServerEventCodec;
 import com.marrow.hostcore.Xxh64;
+import com.mojang.serialization.DataResult;
+import it.unimi.dsi.fastutil.ints.IntList;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -19,6 +22,9 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -118,6 +124,7 @@ public final class Mc264IndustryOps {
             case CombatEntityCodec.SYNC_OP_ENCHANT_ITEM_RANDOM -> syncEnchantItemRandom(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_SET_BLOCK_DESTROY_PROGRESS -> syncSetBlockDestroyProgress(srv, adapter, in, inLen, out, outCap);
             case CombatEntityCodec.SYNC_OP_PLAYER_SPIN_ATTACK -> syncPlayerSpinAttack(srv, in, inLen, out, outCap);
+            case CombatEntityCodec.SYNC_OP_FIREWORK_BURST -> syncFireworkBurst(srv, adapter, in, inLen, out, outCap);
             default -> -3;
         };
     }
@@ -351,6 +358,241 @@ public final class Mc264IndustryOps {
         HostCallCodec.putLe16(out, 8, Math.clamp(trails, 0, 65_535));
         HostCallCodec.putLe16(out, 10, Math.clamp(twinkles, 0, 65_535));
         return CombatEntityCodec.FIREWORKS_INFO_BYTES;
+    }
+
+    // --- 529: WorldWrite.firework_burst (36 + len B -> 1 B bool) ---
+    private static WeakReference<MinecraftServer> lastBurstServerRef;
+    private static int lastBurstServerTick;
+    private static int serverBurstsThisTick;
+
+    /** Consumes one slot from the per-server-tick firework burst budget ({@code 64}/tick). */
+    static synchronized boolean tryConsumeServerFireworkSlot(MinecraftServer srv, int tick) {
+        MinecraftServer prev = lastBurstServerRef != null ? lastBurstServerRef.get() : null;
+        if (prev != srv || lastBurstServerTick != tick) {
+            lastBurstServerRef = srv != null ? new WeakReference<>(srv) : null;
+            lastBurstServerTick = tick;
+            serverBurstsThisTick = 0;
+        }
+        if (serverBurstsThisTick >= CombatEntityCodec.FIREWORK_BURST_MAX_PER_TICK) {
+            return false;
+        }
+        serverBurstsThisTick++;
+        return true;
+    }
+
+    static synchronized void resetFireworkBurstBudgetForTest() {
+        lastBurstServerRef = null;
+        lastBurstServerTick = Integer.MIN_VALUE;
+        serverBurstsThisTick = 0;
+    }
+
+    /**
+     * Parses and validates a bounded SNBT {@code explosions} list (matching the {@code explosions}
+     * field of {@code minecraft:fireworks}) into {@code 1..=16} {@link FireworkExplosion} entries,
+     * each with at most {@code 64} {@code colors} and {@code 64} {@code fade_colors}.
+     */
+    static List<FireworkExplosion> parseFireworkExplosionsSnbt(byte[] buf, int off, int len) {
+        ListTag listTag = Mc264WorldOps.parseBoundedSnbtList(
+            buf,
+            off,
+            len,
+            CombatEntityCodec.FIREWORK_BURST_SNBT_MAX_BYTES,
+            CombatEntityCodec.FIREWORK_BURST_SNBT_MAX_DEPTH,
+            CombatEntityCodec.FIREWORK_BURST_SNBT_MAX_NODES,
+            CombatEntityCodec.FIREWORK_BURST_SNBT_MAX_PARSED_BYTES
+        );
+        if (listTag == null
+            || listTag.isEmpty()
+            || listTag.size() > CombatEntityCodec.FIREWORK_BURST_MAX_EXPLOSIONS) {
+            return null;
+        }
+        DataResult<List<FireworkExplosion>> res = FireworkExplosion.CODEC.listOf().parse(NbtOps.INSTANCE, listTag);
+        List<FireworkExplosion> parsed = res.result().orElse(null);
+        if (parsed == null
+            || parsed.isEmpty()
+            || parsed.size() > CombatEntityCodec.FIREWORK_BURST_MAX_EXPLOSIONS) {
+            return null;
+        }
+        for (int i = 0; i < parsed.size(); i++) {
+            FireworkExplosion ex = parsed.get(i);
+            if (ex == null
+                || ex.shape() == null
+                || ex.shape().getId() < 0
+                || ex.shape().getId() > CombatEntityCodec.FIREWORK_SHAPE_MAX
+                || ex.colors() == null
+                || ex.fadeColors() == null
+                || ex.colors().size() > CombatEntityCodec.FIREWORK_BURST_MAX_COLORS
+                || ex.fadeColors().size() > CombatEntityCodec.FIREWORK_BURST_MAX_COLORS) {
+                return null;
+            }
+        }
+        return List.copyOf(parsed);
+    }
+
+    static CombatEntityCodec.FireworkStarSpec[] toFireworkStarSpecs(List<FireworkExplosion> explosions) {
+        if (explosions == null
+            || explosions.isEmpty()
+            || explosions.size() > CombatEntityCodec.FIREWORK_BURST_MAX_EXPLOSIONS) {
+            return null;
+        }
+        CombatEntityCodec.FireworkStarSpec[] stars = new CombatEntityCodec.FireworkStarSpec[explosions.size()];
+        for (int i = 0; i < explosions.size(); i++) {
+            FireworkExplosion ex = explosions.get(i);
+            if (ex == null || ex.shape() == null) {
+                return null;
+            }
+            stars[i] = new CombatEntityCodec.FireworkStarSpec(
+                ex.shape().getId(),
+                ex.hasTrail(),
+                ex.hasTwinkle(),
+                ex.colors().toIntArray(),
+                ex.fadeColors().toIntArray()
+            );
+        }
+        return stars;
+    }
+
+    static List<FireworkExplosion> toFireworkExplosions(CombatEntityCodec.FireworkStarSpec[] stars) {
+        if (stars == null
+            || stars.length < 1
+            || stars.length > CombatEntityCodec.FIREWORK_BURST_MAX_EXPLOSIONS) {
+            return null;
+        }
+        FireworkExplosion.Shape[] shapes = FireworkExplosion.Shape.values();
+        ArrayList<FireworkExplosion> out = new ArrayList<>(stars.length);
+        for (int i = 0; i < stars.length; i++) {
+            CombatEntityCodec.FireworkStarSpec s = stars[i];
+            if (s == null || s.shape() < 0 || s.shape() > CombatEntityCodec.FIREWORK_SHAPE_MAX) {
+                return null;
+            }
+            FireworkExplosion.Shape shape = null;
+            for (int k = 0; k < shapes.length; k++) {
+                if (shapes[k].getId() == s.shape()) {
+                    shape = shapes[k];
+                    break;
+                }
+            }
+            if (shape == null) {
+                return null;
+            }
+            int[] colors = s.colors();
+            int[] fades = s.fadeColors();
+            if ((colors != null && colors.length > CombatEntityCodec.FIREWORK_BURST_MAX_COLORS)
+                || (fades != null && fades.length > CombatEntityCodec.FIREWORK_BURST_MAX_COLORS)) {
+                return null;
+            }
+            IntList cl = (colors == null || colors.length == 0) ? IntList.of() : IntList.of(colors);
+            IntList fl = (fades == null || fades.length == 0) ? IntList.of() : IntList.of(fades);
+            out.add(new FireworkExplosion(shape, cl, fl, s.hasTrail(), s.hasTwinkle()));
+        }
+        return List.copyOf(out);
+    }
+
+    /** Returns {@code true} when {@code sp} is an eligible live, non-synthetic player within {@code rangeSqr}. */
+    static boolean isEligibleFireworkViewer(
+        ServerPlayer sp, ServerLevel lvl, double x, double y, double z, double rangeSqr
+    ) {
+        return sp != null
+            && !sp.isRemoved()
+            && !sp.hasDisconnected()
+            && !Mc264FakePlayer.isSyntheticPlayer(sp)
+            && sp.level() == lvl
+            && sp.distanceToSqr(x, y, z) <= rangeSqr;
+    }
+
+    /** Validates and schedules an inbound S2C {@link HostCallCodec#MBS1_FIREWORK_BURST} frame on a client. */
+    static boolean onClientFireworkBurstFrame(Mc264Adapter ad, byte[] data) {
+        CombatEntityCodec.FireworkBurstFrame frame = CombatEntityCodec.decodeFireworkBurstFrame(data);
+        if (frame == null) {
+            return false;
+        }
+        if (ad != null && ad.runtime() != null && !ad.runtime().isDedicatedServer()) {
+            Mc264ClientParticles.scheduleFireworkBurstFrame(frame);
+        }
+        return true;
+    }
+
+    static int syncFireworkBurst(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in == null
+            || inLen < CombatEntityCodec.FIREWORK_BURST_HDR_BYTES
+            || inLen > CombatEntityCodec.FIREWORK_BURST_MAX_REQ_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int snbtLen = PlayerOpsCodec.le32(in, 32);
+        if (snbtLen < 1
+            || snbtLen > CombatEntityCodec.FIREWORK_BURST_SNBT_MAX_BYTES
+            || CombatEntityCodec.FIREWORK_BURST_HDR_BYTES + snbtLen != inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        int dim = PlayerOpsCodec.le32(in, 0);
+        double x = Double.longBitsToDouble(PlayerOpsCodec.le64(in, 4));
+        double y = Double.longBitsToDouble(PlayerOpsCodec.le64(in, 12));
+        double z = Double.longBitsToDouble(PlayerOpsCodec.le64(in, 20));
+        float range = Float.intBitsToFloat(PlayerOpsCodec.le32(in, 28));
+        if (!CombatEntityCodec.isValidFireworkBurstArgs(x, y, z, range)) {
+            return 1;
+        }
+        if (srv == null
+            || adapter == null
+            || adapter.isServerStoppingOrStopped()
+            || !srv.isSameThread()) {
+            return 1;
+        }
+        ServerLevel lvl = adapter.levelForDim(dim);
+        if (lvl == null) {
+            return 1;
+        }
+        List<FireworkExplosion> explosions = parseFireworkExplosionsSnbt(
+            in, CombatEntityCodec.FIREWORK_BURST_HDR_BYTES, snbtLen
+        );
+        if (explosions == null) {
+            return 1;
+        }
+        if (!tryConsumeServerFireworkSlot(srv, srv.getTickCount())) {
+            return 1;
+        }
+        float effRange = Math.min(range, CombatEntityCodec.FIREWORK_BURST_MAX_RANGE);
+        double rangeSqr = (double) effRange * (double) effRange;
+        boolean dedicated = (adapter.runtime() != null && adapter.runtime().isDedicatedServer())
+            || srv.isDedicatedServer();
+        ClientboundCustomPayloadPacket pkt = null;
+        List<ServerPlayer> players = lvl.players();
+        if (players != null) {
+            for (int i = 0; i < players.size(); i++) {
+                ServerPlayer sp = players.get(i);
+                if (!isEligibleFireworkViewer(sp, lvl, x, y, z, rangeSqr)) {
+                    continue;
+                }
+                if (!dedicated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                    Mc264ClientParticles.scheduleFireworkBurst(dim, x, y, z, explosions);
+                    continue;
+                }
+                if (sp.connection == null || !adapter.isConfirmedScreenClient(sp)) {
+                    continue;
+                }
+                if (pkt == null) {
+                    byte[] frame = CombatEntityCodec.encodeFireworkBurstFrame(
+                        dim, x, y, z, toFireworkStarSpecs(explosions)
+                    );
+                    if (frame == null) {
+                        return 1;
+                    }
+                    pkt = new ClientboundCustomPayloadPacket(
+                        new MarrowPayload(MarrowPayload.typeFor(HostCallCodec.CHANNEL_BLOCK_SYNC), frame)
+                    );
+                }
+                sp.connection.send(pkt);
+            }
+        }
+        out[0] = 1;
+        return 1;
     }
 
     // --- 522: WorldWrite.entity_shear (28 B: entity:u64, tool_h:u64, tool_m:u32, capture:u8, pad:3, max:u32 -> 4 B i32 + 16*N) ---

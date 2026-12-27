@@ -12384,6 +12384,17 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_u32_le(mut req, 8u64, damage.to_bits())
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_SPIN_ATTACK, req)
     }
+    fn firework_burst(dim: i32, pos: Vec3d, explosions_snbt: str, range: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || !firework_burst_args_ok(pos, explosions_snbt, range)
+        {
+            return false
+        }
+        let req: [u8; 4132] = [0u8; 4132]
+        let n: u64 = encode_firework_burst_req(mut req, dim, pos, explosions_snbt, range)
+        if n == 0u64 { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_FIREWORK_BURST, req[0u64..n])
+    }
     fn write_chunk_sections(dim: i32, cx: i32, cz: i32, sec_y: i32, flags: u32, palette: [u32], indices: [u16]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         if (flags & (~SEC_FLAGS_MASK)) != 0u32 || palette.len() > CHUNK_SECTION_MAX_PALETTE || indices.len() != CHUNK_SECTION_VOL {

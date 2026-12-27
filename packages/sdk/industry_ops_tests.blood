@@ -103,3 +103,118 @@ test "pillar_p_pr4_codecs_constants_and_simhost" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn fw1357_zero_alloc_probe() -> bool {
+    let pos: Vec3d = Vec3d { x: 10.5f64, y: 68.25f64, z: -42.0f64 }
+    let snbt: str = "[{shape:\"creeper\",colors:[I;11743532],has_trail:1b}]"
+    let buf: [u8; 128] = [0u8; 128]
+    let n: u64 = encode_firework_burst_req(mut buf, -1i32, pos, snbt, 192.0f32)
+    if n != 36u64 + snbt.len() { return false }
+    let .Some((dim, dpos, drange, dlen)) = decode_firework_burst_hdr(buf[0u64..n]) else { return false }
+    if dim != -1i32 || dpos.x != pos.x || dpos.y != pos.y || dpos.z != pos.z || drange != 192.0f32 || dlen != snbt.len() {
+        return false
+    }
+    if !std.bytes.eq(buf[36u64..n], snbt) { return false }
+    if encode_firework_burst_req(mut buf[0u64..40u64], 0i32, pos, snbt, 64.0f32) != 0u64 { return false }
+    if decode_firework_burst_hdr(buf[0u64..35u64]) is .Some(_) { return false }
+    if decode_firework_burst_hdr(buf[0u64..(n - 1u64)]) is .Some(_) { return false }
+    let nan_d: f64 = f64.from_bits(0x7FF8_0000_0000_0000u64)
+    let inf_d: f64 = f64.from_bits(0x7FF0_0000_0000_0000u64)
+    let nan_f: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inf_f: f32 = f32.from_bits(0x7F80_0000u32)
+    if firework_burst_args_ok(Vec3d { x: nan_d, y: 0.0f64, z: 0.0f64 }, snbt, 64.0f32) { return false }
+    if firework_burst_args_ok(Vec3d { x: 0.0f64, y: inf_d, z: 0.0f64 }, snbt, 64.0f32) { return false }
+    if firework_burst_args_ok(Vec3d { x: EXPLODE_MAX_XZ, y: 0.0f64, z: 0.0f64 }, snbt, 64.0f32) { return false }
+    if firework_burst_args_ok(Vec3d { x: -EXPLODE_MAX_XZ - 1.0f64, y: 0.0f64, z: 0.0f64 }, snbt, 64.0f32) { return false }
+    if firework_burst_args_ok(Vec3d { x: 0.0f64, y: EXPLODE_MAX_Y + 1.0f64, z: 0.0f64 }, snbt, 64.0f32) { return false }
+    if firework_burst_args_ok(Vec3d { x: 0.0f64, y: -EXPLODE_MAX_Y - 1.0f64, z: 0.0f64 }, snbt, 64.0f32) { return false }
+    if firework_burst_args_ok(Vec3d { x: 0.0f64, y: 0.0f64, z: EXPLODE_MAX_XZ }, snbt, 64.0f32) { return false }
+    if !firework_burst_args_ok(Vec3d { x: -EXPLODE_MAX_XZ, y: EXPLODE_MAX_Y, z: 29999999.5f64 }, snbt, 500.0f32) { return false }
+    if firework_burst_args_ok(pos, snbt, 0.0f32) { return false }
+    if firework_burst_args_ok(pos, snbt, -10.0f32) { return false }
+    if firework_burst_args_ok(pos, snbt, nan_f) { return false }
+    if firework_burst_args_ok(pos, snbt, inf_f) { return false }
+    if firework_burst_snbt_lexical_ok("") { return false }
+    if firework_burst_snbt_lexical_ok("   ") { return false }
+    if firework_burst_snbt_lexical_ok("[]") { return false }
+    if firework_burst_snbt_lexical_ok("[   ]") { return false }
+    if firework_burst_snbt_lexical_ok("{shape:\"star\"}") { return false }
+    if firework_burst_snbt_lexical_ok("[{shape:\"star\"]") { return false }
+    if firework_burst_snbt_lexical_ok("[{shape:\"star}]") { return false }
+    if !firework_burst_snbt_lexical_ok("  [{shape:'small_ball',colors:[1,2]}] \n") { return false }
+    if !firework_burst_snbt_lexical_ok("[[[[[[[[1]]]]]]]]") { return false }
+    if firework_burst_snbt_lexical_ok("[[[[[[[[[1]]]]]]]]]") { return false }
+    true
+}
+
+priv fn fw1357_padded_snbt(total_len: u64) -> str {
+    let prefix: str = "[{shape:\"star\"}"
+    let suffix: str = "]"
+    let pad: u64 = total_len - prefix.len() - suffix.len()
+    let v: Vec<u8> = Vec.filled<u8>(pad, ' ')
+    let spaces: str = match try std.text.from_utf8_slice(v.view_of()) {
+        .Ok(s) => s,
+        .Err(_) => "",
+    }
+    "${prefix}${spaces}${suffix}"
+}
+
+test "issue_1357_firework_burst_codec_and_simhost" {
+    assert OP_WW_FIREWORK_BURST == 0x08BBu32
+    assert FIREWORK_BURST_MAX_RANGE == 256.0f32
+    assert FIREWORK_BURST_SNBT_MAX_BYTES == 4096u64
+    assert FIREWORK_BURST_SNBT_MAX_DEPTH == 8u32
+    assert FIREWORK_BURST_MAX_EXPLOSIONS == 16u32
+    assert FIREWORK_BURST_MAX_COLORS == 64u32
+    assert FIREWORK_BURST_MAX_PER_TICK == 64u32
+    assert FIREWORK_BURST_HDR_BYTES == 36u64
+    assert FIREWORK_BURST_MAX_REQ_BYTES == 4132u64
+    assert fw1357_zero_alloc_probe()
+
+    let s4096: str = fw1357_padded_snbt(4096u64)
+    let s4097: str = fw1357_padded_snbt(4097u64)
+    assert s4096.len() == 4096u64 && firework_burst_snbt_lexical_ok(s4096)
+    assert s4097.len() == 4097u64 && !firework_burst_snbt_lexical_ok(s4097)
+
+    let nul_b: [u8; 5] = ['[', '{', 0u8, '}', ']']
+    let nul_s: str = match try std.text.from_utf8_slice(nul_b) {
+        .Ok(v) => v,
+        .Err(_) => "",
+    }
+    assert !firework_burst_snbt_lexical_ok(nul_s)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 12.0f64, y: 70.0f64, z: -8.0f64 }
+    let snbt: str = "[{shape:\"large_ball\",colors:[I;11743532],has_twinkle:true}]"
+    provide { SimHost(s) } {
+        assert WorldWrite.firework_burst(0i32, pos, snbt, 192.0f32)
+        // Range above FIREWORK_BURST_MAX_RANGE clamps to 256.0.
+        assert WorldWrite.firework_burst(1i32, pos, snbt, 1000.0f32)
+        // Invalid calls fail without recording.
+        assert !WorldWrite.firework_burst(0i32, pos, "", 64.0f32)
+        assert !WorldWrite.firework_burst(0i32, pos, "[]", 64.0f32)
+        assert !WorldWrite.firework_burst(0i32, pos, nul_s, 64.0f32)
+        assert !WorldWrite.firework_burst(0i32, pos, s4097, 64.0f32)
+        assert !WorldWrite.firework_burst(0i32, pos, snbt, 0.0f32)
+        assert !WorldWrite.firework_burst(0i32, pos, snbt, -1.0f32)
+        assert !WorldWrite.firework_burst(0i32, Vec3d { x: EXPLODE_MAX_XZ, y: 0.0f64, z: 0.0f64 }, snbt, 64.0f32)
+    }
+    let rec: Vec<SimFireworkBurst> = sim_firework_bursts(s)
+    assert rec.len() == 2u64
+    assert rec[0u64].dim == 0i32 && rec[0u64].range == 192.0f32 && rec[0u64].explosions_snbt == snbt
+    assert rec[0u64].pos.x == 12.0f64 && rec[0u64].pos.y == 70.0f64 && rec[0u64].pos.z == -8.0f64
+    assert rec[1u64].dim == 1i32 && rec[1u64].range == 256.0f32
+    sim_clear_firework_bursts(s)
+    assert sim_firework_bursts(s).len() == 0u64
+
+    // Capability gate.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.firework_burst(0i32, pos, snbt, 64.0f32)
+    }
+    assert sim_firework_bursts(s).len() == 0u64
+}
