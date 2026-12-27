@@ -1818,7 +1818,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 27u64
+pub const EXT_HOOK_COUNT: u64 = 28u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1901,6 +1901,9 @@ pub const EXT_HOOK_ID_CLIENT_SOUND: u32 = 26u32
 /// 1-based extended hook ID for server-side `.TradePrices` (`on_trade_prices`).
 pub const EXT_HOOK_ID_TRADE_PRICES: u32 = 27u32
 
+/// 1-based extended hook ID for server-side post-removal `.BlockBreakCommitted` (`on_block_break_committed`).
+pub const EXT_HOOK_ID_BLOCK_BREAK_COMMITTED: u32 = 28u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -1981,6 +1984,9 @@ pub const EXT_HOOK_CLIENT_SOUND: u64 = 1u64 << 25u64
 
 /// Extended hook subscription bit (`26`) for server-side `.TradePrices` (`on_trade_prices`).
 pub const EXT_HOOK_TRADE_PRICES: u64 = 1u64 << 26u64
+
+/// Extended hook subscription bit (`27`) for server-side post-removal `.BlockBreakCommitted` (`on_block_break_committed`).
+pub const EXT_HOOK_BLOCK_BREAK_COMMITTED: u64 = 1u64 << 27u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2217,6 +2223,22 @@ pub const CLIENT_SOUND_FLAG_FROM_SERVER: u8 = 1u8 << 0u8
 pub const CLIENT_SOUND_FLAG_RELATIVE: u8 = 1u8 << 1u8
 /// Bitmask of all valid `MSD1` flag bits.
 pub const CLIENT_SOUND_FLAGS_MASK: u8 = CLIENT_SOUND_FLAG_FROM_SERVER | CLIENT_SOUND_FLAG_RELATIVE
+
+/// Little-endian FourCC magic (`"MBB1"`) for `.BlockBreakCommitted` mailbox payloads.
+pub const BLOCK_BREAK_COMMITTED_MAGIC: u32 = 0x3142_424Du32
+/// Wire format version for `MBB1` `.BlockBreakCommitted` mailbox payloads.
+pub const BLOCK_BREAK_COMMITTED_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MBB1` payload (`<= PLAYER_LIFE_BYTES`).
+pub const BLOCK_BREAK_COMMITTED_BYTES: u64 = 64u64
+/// `MBB1` flag bit 0: block was broken by a player via `ServerPlayerGameMode.destroyBlock`.
+pub const BLOCK_BREAK_COMMITTED_FLAG_PLAYER: u32 = 1u32 << 0u32
+/// `MBB1` flag bit 1: breaking player was in Creative mode (requires `FLAG_PLAYER`).
+pub const BLOCK_BREAK_COMMITTED_FLAG_CREATIVE: u32 = 1u32 << 1u32
+/// `MBB1` flag bit 2: breaking player's tool satisfied `hasCorrectToolForDrops` (requires `FLAG_PLAYER`).
+pub const BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST: u32 = 1u32 << 2u32
+/// Bitmask of all valid `MBB1` `flags` bits.
+pub const BLOCK_BREAK_COMMITTED_FLAGS_MASK: u32 =
+    BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST
 
 /// Wire format version for `MCB1` client block-break prediction mailbox payloads.
 pub const CLIENT_BLOCK_BREAK_VERSION: u16 = 1u16

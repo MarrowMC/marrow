@@ -1116,3 +1116,93 @@ test "issue_1375_trade_prices_mvp1_codec_and_sim_host_parity" {
         assert !WorldWrite.trade_set_price_diff(0u32, 0i32)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bbc_round_trip_zero_alloc(ev: BlockBreakCommittedEvent) -> bool {
+    let buf: [u8; 64] = [0u8; 64]
+    if !encode_block_break_committed_event(mut buf, ev) {
+        return false
+    }
+    decode_block_break_committed_event(buf) == .Some(ev)
+}
+
+test "block_break_committed_mbb1_codec_and_sim_host_parity" {
+    assert HOOK_ID_BLOCK_BREAK_COMMITTED == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED.to_u16()
+    assert HOOK_ID_BLOCK_BREAK_COMMITTED == 1028u16
+    assert BLOCK_BREAK_COMMITTED_BYTES == 64u64
+    assert BLOCK_BREAK_COMMITTED_FLAGS_MASK == 7u32
+
+    let player_ev: BlockBreakCommittedEvent = BlockBreakCommittedEvent {
+        dim: -1i32,
+        x: -17i32,
+        y: 64i32,
+        z: 33i32,
+        player_id: 42u32,
+        state_id: 1234u32,
+        block_hash: 0x1122_3344_5566_7788u64,
+        held_item_hash: 0xAABB_CCDD_EEFF_0011u64,
+        held_meta_id: 0x8000_0007u32,
+        flags: BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST,
+    }
+    let passive_ev: BlockBreakCommittedEvent = BlockBreakCommittedEvent {
+        dim: 0i32,
+        x: 5i32,
+        y: -60i32,
+        z: -1i32,
+        player_id: 0u32,
+        state_id: 77u32,
+        block_hash: 0xCAFE_BABEu64,
+        held_item_hash: 0u64,
+        held_meta_id: 0u32,
+        flags: 0u32,
+    }
+    assert bbc_round_trip_zero_alloc(player_ev)
+    assert bbc_round_trip_zero_alloc(passive_ev)
+
+    let buf: [u8; 64] = [0u8; 64]
+    assert !encode_block_break_committed_event(mut buf[0u64..63u64], player_ev)
+    assert encode_block_break_committed_event(mut buf, player_ev)
+    assert decode_block_break_committed_event(buf[0u64..63u64]).is_none()
+
+    let bad: [u8; 64] = buf
+    wire.put_u32_le(mut bad, 0u64, 0u32)
+    assert decode_block_break_committed_event(bad).is_none()
+    bad = buf
+    wire.put_u16_le(mut bad, 4u64, 2u16)
+    assert decode_block_break_committed_event(bad).is_none()
+    bad = buf
+    wire.put_u16_le(mut bad, 6u64, 1u16)
+    assert decode_block_break_committed_event(bad).is_none()
+    bad = buf
+    wire.put_u64_le(mut bad, 56u64, 1u64)
+    assert decode_block_break_committed_event(bad).is_none()
+    bad = buf
+    wire.put_u32_le(mut bad, 8u64, 8u32)
+    assert decode_block_break_committed_event(bad).is_none()
+    bad = buf
+    wire.put_u32_le(mut bad, 36u64, META_ID_INVALID)
+    assert decode_block_break_committed_event(bad).is_none()
+    bad = buf
+    wire.put_u64_le(mut bad, 48u64, 0u64)
+    assert decode_block_break_committed_event(bad).is_none()
+    assert !encode_block_break_committed_event(mut bad, BlockBreakCommittedEvent { player_id: 1u32, ..passive_ev })
+    assert !encode_block_break_committed_event(mut bad, BlockBreakCommittedEvent { flags: BLOCK_BREAK_COMMITTED_FLAG_CREATIVE, ..passive_ev })
+    assert !encode_block_break_committed_event(mut bad, BlockBreakCommittedEvent { held_item_hash: 9u64, ..passive_ev })
+
+    let ctx: EventContext = block_break_committed_event_context(player_ev)
+    assert ctx.hook_id == HOOK_ID_BLOCK_BREAK_COMMITTED
+    assert ctx.cx == -2i32 && ctx.cz == 2i32
+    assert ctx.player_id == 42u32 && ctx.block_state_id == 1234u32 && ctx.meta_id == 0x8000_0007u32
+    assert ctx.flags == (EV_FLAG_COMMITTED | EV_FLAG_CREATIVE | EV_FLAG_CAN_HARVEST | EV_FLAG_ITEM_META)
+
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    sim_set_event_cancelled(sim, true)
+    sim_raise_block_break_committed(sim, player_ev)
+    assert !sim_event_cancelled(sim)
+    provide { SimHost(sim) } {
+        assert Core.event_context() == ctx
+        Core.cancel_event()
+    }
+    assert !sim_event_cancelled(sim)
+}

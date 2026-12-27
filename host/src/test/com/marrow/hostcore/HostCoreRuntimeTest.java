@@ -134,6 +134,7 @@ public final class HostCoreRuntimeTest {
             testIssue1379FarmlandTrampleDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
+            testIssue1420BlockBreakCommittedDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -19517,6 +19518,107 @@ public final class HostCoreRuntimeTest {
             } finally {
                 rt.shutdown();
             }
+        }
+    }
+
+    private static void testIssue1420BlockBreakCommittedDispatch(Path tmp) throws Exception {
+        checkEq(28, HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED, "i1420: ext hook id 28");
+        checkEq(0x3142_424D, HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, "i1420: MBB1 magic");
+        checkEq(1, HostCoreRuntime.BLOCK_BREAK_COMMITTED_VERSION, "i1420: MBB1 version");
+        checkEq(64, HostCoreRuntime.BLOCK_BREAK_COMMITTED_BYTES, "i1420: MBB1 bytes");
+        checkEq(7, HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAGS_MASK, "i1420: flags mask");
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED;
+        final long bbcBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED);
+        final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
+        checkEq(1L << 27, bbcBit, "i1420: bbcBit == 1<<27");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1420-rt")), HostAbi.MC_26_4_1, true, false, false
+        );
+        try {
+            check(rt.init(0L), "i1420: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+
+            rt.dispatchBlockBreakCommitted(0, 1, 64, 2, 7, 10, 0x11L, 0x22L, 3,
+                HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_PLAYER);
+            checkEq(before, be.dispatchedHooks.size(), "i1420: unsubscribed skips");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT | HostAbi.HOOK_TERRAIN_DRAW;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, be.hooksMask);
+            frame.putInt(HostCoreRuntime.HF_ACTIVE_CAPS_MASK, (int) HostAbi.CAP_WORLD_READ);
+            rt.extHooksMaskRegion().storeLongRelease(0L, sleepBit);
+            rt.syncHooksMask();
+            rt.initChunkIngestRing(4096L);
+            check(rt.hookMayDrainChunkIngest(word), "i1420: hookMayDrainChunkIngest true even with terrain draw");
+            check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED), "i1420: unrelated inactive");
+            rt.dispatchBlockBreakCommitted(0, 1, 64, 2, 7, 10, 0x11L, 0x22L, 3,
+                HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_PLAYER);
+            checkEq(before, be.dispatchedHooks.size(), "i1420: unrelated skips");
+
+            rt.extHooksMaskRegion().storeLongRelease(0L, bbcBit);
+            rt.syncHooksMask();
+            check(rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED), "i1420: active");
+
+            AtomicInteger flushes = new AtomicInteger();
+            rt.setBlockEventMirrorFlusher((kind, d, p64) -> {
+                checkEq(HostAbi.EV_BLOCK_BREAK, kind, "i1420: flush kind EV_BLOCK_BREAK");
+                flushes.incrementAndGet();
+            });
+
+            for (int i = 0; i < 9; i++) {
+                frame.putLong(base + i * 8L, 0x5500_0000_0000_0000L | i);
+            }
+            AtomicInteger seen = new AtomicInteger();
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb == word) {
+                    int n = seen.incrementAndGet();
+                    checkEq(HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, frame.getInt(base), "i1420: magic");
+                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1420: ver");
+                    checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1420: rsv0");
+                    checkEq(0L, frame.getLong(base + 56L), "i1420: rsv1");
+                    checkEq(0x5500_0000_0000_0008L, frame.getLong(base + 64L), "i1420: past 64 B untouched");
+                    if (n == 1) {
+                        checkEq(7, frame.getInt(base + 8L), "i1420: player flags masked");
+                        checkEq(-1, frame.getInt(base + 12L), "i1420: dim");
+                        checkEq(-17, frame.getInt(base + 16L), "i1420: x");
+                        checkEq(64, frame.getInt(base + 20L), "i1420: y");
+                        checkEq(33, frame.getInt(base + 24L), "i1420: z");
+                        checkEq(42, frame.getInt(base + 28L), "i1420: playerId");
+                        checkEq(123, frame.getInt(base + 32L), "i1420: stateId");
+                        checkEq(0, frame.getInt(base + 36L), "i1420: META_ID_INVALID sanitized to 0");
+                        checkEq(0xBEEFL, frame.getLong(base + 40L), "i1420: blockHash");
+                        checkEq(0xCAFEL, frame.getLong(base + 48L), "i1420: heldItemHash");
+                        rt.dispatchBlockBreakCommitted(1, 9, 9, 9, 0, 1, 1L, 0L, 0, 0);
+                        checkEq(42, frame.getInt(base + 28L), "i1420: re-entry kept playerId");
+                    } else if (n == 2) {
+                        checkEq(0, frame.getInt(base + 8L), "i1420: passive flags 0");
+                        checkEq(0, frame.getInt(base + 28L), "i1420: passive playerId 0");
+                        checkEq(0, frame.getInt(base + 36L), "i1420: passive heldMeta 0");
+                        checkEq(0L, frame.getLong(base + 48L), "i1420: passive heldHash 0");
+                    }
+                    return HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+                }
+                return 0L;
+            };
+            rt.dispatchBlockBreakCommitted(-1, -17, 64, 33, 42, 123, 0xBEEFL, 0xCAFEL,
+                ComponentInternBridge.META_ID_INVALID, 0xFF);
+            rt.dispatchBlockBreakCommitted(0, 1, 2, 3, 99, 5, 0x1234L, 0x9999L, 7,
+                HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CREATIVE);
+            checkEq(2, seen.get(), "i1420: 2 dispatches (re-entry skipped)");
+            checkEq(2, flushes.get(), "i1420: mirror flushed before each dispatch");
+            for (int i = 0; i < 9; i++) {
+                checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1420: mailbox restored " + i);
+            }
+            checkEq(0, rt.playerDestroyScopeDepth(), "i1420: initial scope depth 0");
+            rt.enterPlayerDestroyScope(new Object(), 1L, false);
+            checkEq(1, rt.playerDestroyScopeDepth(), "i1420: scope depth 1");
+            rt.exitPlayerDestroyScope();
+            checkEq(0, rt.playerDestroyScopeDepth(), "i1420: scope depth 0 after exit");
+        } finally {
+            rt.shutdown();
         }
     }
 

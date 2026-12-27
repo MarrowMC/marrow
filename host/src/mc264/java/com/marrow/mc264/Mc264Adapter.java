@@ -1417,6 +1417,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         runtime.setBlockEventMirrorFlusher(null);
         runtime.setNetC2sSenderRefresher(null);
         clearCurrentThreadBlockItemPlaceScopes();
+        clearCurrentThreadBreakCaptures();
         runtime.setHeldItemHashResolver(null);
         runtime.clearAllHandledItemUseOn();
         runtime.setComponentSerializer(null);
@@ -17080,7 +17081,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         long pos64 = WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ());
         BlockState state = level.getBlockState(pos);
         boolean isMarrowBlock = state.getBlock() instanceof MarrowBlockBases.MarrowBlockRef;
-        if (!isMarrowBlock && (state.isAir() || (ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) == 0L)) {
+        boolean wantBreak = isMarrowBlock
+            || (!state.isAir() && (ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) != 0L);
+        boolean wantCommitted = !state.isAir()
+            && ad.runtime.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED);
+        if (!wantBreak && !wantCommitted) {
             ad.runtime.enterPlayerDestroyScope(level, pos64, false);
             return false;
         }
@@ -17091,57 +17096,250 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.enterPlayerDestroyScope(level, pos64, false);
             return false;
         }
-        // Clear any stale latch in case WorldEventGate deduplicates this call.
-        ad.runtime.consumeLastBlockBreakSuppressVanillaDrops();
-        int flags = player.isCreative() ? WorldEventGate.EV_FLAG_CREATIVE : 0;
-        if (player.hasCorrectToolForDrops(state)) {
-            flags |= WorldEventGate.EV_FLAG_CAN_HARVEST;
-        }
-        Identifier breakBlockId = isMarrowBlock ? null : BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        long breakBlockHash = breakBlockId != null ? Xxh64.hash(breakBlockId.toString()) : 0L;
-        if ((ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) != 0L) {
-            refreshActingPlayer(player);
-        }
-        int rc = ad.runtime.onBlockEvent(
-            false,
-            false,
-            HostAbi.EV_BLOCK_BREAK,
-            player.getId(),
-            dimensionId(level),
-            pos.getX(), pos.getY(), pos.getZ(),
-            0,
-            state,
-            0,
-            player.isShiftKeyDown(),
-            held,
-            flags,
-            breakBlockHash
-        );
-        // Clear the shared latch only; do not OR it into suppress because a nested break during
-        // drainServerCommandsForActor (for example CMD_SET_BLOCK) could have flipped it to true.
-        ad.runtime.consumeLastBlockBreakSuppressVanillaDrops();
-        boolean suppress = (rc & HostAbi.OUT_SUPPRESS_VANILLA_DROPS) != 0;
-        if ((rc & HostAbi.OUT_CANCEL_EVENT) != 0) {
-            BlockState current = level.getBlockState(pos);
-            level.sendBlockUpdated(pos, current, current, 3);
-            if (player.connection != null) {
-                player.connection.send(new ClientboundBlockUpdatePacket(pos, current));
+        boolean creative = player.isCreative();
+        boolean canHarvest = player.hasCorrectToolForDrops(state);
+        boolean suppress = false;
+        long breakBlockHash = 0L;
+        if (wantBreak) {
+            // Clear any stale latch in case WorldEventGate deduplicates this call.
+            ad.runtime.consumeLastBlockBreakSuppressVanillaDrops();
+            int flags = creative ? WorldEventGate.EV_FLAG_CREATIVE : 0;
+            if (canHarvest) {
+                flags |= WorldEventGate.EV_FLAG_CAN_HARVEST;
             }
-            return true;
-        }
-        if (ad.timelineSidecar.hasSnapshots() && !ad.timelineSidecar.isReplaying()
-            && isOnServerThread(level)) {
-            ad.timelineSidecar.recordPreStateHint(dimensionId(level), pos64, state);
+            Identifier breakBlockId = isMarrowBlock ? null : BuiltInRegistries.BLOCK.getKey(state.getBlock());
+            breakBlockHash = breakBlockId != null ? Xxh64.hash(breakBlockId.toString()) : 0L;
+            if ((ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) != 0L) {
+                refreshActingPlayer(player);
+            }
+            int rc = ad.runtime.onBlockEvent(
+                false,
+                false,
+                HostAbi.EV_BLOCK_BREAK,
+                player.getId(),
+                dimensionId(level),
+                pos.getX(), pos.getY(), pos.getZ(),
+                0,
+                state,
+                0,
+                player.isShiftKeyDown(),
+                held,
+                flags,
+                breakBlockHash
+            );
+            // Clear the shared latch only; do not OR it into suppress because a nested break during
+            // drainServerCommandsForActor (for example CMD_SET_BLOCK) could have flipped it to true.
+            ad.runtime.consumeLastBlockBreakSuppressVanillaDrops();
+            suppress = (rc & HostAbi.OUT_SUPPRESS_VANILLA_DROPS) != 0;
+            if ((rc & HostAbi.OUT_CANCEL_EVENT) != 0) {
+                BlockState current = level.getBlockState(pos);
+                level.sendBlockUpdated(pos, current, current, 3);
+                if (player.connection != null) {
+                    player.connection.send(new ClientboundBlockUpdatePacket(pos, current));
+                }
+                return true;
+            }
+            if (ad.timelineSidecar.hasSnapshots() && !ad.timelineSidecar.isReplaying()
+                && isOnServerThread(level)) {
+                ad.timelineSidecar.recordPreStateHint(dimensionId(level), pos64, state);
+            }
         }
         ad.runtime.enterPlayerDestroyScope(level, pos64, suppress);
+        if (wantCommitted && isOnServerThread(level)) {
+            long committedBlockHash = (!isMarrowBlock && wantBreak)
+                ? breakBlockHash
+                : blockRegistryHash(state.getBlock());
+            // Capture held tool hash and meta_id before ItemStack.mineBlock can damage or break it.
+            long heldHash = 0L;
+            int heldMeta = ComponentInternBridge.META_ID_EMPTY;
+            if (held != null && !held.isEmpty()) {
+                Identifier itemId = BuiltInRegistries.ITEM.getKey(held.getItem());
+                heldHash = itemId != null ? Xxh64.hash(itemId.toString()) : 0L;
+                if (heldHash != 0L) {
+                    heldMeta = ad.internItemStackMeta(held);
+                }
+            }
+            int cFlags = HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_PLAYER
+                | (creative ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CREATIVE : 0)
+                | (canHarvest ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST : 0);
+            BREAK_CAPTURES.get().addLast(new PlayerBreakCapture(
+                ad.runtime.playerDestroyScopeDepth(),
+                level,
+                pos.immutable(),
+                pos64,
+                dimensionId(level),
+                player,
+                player.getId(),
+                Math.max(0, Block.getId(state)),
+                committedBlockHash,
+                heldHash,
+                heldMeta,
+                cFlags
+            ));
+            ACTIVE_BREAK_CAPTURES.incrementAndGet();
+        }
         return false;
+    }
+
+    /**
+     * Redirect hook on {@code ServerLevel.removeBlock(BlockPos, boolean)} inside
+     * {@code ServerPlayerGameMode.destroyBlock(BlockPos)}: marks the active
+     * {@code .BlockBreakCommitted} capture as removed only when vanilla actually removed the block.
+     */
+    public static boolean onDestroyBlockRemove(ServerLevel level, BlockPos pos, boolean isMoving) {
+        boolean removed = level.removeBlock(pos, isMoving);
+        if (removed && ACTIVE_BREAK_CAPTURES.get() > 0) {
+            markDestroyBlockRemoved(level, pos);
+        }
+        return removed;
     }
 
     /** Exit ({@code finally}) hook on {@code ServerPlayerGameMode.destroyBlock(BlockPos)} closing the destroy scope. */
     public static void onAfterDestroyBlock() {
         Mc264Adapter ad = active;
-        if (ad != null) {
-            ad.runtime.exitPlayerDestroyScope();
+        if (ad == null) {
+            return;
+        }
+        PlayerBreakCapture cap = null;
+        if (ACTIVE_BREAK_CAPTURES.get() > 0) {
+            java.util.ArrayDeque<PlayerBreakCapture> stack = BREAK_CAPTURES.get();
+            PlayerBreakCapture top = stack.peekLast();
+            if (top != null && top.scopeDepth == ad.runtime.playerDestroyScopeDepth()) {
+                cap = stack.removeLast();
+                ACTIVE_BREAK_CAPTURES.decrementAndGet();
+            }
+        }
+        ad.runtime.exitPlayerDestroyScope();
+        if (cap != null && cap.removed
+            && ad.runtime.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
+            markServerSectionDirty(cap.level, cap.pos);
+            if (cap.player != null) {
+                refreshActingPlayer(cap.player);
+            }
+            ad.runtime.dispatchBlockBreakCommitted(
+                cap.dim,
+                cap.pos.getX(), cap.pos.getY(), cap.pos.getZ(),
+                cap.playerId,
+                cap.stateId,
+                cap.blockHash,
+                cap.heldItemHash,
+                cap.heldMetaId,
+                cap.flags
+            );
+        }
+    }
+
+    /**
+     * Dispatches a passive (non-player) {@code .BlockBreakCommitted} event where passive
+     * {@code EV_FLAG_COMMITTED} removals fire today. Suppresses the duplicate passive event when
+     * {@code (level, pos)} matches an active {@code ServerPlayerGameMode.destroyBlock} scope (while
+     * marking that capture removed in case {@code playerWillDestroy} removed the block before
+     * {@code removeBlock}); side-effect removals at different positions still fire normally.
+     */
+    static void onPassiveBlockBreakCommitted(ServerLevel level, BlockPos pos, BlockState oldState) {
+        Mc264Adapter ad = active;
+        if (ad == null || level == null || pos == null || oldState == null || oldState.isAir()) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime;
+        if (!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
+            return;
+        }
+        if (rt.isInBlockPlaceRollback() || !isOnServerThread(level)) {
+            return;
+        }
+        long pos64 = WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ());
+        if (rt.isInPlayerDestroyScope(level, pos64)) {
+            markDestroyBlockRemoved(level, pos);
+            return;
+        }
+        markServerSectionDirty(level, pos);
+        rt.dispatchBlockBreakCommitted(
+            dimensionId(level),
+            pos.getX(), pos.getY(), pos.getZ(),
+            0,
+            Math.max(0, Block.getId(oldState)),
+            blockRegistryHash(oldState.getBlock()),
+            0L,
+            ComponentInternBridge.META_ID_EMPTY,
+            0
+        );
+    }
+
+    static void markDestroyBlockRemoved(ServerLevel level, BlockPos pos) {
+        if (level == null || pos == null || ACTIVE_BREAK_CAPTURES.get() == 0) {
+            return;
+        }
+        long pos64 = WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ());
+        java.util.ArrayDeque<PlayerBreakCapture> stack = BREAK_CAPTURES.get();
+        java.util.Iterator<PlayerBreakCapture> it = stack.descendingIterator();
+        while (it.hasNext()) {
+            PlayerBreakCapture c = it.next();
+            if (c.level == level && c.pos64 == pos64) {
+                c.removed = true;
+                return;
+            }
+        }
+    }
+
+    private static long blockRegistryHash(Block block) {
+        if (block == null) {
+            return 0L;
+        }
+        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+        return id != null ? Xxh64.hash(id.toString()) : 0L;
+    }
+
+    private static void clearCurrentThreadBreakCaptures() {
+        if (ACTIVE_BREAK_CAPTURES.get() == 0) {
+            return;
+        }
+        java.util.ArrayDeque<PlayerBreakCapture> stack = BREAK_CAPTURES.get();
+        int n = stack.size();
+        if (n > 0) {
+            stack.clear();
+            ACTIVE_BREAK_CAPTURES.addAndGet(-n);
+        }
+    }
+
+    /** Count of active {@link PlayerBreakCapture} entries so unsubscribed breaks stay a single volatile load. */
+    private static final AtomicInteger ACTIVE_BREAK_CAPTURES = new AtomicInteger();
+
+    private static final ThreadLocal<java.util.ArrayDeque<PlayerBreakCapture>> BREAK_CAPTURES =
+        ThreadLocal.withInitial(java.util.ArrayDeque::new);
+
+    private static final class PlayerBreakCapture {
+        final int scopeDepth;
+        final ServerLevel level;
+        final BlockPos pos;
+        final long pos64;
+        final int dim;
+        final ServerPlayer player;
+        final int playerId;
+        final int stateId;
+        final long blockHash;
+        final long heldItemHash;
+        final int heldMetaId;
+        final int flags;
+        boolean removed;
+
+        PlayerBreakCapture(
+            int scopeDepth, ServerLevel level, BlockPos pos, long pos64, int dim,
+            ServerPlayer player, int playerId, int stateId, long blockHash,
+            long heldItemHash, int heldMetaId, int flags
+        ) {
+            this.scopeDepth = scopeDepth;
+            this.level = level;
+            this.pos = pos;
+            this.pos64 = pos64;
+            this.dim = dim;
+            this.player = player;
+            this.playerId = playerId;
+            this.stateId = stateId;
+            this.blockHash = blockHash;
+            this.heldItemHash = heldItemHash;
+            this.heldMetaId = heldMetaId;
+            this.flags = flags;
         }
     }
 

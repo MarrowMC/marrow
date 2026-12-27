@@ -431,7 +431,9 @@ public final class Mc264BlockOps {
             return;
         }
         HostCoreRuntime rt = ad.runtime();
-        if ((rt.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) == 0L) {
+        boolean wantBreak = (rt.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) != 0L;
+        boolean wantCommitted = rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED);
+        if (!wantBreak && !wantCommitted) {
             return;
         }
         Level level = chunk.getLevel();
@@ -447,6 +449,9 @@ public final class Mc264BlockOps {
         }
         long pos64 = WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ());
         if (rt.isInPlayerDestroyScope(sl, pos64)) {
+            if (wantCommitted) {
+                Mc264Adapter.markDestroyBlockRemoved(sl, pos);
+            }
             return;
         }
         BlockEntity be = chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
@@ -461,21 +466,26 @@ public final class Mc264BlockOps {
         long blockHash = blockId != null ? Xxh64.hash(blockId.toString()) : 0L;
         // LevelChunk.setBlockState invokes removeBlockEntity before markUnsaved.
         Mc264Adapter.markServerSectionDirty(sl, pos);
-        rt.onBlockEvent(
-            false,
-            true,
-            HostAbi.EV_BLOCK_BREAK,
-            0L,
-            Mc264Adapter.dimensionId(sl),
-            pos.getX(), pos.getY(), pos.getZ(),
-            0,
-            state,
-            0,
-            false,
-            ItemStack.EMPTY,
-            WorldEventGate.EV_FLAG_COMMITTED,
-            blockHash
-        );
+        if (wantBreak) {
+            rt.onBlockEvent(
+                false,
+                true,
+                HostAbi.EV_BLOCK_BREAK,
+                0L,
+                Mc264Adapter.dimensionId(sl),
+                pos.getX(), pos.getY(), pos.getZ(),
+                0,
+                state,
+                0,
+                false,
+                ItemStack.EMPTY,
+                WorldEventGate.EV_FLAG_COMMITTED,
+                blockHash
+            );
+        }
+        if (wantCommitted) {
+            Mc264Adapter.onPassiveBlockBreakCommitted(sl, pos, state);
+        }
     }
 
     // -----------------------------------------------------------------------

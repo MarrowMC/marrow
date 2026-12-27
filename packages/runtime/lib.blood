@@ -8573,6 +8573,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.trade_prices_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED {
+        match marrow.decode_block_break_committed_event(mbox) {
+            .Some(ev) => .Some(marrow.block_break_committed_event_context(ev)),
+            .None => .None,
+        }
     } else {
         .None
     }
@@ -8593,6 +8598,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP
         || ext_id == wire.EXT_HOOK_ID_PLAYER_SLEEP
         || ext_id == wire.EXT_HOOK_ID_TRADE_PRICES
+        || ext_id == wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {
@@ -12116,7 +12122,8 @@ priv fn rt_dispatch_pre_core(
             || hook_bit == wire.HOOK_BLOCK_INTERACT
             || hook_bit == wire.HOOK_BLOCK_ATTACK
             || hook_bit == (wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_EVENT.to_u64())
-            || hook_bit == (wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED.to_u64()))
+            || hook_bit == (wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED.to_u64())
+            || hook_bit == (wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED.to_u64()))
     let allow_non_tick_ingest: bool = !terrain_hook_on
         && world_read_on
         && !is_ingest_tick_hook

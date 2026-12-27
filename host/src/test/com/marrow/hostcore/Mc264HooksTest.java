@@ -10758,6 +10758,11 @@ public final class Mc264HooksTest {
             "server hooks ServerPlayerGameMode.destroyBlock headVeto");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE, true).stream().anyMatch(hook ->
             hook.methodName().equals("destroyBlock")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetName().equals("onDestroyBlockRemove")),
+            "server redirects ServerPlayerGameMode.destroyBlock removeBlock to onDestroyBlockRemove (#1420)");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE, true).stream().anyMatch(hook ->
+            hook.methodName().equals("destroyBlock")
                 && hook.point() == ClassFileHooker.Point.FINALLY
                 && hook.targetName().equals("onAfterDestroyBlock")),
             "server hooks ServerPlayerGameMode.destroyBlock exit (FINALLY)");
@@ -12735,8 +12740,10 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 ServerPlayerGameMode.handleBlockBreakAction filters instabuild");
                         Set<String> inv = methodInvokes(patched, "destroyBlock", "(Lnet/minecraft/core/BlockPos;)Z");
                         check(inv.contains(Mc264Hooks.ADAPTER + ".onBeforeDestroyBlock")
+                                && inv.contains(Mc264Hooks.ADAPTER + ".onDestroyBlockRemove")
+                                && !inv.contains("net/minecraft/server/level/ServerLevel.removeBlock")
                                 && inv.contains(Mc264Hooks.ADAPTER + ".onAfterDestroyBlock"),
-                            "patched 26.4.1 ServerPlayerGameMode.destroyBlock brackets with onBefore/onAfterDestroyBlock");
+                            "patched 26.4.1 ServerPlayerGameMode.destroyBlock brackets with onBefore/onDestroyBlockRemove/onAfterDestroyBlock");
                         boolean hasCatchAll = false;
                         for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
                             if ("destroyBlock".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {

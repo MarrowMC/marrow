@@ -4897,6 +4897,7 @@ priv fn svc_dispatch_core(
             || cur_hid == marrow.HOOK_ID_CLIENT_ITEM_PICKUP
             || cur_hid == marrow.HOOK_ID_PLAYER_SLEEP
             || cur_hid == marrow.HOOK_ID_TRADE_PRICES
+            || cur_hid == marrow.HOOK_ID_BLOCK_BREAK_COMMITTED
         {
             rt_box_put<HostBridge>(bh, move b_bx26)
             return abi_vtable.SVC_ERR_OK

@@ -2395,3 +2395,231 @@ test "rt_client_sound_watch_dispatch_filter_cancel_and_gates" {
         assert !rt_sound_watch_slot_matches_boxed(sa, thunder)
     }
 }
+
+priv struct BbcSeen {
+    pub slot: u32
+    pub ext_id: u64
+    pub decoded: Option<marrow.BlockBreakCommittedEvent>
+    pub hook_id: u16
+    pub ctx_flags: u32
+    pub is_server_hook: bool
+    pub has_ui_cap: bool
+    pub has_ww_cap: bool
+}
+
+priv struct BbcDynState {
+    pub bbc_slot: u32
+    pub other_slot: u32
+    pub seen: Vec<BbcSeen>
+}
+
+priv layer BbcDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: BbcDynState = std.hot.box_take<BbcDynState>(sh)
+        let bs: u32 = st0.bbc_slot
+        let os: u32 = st0.other_slot
+        std.hot.box_put<BbcDynState>(sh, move st0)
+
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == bs {
+                wire.EXT_HOOK_BLOCK_BREAK_COMMITTED
+            } else if slot == os {
+                wire.EXT_HOOK_PLAYER_SLEEP
+            } else {
+                0u64
+            }
+            if a0 == 4u64 {
+                return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
+            }
+            if a0 == 5u64 {
+                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+            }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK {
+            return 0i64
+        }
+        let raw: [u8; 64] = [0u8; 64]
+        sys.SysC.msys_mem_copy(a0, mut raw)
+        let dec: Option<marrow.BlockBreakCommittedEvent> = marrow.decode_block_break_committed_event(raw)
+        let vctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000_0000u64,
+            host_ctx: 0u64,
+            mod_slot: slot,
+            granted_caps: abi_vtable.SVC_ALL_MASK,
+        }
+        let in_s: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_s: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(in_s)
+        defer RtC.mrt_free(out_s)
+        let evc: marrow.EventContext = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.BmodCoreLayer(vctx) } {
+                let e: marrow.EventContext = marrow.Core.event_context()
+                marrow.Core.cancel_event()
+                e
+            }
+        }
+        let caps: u64 = RtC.mrt_slot_caps_get(slot)
+        let bh: u64 = bridge_handle()
+        let b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let is_srv: bool = b.is_server_hook
+        rt_slot_put<HostBridge>(bh, move b)
+
+        let st1: BbcDynState = std.hot.box_take<BbcDynState>(sh)
+        st1.seen.push(BbcSeen {
+            slot,
+            ext_id: a1 & wire.EXT_HOOK_ID_MASK,
+            decoded: dec,
+            hook_id: evc.hook_id,
+            ctx_flags: evc.flags,
+            is_server_hook: is_srv,
+            has_ui_cap: (caps & abi_vtable.SVC_BIT_UI) != 0u64,
+            has_ww_cap: (caps & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64,
+        })
+        std.hot.box_put<BbcDynState>(sh, move st1)
+        (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT).to_i64()
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "rt_block_break_committed_dispatch_cancel_noop_and_gates" {
+    assert marrow.HOOK_ID_BLOCK_BREAK_COMMITTED == 1028u16
+    assert wire.ABI_SCHEMA_HASH == wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+
+        let bs: u32 = BUILTIN_MOD_COUNT
+        let os: u32 = BUILTIN_MOD_COUNT + 1u32
+        let sh: u64 = std.hot.box_new<BbcDynState>(BbcDynState {
+            bbc_slot: bs,
+            other_slot: os,
+            seen: Vec.new<BbcSeen>(),
+        })
+
+        let ok_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "ok", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 },
+        ]
+        let bad_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "bad", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 },
+        ]
+        provide { BbcDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(bs, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(bs, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+        }
+
+        let word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED.to_u64()
+        provide { BbcDyn(sh) } {
+            assert rt_dispatch_inner(f_addr, word) == 0u32
+        }
+
+        RtC.mrt_slot_caps_set(bs, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(os, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(bs, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(os, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (os + 1u32).to_u64())
+        c0.mod_count = os + 1u32
+        test_mount_module(mut c0, bs, 0u64)
+        test_mount_module(mut c0, os, 0u64)
+        provide { BbcDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, bs, 1u32, bs, ok_sib)
+            apply_slot_run_job_features(mut c0.loader, os, 1u32, os, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[bs.to_u64()] = true
+        c0.agent.mod_enabled[os.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        c0.active_caps_mask = wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE
+        write_core_active_masks(c0, f_addr)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        assert (sys.SysC.msys_atomic_load_u64_acq(m_addr) & wire.EXT_HOOK_BLOCK_BREAK_COMMITTED) != 0u64
+
+        let ev: marrow.BlockBreakCommittedEvent = marrow.BlockBreakCommittedEvent {
+            dim: -1i32, x: -17i32, y: 64i32, z: 8i32,
+            player_id: 19u32, state_id: 55u32,
+            block_hash: 0xBEEFu64, held_item_hash: 0xCAFEu64, held_meta_id: 9u32,
+            flags: marrow.BLOCK_BREAK_COMMITTED_FLAG_PLAYER | marrow.BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST,
+        }
+        let mbb: [u8; 64] = [0u8; 64]
+        assert marrow.encode_block_break_committed_event(mut mbb, ev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mbb)
+        provide { BbcDyn(sh) } {
+            let rc: u32 = rt_dispatch_inner(f_addr, word)
+            assert (rc & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)) == 0u32
+        }
+
+        let b_after: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b_after.current_event.hook_id == 0u16
+        rt_slot_put<HostBridge>(bh, move b_after)
+
+        let bad: [u8; 64] = mbb
+        wire.put_u32_le(mut bad, 8u64, 0x80u32)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { BbcDyn(sh) } {
+            assert rt_dispatch_inner(f_addr, word) == 0u32
+        }
+
+        let cs: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        cs.host_flags = cs.host_flags | wire.HOST_FLAG_SERVER
+        write_core_active_masks(cs, f_addr)
+        rt_slot_put<RuntimeCore>(ch, move cs)
+        let ev_p: marrow.BlockBreakCommittedEvent = marrow.BlockBreakCommittedEvent {
+            dim: 0i32, x: 1i32, y: 2i32, z: 3i32,
+            player_id: 0u32, state_id: 7u32,
+            block_hash: 0x1234u64, held_item_hash: 0u64, held_meta_id: 0u32,
+            flags: 0u32,
+        }
+        assert marrow.encode_block_break_committed_event(mut mbb, ev_p)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mbb)
+        provide { BbcDyn(sh) } {
+            let rc: u32 = rt_dispatch_inner(f_addr, word)
+            assert (rc & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)) == 0u32
+        }
+
+        let st_chk: BbcDynState = std.hot.box_take<BbcDynState>(sh)
+        assert st_chk.seen.len() == 2u64
+        assert st_chk.seen[0u64].slot == bs && st_chk.seen[0u64].ext_id == 28u64
+        assert st_chk.seen[0u64].decoded == .Some(ev)
+        assert st_chk.seen[0u64].hook_id == marrow.HOOK_ID_BLOCK_BREAK_COMMITTED
+        assert st_chk.seen[0u64].ctx_flags == (marrow.EV_FLAG_COMMITTED | marrow.EV_FLAG_CAN_HARVEST | marrow.EV_FLAG_ITEM_META)
+        assert st_chk.seen[0u64].is_server_hook && !st_chk.seen[0u64].has_ui_cap && st_chk.seen[0u64].has_ww_cap
+        assert st_chk.seen[1u64].slot == bs && st_chk.seen[1u64].decoded == .Some(ev_p)
+        std.hot.box_put<BbcDynState>(sh, move st_chk)
+    }
+}

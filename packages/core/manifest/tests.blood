@@ -2515,8 +2515,8 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert !has_unknown_ext_hooks(EXT_HOOK_EFFECT_APPLY)
     assert ext_hook_from_name("EffectApply") == .Some(EXT_HOOK_EFFECT_APPLY)
     assert !has_unknown_ext_hooks(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
-    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES)
-    assert has_unknown_ext_hooks(1u64 << 27u64)
+    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED)
+    assert has_unknown_ext_hooks(1u64 << 28u64)
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_ENTITY_EVENT) & SVC_BIT_WORLD_WRITE) != 0u64
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_ENTITY_EVENT) & SVC_BIT_UI) == 0u64
     assert unwired_host_ext_hooks(EXT_HOOK_ENTITY_EVENT, wire.MC_26_4_1) == 0u64
@@ -2551,7 +2551,7 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert ext_hook_from_name(".WorldSpawn") == .Some(EXT_HOOK_WORLD_SPAWN)
     assert ext_hook_fn_name(16u32) == "on_world_spawn" && ext_hook_required_caps(16u32) == (CAP_WORLD_WRITE | CAP_GEN)
     assert ext_hook_fn_name(17u32) == "on_effect_apply" && ext_hook_param_sig(17u32) == "ev: marrow.EffectApplyEvent" && ext_hook_required_caps(17u32) == CAP_WORLD_WRITE
-    assert format_hooks_all(0u64, 1u64 << 27u64) == "[]"
+    assert format_hooks_all(0u64, 1u64 << 28u64) == "[]"
     assert ext_hook_from_name(".RedstoneWire") == .Some(EXT_HOOK_REDSTONE_WIRE)
     assert ext_hook_fn_name(9u32) == "on_redstone_wire" && ext_hook_param_sig(9u32) == "" && ext_hook_required_caps(9u32) == CAP_WORLD_WRITE
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_REDSTONE_WIRE) & SVC_BIT_WORLD_WRITE) != 0u64
@@ -2600,7 +2600,7 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert !fused.contains("BmodUiLayer")
 
     let unk: ModManifest = make_mod("unk", CAP_WORLD_WRITE, 0u64, [])
-    unk.ext_hooks_mask = 1u64 << 27u64
+    unk.ext_hooks_mask = 1u64 << 28u64
     assert topo_err_of([unk], true) == .Some(ManifestError.Syntax { line: 0u32 })
 }
 
@@ -3010,6 +3010,56 @@ test "ClientSound parses, gates Hud and client side, and wires BMOD_OP_EXT_HOOK"
     assert fused.contains("let _ = thunder_both.on_client_sound(ev)")
     assert fused.contains("BmodUiLayer")
     assert !fused.contains("BmodWorldWriteLayer")
+}
+
+test "BlockBreakCommitted parses, gates WorldRead and server side, and wires BMOD_OP_EXT_HOOK" {
+    assert ext_hook_from_name("BlockBreakCommitted") == .Some(EXT_HOOK_BLOCK_BREAK_COMMITTED)
+    assert ext_hook_from_name(".BlockBreakCommitted") == .Some(EXT_HOOK_BLOCK_BREAK_COMMITTED)
+    assert ext_hook_from_name("..BlockBreakCommitted") == .None
+    assert hook_from_name(".BlockBreakCommitted") == .None
+    assert ext_hook_name(27u32) == "BlockBreakCommitted"
+    assert ext_hook_fn_name(27u32) == "on_block_break_committed"
+    assert ext_hook_param_sig(27u32) == "ev: marrow.BlockBreakCommittedEvent"
+    assert ext_hook_required_caps(27u32) == CAP_WORLD_READ
+    assert (EXT_HOOK_SERVER_MASK & EXT_HOOK_BLOCK_BREAK_COMMITTED) != 0u64
+    assert (EXT_HOOK_CLIENT_MASK & EXT_HOOK_BLOCK_BREAK_COMMITTED) == 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_BLOCK_BREAK_COMMITTED) & SVC_BIT_WORLD_READ) != 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_BLOCK_BREAK_COMMITTED) & SVC_BIT_WORLD_WRITE) != 0u64
+    assert (ext_hook_allowed_svc_mask(EXT_HOOK_BLOCK_BREAK_COMMITTED) & SVC_BIT_UI) == 0u64
+    assert unwired_host_ext_hooks(EXT_HOOK_BLOCK_BREAK_COMMITTED, wire.MC_26_4_1) == 0u64
+    assert unwired_host_ext_hooks(EXT_HOOK_BLOCK_BREAK_COMMITTED, wire.MC_1_21_1) == EXT_HOOK_BLOCK_BREAK_COMMITTED
+    assert format_hooks_all(0u64, EXT_HOOK_BLOCK_BREAK_COMMITTED) == "[.BlockBreakCommitted]"
+    let err_msg: str = explain_of("Mod { id: \"x\", version: \"1.0.0\", hooks: [.Bogus] }")
+    assert err_msg.contains(".BlockBreakCommitted")
+
+    let nocap: ModManifest = parse_manifest(
+        "Mod { id: \"bbc_nc\", version: \"1.0.0\", side: .Server, caps: [.Hud], hooks: [.BlockBreakCommitted] }",
+    )?
+    assert check_hook_caps(nocap) is .Err
+    assert emit_fused_bmod_shim_checked("fp", "fp", [nocap], [0u32], ["bbc_nc"]) is .Err
+
+    let both_ok: ModManifest = parse_manifest(
+        "Mod { id: \"bbc_both\", version: \"1.0.0\", side: .Both, caps: [.WorldRead], hooks: [.BlockBreakCommitted] }",
+    )?
+    assert check_hook_caps(both_ok) is .Ok
+
+    let other: ModManifest = parse_manifest(
+        "Mod { id: \"sleeper\", version: \"1.0.0\", side: .Server, caps: [.WorldRead], hooks: [.PlayerSleep] }",
+    )?
+    let bbc: ModManifest = parse_manifest(
+        "Mod { id: \"crate_drop\", version: \"1.0.0\", side: .Server, caps: [.WorldRead, .WorldWrite, .Hud], hooks: [.BlockBreakCommitted] }",
+    )?
+    assert check_hook_caps(bbc) is .Ok
+    let rt_bbc: ModManifest = parse_manifest(format_manifest(bbc))?
+    assert rt_bbc.ext_hooks_mask == EXT_HOOK_BLOCK_BREAK_COMMITTED && rt_bbc.hooks_mask == 0u64
+
+    let fused: str = emit_fused_bmod_shim("fp", "fp", [other, bbc], [0u32, 1u32], ["sleeper", "crate_drop"])
+    assert fused.contains("1u64 => 0x0000000008000000u64,")
+    assert fused.contains("if ext_id == 28u64 {")
+    assert fused.contains("marrow.decode_block_break_committed_event(raw)")
+    assert fused.contains("let _ = crate_drop.on_block_break_committed(ev)")
+    assert !fused.contains("sleeper.on_block_break_committed(")
+    assert !fused.contains("BmodUiLayer")
 }
 
 @budget(max_heap_allocs: 0)
@@ -3979,8 +4029,8 @@ test "PlayerDeath and PlayerRespawn parse, round-trip, gate .WorldRead, and wire
     assert !has_unknown_ext_hooks(EXT_HOOK_EFFECT_APPLY)
     assert ext_hook_from_name("EffectApply") == .Some(EXT_HOOK_EFFECT_APPLY)
     assert !has_unknown_ext_hooks(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
-    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES)
-    assert has_unknown_ext_hooks(1u64 << 27u64)
+    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED)
+    assert has_unknown_ext_hooks(1u64 << 28u64)
     assert has_unknown_hooks(1u64 << HOOK_COUNT.to_u64())
 
     let graves: ModManifest = parse_manifest(
@@ -4019,7 +4069,7 @@ test "PlayerDeath and PlayerRespawn parse, round-trip, gate .WorldRead, and wire
 
     // Unknown ext_hooks_mask rejected by solve_pack.
     let bad_ext: ModManifest = clone_manifest(graves)
-    bad_ext.ext_hooks_mask = 1u64 << 27u64
+    bad_ext.ext_hooks_mask = 1u64 << 28u64
     assert (try solve_topo_with_allow_caps([bad_ext], 0u64)).is_err()
 
     // Namespace collision catches ext-hook-only mods.

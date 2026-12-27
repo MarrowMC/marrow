@@ -2137,6 +2137,12 @@ public final class Mc264Hooks {
                 Arg.field(CLS_SERVER_PLAYER_GAME_MODE, "player", "Lnet/minecraft/server/level/ServerPlayer;"),
                 Arg.aload(1),
                 Arg.field(CLS_SERVER_PLAYER_GAME_MODE, "gameModeForPlayer", "Lnet/minecraft/world/level/GameType;")),
+            Hook.redirectInvoke(
+                "destroyBlock",
+                "(Lnet/minecraft/core/BlockPos;)Z",
+                InvokeMatch.first(CLS_SERVER_LEVEL, "removeBlock", "(Lnet/minecraft/core/BlockPos;Z)Z"),
+                ADAPTER, "onDestroyBlockRemove",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Z)Z"),
             Hook.exit(
                 "destroyBlock",
                 "(Lnet/minecraft/core/BlockPos;)Z",

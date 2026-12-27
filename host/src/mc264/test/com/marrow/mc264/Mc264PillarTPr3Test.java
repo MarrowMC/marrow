@@ -72,6 +72,7 @@ public final class Mc264PillarTPr3Test {
         testConstantsAndHooks();
         testPlayerSleepContract();
         testFarmlandTrampleContract();
+        testBlockBreakCommittedContract();
         testScreenMetaCreateWorldAndModConfig();
         testServerExportsAndConfigJson();
         if (runtimeCp) {
@@ -396,6 +397,125 @@ public final class Mc264PillarTPr3Test {
         checkEq(3, audited, "i1348: audited all 3 .PlayerSleep methods");
     }
 
+    private static void testBlockBreakCommittedContract() throws IOException {
+        checkEq(28, HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED, "i1420: EXT_HOOK_ID_BLOCK_BREAK_COMMITTED");
+        checkEq(0x3142_424D, HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, "i1420: MBB1 magic");
+        checkEq(1, HostCoreRuntime.BLOCK_BREAK_COMMITTED_VERSION, "i1420: MBB1 version");
+        checkEq(64, HostCoreRuntime.BLOCK_BREAK_COMMITTED_BYTES, "i1420: MBB1 bytes");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE, true).stream().anyMatch(h ->
+            "destroyBlock".equals(h.methodName()) && "onDestroyBlockRemove".equals(h.targetName())),
+            "i1420: server hooks destroyBlock removeBlock");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE, false).stream().anyMatch(h ->
+            "destroyBlock".equals(h.methodName()) && "onDestroyBlockRemove".equals(h.targetName())),
+            "i1420: client hooks destroyBlock removeBlock");
+        try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264Adapter.class")) {
+            check(is != null, "i1420: Mc264Adapter.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            int audited = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"onDestroyBlockRemove".equals(mn) && !"onPassiveBlockBreakCommitted".equals(mn)
+                    && !"onAfterDestroyBlock".equals(mn)) {
+                    continue;
+                }
+                audited++;
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1420: no reflection in " + mn);
+                        check(!owner.startsWith("net/minecraft/client/"), "i1420: no client ref in " + mn);
+                    }
+                }
+            }
+            checkEq(3, audited, "i1420: audited 3 BlockBreakCommitted adapter methods");
+        }
+    }
+
+    private static final class BreakStubLevel extends net.minecraft.server.level.ServerLevel {
+        java.util.Map<BlockPos, net.minecraft.world.level.block.state.BlockState> blocks;
+        boolean removeReturns = true;
+        boolean firePassiveOnRemove;
+        BlockPos sideEffectPos;
+        net.minecraft.world.level.block.state.BlockState sideEffectState;
+
+        BreakStubLevel() {
+            super(null, null, null, null, null, null, null, false);
+        }
+
+        @Override
+        public net.minecraft.world.level.block.state.BlockState getBlockState(BlockPos pos) {
+            var st = blocks.get(pos);
+            return st != null ? st : net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+        }
+
+        @Override
+        public boolean removeBlock(BlockPos pos, boolean isMoving) {
+            if (!removeReturns) return false;
+            var prev = blocks.remove(pos);
+            if (prev == null || prev.isAir()) return false;
+            if (firePassiveOnRemove) {
+                Mc264Adapter.onPassiveBlockBreakCommitted(this, pos, prev);
+            }
+            if (sideEffectPos != null && sideEffectState != null) {
+                Mc264Adapter.onPassiveBlockBreakCommitted(this, sideEffectPos, sideEffectState);
+            }
+            return true;
+        }
+
+        @Override
+        public void sendBlockUpdated(
+            BlockPos pos,
+            net.minecraft.world.level.block.state.BlockState oldState,
+            net.minecraft.world.level.block.state.BlockState newState,
+            int flags
+        ) {}
+    }
+
+    private static Class<?> cachedBreakPlayerClass;
+
+    private static Class<?> defineBreakPlayerClass() throws Exception {
+        if (cachedBreakPlayerClass != null) return cachedBreakPlayerClass;
+        var desc = java.lang.constant.ClassDesc.of("com.marrow.mc264.I1420BreakPlayer");
+        var superDesc = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+        var stackDesc = java.lang.constant.ClassDesc.of("net.minecraft.world.item.ItemStack");
+        var boolDesc = java.lang.constant.ConstantDescs.CD_boolean;
+        int pub = java.lang.classfile.ClassFile.ACC_PUBLIC;
+        byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+            cb.withFlags(pub | java.lang.classfile.ClassFile.ACC_FINAL);
+            cb.withSuperclass(superDesc);
+            cb.withField("mainHand", stackDesc, pub);
+            cb.withField("creative", boolDesc, pub);
+            cb.withField("canHarvest", boolDesc, pub);
+            cb.withField("restricted", boolDesc, pub);
+            cb.withMethodBody("getMainHandItem",
+                java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/world/item/ItemStack;"),
+                pub, code -> code.aload(0).getfield(desc, "mainHand", stackDesc).areturn());
+            cb.withMethodBody("isCreative",
+                java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"),
+                pub, code -> code.aload(0).getfield(desc, "creative", boolDesc).ireturn());
+            cb.withMethodBody("hasCorrectToolForDrops",
+                java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/level/block/state/BlockState;)Z"),
+                pub, code -> code.aload(0).getfield(desc, "canHarvest", boolDesc).ireturn());
+            cb.withMethodBody("blockActionRestricted",
+                java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/GameType;)Z"),
+                pub, code -> code.aload(0).getfield(desc, "restricted", boolDesc).ireturn());
+            cb.withMethodBody("isShiftKeyDown",
+                java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"),
+                pub, code -> code.iconst_0().ireturn());
+            cb.withMethodBody("canUseGameMasterBlocks",
+                java.lang.constant.MethodTypeDesc.ofDescriptor("()Z"),
+                pub, code -> code.iconst_0().ireturn());
+        });
+        cachedBreakPlayerClass = java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+        return cachedBreakPlayerClass;
+    }
+
+    private record CapturedBreak(
+        int flags, int dim, int x, int y, int z, int playerId, int stateId,
+        int heldMetaId, long blockHash, long heldItemHash
+    ) {}
+
     private static void testFarmlandTrampleContract() throws IOException {
         checkEq(25, HostCoreRuntime.EXT_HOOK_ID_FARMLAND_TRAMPLE, "i1379: EXT_HOOK_ID_FARMLAND_TRAMPLE");
         checkEq(0x3154_464D, HostCoreRuntime.FARMLAND_TRAMPLE_MAGIC, "i1379: MFT1 magic");
@@ -503,6 +623,11 @@ public final class Mc264PillarTPr3Test {
         static void run() throws Exception {
             net.minecraft.SharedConstants.tryDetectVersion();
             net.minecraft.server.Bootstrap.bootStrap();
+            var wl = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+            var rl = net.minecraft.data.registries.VanillaRegistries.createReloadableLookup(wl);
+            for (var p : net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(rl)) {
+                p.apply();
+            }
 
             var ok = com.mojang.datafixers.util.Either.<net.minecraft.world.entity.player.Player.BedSleepingProblem, net.minecraft.util.Unit>right(
                 net.minecraft.util.Unit.INSTANCE);
@@ -725,6 +850,152 @@ public final class Mc264PillarTPr3Test {
                         Mc264BlockLifecycle.handleFarmlandTrample(ad, farm, sp, farmState, sl, farmPos, 4.5);
                         checkEq(5, farm.turnCalls, "i1379/bs: cancel skips turnToBaseBlock");
                         checkEq(2, tramples.size(), "i1379/bs: cancel dispatched");
+
+                        // Issue #1420: .BlockBreakCommitted player/passive lifecycle, dedup, side-effect, and tool capture.
+                        ad.install();
+                        try {
+                            BreakStubLevel bsl = (BreakStubLevel) alloc.invoke(unsafe, BreakStubLevel.class);
+                            setField(bsl, net.minecraft.server.level.ServerLevel.class, "server", srv);
+                            setField(bsl, net.minecraft.world.level.Level.class, "isClientSide", false);
+                            setField(bsl, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+                            bsl.blocks = new java.util.HashMap<>();
+                            bsl.removeReturns = true;
+
+                            Class<?> bspCls = defineBreakPlayerClass();
+                            var bsp = (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, bspCls);
+                            var fHand = bspCls.getField("mainHand");
+                            var fCreative = bspCls.getField("creative");
+                            var fHarvest = bspCls.getField("canHarvest");
+                            var fRestricted = bspCls.getField("restricted");
+                            setField(bsp, net.minecraft.world.entity.Entity.class, "id", 77);
+                            setField(bsp, net.minecraft.world.entity.Entity.class, "level", bsl);
+                            setField(bsp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+                            setField(bsp, net.minecraft.world.entity.player.Player.class, "abilities", new net.minecraft.world.entity.player.Abilities());
+                            fHand.set(bsp, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_PICKAXE));
+                            fCreative.setBoolean(bsp, false);
+                            fHarvest.setBoolean(bsp, true);
+                            fRestricted.setBoolean(bsp, false);
+
+                            final long bbcWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED;
+                            final long bbcBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED);
+                            final var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+                            final var torch = net.minecraft.world.level.block.Blocks.TORCH.defaultBlockState();
+                            final long stoneHash = com.marrow.hostcore.Xxh64.hash("minecraft:stone");
+                            final long torchHash = com.marrow.hostcore.Xxh64.hash("minecraft:torch");
+                            final long pickHash = com.marrow.hostcore.Xxh64.hash("minecraft:diamond_pickaxe");
+                            final int stoneId = net.minecraft.world.level.block.Block.getId(stone);
+                            final int torchId = net.minecraft.world.level.block.Block.getId(torch);
+                            java.util.List<CapturedBreak> breaks = new java.util.ArrayList<>();
+                            int[] preBreakCalls = { 0 };
+                            boolean[] cancelPreBreak = { false };
+                            be.onDispatch = hb -> {
+                                if (hb == com.marrow.hostcore.HostAbi.HOOK_BLOCK_BREAK) {
+                                    preBreakCalls[0]++;
+                                    return cancelPreBreak[0] ? com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT : 0;
+                                }
+                                if (hb == bbcWord) {
+                                    var f = rt.hostFrame();
+                                    long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                                    breaks.add(new CapturedBreak(
+                                        f.getInt(base + 8L), f.getInt(base + 12L), f.getInt(base + 16L),
+                                        f.getInt(base + 20L), f.getInt(base + 24L), f.getInt(base + 28L),
+                                        f.getInt(base + 32L), f.getInt(base + 36L),
+                                        f.getLong(base + 40L), f.getLong(base + 48L)));
+                                    return com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT;
+                                }
+                                return 0;
+                            };
+
+                            BlockPos bp = new BlockPos(10, 64, -20);
+                            BlockPos tp = new BlockPos(10, 65, -20);
+
+                            // 1. Unsubscribed -> zero dispatches.
+                            setExtMask(rt, 0L, 0L);
+                            bsl.blocks.put(bp, stone);
+                            check(!Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.SURVIVAL), "i1420/bs: unsub allow");
+                            check(Mc264Adapter.onDestroyBlockRemove(bsl, bp, false), "i1420/bs: unsub removed");
+                            Mc264Adapter.onAfterDestroyBlock();
+                            Mc264Adapter.onPassiveBlockBreakCommitted(bsl, tp, torch);
+                            checkEq(0, breaks.size(), "i1420/bs: unsub 0 breaks");
+
+                            // 2. Player break (only .BlockBreakCommitted subscribed): suppresses duplicate passive at bp,
+                            //    still fires side-effect passive at tp, keeps held pickaxe even after tool breaks,
+                            //    and does NOT fire .BlockBreak.
+                            setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, bbcBit);
+                            bsl.blocks.put(bp, stone);
+                            bsl.firePassiveOnRemove = true;
+                            bsl.sideEffectPos = tp;
+                            bsl.sideEffectState = torch;
+                            check(!Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.SURVIVAL), "i1420/bs: allow");
+                            check(Mc264Adapter.onDestroyBlockRemove(bsl, bp, false), "i1420/bs: removed");
+                            fHand.set(bsp, net.minecraft.world.item.ItemStack.EMPTY);
+                            Mc264Adapter.onAfterDestroyBlock();
+                            checkEq(0, preBreakCalls[0], "i1420/bs: .BlockBreak untouched when unsubscribed");
+                            checkEq(2, breaks.size(), "i1420/bs: side-effect passive + 1 player break (no dup)");
+                            checkEq(new CapturedBreak(0, 0, 10, 65, -20, 0, torchId, 0, torchHash, 0L),
+                                breaks.get(0), "i1420/bs: side-effect torch passive event");
+                            checkEq(new CapturedBreak(
+                                HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_PLAYER
+                                    | HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST,
+                                0, 10, 64, -20, 77, stoneId, 0, stoneHash, pickHash),
+                                breaks.get(1), "i1420/bs: player break kept pre-break tool");
+
+                            // 3. removeBlock returns false -> does not fire.
+                            breaks.clear();
+                            bsl.sideEffectPos = null;
+                            bsl.blocks.put(bp, stone);
+                            bsl.removeReturns = false;
+                            fHand.set(bsp, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_PICKAXE));
+                            check(!Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.SURVIVAL), "i1420/bs: allow rm=false");
+                            check(!Mc264Adapter.onDestroyBlockRemove(bsl, bp, false), "i1420/bs: rm=false");
+                            Mc264Adapter.onAfterDestroyBlock();
+                            checkEq(0, breaks.size(), "i1420/bs: rm=false does not fire");
+
+                            // 4. playerWillDestroy removed block before removeBlock returned false -> fires once as player break.
+                            bsl.blocks.put(bp, stone);
+                            check(!Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.SURVIVAL), "i1420/bs: allow pwd");
+                            bsl.blocks.remove(bp);
+                            Mc264Adapter.onPassiveBlockBreakCommitted(bsl, bp, stone);
+                            check(!Mc264Adapter.onDestroyBlockRemove(bsl, bp, false), "i1420/bs: rm=false after pwd");
+                            Mc264Adapter.onAfterDestroyBlock();
+                            checkEq(1, breaks.size(), "i1420/bs: pwd removal fires once");
+                            checkEq(77, breaks.get(0).playerId(), "i1420/bs: pwd removal attributed to player");
+
+                            // 5. Adventure/spawn-protection restriction & creative sword (canDestroyBlock == false) -> no fire.
+                            breaks.clear();
+                            bsl.removeReturns = true;
+                            bsl.blocks.put(bp, stone);
+                            fRestricted.setBoolean(bsp, true);
+                            check(!Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.ADVENTURE), "i1420/bs: restricted returns false");
+                            Mc264Adapter.onAfterDestroyBlock();
+                            fRestricted.setBoolean(bsp, false);
+                            fCreative.setBoolean(bsp, true);
+                            fHand.set(bsp, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_SWORD));
+                            check(!Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.CREATIVE), "i1420/bs: creative sword returns false");
+                            Mc264Adapter.onAfterDestroyBlock();
+                            checkEq(0, breaks.size(), "i1420/bs: restricted/creative-sword do not fire");
+
+                            // 6. Creative break with pickaxe sets CREATIVE flag.
+                            fHand.set(bsp, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_PICKAXE));
+                            check(!Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.CREATIVE), "i1420/bs: creative allow");
+                            check(Mc264Adapter.onDestroyBlockRemove(bsl, bp, false), "i1420/bs: creative removed");
+                            Mc264Adapter.onAfterDestroyBlock();
+                            checkEq(1, breaks.size(), "i1420/bs: creative fired once");
+                            check((breaks.get(0).flags() & HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CREATIVE) != 0,
+                                "i1420/bs: creative flag set");
+
+                            // 7. Cancelled by .BlockBreak -> vetoed, does not fire .BlockBreakCommitted.
+                            breaks.clear();
+                            fCreative.setBoolean(bsp, false);
+                            bsl.blocks.put(bp, stone);
+                            setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT | com.marrow.hostcore.HostAbi.HOOK_BLOCK_BREAK, bbcBit);
+                            cancelPreBreak[0] = true;
+                            check(Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.SURVIVAL), "i1420/bs: vetoed by .BlockBreak");
+                            checkEq(0, breaks.size(), "i1420/bs: cancelled break does not fire");
+                            checkEq(0, rt.playerDestroyScopeDepth(), "i1420/bs: vetoed break leaves scope depth 0");
+                        } finally {
+                            ad.uninstall();
+                        }
                     } finally {
                         rt.shutdown();
                     }

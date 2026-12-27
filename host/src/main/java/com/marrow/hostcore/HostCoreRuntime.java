@@ -803,6 +803,23 @@ public final class HostCoreRuntime {
     public static final int TRADE_PRICES_VERSION = 1;
     /** Fixed byte size of one {@code MVP1} mailbox payload ({@code 32} bytes). */
     public static final int TRADE_PRICES_BYTES = 32;
+    /** 1-based extended hook ID for server-side post-removal {@code .BlockBreakCommitted} ({@code on_block_break_committed}). */
+    public static final int EXT_HOOK_ID_BLOCK_BREAK_COMMITTED = 28;
+    /** Little-endian {@code "MBB1"} magic for {@code .BlockBreakCommitted} mailbox payloads (64 B). */
+    public static final int BLOCK_BREAK_COMMITTED_MAGIC = 0x3142_424D;
+    /** Wire format version for {@code MBB1} {@code .BlockBreakCommitted} mailbox payloads. */
+    public static final int BLOCK_BREAK_COMMITTED_VERSION = 1;
+    /** Fixed byte size of one {@code MBB1} {@code .BlockBreakCommitted} mailbox payload ({@code 64} bytes). */
+    public static final int BLOCK_BREAK_COMMITTED_BYTES = 64;
+    /** {@code MBB1} flag bit 0: block was removed by a player in {@code ServerPlayerGameMode.destroyBlock}. */
+    public static final int BLOCK_BREAK_COMMITTED_FLAG_PLAYER = 1 << 0;
+    /** {@code MBB1} flag bit 1: breaking player was in Creative mode. */
+    public static final int BLOCK_BREAK_COMMITTED_FLAG_CREATIVE = 1 << 1;
+    /** {@code MBB1} flag bit 2: breaking player's tool satisfied {@code hasCorrectToolForDrops}. */
+    public static final int BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST = 1 << 2;
+    /** Bitmask of all valid {@code MBB1} {@code flags} bits. */
+    public static final int BLOCK_BREAK_COMMITTED_FLAGS_MASK =
+        BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST;
     private static final int BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META = 1 << 4;
     private static final int BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT = 8;
     /** Result returned by {@link #dispatchEffectApply}. */
@@ -8173,7 +8190,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_PLAYER_SLEEP
             || id == EXT_HOOK_ID_INVENTORY_ADD
             || id == EXT_HOOK_ID_FARMLAND_TRAMPLE
-            || id == EXT_HOOK_ID_TRADE_PRICES;
+            || id == EXT_HOOK_ID_TRADE_PRICES
+            || id == EXT_HOOK_ID_BLOCK_BREAK_COMMITTED;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -8362,7 +8380,8 @@ public final class HostCoreRuntime {
         boolean isExt = (hookBit & EXT_HOOK_DISPATCH_TAG) != 0L;
         boolean isSyncWorldRead = isExt
             ? (hookBit == (EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_EVENT))
-                || hookBit == (EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED)))
+                || hookBit == (EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED))
+                || hookBit == (EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)))
             : (hookBit & SYNC_WORLD_READ_INGEST_HOOKS) != 0L;
         return (!isExt
                 && (hookBit & CHUNK_INGEST_DRAIN_HOOKS) != 0L
@@ -10798,6 +10817,124 @@ public final class HostCoreRuntime {
         if (dispatched) {
             drainServerCommandsForActor(playerActorId);
         }
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .BlockBreakCommitted} extended hook
+     * ({@link #EXT_HOOK_ID_BLOCK_BREAK_COMMITTED}, {@code MBB1}, 64 B) once after a block has
+     * actually been removed (either by a player in {@code ServerPlayerGameMode.destroyBlock} or by
+     * a passive removal callback). Flushes the server chunk mirror before dispatching so
+     * {@code WorldRead.get_block} observes the post-removal state, and ignores any cancellation
+     * flags returned by handlers.
+     */
+    public void dispatchBlockBreakCommitted(
+        int dimId,
+        int x,
+        int y,
+        int z,
+        int playerId,
+        int stateId,
+        long blockHash,
+        long heldItemHash,
+        int heldMetaId,
+        int flags
+    ) {
+        if (shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
+            return;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_BLOCK_BREAK_COMMITTED", EXT_HOOK_ACTIVE_BIT)) {
+            return;
+        }
+        long blockPos64 = WorldEventGate.packBlockPos(x, y, z);
+        if (isWorldReadActive()
+            && !shutdownDone
+            && !Thread.holdsLock(eventContextLock)
+            && !chunkIngestConsumerLock.isWriteLockedByCurrentThread()) {
+            BlockEventMirrorFlusher flusher = blockEventMirrorFlusher;
+            if (flusher != null) {
+                try {
+                    flusher.flushBeforeBlockEvent(HostAbi.EV_BLOCK_BREAK, dimId, blockPos64);
+                } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError vme) {
+                        throw vme;
+                    }
+                    diagRing.warn(
+                        "BLOCK_EVENT_MIRROR_FLUSH_FAIL",
+                        "Failed to flush chunk mirror before .BlockBreakCommitted: " + t
+                    );
+                }
+            }
+        }
+        int safeFlags = flags & BLOCK_BREAK_COMMITTED_FLAGS_MASK;
+        int safePlayer;
+        long safeHeldHash;
+        int safeHeldMeta;
+        if ((safeFlags & BLOCK_BREAK_COMMITTED_FLAG_PLAYER) == 0) {
+            safeFlags = 0;
+            safePlayer = 0;
+            safeHeldHash = 0L;
+            safeHeldMeta = ComponentInternBridge.META_ID_EMPTY;
+        } else {
+            safePlayer = playerId;
+            safeHeldHash = heldItemHash;
+            safeHeldMeta = (safeHeldHash == 0L || heldMetaId == ComponentInternBridge.META_ID_INVALID)
+                ? ComponentInternBridge.META_ID_EMPTY
+                : heldMetaId;
+        }
+        int safeStateId = Math.max(0, stateId);
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
+                return;
+            }
+            serverDimensionId = dimId;
+            boolean prevActive = serverDimensionDispatchActive;
+            int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            long s5 = frame.getLong(base + 40L);
+            long s6 = frame.getLong(base + 48L);
+            long s7 = frame.getLong(base + 56L);
+            serverDimensionDispatchActive = true;
+            try {
+                frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
+                frame.putInt(base, BLOCK_BREAK_COMMITTED_MAGIC);
+                frame.putShort(base + 4L, (short) BLOCK_BREAK_COMMITTED_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                frame.putInt(base + 8L, safeFlags);
+                frame.putInt(base + 12L, dimId);
+                frame.putInt(base + 16L, x);
+                frame.putInt(base + 20L, y);
+                frame.putInt(base + 24L, z);
+                frame.putInt(base + 28L, safePlayer);
+                frame.putInt(base + 32L, safeStateId);
+                frame.putInt(base + 36L, safeHeldMeta);
+                frame.putLong(base + 40L, blockHash);
+                frame.putLong(base + 48L, safeHeldHash);
+                frame.putLong(base + 56L, 0L);
+                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_BREAK_COMMITTED));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+                frame.putLong(base + 48L, s6);
+                frame.putLong(base + 56L, s7);
+                serverDimensionDispatchActive = prevActive;
+                if (prevActive || !dedicatedServer) {
+                    int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
+                    frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                }
+            }
+        }
+        drainDeferredPostDispatch();
+        drainServerCommandsForActor(Integer.toUnsignedLong(safePlayer));
     }
 
     /**
@@ -16169,6 +16306,12 @@ public final class HostCoreRuntime {
             }
         }
         return false;
+    }
+
+    /** Returns the current thread's active player-destroy scope nesting depth (including overflow). */
+    public int playerDestroyScopeDepth() {
+        DestroyDropGuard g = destroyDropGuard.get();
+        return g.depth + g.overflowDepth;
     }
 
     /** Pops the innermost scoped block-destroy guard on the current thread (no-op if empty). */

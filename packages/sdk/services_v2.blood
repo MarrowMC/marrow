@@ -331,9 +331,13 @@ pub struct EventContext {
 /// `EventContext.flags` bit 2: the acting player is in Creative mode (set on `HOOK_BLOCK_PLACE`,
 /// `HOOK_BLOCK_BREAK`, `HOOK_BLOCK_INTERACT`, `.BlockInteractCommitted`, `HOOK_BLOCK_ATTACK`, and `HOOK_ITEM_ACTION`).
 pub const EV_FLAG_CREATIVE: u32 = 1u32 << 2u32
-/// `EventContext.flags` bit 3 on `HOOK_BLOCK_BREAK` and `.BlockInteractCommitted`: the block
-/// removal or accepted block click is already committed and cannot be cancelled (for example
-/// `/setblock air`, passive removal callbacks, or `on_block_interact_committed`).
+/// `EventContext.flags` bit 3 on `HOOK_BLOCK_BREAK`, `.BlockInteractCommitted`, and
+/// `.BlockBreakCommitted`: the block removal or accepted block click is already committed and
+/// cannot be cancelled (for example `/setblock air`, explosions, pistons, passive removal
+/// callbacks, `on_block_interact_committed`, or `on_block_break_committed`). Player breaks never
+/// carry `EV_FLAG_COMMITTED` on `.BlockBreak` (it fires before removal, and the follow-up passive
+/// callback for the same position is deduplicated); subscribe `.BlockBreakCommitted` to react once
+/// to every confirmed player or passive block removal.
 pub const EV_FLAG_COMMITTED: u32 = 1u32 << 3u32
 /// `EventContext.flags` bit 4 on block events (`HOOK_BLOCK_PLACE`, `HOOK_BLOCK_BREAK`,
 /// `HOOK_BLOCK_INTERACT`, `.BlockInteractCommitted`, `HOOK_BLOCK_ATTACK`): `EventContext.meta_id` holds a valid non-zero
@@ -482,6 +486,9 @@ pub const HOOK_ID_CLIENT_SOUND: u16 = 1026u16
 /// Extended hook identifier of `.TradePrices` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_TRADE_PRICES`) stored in `EventContext.hook_id`.
 /// Fires on the server inside `Villager.updateSpecialPrices` after the pricing loop and before syncing offers; `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_TRADE_PRICES: u16 = 1027u16
+/// Extended hook identifier of `.BlockBreakCommitted` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED`) stored in `EventContext.hook_id`.
+/// Fires on the server once after a block is actually removed (player or passive); `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_BLOCK_BREAK_COMMITTED: u16 = 1028u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).

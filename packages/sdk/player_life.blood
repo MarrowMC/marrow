@@ -688,3 +688,175 @@ pub fn sim_raise_farmland_trample(
         st.event_cancelled = false
     })
 }
+
+/// Fixed little-endian byte size of one `MBB1` `.BlockBreakCommitted` mailbox payload (`64` bytes).
+pub const BLOCK_BREAK_COMMITTED_BYTES: u64 = wire.BLOCK_BREAK_COMMITTED_BYTES
+/// `BlockBreakCommittedEvent.flags` bit 0: block was removed by a player in `ServerPlayerGameMode.destroyBlock`.
+pub const BLOCK_BREAK_COMMITTED_FLAG_PLAYER: u32 = wire.BLOCK_BREAK_COMMITTED_FLAG_PLAYER
+/// `BlockBreakCommittedEvent.flags` bit 1: breaking player was in Creative mode.
+pub const BLOCK_BREAK_COMMITTED_FLAG_CREATIVE: u32 = wire.BLOCK_BREAK_COMMITTED_FLAG_CREATIVE
+/// `BlockBreakCommittedEvent.flags` bit 2: breaking player's tool satisfied `hasCorrectToolForDrops`.
+pub const BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST: u32 = wire.BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST
+/// Bitmask of all valid `BlockBreakCommittedEvent.flags` bits.
+pub const BLOCK_BREAK_COMMITTED_FLAGS_MASK: u32 = wire.BLOCK_BREAK_COMMITTED_FLAGS_MASK
+
+/// Typed server-side event passed to `pub fn on_block_break_committed(ev: marrow.BlockBreakCommittedEvent)`.
+///
+/// Fires once on the server thread after a block is actually removed, in the same tick:
+/// - **Player break:** after `ServerPlayerGameMode.destroyBlock` actually removed the block (never
+///   when cancelled by `.BlockBreak`, spawn protection, adventure mode, `GameMasterBlock` checks,
+///   or `ItemStack.canDestroyBlock == false`). Carries `BLOCK_BREAK_COMMITTED_FLAG_PLAYER`,
+///   `player_id`, and the main-hand `held_item_hash` / `held_meta_id` captured before `mineBlock`
+///   can damage or break the tool. The duplicate passive removal callback for the same `(dim, pos)`
+///   is suppressed, while a different block removed as a side effect (such as a torch or upper door
+///   half) still emits its own passive event.
+/// - **Passive break:** where the passive `EV_FLAG_COMMITTED` removal fires today (explosions,
+///   commands, pistons, and fluids for Marrow blocks and vanilla block entities), with `flags == 0`,
+///   `player_id == 0`, `held_item_hash == 0`, and `held_meta_id == 0`.
+///
+/// The server chunk mirror is flushed before dispatch so `WorldRead.get_block` sees the post-removal
+/// state. Non-cancellable: `Core.cancel_event()` is a no-op and `.BlockBreak` stays unchanged.
+@derive(Copy, Eq)
+pub struct BlockBreakCommittedEvent {
+    /// Dimension ID where the block was removed (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Removed block X coordinate.
+    pub x: i32
+    /// Removed block Y coordinate.
+    pub y: i32
+    /// Removed block Z coordinate.
+    pub z: i32
+    /// Breaking player entity ID (`0` for passive removals).
+    pub player_id: u32
+    /// Previous global `BlockState` ID (`Block.getId(oldState)`) before removal.
+    pub state_id: u32
+    /// Canonical `xxh64("ns:path", 0)` hash of the removed block's registry ID.
+    pub block_hash: u64
+    /// Canonical `xxh64("ns:path", 0)` hash of the player's main-hand item before the break (`0` when empty or passive).
+    pub held_item_hash: u64
+    /// Interned `MCP1` component `meta_id` of the player's main-hand item before the break (`0` when empty, unpatched, or passive).
+    pub held_meta_id: u32
+    /// Bitmask of `BLOCK_BREAK_COMMITTED_FLAG_*` bits.
+    pub flags: u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn block_break_committed_valid(ev: BlockBreakCommittedEvent) -> bool {
+    if (ev.flags & (~BLOCK_BREAK_COMMITTED_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    if ev.held_meta_id == META_ID_INVALID {
+        return false
+    }
+    if (ev.flags & BLOCK_BREAK_COMMITTED_FLAG_PLAYER) == 0u32 {
+        if ev.flags != 0u32 || ev.player_id != 0u32 || ev.held_item_hash != 0u64 || ev.held_meta_id != 0u32 {
+            return false
+        }
+    } else if ev.held_item_hash == 0u64 && ev.held_meta_id != 0u32 {
+        return false
+    }
+    true
+}
+
+/// Encodes `ev` as a 64-byte little-endian `MBB1` `.BlockBreakCommitted` mailbox payload.
+/// Returns `false` without writing when `out.len() < BLOCK_BREAK_COMMITTED_BYTES`, `flags` contains
+/// unknown bits, `held_meta_id == META_ID_INVALID`, `held_meta_id != 0` with `held_item_hash == 0`,
+/// or a passive event (`FLAG_PLAYER == 0`) carries player-only fields or flags.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_break_committed_event(mut out: [u8], ev: BlockBreakCommittedEvent) -> bool {
+    if out.len() < BLOCK_BREAK_COMMITTED_BYTES || !block_break_committed_valid(ev) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.BLOCK_BREAK_COMMITTED_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.BLOCK_BREAK_COMMITTED_VERSION)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_u32_le(mut out, 8u64, ev.flags)
+    wire.put_i32_le(mut out, 12u64, ev.dim)
+    wire.put_i32_le(mut out, 16u64, ev.x)
+    wire.put_i32_le(mut out, 20u64, ev.y)
+    wire.put_i32_le(mut out, 24u64, ev.z)
+    wire.put_u32_le(mut out, 28u64, ev.player_id)
+    wire.put_u32_le(mut out, 32u64, ev.state_id)
+    wire.put_u32_le(mut out, 36u64, ev.held_meta_id)
+    wire.put_u64_le(mut out, 40u64, ev.block_hash)
+    wire.put_u64_le(mut out, 48u64, ev.held_item_hash)
+    wire.put_u64_le(mut out, 56u64, 0u64)
+    true
+}
+
+/// Strictly decodes and validates a 64-byte little-endian `MBB1` `.BlockBreakCommitted` payload.
+/// Returns `.None` on truncated input, wrong magic/version, non-zero reserved bytes, unknown flags,
+/// invalid `held_meta_id`, or inconsistent passive/player fields.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_break_committed_event(src: [u8]) -> Option<BlockBreakCommittedEvent> {
+    if src.len() < BLOCK_BREAK_COMMITTED_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.BLOCK_BREAK_COMMITTED_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.BLOCK_BREAK_COMMITTED_VERSION
+        || wire.get_u16_le(src, 6u64) != 0u16
+        || wire.get_u64_le(src, 56u64) != 0u64
+    {
+        return .None
+    }
+    let ev: BlockBreakCommittedEvent = BlockBreakCommittedEvent {
+        dim: wire.get_i32_le(src, 12u64)
+        x: wire.get_i32_le(src, 16u64)
+        y: wire.get_i32_le(src, 20u64)
+        z: wire.get_i32_le(src, 24u64)
+        player_id: wire.get_u32_le(src, 28u64)
+        state_id: wire.get_u32_le(src, 32u64)
+        block_hash: wire.get_u64_le(src, 40u64)
+        held_item_hash: wire.get_u64_le(src, 48u64)
+        held_meta_id: wire.get_u32_le(src, 36u64)
+        flags: wire.get_u32_le(src, 8u64)
+    }
+    if !block_break_committed_valid(ev) {
+        return .None
+    }
+    .Some(ev)
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_block_break_committed` runs.
+/// Always sets `hook_id = HOOK_ID_BLOCK_BREAK_COMMITTED` and `EV_FLAG_COMMITTED`.
+@budget(max_heap_allocs: 0)
+pub fn block_break_committed_event_context(ev: BlockBreakCommittedEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_BLOCK_BREAK_COMMITTED
+    ctx.dim = ev.dim
+    ctx.x = ev.x
+    ctx.y = ev.y
+    ctx.z = ev.z
+    ctx.cx = pl_floor_div16(ev.x)
+    ctx.cz = pl_floor_div16(ev.z)
+    ctx.player_id = ev.player_id
+    ctx.block_state_id = ev.state_id
+    ctx.block_hash = ev.block_hash
+    ctx.item_hash = ev.held_item_hash
+    let fl: u32 = EV_FLAG_COMMITTED
+    if (ev.flags & BLOCK_BREAK_COMMITTED_FLAG_CREATIVE) != 0u32 {
+        fl = fl | EV_FLAG_CREATIVE
+    }
+    if (ev.flags & BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST) != 0u32 {
+        fl = fl | EV_FLAG_CAN_HARVEST
+    }
+    if ev.held_meta_id != META_ID_EMPTY && ev.held_meta_id != META_ID_INVALID {
+        ctx.meta_id = ev.held_meta_id
+        fl = fl | EV_FLAG_ITEM_META
+    }
+    ctx.flags = fl
+    ctx
+}
+
+/// Installs a simulated `.BlockBreakCommitted` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// Because `.BlockBreakCommitted` is non-cancellable, `Core.cancel_event()` is a no-op while active.
+pub fn sim_raise_block_break_committed(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: BlockBreakCommittedEvent,
+) {
+    let next_ev: EventContext = block_break_committed_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

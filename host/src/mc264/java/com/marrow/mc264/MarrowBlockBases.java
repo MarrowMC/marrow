@@ -970,6 +970,17 @@ public final class MarrowBlockBases {
         }
     }
 
+    static void fireRemoved(
+        HostCoreRuntime runtime, Block self, ServerLevel level, BlockPos pos, BlockState state
+    ) {
+        fireRemoved(runtime, self, level, pos);
+        if (runtime != null && !runtime.isInBlockPlaceRollback()) {
+            Mc264Adapter.onPassiveBlockBreakCommitted(
+                level, pos, state != null ? state : (self != null ? self.defaultBlockState() : null)
+            );
+        }
+    }
+
     static void fireNeighbor(HostCoreRuntime runtime, Block self, Level level, BlockPos pos) {
         if (runtime == null || level.isClientSide()) {
             return;
@@ -1177,7 +1188,7 @@ public final class MarrowBlockBases {
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
             super.affectNeighborsAfterRemoval(s, l, p, m);
             clearContainerBaseState(runtime, this, l, p);
-            fireRemoved(runtime, this, l, p);
+            fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1315,7 +1326,7 @@ public final class MarrowBlockBases {
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
             super.affectNeighborsAfterRemoval(s, l, p, m);
             clearContainerBaseState(runtime, this, l, p);
-            fireRemoved(runtime, this, l, p);
+            fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1422,7 +1433,7 @@ public final class MarrowBlockBases {
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
             super.affectNeighborsAfterRemoval(s, l, p, m);
             clearContainerBaseState(runtime, this, l, p);
-            fireRemoved(runtime, this, l, p);
+            fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1485,7 +1496,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1541,7 +1552,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1597,7 +1608,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1653,7 +1664,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1709,7 +1720,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1765,7 +1776,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1826,7 +1837,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1882,7 +1893,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -1943,7 +1954,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -2004,7 +2015,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -2065,7 +2076,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -2126,7 +2137,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -2182,7 +2193,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -2236,7 +2247,7 @@ public final class MarrowBlockBases {
             firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override public void configureEntityInside(long blockHash, boolean enabled) {
             this.blockHash = blockHash; this.entityInsideEvent = enabled;
@@ -2284,7 +2295,7 @@ public final class MarrowBlockBases {
             firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override public void configureEntityInside(long blockHash, boolean enabled) {
             this.blockHash = blockHash; this.entityInsideEvent = enabled;
@@ -2335,7 +2346,7 @@ public final class MarrowBlockBases {
             firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override public void configureEntityInside(long blockHash, boolean enabled) {
             this.blockHash = blockHash; this.entityInsideEvent = enabled;
@@ -2383,7 +2394,7 @@ public final class MarrowBlockBases {
             firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override public void configureEntityInside(long blockHash, boolean enabled) {
             this.blockHash = blockHash; this.entityInsideEvent = enabled;
@@ -2436,7 +2447,7 @@ public final class MarrowBlockBases {
             firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override public void configureEntityInside(long blockHash, boolean enabled) {
             this.blockHash = blockHash; this.entityInsideEvent = enabled;
@@ -2486,7 +2497,7 @@ public final class MarrowBlockBases {
             firePlayerBreak(runtime, this, s, l, p, pl); return super.playerWillDestroy(l, p, s, pl);
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override public void configureEntityInside(long blockHash, boolean enabled) {
             this.blockHash = blockHash; this.entityInsideEvent = enabled;
@@ -2728,7 +2739,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -2853,7 +2864,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -2909,7 +2920,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -3022,7 +3033,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -3155,7 +3166,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -3251,7 +3262,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -3307,7 +3318,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -3455,7 +3466,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);
@@ -3576,7 +3587,7 @@ public final class MarrowBlockBases {
             if (!suppressPlayerDestroy(runtime, this, l, pl, p)) { super.playerDestroy(l, pl, p, s, be, tool); }
         }
         @Override protected void affectNeighborsAfterRemoval(BlockState s, ServerLevel l, BlockPos p, boolean m) {
-            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p);
+            super.affectNeighborsAfterRemoval(s, l, p, m); fireRemoved(runtime, this, l, p, s);
         }
         @Override protected void neighborChanged(BlockState s, Level l, BlockPos p, Block nb, Orientation o, boolean m) {
             super.neighborChanged(s, l, p, nb, o, m); fireNeighbor(runtime, this, l, p);

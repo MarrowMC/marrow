@@ -1623,6 +1623,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_tp_ok, ".WorldRead, .WorldWrite", ".TradePrices", "namespace demo\npub fn on_trade_prices(_ev: marrow.TradePricesEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
         assert check_mod_dir_manifest_hooks(d_tp_ok) is .Ok
 
+        // 9f10. .BlockBreakCommitted (server) requires .WorldRead, 1-arg signature, and server-scoped services.
+        let d_bbc_nc: str = pjoin(base, "bbc-nocap")
+        mpf_write_case(d_bbc_nc, "", ".BlockBreakCommitted", "namespace demo\npub fn on_block_break_committed(_ev: marrow.BlockBreakCommittedEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_bbc_nc) is .Err
+        let d_bbc_ar: str = pjoin(base, "bbc-arity")
+        mpf_write_case(d_bbc_ar, ".WorldRead", ".BlockBreakCommitted", "namespace demo\npub fn on_block_break_committed() {}\n")
+        assert check_mod_dir_manifest_hooks(d_bbc_ar) is .Err
+        let d_bbc_ui: str = pjoin(base, "bbc-ui")
+        mpf_write_case(d_bbc_ui, ".WorldRead, .Hud", ".BlockBreakCommitted", "namespace demo\npub fn on_block_break_committed(_ev: marrow.BlockBreakCommittedEvent) needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_bbc_ui) is .Err
+        let d_bbc_ok: str = pjoin(base, "bbc-ok")
+        mpf_write_case(d_bbc_ok, ".WorldRead, .WorldWrite", ".BlockBreakCommitted", "namespace demo\npub fn on_block_break_committed(_ev: marrow.BlockBreakCommittedEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_bbc_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

@@ -1916,6 +1916,9 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
                     false,
                     ItemStack.EMPTY
                 );
+                Mc264Adapter.onPassiveBlockBreakCommitted(
+                    level, pos, state != null ? state : defaultBlockState()
+                );
             }
         }
     }
