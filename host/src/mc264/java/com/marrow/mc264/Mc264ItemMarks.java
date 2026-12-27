@@ -140,6 +140,7 @@ public final class Mc264ItemMarks {
     /** Bounded LRU cache of {@code sum(count / maxStackSize)} keyed by immutable {@link ItemContainerContents}. */
     private static final LinkedHashMap<ItemContainerContents, Double> CONTAINER_CACHE =
         new LinkedHashMap<>(64, 0.75f, true) {
+            private static final long serialVersionUID = 1L;
             @Override
             protected boolean removeEldestEntry(Map.Entry<ItemContainerContents, Double> eldest) {
                 return size() > CONTAINER_CACHE_MAX;

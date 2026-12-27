@@ -90,6 +90,8 @@ test "pillar_r_pr2_ed_flags_codecs_and_sim_host" {
         let slen: i64 = WorldRead.item_components_snbt(pick, 0u32, false, mut tbuf)
         assert slen == 27i64
         assert WorldRead.item_components_snbt(pick, 0u32, true, mut tbuf) == TELEMETRY_ERR_UNAVAILABLE
+        let rk: u64 = CLIENT_RENDER_STACK_KEY_TAG | (1u64 << 20u64) | 1u64
+        assert WorldRead.item_components_snbt(rk, 0u32, false, mut tbuf) == TELEMETRY_ERR_UNAVAILABLE
         let ttlen: i64 = WorldRead.item_tooltip_lines_server(pick, 0u32, 0u32, true, mut tbuf)
         assert ttlen == 41i64
         let plen: i64 = WorldRead.block_possible_props(99u32, mut tbuf)

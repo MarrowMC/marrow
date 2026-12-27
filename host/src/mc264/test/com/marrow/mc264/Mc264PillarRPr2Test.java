@@ -95,6 +95,16 @@ public final class Mc264PillarRPr2Test {
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcItemMetaEx(null, new byte[8], 8, out, 64), "meta bad len");
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcItemDestroySpeed(null, new byte[8], 8, out, 64), "spd bad len");
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcItemComponentsSnbt(null, new byte[8], 8, out, 64), "snbt bad len");
+        {
+            byte[] snbtBadInc = new byte[20];
+            snbtBadInc[12] = 2;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcItemComponentsSnbt(null, snbtBadInc, 20, out, 64), "snbt bad include_defaults");
+            byte[] snbtRender = new byte[20];
+            HostCallCodec.putLe64(snbtRender, 0, HostCallCodec.packClientRenderStackKey(1, 1));
+            checkEq(12, Mc264WorldTelemetry.hcItemComponentsSnbt(null, snbtRender, 20, out, 64), "snbt render key len");
+            checkEq(-1L, HostCallCodec.getLe64(out, 0), "snbt render key returns -1");
+            check(Mc264BlockOps.clientConnectionRegistryAccess() == null, "clientConnectionRegistryAccess null without lookup");
+        }
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcItemTooltipLinesServer(null, new byte[8], 8, out, 64), "tt bad len");
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcBlockPossibleProps(null, new byte[4], 4, out, 64), "props bad len");
         checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264WorldTelemetry.hcFluidInfo(new byte[4], 4, out, 64), "fluid bad len");
@@ -163,6 +173,63 @@ public final class Mc264PillarRPr2Test {
         root.put("minecraft:container_loot", loot);
         Mc264WorldTelemetry.redactContainerLootSeed(root);
         check(!loot.contains("seed") && loot.contains("loot_table"), "loot seed redacted");
+
+        // #1724: client-side item_components_snbt encoding, named sword, recursive loot-seed redaction, and ClientLookup gating.
+        ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
+        sword.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+            net.minecraft.network.chat.Component.literal("Dawnbreaker"));
+        ItemStack safeSword = Mc264WorldTelemetry.sanitizeClientStackForSnbt(sword, regs);
+        check(safeSword != null, "sanitizeClientStackForSnbt keeps named sword");
+        byte[] snbtOut = new byte[256];
+        int snbtRc = Mc264WorldTelemetry.encodeItemComponentsSnbtReply(safeSword, false, regs, 240, snbtOut, snbtOut.length);
+        check(snbtRc > 12, "named sword snbt reply > 12");
+        long snbtTotal = HostCallCodec.getLe64(snbtOut, 0);
+        int snbtCopy = HostCallCodec.getLe32(snbtOut, 8);
+        String snbtStr = new String(snbtOut, 12, snbtCopy, java.nio.charset.StandardCharsets.UTF_8);
+        check(snbtTotal == snbtCopy && snbtStr.contains("minecraft:custom_name") && snbtStr.contains("Dawnbreaker"),
+            "named sword snbt contains custom_name: " + snbtStr);
+        // Probe with reqMax=0 returns total length and 0 copied bytes.
+        checkEq(12, Mc264WorldTelemetry.encodeItemComponentsSnbtReply(safeSword, false, regs, 0, snbtOut, snbtOut.length), "snbt probe len");
+        checkEq(snbtTotal, HostCallCodec.getLe64(snbtOut, 0), "snbt probe total");
+        checkEq(0, HostCallCodec.getLe32(snbtOut, 8), "snbt probe copy_len 0");
+
+        // Nested container_loot.seed inside a shulker box is recursively redacted for client SNBT.
+        ItemStack innerChest = new ItemStack(Items.CHEST);
+        innerChest.set(net.minecraft.core.component.DataComponents.CONTAINER_LOOT,
+            new net.minecraft.world.item.component.SeededContainerLoot(
+                net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.LOOT_TABLE,
+                    net.minecraft.resources.Identifier.withDefaultNamespace("chests/simple_dungeon")),
+                987654321L));
+        ItemStack outerBox = new ItemStack(Items.SHULKER_BOX);
+        outerBox.set(net.minecraft.core.component.DataComponents.CONTAINER,
+            net.minecraft.world.item.component.ItemContainerContents.fromItems(java.util.List.of(innerChest)));
+        ItemStack safeBox = Mc264WorldTelemetry.sanitizeClientStackForSnbt(outerBox, regs);
+        check(safeBox != null, "sanitizeClientStackForSnbt accepts shulker with loot chest");
+        byte[] boxOut = new byte[1024];
+        int boxRc = Mc264WorldTelemetry.encodeItemComponentsSnbtReply(safeBox, false, regs, 1000, boxOut, boxOut.length);
+        check(boxRc > 12, "nested loot box snbt encoded");
+        String boxSnbt = new String(boxOut, 12, HostCallCodec.getLe32(boxOut, 8), java.nio.charset.StandardCharsets.UTF_8);
+        check(boxSnbt.contains("chests/simple_dungeon") && !boxSnbt.contains("987654321"),
+            "nested loot seed recursively redacted: " + boxSnbt);
+
+        // ClientLookup off-thread gate returns null; on-thread returns connectionRegistryAccess.
+        net.minecraft.core.RegistryAccess frozen =
+            net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        boolean[] onThread = { false };
+        Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
+            @Override public net.minecraft.world.level.Level levelForDim(int dim) { return null; }
+            @Override public net.minecraft.world.entity.player.Player localPlayer() { return null; }
+            @Override public boolean isClientThread() { return onThread[0]; }
+            @Override public net.minecraft.core.RegistryAccess connectionRegistryAccess() { return frozen; }
+        });
+        try {
+            check(Mc264BlockOps.clientConnectionRegistryAccess() == null, "off-thread clientConnectionRegistryAccess is null");
+            onThread[0] = true;
+            check(Mc264BlockOps.clientConnectionRegistryAccess() == frozen, "on-thread clientConnectionRegistryAccess returns connection regs");
+        } finally {
+            Mc264BlockOps.setClientLookup(null);
+        }
 
         // #1347: buildUseBlockHit centers on all 6 faces (including negative coords) & shouldSwingUseBlock.
         double[][] expectedHits = {

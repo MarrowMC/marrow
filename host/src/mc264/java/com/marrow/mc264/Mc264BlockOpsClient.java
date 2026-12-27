@@ -7,9 +7,11 @@ import java.lang.ref.WeakReference;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -147,6 +149,16 @@ public final class Mc264BlockOpsClient {
             public HitResult clientHitResult() {
                 Minecraft mc = Minecraft.getInstance();
                 return mc != null ? filterHitResultForLevel(mc.level, mc.hitResult) : null;
+            }
+
+            @Override
+            public RegistryAccess connectionRegistryAccess() {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc == null || !mc.isSameThread() || mc.level == null) {
+                    return null;
+                }
+                ClientPacketListener conn = mc.getConnection();
+                return conn != null ? conn.registryAccess() : null;
             }
 
             @Override

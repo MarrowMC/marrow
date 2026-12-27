@@ -320,3 +320,66 @@ test "item_comp_bridge_mcd1_evict_and_if_bound_drain" {
         assert std.bytes.eq(out[20u64..25u64], "Alpha")
     }
 }
+
+test "issue_1724_item_components_snbt_client_hook_and_render_key_gate" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let sword: u64 = std.hash.xxh64("minecraft:diamond_sword", 0u64)
+        let render_k: u64 = marrow.CLIENT_RENDER_STACK_KEY_TAG | (1u64 << 20u64) | 1u64
+        let sample: str = "{\"minecraft:custom_name\":\"Dawnbreaker\"}"
+        let sample_len: u64 = sample.len()
+        let b: HostBridge = HostBridge.new()
+        b.is_server_hook = false
+        b.sim.world_telemetry.item_snbt.push(marrow.SimItemCompSnbtEntry {
+            item_hash: sword,
+            meta_id: 7u32,
+            include_defaults: false,
+            snbt: move sample,
+        })
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_u64_le(mut req, 0u64, sword)
+        wire.put_u32_le(mut req, 8u64, 7u32)
+        req[12u64] = 0u8
+        wire.put_u32_le(mut req, 16u64, 64u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        // Offline client hook (is_server_hook == false) succeeds.
+        let rc: i32 = rt_dispatch_wr_telemetry_raw(bh, marrow.OP_WR_ITEM_COMPONENTS_SNBT, in_addr, 20u32, out_addr, 128u32)
+        assert rc == (12u64 + sample_len).to_i32()
+        let hdr: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(out_addr, mut hdr)
+        assert wire.get_i64_le(hdr, 0u64) == sample_len.to_i64()
+
+        // ClientRenderStack key is rejected with -1.
+        wire.put_u64_le(mut req, 0u64, render_k)
+        sys.SysC.msys_mem_write(in_addr, req)
+        let rc_rk: i32 = rt_dispatch_wr_telemetry_raw(bh, marrow.OP_WR_ITEM_COMPONENTS_SNBT, in_addr, 20u32, out_addr, 128u32)
+        assert rc_rk == 12i32
+        sys.SysC.msys_mem_copy(out_addr, mut hdr)
+        assert wire.get_i64_le(hdr, 0u64) == marrow.TELEMETRY_ERR_UNAVAILABLE
+
+        // Live client hook without host_sync_call_fn returns -1 (no fallback to stale sim data).
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            sl[0u64].is_headless_sim = false
+            sl[0u64].frame_addr = 0x1000u64
+            sl[0u64].host_sync_call_fn = 0u64
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        wire.put_u64_le(mut req, 0u64, sword)
+        sys.SysC.msys_mem_write(in_addr, req)
+        let rc_live: i32 = rt_dispatch_wr_telemetry_raw(bh, marrow.OP_WR_ITEM_COMPONENTS_SNBT, in_addr, 20u32, out_addr, 128u32)
+        assert rc_live == 12i32
+        sys.SysC.msys_mem_copy(out_addr, mut hdr)
+        assert wire.get_i64_le(hdr, 0u64) == marrow.TELEMETRY_ERR_UNAVAILABLE
+    }
+}
+

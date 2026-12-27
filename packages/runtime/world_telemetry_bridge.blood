@@ -158,9 +158,11 @@ priv fn wt_unpack_text_reply(resp: [u8], rc: i32, mut out: [u8]) -> i64 {
 }
 
 priv fn rtw_item_components_snbt(b: HostBridge, item_hash: u64, meta_id: u32, include_defaults: bool, mut out: [u8]) -> i64 needs { sys.SysC } {
-    if item_hash == 0u64 || meta_id == marrow.META_ID_INVALID { return marrow.TELEMETRY_ERR_UNAVAILABLE }
+    if item_hash == 0u64 || meta_id == marrow.META_ID_INVALID || marrow.is_client_render_stack_key(item_hash) {
+        return marrow.TELEMETRY_ERR_UNAVAILABLE
+    }
     if rt_bridge_uses_live_world(b) {
-        if !b.is_server_hook || b.host_sync_call_fn == 0u64 { return marrow.TELEMETRY_ERR_UNAVAILABLE }
+        if b.host_sync_call_fn == 0u64 { return marrow.TELEMETRY_ERR_UNAVAILABLE }
         let want: u64 = if out.len() > marrow.ITEM_COMPONENTS_SNBT_MAX_BYTES { marrow.ITEM_COMPONENTS_SNBT_MAX_BYTES } else { out.len() }
         let req: [u8; 20] = [0u8; 20]
         wire.put_u64_le(mut req, 0u64, item_hash)

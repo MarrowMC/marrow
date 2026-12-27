@@ -2,6 +2,8 @@ package com.marrow.mc264;
 
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.HostCoreRuntime;
+import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.ItemDetailsCodec;
 import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.Xxh64;
@@ -11,6 +13,8 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.component.DataComponents;
@@ -313,19 +317,36 @@ public final class Mc264WorldTelemetry {
         return out;
     }
 
-    // in: item_hash:u64, meta_id:u32, include_defaults:u8, pad[3], req_max:u32 (20 B) -> out: total:i64, copy_len:u32, utf8
-    static int hcItemComponentsSnbt(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
-        if (in == null || inLen != 20) return HostCallCodec.HC_ERR_BAD_ARG;
-        if (out == null || outCap < 12) return HostCallCodec.HC_ERR_TOO_SMALL;
-        MinecraftServer srv = ad != null ? ad.server() : null;
-        if (srv == null || !srv.isSameThread()) return writeTextStatus(out, ERR_UNAVAILABLE);
-        int inc = in[12] & 0xFF;
-        if (inc > 1) return HostCallCodec.HC_ERR_BAD_ARG;
-        int reqMax = HostCallCodec.getLe32(in, 16);
-        ItemStack stack = resolveStack(ad, HostCallCodec.getLe64(in, 0), HostCallCodec.getLe32(in, 8), "ITEM_COMPONENTS_SNBT");
-        if (stack == null || stack.isEmpty()) return writeTextStatus(out, ERR_UNAVAILABLE);
-        RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, srv.registryAccess());
-        CompoundTag tag = encodeComponentsTag(stack, inc == 1, ops);
+    /**
+     * Applies {@code WorldRead.component_export}'s container-depth check and recursive
+     * {@code SeededContainerLoot.seed} redaction for client-side {@code item_components_snbt}.
+     * Returns {@code null} when the patch exceeds container depth or item-count limits.
+     */
+    static ItemStack sanitizeClientStackForSnbt(ItemStack stack, HolderLookup.Provider regs) {
+        if (stack == null || stack.isEmpty() || regs == null) return null;
+        DataComponentPatch patch = stack.getComponentsPatch();
+        if (patch.isEmpty()) return stack;
+        if (!Mc264ItemComponents.checkContainerDepth(
+            patch, regs, HostQueryCodec.MAX_CONTAINER_DEPTH, HostQueryCodec.MAX_CONTAINER_TOTAL_ITEMS)) {
+            return null;
+        }
+        DataComponentPatch redacted = Mc264ItemComponents.redactLootSeeds(patch, regs);
+        if (redacted == patch) return stack;
+        ItemStack clean = new ItemStack(stack.getItem(), 1);
+        clean.applyComponents(redacted);
+        return clean;
+    }
+
+    /** Encodes {@code stack}'s components as bounded UTF-8 SNBT into {@code out} using {@code regs}. */
+    static int encodeItemComponentsSnbtReply(
+        ItemStack stack, boolean includeDefaults, HolderLookup.Provider regs,
+        int reqMax, byte[] out, int outCap
+    ) {
+        if (stack == null || stack.isEmpty() || regs == null) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        RegistryOps<Tag> ops = RegistryOps.create(NbtOps.INSTANCE, regs);
+        CompoundTag tag = encodeComponentsTag(stack, includeDefaults, ops);
         if (tag == null) return writeTextStatus(out, ERR_UNAVAILABLE);
         String snbt = tag.toString();
         if (snbt.length() > HostCallCodec.ITEM_COMPONENTS_SNBT_MAX_BYTES) {
@@ -336,6 +357,52 @@ public final class Mc264WorldTelemetry {
             return writeTextStatus(out, ERR_TOO_LARGE);
         }
         return writeTextReply(out, outCap, reqMax, utf8);
+    }
+
+    // in: item_hash:u64, meta_id:u32, include_defaults:u8, pad[3], req_max:u32 (20 B) -> out: total:i64, copy_len:u32, utf8
+    static int hcItemComponentsSnbt(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != 20) return HostCallCodec.HC_ERR_BAD_ARG;
+        if (out == null || outCap < 12) return HostCallCodec.HC_ERR_TOO_SMALL;
+        int inc = in[12] & 0xFF;
+        if (inc > 1) return HostCallCodec.HC_ERR_BAD_ARG;
+        long itemHash = HostCallCodec.getLe64(in, 0);
+        int metaId = HostCallCodec.getLe32(in, 8);
+        int reqMax = HostCallCodec.getLe32(in, 16);
+        if (ad == null || itemHash == 0L || metaId == ComponentInternBridge.META_ID_INVALID
+            || HostCallCodec.isClientRenderStackKey(itemHash)) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        MinecraftServer srv = ad.server();
+        if (srv != null && srv.isSameThread()) {
+            ItemStack stack = resolveStack(ad, itemHash, metaId, "ITEM_COMPONENTS_SNBT");
+            return encodeItemComponentsSnbtReply(stack, inc == 1, srv.registryAccess(), reqMax, out, outCap);
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isDedicatedServer()) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        RegistryAccess clientRegs = Mc264BlockOps.clientConnectionRegistryAccess();
+        if (clientRegs == null) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        if (metaId != ComponentInternBridge.META_ID_EMPTY) {
+            byte[] mcp1 = rt.componentBridge().lookupBytes(metaId);
+            if (mcp1 == null) {
+                return writeTextStatus(out, ERR_UNAVAILABLE);
+            }
+            if (mcp1.length > ComponentInternBridge.MAX_PATCH_BYTES) {
+                return writeTextStatus(out, ERR_TOO_LARGE);
+            }
+        }
+        ItemStack stack = resolveStack(ad, itemHash, metaId, "ITEM_COMPONENTS_SNBT");
+        if (stack == null || stack.isEmpty()) {
+            return writeTextStatus(out, ERR_UNAVAILABLE);
+        }
+        ItemStack safe = sanitizeClientStackForSnbt(stack, clientRegs);
+        if (safe == null) {
+            return writeTextStatus(out, ERR_TOO_LARGE);
+        }
+        return encodeItemComponentsSnbtReply(safe, inc == 1, clientRegs, reqMax, out, outCap);
     }
 
     // in: item_hash:u64, meta_id:u32, player_id:u32, advanced:u8, pad[3], req_max:u32 (24 B) -> out: total:i64, copy_len:u32, utf8

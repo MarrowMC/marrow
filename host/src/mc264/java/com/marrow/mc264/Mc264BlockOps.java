@@ -154,6 +154,10 @@ public final class Mc264BlockOps {
             return Float.NaN;
         }
         default void scheduleLightCheck(int dim, long posLong, boolean afterQueuedLight) {}
+        /** Returns {@code ClientPacketListener.registryAccess()} when on the client thread with an active world and connection. */
+        default RegistryAccess connectionRegistryAccess() {
+            return null;
+        }
     }
 
     private record LootTableIndex(
@@ -2787,6 +2791,18 @@ public final class Mc264BlockOps {
         if (cl == null) return null;
         Player p = cl.localPlayer();
         return p != null ? p.registryAccess() : null;
+    }
+
+    /**
+     * Returns the active {@code ClientPacketListener.registryAccess()} when called on the client
+     * thread with an active client level and connection, or {@code null} otherwise.
+     */
+    static RegistryAccess clientConnectionRegistryAccess() {
+        ClientLookup cl = clientLookup;
+        if (cl == null || !cl.isClientThread()) {
+            return null;
+        }
+        return cl.connectionRegistryAccess();
     }
 
     /** Returns {@code true} when a client lookup is installed and the caller is on the client thread. */

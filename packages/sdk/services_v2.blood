@@ -6065,7 +6065,11 @@ pub shareable service WorldRead {
     /// Encodes `(item_hash, meta_id)`'s `DataComponentPatch` (`include_defaults == false`) or full
     /// non-transient `DataComponentMap` (`include_defaults == true`) as SNBT (redacting `container_loot.seed`),
     /// capped at `ITEM_COMPONENTS_SNBT_MAX_BYTES` (`64 KiB`). Returns total UTF-8 length (empty `out` probes),
-    /// `-1` if unavailable, or `-2` if oversized. Server-only.
+    /// `-1` if unavailable, or `-2` if oversized. Common: runs on the server thread, or on the client
+    /// thread with an active world and connection using `ClientPacketListener.registryAccess()` for
+    /// `meta_id`s readable via `component_export` (recursively redacting `container_loot.seed`,
+    /// enforcing container-depth limits, and rejecting `ClientRenderStack` keys; returns `-1` without
+    /// a world/connection, off-thread, or for unknown `meta_id`).
     fn item_components_snbt(item_hash: u64, meta_id: u32, include_defaults: bool, mut out: [u8]) -> i64
     /// Returns newline-separated plain-text `ItemStack.getTooltipLines` for `(item_hash, meta_id)` on the server
     /// (optional `player_id`, `0` for null player), capped at `ITEM_TOOLTIP_SERVER_MAX_BYTES` (`4 KiB`).

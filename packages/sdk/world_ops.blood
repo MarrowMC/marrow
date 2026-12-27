@@ -1748,6 +1748,9 @@ pub fn sim_item_components_snbt_state_locked(
     meta_id: u32,
     include_defaults: bool,
 ) -> Option<str> {
+    if is_client_render_stack_key(item_hash) {
+        return .None
+    }
     if sim_item_components_snbt_locked(st.world_telemetry, item_hash, meta_id, include_defaults) is .Some(explicit) {
         return .Some(move explicit)
     }
