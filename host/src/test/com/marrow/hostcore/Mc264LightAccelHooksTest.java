@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Verifies {@link Mc264LightAccelHooks} against real Minecraft {@code 26.4.1} bytecode
@@ -159,8 +160,17 @@ public final class Mc264LightAccelHooksTest {
                 + "Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)I"),
             "exports findLowestSourceBelow");
 
-        // Zero client-only, reflection, or VarHandle/MethodHandle references in production classes.
-        for (Path clsPath : List.of(stateCls, rtCls)) {
+        // Zero client-only, reflection, or VarHandle/MethodHandle references in all production classes.
+        List<Path> prodClasses = new ArrayList<>();
+        prodClasses.add(stateCls);
+        prodClasses.add(rtCls);
+        try (Stream<Path> walk = Files.list(base.resolve("com/marrow/mc264"))) {
+            walk.filter(p -> {
+                String fn = p.getFileName().toString();
+                return fn.startsWith("LightAccelRuntime$") && fn.endsWith(".class");
+            }).forEach(prodClasses::add);
+        }
+        for (Path clsPath : prodClasses) {
             String ascii = new String(Files.readAllBytes(clsPath), StandardCharsets.ISO_8859_1);
             for (String forbidden : List.of(
                 "net/minecraft/client/",

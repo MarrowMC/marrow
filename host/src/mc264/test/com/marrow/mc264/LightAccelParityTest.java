@@ -92,6 +92,58 @@ public final class LightAccelParityTest {
         LightAccelState.resetStats();
         check(LightAccelState.statsSummary().contains("skyHeight("), "statsSummary includes skyHeight");
         check(LightAccelState.statsSummary().contains("threaded("), "statsSummary includes threaded");
+
+        // Compile-only ChunkBucket dedup, negative/extreme Y round-trip, linear->bitset promotion,
+        // multi-section extraSecBits, pool recycling, and post-flush byChunk re-seeding (A -> B -> flush -> A -> B -> A).
+        LightAccelRuntime.ThreadedState st = new LightAccelRuntime.ThreadedState();
+        LightAccelRuntime.ChunkBucket b = st.borrowBucket(-3, 5, 0L);
+        int[] testYs = { -2048, -64, -1, 0, 15, 16, 64, 319, 2047 };
+        for (int i = 0; i < testYs.length; i++) {
+            int y = testYs[i];
+            int lx = i & 15;
+            int lz = (i * 3) & 15;
+            int lk = ((y & 0xFFF) << 8) | (lz << 4) | lx;
+            int secIdx = ((y & 15) << 8) | (lz << 4) | lx;
+            check(b.add(lk, y >> 4, secIdx, st), "linear add unique y=" + y);
+            check(!b.add(lk, y >> 4, secIdx, st), "linear dedup duplicate y=" + y);
+        }
+        check(b.firstSecBits == null, "stays in linear mode below 16 entries");
+        for (int i = 0; i < 40; i++) {
+            int y = (i % 2 == 0) ? (-64 + (i % 16)) : (304 + (i % 16));
+            int lx = (i + 1) & 15;
+            int lz = (i * 5) & 15;
+            int lk = ((y & 0xFFF) << 8) | (lz << 4) | lx;
+            int secIdx = ((y & 15) << 8) | (lz << 4) | lx;
+            b.add(lk, y >> 4, secIdx, st);
+            check(!b.add(lk, y >> 4, secIdx, st), "bitset dedup duplicate i=" + i);
+        }
+        check(b.firstSecBits != null && b.extraSecBits != null, "promoted to multi-section bitsets");
+        LightAccelRuntime.FlushedChunk fc = b.detachAndRecycleBitsets(st);
+        check(fc.cx == -3 && fc.cz == 5 && fc.size >= testYs.length, "detached FlushedChunk preserves coords/size");
+        for (int i = 0; i < testYs.length; i++) {
+            int k = fc.keys[i];
+            check(((k << 12) >> 20) == testYs[i], "sign-extended Y round-trip for y=" + testYs[i]);
+            check((k & 15) == (i & 15), "lx round-trip");
+            check(((k >>> 4) & 15) == ((i * 3) & 15), "lz round-trip");
+        }
+        check(st.bitsetPoolSize > 0, "recycled bitsets into pool on detach");
+        st.returnBucket(b);
+        check(st.bucketPoolSize == 1, "recycled bucket into pool");
+
+        // Regression: after clearing a non-null byChunk map, A -> B -> A must reuse A's bucket (no duplicate).
+        LightAccelRuntime.ChunkBucket a1 = st.getOrCreateBucket(1, 2, 101L);
+        LightAccelRuntime.ChunkBucket b1 = st.getOrCreateBucket(3, 4, 202L);
+        check(a1 != b1 && st.activeCount == 2 && st.byChunk != null, "first multi-chunk wave populates byChunk");
+        st.active[0] = null;
+        st.active[1] = null;
+        st.activeCount = 0;
+        st.lastBucket = null;
+        st.lastChunkKey = Long.MIN_VALUE;
+        st.byChunk.clear();
+        LightAccelRuntime.ChunkBucket a2 = st.getOrCreateBucket(1, 2, 101L);
+        LightAccelRuntime.ChunkBucket b2 = st.getOrCreateBucket(3, 4, 202L);
+        LightAccelRuntime.ChunkBucket a2Again = st.getOrCreateBucket(1, 2, 101L);
+        check(a2 != b2 && a2Again == a2 && st.activeCount == 2, "post-flush A -> B -> A reuses active[0] bucket");
     }
 
     private static final class BootstrapRunner {
@@ -314,7 +366,7 @@ public final class LightAccelParityTest {
                 for (int n = 0; n < 400; n++) {
                     int x = rng.nextInt(48) - 16;
                     int z = rng.nextInt(48) - 16;
-                    int y = 68 + (n % 16);
+                    int y = (n % 8 == 0) ? (-64 + (n % 16)) : (68 + (n % 16));
                     BlockState st = (n % 5 == 0) ? glowstone : (n % 3 == 0) ? stone : air;
                     int idx = ((z >> 4) + 1) * 3 + ((x >> 4) + 1);
                     setBlock(vanChunks[idx], vanChunks[idx].getSections(), x & 15, y, z & 15, st);
@@ -334,6 +386,19 @@ public final class LightAccelParityTest {
                 van.runLightUpdates();
                 drainThreaded(opt);
 
+                for (int y = -64; y <= -48; y++) {
+                    for (int z = -16; z < 32; z++) {
+                        for (int x = -16; x < 32; x++) {
+                            mp.set(x, y, z);
+                            int vb = van.getLayerListener(LightLayer.BLOCK).getLightValue(mp);
+                            int ob = opt.getLayerListener(LightLayer.BLOCK).getLightValue(mp);
+                            check(vb == ob, "neg-y block light mismatch at " + mp + ": van=" + vb + " opt=" + ob);
+                            int vs = van.getLayerListener(LightLayer.SKY).getLightValue(mp);
+                            int os = opt.getLayerListener(LightLayer.SKY).getLightValue(mp);
+                            check(vs == os, "neg-y sky light mismatch at " + mp + ": van=" + vs + " opt=" + os);
+                        }
+                    }
+                }
                 for (int y = 56; y <= 92; y++) {
                     for (int z = -16; z < 32; z++) {
                         for (int x = -16; x < 32; x++) {

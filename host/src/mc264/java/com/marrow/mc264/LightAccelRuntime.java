@@ -2,10 +2,8 @@ package com.marrow.mc264;
 
 import com.marrow.hostcore.Mc264LightAccelHooks.LightStateHolder;
 import com.mojang.datafixers.util.Pair;
-import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongArrayList;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectList;
 import java.util.Arrays;
@@ -148,11 +146,246 @@ public final class LightAccelRuntime {
     // 2. ThreadedLevelLightEngine checkBlock coalescing and fast runUpdate drain
     // =========================================================================
 
+    private static final int LINEAR_DEDUP_LIMIT = 16;
+    private static final int MAX_POOLED_BITSETS = 32;
+    private static final int MAX_POOLED_BUCKETS = 32;
+
+    static final class FlushedChunk {
+        final int cx;
+        final int cz;
+        final int[] keys;
+        final int size;
+
+        FlushedChunk(int cx, int cz, int[] keys, int size) {
+            this.cx = cx;
+            this.cz = cz;
+            this.keys = keys;
+            this.size = size;
+        }
+    }
+
+    static final class ChunkBucket {
+        int cx;
+        int cz;
+        long chunkKey;
+        int[] keys;
+        int size;
+        /** Lazy per-section 4096-bit dedup table; null while {@code size <= LINEAR_DEDUP_LIMIT}. */
+        int firstSecY = Integer.MIN_VALUE;
+        long[] firstSecBits;
+        int lastSecY = Integer.MIN_VALUE;
+        long[] lastSecBits;
+        Int2ObjectOpenHashMap<long[]> extraSecBits;
+
+        void init(int cx, int cz, long chunkKey) {
+            this.cx = cx;
+            this.cz = cz;
+            this.chunkKey = chunkKey;
+            this.keys = new int[LINEAR_DEDUP_LIMIT];
+            this.size = 0;
+            this.firstSecY = Integer.MIN_VALUE;
+            this.firstSecBits = null;
+            this.lastSecY = Integer.MIN_VALUE;
+            this.lastSecBits = null;
+            this.extraSecBits = null;
+        }
+
+        boolean add(int localKey, int sy, int secIdx, ThreadedState pool) {
+            if (firstSecBits == null) {
+                int[] k = keys;
+                int n = size;
+                for (int i = 0; i < n; i++) {
+                    if (k[i] == localKey) {
+                        return false;
+                    }
+                }
+                if (n < LINEAR_DEDUP_LIMIT) {
+                    k[n] = localKey;
+                    size = n + 1;
+                    return true;
+                }
+                promoteToBitsets(pool);
+            }
+            long[] bits = getOrCreateSecBits(sy, pool);
+            int word = secIdx >>> 6;
+            long mask = 1L << secIdx;
+            if ((bits[word] & mask) != 0L) {
+                return false;
+            }
+            bits[word] |= mask;
+            int[] k = keys;
+            int n = size;
+            if (n == k.length) {
+                k = Arrays.copyOf(k, n << 1);
+                keys = k;
+            }
+            k[n] = localKey;
+            size = n + 1;
+            return true;
+        }
+
+        private void promoteToBitsets(ThreadedState pool) {
+            int[] k = keys;
+            int n = size;
+            for (int i = 0; i < n; i++) {
+                int lk = k[i];
+                int y = (lk << 12) >> 20;
+                int sy = y >> 4;
+                int idx = ((y & 15) << 8) | (lk & 0xFF);
+                long[] bits = getOrCreateSecBits(sy, pool);
+                bits[idx >>> 6] |= (1L << idx);
+            }
+        }
+
+        private long[] getOrCreateSecBits(int sy, ThreadedState pool) {
+            if (sy == lastSecY) {
+                return lastSecBits;
+            }
+            if (sy == firstSecY) {
+                lastSecY = sy;
+                lastSecBits = firstSecBits;
+                return firstSecBits;
+            }
+            if (firstSecBits == null) {
+                long[] b = pool.borrowBitset();
+                firstSecY = sy;
+                firstSecBits = b;
+                lastSecY = sy;
+                lastSecBits = b;
+                return b;
+            }
+            Int2ObjectOpenHashMap<long[]> map = extraSecBits;
+            if (map == null) {
+                map = new Int2ObjectOpenHashMap<>(4);
+                extraSecBits = map;
+            }
+            long[] b = map.get(sy);
+            if (b == null) {
+                b = pool.borrowBitset();
+                map.put(sy, b);
+            }
+            lastSecY = sy;
+            lastSecBits = b;
+            return b;
+        }
+
+        FlushedChunk detachAndRecycleBitsets(ThreadedState pool) {
+            FlushedChunk fc = new FlushedChunk(cx, cz, keys, size);
+            keys = null;
+            size = 0;
+            if (firstSecBits != null) {
+                pool.returnBitset(firstSecBits);
+                firstSecBits = null;
+                firstSecY = Integer.MIN_VALUE;
+            }
+            lastSecBits = null;
+            lastSecY = Integer.MIN_VALUE;
+            if (extraSecBits != null) {
+                for (long[] b : extraSecBits.values()) {
+                    pool.returnBitset(b);
+                }
+                extraSecBits = null;
+            }
+            return fc;
+        }
+
+        void releaseWithoutPool() {
+            keys = null;
+            size = 0;
+            firstSecBits = null;
+            firstSecY = Integer.MIN_VALUE;
+            lastSecBits = null;
+            lastSecY = Integer.MIN_VALUE;
+            extraSecBits = null;
+        }
+    }
+
     static final class ThreadedState {
-        final LongOpenHashSet pendingBlocks = new LongOpenHashSet(256, 0.5f);
-        /** Reused strictly on the engine's single-threaded {@code ConsecutiveExecutor}. */
-        final BlockPos.MutableBlockPos drainPos = new BlockPos.MutableBlockPos();
+        ChunkBucket[] active = new ChunkBucket[16];
+        int activeCount;
+        Long2ObjectOpenHashMap<ChunkBucket> byChunk;
+        long lastChunkKey = Long.MIN_VALUE;
+        ChunkBucket lastBucket;
+        int totalPending;
+        final long[][] bitsetPool = new long[MAX_POOLED_BITSETS][];
+        int bitsetPoolSize;
+        final ChunkBucket[] bucketPool = new ChunkBucket[MAX_POOLED_BUCKETS];
+        int bucketPoolSize;
+        /** Lazily allocated and reused strictly on the engine's single-threaded {@code ConsecutiveExecutor}. */
+        BlockPos.MutableBlockPos drainPos;
         volatile boolean hasPending;
+
+        long[] borrowBitset() {
+            if (bitsetPoolSize > 0) {
+                long[] b = bitsetPool[--bitsetPoolSize];
+                bitsetPool[bitsetPoolSize] = null;
+                return b;
+            }
+            return new long[64];
+        }
+
+        void returnBitset(long[] b) {
+            if (bitsetPoolSize < MAX_POOLED_BITSETS) {
+                Arrays.fill(b, 0L);
+                bitsetPool[bitsetPoolSize++] = b;
+            }
+        }
+
+        ChunkBucket borrowBucket(int cx, int cz, long ck) {
+            ChunkBucket b;
+            if (bucketPoolSize > 0) {
+                b = bucketPool[--bucketPoolSize];
+                bucketPool[bucketPoolSize] = null;
+            } else {
+                b = new ChunkBucket();
+            }
+            b.init(cx, cz, ck);
+            return b;
+        }
+
+        void returnBucket(ChunkBucket b) {
+            if (bucketPoolSize < MAX_POOLED_BUCKETS) {
+                bucketPool[bucketPoolSize++] = b;
+            }
+        }
+
+        ChunkBucket getOrCreateBucket(int cx, int cz, long ck) {
+            ChunkBucket last = lastBucket;
+            if (last != null && ck == lastChunkKey) {
+                return last;
+            }
+            if (activeCount == 0) {
+                ChunkBucket b = borrowBucket(cx, cz, ck);
+                active[0] = b;
+                activeCount = 1;
+                lastChunkKey = ck;
+                lastBucket = b;
+                return b;
+            }
+            Long2ObjectOpenHashMap<ChunkBucket> map = byChunk;
+            if (map == null) {
+                map = new Long2ObjectOpenHashMap<>(16, 0.5f);
+                ChunkBucket first = active[0];
+                map.put(first.chunkKey, first);
+                byChunk = map;
+            } else if (map.isEmpty()) {
+                // After a flush clears byChunk, seed active[0] before inserting a second chunk.
+                ChunkBucket first = active[0];
+                map.put(first.chunkKey, first);
+            }
+            ChunkBucket b = map.get(ck);
+            if (b == null) {
+                b = borrowBucket(cx, cz, ck);
+                map.put(ck, b);
+                if (activeCount == active.length) {
+                    active = Arrays.copyOf(active, activeCount << 1);
+                }
+                active[activeCount++] = b;
+            }
+            lastChunkKey = ck;
+            lastBucket = b;
+            return b;
+        }
     }
 
     private static ThreadedState existingState(ThreadedLevelLightEngine self) {
@@ -189,13 +422,28 @@ public final class LightAccelRuntime {
         if (st == null) {
             return false;
         }
-        long packed = pos.asLong();
+        int x = pos.getX();
+        // Match BlockPos.asLong()'s 12-bit signed Y so sy agrees with promoteToBitsets for all inputs.
+        int y = (pos.getY() << 20) >> 20;
+        int z = pos.getZ();
+        int cx = x >> 4;
+        int cz = z >> 4;
+        long ck = ChunkPos.pack(cx, cz);
+        int lx = x & 15;
+        int lz = z & 15;
+        int localKey = ((y & 0xFFF) << 8) | (lz << 4) | lx;
+        int sy = y >> 4;
+        int secIdx = ((y & 15) << 8) | (lz << 4) | lx;
         boolean added;
         boolean needFlush;
         synchronized (st) {
-            added = st.pendingBlocks.add(packed);
+            ChunkBucket bucket = st.getOrCreateBucket(cx, cz, ck);
+            added = bucket.add(localKey, sy, secIdx, st);
+            if (added) {
+                st.totalPending++;
+            }
             st.hasPending = true;
-            needFlush = st.pendingBlocks.size() >= MAX_PENDING_BLOCKS;
+            needFlush = st.totalPending >= MAX_PENDING_BLOCKS;
         }
         if (LightAccelState.STATS) {
             LightAccelState.threadedCheckBlockCoalesced.increment();
@@ -211,9 +459,9 @@ public final class LightAccelRuntime {
 
     /**
      * Head hook for {@code tryScheduleUpdate()} and all chunk/section lifecycle methods on
-     * {@code ThreadedLevelLightEngine}. Flushes buffered {@code checkBlock} positions grouped by
-     * their own chunk coordinates through vanilla's chunk-priority {@code addTask} so causal
-     * ordering and {@code ChunkTaskDispatcher} priorities stay identical to vanilla.
+     * {@code ThreadedLevelLightEngine}. Flushes buffered {@code checkBlock} positions directly
+     * from per-chunk buckets through vanilla's chunk-priority {@code addTask} with zero second-pass
+     * re-bucketing, preserving exact causal ordering and {@code ChunkTaskDispatcher} priorities.
      */
     public static void onThreadedFlush(ThreadedLevelLightEngine self) {
         if (!(self instanceof LightStateHolder holder)) {
@@ -223,21 +471,55 @@ public final class LightAccelRuntime {
         if (st == null || !st.hasPending) {
             return;
         }
-        long[] snapshot;
+        FlushedChunk single = null;
+        FlushedChunk[] batch = null;
+        int count;
         synchronized (st) {
-            if (st.pendingBlocks.isEmpty()) {
+            count = st.activeCount;
+            if (count == 0) {
                 st.hasPending = false;
+                st.totalPending = 0;
                 return;
             }
-            snapshot = st.pendingBlocks.toLongArray();
-            st.pendingBlocks.clear();
-            st.pendingBlocks.trim(512);
+            if (count == 1) {
+                ChunkBucket b = st.active[0];
+                st.active[0] = null;
+                single = b.detachAndRecycleBitsets(st);
+                st.returnBucket(b);
+            } else {
+                batch = new FlushedChunk[count];
+                for (int i = 0; i < count; i++) {
+                    ChunkBucket b = st.active[i];
+                    st.active[i] = null;
+                    batch[i] = b.detachAndRecycleBitsets(st);
+                    st.returnBucket(b);
+                }
+            }
+            if (st.active.length > 64 && count > 64) {
+                st.active = new ChunkBucket[16];
+            }
+            st.activeCount = 0;
+            st.totalPending = 0;
+            st.lastBucket = null;
+            st.lastChunkKey = Long.MIN_VALUE;
+            if (st.byChunk != null) {
+                st.byChunk.clear();
+                if (count > 64) {
+                    st.byChunk.trim(32);
+                }
+            }
             st.hasPending = false;
         }
         if (LightAccelState.STATS) {
             LightAccelState.threadedFlushes.increment();
         }
-        submitGroupedByChunk(holder, st, snapshot);
+        if (single != null) {
+            submitChunkSlices(holder, st, single);
+        } else {
+            for (int i = 0; i < count; i++) {
+                submitChunkSlices(holder, st, batch[i]);
+            }
+        }
     }
 
     /** Head hook for {@code ThreadedLevelLightEngine.close()}: releases any buffered positions. */
@@ -247,70 +529,57 @@ public final class LightAccelRuntime {
             return;
         }
         synchronized (st) {
-            st.pendingBlocks.clear();
-            st.pendingBlocks.trim(0);
+            for (int i = 0; i < st.activeCount; i++) {
+                st.active[i].releaseWithoutPool();
+                st.active[i] = null;
+            }
+            if (st.active.length > 16) {
+                st.active = new ChunkBucket[16];
+            }
+            st.activeCount = 0;
+            st.totalPending = 0;
+            st.lastBucket = null;
+            st.lastChunkKey = Long.MIN_VALUE;
+            if (st.byChunk != null) {
+                st.byChunk.clear();
+                st.byChunk = null;
+            }
+            Arrays.fill(st.bitsetPool, 0, st.bitsetPoolSize, null);
+            st.bitsetPoolSize = 0;
+            Arrays.fill(st.bucketPool, 0, st.bucketPoolSize, null);
+            st.bucketPoolSize = 0;
             st.hasPending = false;
         }
     }
 
-    private static void submitGroupedByChunk(LightStateHolder holder, ThreadedState st, long[] snapshot) {
-        int total = snapshot.length;
-        if (total == 0) {
-            return;
-        }
-        long firstChunk = chunkKeyOf(snapshot[0]);
-        boolean singleChunk = true;
-        for (int i = 1; i < total; i++) {
-            if (chunkKeyOf(snapshot[i]) != firstChunk) {
-                singleChunk = false;
-                break;
-            }
-        }
-        if (singleChunk) {
-            submitChunkSlices(holder, st, ChunkPos.getX(firstChunk), ChunkPos.getZ(firstChunk), snapshot, total);
-            return;
-        }
-        Long2ObjectOpenHashMap<LongArrayList> byChunk = new Long2ObjectOpenHashMap<>();
-        for (int i = 0; i < total; i++) {
-            long p = snapshot[i];
-            long ck = chunkKeyOf(p);
-            LongArrayList list = byChunk.get(ck);
-            if (list == null) {
-                list = new LongArrayList(16);
-                byChunk.put(ck, list);
-            }
-            list.add(p);
-        }
-        for (Long2ObjectMap.Entry<LongArrayList> entry : byChunk.long2ObjectEntrySet()) {
-            long ck = entry.getLongKey();
-            LongArrayList list = entry.getValue();
-            submitChunkSlices(holder, st, ChunkPos.getX(ck), ChunkPos.getZ(ck), list.elements(), list.size());
-        }
-    }
-
-    private static long chunkKeyOf(long packedBlockPos) {
-        return ChunkPos.pack(BlockPos.getX(packedBlockPos) >> 4, BlockPos.getZ(packedBlockPos) >> 4);
-    }
-
-    private static void submitChunkSlices(
-        LightStateHolder holder, ThreadedState st, int cx, int cz, long[] positions, int length
-    ) {
-        for (int off = 0; off < length; off += MAX_COALESCED_PER_BATCH) {
-            int end = Math.min(off + MAX_COALESCED_PER_BATCH, length);
-            long[] slice = (off == 0 && end == positions.length)
-                ? positions
-                : Arrays.copyOfRange(positions, off, end);
+    private static void submitChunkSlices(LightStateHolder holder, ThreadedState st, FlushedChunk fc) {
+        int len = fc.size;
+        int[] keys = fc.keys;
+        int cx = fc.cx;
+        int cz = fc.cz;
+        for (int off = 0; off < len; off += MAX_COALESCED_PER_BATCH) {
+            final int start = off;
+            final int end = Math.min(off + MAX_COALESCED_PER_BATCH, len);
             if (LightAccelState.STATS) {
                 LightAccelState.threadedSlicesSubmitted.increment();
             }
-            holder.marrow$addPreUpdateTask(cx, cz, () -> applyBlockCheckSlice(holder, st, slice));
+            holder.marrow$addPreUpdateTask(cx, cz, () -> applyBlockCheckSlice(holder, st, cx, cz, keys, start, end));
         }
     }
 
-    private static void applyBlockCheckSlice(LightStateHolder holder, ThreadedState st, long[] slice) {
+    private static void applyBlockCheckSlice(
+        LightStateHolder holder, ThreadedState st, int cx, int cz, int[] keys, int start, int end
+    ) {
         BlockPos.MutableBlockPos mp = st.drainPos;
-        for (int i = 0; i < slice.length; i++) {
-            mp.set(slice[i]);
+        if (mp == null) {
+            mp = new BlockPos.MutableBlockPos();
+            st.drainPos = mp;
+        }
+        int baseX = cx << 4;
+        int baseZ = cz << 4;
+        for (int i = start; i < end; i++) {
+            int k = keys[i];
+            mp.set(baseX | (k & 15), (k << 12) >> 20, baseZ | ((k >>> 4) & 15));
             holder.marrow$superCheckBlock(mp);
         }
     }
@@ -368,7 +637,7 @@ public final class LightAccelRuntime {
             return 0;
         }
         synchronized (st) {
-            return st.pendingBlocks.size();
+            return st.totalPending;
         }
     }
 }
