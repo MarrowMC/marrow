@@ -798,3 +798,62 @@ test "issue_1752_set_name_tag_style_codec_and_sim_host" {
     assert sim_name_tag_style(s) == (-1.0f32, 0u32)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_lightmap_night_vision_codec_zero_alloc() -> bool {
+    let buf: [u8; 8] = [0u8; 8]
+    let short: [u8; 7] = [0u8; 7]
+    if encode_lightmap_night_vision_req(mut short, 0.5f32, 0u32) { return false }
+    if encode_lightmap_night_vision_req(mut buf, std.f32.from_bits(0x7FC0_0000u32), 0u32) { return false }
+    if encode_lightmap_night_vision_req(mut buf, std.f32.from_bits(0x7F80_0000u32), 0u32) { return false }
+    if encode_lightmap_night_vision_req(mut buf, std.f32.from_bits(0xFF80_0000u32), 0u32) { return false }
+    if encode_lightmap_night_vision_req(mut buf, 1.01f32, 0u32) { return false }
+    if encode_lightmap_night_vision_req(mut buf, 0.5f32, 0x0100_0000u32) { return false }
+    if encode_lightmap_night_vision_req(mut buf, -1.0f32, 0xFF00_0000u32) { return false }
+    if !encode_lightmap_night_vision_req(mut buf, -0.0f32, 0x009F_B5EAu32) { return false }
+    if wire.get_u32_le(buf, 0u64) != 0u32 { return false }
+    if decode_lightmap_night_vision_req(buf) != .Some((0.0f32, 0x009F_B5EAu32)) { return false }
+    if !encode_lightmap_night_vision_req(mut buf, -0.25f32, 0u32) { return false }
+    if decode_lightmap_night_vision_req(buf) != .Some((LIGHTMAP_NIGHT_VISION_INHERIT, 0u32)) { return false }
+    decode_lightmap_night_vision_req(short).is_none()
+}
+
+test "issue_1777_set_lightmap_night_vision_codec_and_sim_host" {
+    assert LIGHTMAP_NIGHT_VISION_REQ_WIRE_BYTES == 8u64
+    assert check_lightmap_night_vision_codec_zero_alloc()
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    assert sim_lightmap_night_vision(s) == (-1.0f32, 0u32)
+    provide { SimHost(s) } {
+        assert Gpu.set_lightmap_night_vision(0.5f32, 0x009F_B5EAu32)
+        assert sim_lightmap_night_vision(s) == (0.5f32, 0x009F_B5EAu32)
+        // Invalid calls preserve prior entry.
+        assert !Gpu.set_lightmap_night_vision(1.1f32, 0u32)
+        assert !Gpu.set_lightmap_night_vision(std.f32.from_bits(0x7FC0_0000u32), 0u32)
+        assert !Gpu.set_lightmap_night_vision(0.5f32, 0xFF9F_B5EAu32)
+        assert sim_lightmap_night_vision(s) == (0.5f32, 0x009F_B5EAu32)
+        // Tie-break: highest slot index wins; higher intensity wins regardless of slot.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+        assert Gpu.set_lightmap_night_vision(0.5f32, 0x0011_2233u32)
+        assert sim_lightmap_night_vision(s) == (0.5f32, 0x0011_2233u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+        assert Gpu.set_lightmap_night_vision(0.8f32, 0u32)
+        assert sim_lightmap_night_vision(s) == (0.8f32, 0u32)
+        // Any finite negative clears slot 1 -> falls back to slot 3.
+        assert Gpu.set_lightmap_night_vision(-0.5f32, 0u32)
+        assert sim_lightmap_night_vision(s) == (0.5f32, 0x0011_2233u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+        assert Gpu.set_lightmap_night_vision(-1.0f32, 0u32)
+        assert sim_lightmap_night_vision(s) == (0.5f32, 0x009F_B5EAu32)
+        // Server domain and missing .Render denied.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_SERVER })
+        assert !Gpu.set_lightmap_night_vision(1.0f32, 0u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.active_state_domain = STATE_DOMAIN_CLIENT
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.set_lightmap_night_vision(1.0f32, 0u32)
+    }
+    sim_clear_lightmap_night_vision(s)
+    assert sim_lightmap_night_vision(s) == (-1.0f32, 0u32)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

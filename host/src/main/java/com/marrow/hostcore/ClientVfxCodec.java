@@ -160,6 +160,23 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_OWN_NAME_TAG = 455;
     /** Set or clear one mod slot's name-tag style override ({@code Gpu.set_name_tag_style}). */
     public static final int SYNC_OP_SET_NAME_TAG_STYLE = 456;
+    /** Set or clear one mod slot's lightmap night-vision override ({@code Gpu.set_lightmap_night_vision}). */
+    public static final int SYNC_OP_SET_LIGHTMAP_NIGHT_VISION = 457;
+    /** Fixed byte size of a {@link #SYNC_OP_SET_LIGHTMAP_NIGHT_VISION} request ({@code slot: u32, intensity: f32, rgb: u32}). */
+    public static final int SET_LIGHTMAP_NIGHT_VISION_SYNC_BYTES = 12;
+    /** Sentinel {@code intensity} clearing a slot's lightmap night-vision override (any finite {@code < 0} clears). */
+    public static final float LIGHTMAP_NIGHT_VISION_INHERIT = -1.0f;
+    /** Maximum allowed {@code Gpu.set_lightmap_night_vision} intensity. */
+    public static final float LIGHTMAP_NIGHT_VISION_MAX = 1.0f;
+    /** Bitmask of valid {@code 0x00RRGGBB} color bits ({@code 0} keeps vanilla's night-vision color). */
+    public static final int LIGHTMAP_NIGHT_VISION_RGB_MASK = 0x00FF_FFFF;
+
+    /** Returns {@code true} when {@code intensity} is finite and {@code <= 1.0f} and {@code rgb} fits in {@code 0x00RRGGBB}. */
+    public static boolean isValidLightmapNightVision(float intensity, int rgb) {
+        return Float.isFinite(intensity)
+            && intensity <= LIGHTMAP_NIGHT_VISION_MAX
+            && (rgb & ~LIGHTMAP_NIGHT_VISION_RGB_MASK) == 0;
+    }
     /** Fixed byte size of a {@link #SYNC_OP_SET_NAME_TAG_STYLE} request ({@code slot: u32, background_alpha: f32, flags: u32}). */
     public static final int SET_NAME_TAG_STYLE_SYNC_BYTES = 12;
     /** Sentinel {@code background_alpha} keeping the player's own Text Background setting. */
@@ -409,7 +426,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_NAME_TAG_STYLE);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_LIGHTMAP_NIGHT_VISION);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

@@ -5794,6 +5794,12 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if !encode_name_tag_style_req(mut req, background_alpha, flags) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_NAME_TAG_STYLE, req)
     }
+    fn set_lightmap_night_vision(intensity: f32, rgb: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        let req: [u8; 8] = [0u8; 8]
+        if !encode_lightmap_night_vision_req(mut req, intensity, rgb) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_LIGHTMAP_NIGHT_VISION, req)
+    }
     fn entity_hitboxes(replace: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return false

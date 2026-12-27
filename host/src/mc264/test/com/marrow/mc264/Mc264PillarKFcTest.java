@@ -194,6 +194,87 @@ public final class Mc264PillarKFcTest {
         lms.brightness = 0.5f;
         Mc264DetachedCamera.onLightmapRender(lms);
         check(lms.needsUpdate && lms.brightness == 0.5f, "lightmap refresh after reset");
+
+        // #1777: Gpu.set_lightmap_night_vision (validation, max intensity + highest-slot tie-break, onLightmapRender, dedup, lifecycle).
+        Mc264DetachedCamera.resetLightmapNightVision();
+        check(!Mc264DetachedCamera.isLightmapNightVisionActive(), "nv initially inactive");
+        check(Mc264DetachedCamera.activeLightmapNightVisionIntensity() == -1.0f, "nv idle intensity -1");
+        check(Mc264DetachedCamera.activeLightmapNightVisionRgb() == 0, "nv idle rgb 0");
+        byte[] nvOut = new byte[1];
+        byte[] nvReq = new byte[12];
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(nvReq, 0, 1);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(nvReq, 4, Float.floatToRawIntBits(0.6f));
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(nvReq, 8, 0x009FB5EA);
+        check(Mc264DetachedCamera.syncSetLightmapNightVision(null, new byte[11], 11, nvOut, 1) == -1, "nv short");
+        check(Mc264DetachedCamera.syncSetLightmapNightVision(null, new byte[13], 13, nvOut, 1) == -1, "nv long");
+        check(Mc264DetachedCamera.syncSetLightmapNightVision(null, nvReq, 12, nvOut, 0) == -1, "nv 0 outCap");
+        check(Mc264DetachedCamera.syncSetLightmapNightVision(null, nvReq, 12, nvOut, 1) == 1 && nvOut[0] == 1, "nv slot 1 set");
+        // Invalid values rejected without wiping slot 1.
+        check(!Mc264DetachedCamera.setLightmapNightVision(1, Float.NaN, 0), "nv reject NaN");
+        check(!Mc264DetachedCamera.setLightmapNightVision(1, Float.POSITIVE_INFINITY, 0), "nv reject +Inf");
+        check(!Mc264DetachedCamera.setLightmapNightVision(1, Float.NEGATIVE_INFINITY, 0), "nv reject -Inf");
+        check(!Mc264DetachedCamera.setLightmapNightVision(1, 1.01f, 0), "nv reject >1");
+        check(!Mc264DetachedCamera.setLightmapNightVision(1, 0.5f, 0xFF000000), "nv reject alpha bits");
+        check(!Mc264DetachedCamera.setLightmapNightVision(-1, 0.5f, 0), "nv reject neg slot");
+        check(!Mc264DetachedCamera.setLightmapNightVision(1024, 0.5f, 0), "nv reject slot 1024");
+        check(Mc264DetachedCamera.activeLightmapNightVisionIntensity() == 0.6f
+            && Mc264DetachedCamera.activeLightmapNightVisionRgb() == 0x009FB5EA, "nv preserves slot 1");
+
+        // onLightmapRender applies when modIntensity > vanilla, forces needsUpdate once, preserves >= real Night Vision.
+        org.joml.Vector3fc vanillaCol = new org.joml.Vector3f(0.2f, 0.9f, 0.2f);
+        lms.needsUpdate = false;
+        lms.nightVisionEffectIntensity = 0.2f;
+        lms.nightVisionColor = vanillaCol;
+        Mc264DetachedCamera.onLightmapRender(lms);
+        check(lms.needsUpdate && lms.nightVisionEffectIntensity == 0.6f, "nv raises intensity + needsUpdate");
+        check(Math.abs(lms.nightVisionColor.x() - 159.0f / 255.0f) < 1.0e-5f
+            && Math.abs(lms.nightVisionColor.y() - 181.0f / 255.0f) < 1.0e-5f
+            && Math.abs(lms.nightVisionColor.z() - 234.0f / 255.0f) < 1.0e-5f, "nv sets RGB24 Vector3fc");
+        lms.needsUpdate = false;
+        lms.nightVisionEffectIntensity = 0.6f;
+        lms.nightVisionColor = vanillaCol;
+        Mc264DetachedCamera.onLightmapRender(lms);
+        check(!lms.needsUpdate && lms.nightVisionColor == vanillaCol, "nv equal real effect keeps vanilla color");
+        lms.nightVisionEffectIntensity = 0.9f;
+        lms.nightVisionColor = vanillaCol;
+        Mc264DetachedCamera.onLightmapRender(lms);
+        check(lms.nightVisionEffectIntensity == 0.9f && lms.nightVisionColor == vanillaCol, "nv stronger real effect wins");
+
+        // Tie-break by highest slot; higher intensity wins; rgb=0 keeps vanilla color.
+        check(Mc264DetachedCamera.setLightmapNightVision(4, 0.6f, 0x00112233), "nv slot 4 tie");
+        check(Mc264DetachedCamera.activeLightmapNightVisionRgb() == 0x00112233, "nv tie-break highest slot");
+        check(Mc264DetachedCamera.setLightmapNightVision(2, 0.85f, 0), "nv slot 2 higher rgb=0");
+        lms.needsUpdate = false;
+        lms.nightVisionEffectIntensity = 0.0f;
+        lms.nightVisionColor = vanillaCol;
+        Mc264DetachedCamera.onLightmapRender(lms);
+        check(lms.needsUpdate && lms.nightVisionEffectIntensity == 0.85f && lms.nightVisionColor == vanillaCol,
+            "nv rgb=0 keeps vanilla color");
+
+        // -0.0 normalizes to +0.0; any finite negative clears; clearSlot (403) and reset clear + trigger refresh.
+        check(Mc264DetachedCamera.setLightmapNightVision(2, -0.25f, 0), "nv clear slot 2 with -0.25");
+        check(Mc264DetachedCamera.activeLightmapNightVisionRgb() == 0x00112233, "nv falls back to slot 4");
+        Mc264ClientParticles.clearSlot(4);
+        check(Mc264DetachedCamera.activeLightmapNightVisionRgb() == 0x009FB5EA, "nv clearSlot(4) falls back to slot 1");
+        check(Mc264DetachedCamera.setLightmapNightVision(1, -0.0f, 0), "nv -0.0 set");
+        check(Float.floatToRawIntBits(Mc264DetachedCamera.activeLightmapNightVisionIntensity()) == 0, "nv -0.0 -> +0.0");
+        Mc264ClientParticles.reset();
+        check(!Mc264DetachedCamera.isLightmapNightVisionActive(), "nv cleared on ClientParticles.reset");
+        lms.needsUpdate = false;
+        lms.nightVisionEffectIntensity = 0.0f;
+        lms.nightVisionColor = vanillaCol;
+        Mc264DetachedCamera.onLightmapRender(lms);
+        check(lms.needsUpdate && lms.nightVisionEffectIntensity == 0.0f, "nv refresh after clear");
+        // RenderpearlFrameAccel.shouldSkipLightmapRender runs onLightmapRender before hashing both fields.
+        check(Mc264DetachedCamera.setLightmapNightVision(5, 0.7f, 0x00336699), "nv slot 5 for dedup");
+        lms.needsUpdate = false;
+        lms.nightVisionEffectIntensity = 0.0f;
+        lms.nightVisionColor = vanillaCol;
+        boolean _skip = RenderpearlFrameAccel.shouldSkipLightmapRender(null, lms);
+        check(lms.nightVisionEffectIntensity == 0.7f && lms.nightVisionColor != vanillaCol,
+            "shouldSkipLightmapRender applies onLightmapRender first (skip=" + _skip + ")");
+        ops.reset(null, null);
+        check(!Mc264DetachedCamera.isLightmapNightVisionActive(), "nv cleared on CameraOps.reset");
     }
 
     private static void testIssue981WindowFocusResolution() throws Exception {

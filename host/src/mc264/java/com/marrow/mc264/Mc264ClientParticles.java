@@ -334,6 +334,7 @@ public final class Mc264ClientParticles {
         Mc264CameraOps.resetHurtTilt();
         Mc264CameraOps.resetFireOverlay();
         Mc264CameraOps.resetViewBobbing();
+        Mc264DetachedCamera.resetLightmapNightVision();
         Mc264EntityGlow.resetEntityHitboxes();
         Mc264EntityGlow.resetOwnNameTag();
         Mc264EntityGlow.resetNameTagStyle();
@@ -370,6 +371,7 @@ public final class Mc264ClientParticles {
         Mc264CameraOps.clearHurtTiltSlot(slot);
         Mc264CameraOps.clearFireOverlaySlot(slot);
         Mc264CameraOps.clearViewBobbingSlot(slot);
+        Mc264DetachedCamera.clearLightmapNightVisionSlot(slot);
         Mc264TooltipBridge.OffsetState.clearSlot(slot);
         Mc264TooltipBridge.MaxWidthState.clearSlot(slot);
         Mc264TooltipBridge.PositionState.clearSlot(slot);
@@ -1441,6 +1443,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_HURT_TILT -> Mc264CameraOps.syncSetHurtTilt(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_FIRE_OVERLAY -> Mc264CameraOps.syncSetFireOverlay(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_VIEW_BOBBING -> Mc264CameraOps.syncSetViewBobbing(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_SET_LIGHTMAP_NIGHT_VISION -> Mc264DetachedCamera.syncSetLightmapNightVision(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_HITBOXES -> Mc264EntityGlow.syncEntityHitboxes(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_OFFSET -> Mc264TooltipBridge.OffsetState.syncSet(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_TOOLTIP_SET_MAX_WIDTH -> Mc264TooltipBridge.MaxWidthState.syncSet(mc, in, inLen, out, outCap);

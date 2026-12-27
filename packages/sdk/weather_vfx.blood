@@ -1711,3 +1711,155 @@ pub fn sim_clear_name_tag_style(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.client_vfx.name_tag_style = (NAME_TAG_BG_INHERIT, 0u32)
     })
 }
+
+/// Exact wire size of `OP_GPU_SET_LIGHTMAP_NIGHT_VISION` (`intensity: f32, rgb: u32`, LE).
+pub const LIGHTMAP_NIGHT_VISION_REQ_WIRE_BYTES: u64 = 8u64
+/// Sentinel `intensity` for `Gpu.set_lightmap_night_vision` clearing the calling slot (any finite `< 0.0` clears).
+pub const LIGHTMAP_NIGHT_VISION_INHERIT: f32 = -1.0f32
+/// Maximum allowed `Gpu.set_lightmap_night_vision` intensity (`1.0`).
+pub const LIGHTMAP_NIGHT_VISION_MAX: f32 = 1.0f32
+/// Bitmask of valid `0x00RRGGBB` color bits for `Gpu.set_lightmap_night_vision` (`0` keeps vanilla's color).
+pub const LIGHTMAP_NIGHT_VISION_RGB_MASK: u32 = 0x00FF_FFFFu32
+
+/// Simulated per-mod-slot `Gpu.set_lightmap_night_vision` override stored on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimLightmapNightVision {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Minimum night-vision lightmap intensity (`0.0..=1.0`).
+    pub intensity: f32
+    /// `0x00RRGGBB` tint color (`0` keeps Minecraft's own night-vision color).
+    pub rgb: u32
+}
+
+/// Returns `true` when `intensity` is finite and `<= 1.0` (any finite `< 0.0` clears, matching
+/// `lightmap_brightness_valid`) and `rgb` fits in `0x00RRGGBB`.
+@budget(max_heap_allocs: 0)
+pub fn lightmap_night_vision_args_valid(intensity: f32, rgb: u32) -> bool {
+    std.f32.is_finite(intensity)
+        && intensity <= LIGHTMAP_NIGHT_VISION_MAX
+        && (rgb & (~LIGHTMAP_NIGHT_VISION_RGB_MASK)) == 0u32
+}
+
+/// Returns `true` when a valid `intensity` clears the calling mod slot (`intensity < 0.0`).
+@budget(max_heap_allocs: 0)
+pub fn lightmap_night_vision_is_clear(intensity: f32) -> bool {
+    intensity < 0.0f32
+}
+
+/// Encodes an 8-byte little-endian `OP_GPU_SET_LIGHTMAP_NIGHT_VISION` request into `dst`.
+/// Normalizes `-0.0` to `+0.0` and any finite `< 0.0` to `-1.0`. Returns `false` when `dst` is too
+/// short or arguments are invalid.
+@budget(max_heap_allocs: 0)
+pub fn encode_lightmap_night_vision_req(mut dst: [u8], intensity: f32, rgb: u32) -> bool {
+    if dst.len() < LIGHTMAP_NIGHT_VISION_REQ_WIRE_BYTES || !lightmap_night_vision_args_valid(intensity, rgb) {
+        return false
+    }
+    let v: f32 = if intensity < 0.0f32 {
+        LIGHTMAP_NIGHT_VISION_INHERIT
+    } else if intensity == 0.0f32 {
+        0.0f32
+    } else {
+        intensity
+    }
+    wire.put_u32_le(mut dst, 0u64, v.to_bits())
+    wire.put_u32_le(mut dst, 4u64, rgb)
+    true
+}
+
+/// Decodes and validates an exact 8-byte little-endian `OP_GPU_SET_LIGHTMAP_NIGHT_VISION` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_lightmap_night_vision_req(src: [u8]) -> Option<(f32, u32)> {
+    if src.len() != LIGHTMAP_NIGHT_VISION_REQ_WIRE_BYTES {
+        return .None
+    }
+    let v0: f32 = std.f32.from_bits(wire.get_u32_le(src, 0u64))
+    let rgb: u32 = wire.get_u32_le(src, 4u64)
+    if !lightmap_night_vision_args_valid(v0, rgb) {
+        return .None
+    }
+    let v: f32 = if v0 < 0.0f32 {
+        LIGHTMAP_NIGHT_VISION_INHERIT
+    } else if v0 == 0.0f32 {
+        0.0f32
+    } else {
+        v0
+    }
+    .Some((v, rgb))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_lightmap_night_vision_locked(mut st: SimState) {
+    let n: u64 = st.client_vfx.lightmap_night_vision_entries.len()
+    if n == 0u64 {
+        st.client_vfx.lightmap_night_vision = (LIGHTMAP_NIGHT_VISION_INHERIT, 0u32)
+        return
+    }
+    let best: SimLightmapNightVision = st.client_vfx.lightmap_night_vision_entries[0u64]
+    let i: u64 = 1u64
+    while i < n {
+        let e: SimLightmapNightVision = st.client_vfx.lightmap_night_vision_entries[i]
+        if e.intensity > best.intensity || (e.intensity == best.intensity && e.slot > best.slot) {
+            best = e
+        }
+        i += 1u64
+    }
+    st.client_vfx.lightmap_night_vision = (best.intensity, best.rgb)
+}
+
+/// Applies `Gpu.set_lightmap_night_vision(intensity, rgb)` for `slot` on a locked `SimState`.
+/// Highest `intensity` wins; ties break by highest slot index.
+pub fn sim_set_lightmap_night_vision_locked(mut st: SimState, slot: u32, intensity: f32, rgb: u32) -> bool {
+    if slot >= abi_vtable.BMOD_MAX_MOD_SLOTS || !lightmap_night_vision_args_valid(intensity, rgb) {
+        return false
+    }
+    let clear: bool = lightmap_night_vision_is_clear(intensity)
+    let v: f32 = if intensity == 0.0f32 { 0.0f32 } else { intensity }
+    let i: u64 = 0u64
+    while i < st.client_vfx.lightmap_night_vision_entries.len() {
+        if st.client_vfx.lightmap_night_vision_entries[i].slot == slot {
+            if clear {
+                let _rm: SimLightmapNightVision = st.client_vfx.lightmap_night_vision_entries.swap_remove(i) ?? SimLightmapNightVision { slot: 0u32, intensity: 0.0f32, rgb: 0u32 }
+            } else {
+                st.client_vfx.lightmap_night_vision_entries[i] = SimLightmapNightVision { slot: slot, intensity: v, rgb: rgb }
+            }
+            sim_recompute_lightmap_night_vision_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    if !clear {
+        st.client_vfx.lightmap_night_vision_entries.push(SimLightmapNightVision { slot: slot, intensity: v, rgb: rgb })
+        sim_recompute_lightmap_night_vision_locked(mut st)
+    }
+    true
+}
+
+/// Removes one mod slot's simulated lightmap night-vision override.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_lightmap_night_vision_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_vfx.lightmap_night_vision_entries.len() {
+        if st.client_vfx.lightmap_night_vision_entries[i].slot == slot {
+            let _rm: SimLightmapNightVision = st.client_vfx.lightmap_night_vision_entries.swap_remove(i) ?? SimLightmapNightVision { slot: 0u32, intensity: 0.0f32, rgb: 0u32 }
+            sim_recompute_lightmap_night_vision_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the winning `(intensity, rgb)` lightmap night-vision override in `SimHost` (`(-1.0, 0)` when idle).
+pub fn sim_lightmap_night_vision(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> (f32, u32) {
+    std.sync.Shared.with_mutex<SimState, (f32, u32)>(s, |mut st: SimState| -> (f32, u32) {
+        st.client_vfx.lightmap_night_vision
+    })
+}
+
+/// Clears all simulated lightmap night-vision overrides in `SimHost`.
+pub fn sim_clear_lightmap_night_vision(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_vfx.lightmap_night_vision_entries.clear()
+        st.client_vfx.lightmap_night_vision = (LIGHTMAP_NIGHT_VISION_INHERIT, 0u32)
+    })
+}

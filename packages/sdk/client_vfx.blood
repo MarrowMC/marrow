@@ -1018,6 +1018,10 @@ pub struct SimClientVfxState {
     pub name_tag_style_entries: Vec<SimNameTagStyle>
     /// Combined `(background_alpha, flags)` name-tag style (`-1.0` inherits).
     pub name_tag_style: (f32, u32)
+    /// Active per-slot `Gpu.set_lightmap_night_vision` overrides.
+    pub lightmap_night_vision_entries: Vec<SimLightmapNightVision>
+    /// Winning `(intensity, rgb)` lightmap night-vision override (`(-1.0, 0)` when idle).
+    pub lightmap_night_vision: (f32, u32)
     /// Whether simulated F3+B entity hitboxes are currently enabled (`sim_set_entity_hitboxes_shown`).
     pub entity_hitboxes_shown: bool
     /// Mod slots currently requesting `Gpu.entity_hitboxes(true)` replacement.
@@ -1083,6 +1087,8 @@ pub fn sim_client_vfx_state_new() -> SimClientVfxState {
         own_name_tag_slots: Vec.new<u32>(),
         name_tag_style_entries: Vec.new<SimNameTagStyle>(),
         name_tag_style: (NAME_TAG_BG_INHERIT, 0u32),
+        lightmap_night_vision_entries: Vec.new<SimLightmapNightVision>(),
+        lightmap_night_vision: (LIGHTMAP_NIGHT_VISION_INHERIT, 0u32),
         entity_hitboxes_shown: false,
         entity_hitboxes_replace_slots: Vec.new<u32>(),
         entity_hitboxes_replaced: false,

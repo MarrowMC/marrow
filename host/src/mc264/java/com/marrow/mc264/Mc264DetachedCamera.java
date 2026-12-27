@@ -271,6 +271,7 @@ public final class Mc264DetachedCamera {
         liveRoll = 0.0f;
         inputCapFlags = 0;
         lightmapBrightness = LodBridgeCodec.LIGHTMAP_BRIGHTNESS_INHERIT;
+        resetLightmapNightVision();
         pendingLookYaw = 0.0f;
         pendingLookPitch = 0.0f;
         handLightSaved = false;
@@ -717,6 +718,9 @@ public final class Mc264DetachedCamera {
         if (ov >= 0.0f) {
             state.brightness = ov;
         }
+        if (nightVisionActive || lastAppliedNightVisionActive) {
+            applyNightVisionToLightmap(state);
+        }
     }
 
     /** Redirects {@code LocalPlayer.turn(double, double)} inside {@code MouseHandler.turnPlayer(double)}. */
@@ -883,5 +887,165 @@ public final class Mc264DetachedCamera {
             return BlockHitResult.miss(loc, dir, BlockPos.containing(loc));
         }
         return hit;
+    }
+
+    // ---- Per-mod-slot lightmap night vision (Gpu.set_lightmap_night_vision) ----
+
+    private record NightVisionEntry(float intensity, int rgb) {}
+
+    private static final Object NIGHT_VISION_LOCK = new Object();
+    private static final java.util.HashMap<Integer, NightVisionEntry> NIGHT_VISION_BY_SLOT =
+        new java.util.HashMap<>();
+    private static volatile boolean nightVisionActive;
+    private static volatile float nightVisionIntensity =
+        com.marrow.hostcore.ClientVfxCodec.LIGHTMAP_NIGHT_VISION_INHERIT;
+    private static volatile int nightVisionRgb;
+    private static volatile org.joml.Vector3fc nightVisionColorVec;
+    // Render-thread-only tracking so changes (including clear) force state.needsUpdate = true once.
+    private static boolean lastAppliedNightVisionActive;
+    private static int lastAppliedNvIntensityBits =
+        Float.floatToRawIntBits(com.marrow.hostcore.ClientVfxCodec.LIGHTMAP_NIGHT_VISION_INHERIT);
+    private static int lastAppliedNvRgb;
+
+    /** Returns {@code true} when at least one active mod slot sets a lightmap night-vision override. */
+    static boolean isLightmapNightVisionActive() {
+        return nightVisionActive;
+    }
+
+    /** Returns the winning lightmap night-vision intensity, or {@code -1.0f} when idle. */
+    static float activeLightmapNightVisionIntensity() {
+        return nightVisionActive
+            ? nightVisionIntensity
+            : com.marrow.hostcore.ClientVfxCodec.LIGHTMAP_NIGHT_VISION_INHERIT;
+    }
+
+    /** Returns the winning {@code 0x00RRGGBB} night-vision tint ({@code 0} keeps vanilla's color). */
+    static int activeLightmapNightVisionRgb() {
+        return nightVisionActive ? nightVisionRgb : 0;
+    }
+
+    private static void applyNightVisionToLightmap(LightmapRenderState state) {
+        boolean active = nightVisionActive;
+        float nvInt = active
+            ? nightVisionIntensity
+            : com.marrow.hostcore.ClientVfxCodec.LIGHTMAP_NIGHT_VISION_INHERIT;
+        int nvRgb = active ? nightVisionRgb : 0;
+        org.joml.Vector3fc nvCol = active ? nightVisionColorVec : null;
+        int intBits = Float.floatToRawIntBits(nvInt);
+        if (active != lastAppliedNightVisionActive
+            || intBits != lastAppliedNvIntensityBits
+            || nvRgb != lastAppliedNvRgb) {
+            lastAppliedNightVisionActive = active;
+            lastAppliedNvIntensityBits = intBits;
+            lastAppliedNvRgb = nvRgb;
+            state.needsUpdate = true;
+        }
+        if (active && nvInt > state.nightVisionEffectIntensity) {
+            state.nightVisionEffectIntensity = nvInt;
+            if (nvCol != null) {
+                state.nightVisionColor = nvCol;
+            }
+        }
+    }
+
+    /** Handles {@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_SET_LIGHTMAP_NIGHT_VISION} (12-byte LE request, 1-byte bool reply; {@code .Init}-safe). */
+    static int syncSetLightmapNightVision(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        int reqLen = com.marrow.hostcore.ClientVfxCodec.SET_LIGHTMAP_NIGHT_VISION_SYNC_BYTES;
+        if (in == null || inLen != reqLen || in.length < reqLen
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (mc != null && !mc.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int slot = com.marrow.hostcore.PlayerOpsCodec.le32(in, 0);
+        float intensity = Float.intBitsToFloat(com.marrow.hostcore.PlayerOpsCodec.le32(in, 4));
+        int rgb = com.marrow.hostcore.PlayerOpsCodec.le32(in, 8);
+        out[0] = (byte) (setLightmapNightVision(slot, intensity, rgb) ? 1 : 0);
+        return 1;
+    }
+
+    static boolean setLightmapNightVision(int slot, float intensity, int rgb) {
+        if (slot < 0 || slot >= com.marrow.hostcore.ClientVfxCodec.HURT_TILT_MAX_MOD_SLOTS
+            || !com.marrow.hostcore.ClientVfxCodec.isValidLightmapNightVision(intensity, rgb)) {
+            return false;
+        }
+        Integer key = Integer.valueOf(slot);
+        if (intensity < 0.0f) {
+            if (!nightVisionActive) {
+                return true;
+            }
+            synchronized (NIGHT_VISION_LOCK) {
+                if (NIGHT_VISION_BY_SLOT.remove(key) != null) {
+                    recomputeNightVisionLocked();
+                }
+            }
+            return true;
+        }
+        float norm = intensity == 0.0f ? 0.0f : intensity;
+        synchronized (NIGHT_VISION_LOCK) {
+            NIGHT_VISION_BY_SLOT.put(key, new NightVisionEntry(norm, rgb));
+            recomputeNightVisionLocked();
+        }
+        return true;
+    }
+
+    static void clearLightmapNightVisionSlot(int slot) {
+        if (!nightVisionActive || slot < 0
+            || slot >= com.marrow.hostcore.ClientVfxCodec.HURT_TILT_MAX_MOD_SLOTS) {
+            return;
+        }
+        synchronized (NIGHT_VISION_LOCK) {
+            if (NIGHT_VISION_BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                recomputeNightVisionLocked();
+            }
+        }
+    }
+
+    /** Clears all lightmap night-vision overrides (level change, pack swap, disconnect, client close, uninstall). */
+    static void resetLightmapNightVision() {
+        if (!nightVisionActive) {
+            return;
+        }
+        synchronized (NIGHT_VISION_LOCK) {
+            NIGHT_VISION_BY_SLOT.clear();
+            nightVisionIntensity = com.marrow.hostcore.ClientVfxCodec.LIGHTMAP_NIGHT_VISION_INHERIT;
+            nightVisionRgb = 0;
+            nightVisionColorVec = null;
+            nightVisionActive = false;
+        }
+    }
+
+    private static void recomputeNightVisionLocked() {
+        if (NIGHT_VISION_BY_SLOT.isEmpty()) {
+            nightVisionIntensity = com.marrow.hostcore.ClientVfxCodec.LIGHTMAP_NIGHT_VISION_INHERIT;
+            nightVisionRgb = 0;
+            nightVisionColorVec = null;
+            nightVisionActive = false;
+            return;
+        }
+        int bestSlot = -1;
+        float bestInt = -1.0f;
+        int bestRgb = 0;
+        for (var entry : NIGHT_VISION_BY_SLOT.entrySet()) {
+            int s = entry.getKey().intValue();
+            NightVisionEntry v = entry.getValue();
+            if (bestSlot < 0 || v.intensity() > bestInt || (v.intensity() == bestInt && s > bestSlot)) {
+                bestSlot = s;
+                bestInt = v.intensity();
+                bestRgb = v.rgb();
+            }
+        }
+        org.joml.Vector3fc col = bestRgb == 0
+            ? null
+            : new org.joml.Vector3f(
+                ((bestRgb >>> 16) & 0xFF) / 255.0f,
+                ((bestRgb >>> 8) & 0xFF) / 255.0f,
+                (bestRgb & 0xFF) / 255.0f);
+        nightVisionIntensity = bestInt;
+        nightVisionRgb = bestRgb;
+        nightVisionColorVec = col;
+        nightVisionActive = true;
     }
 }

@@ -1662,6 +1662,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_VIEW_BOBBING
         || op == SYNC_OP_SET_OWN_NAME_TAG
         || op == SYNC_OP_SET_NAME_TAG_STYLE
+        || op == SYNC_OP_SET_LIGHTMAP_NIGHT_VISION
         || op == SYNC_OP_ENTITY_HITBOXES
         || op == SYNC_OP_TOOLTIP_SET_OFFSET
         || op == SYNC_OP_TOOLTIP_SET_MAX_WIDTH

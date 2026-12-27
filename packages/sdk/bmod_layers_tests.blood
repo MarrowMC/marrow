@@ -511,6 +511,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x0674u32 => {
+            if decode_lightmap_night_vision_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x0673u32 => {
             if decode_name_tag_style_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -3369,6 +3375,7 @@ test "bmod_layers_reject_ungranted_and_unbound_without_calling_trampoline" {
                         assert !Gpu.set_view_bobbing(0.0f32, 1.0f32, 0.5f32)
                         assert !Gpu.set_own_name_tag(true)
                         assert !Gpu.set_name_tag_style(0.5f32, NAME_TAG_SHADOW)
+                        assert !Gpu.set_lightmap_night_vision(0.5f32, 0x009F_B5EAu32)
                         assert !Gpu.entity_hitboxes(true)
                         assert !Gpu.player_arm_draw(true, [0.0f32, 0.0f32, -0.5f32], [0.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 1.0f32])
                         assert !Gpu.tex_destroy(1u32)
@@ -13768,6 +13775,32 @@ test "issue_1751_bmod_anvil_adjust_wear_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.anvil_adjust_wear(0.0f32, 0i32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1777_bmod_set_lightmap_night_vision_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx) } {
+            assert Gpu.set_lightmap_night_vision(0.5f32, 0x009F_B5EAu32)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_SET_LIGHTMAP_NIGHT_VISION)
+            assert decode_lightmap_night_vision_req(mock_last_req(s).view_of()) == .Some((0.5f32, 0x009F_B5EAu32))
+            assert Gpu.set_lightmap_night_vision(-0.5f32, 0u32)
+            assert decode_lightmap_night_vision_req(mock_last_req(s).view_of()) == .Some((LIGHTMAP_NIGHT_VISION_INHERIT, 0u32))
+            let before: u64 = mock_call_count(s)
+            assert !Gpu.set_lightmap_night_vision(1.01f32, 0u32)
+            assert !Gpu.set_lightmap_night_vision(std.f32.from_bits(0x7FC0_0000u32), 0u32)
+            assert !Gpu.set_lightmap_night_vision(0.5f32, 0x0100_0000u32)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
+            assert !Gpu.set_lightmap_night_vision(0.5f32, 0x009F_B5EAu32)
         }
         assert mock_call_count(s) == before_no
     }

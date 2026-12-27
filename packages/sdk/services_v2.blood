@@ -4225,6 +4225,22 @@ pub shareable service Gpu {
     /// Rejects `NaN`, infinities, and values `> 16.0`. Composed by max across active mod slots and
     /// auto-reset on disable, reload, unload, quarantine, disconnect, level change, and shutdown.
     fn set_lightmap_brightness(brightness: f32) -> bool
+    /// Raises the client lightmap's night-vision intensity to at least `intensity` (`0.0..=1.0`,
+    /// `-0.0` normalized to `+0.0`) with optional `0x00RRGGBB` tint `rgb` (`0` keeps Minecraft's
+    /// own night-vision color), or clears the calling slot when `intensity` is any finite value
+    /// `< 0.0` (e.g. `LIGHTMAP_NIGHT_VISION_INHERIT = -1.0`, matching `set_lightmap_brightness`).
+    ///
+    /// Rejects `NaN`, infinities, `intensity > 1.0`, and `(rgb & 0xFF00_0000) != 0` with `false`
+    /// without changing the slot's prior entry. Across multiple active mod slots, the highest
+    /// `intensity` wins (ties break by highest slot index). In `Lightmap.render`, the override and
+    /// its tint apply only when `intensity > state.nightVisionEffectIntensity`, so an equal or
+    /// stronger real Night Vision effect keeps its own look.
+    ///
+    /// Cleared on mod disable, reload, unload, quarantine, pack swap, level change, disconnect,
+    /// client close, and shutdown (matching `set_lightmap_brightness`). Client-only and
+    /// `.Init`-safe (requires `.Render`; denied with `SVC_ERR_DENIED` on server hooks and dedicated
+    /// servers).
+    fn set_lightmap_night_vision(intensity: f32, rgb: u32) -> bool
     /// Sets the calling mod's vanilla weather suppression bitmask (`WEATHER_SUPPRESS_*`; `0` clears).
     /// Independently suppresses rain columns, snow columns, `tickWeatherEffects` splash/smoke particles,
     /// and `WEATHER_RAIN` / `WEATHER_RAIN_ABOVE` sounds. OR-composed per mod slot and auto-reset on
