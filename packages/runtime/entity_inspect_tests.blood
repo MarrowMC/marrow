@@ -4896,3 +4896,52 @@ test "issue_1715_entity_leash_holder_runtime_dispatch" {
         assert marrow.decode_entity_leash_holder(rbuf) == ai.ENTITY_NULL
     }
 }
+
+test "issue_1733_local_player_entity_dispatch_readonly_and_server_denial" {
+    assert SYNC_OP_LOCAL_PLAYER_ENTITY == 554u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_LOCAL_PLAYER_ENTITY)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_LOCAL_PLAYER_ENTITY)
+
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let lp: ai.EntityId = marrow.player_entity(55u32)
+        let b: HostBridge = HostBridge.new()
+        b.sim.ei.local_player_entity = lp
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let op: u32 = marrow.OP_WR_LOCAL_PLAYER_ENTITY
+        let wr: u64 = abi_vtable.SVC_BIT_WORLD_READ
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let rbuf: [u8; 8] = [0u8; 8]
+
+        // Cap gate and framing.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, fl, 0u64, 1u32, op, 0u64, 0u32, p_out, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, wr, fl, 0u64, 1u32, op, p_in, 1u32, p_out, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, wr, fl, 0u64, 1u32, op, 0u64, 0u32, p_out, 7u32, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        // Client hook succeeds.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, wr, fl, 0u64, 1u32, op, 0u64, 0u32, p_out, 8u32, 0u64, bh) == 8i32
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        assert marrow.decode_local_player_entity(rbuf) == lp
+
+        // Server hook denied; dedicated server denied.
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, wr, fl, 0u64, 1u32, op, 0u64, 0u32, p_out, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.is_server_hook = false
+            bx.host_flags = wire.HOST_FLAG_SERVER
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, wr, fl, 0u64, 1u32, op, 0u64, 0u32, p_out, 8u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

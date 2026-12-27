@@ -9581,6 +9581,14 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_LEASH_HOLDER_RESP_WIRE_BYTES { return ai.ENTITY_NULL }
         decode_entity_leash_holder(resp)
     }
+    fn local_player_entity() -> ai.EntityId {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return ai.ENTITY_NULL }
+        let req: [u8; 0] = []
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_LOCAL_PLAYER_ENTITY, req, mut resp) else { return ai.ENTITY_NULL }
+        if n < LOCAL_PLAYER_ENTITY_RESP_WIRE_BYTES { return ai.ENTITY_NULL }
+        decode_local_player_entity(resp)
+    }
     fn entity_parts(entity: ai.EntityId, mut out: [f64]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return 0u32 }
         let want: u64 = out.len() / ENTITY_PART_FLOATS

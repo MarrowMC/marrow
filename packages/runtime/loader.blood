@@ -8104,6 +8104,7 @@ priv fn svc_dispatch_world_read(
         || op == marrow.OP_WR_ENTITY_RIDING_POSITION
         || op == marrow.OP_WR_ENTITY_PARTS
         || op == marrow.OP_WR_ENTITY_LEASH_HOLDER
+        || op == marrow.OP_WR_LOCAL_PLAYER_ENTITY
         || op == marrow.OP_WR_ENTITY_OWNER
         || op == marrow.OP_WR_ENTITY_PLACEMENT
         || op == marrow.OP_WR_ARROW_COLOR

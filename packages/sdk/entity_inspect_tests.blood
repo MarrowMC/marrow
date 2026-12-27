@@ -3060,3 +3060,49 @@ test "issue_1715_entity_leash_holder_sim_host_and_codec" {
         assert st.ei.leash_holders.lookup(cow.bits) is .None
     })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1733_local_player_entity_zero_alloc(st: SimState, raw: [u8]) -> (ai.EntityId, ai.EntityId) {
+    (sim_local_player_entity_locked(st), decode_local_player_entity(raw))
+}
+
+test "issue_1733_local_player_entity_sim_host_and_codec" {
+    assert OP_WR_LOCAL_PLAYER_ENTITY == 0x07E2u32
+    assert LOCAL_PLAYER_ENTITY_REQ_WIRE_BYTES == 0u64
+    assert LOCAL_PLAYER_ENTITY_RESP_WIRE_BYTES == 8u64
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let lp: ai.EntityId = player_entity(42u32)
+    let gen0: ai.EntityId = ai.EntityId { bits: 42u64 }
+    let buf: [u8; 8] = [0u8; 8]
+    assert decode_local_player_entity(buf) == ai.ENTITY_NULL
+    assert decode_local_player_entity(buf[0u64..7u64]) == ai.ENTITY_NULL
+    wire.put_u64_le(mut buf, 0u64, gen0.bits)
+    assert decode_local_player_entity(buf) == ai.ENTITY_NULL
+    wire.put_u64_le(mut buf, 0u64, lp.bits)
+    assert decode_local_player_entity(buf) == lp
+
+    provide { SimHost(s) } {
+        assert WorldRead.local_player_entity() == ai.ENTITY_NULL
+    }
+    sim_set_local_player_entity(s, lp)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert i1733_local_player_entity_zero_alloc(st, buf) == (lp, lp)
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.local_player_entity() == lp
+    }
+    sim_set_local_player_entity(s, gen0)
+    provide { SimHost(s) } {
+        assert WorldRead.local_player_entity() == ai.ENTITY_NULL
+    }
+    // Missing WORLD_READ cap -> ENTITY_NULL.
+    sim_set_local_player_entity(s, lp)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_READ)
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.local_player_entity() == ai.ENTITY_NULL
+    }
+}

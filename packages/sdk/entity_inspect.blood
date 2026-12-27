@@ -1282,6 +1282,8 @@ pub struct SimEntityInspectState {
     pub owners: Map<u64, ai.EntityId>
     /// Simulated leash-holder entity IDs (`WorldRead.entity_leash_holder`) keyed by `EntityId.bits`.
     pub leash_holders: Map<u64, ai.EntityId>
+    /// Simulated local player entity handle (`WorldRead.local_player_entity`).
+    pub local_player_entity: ai.EntityId
     /// Simulated current-tick `EntityPlacement` overrides (`WorldRead.entity_placement`) keyed by `EntityId.bits`.
     pub placements: Map<u64, EntityPlacement>
     /// Simulated previous-tick `EntityPlacement` overrides used to interpolate `WorldRead.entity_placement`.
@@ -1364,6 +1366,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         parts: Map.new<u64, SimEntityParts>(),
         owners: Map.new<u64, ai.EntityId>(),
         leash_holders: Map.new<u64, ai.EntityId>(),
+        local_player_entity: ai.ENTITY_NULL,
         placements: Map.new<u64, EntityPlacement>(),
         prev_placements: Map.new<u64, EntityPlacement>(),
         block_states: Map.new<u64, u32>(),
@@ -4398,5 +4401,38 @@ pub fn sim_set_entity_leash_holder(
         } else {
             st.ei.leash_holders.insert(resolved.bits, holder)
         }
+    })
+}
+
+/// Wire byte length of an `OP_WR_LOCAL_PLAYER_ENTITY` request (empty, `0` bytes).
+pub const LOCAL_PLAYER_ENTITY_REQ_WIRE_BYTES: u64 = 0u64
+/// Wire byte length of an `OP_WR_LOCAL_PLAYER_ENTITY` response (`entity: u64` LE; `0` = `ai.ENTITY_NULL`).
+pub const LOCAL_PLAYER_ENTITY_RESP_WIRE_BYTES: u64 = 8u64
+
+/// Decodes an 8-byte `OP_WR_LOCAL_PLAYER_ENTITY` response (`entity: u64` LE), returning
+/// `ai.ENTITY_NULL` when truncated, zero, or generation-0.
+@budget(max_heap_allocs: 0)
+pub fn decode_local_player_entity(raw: [u8]) -> ai.EntityId {
+    decode_entity_leash_holder(raw)
+}
+
+/// Reads the simulated local player entity (`WorldRead.local_player_entity`) from a locked
+/// `SimState`. Returns `ai.ENTITY_NULL` when unset or null.
+@budget(max_heap_allocs: 0)
+pub fn sim_local_player_entity_locked(st: SimState) -> ai.EntityId {
+    let id: ai.EntityId = st.ei.local_player_entity
+    if ai.EntityId.is_null(id) { ai.ENTITY_NULL } else { id }
+}
+
+/// Sets or clears the simulated local player entity (`WorldRead.local_player_entity`) on `SimHost`.
+/// Pass `ai.ENTITY_NULL` (or any null/generation-0 ID) to simulate being outside a world.
+/// Use `player_entity(pid)` (non-zero `pid`) to match the live host's generation-1 encoding.
+pub fn sim_set_local_player_entity(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+) {
+    let clean: ai.EntityId = if ai.EntityId.is_null(entity) { ai.ENTITY_NULL } else { entity }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.ei.local_player_entity = clean
     })
 }

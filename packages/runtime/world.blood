@@ -7173,6 +7173,11 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         rtw_entity_leash_holder(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity)
     }
+    fn local_player_entity() -> ai.EntityId {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        rtw_local_player_entity(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64])
+    }
     fn entity_parts(entity: ai.EntityId, mut out: [f64]) -> u32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

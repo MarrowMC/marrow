@@ -3051,7 +3051,8 @@ public final class HostCoreRuntime {
         }
         if (dedicatedServer && (DebugScreenCodec.isDebugSyncOp(op) || ClientMediaCodec.isClientSyncOp(op)
             || ClientVfxCodec.isClientSyncOp(op)
-            || op == CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_USE_STATE)) {
+            || op == CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_USE_STATE
+            || op == CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY)) {
             return -1;
         }
         if (op == DebugScreenCodec.SYNC_OP_CLIENT_OPTION_INT_SET) {

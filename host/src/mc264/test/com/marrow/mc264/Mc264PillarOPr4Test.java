@@ -472,6 +472,22 @@ public final class Mc264PillarOPr4Test {
         checkEq(0L, PlayerOpsCodec.le64(lhOut, 0), "i1715: id 0 -> 0");
         checkEq(8, Mc264EntityInspect.encodeEntityLeashHolderId(77, lhOut), "i1715: id 77 len");
         checkEq(Mc264Adapter.liveEntityId(77), PlayerOpsCodec.le64(lhOut, 0), "i1715: id 77 packed");
+
+        // #1733: SYNC_OP_LOCAL_PLAYER_ENTITY (554), client-only read-only: 0 B -> 8 B (0 = ENTITY_NULL).
+        checkEq(554, CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY, "i1733: op");
+        checkEq(0, CombatEntityCodec.LOCAL_PLAYER_ENTITY_REQ_BYTES, "i1733: req bytes");
+        checkEq(8, CombatEntityCodec.LOCAL_PLAYER_ENTITY_RESP_BYTES, "i1733: resp bytes");
+        byte[] lpOut = new byte[8];
+        checkEq(-1, Mc264EntityTraitsClient.syncLocalPlayerEntity(null, 1, lpOut, 8), "i1733: non-empty in");
+        checkEq(-1, Mc264EntityTraitsClient.syncLocalPlayerEntity(null, 0, null, 8), "i1733: null out");
+        checkEq(-1, Mc264EntityTraitsClient.syncLocalPlayerEntity(null, 0, lpOut, 7), "i1733: short out");
+        PlayerOpsCodec.putLe64(lpOut, 0, 999L);
+        checkEq(8, Mc264EntityTraitsClient.syncLocalPlayerEntity(null, 0, lpOut, 8), "i1733: null mc len");
+        checkEq(0L, PlayerOpsCodec.le64(lpOut, 0), "i1733: null mc -> 0");
+        checkEq(8, Mc264EntityTraitsClient.encodeLocalPlayerEntityId(0, lpOut), "i1733: id 0 len");
+        checkEq(0L, PlayerOpsCodec.le64(lpOut, 0), "i1733: id 0 -> 0");
+        checkEq(8, Mc264EntityTraitsClient.encodeLocalPlayerEntityId(321, lpOut), "i1733: id 321 len");
+        checkEq(Mc264Adapter.liveEntityId(321), PlayerOpsCodec.le64(lpOut, 0), "i1733: id 321 packed");
         checkEq(1, mhOut[0], "mh 26.0 present");
         checkEq(Float.floatToRawIntBits(26.0f), PlayerOpsCodec.le32(mhOut, 1), "mh 26.0 bits");
         checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0x00FF_FFFF, acOut), "encodeArrowColorRaw white len");

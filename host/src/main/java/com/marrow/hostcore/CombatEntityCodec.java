@@ -125,6 +125,12 @@ public final class CombatEntityCodec {
     public static final int ENTITY_LEASH_HOLDER_REQ_BYTES = 8;
     /** Exact response byte length for {@link #SYNC_OP_ENTITY_LEASH_HOLDER} ({@code holder: u64} LE; {@code 0} = null). */
     public static final int ENTITY_LEASH_HOLDER_RESP_BYTES = 8;
+    /** Client-only: read the local player's live {@code EntityId} ({@code WorldRead.local_player_entity}, read-only). */
+    public static final int SYNC_OP_LOCAL_PLAYER_ENTITY = 554;
+    /** Exact request byte length for {@link #SYNC_OP_LOCAL_PLAYER_ENTITY} (empty, 0 B). */
+    public static final int LOCAL_PLAYER_ENTITY_REQ_BYTES = 0;
+    /** Exact response byte length for {@link #SYNC_OP_LOCAL_PLAYER_ENTITY} ({@code entity: u64} LE; {@code 0} = null). */
+    public static final int LOCAL_PLAYER_ENTITY_RESP_BYTES = 8;
     /** Vanilla {@code Arrow.NO_EFFECT_COLOR} sentinel returned by {@code Arrow.getColor()} when no potion is set. */
     public static final int ARROW_NO_EFFECT_COLOR = -1;
 

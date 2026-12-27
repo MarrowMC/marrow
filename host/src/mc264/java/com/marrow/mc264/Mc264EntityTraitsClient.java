@@ -119,6 +119,50 @@ public final class Mc264EntityTraitsClient {
     }
 
     /**
+     * Client-only handler for {@code CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY}
+     * ({@code 0 B -> 8 B entity:u64} LE; {@code 0} when unavailable).
+     */
+    static int syncLocalPlayerEntity(int inLen, byte[] out, int outCap) {
+        return syncLocalPlayerEntity(net.minecraft.client.Minecraft.getInstance(), inLen, out, outCap);
+    }
+
+    /**
+     * Package-private overload taking an explicit {@code Minecraft} instance for unit tests.
+     * Returns {@code -1} on malformed/undersized buffers, or {@code 8} with {@code 0L} when
+     * {@code mc == null}, off the client thread, outside a world ({@code mc.level == null ||
+     * mc.player == null}), removed, or before {@code Entity.getId()} is assigned (26.4.1 throws
+     * {@link IllegalStateException}). Otherwise writes {@link Mc264Adapter#liveEntityId(int)}.
+     */
+    static int syncLocalPlayerEntity(net.minecraft.client.Minecraft mc, int inLen, byte[] out, int outCap) {
+        final int respLen = com.marrow.hostcore.CombatEntityCodec.LOCAL_PLAYER_ENTITY_RESP_BYTES;
+        if (inLen != com.marrow.hostcore.CombatEntityCodec.LOCAL_PLAYER_ENTITY_REQ_BYTES
+            || out == null || outCap < respLen || out.length < respLen) {
+            return -1;
+        }
+        if (mc == null || !mc.isSameThread() || mc.level == null) {
+            return encodeLocalPlayerEntityId(0, out);
+        }
+        net.minecraft.client.player.LocalPlayer lp = mc.player;
+        if (lp == null || lp.isRemoved()) {
+            return encodeLocalPlayerEntityId(0, out);
+        }
+        int id;
+        try {
+            id = lp.getId();
+        } catch (IllegalStateException unassigned) {
+            return encodeLocalPlayerEntityId(0, out);
+        }
+        return encodeLocalPlayerEntityId(id, out);
+    }
+
+    /** Encodes a raw Minecraft local-player entity ID into {@code out[0..8)} ({@code 0L} when {@code id == 0}). */
+    static int encodeLocalPlayerEntityId(int id, byte[] out) {
+        long packed = id == 0 ? 0L : Mc264Adapter.liveEntityId(id);
+        com.marrow.hostcore.PlayerOpsCodec.putLe64(out, 0, packed);
+        return com.marrow.hostcore.CombatEntityCodec.LOCAL_PLAYER_ENTITY_RESP_BYTES;
+    }
+
+    /**
      * Client-only handler for {@code CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_USE_STATE}
      * ({@code 4 B partial_tick -> 20 B PlayerUseState}).
      */

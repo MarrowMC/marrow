@@ -3791,6 +3791,8 @@ public final class HostCoreRuntimeTest {
                 "i1657: dedicated server denies SET_HEART_BLINK");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR, new byte[0], 0, new byte[1], 1),
                 "i1702: dedicated server denies CONTEXTUAL_BAR");
+            checkEq(-1, h.onHostSyncCall(CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY, new byte[0], 0, new byte[8], 8),
+                "i1733: dedicated server denies LOCAL_PLAYER_ENTITY");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE, new byte[12], 12, new byte[1], 1),
                 "i1678: dedicated server denies SET_CHAT_LINE_STYLE");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_LINE_DECORATE, new byte[16], 16, new byte[1], 1),
@@ -20560,6 +20562,11 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x01EC2899B83F20CEL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1712: prior 942-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 288, "i1712: at least 288 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-943.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x16A245EF12ABA779L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1733: prior 943-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 289, "i1733: at least 289 compatible ABI v4 hashes");
+        checkEq(554, CombatEntityCodec.SYNC_OP_LOCAL_PLAYER_ENTITY, "i1733: SYNC_OP_LOCAL_PLAYER_ENTITY == 554");
         checkEq(58, HostQueryCodec.OP_EFFECT_INFO, "i1718: HostQueryCodec.OP_EFFECT_INFO == 58");
         checkEq(553, CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER, "i1715: SYNC_OP_ENTITY_LEASH_HOLDER == 553");
         checkEq(453, ClientVfxCodec.SYNC_OP_TOOLTIP_SET_COLORS, "i1700: SYNC_OP_TOOLTIP_SET_COLORS");

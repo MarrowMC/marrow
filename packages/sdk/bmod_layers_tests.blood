@@ -2029,6 +2029,12 @@ priv fn mock_dispatch(
             let _ = encode_game_event_info(mut out[4u64..68u64], ev)
             mock_finish(lm, 68u64)
         },
+        0x07E2u32 => {
+            if in_bytes.len() != LOCAL_PLAYER_ENTITY_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < LOCAL_PLAYER_ENTITY_RESP_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            wire.put_u64_le(mut out, 0u64, player_entity(123u32).bits)
+            mock_finish(lm, LOCAL_PLAYER_ENTITY_RESP_WIRE_BYTES)
+        },
         0x07E1u32 => {
             if in_bytes.len() != ENTITY_LEASH_HOLDER_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < ENTITY_LEASH_HOLDER_RESP_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -13541,6 +13547,27 @@ test "issue_1718_bmod_data_effect_info_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Data = BmodDataLayer(ctx_no) } {
             assert Data.effect_info(h) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1733_bmod_local_player_entity_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let want: ai.EntityId = player_entity(123u32)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            assert WorldRead.local_player_entity() == want
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_LOCAL_PLAYER_ENTITY)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 0u64
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.local_player_entity() == ai.ENTITY_NULL
         }
         assert mock_call_count(s) == before_no
     }
