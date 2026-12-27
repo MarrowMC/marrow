@@ -1,5 +1,6 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.MenuScreenCodec;
 import com.marrow.hostcore.PlayerOpsCodec;
@@ -25,6 +26,7 @@ import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.DataSlot;
 import net.minecraft.world.inventory.FurnaceResultSlot;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.inventory.MerchantResultSlot;
@@ -275,6 +277,145 @@ public final class Mc264ServerMenu {
             invChanged.accept(sp);
         }
         return replyI32(out, rc);
+    }
+
+    /**
+     * Records a {@link DataSlot} registered on {@code menu} on the server thread, preserving
+     * {@code addDataSlot} order and capping at {@link HostCallCodec#MENU_MAX_DATA_SLOTS}.
+     */
+    static void recordDataSlot(
+        Map<AbstractContainerMenu, ArrayList<DataSlot>> table,
+        AbstractContainerMenu menu,
+        DataSlot slot
+    ) {
+        if (table == null || menu == null || slot == null) {
+            return;
+        }
+        ArrayList<DataSlot> list = table.computeIfAbsent(menu, k -> new ArrayList<>(4));
+        if (list.size() < HostCallCodec.MENU_MAX_DATA_SLOTS) {
+            list.add(slot);
+        }
+    }
+
+    /**
+     * Drops tracked server-side {@link DataSlot} lists for menus no longer held as any online
+     * player's {@code containerMenu} or {@code inventoryMenu} (prevents retention when an
+     * anonymous {@link DataSlot} captures its owning menu).
+     */
+    static void pruneDataSlots(
+        Map<AbstractContainerMenu, ArrayList<DataSlot>> table,
+        List<ServerPlayer> players
+    ) {
+        if (table == null || table.isEmpty()) {
+            return;
+        }
+        if (players == null || players.isEmpty()) {
+            table.clear();
+            return;
+        }
+        table.keySet().removeIf(menu -> {
+            if (menu == null) {
+                return true;
+            }
+            for (int i = 0, n = players.size(); i < n; i++) {
+                ServerPlayer sp = players.get(i);
+                if (sp != null && (sp.containerMenu == menu || sp.inventoryMenu == menu)) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    }
+
+    /** Returns {@code true} when {@code sp} is a live, connected, non-synthetic {@link ServerPlayer}. */
+    static boolean isEligibleMenuDataPlayer(ServerPlayer sp) {
+        return sp != null
+            && !sp.isRemoved()
+            && sp.connection != null
+            && !sp.hasDisconnected()
+            && !Mc264FakePlayer.isSyntheticPlayer(sp);
+    }
+
+    /**
+     * Pure gate for {@link HostCallCodec#HC_PLAYER_MENU_DATA}: requires a running, non-stopping
+     * server on its own thread, a non-zero {@code playerId}, a non-negative {@code containerId}
+     * matching {@code activeContainerId}, and an eligible player.
+     */
+    static boolean canReadPlayerMenuData(
+        boolean hasServer,
+        boolean onServerThread,
+        boolean serverStopping,
+        boolean serverRunning,
+        int playerId,
+        boolean playerEligible,
+        boolean hasActiveMenu,
+        int activeContainerId,
+        int requestedContainerId
+    ) {
+        return hasServer
+            && onServerThread
+            && !serverStopping
+            && serverRunning
+            && playerId != 0
+            && playerEligible
+            && hasActiveMenu
+            && requestedContainerId >= 0
+            && activeContainerId == requestedContainerId;
+    }
+
+    /**
+     * Encodes up to {@code min(slots.size(), want, MENU_MAX_DATA_SLOTS, (outCap - 4) / 4)}
+     * {@link DataSlot#get()} values prefixed by the written count ({@code u32 LE}), matching
+     * {@code Ui.menu_data} order, cap, and return semantics.
+     */
+    static int encodeMenuData(List<DataSlot> slots, int want, byte[] out, int outCap) {
+        if (out == null || outCap < 4 || out.length < 4) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int effCap = Math.min(outCap, out.length);
+        int avail = slots != null ? Math.min(slots.size(), HostCallCodec.MENU_MAX_DATA_SLOTS) : 0;
+        int clampedWant = Math.max(0, Math.min(want, HostCallCodec.MENU_MAX_DATA_SLOTS));
+        int maxFit = (effCap - 4) / 4;
+        int n = Math.min(avail, Math.min(clampedWant, maxFit));
+        PlayerOpsCodec.putLe32(out, 0, n);
+        for (int i = 0; i < n; i++) {
+            DataSlot ds = slots.get(i);
+            PlayerOpsCodec.putLe32(out, 4 + i * 4, ds != null ? ds.get() : 0);
+        }
+        return 4 + n * 4;
+    }
+
+    /**
+     * Server-only, read-only handler for {@link HostCallCodec#HC_PLAYER_MENU_DATA}
+     * ({@code WorldRead.player_menu_data}).
+     */
+    static int hcPlayerMenuData(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != HostCallCodec.PLAYER_MENU_DATA_REQ_WIRE_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 4 || out.length < 4) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int playerId = le32(in, 0);
+        int containerId = le32(in, 4);
+        int want = (int) Math.min(Integer.toUnsignedLong(le32(in, 8)), HostCallCodec.MENU_MAX_DATA_SLOTS);
+        MinecraftServer srv = ad != null ? ad.server() : null;
+        boolean onThread = srv != null && srv.isSameThread();
+        boolean stopping = ad == null || ad.isServerStoppingOrStopped() || (srv != null && srv.isStopped());
+        boolean running = srv != null && srv.isRunning();
+        if (!canReadPlayerMenuData(srv != null, onThread, stopping, running, playerId, true, true, containerId, containerId)) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        ServerPlayer sp = ad.findServerPlayerOnThread(playerId);
+        boolean eligible = isEligibleMenuDataPlayer(sp);
+        AbstractContainerMenu menu = eligible ? sp.containerMenu : null;
+        int activeCid = menu != null ? menu.containerId : -1;
+        if (!canReadPlayerMenuData(true, true, false, true, playerId, eligible, menu != null, activeCid, containerId)) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return 4;
+        }
+        return encodeMenuData(ad.serverMenuDataSlotsFor(menu), want, out, outCap);
     }
 
     static AbstractContainerMenu resolveMenu(Player player, int containerId, boolean allowActiveWildcard) {

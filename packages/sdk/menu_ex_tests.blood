@@ -155,3 +155,103 @@ test "menu_ex codecs zero-alloc, validation, and SimHost client/server menu ops"
         assert ss[0u64].item_hash == 200u64 && ss[1u64].count == 0u32 && ss[3u64].count == 35u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mex_test_player_menu_data_codec_zero_alloc() -> bool {
+    let short: [u8; 11] = [0u8; 11]
+    if encode_player_menu_data_req(7u32, 4i32, 10u32, mut short) { return false }
+    let buf: [u8; 12] = [0u8; 12]
+    if !encode_player_menu_data_req(7u32, 4i32, 10u32, mut buf) { return false }
+    if decode_player_menu_data_req(short).is_some() { return false }
+    let long: [u8; 13] = [0u8; 13]
+    if decode_player_menu_data_req(long).is_some() { return false }
+    decode_player_menu_data_req(buf) == .Some((7u32, 4i32, 10u32))
+}
+
+test "issue_1383_player_menu_data_codec_and_sim_host" {
+    assert PLAYER_MENU_DATA_REQ_WIRE_BYTES == 12u64
+    assert PLAYER_MENU_DATA_MAX_RESP_WIRE_BYTES == 4u64 + MENU_MAX_DATA_SLOTS.to_u64() * 4u64
+    assert mex_test_player_menu_data_codec_zero_alloc()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    // EnchantmentMenu-like 10 DataSlots (costs[0..2], seed, enchantClue[0..2], levelClue[0..2]).
+    let ench: [i32; 10] = [1i32, 12i32, 30i32, -987654i32, 3i32, 5i32, 9i32, 1i32, 2i32, 4i32]
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_server_menu_data(mut st, 0u32, 4i32, ench)
+        sim_set_server_menu_data(mut st, 7u32, -1i32, ench)
+        sim_set_server_menu_data(mut st, 7u32, 4i32, ench)
+        sim_set_server_menu_data(mut st, 8u32, 9i32, [15i32])
+    })
+
+    provide { SimHost(s) } {
+        let empty: [i32; 0] = []
+        assert WorldRead.player_menu_data(7u32, 4i32, mut empty) == 0u32
+
+        let trunc: [i32; 3] = [0i32; 3]
+        assert WorldRead.player_menu_data(7u32, 4i32, mut trunc) == 3u32
+        assert trunc[0u64] == 1i32 && trunc[1u64] == 12i32 && trunc[2u64] == 30i32
+
+        let full: [i32; 16] = [999i32; 16]
+        assert WorldRead.player_menu_data(7u32, 4i32, mut full) == 10u32
+        assert full[3u64] == -987654i32 && full[9u64] == 4i32 && full[10u64] == 999i32
+
+        // Reject player_id == 0, -1 wildcard, stale container_id, and other player's container_id.
+        assert WorldRead.player_menu_data(0u32, 4i32, mut full) == 0u32
+        assert WorldRead.player_menu_data(7u32, -1i32, mut full) == 0u32
+        assert WorldRead.player_menu_data(7u32, 3i32, mut full) == 0u32
+        assert WorldRead.player_menu_data(7u32, 9i32, mut full) == 0u32
+        assert WorldRead.player_menu_data(8u32, 4i32, mut full) == 0u32
+        assert WorldRead.player_menu_data(8u32, 9i32, mut trunc) == 1u32 && trunc[0u64] == 15i32
+    }
+
+    // Replacing a player's active menu invalidates the old container_id; >256 caps at MENU_MAX_DATA_SLOTS.
+    let big: Vec<i32> = Vec.with_capacity<i32>(300u64)
+    let i: u64 = 0u64
+    while i < 300u64 { big.push((i + 10u64).to_i32()); i += 1u64 }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_server_menu_data(mut st, 7u32, 5i32, big.view_of())
+        sim_clear_server_menu_data(mut st, 8u32)
+    })
+    provide { SimHost(s) } {
+        let out300: [i32; 300] = [-1i32; 300]
+        assert WorldRead.player_menu_data(7u32, 4i32, mut out300) == 0u32
+        assert WorldRead.player_menu_data(7u32, 5i32, mut out300) == MENU_MAX_DATA_SLOTS
+        assert out300[0u64] == 10i32 && out300[255u64] == 265i32 && out300[256u64] == -1i32
+        assert WorldRead.player_menu_data(8u32, 9i32, mut out300) == 0u32
+    }
+
+    // Remote client-only host mask (no SVC_BIT_WORLD_WRITE) and missing SVC_BIT_WORLD_READ return 0.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        let o: [i32; 4] = [0i32; 4]
+        assert WorldRead.player_menu_data(7u32, 5i32, mut o) == 0u32
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_WORLD_READ)
+    })
+    provide { SimHost(s) } {
+        let o: [i32; 4] = [0i32; 4]
+        assert WorldRead.player_menu_data(7u32, 5i32, mut o) == 0u32
+    }
+
+    // Installing a different non-inventory SimServerMenu clears stale server_menu_data for that player.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK
+        sim_set_server_menu(mut st, SimServerMenu {
+            player_id: 7u32
+            player_can_mutate: true
+            info: ServerMenuInfo { container_id: 6i32, state_id: 1i32, slot_count: 0u32, flags: SERVER_MENU_FLAG_STILL_VALID, menu_type_hash: 0u64 }
+            texts: ["", "", ""]
+            slots: Vec.new<ServerMenuSlot>()
+            may_place_deny: Vec.new<(u16, u16)>()
+        })
+    })
+    provide { SimHost(s) } {
+        let o: [i32; 4] = [0i32; 4]
+        assert WorldRead.player_menu_data(7u32, 5i32, mut o) == 0u32
+    }
+}

@@ -18364,7 +18364,15 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-823.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x91EF5BCA501BE19BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1361: prior 823-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 199, "i1361: at least 199 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-825.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9D1CAF8414B79125L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1383: prior 825-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 200, "i1383: at least 200 compatible ABI v4 hashes");
+        checkEq(199, HostCallCodec.HC_PLAYER_MENU_DATA, "i1383: HC_PLAYER_MENU_DATA == 199");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_MENU_DATA), "i1383: 199 in range");
+        checkEq(12, HostCallCodec.PLAYER_MENU_DATA_REQ_WIRE_BYTES, "i1383: req == 12");
+        checkEq(256, HostCallCodec.MENU_MAX_DATA_SLOTS, "i1383: max data slots == 256");
+        checkEq(1028, HostCallCodec.PLAYER_MENU_DATA_MAX_RESP_WIRE_BYTES, "i1383: max resp == 1028");
         checkEq(56, HostQueryCodec.OP_SET_TAB_PING_TEXT, "i1361: OP_SET_TAB_PING_TEXT == 56");
         checkEq(530, CombatEntityCodec.SYNC_OP_FIREWORK_BURST, "i1357: SYNC_OP_FIREWORK_BURST == 530");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "i1357: 530 in range");

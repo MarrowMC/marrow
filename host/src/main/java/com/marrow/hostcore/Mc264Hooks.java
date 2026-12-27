@@ -3178,6 +3178,15 @@ public final class Mc264Hooks {
                 VILLAGER_POI, "filterHeroGiftLootTable",
                 "(Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/world/entity/npc/villager/Villager;)Lnet/minecraft/resources/ResourceKey;",
                 Arg.aload(0))
+        )),
+        // Zero-reflection DataSlot tracking for both Ui.menu_data (client) and WorldRead.player_menu_data (server).
+        Map.entry(CLS_ABSTRACT_CONTAINER_MENU, List.of(
+            Hook.tail(
+                "addDataSlot",
+                "(Lnet/minecraft/world/inventory/DataSlot;)Lnet/minecraft/world/inventory/DataSlot;",
+                ADAPTER, "onMenuAddDataSlot",
+                "(Lnet/minecraft/world/inventory/AbstractContainerMenu;Lnet/minecraft/world/inventory/DataSlot;)V",
+                Arg.THIS, Arg.aload(1))
         ))
     );
 
@@ -4620,14 +4629,6 @@ public final class Mc264Hooks {
                 "onFocus", "(Z)V",
                 ADAPTER, "onWindowFocus", "(Z)V",
                 Arg.iload(1))
-        )),
-        Map.entry(CLS_ABSTRACT_CONTAINER_MENU, List.of(
-            Hook.tail(
-                "addDataSlot",
-                "(Lnet/minecraft/world/inventory/DataSlot;)Lnet/minecraft/world/inventory/DataSlot;",
-                ADAPTER, "onMenuAddDataSlot",
-                "(Lnet/minecraft/world/inventory/AbstractContainerMenu;Lnet/minecraft/world/inventory/DataSlot;)V",
-                Arg.THIS, Arg.aload(1))
         )),
         Map.entry(CLS_CREATIVE_SCREEN, List.of(
             Hook.redirectInvoke(

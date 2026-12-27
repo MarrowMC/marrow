@@ -1881,6 +1881,11 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 8i32
         }
+        if op_u == HC_PLAYER_MENU_DATA && out_cap >= 4i32 {
+            let r: [u8; 4] = [0u8; 4]
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 4i32
+        }
         if op_u == SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES && out_cap >= 1i32 && in_len >= 16i32 {
             let r: [u8; 1] = [1u8]
             sys.SysC.msys_mem_write(out_addr, r)
@@ -2590,7 +2595,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 115] = [
+        let read_ops: [u32; 116] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2699,6 +2704,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             HC_COMMAND_BLOCK_PREVIEW,
             HC_ENTITY_HAS_PENDING_LOOT,
             HC_BLOCK_PLACEMENT_STATE_EX,
+            HC_PLAYER_MENU_DATA,
             SYNC_OP_CLIPBOARD_GET,
             SYNC_OP_CHAT_INPUT_GET,
             SYNC_OP_SAMPLE_GEN_COLUMNS,

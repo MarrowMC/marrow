@@ -6812,6 +6812,38 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         while i < copied.len() { out[i] = copied[i]; i += 1u64 }
         total
     }
+    fn player_menu_data(player_id: u32, container_id: i32, mut out: [i32]) -> u32 {
+        if player_id == 0u32 || container_id < 0i32 || out.len() == 0u64 {
+            return 0u32
+        }
+        let hard: u64 = MENU_MAX_DATA_SLOTS.to_u64()
+        let cap: u64 = if out.len() < hard { out.len() } else { hard }
+        let staged: Vec<i32> = std.sync.Shared.with_mutex<SimState, Vec<i32>>(
+            s,
+            |mut st: SimState| -> Vec<i32> {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64
+                    || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                {
+                    return Vec.new<i32>()
+                }
+                let tmp: [i32; 256] = [0i32; 256]
+                let n: u64 = sim_player_menu_data_read(st.menu_ex, player_id, container_id, mut tmp[0u64..cap]).to_u64()
+                let v: Vec<i32> = Vec.with_capacity<i32>(n)
+                let i: u64 = 0u64
+                while i < n {
+                    v.push(tmp[i])
+                    i += 1u64
+                }
+                v
+            },
+        )
+        let i: u64 = 0u64
+        while i < staged.len() {
+            out[i] = staged[i]
+            i += 1u64
+        }
+        staged.len().to_u32()
+    }
 
     fn death_event_text(kind: u8, mut out: [u8]) -> i64 {
         if kind > DEATH_TEXT_MSG_ID {

@@ -6957,6 +6957,9 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
     fn player_menu_slots(player_id: u32, container_id: i32, mut out: [marrow.ServerMenuSlot]) -> u32 {
         rtw_player_menu_slots(h, player_id, container_id, mut out)
     }
+    fn player_menu_data(player_id: u32, container_id: i32, mut out: [i32]) -> u32 {
+        rtw_player_menu_data(h, player_id, container_id, mut out)
+    }
     fn death_event_text(kind: u8, mut out: [u8]) -> i64 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

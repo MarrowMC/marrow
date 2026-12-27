@@ -8509,6 +8509,18 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         }
         total
     }
+    fn player_menu_data(player_id: u32, container_id: i32, mut out: [i32]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
+        if player_id == 0u32 || container_id < 0i32 || out.len() == 0u64 { return 0u32 }
+        let hard: u64 = MENU_MAX_DATA_SLOTS.to_u64()
+        let want: u64 = if out.len() < hard { out.len() } else { hard }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_player_menu_data_req(player_id, container_id, want.to_u32(), mut req) { return 0u32 }
+        let need: u64 = 4u64 + want * 4u64
+        let resp: [u8; 1028] = [0u8; 1028]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_MENU_DATA, req, mut resp[0u64..need]) else { return 0u32 }
+        bmod_decode_i32_list_slice(resp[0u64..n], want, mut out)
+    }
     fn death_event_text(kind: u8, mut out: [u8]) -> i64 {
         if kind > DEATH_TEXT_MSG_ID { return -2i64 }
         bmod_call_read_i64_bytes(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DEATH_EVENT_TEXT, kind.to_u64(), mut out, -2i64)

@@ -1381,6 +1381,7 @@ public final class Mc264BlockOps {
             case HostCallCodec.HC_FEATURE_GET_BLOCK -> Mc264CustomFeatures.hcFeatureGetBlock(in, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_SET_BLOCK -> Mc264CustomFeatures.hcFeatureSetBlock(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_PLACE_FEATURE -> Mc264CustomFeatures.hcPlaceFeature(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_PLAYER_MENU_DATA -> Mc264ServerMenu.hcPlayerMenuData(ad, in, inLen, out, outCap);
             default -> Mc264PortBeOps.handleHostCall(ad, op, in, inLen, out, outCap);
         };
     }

@@ -275,7 +275,8 @@ public final class DedicatedServerTest {
             Mc264Hooks.CLS_JUKEBOX_BLOCK_ENTITY,
             Mc264Hooks.CLS_SPAWNER_BLOCK_ENTITY,
             Mc264Hooks.CLS_BASE_SPAWNER,
-            Mc264Hooks.CLS_TRIAL_SPAWNER
+            Mc264Hooks.CLS_TRIAL_SPAWNER,
+            Mc264Hooks.CLS_ABSTRACT_CONTAINER_MENU
         )) {
             if (!serverTargets.contains(containerCls)) {
                 throw new AssertionError("Mc264Hooks must target container class on dedicated server: " + containerCls);

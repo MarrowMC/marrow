@@ -705,6 +705,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private final HashMap<MenuType<?>, Long> menuTypeHashes = new HashMap<>();
     private final ConcurrentHashMap<Item, Long> itemHashes = new ConcurrentHashMap<>();
     private final WeakHashMap<AbstractContainerMenu, ArrayList<DataSlot>> menuDataSlots = new WeakHashMap<>();
+    /** Server-thread-only {@link DataSlot} table keyed by server {@link AbstractContainerMenu}. */
+    private final WeakHashMap<AbstractContainerMenu, ArrayList<DataSlot>> serverMenuDataSlots = new WeakHashMap<>();
     private final byte[] menuSnapBuf = new byte[MMN1_MAX_RECORD_BYTES];
     private final byte[] menuActionBuf = new byte[MMA1_MAX_RECORD_BYTES];
     private AbstractContainerMenu lastMenuInstance;
@@ -1502,6 +1504,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         transientAliases.clear(false);
         transientAliasFullWarned = false;
         menuDataSlots.clear();
+        serverMenuDataSlots.clear();
         lastMenuOpen = false;
         lastMenuSnapLen = 0;
         lastMenuSnapHash = 0L;
@@ -9376,12 +9379,23 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     /**
-     * Tail hook on {@code AbstractContainerMenu.addDataSlot(DataSlot)} recording client-thread
-     * {@link DataSlot} references with zero reflection so {@code Ui.menu_data} can read live values.
+     * Tail hook on {@code AbstractContainerMenu.addDataSlot(DataSlot)} recording server-thread and
+     * client-thread {@link DataSlot} references with zero reflection so
+     * {@code WorldRead.player_menu_data} and {@code Ui.menu_data} can read live values.
      */
     public static void onMenuAddDataSlot(AbstractContainerMenu menu, DataSlot slot) {
         Mc264Adapter ad = active;
         if (ad == null || menu == null || slot == null) {
+            return;
+        }
+        MinecraftServer srv = ad.server;
+        if (srv != null && srv.isSameThread()) {
+            if (!ad.isServerStoppingOrStopped()) {
+                Mc264ServerMenu.recordDataSlot(ad.serverMenuDataSlots, menu, slot);
+            }
+            return;
+        }
+        if (ad.runtime.isDedicatedServer()) {
             return;
         }
         Minecraft mc = ad.client;
@@ -9392,6 +9406,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (list.size() < MENU_MAX_DATA_SLOTS) {
             list.add(slot);
         }
+    }
+
+    /** Returns recorded server-thread {@link DataSlot}s for {@code menu}, or {@code null}. */
+    List<DataSlot> serverMenuDataSlotsFor(AbstractContainerMenu menu) {
+        return menu != null ? serverMenuDataSlots.get(menu) : null;
     }
 
     static AbstractContainerMenu openClientMenu(Minecraft mc) {
@@ -12085,6 +12104,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.commandResults.resetAndOpen();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);
         ad.server = srv;
+        ad.serverMenuDataSlots.clear();
         ad.serverWorldLoaded = false;
         ad.serverStopping = false;
         ad.serverSavedDuringStop = false;
@@ -15053,6 +15073,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         ad.server = srv;
+        if (srv != null && !ad.serverMenuDataSlots.isEmpty()) {
+            var pl = srv.getPlayerList();
+            Mc264ServerMenu.pruneDataSlots(ad.serverMenuDataSlots, pl != null ? pl.getPlayers() : null);
+        }
         if (srv != null && !ad.pendingHandshakes.isEmpty()) {
             ad.sweepExpiredHandshakes(srv);
         }
@@ -15315,6 +15339,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.serverStopped = true;
             ad.serverStopping = false;
             ad.serverSavedDuringStop = false;
+            ad.serverMenuDataSlots.clear();
             ad.clearContainerPortsOnStop();
             ad.worldIdentity.clear(ad.runtime);
             ad.clearServerWorldMetaOnStop();

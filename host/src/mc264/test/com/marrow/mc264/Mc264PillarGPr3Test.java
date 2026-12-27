@@ -157,6 +157,7 @@ public final class Mc264PillarGPr3Test {
 
         testMenuSelectedOfferPure();
         testClosedInventoryMenuClickPure();
+        testPlayerMenuDataPure();
 
         // Bootstrap-gated real 26.4.1 tests.
         try {
@@ -182,6 +183,7 @@ public final class Mc264PillarGPr3Test {
         testCreativeOpPlanning();
         MerchantSelectedOfferBootstrapChecks.run();
         ClosedInventoryBootstrapChecks.run();
+        PlayerMenuDataBootstrapChecks.run();
         System.out.println("[Mc264PillarGPr3Test] PASS (" + passed + " checks)");
     }
 
@@ -885,6 +887,193 @@ public final class Mc264PillarGPr3Test {
             check(!Mc264ClientMenuEx.isValidMenuClick(
                 menu.slots.size(), menu.slots.size(), 0, 0, vals.length),
                 "cic-boot: slot == slots.size() rejected");
+        }
+    }
+
+    private static void testPlayerMenuDataPure() {
+        checkEq(199, com.marrow.hostcore.HostCallCodec.HC_PLAYER_MENU_DATA, "pmd: HC == 199");
+        checkEq(12, com.marrow.hostcore.HostCallCodec.PLAYER_MENU_DATA_REQ_WIRE_BYTES, "pmd: req == 12");
+        checkEq(256, com.marrow.hostcore.HostCallCodec.MENU_MAX_DATA_SLOTS, "pmd: max == 256");
+        checkEq(1028, com.marrow.hostcore.HostCallCodec.PLAYER_MENU_DATA_MAX_RESP_WIRE_BYTES, "pmd: max resp == 1028");
+        check(!Mc264ServerMenu.isEligibleMenuDataPlayer(null), "pmd: null player ineligible");
+
+        // Pure gate truth table.
+        check(Mc264ServerMenu.canReadPlayerMenuData(true, true, false, true, 7, true, true, 4, 4), "pmd: allow exact match");
+        check(Mc264ServerMenu.canReadPlayerMenuData(true, true, false, true, 7, true, true, 0, 0), "pmd: allow cid 0");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(false, true, false, true, 7, true, true, 4, 4), "pmd: deny no server");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(true, false, false, true, 7, true, true, 4, 4), "pmd: deny off thread");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(true, true, true, true, 7, true, true, 4, 4), "pmd: deny stopping");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(true, true, false, false, 7, true, true, 4, 4), "pmd: deny not running");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(true, true, false, true, 0, true, true, 4, 4), "pmd: deny player_id 0");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(true, true, false, true, 7, false, true, 4, 4), "pmd: deny ineligible player");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(true, true, false, true, 7, true, false, 4, 4), "pmd: deny null menu");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(true, true, false, true, 7, true, true, 4, 5), "pmd: deny mismatched cid");
+        check(!Mc264ServerMenu.canReadPlayerMenuData(true, true, false, true, 7, true, true, 4, -1), "pmd: deny -1 wildcard");
+
+        // Wire validation and null-adapter fail-closed response.
+        byte[] req = new byte[12];
+        byte[] out = new byte[16];
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerMenu.hcPlayerMenuData(null, null, 12, out, 16), "pmd: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerMenu.hcPlayerMenuData(null, req, 11, out, 16), "pmd: short inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerMenu.hcPlayerMenuData(null, new byte[8], 12, out, 16), "pmd: short in array");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerMenu.hcPlayerMenuData(null, req, 12, out, 3), "pmd: outCap < 4");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerMenu.hcPlayerMenuData(null, req, 12, null, 16), "pmd: null out");
+        checkEq(4, Mc264ServerMenu.hcPlayerMenuData(null, req, 12, out, 16), "pmd: null adapter -> 4B zero");
+        checkEq(0, Mc264ServerMenu.le32(out, 0), "pmd: null adapter count 0");
+        checkEq(4, Mc264ServerMenu.encodeMenuData(null, 8, out, 16), "pmd: null list -> 4B zero");
+        checkEq(0, Mc264ServerMenu.le32(out, 0), "pmd: null list count 0");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerMenu.encodeMenuData(null, 8, out, 3), "pmd: encode outCap < 4");
+
+        // Bytecode audit: Mc264ServerMenu has zero reflection and zero client imports; Mc264BlockOps routes 199.
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264ServerMenu.class")) {
+            check(is != null, "pmd: readable Mc264ServerMenu.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean callsReflect = false;
+            boolean checksSynth = false;
+            boolean checksDisc = false;
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                if (!mn.equals("hcPlayerMenuData") && !mn.equals("encodeMenuData")
+                    && !mn.equals("isEligibleMenuDataPlayer") && !mn.equals("recordDataSlot")
+                    && !mn.equals("pruneDataSlots")) {
+                    continue;
+                }
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")) {
+                            callsReflect = true;
+                        }
+                        if (name.equals("isSyntheticPlayer")) checksSynth = true;
+                        if (name.equals("hasDisconnected")) checksDisc = true;
+                    }
+                }
+            }
+            check(!callsReflect, "pmd: zero reflection in Mc264ServerMenu data helpers");
+            check(checksSynth && checksDisc, "pmd: checks synthetic and disconnected players");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("pmd: failed reading Mc264ServerMenu.class", ioe);
+        }
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264BlockOps.class")) {
+            check(is != null, "pmd: readable Mc264BlockOps.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean routes = false;
+            for (var mm : cm.methods()) {
+                if (!mm.methodName().stringValue().equals("handleHostCall") || mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264ServerMenu")
+                        && inv.name().stringValue().equals("hcPlayerMenuData")) {
+                        routes = true;
+                    }
+                }
+            }
+            check(routes, "pmd: Mc264BlockOps.handleHostCall routes to Mc264ServerMenu.hcPlayerMenuData");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("pmd: failed reading Mc264BlockOps.class", ioe);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never initializes AbstractContainerMenu / DataSlot. */
+    private static final class PlayerMenuDataBootstrapChecks {
+        private PlayerMenuDataBootstrapChecks() {}
+
+        static void run() {
+            var table = new java.util.WeakHashMap<AbstractContainerMenu, java.util.ArrayList<net.minecraft.world.inventory.DataSlot>>();
+            TestMenu m = new TestMenu(11);
+            int[] costs = { 1, 14, 30 };
+            for (int i = 0; i < 3; i++) {
+                Mc264ServerMenu.recordDataSlot(table, m, net.minecraft.world.inventory.DataSlot.shared(costs, i));
+            }
+            var neg = net.minecraft.world.inventory.DataSlot.standalone();
+            neg.set(-123456);
+            Mc264ServerMenu.recordDataSlot(table, m, neg);
+
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.PLAYER_MENU_DATA_MAX_RESP_WIRE_BYTES];
+            checkEq(20, Mc264ServerMenu.encodeMenuData(table.get(m), 16, out, out.length), "pmd-boot: 4 slots -> 20B");
+            ByteBuffer bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN);
+            checkEq(4, bb.getInt(0), "pmd-boot: count 4");
+            checkEq(1, bb.getInt(4), "pmd-boot: cost 0");
+            checkEq(14, bb.getInt(8), "pmd-boot: cost 1");
+            checkEq(30, bb.getInt(12), "pmd-boot: cost 2");
+            checkEq(-123456, bb.getInt(16), "pmd-boot: negative value");
+
+            // Live mutation reflected without clearing DataSlot update flag.
+            costs[2] = 27;
+            checkEq(16, Mc264ServerMenu.encodeMenuData(table.get(m), 3, out, out.length), "pmd-boot: want=3 -> 16B");
+            checkEq(3, bb.getInt(0), "pmd-boot: count 3");
+            checkEq(27, bb.getInt(12), "pmd-boot: live cost 2");
+            checkEq(12, Mc264ServerMenu.encodeMenuData(table.get(m), 10, out, 14), "pmd-boot: outCap=14 -> 2 vals");
+            checkEq(2, bb.getInt(0), "pmd-boot: count 2");
+            checkEq(4, Mc264ServerMenu.encodeMenuData(table.get(m), 0, out, out.length), "pmd-boot: want=0 -> 4B");
+            checkEq(0, bb.getInt(0), "pmd-boot: count 0");
+
+            // Cap at MENU_MAX_DATA_SLOTS (256).
+            TestMenu big = new TestMenu(12);
+            for (int i = 0; i < 300; i++) {
+                var ds = net.minecraft.world.inventory.DataSlot.standalone();
+                ds.set(i * 2);
+                Mc264ServerMenu.recordDataSlot(table, big, ds);
+            }
+            checkEq(256, table.get(big).size(), "pmd-boot: recordDataSlot caps at 256");
+            checkEq(1028, Mc264ServerMenu.encodeMenuData(table.get(big), 500, out, out.length), "pmd-boot: encode caps at 256");
+            checkEq(256, bb.getInt(0), "pmd-boot: count 256");
+            checkEq(510, bb.getInt(4 + 255 * 4), "pmd-boot: slot 255");
+
+            // Real AnvilMenu registers 1 DataSlot (cost) and updates via setData.
+            var inv = new net.minecraft.world.entity.player.Inventory(
+                null, new net.minecraft.world.entity.EntityEquipment());
+            var anvilSlots = new java.util.ArrayList<net.minecraft.world.inventory.DataSlot>();
+            var anvil = new net.minecraft.world.inventory.AnvilMenu(13, inv) {
+                @Override
+                protected net.minecraft.world.inventory.DataSlot addDataSlot(net.minecraft.world.inventory.DataSlot slot) {
+                    anvilSlots.add(slot);
+                    return super.addDataSlot(slot);
+                }
+            };
+            checkEq(1, anvilSlots.size(), "pmd-boot: AnvilMenu registers 1 DataSlot");
+            anvil.setData(0, 7);
+            checkEq(8, Mc264ServerMenu.encodeMenuData(anvilSlots, 4, out, out.length), "pmd-boot: AnvilMenu 8B");
+            checkEq(7, bb.getInt(4), "pmd-boot: AnvilMenu cost == 7");
+
+            // Real EnchantmentMenu registers 10 DataSlots with costs[0..2] first.
+            final net.minecraft.server.level.ServerPlayer stubPlayer;
+            try {
+                Object u = MerchantSelectedOfferBootstrapChecks.getUnsafe();
+                stubPlayer = MerchantSelectedOfferBootstrapChecks.alloc(u, net.minecraft.server.level.ServerPlayer.class);
+            } catch (Exception ex) {
+                throw new AssertionError("pmd-boot: alloc stub ServerPlayer", ex);
+            }
+            var enchInv = new net.minecraft.world.entity.player.Inventory(
+                stubPlayer, new net.minecraft.world.entity.EntityEquipment());
+            var enchSlots = new java.util.ArrayList<net.minecraft.world.inventory.DataSlot>();
+            var ench = new net.minecraft.world.inventory.EnchantmentMenu(14, enchInv) {
+                @Override
+                protected net.minecraft.world.inventory.DataSlot addDataSlot(net.minecraft.world.inventory.DataSlot slot) {
+                    enchSlots.add(slot);
+                    return super.addDataSlot(slot);
+                }
+            };
+            checkEq(10, enchSlots.size(), "pmd-boot: EnchantmentMenu registers 10 DataSlots");
+            ench.costs[0] = 3;
+            ench.costs[1] = 15;
+            ench.costs[2] = 30;
+            checkEq(16, Mc264ServerMenu.encodeMenuData(enchSlots, 3, out, out.length), "pmd-boot: EnchantmentMenu 3 costs");
+            checkEq(3, bb.getInt(4), "pmd-boot: ench cost 0");
+            checkEq(15, bb.getInt(8), "pmd-boot: ench cost 1");
+            checkEq(30, bb.getInt(12), "pmd-boot: ench cost 2");
+
+            // Prune clears when no players remain.
+            Mc264ServerMenu.pruneDataSlots(table, List.of());
+            check(table.isEmpty(), "pmd-boot: prune clears with empty player list");
         }
     }
 }

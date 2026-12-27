@@ -9865,7 +9865,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 171, "expected 171 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 172, "expected 172 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, true), "server targets FarmlandBlock");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FARMLAND_BLOCK, false, false, false), "base client targets FarmlandBlock");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_FARMLAND_BLOCK, true).size() == 1, "FarmlandBlock has exactly 1 hook");
@@ -10838,7 +10838,13 @@ public final class Mc264HooksTest {
             "commands are caught once, where typed, console and command block commands meet");
         testChunkIngestEncoderAndQueue();
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_MENU, false), "client targets AbstractContainerMenu");
-        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_MENU, true), "dedicated server skips AbstractContainerMenu");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_MENU, true), "dedicated server targets AbstractContainerMenu");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ABSTRACT_CONTAINER_MENU, true).stream().anyMatch(hook ->
+            hook.methodName().equals("addDataSlot")
+                && hook.methodDesc().equals("(Lnet/minecraft/world/inventory/DataSlot;)Lnet/minecraft/world/inventory/DataSlot;")
+                && hook.point() == ClassFileHooker.Point.TAIL
+                && hook.targetName().equals("onMenuAddDataSlot")),
+            "dedicated server hooks AbstractContainerMenu.addDataSlot with onMenuAddDataSlot");
         check("marrow.menu_mirror_ring".equals(HostCoreRuntime.CFG_MENU_MIRROR_RING), "menu mirror config key");
         check(HostCoreRuntime.MENU_MIRROR_RING_CAPACITY == 128L * 1024L, "menu mirror ring capacity is 128 KiB");
         check("marrow.menu_action_ring".equals(HostCoreRuntime.CFG_MENU_ACTION_RING), "menu action config key");

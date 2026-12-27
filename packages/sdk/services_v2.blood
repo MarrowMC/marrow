@@ -4833,6 +4833,17 @@ pub shareable service WorldRead {
     fn player_menu_text(player_id: u32, container_id: i32, kind: u8, mut out: [u8]) -> u32
     /// Writes up to `min(out.len(), slot_count)` `ServerMenuSlot` snapshots (with collision-free per-call `eq_id`) for `player_id`'s menu (`-1` = active `containerMenu`). Returns total `slot_count`. Server-only.
     fn player_menu_slots(player_id: u32, container_id: i32, mut out: [ServerMenuSlot]) -> u32
+    /// Copies up to `min(out.len(), MENU_MAX_DATA_SLOTS)` `DataSlot` integer values from
+    /// `player_id`'s currently active server-side `containerMenu` into `out` in `addDataSlot`
+    /// registration order (matching `Ui.menu_data`, for example `EnchantmentMenu` costs at `0..3`
+    /// or `AnvilMenu` cost at `0`), and returns the number of values written.
+    ///
+    /// Server-only and read-only (denied with `SVC_ERR_DENIED` on client hooks and remote sessions,
+    /// returning `0` in the SDK layer). Requires an exact `container_id` match against
+    /// `player.containerMenu.containerId` (no `-1` wildcard). Returns `0` when `out` is empty,
+    /// `player_id == 0`, `container_id < 0` or mismatched, the player is missing, removed,
+    /// disconnected, or synthetic, the server is stopping, or the call is off the server thread.
+    fn player_menu_data(player_id: u32, container_id: i32, mut out: [i32]) -> u32
     /// Reads UTF-8 text for the active `.PlayerDeath` or `HOOK_LIVING_DEATH` (`TOTEM_CHECK`/`DEATH`) event:
     /// `DEATH_TEXT_PLAIN` (`0`), `DEATH_TEXT_JSON` (`1`), or `DEATH_TEXT_MSG_ID` (`2`).
     /// Returns full byte length (capped at `DEATH_TEXT_MAX_BYTES`; empty `out` probes size), `-1` when no

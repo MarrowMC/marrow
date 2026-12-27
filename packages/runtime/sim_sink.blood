@@ -1386,6 +1386,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == HC_COMMAND_BLOCK_PREVIEW
         || op == HC_ENTITY_HAS_PENDING_LOOT
         || op == HC_BLOCK_PLACEMENT_STATE_EX
+        || op == HC_PLAYER_MENU_DATA
         || op == HC_MATCH_CRAFTING
         || op == HC_REDSTONE_WIRE_PROBE_BOX
         || op == HC_REDSTONE_WIRE_PROBE_BATCH
