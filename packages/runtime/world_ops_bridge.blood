@@ -25,6 +25,8 @@ pub const SYNC_OP_ITEM_SET_DEFAULT_COMPONENTS: u32 = 26u32
 pub const SYNC_OP_BLOCK_SET_SHAPE_OVERRIDE: u32 = 27u32
 /// Synchronous host upcall opcode: open an owner-only vanilla server menu (for example Ender Chest).
 pub const SYNC_OP_OPEN_VANILLA_MENU: u32 = 28u32
+/// Synchronous host upcall opcode (`CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY = 541`): open a 5-row chest menu over another player's live inventory (mutating, Server).
+pub const SYNC_OP_OPEN_PLAYER_INVENTORY: u32 = 541u32
 /// Synchronous host upcall opcode: write or clear `minecraft:container` preserving sibling `MCP1` entries.
 pub const SYNC_OP_COMPONENT_SET_CONTAINER: u32 = 29u32
 /// Synchronous host upcall opcode: query vanilla scoreboard `PlayerTeam` for a UUID (server + client).
@@ -520,6 +522,88 @@ pub fn rtw_open_vanilla_menu(mut b: HostBridge, player_id: u32, kind: u8) -> boo
         return ok
     }
     marrow.sim_open_vanilla_menu_locked(mut b.sim, player_id, kind)
+}
+
+priv fn rtw_open_player_inv_denied(b: HostBridge, uses_live: bool) -> bool {
+    b.mod_cfg.remote_session
+        || (b.sim.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || (uses_live && !b.is_server_hook)
+}
+
+/// Runtime implementation of `WorldWrite.open_player_inventory` (boxed handle so `HostBridge` is
+/// released across the synchronous `SYNC_OP_OPEN_PLAYER_INVENTORY` upcall).
+pub fn rtw_open_player_inventory(bh: u64, viewer_id: u32, target_id: u32, flags: u32) -> bool needs { sys.SysC } {
+    if bh == 0u64
+        || (flags & (~marrow.PLAYER_INV_FLAGS_MASK)) != 0u32
+        || viewer_id == 0u32 || target_id == 0u32 || viewer_id == target_id
+    {
+        return false
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let uses_live: bool = rt_bridge_uses_live_world(b_sl0[0u64]) || b_sl0[0u64].host_sync_call_fn != 0u64
+    if rtw_open_player_inv_denied(b_sl0[0u64], uses_live) {
+        rt_box_put<HostBridge>(bh, move b_bx0)
+        return false
+    }
+    if !uses_live {
+        if b_sl0[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            rt_box_put<HostBridge>(bh, move b_bx0)
+            return false
+        }
+        let ok: bool = marrow.sim_open_player_inventory_locked(mut b_sl0[0u64].sim, viewer_id, target_id, flags)
+        rt_box_put<HostBridge>(bh, move b_bx0)
+        return ok
+    }
+    let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b_sl0[0u64])
+    let viewer_eid: u64 = rt_resolve_player_entity_id(b_sl0[0u64], viewer_id)
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    let req: [u8; 12] = [0u8; 12]
+    if !marrow.encode_open_player_inventory_req(viewer_id, target_id, flags, mut req) {
+        return false
+    }
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut_ctx(sync_ctx, SYNC_OP_OPEN_PLAYER_INVENTORY, req, mut resp)
+    let ok: bool = rc == 1i32 && resp[0u64] == 1u8
+    if ok && viewer_eid != 0u64 {
+        let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
+        rt_open_menu_clear_player(mut b_sl1[0u64].open_menus, viewer_eid)
+        rt_box_put<HostBridge>(bh, move b_bx1)
+    }
+    ok
+}
+
+/// Dispatches server-only, mutating `OP_WW_OPEN_PLAYER_INVENTORY` (`WorldWrite.open_player_inventory`).
+priv fn svc_ww_open_player_inventory(
+    bh: u64,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let uses_live: bool = rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64
+    let denied: bool = rtw_open_player_inv_denied(b_sl[0u64], uses_live)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let .Some((viewer_id, target_id, flags)) = marrow.decode_open_player_inventory_req(in_bytes) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let ok: bool = rtw_open_player_inventory(bh, viewer_id, target_id, flags)
+    svc_reply_bool(out_ptr, out_cap, ok)
 }
 
 /// Runtime implementation of `WorldWrite.component_set_container`.

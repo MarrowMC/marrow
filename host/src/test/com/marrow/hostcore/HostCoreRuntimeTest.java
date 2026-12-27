@@ -18568,7 +18568,17 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-847.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFD71EBFA0BFAAA51L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1451: prior 847-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 218, "i1451: at least 218 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-854.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xED12912531D6278FL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1406: prior 854-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 221, "i1406: at least 221 compatible ABI v4 hashes");
+        checkEq(541, CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY, "i1406: SYNC_OP_OPEN_PLAYER_INVENTORY == 541");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY), "i1406: 541 in range");
+        checkEq(12, CombatEntityCodec.OPEN_PLAYER_INV_REQ_BYTES, "i1406: req == 12");
+        checkEq(1, CombatEntityCodec.OPEN_PLAYER_INV_RESP_BYTES, "i1406: resp == 1");
+        checkEq(0, CombatEntityCodec.PLAYER_INV_FLAG_NONE, "i1406: NONE == 0");
+        checkEq(1, CombatEntityCodec.PLAYER_INV_READ_ONLY, "i1406: READ_ONLY == 1");
+        checkEq(1, CombatEntityCodec.PLAYER_INV_FLAGS_MASK, "i1406: MASK == 1");
         checkEq(540, CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE, "i1451: SYNC_OP_ENTITY_SET_MELEE == 540");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_MELEE), "i1451: 540 in range");
         checkEq(24, CombatEntityCodec.ENTITY_SET_MELEE_SYNC_REQ_BYTES, "i1451: ENTITY_SET_MELEE_SYNC_REQ_BYTES == 24");

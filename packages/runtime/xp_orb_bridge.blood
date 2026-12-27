@@ -13,7 +13,7 @@ pub const SYNC_OP_XP_ORB_SET: u32 = 4u32
 pub const SYNC_OP_ENTITY_DATA_GET: u32 = 5u32
 /// Synchronous host upcall opcode: write or delete mod-scoped entity `DataComponents.CUSTOM_DATA` bytes.
 pub const SYNC_OP_ENTITY_DATA_SET: u32 = 6u32
-/// Synchronous host upcall opcode (`CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX = 531`): apply signed raw XP delta with `XP_*` flags (mutating, Server).
+/// Synchronous host upcall opcode (`CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX = 536`): apply signed raw XP delta with `XP_*` flags (mutating, Server).
 pub const SYNC_OP_PLAYER_ADD_XP_EX: u32 = 536u32
 
 /// Maximum UTF-8 byte length of a mod ID key inside `marrow:mods`.

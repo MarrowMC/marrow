@@ -158,6 +158,7 @@ public final class Mc264PillarGPr3Test {
         testMenuSelectedOfferPure();
         testClosedInventoryMenuClickPure();
         testPlayerMenuDataPure();
+        testOpenPlayerInventoryPure();
 
         // Bootstrap-gated real 26.4.1 tests.
         try {
@@ -184,6 +185,7 @@ public final class Mc264PillarGPr3Test {
         MerchantSelectedOfferBootstrapChecks.run();
         ClosedInventoryBootstrapChecks.run();
         PlayerMenuDataBootstrapChecks.run();
+        OpenPlayerInventoryBootstrapChecks.run();
         System.out.println("[Mc264PillarGPr3Test] PASS (" + passed + " checks)");
     }
 
@@ -1074,6 +1076,270 @@ public final class Mc264PillarGPr3Test {
             // Prune clears when no players remain.
             Mc264ServerMenu.pruneDataSlots(table, List.of());
             check(table.isEmpty(), "pmd-boot: prune clears with empty player list");
+        }
+    }
+
+    private static void testOpenPlayerInventoryPure() {
+        checkEq(541, com.marrow.hostcore.CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY, "opi: op == 541");
+        checkEq(12, com.marrow.hostcore.CombatEntityCodec.OPEN_PLAYER_INV_REQ_BYTES, "opi: req == 12");
+        checkEq(1, com.marrow.hostcore.CombatEntityCodec.OPEN_PLAYER_INV_RESP_BYTES, "opi: resp == 1");
+        checkEq(0, com.marrow.hostcore.CombatEntityCodec.PLAYER_INV_FLAG_NONE, "opi: NONE == 0");
+        checkEq(1, com.marrow.hostcore.CombatEntityCodec.PLAYER_INV_READ_ONLY, "opi: READ_ONLY == 1");
+        checkEq(1, com.marrow.hostcore.CombatEntityCodec.PLAYER_INV_FLAGS_MASK, "opi: MASK == 1");
+        checkEq(41, Mc264PlayerInventoryMenu.PADDING_START, "opi: PADDING_START == 41");
+        checkEq(45, Mc264PlayerInventoryMenu.TOP_SLOT_COUNT, "opi: TOP_SLOT_COUNT == 45");
+        checkEq(81, Mc264PlayerInventoryMenu.TOTAL_SLOT_COUNT, "opi: TOTAL_SLOT_COUNT == 81");
+
+        // Bytecode audit: zero reflection and zero client-only references in Mc264PlayerInventoryMenu.
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264PlayerInventoryMenu.class")) {
+            check(is != null, "opi: readable Mc264PlayerInventoryMenu.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean callsReflect = false;
+            boolean refsClient = false;
+            boolean usesGeneric9x5 = false;
+            for (var mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")) callsReflect = true;
+                        if (owner.startsWith("net/minecraft/client/")) refsClient = true;
+                    } else if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+                        if (fi.owner().asInternalName().startsWith("net/minecraft/client/")) refsClient = true;
+                        if (fi.name().stringValue().equals("GENERIC_9x5")) usesGeneric9x5 = true;
+                    }
+                }
+            }
+            check(!callsReflect, "opi: zero reflection");
+            check(!refsClient, "opi: zero client refs");
+            check(usesGeneric9x5, "opi: uses MenuType.GENERIC_9x5");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("opi: failed reading Mc264PlayerInventoryMenu.class", ioe);
+        }
+        try (java.io.InputStream is = Mc264PillarGPr3Test.class.getResourceAsStream("Mc264EntityCombat.class")) {
+            check(is != null, "opi: readable Mc264EntityCombat.class");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean routes = false;
+            for (var mm : cm.methods()) {
+                if (!mm.methodName().stringValue().equals("handleSyncCall") || mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264PlayerInventoryMenu")
+                        && inv.name().stringValue().equals("syncOpenPlayerInventory")) {
+                        routes = true;
+                    }
+                }
+            }
+            check(routes, "opi: Mc264EntityCombat routes syncOpenPlayerInventory");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("opi: failed reading Mc264EntityCombat.class", ioe);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never initializes AbstractContainerMenu / ServerPlayer. */
+    private static final class OpenPlayerInventoryBootstrapChecks {
+        private OpenPlayerInventoryBootstrapChecks() {}
+
+        static void run() {
+            // 1. Gate truth table & wire validation.
+            check(Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, true, 1, 2, true, true, true, true), "opi-b: allow");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(false, true, false, true, 1, 2, true, true, true, true), "opi-b: no srv");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, false, false, true, 1, 2, true, true, true, true), "opi-b: off thread");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, true, true, 1, 2, true, true, true, true), "opi-b: stopping");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, false, 1, 2, true, true, true, true), "opi-b: not running");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, true, 0, 2, true, true, true, true), "opi-b: viewer 0");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, true, 1, 0, true, true, true, true), "opi-b: target 0");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, true, 2, 2, true, true, true, true), "opi-b: self");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, true, 1, 2, false, true, true, true), "opi-b: bad viewer");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, true, 1, 2, true, false, true, true), "opi-b: bad target");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, true, 1, 2, true, true, false, true), "opi-b: aliased inv");
+            check(!Mc264PlayerInventoryMenu.canOpenPlayerInventory(true, true, false, true, 1, 2, true, true, true, false), "opi-b: null level");
+
+            byte[] req = new byte[12];
+            byte[] out = new byte[1];
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264PlayerInventoryMenu.syncOpenPlayerInventory(null, null, req, 11, out, 1), "opi-b: short req");
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(req, 8, 2);
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264PlayerInventoryMenu.syncOpenPlayerInventory(null, null, req, 12, out, 1), "opi-b: bad flags");
+            com.marrow.hostcore.PlayerOpsCodec.putLe32(req, 8, 1);
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264PlayerInventoryMenu.syncOpenPlayerInventory(null, null, req, 12, out, 0), "opi-b: outCap 0");
+            checkEq(1, Mc264PlayerInventoryMenu.syncOpenPlayerInventory(null, null, req, 12, out, 1), "opi-b: null srv -> 1B");
+            checkEq(0, out[0], "opi-b: null srv -> false");
+
+            // 2. Build runtime ServerPlayer stub via ClassFile (no compile-time GameProfile dep).
+            try {
+                var cdSelf = java.lang.constant.ClassDesc.of("com.marrow.mc264.InvSeePlayerStub");
+                var cdSuper = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+                var cdBool = java.lang.constant.ConstantDescs.CD_boolean;
+                var cdLvl = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerLevel");
+                var cdInv = java.lang.constant.ClassDesc.of("net.minecraft.world.entity.player.Inventory");
+                int pub = java.lang.classfile.ClassFile.ACC_PUBLIC;
+                byte[] bytes = java.lang.classfile.ClassFile.of().build(cdSelf, cb -> {
+                    cb.withFlags(pub | java.lang.classfile.ClassFile.ACC_FINAL);
+                    cb.withSuperclass(cdSuper);
+                    cb.withField("alive", cdBool, pub);
+                    cb.withField("dying", cdBool, pub);
+                    cb.withField("removed", cdBool, pub);
+                    cb.withField("disc", cdBool, pub);
+                    cb.withField("spec", cdBool, pub);
+                    cb.withField("inf", cdBool, pub);
+                    cb.withField("allowEquip", cdBool, pub);
+                    cb.withField("lvl", cdLvl, pub);
+                    cb.withField("inv", cdInv, pub);
+                    var z = java.lang.constant.MethodTypeDesc.ofDescriptor("()Z");
+                    cb.withMethodBody("isAlive", z, pub, c -> c.aload(0).getfield(cdSelf, "alive", cdBool).ireturn());
+                    cb.withMethodBody("isDeadOrDying", z, pub, c -> c.aload(0).getfield(cdSelf, "dying", cdBool).ireturn());
+                    cb.withMethodBody("hasDisconnected", z, pub, c -> c.aload(0).getfield(cdSelf, "disc", cdBool).ireturn());
+                    cb.withMethodBody("isSpectator", z, pub, c -> c.aload(0).getfield(cdSelf, "spec", cdBool).ireturn());
+                    cb.withMethodBody("hasInfiniteMaterials", z, pub, c -> c.aload(0).getfield(cdSelf, "inf", cdBool).ireturn());
+                    cb.withMethodBody("isCreative", z, pub, c -> c.aload(0).getfield(cdSelf, "inf", cdBool).ireturn());
+                    cb.withMethodBody("level", java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/server/level/ServerLevel;"), pub,
+                        c -> c.aload(0).getfield(cdSelf, "lvl", cdLvl).areturn());
+                    cb.withMethodBody("getInventory", java.lang.constant.MethodTypeDesc.ofDescriptor("()Lnet/minecraft/world/entity/player/Inventory;"), pub,
+                        c -> c.aload(0).getfield(cdSelf, "inv", cdInv).areturn());
+                    cb.withMethodBody("canUseSlot", java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/EquipmentSlot;)Z"), pub,
+                        c -> c.iconst_1().ireturn());
+                    cb.withMethodBody("isEquippableInSlot",
+                        java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/EquipmentSlot;)Z"), pub,
+                        c -> c.aload(0).getfield(cdSelf, "allowEquip", cdBool).ireturn());
+                    cb.withMethodBody("onEquipItem",
+                        java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/EquipmentSlot;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)V"), pub,
+                        c -> c.return_());
+                });
+                Class<?> stubCls = java.lang.invoke.MethodHandles.lookup().defineClass(bytes);
+                Object u = MerchantSelectedOfferBootstrapChecks.getUnsafe();
+                var viewer = (net.minecraft.server.level.ServerPlayer) MerchantSelectedOfferBootstrapChecks.alloc(u, stubCls);
+                var target = (net.minecraft.server.level.ServerPlayer) MerchantSelectedOfferBootstrapChecks.alloc(u, stubCls);
+                var other = (net.minecraft.server.level.ServerPlayer) MerchantSelectedOfferBootstrapChecks.alloc(u, stubCls);
+                var lvlA = MerchantSelectedOfferBootstrapChecks.alloc(u, net.minecraft.server.level.ServerLevel.class);
+                var lvlB = MerchantSelectedOfferBootstrapChecks.alloc(u, net.minecraft.server.level.ServerLevel.class);
+                var conn = MerchantSelectedOfferBootstrapChecks.alloc(u, net.minecraft.server.network.ServerGamePacketListenerImpl.class);
+                var vInv = new net.minecraft.world.entity.player.Inventory(viewer, new net.minecraft.world.entity.EntityEquipment());
+                var tInv = new net.minecraft.world.entity.player.Inventory(target, new net.minecraft.world.entity.EntityEquipment());
+                viewer.connection = conn;
+                target.connection = conn;
+                stubCls.getField("alive").setBoolean(viewer, true);
+                stubCls.getField("alive").setBoolean(target, true);
+                stubCls.getField("lvl").set(viewer, lvlA);
+                stubCls.getField("lvl").set(target, lvlB); // cross-dimension open allowed
+                stubCls.getField("inv").set(viewer, vInv);
+                stubCls.getField("inv").set(target, tInv);
+
+                // Populate target inventory (including BODY slot 41 which MUST NOT leak into padding!).
+                tInv.setItem(9, new ItemStack(Items.ARROW, 64));
+                tInv.setItem(0, new ItemStack(Items.DIAMOND_SWORD, 1));
+                tInv.setItem(36, new ItemStack(Items.IRON_BOOTS, 1));
+                tInv.setItem(39, new ItemStack(Items.IRON_HELMET, 1));
+                tInv.setItem(40, new ItemStack(Items.SHIELD, 1));
+                tInv.setItem(41, new ItemStack(Items.DIAMOND, 5));
+
+                var changed = new java.util.ArrayList<net.minecraft.server.level.ServerPlayer>();
+                var menu = new Mc264PlayerInventoryMenu(7, vInv, viewer, target, tInv, false, changed::add);
+                checkEq(81, menu.slots.size(), "opi-b: 81 slots");
+                check(menu.getType() == net.minecraft.world.inventory.MenuType.GENERIC_9x5, "opi-b: GENERIC_9x5");
+                check(menu.slots.get(0).getItem().is(Items.ARROW) && menu.slots.get(0).getItem().getCount() == 64, "opi-b: slot 0 -> inv 9");
+                check(menu.slots.get(27).getItem().is(Items.DIAMOND_SWORD), "opi-b: slot 27 -> inv 0");
+                check(menu.slots.get(36).getItem().is(Items.IRON_BOOTS), "opi-b: slot 36 -> boots");
+                check(menu.slots.get(39).getItem().is(Items.IRON_HELMET), "opi-b: slot 39 -> helmet");
+                check(menu.slots.get(40).getItem().is(Items.SHIELD), "opi-b: slot 40 -> offhand");
+                for (int p = 41; p <= 44; p++) {
+                    Slot ps = menu.slots.get(p);
+                    check(ps.getItem().isEmpty(), "opi-b: padding " + p + " empty (no BODY/SADDLE leak)");
+                    check(!ps.mayPlace(new ItemStack(Items.APPLE)), "opi-b: padding " + p + " no mayPlace");
+                    check(!ps.mayPickup(viewer), "opi-b: padding " + p + " no mayPickup");
+                    check(!menu.canDragTo(ps), "opi-b: padding " + p + " no drag");
+                    check(!menu.canTakeItemForPickAll(new ItemStack(Items.APPLE), ps), "opi-b: padding " + p + " no pickAll");
+                    check(menu.quickMoveStack(viewer, p).isEmpty(), "opi-b: padding " + p + " no quickMove");
+                }
+
+                // Armor slot max stack 1, mayPlace delegates to isEquippableInSlot, Curse of Binding blocks pickup.
+                checkEq(1, menu.slots.get(39).getMaxStackSize(), "opi-b: armor max stack 1");
+                stubCls.getField("allowEquip").setBoolean(target, false);
+                check(!menu.slots.get(39).mayPlace(new ItemStack(Items.APPLE)), "opi-b: armor rejects non-equippable");
+                stubCls.getField("allowEquip").setBoolean(target, true);
+                check(menu.slots.get(39).mayPlace(new ItemStack(Items.IRON_HELMET)), "opi-b: armor accepts equippable");
+
+                var wl = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
+                var enchReg = wl.lookupOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT);
+                var binding = enchReg.getOrThrow(net.minecraft.world.item.enchantment.Enchantments.BINDING_CURSE);
+                ItemStack cursedHelm = new ItemStack(Items.IRON_HELMET, 1);
+                cursedHelm.enchant(binding, 1);
+                tInv.setItem(39, cursedHelm);
+                stubCls.getField("inf").setBoolean(viewer, false);
+                check(!menu.slots.get(39).mayPickup(viewer), "opi-b: binding curse blocks survival pickup");
+                check(menu.quickMoveStack(viewer, 39).isEmpty(), "opi-b: binding curse blocks quickMove");
+                stubCls.getField("inf").setBoolean(viewer, true);
+                check(menu.slots.get(39).mayPickup(viewer), "opi-b: infinite materials bypasses binding curse");
+                stubCls.getField("inf").setBoolean(viewer, false);
+
+                // Live transfer (shift-click 64 arrows from target slot 0 -> viewer): zero dupe, sync callback fired.
+                changed.clear();
+                ItemStack moved = menu.quickMoveStack(viewer, 0);
+                check(moved.is(Items.ARROW) && moved.getCount() == 64, "opi-b: quickMove arrows");
+                check(tInv.getItem(9).isEmpty(), "opi-b: target inv 9 now empty");
+                int vArrows = 0;
+                for (int i = 0; i < 36; i++) {
+                    if (vInv.getItem(i).is(Items.ARROW)) vArrows += vInv.getItem(i).getCount();
+                }
+                checkEq(64, vArrows, "opi-b: viewer got exact 64 arrows (zero dupe)");
+                check(changed.stream().anyMatch(x -> x == target) && changed.stream().anyMatch(x -> x == viewer), "opi-b: republished target & viewer");
+
+                // Fill target 0..35; shift-click from viewer MUST NOT move into 36..44 or loop.
+                for (int i = 0; i < 36; i++) tInv.setItem(i, new ItemStack(Items.COBBLESTONE, 64));
+                vInv.setItem(9, new ItemStack(Items.APPLE, 3));
+                check(menu.quickMoveStack(viewer, 45).isEmpty(), "opi-b: full target returns EMPTY");
+                checkEq(3, vInv.getItem(9).getCount(), "opi-b: viewer apple untouched");
+                check(menu.slots.get(41).getItem().isEmpty(), "opi-b: padding still empty");
+
+                // Read-only menu blocks all top-slot mutations (including PICKUP_ALL from viewer slot).
+                tInv.setItem(9, new ItemStack(Items.APPLE, 10));
+                changed.clear();
+                var ro = new Mc264PlayerInventoryMenu(8, vInv, viewer, target, tInv, true, changed::add);
+                for (int i = 0; i < 45; i++) {
+                    Slot s = ro.slots.get(i);
+                    check(!s.mayPlace(new ItemStack(Items.APPLE)), "opi-b: ro no mayPlace " + i);
+                    check(!s.mayPickup(viewer), "opi-b: ro no mayPickup " + i);
+                    check(!ro.canDragTo(s), "opi-b: ro no drag " + i);
+                    check(!ro.canTakeItemForPickAll(new ItemStack(Items.APPLE), s), "opi-b: ro no pickAll " + i);
+                }
+                ro.clicked(0, 0, net.minecraft.world.inventory.ContainerInput.PICKUP, viewer);
+                ro.clicked(0, 0, net.minecraft.world.inventory.ContainerInput.QUICK_MOVE, viewer);
+                ro.clicked(0, 0, net.minecraft.world.inventory.ContainerInput.SWAP, viewer);
+                ro.clicked(0, 0, net.minecraft.world.inventory.ContainerInput.THROW, viewer);
+                ro.clicked(45, 0, net.minecraft.world.inventory.ContainerInput.QUICK_MOVE, viewer);
+                ro.setCarried(new ItemStack(Items.APPLE, 1));
+                ro.clicked(45, 0, net.minecraft.world.inventory.ContainerInput.PICKUP_ALL, viewer);
+                checkEq(10, tInv.getItem(9).getCount(), "opi-b: ro target apples untouched");
+                check(changed.isEmpty(), "opi-b: ro never fired target sync");
+
+                // stillValid checks: cross-dim ok, other player/death/remove/disconnect/dim-change/spectator close.
+                check(menu.stillValid(viewer), "opi-b: valid initially (cross-dim)");
+                check(!menu.stillValid(other), "opi-b: invalid for other player");
+                stubCls.getField("spec").setBoolean(viewer, true);
+                check(!menu.stillValid(viewer), "opi-b: writable closes on viewer spectator");
+                check(ro.stillValid(viewer), "opi-b: read-only stays valid for spectator viewer");
+                stubCls.getField("spec").setBoolean(viewer, false);
+                stubCls.getField("lvl").set(target, lvlA);
+                check(!menu.stillValid(viewer), "opi-b: closes on target dim change");
+                stubCls.getField("lvl").set(target, lvlB);
+                stubCls.getField("lvl").set(viewer, lvlB);
+                check(!menu.stillValid(viewer), "opi-b: closes on viewer dim change");
+                stubCls.getField("lvl").set(viewer, lvlA);
+                stubCls.getField("alive").setBoolean(target, false);
+                check(!menu.stillValid(viewer), "opi-b: closes on target death");
+                stubCls.getField("alive").setBoolean(target, true);
+                stubCls.getField("disc").setBoolean(target, true);
+                check(!menu.stillValid(viewer), "opi-b: closes on target disconnect");
+                stubCls.getField("disc").setBoolean(target, false);
+                var rr = net.minecraft.world.entity.Entity.class.getDeclaredField("removalReason");
+                rr.setAccessible(true);
+                rr.set(viewer, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                check(!menu.stillValid(viewer), "opi-b: closes on viewer removed");
+            } catch (Exception ex) {
+                throw new AssertionError("opi-b: bootstrap test failed", ex);
+            }
         }
     }
 }

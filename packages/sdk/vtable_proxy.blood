@@ -11251,6 +11251,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_open_vanilla_menu_locked(mut st, player_id, kind)
         })
     }
+    fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool {
+        if (flags & (~PLAYER_INV_FLAGS_MASK)) != 0u32
+            || viewer_id == 0u32 || target_id == 0u32 || viewer_id == target_id
+        {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_open_player_inventory_locked(mut st, viewer_id, target_id, flags)
+        })
+    }
     fn detached_container_open(player_id: u32, id: u64, dim: i32, pos: [f64; 3], state_id: u32, nbt: [u8]) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             sim_detached_container_open_locked(mut st, 0u32, player_id, id, dim, pos, state_id, nbt)

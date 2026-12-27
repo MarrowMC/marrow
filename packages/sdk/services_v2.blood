@@ -7240,6 +7240,25 @@ pub shareable service WorldWrite {
     /// Opens an owner-only vanilla server-authoritative menu for `player_id` (`VANILLA_MENU_ENDER_CHEST = 0`).
     /// Fails closed (`false`) when the player is missing, removed, dead, or in spectator mode, or `kind` is unknown.
     fn open_vanilla_menu(player_id: u32, kind: u8) -> bool
+    /// Opens a vanilla-client-compatible 5-row chest menu (`MenuType.GENERIC_9x5`, 45 top slots)
+    /// for `viewer_id` backed directly by `target_id`'s live `Inventory` (no copied snapshot).
+    ///
+    /// Top slot layout: `0..26` main inventory (`9..35`), `27..35` hotbar (`0..8`), `36..39` armor
+    /// (boots, leggings, chestplate, helmet; max stack `1`, equippable check, and Curse of Binding
+    /// `PREVENT_ARMOR_CHANGE` enforced unless the viewer has infinite materials), `40` offhand, and
+    /// `41..44` permanently blocked empty padding slots (never mapped to `BODY`/`SADDLE` and never
+    /// targeted by shift-click). Pass `PLAYER_INV_READ_ONLY` (`1 << 0`) to block all writes,
+    /// pickups, swaps, throws, drags, shift-clicks, and double-click `PICKUP_ALL` on slots `0..44`
+    /// (and allow a spectator viewer).
+    ///
+    /// Automatically closes when either player leaves, dies, is removed, or changes dimension (or
+    /// when a writable viewer switches to spectator), returning the viewer's carried stack cleanly.
+    /// Rejects unknown flags outside `PLAYER_INV_FLAGS_MASK` (`0x1`) with `SVC_ERR_BAD_ARG`
+    /// (`false`), denies client hooks and remote sessions with `SVC_ERR_DENIED`, and returns
+    /// `false` for `viewer_id == 0`, `target_id == 0`, `viewer_id == target_id`, missing, removed,
+    /// dead, disconnected, or synthetic players, a spectator viewer without `PLAYER_INV_READ_ONLY`,
+    /// a stopping server, off-thread calls, or outside `SIM_CMD_LIVE`. Server-only.
+    fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool
     /// Opens vanilla's own server-authoritative menu for a single container that is not placed in the world
     /// (chest, trapped chest, barrel, any of the 17 vanilla shulker boxes, hopper, dispenser, or dropper).
     /// Each half of a double chest opens on its own (27 slots). Moves no lid and plays no sound.

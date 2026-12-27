@@ -86,6 +86,42 @@ pub const ITEM_DEFAULT_MASK: u8 = 63u8
 pub const VANILLA_MENU_ENDER_CHEST: u8 = 0u8
 /// `WorldWrite.open_vanilla_menu` kind: opens a portable 3x3 `CraftingMenu` (`container.crafting`).
 pub const VANILLA_MENU_CRAFTING: u8 = 1u8
+/// `WorldWrite.open_player_inventory` flag: allow the viewer to move items in the target's inventory.
+pub const PLAYER_INV_FLAG_NONE: u32 = 0u32
+/// `WorldWrite.open_player_inventory` flag bit 0: open the target's 45 top slots read-only (also allows a spectator viewer).
+pub const PLAYER_INV_READ_ONLY: u32 = 1u32 << 0u32
+/// Bitmask of all valid `WorldWrite.open_player_inventory` flags.
+pub const PLAYER_INV_FLAGS_MASK: u32 = 0x1u32
+/// Wire byte size of a `WorldWrite.open_player_inventory` request (`viewer_id: u32, target_id: u32, flags: u32`).
+pub const OPEN_PLAYER_INV_REQ_WIRE_BYTES: u64 = 12u64
+/// Wire byte size of a `WorldWrite.open_player_inventory` response (`ok: u8`).
+pub const OPEN_PLAYER_INV_RESP_WIRE_BYTES: u64 = 1u64
+
+/// Encodes a 12-byte little-endian `WorldWrite.open_player_inventory` request into `out`.
+/// Returns `false` when `out` is shorter than `12` bytes or `flags` has bits outside `PLAYER_INV_FLAGS_MASK`.
+@budget(max_heap_allocs: 0)
+pub fn encode_open_player_inventory_req(viewer_id: u32, target_id: u32, flags: u32, mut out: [u8]) -> bool {
+    if out.len() < OPEN_PLAYER_INV_REQ_WIRE_BYTES || (flags & (~PLAYER_INV_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, viewer_id)
+    wire.put_u32_le(mut out, 4u64, target_id)
+    wire.put_u32_le(mut out, 8u64, flags)
+    true
+}
+
+/// Decodes a 12-byte little-endian `WorldWrite.open_player_inventory` request, rejecting unknown `flags`.
+@budget(max_heap_allocs: 0)
+pub fn decode_open_player_inventory_req(src: [u8]) -> Option<(u32, u32, u32)> {
+    if src.len() != OPEN_PLAYER_INV_REQ_WIRE_BYTES {
+        return .None
+    }
+    let flags: u32 = wire.get_u32_le(src, 8u64)
+    if (flags & (~PLAYER_INV_FLAGS_MASK)) != 0u32 {
+        return .None
+    }
+    .Some((wire.get_u32_le(src, 0u64), wire.get_u32_le(src, 4u64), flags))
+}
 /// Maximum slot entries accepted by `WorldWrite.component_set_container` (matches `ItemContainerContents.MAX_SIZE`).
 pub const CONTAINER_SET_MAX_SLOTS: u64 = 256u64
 /// Maximum stack count per slot accepted by `WorldWrite.component_set_container`.
@@ -504,6 +540,8 @@ pub struct SimWorldOpsState {
     pub block_shapes: Map<u64, Vec<BlockShapeBox>>
     /// Recorded accepted `(player_id, kind)` calls to `WorldWrite.open_vanilla_menu`.
     pub opened_vanilla_menus: Vec<(u32, u8)>
+    /// Recorded accepted `(viewer_id, target_id, flags)` calls to `WorldWrite.open_player_inventory`.
+    pub opened_player_inventories: Vec<(u32, u32, u32)>
     /// Simulated entity-control, SNBT snapshot, BE extra-tick, and break-speed state.
     pub entity_ctrl: SimEntityControlState
     /// Simulated industry/automation state (loot, brewing, shearing, enchanting, biome mobs, fireworks).
@@ -528,6 +566,7 @@ pub fn SimWorldOpsState.new() -> SimWorldOpsState {
         item_defaults: Map.new<u64, SimItemDefaultComponents>(),
         block_shapes: Map.new<u64, Vec<BlockShapeBox>>(),
         opened_vanilla_menus: Vec.new<(u32, u8)>(),
+        opened_player_inventories: Vec.new<(u32, u32, u32)>(),
         entity_ctrl: SimEntityControlState.new(),
         industry: SimIndustryState.new(),
     }
@@ -1750,6 +1789,48 @@ pub fn sim_open_vanilla_menu_locked(mut st: SimState, player_id: u32, kind: u8) 
     }
     let _rec: bool = sim_record_open_menu_locked(mut st, player_id, 0u64, kind.to_u16(), true, false, p_dim, 0i32, 0i32, 0i32)
     st.world_ops.opened_vanilla_menus.push((player_id, kind))
+    true
+}
+
+/// Returns a copy of all accepted `(viewer_id, target_id, flags)` `WorldWrite.open_player_inventory` calls on `SimHost`.
+pub fn sim_opened_player_inventories(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<(u32, u32, u32)> {
+    std.sync.Shared.with_mutex<SimState, Vec<(u32, u32, u32)>>(s, |mut st: SimState| -> Vec<(u32, u32, u32)> {
+        let out: Vec<(u32, u32, u32)> = Vec.with_capacity<(u32, u32, u32)>(st.world_ops.opened_player_inventories.len())
+        let i: u64 = 0u64
+        while i < st.world_ops.opened_player_inventories.len() {
+            out.push(st.world_ops.opened_player_inventories[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Locked `SimState` implementation of `WorldWrite.open_player_inventory`.
+pub fn sim_open_player_inventory_locked(mut st: SimState, viewer_id: u32, target_id: u32, flags: u32) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || (flags & (~PLAYER_INV_FLAGS_MASK)) != 0u32
+        || viewer_id == 0u32
+        || target_id == 0u32
+        || viewer_id == target_id
+    {
+        return false
+    }
+    let .Some(vi) = find_player_idx(st, viewer_id) else { return false }
+    if find_player_idx(st, target_id).is_none() { return false }
+    let read_only: bool = (flags & PLAYER_INV_READ_ONLY) != 0u32
+    if sim_player_vitals_locked(st, viewer_id) is .Some(vv) {
+        if vv.health <= 0.0f32 || (vv.flags & PLAYER_FLAG_DEAD) != 0u32 || (!read_only && vv.game_mode == GAME_MODE_SPECTATOR) {
+            return false
+        }
+    }
+    if sim_player_vitals_locked(st, target_id) is .Some(tv) {
+        if tv.health <= 0.0f32 || (tv.flags & PLAYER_FLAG_DEAD) != 0u32 {
+            return false
+        }
+    }
+    let v_dim: i32 = st.players[vi].dim
+    let _rec: bool = sim_record_open_menu_locked(mut st, viewer_id, 0u64, 0u16, true, false, v_dim, 0i32, 0i32, 0i32)
+    st.world_ops.opened_player_inventories.push((viewer_id, target_id, flags))
     true
 }
 

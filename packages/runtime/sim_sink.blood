@@ -1462,7 +1462,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
     // 1..49: PlayerOpsCodec (20 mutating)
-    op == SYNC_OP_DAMAGE_PLAYER_ITEM
+    if op == SYNC_OP_DAMAGE_PLAYER_ITEM
         || op == SYNC_OP_XP_ORB_SET
         || op == SYNC_OP_ENTITY_DATA_SET
         || op == SYNC_OP_ENTITY_ITEM_TAKE
@@ -1492,8 +1492,9 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_DETACHED_CONTAINER_OPEN
         || op == SYNC_OP_DETACHED_CONTAINER_POLL
         || op == SYNC_OP_DETACHED_CONTAINER_CLOSE
-        // 100..199: HostCallCodec (10 mutating)
-        || op == HC_PLACE_BLOCK_AS
+    { return true }
+    // 100..199: HostCallCodec
+    if op == HC_PLACE_BLOCK_AS
         || op == HC_STORAGE_TRANSFER_EX
         || op == HC_REDSTONE_SET_SIDED
         || op == HC_MOD_ITEM_PORT_MARK
@@ -1539,8 +1540,9 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == HC_ENCHANTMENT_ALLOW_PAIR
         || op == HC_FURNACE_AWARD_EXPERIENCE
         || op == HC_ANGER_PIGLINS
-        // 200..299: DebugScreenCodec (6 mutating)
-        || op == SYNC_OP_DEBUG_OVERLAY_CONTROL
+    { return true }
+    // 200..299: DebugScreenCodec
+    if op == SYNC_OP_DEBUG_OVERLAY_CONTROL
         || op == SYNC_OP_DEBUG_REGISTER_ENTRY
         || op == SYNC_OP_DEBUG_SET_FACT
         || op == SYNC_OP_DEBUG_CLEAR_ENTRY
@@ -1584,14 +1586,16 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_ENTITY_MERGE_NBT
         || op == SYNC_OP_FIREWORK_BURST
         || op == SYNC_OP_PLAYER_ADD_XP_EX
+        || op == SYNC_OP_OPEN_PLAYER_INVENTORY
         || op == SYNC_OP_ENTITY_SET_MELEE
         || op == SYNC_OP_ENTITY_SET_SIZE
         || op == SYNC_OP_ENTITY_EQUIP_SET
         || op == SYNC_OP_TRIGGER_CRITERION
         || op == SYNC_OP_ATTRS_CLEAR_SLOT
         || op == SYNC_OP_DISPENSE_SET_RESULT
-        // 400..499: ClientVfxCodec (14 mutating; poll_intercepted drains the host queue)
-        || op == SYNC_OP_SPAWN_CLIENT_PARTICLE
+    { return true }
+    // 400..499: ClientVfxCodec (poll_intercepted drains the host queue)
+    if op == SYNC_OP_SPAWN_CLIENT_PARTICLE
         || op == SYNC_OP_SET_PARTICLE_FILTER
         || op == SYNC_OP_POLL_INTERCEPTED_PARTICLES
         || op == SYNC_OP_PARTICLE_FILTER_CLEAR_SLOT
@@ -1618,8 +1622,9 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES
         || op == SYNC_OP_ENTITY_USE_ITEM_SHOW
         || op == SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN
-        // 600..699: ClientMediaCodec (13 mutating; capture_world_poll consumes completed captures)
-        || op == SYNC_OP_CREATIVE_TAB_SET_STACKS
+    { return true }
+    // 600..699: ClientMediaCodec (capture_world_poll consumes completed captures)
+    op == SYNC_OP_CREATIVE_TAB_SET_STACKS
         || op == SYNC_OP_CLIENT_SOUND_VOICE
         || op == SYNC_OP_LOCAL_PLAYER_SET_VELOCITY
         || op == SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT

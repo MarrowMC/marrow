@@ -164,6 +164,9 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX) {
             return Mc264XpOps.syncPlayerAddXpEx(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY) {
+            return Mc264PlayerInventoryMenu.syncOpenPlayerInventory(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT) {
             return Mc264EntityControl.syncEntityMergeNbt(srv, adapter, in, inLen, out, outCap);
         }

@@ -193,6 +193,19 @@ public final class CombatEntityCodec {
     /** Bitmask of all valid {@link #SYNC_OP_PLAYER_ADD_XP_EX} flags. */
     public static final int XP_FLAGS_MASK = XP_KEEP_SCORE;
 
+    /** Server-only, mutating: open a 5-row {@code GENERIC_9x5} menu over another player's live inventory (12 B -> 1 B bool). */
+    public static final int SYNC_OP_OPEN_PLAYER_INVENTORY = 541;
+    /** Exact request byte length for {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} ({@code viewer_id:u32, target_id:u32, flags:u32}). */
+    public static final int OPEN_PLAYER_INV_REQ_BYTES = 12;
+    /** Exact response byte length for {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} ({@code ok:u8}). */
+    public static final int OPEN_PLAYER_INV_RESP_BYTES = 1;
+    /** {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} flag: allow editing the target's inventory. */
+    public static final int PLAYER_INV_FLAG_NONE = 0;
+    /** {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} flag bit 0: read-only view of the target's 45 top slots. */
+    public static final int PLAYER_INV_READ_ONLY = 1 << 0;
+    /** Bitmask of all valid {@link #SYNC_OP_OPEN_PLAYER_INVENTORY} flags. */
+    public static final int PLAYER_INV_FLAGS_MASK = PLAYER_INV_READ_ONLY;
+
     // --- WorldWrite.firework_burst & MBS1_FIREWORK_BURST bounds ---
     /** Maximum broadcast radius in blocks for {@link #SYNC_OP_FIREWORK_BURST} (larger finite values clamp). */
     public static final float FIREWORK_BURST_MAX_RANGE = 256.0f;

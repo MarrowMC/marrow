@@ -11721,6 +11721,18 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         req[4u64] = kind
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_VANILLA_MENU, req)
     }
+    fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_open_player_inventory_req(viewer_id, target_id, flags, mut req) {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_PLAYER_INVENTORY, abi_vtable.SVC_ERR_BAD_ARG)
+            return false
+        }
+        if viewer_id == 0u32 || target_id == 0u32 || viewer_id == target_id {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_PLAYER_INVENTORY, req)
+    }
     fn detached_container_open(player_id: u32, id: u64, dim: i32, pos: [f64; 3], state_id: u32, nbt: [u8]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
             || player_id == 0u32
