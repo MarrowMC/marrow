@@ -18090,7 +18090,14 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-806.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6BB6A094930D1EDFL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1292: prior 806-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 182, "i1292: at least 182 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-808.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB40A3E488E8ED19BL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1318: prior 808-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 184, "i1318: at least 184 compatible ABI v4 hashes");
+        checkEq(197, HostCallCodec.HC_ANGER_PIGLINS, "i1318: HC_ANGER_PIGLINS == 197");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ANGER_PIGLINS), "i1318: 197 in range");
+        checkEq(5, HostCallCodec.ANGER_PIGLINS_REQ_WIRE_BYTES, "i1318: req == 5");
+        checkEq(1, HostCallCodec.ANGER_PIGLINS_RESP_WIRE_BYTES, "i1318: resp == 1");
         checkEq(196, HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE, "i1305: HC_FURNACE_AWARD_EXPERIENCE == 196");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE), "i1305: 196 in range");
         checkEq(20, HostCallCodec.FURNACE_AWARD_XP_REQ_WIRE_BYTES, "i1305: req == 20");

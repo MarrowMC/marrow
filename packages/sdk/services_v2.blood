@@ -7004,6 +7004,20 @@ pub shareable service WorldWrite {
     /// spectator, or synthetic players. Server-only (`SVC_ERR_DENIED` on client hooks and
     /// `remote_session`).
     fn furnace_award_experience(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool
+    /// Angers nearby idle piglins (within 16 blocks of `player_id`) via vanilla
+    /// `PiglinAi.angerNearbyPiglins(ServerLevel, Player, only_if_seen)`, matching opening a vanilla
+    /// chest or barrel (which passes `only_if_seen = true`).
+    ///
+    /// Vanilla's own targeting rules apply: when `only_if_seen` is `true`, only piglins passing
+    /// `BehaviorUtils.canSee` react; `Sensor.isEntityAttackableIgnoringLineOfSight` skips creative,
+    /// invulnerable, spectator, and allied targets via `canBeSeenByAnyone()` / `canBeSeenAsEnemy()`;
+    /// and `GameRules.UNIVERSAL_ANGER` is honored (including redirecting anger to the nearest
+    /// visible targetable player when enabled). Returns `true` whenever `PiglinAi.angerNearbyPiglins`
+    /// runs for an eligible player (even if no piglin is nearby or angered). Returns `false` for
+    /// `player_id == 0`, missing, removed, dead, disconnected, or synthetic players, stopping
+    /// servers, or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn anger_piglins(player_id: u32, only_if_seen: bool) -> bool
     /// Calls `BlockStateBase.spawnAfterBreak(level, pos, toolStack, drop_xp, null)` on a loaded chunk
     /// (for ore XP and infested-block spawns, honoring Silk Touch on `tool_meta_id`). Server-only.
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool

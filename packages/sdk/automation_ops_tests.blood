@@ -479,3 +479,54 @@ test "issue_1305_furnace_award_experience_codec_and_simhost" {
         assert !WorldWrite.furnace_award_experience(-1i32, 10i32, 64i32, -5i32, 7u32)
     }
 }
+
+test "issue_1318_anger_piglins_codec_and_simhost" {
+    let buf: [u8; 5] = [0u8; 5]
+    let short_b: [u8; 4] = [0u8; 4]
+    let long_b: [u8; 6] = [0u8; 6]
+    assert !encode_anger_piglins_req(mut short_b, 7u32, true)
+    assert encode_anger_piglins_req(mut buf, 7u32, true)
+    assert decode_anger_piglins_req(buf) == .Some((7u32, true))
+    assert encode_anger_piglins_req(mut buf, 42u32, false)
+    assert decode_anger_piglins_req(buf) == .Some((42u32, false))
+    assert decode_anger_piglins_req(short_b) is .None
+    assert decode_anger_piglins_req(long_b) is .None
+    buf[4u64] = 2u8
+    assert decode_anger_piglins_req(buf) is .None
+    buf[4u64] = 255u8
+    assert decode_anger_piglins_req(buf) is .None
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pos: Vec3d = Vec3d { x: 4.0f64, y: 64.0f64, z: -2.0f64 }
+    let _p1: ai.EntityId = sim_add_player(s, 7u32, -1i32, pos)
+
+    provide { SimHost(s) } {
+        assert !WorldWrite.anger_piglins(0u32, true)
+        assert !WorldWrite.anger_piglins(999u32, false)
+        assert WorldWrite.anger_piglins(7u32, true)
+        assert WorldWrite.anger_piglins(7u32, false)
+    }
+    let calls: Vec<SimAngerPiglinsCall> = sim_anger_piglins_calls(s)
+    assert calls.len() == 2u64
+    assert calls[0u64] == SimAngerPiglinsCall { player_id: 7u32, dim: -1i32, only_if_seen: true }
+    assert calls[1u64] == SimAngerPiglinsCall { player_id: 7u32, dim: -1i32, only_if_seen: false }
+
+    // Dead player and missing .WorldWrite cap fail closed without recording.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 0.0f32
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.anger_piglins(7u32, true)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 20.0f32
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert !WorldWrite.anger_piglins(7u32, true)
+    }
+    assert sim_anger_piglins_calls(s).len() == 2u64
+    sim_clear_anger_piglins_calls(s)
+    assert sim_anger_piglins_calls(s).len() == 0u64
+}

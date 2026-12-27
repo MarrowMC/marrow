@@ -130,6 +130,44 @@ pub const PLAYER_GIVE_MAX_COUNT: u32 = 9_900u32
 /// Fixed little-endian request size for `WorldWrite.furnace_award_experience` (`20` bytes: `dim:i32, x:i32, y:i32, z:i32, player_id:u32`).
 pub const FURNACE_AWARD_XP_REQ_WIRE_BYTES: u64 = 20u64
 
+/// Fixed little-endian request size for `WorldWrite.anger_piglins` (`5` bytes: `player_id:u32, only_if_seen:u8`).
+pub const ANGER_PIGLINS_REQ_WIRE_BYTES: u64 = 5u64
+
+/// Recorded `WorldWrite.anger_piglins` invocation in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimAngerPiglinsCall {
+    /// Target player entity ID.
+    pub player_id: u32
+    /// Dimension of the player when called.
+    pub dim: i32
+    /// Whether only piglins that can see the player are angered.
+    pub only_if_seen: bool
+}
+
+/// Encodes a 5-byte little-endian `WorldWrite.anger_piglins` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_anger_piglins_req(mut out: [u8], player_id: u32, only_if_seen: bool) -> bool {
+    if out.len() < ANGER_PIGLINS_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    out[4u64] = if only_if_seen { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 5-byte `WorldWrite.anger_piglins` request, rejecting `only_if_seen > 1`.
+@budget(max_heap_allocs: 0)
+pub fn decode_anger_piglins_req(raw: [u8]) -> Option<(u32, bool)> {
+    if raw.len() != ANGER_PIGLINS_REQ_WIRE_BYTES {
+        return .None
+    }
+    let seen: u8 = raw[4u64]
+    if seen > 1u8 {
+        return .None
+    }
+    .Some((wire.get_u32_le(raw, 0u64), seen == 1u8))
+}
+
 /// Simulated furnace (furnace, blast furnace, or smoker) stored-XP fixture in `SimHost`.
 @derive(Copy, Eq)
 pub struct SimFurnaceXp {
@@ -708,6 +746,8 @@ pub struct SimAutomationState {
     pub furnace_xp: Vec<SimFurnaceXp>
     /// Recorded `WorldWrite.furnace_award_experience` payouts.
     pub furnace_xp_awards: Vec<SimFurnaceXpAward>
+    /// Recorded `WorldWrite.anger_piglins` calls.
+    pub anger_piglins_calls: Vec<SimAngerPiglinsCall>
 }
 
 /// Returns an empty `SimAutomationState`.
@@ -727,6 +767,7 @@ pub fn sim_automation_state_new() -> SimAutomationState {
         player_give_drops: Vec.new<SimPlayerGiveDrop>(),
         furnace_xp: Vec.new<SimFurnaceXp>(),
         furnace_xp_awards: Vec.new<SimFurnaceXpAward>(),
+        anger_piglins_calls: Vec.new<SimAngerPiglinsCall>(),
     }
 }
 
@@ -1349,6 +1390,49 @@ pub fn sim_furnace_award_experience_locked(
         i += 1u64
     }
     false
+}
+
+/// Returns a copy of all `WorldWrite.anger_piglins` calls recorded on `s`.
+pub fn sim_anger_piglins_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimAngerPiglinsCall> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimAngerPiglinsCall>>(s, |mut st: SimState| -> Vec<SimAngerPiglinsCall> {
+        let out: Vec<SimAngerPiglinsCall> = Vec.with_capacity<SimAngerPiglinsCall>(st.automation.anger_piglins_calls.len())
+        let i: u64 = 0u64
+        while i < st.automation.anger_piglins_calls.len() {
+            out.push(st.automation.anger_piglins_calls[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears all recorded `WorldWrite.anger_piglins` calls on `s`.
+pub fn sim_clear_anger_piglins_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.anger_piglins_calls.clear()
+    })
+}
+
+/// Executes `WorldWrite.anger_piglins` against `SimState`, rejecting `0`, unknown, removed, or dead players.
+pub fn sim_anger_piglins_locked(mut st: SimState, player_id: u32, only_if_seen: bool) -> bool {
+    if player_id == 0u32 {
+        return false
+    }
+    let .Some(idx) = find_player_idx(st, player_id) else { return false }
+    let eid: ai.EntityId = st.players[idx].entity_id
+    if eid != ai.ENTITY_NULL && ai.EntityWorld.index_of(st.entities, eid).is_none() {
+        return false
+    }
+    if st.players[idx].hp <= 0.0f32 {
+        return false
+    }
+    if st.players[idx].vitals is .Some(v) {
+        if (v.flags & PLAYER_FLAG_DEAD) != 0u32 {
+            return false
+        }
+    }
+    let dim: i32 = st.players[idx].dim
+    st.automation.anger_piglins_calls.push(SimAngerPiglinsCall { player_id, dim, only_if_seen })
+    true
 }
 
 /// Evaluates `WorldRead.block_tool_check_for` against `SimAutomationState`.

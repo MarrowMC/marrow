@@ -38,6 +38,8 @@ pub const HC_PLAYER_INVENTORY_TRANSFER: u32 = 192u32
 pub const HC_PLAYER_GIVE: u32 = 193u32
 /// Host sync opcode: award a loaded furnace's stored smelting XP and used recipes to a player.
 pub const HC_FURNACE_AWARD_EXPERIENCE: u32 = 196u32
+/// Host sync opcode: anger nearby idle piglins at a live player via `PiglinAi.angerNearbyPiglins`.
+pub const HC_ANGER_PIGLINS: u32 = 197u32
 
 /// Returns `true` when `op` is a PR 2 `WorldRead` automation opcode.
 @budget(max_heap_allocs: 0)
@@ -52,6 +54,7 @@ pub fn rt_is_ww_automation_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_INVENTORY_TRANSFER
         || op == marrow.OP_WW_PLAYER_GIVE
         || op == marrow.OP_WW_FURNACE_AWARD_EXPERIENCE
+        || op == marrow.OP_WW_ANGER_PIGLINS
 }
 
 priv fn rtw_block_tool_check_for(b: HostBridge, item_hash: u64, meta_id: u32, state_id: u32) -> u32 needs { sys.SysC } {
@@ -272,6 +275,29 @@ priv fn rtw_furnace_award_experience(
     }
     let out: [u8; 1] = [0u8; 1]
     rt_host_sync_call_mut(b, HC_FURNACE_AWARD_EXPERIENCE, req, mut out) == 1i32 && out[0u64] == 1u8
+}
+
+priv fn rtw_anger_piglins(
+    mut b: HostBridge,
+    player_id: u32,
+    only_if_seen: bool,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || player_id == 0u32 { return false }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_anger_piglins_locked(mut b.sim, player_id, only_if_seen)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    let req: [u8; 5] = [0u8; 5]
+    if !marrow.encode_anger_piglins_req(mut req, player_id, only_if_seen) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, HC_ANGER_PIGLINS, req, mut out) == 1i32 && out[0u64] == 1u8
 }
 
 priv fn rtw_block_spawn_after_break(
@@ -559,6 +585,22 @@ pub fn rt_dispatch_ww_automation_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_furnace_award_experience(mut b_sl[0u64], dim, x, y, z, player_id)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_ANGER_PIGLINS {
+        if b_sl[0u64].mod_cfg.remote_session
+            || (b_sl[0u64].host_sync_call_fn != 0u64 && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 5u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let raw: [u8; 5] = [0u8; 5]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let .Some((player_id, only_if_seen)) = marrow.decode_anger_piglins_req(raw) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_anger_piglins(mut b_sl[0u64], player_id, only_if_seen)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_BLOCK_SPAWN_AFTER_BREAK {

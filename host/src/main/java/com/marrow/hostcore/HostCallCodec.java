@@ -22,7 +22,7 @@ public final class HostCallCodec {
     // Enforced across Java and Blood by SyncOpRegistryTest; keep ranges strictly disjoint:
     //   1..49    PlayerOpsCodec     (1..2 player ops, 3..6 XP orb/entity data, 7..12 entity inspect, 13..19 bee/nav/anger, 20..30 world/SNBT/item/shape/menu/container/team ops, 31 open menu, 32 spawn entity NBT, 33 player set game mode, 34 entity eye height, 35 player use block, 36 player respawn, 37 villager info, 38 villager restock, 39 entity effects ex, 40 entity drop timer, 41 entity block state, 42 zombie villager converting, 43 zombie villager conversion ticks, 44 entity pose info, 45 copper golem weather state, 46 copper golem is waxed, 47 mannequin description, 48 player save, 49 player place from slot; full)
     //   50..99   PublishedSlotTable (50..54 published container slots; 55..99 reserved)
-    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info, 186 client block render stack, 187 player debug permissions, 188 block loot table, 189 entity loot table, 190 command block preview, 191 entity has pending loot, 192 player inventory transfer, 193 player give, 194 enchantment allow items, 195 enchantment allow pair, 196 furnace award experience; 197..199 reserved)
+    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info, 186 client block render stack, 187 player debug permissions, 188 block loot table, 189 entity loot table, 190 command block preview, 191 entity has pending loot, 192 player inventory transfer, 193 player give, 194 enchantment allow items, 195 enchantment allow pair, 196 furnace award experience, 197 anger piglins; 198..199 reserved)
     //   200..299 DebugScreenCodec   (200..210 client-only F3 debug screen & options, 211..212 clipboard, 213..214 chat input; 215..299 reserved)
     //   300..399 WearablesCodec     (300..304 client wearables/mount, 305..314 attrs/traits/equip/trigger/dispense/trait-scalar, 315 client held-item tint, 316 attr base value; 317..399 reserved)
     //   400..499 ClientVfxCodec     (400..409 client particles/filter/tint/events/weather/wind, 410..413 heightmap/climate/visual/item-attr, 414..418 client world-block/block-scene, 419 client particle wind field, 420 client weather lean, 421 block tint batch, 422 world entity draw, 423 entity glow overrides, 424 client entity events, 425 client sound events, 426 entity age ticks, 427 entity hidden overrides, 428 sky override; 429..499 reserved)
@@ -930,6 +930,17 @@ public final class HostCallCodec {
     public static final int FURNACE_AWARD_XP_REQ_WIRE_BYTES = 20;
     /** Exact response byte length for {@link #HC_FURNACE_AWARD_EXPERIENCE} ({@code ok: u8}). */
     public static final int FURNACE_AWARD_XP_RESP_WIRE_BYTES = 1;
+
+    /**
+     * Server-only, mutating: anger nearby idle piglins at a live connected {@code ServerPlayer}
+     * via vanilla {@code PiglinAi.angerNearbyPiglins(ServerLevel, Player, boolean)}
+     * ({@code 5 B -> 1 B} {@code ok: u8}).
+     */
+    public static final int HC_ANGER_PIGLINS = 197;
+    /** Exact request byte length for {@link #HC_ANGER_PIGLINS} ({@code player_id:u32, only_if_seen:u8}). */
+    public static final int ANGER_PIGLINS_REQ_WIRE_BYTES = 5;
+    /** Exact response byte length for {@link #HC_ANGER_PIGLINS} ({@code ok: u8}). */
+    public static final int ANGER_PIGLINS_RESP_WIRE_BYTES = 1;
 
     /** Exact request byte length for {@link #HC_CHUNK_TICKET} ({@code slot: u32} + 20 B SDK payload). */
     public static final int CHUNK_TICKET_REQ_WIRE_BYTES = 24;

@@ -30,6 +30,7 @@ import net.minecraft.world.Nameable;
 import net.minecraft.world.RandomizableContainer;
 import net.minecraft.world.WorldlyContainer;
 import net.minecraft.world.WorldlyContainerHolder;
+import net.minecraft.world.entity.monster.piglin.PiglinAi;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
@@ -95,6 +96,7 @@ final class Mc264PortBeOps {
             case HostCallCodec.HC_COMPARATOR_SIGNAL -> Mc264VirtualRedstone.hcComparatorSignal(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_STORAGE_TRANSFER_EX -> hcStorageTransferEx(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_FURNACE_AWARD_EXPERIENCE -> hcFurnaceAwardExperience(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_ANGER_PIGLINS -> hcAngerPiglins(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_REDSTONE_SET_SIDED -> hcRedstoneSetSided(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_MOD_ITEM_PORT_MARK -> hcModItemPortMark(ad, in, inLen, out, outCap);
             default -> Mc264CraftBlockOps.handleHostCall(ad, op, in, inLen, out, outCap);
@@ -1607,6 +1609,53 @@ final class Mc264PortBeOps {
         furnace.setChanged();
         out[0] = 1;
         return HostCallCodec.FURNACE_AWARD_XP_RESP_WIRE_BYTES;
+    }
+
+    /**
+     * Returns {@code true} when {@code sp} is a live, connected, non-removed, non-synthetic
+     * {@link ServerPlayer} in a non-null {@link ServerLevel}. Creative and spectator filtering
+     * stays inside vanilla {@link PiglinAi#angerNearbyPiglins}.
+     */
+    static boolean isEligibleAngerPiglinsPlayer(ServerPlayer sp) {
+        return sp != null
+            && !sp.isRemoved()
+            && !sp.hasDisconnected()
+            && sp.isAlive()
+            && !Mc264FakePlayer.isSyntheticPlayer(sp)
+            && sp.level() != null;
+    }
+
+    // in: player_id:u32@0, only_if_seen:u8@4 (5 B) -> out: ok:u8 (1 B)
+    private static int hcAngerPiglins(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != HostCallCodec.ANGER_PIGLINS_REQ_WIRE_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < HostCallCodec.ANGER_PIGLINS_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int seenByte = in[4] & 0xFF;
+        if (seenByte > 1) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return HostCallCodec.ANGER_PIGLINS_RESP_WIRE_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return HostCallCodec.ANGER_PIGLINS_RESP_WIRE_BYTES;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        if (playerId == 0) {
+            return HostCallCodec.ANGER_PIGLINS_RESP_WIRE_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleAngerPiglinsPlayer(sp)) {
+            return HostCallCodec.ANGER_PIGLINS_RESP_WIRE_BYTES;
+        }
+        PiglinAi.angerNearbyPiglins(sp.level(), sp, seenByte == 1);
+        out[0] = 1;
+        return HostCallCodec.ANGER_PIGLINS_RESP_WIRE_BYTES;
     }
 
     // in: dim:i32, x:i32, y:i32, z:i32, weak[6]:u8@16, strong[6]:u8@22 [, owner_slot:u32@28] (28 or 32 B) -> out: ok:u8 (1 B)

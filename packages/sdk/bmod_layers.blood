@@ -11944,6 +11944,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_FURNACE_AWARD_EXPERIENCE, req)
     }
+    fn anger_piglins(player_id: u32, only_if_seen: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 {
+            return false
+        }
+        let req: [u8; 5] = [0u8; 5]
+        if !encode_anger_piglins_req(mut req, player_id, only_if_seen) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ANGER_PIGLINS, req)
+    }
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || state_id == 0u32 || tool_meta_id == META_ID_INVALID {
             return false

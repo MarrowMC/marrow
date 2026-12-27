@@ -350,6 +350,7 @@ public final class Mc264WorldOpsTest {
         testClientBlockRenderStackPure();
         testFurnaceAwardXpPure();
         testModContainerInfoPure();
+        testAngerPiglinsPure();
         if (ranDigBoot) {
             testChunkBlockEntitiesBootstrapped();
             ContainerInUseBootstrapChecks.run();
@@ -368,6 +369,7 @@ public final class Mc264WorldOpsTest {
             SignIsWaxedBootstrapChecks.run();
             FurnaceAwardXpBootstrapChecks.run();
             ModContainerInfoBootstrapChecks.run();
+            AngerPiglinsBootstrapChecks.run();
         }
 
         System.out.println("[Mc264WorldOpsTest] PASS (" + checks + " checks"
@@ -5583,6 +5585,349 @@ public final class Mc264WorldOpsTest {
                 checkEq(4, Mc264PortBeOps.handleHostCall(ad, com.marrow.hostcore.HostCallCodec.HC_CONTAINER_SLOT_NAME,
                     csReq, 18, out, out.length), "i1319: slot_name len");
                 checkEq(-1, com.marrow.hostcore.HostCallCodec.getLe32(out, 0), "i1319: slot_name absent");
+            } finally {
+                rt.shutdown();
+                try (var s = java.nio.file.Files.walk(tmp)) {
+                    s.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                        try { java.nio.file.Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+                    });
+                }
+            }
+        }
+    }
+
+    private static byte[] angerPiglinsReq(int playerId, int onlyIfSeenByte) {
+        byte[] req = new byte[com.marrow.hostcore.HostCallCodec.ANGER_PIGLINS_REQ_WIRE_BYTES];
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 0, playerId);
+        req[4] = (byte) onlyIfSeenByte;
+        return req;
+    }
+
+    private static void testAngerPiglinsPure() {
+        final int op = com.marrow.hostcore.HostCallCodec.HC_ANGER_PIGLINS;
+        checkEq(197, op, "i1318: HC_ANGER_PIGLINS == 197");
+        checkEq(5, com.marrow.hostcore.HostCallCodec.ANGER_PIGLINS_REQ_WIRE_BYTES, "i1318: req bytes");
+        checkEq(1, com.marrow.hostcore.HostCallCodec.ANGER_PIGLINS_RESP_WIRE_BYTES, "i1318: resp bytes");
+        byte[] req = angerPiglinsReq(7, 1);
+        byte[] out = new byte[4];
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.handleHostCall(null, op, req, 5, out, 1), "i1318: null adapter via BlockOps");
+        out[0] = 1;
+        checkEq(1, Mc264PortBeOps.handleHostCall(null, op, req, 5, out, 1), "i1318: null adapter rc");
+        checkEq(0, out[0], "i1318: null adapter false");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, null, 5, out, 1), "i1318: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, req, 4, out, 1), "i1318: short inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, new byte[6], 6, out, 1), "i1318: long inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, new byte[3], 5, out, 1), "i1318: short in backing");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, angerPiglinsReq(7, 2), 5, out, 1), "i1318: only_if_seen=2 rejected");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264PortBeOps.handleHostCall(null, op, angerPiglinsReq(7, 255), 5, out, 1), "i1318: only_if_seen=255 rejected");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.handleHostCall(null, op, req, 5, null, 1), "i1318: null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.handleHostCall(null, op, req, 5, out, 0), "i1318: zero outCap");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264PortBeOps.handleHostCall(null, op, req, 5, new byte[1], 4), "i1318: short out backing");
+        check(!Mc264PortBeOps.isEligibleAngerPiglinsPlayer(null), "i1318: null player ineligible");
+
+        // Bytecode audit: reflection-free, client-free, calls PiglinAi.angerNearbyPiglins and isSyntheticPlayer.
+        try (java.io.InputStream is = Mc264PortBeOps.class.getResourceAsStream("Mc264PortBeOps.class")) {
+            check(is != null, "i1318: Mc264PortBeOps.class readable");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean sawAnger = false;
+            boolean sawSynth = false;
+            int seen = 0;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"hcAngerPiglins".equals(mn) && !"isEligibleAngerPiglinsPlayer".equals(mn)) continue;
+                seen++;
+                for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        String name = ii.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/") && !owner.startsWith("java/lang/invoke/"),
+                            "i1318: no reflection in " + mn + ": " + owner);
+                        check(!owner.startsWith("net/minecraft/client/"),
+                            "i1318: no client ref in " + mn + ": " + owner);
+                        if ("net/minecraft/world/entity/monster/piglin/PiglinAi".equals(owner)
+                            && "angerNearbyPiglins".equals(name)) {
+                            sawAnger = true;
+                        }
+                        if ("isSyntheticPlayer".equals(name)) sawSynth = true;
+                    }
+                }
+            }
+            checkEq(2, seen, "i1318: inspected both methods");
+            check(sawAnger && sawSynth, "i1318: calls PiglinAi.angerNearbyPiglins and isSyntheticPlayer");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("[Mc264WorldOpsTest] i1318 bytecode audit failed", e);
+        }
+    }
+
+    /** Bootstrapped 26.4.1 checks for #1318 ({@code WorldWrite.anger_piglins}). */
+    private static final class AngerPiglinsBootstrapChecks {
+        private AngerPiglinsBootstrapChecks() {}
+
+        private static final class PiglinStubLevel extends net.minecraft.server.level.ServerLevel {
+            int queryCount;
+            Class<?> lastClass;
+            net.minecraft.world.phys.AABB lastBox;
+            List<net.minecraft.world.entity.monster.piglin.Piglin> piglins;
+            net.minecraft.world.level.gamerules.GameRules rules;
+
+            PiglinStubLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            int nextId = 500;
+            net.minecraft.server.MinecraftServer srv;
+            net.minecraft.server.ServerScoreboard scoreboard;
+            net.minecraft.core.RegistryAccess regAccess;
+
+            @Override
+            public net.minecraft.server.MinecraftServer getServer() {
+                return srv;
+            }
+
+            @Override
+            public int getNextEntityId() {
+                return ++nextId;
+            }
+
+            @Override
+            public net.minecraft.server.ServerScoreboard getScoreboard() {
+                return scoreboard;
+            }
+
+            @Override
+            public net.minecraft.world.Difficulty getDifficulty() {
+                return net.minecraft.world.Difficulty.NORMAL;
+            }
+
+            @Override
+            public net.minecraft.core.RegistryAccess registryAccess() {
+                return regAccess;
+            }
+
+            @Override
+            public net.minecraft.world.level.gamerules.GameRules getGameRules() {
+                return rules;
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T extends net.minecraft.world.entity.Entity> List<T> getEntitiesOfClass(
+                Class<T> cls, net.minecraft.world.phys.AABB box
+            ) {
+                queryCount++;
+                lastClass = cls;
+                lastBox = box;
+                return (List<T>) piglins;
+            }
+        }
+
+        private static Class<?> defineSynthPlayerClass() {
+            String name = "com.marrow.mc264.I1318SynthPlayer";
+            var desc = java.lang.constant.ClassDesc.of(name);
+            var superDesc = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+            var ifaceDesc = java.lang.constant.ClassDesc.of("com.marrow.mc264.Mc264FakePlayer$SynthAccess");
+            byte[] bytes = java.lang.classfile.ClassFile.of().build(desc, cb -> {
+                cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC | java.lang.classfile.ClassFile.ACC_FINAL);
+                cb.withSuperclass(superDesc);
+                cb.withInterfaceSymbols(ifaceDesc);
+                cb.withMethodBody("marrow$setAttackStrengthTicker",
+                    java.lang.constant.MethodTypeDesc.ofDescriptor("(I)V"),
+                    java.lang.classfile.ClassFile.ACC_PUBLIC,
+                    code -> code.return_());
+            });
+            return new CampfireInfoBootstrapChecks.SingleClassLoader(
+                Mc264WorldOpsTest.class.getClassLoader()).define(name, bytes);
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] AngerPiglinsBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            final int op = com.marrow.hostcore.HostCallCodec.HC_ANGER_PIGLINS;
+            Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-i1318-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                com.marrow.hostcore.NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                CampfireInfoBootstrapChecks.StubServer srv =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, CampfireInfoBootstrapChecks.StubServer.class);
+                ContainerInUseBootstrapChecks.setField(
+                    srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+
+                PiglinStubLevel nether = ContainerInUseBootstrapChecks.alloc(unsafe, PiglinStubLevel.class);
+                nether.piglins = new ArrayList<>();
+                nether.rules = new net.minecraft.world.level.gamerules.GameRules(
+                    net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+                nether.srv = srv;
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "debugSubscribers", new net.minecraft.util.debug.ServerDebugSubscribers(srv));
+                nether.scoreboard = new net.minecraft.server.ServerScoreboard(srv);
+                nether.regAccess = net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                    net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+                ContainerInUseBootstrapChecks.setField(nether, net.minecraft.world.level.Level.class,
+                    "random", net.minecraft.util.RandomSource.create(1318L));
+                ContainerInUseBootstrapChecks.setField(nether, net.minecraft.world.level.Level.class, "isClientSide", false);
+                ContainerInUseBootstrapChecks.setField(nether, net.minecraft.world.level.Level.class,
+                    "dimension", net.minecraft.world.level.Level.NETHER);
+
+                var hpKey = ContainerInUseBootstrapChecks.healthAccessor();
+                net.minecraft.server.level.ServerPlayer sp =
+                    ContainerInUseBootstrapChecks.newTestPlayer(unsafe, nether, 81, hpKey);
+                var bb = new net.minecraft.world.phys.AABB(10.0, 64.0, 20.0, 10.6, 65.8, 20.6);
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class, "bb", bb);
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class,
+                    "position", new net.minecraft.world.phys.Vec3(10.3, 64.0, 20.3));
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class,
+                    "uuid", java.util.UUID.fromString("00000000-0000-4000-8000-000000001318"));
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.LivingEntity.class,
+                    "activeEffects", new HashMap<>());
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class,
+                    "stringUUID", "00000000-0000-4000-8000-000000001318");
+                Object gp = Class.forName("com.mojang.authlib.GameProfile")
+                    .getConstructor(java.util.UUID.class, String.class)
+                    .newInstance(sp.getUUID(), "i1318");
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.player.Player.class,
+                    "gameProfile", gp);
+                // Define DATA_SHARED_FLAGS_ID on sp's SynchedEntityData for isInvisible()/isDiscrete() in TargetingConditions.
+                {
+                    java.lang.reflect.Field sf = net.minecraft.world.entity.Entity.class.getDeclaredField("DATA_SHARED_FLAGS_ID");
+                    sf.setAccessible(true);
+                    @SuppressWarnings("unchecked")
+                    var flagsKey = (net.minecraft.network.syncher.EntityDataAccessor<Byte>) sf.get(null);
+                    var sb = new net.minecraft.network.syncher.SynchedEntityData.Builder(sp);
+                    sb.define(flagsKey, (byte) 0);
+                    sb.define(hpKey, 20.0f);
+                    java.lang.reflect.Field itemsF = net.minecraft.network.syncher.SynchedEntityData.Builder.class.getDeclaredField("itemsById");
+                    itemsF.setAccessible(true);
+                    Object items = itemsF.get(sb);
+                    var ctor = net.minecraft.network.syncher.SynchedEntityData.class.getDeclaredConstructor(
+                        net.minecraft.network.syncher.SyncedDataHolder.class, items.getClass());
+                    ctor.setAccessible(true);
+                    ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class,
+                        "entityData", ctor.newInstance(sp, items));
+                }
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+                ContainerInUseBootstrapChecks.setField(sp.gameMode,
+                    net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                    net.minecraft.world.level.GameType.SURVIVAL);
+
+                // Synthetic player (implements Mc264FakePlayer.SynthAccess) with otherwise valid live state.
+                Class<?> synthCls = defineSynthPlayerClass();
+                net.minecraft.server.level.ServerPlayer synth =
+                    (net.minecraft.server.level.ServerPlayer) ContainerInUseBootstrapChecks.alloc(unsafe, synthCls);
+                ContainerInUseBootstrapChecks.setField(synth, net.minecraft.world.entity.Entity.class, "id", 82);
+                ContainerInUseBootstrapChecks.setField(synth, net.minecraft.world.entity.Entity.class, "level", nether);
+                ContainerInUseBootstrapChecks.setField(synth, net.minecraft.world.entity.Entity.class,
+                    "entityData", sp.getEntityData());
+                ContainerInUseBootstrapChecks.setField(synth, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+                check(Mc264FakePlayer.isSyntheticPlayer(synth), "i1318: synth recognized");
+                check(!Mc264PortBeOps.isEligibleAngerPiglinsPlayer(synth), "i1318: synth ineligible");
+
+                var pl = ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.server.dedicated.DedicatedPlayerList.class);
+                ContainerInUseBootstrapChecks.setField(pl, net.minecraft.server.players.PlayerList.class,
+                    "players", List.of(sp, synth));
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class, "playerList", pl);
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "server", srv);
+
+                byte[] out = new byte[4];
+
+                // Happy path: calls PiglinAi.angerNearbyPiglins with 16-block inflated AABB for both 1 and 0.
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 1), 5, out, 1), "i1318: seen=1 rc");
+                checkEq(1, out[0], "i1318: seen=1 ok");
+                checkEq(1, nether.queryCount, "i1318: queried once");
+                check(nether.lastClass == net.minecraft.world.entity.monster.piglin.Piglin.class, "i1318: queried Piglin.class");
+                check(bb.inflate(16.0).equals(nether.lastBox), "i1318: inflated by 16.0");
+
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 0), 5, out, 1), "i1318: seen=0 rc");
+                checkEq(1, out[0], "i1318: seen=0 ok");
+                checkEq(2, nether.queryCount, "i1318: queried twice");
+
+                // Real Piglin with idle brain: only_if_seen=true skips unseen player; only_if_seen=false sets ANGRY_AT;
+                // creative (invulnerable) player is skipped by vanilla canBeSeenAsEnemy().
+                var piglin = new net.minecraft.world.entity.monster.piglin.Piglin(
+                    net.minecraft.world.entity.EntityTypes.PIGLIN, nether);
+                piglin.setPosRaw(12.0, 64.0, 20.0);
+                piglin.getBrain().setActiveActivityIfPossible(net.minecraft.world.entity.schedule.Activity.IDLE);
+                nether.piglins.add(piglin);
+
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 1), 5, out, 1), "i1318: unseen rc");
+                checkEq(1, out[0], "i1318: unseen returns true");
+                check(piglin.getBrain().getMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT).isEmpty(),
+                    "i1318: only_if_seen=true skips unseen player");
+
+                // Creative (invulnerable) skipped even when only_if_seen=false.
+                sp.getAbilities().invulnerable = true;
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 0), 5, out, 1), "i1318: creative rc");
+                checkEq(1, out[0], "i1318: creative returns true");
+                check(piglin.getBrain().getMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT).isEmpty(),
+                    "i1318: creative player not targeted");
+                sp.getAbilities().invulnerable = false;
+
+                // Survival + only_if_seen=false sets ANGRY_AT to player UUID.
+                checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 0), 5, out, 1), "i1318: survival rc");
+                checkEq(1, out[0], "i1318: survival returns true");
+                check(sp.getUUID().equals(
+                    piglin.getBrain().getMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.ANGRY_AT).orElse(null)),
+                    "i1318: survival player sets ANGRY_AT");
+
+                // Rejections: player_id=0, missing, synthetic, dead, removed, disconnected, off-thread, stopping, stopped.
+                int before = nether.queryCount;
+                for (int badId : new int[] { 0, 999, 82 }) {
+                    out[0] = 9;
+                    checkEq(1, Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(badId, 1), 5, out, 1), "i1318: badId rc " + badId);
+                    checkEq(0, out[0], "i1318: badId false " + badId);
+                }
+
+                sp.getEntityData().set(hpKey, 0.0f);
+                Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 1), 5, out, 1);
+                checkEq(0, out[0], "i1318: dead rejected");
+                sp.getEntityData().set(hpKey, 20.0f);
+
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class,
+                    "removalReason", net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 1), 5, out, 1);
+                checkEq(0, out[0], "i1318: removed rejected");
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", true);
+                Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 1), 5, out, 1);
+                checkEq(0, out[0], "i1318: disconnected rejected");
+                ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "disconnected", false);
+
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", new Thread("other-i1318"));
+                Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 1), 5, out, 1);
+                checkEq(0, out[0], "i1318: off-thread rejected");
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", Thread.currentThread());
+
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopping", true);
+                Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 1), 5, out, 1);
+                checkEq(0, out[0], "i1318: stopping rejected");
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopping", false);
+
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopped", true);
+                Mc264PortBeOps.handleHostCall(ad, op, angerPiglinsReq(81, 1), 5, out, 1);
+                checkEq(0, out[0], "i1318: stopped rejected");
+                ContainerInUseBootstrapChecks.setField(ad, Mc264Adapter.class, "serverStopped", false);
+
+                checkEq(before, nether.queryCount, "i1318: zero PiglinAi calls on rejected requests");
             } finally {
                 rt.shutdown();
                 try (var s = java.nio.file.Files.walk(tmp)) {
