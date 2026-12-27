@@ -10060,7 +10060,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 176, "expected 176 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 177, "expected 177 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, true), "server targets Animal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, false, false, false), "base client targets Animal");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ANIMAL, true).size() == 2, "Animal has exactly 2 hooks");
@@ -10112,13 +10112,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 296,
-            "expected 296 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 297,
+            "expected 297 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 297,
-            "expected 297 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 298,
+            "expected 298 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 298, "expected 298 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 299, "expected 299 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -14549,6 +14549,14 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 PictureInPictureRenderer.blitTexture redirects addBlitToCurrentLayer");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 PictureInPictureRenderer");
+                    } else if (Mc264Hooks.CLS_ITEM.equals(internal)) {
+                        check(methodInvokes(patched, "useOn", "(Lnet/minecraft/world/item/context/UseOnContext;)Lnet/minecraft/world/InteractionResult;")
+                                .contains(Mc264Hooks.TOOL_CHANGES + ".transformBlock"),
+                            "patched 26.4.1 Item.useOn redirects BlockTransformer.transformBlock");
+                    } else if (Mc264Hooks.CLS_TRANSFORM_BLOCK_DISPENSE.equals(internal)) {
+                        check(methodInvokes(patched, "execute", "(Lnet/minecraft/core/dispenser/BlockSource;Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/core/dispenser/DispenseBehavior$DispenseResult;")
+                                .contains(Mc264Hooks.TOOL_CHANGES + ".transformBlock"),
+                            "patched 26.4.1 TransformBlockDispenseBehavior.execute redirects BlockTransformer.transformBlock");
                     } else if (Mc264Hooks.CLS_BEACON_BLOCK_ENTITY.equals(internal)) {
                         check(methodInvokes(patched, "filterEffect", "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;")
                                 .contains(Mc264Hooks.BEACON_EFFECTS + ".isValidEffect"),

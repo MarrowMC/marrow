@@ -2267,3 +2267,66 @@ test "mext_msck_stack_clicks_round_trip_and_strict_merge_dedup" {
     let .Ok { value: vm } = ContentPackView.open(merged.view_of()) else { assert false; return }
     assert vm.stack_clicks_count() == 3u32
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mbtc_zero_alloc_probe(v: ContentPackView, raw: [u8], h_stem: u64) -> bool {
+    if v.tool_changes_count() != 3u32 { return false }
+    if v.tool_change_at(raw, 3u32) is .Some(_) { return false }
+    if v.tool_change_for(raw, h_stem, 3u8) is .Some(_) { return false }
+    if v.tool_change_for(raw, 0u64, TOOL_CHANGE_AXE) is .Some(_) { return false }
+    let .Some(d) = v.tool_change_for(raw, h_stem, TOOL_CHANGE_AXE) else { return false }
+    d.tool == TOOL_CHANGE_AXE && d.flags == 0u8 && d.reserved0 == 0u16 && d.reserved1 == 0u32
+}
+
+test "mext_mbtc_tool_changes_roundtrip_lww_merge_and_validation" {
+    assert TOOL_CHANGES_MAGIC == 0x4354_424Du32
+    assert TOOL_CHANGES_VERSION == 1u32
+    assert STRIDE_TOOL_CHANGE == 32u32
+    assert TOOL_CHANGES_MAX_COUNT == 4_096u64
+    assert TOOL_CHANGE_AXE == 0u8 && TOOL_CHANGE_SHOVEL == 1u8 && TOOL_CHANGE_HOE == 2u8 && TOOL_CHANGE_MAX == 2u8
+
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "sb:stripped_stem")
+    b.add_block("sb", "stem", blk)
+    b.add_block("sb", "stripped_stem", blk)
+    b.add_block("sb", "soil", blk)
+
+    // Reject unknown tool, bad ID, self-loop.
+    assert !b.set_tool_change("sb", "stem", 3u8, "sb:stripped_stem")
+    assert !b.set_tool_change("sb", "stem", 255u8, "sb:stripped_stem")
+    assert !b.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "stripped_stem")
+    assert !b.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "sb:../evil")
+    assert !b.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "sb:Bad")
+    assert !b.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "sb:stem")
+
+    // Last-write-wins per (from, tool); multiple tools on same block coexist.
+    assert b.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "minecraft:stripped_oak_log")
+    assert b.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "sb:stripped_stem")
+    assert b.set_tool_change("sb", "soil", TOOL_CHANGE_HOE, "minecraft:farmland")
+    assert b.set_tool_change("sb", "soil", TOOL_CHANGE_SHOVEL, "minecraft:dirt_path")
+
+    let .Ok { value: r1 } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let .Ok { value: v1 } = ContentPackView.open(r1.view_of()) else { assert false; return }
+    let h_stem: u64 = id_hash("sb", "stem")
+    let h_soil: u64 = id_hash("sb", "soil")
+    assert mbtc_zero_alloc_probe(v1, r1.view_of(), h_stem)
+    let .Some(da) = v1.tool_change_for(r1.view_of(), h_stem, TOOL_CHANGE_AXE) else { assert false; return }
+    assert std.bytes.eq(v1.read_str(r1.view_of(), da.target_off, da.target_len), "sb:stripped_stem")
+    let .Some(ds) = v1.tool_change_for(r1.view_of(), h_soil, TOOL_CHANGE_SHOVEL) else { assert false; return }
+    assert std.bytes.eq(v1.read_str(r1.view_of(), ds.target_off, ds.target_len), "minecraft:dirt_path")
+    let .Some(dh) = v1.tool_change_for(r1.view_of(), h_soil, TOOL_CHANGE_HOE) else { assert false; return }
+    assert std.bytes.eq(v1.read_str(r1.view_of(), dh.target_off, dh.target_len), "minecraft:farmland")
+
+    // Merge: duplicate (from, tool) fails strict, keeps first on keep_first.
+    let bd: ContentPackBuilder = ContentPackBuilder.new()
+    bd.add_block("sb", "stem", blk)
+    assert bd.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "minecraft:stripped_birch_log")
+    let .Ok { value: rd } = ContentPackBuilder.finish_checked(move bd) else { assert false; return }
+    assert merge_content_packs_strict([r1.clone(), rd.clone()]) is .Err(.DuplicateId { .. })
+    let .Ok { value: rkf } = merge_content_packs_keep_first([r1, rd]) else { assert false; return }
+    let .Ok { value: vkf } = ContentPackView.open(rkf.view_of()) else { assert false; return }
+    let .Some(dkf) = vkf.tool_change_for(rkf.view_of(), h_stem, TOOL_CHANGE_AXE) else { assert false; return }
+    assert std.bytes.eq(vkf.read_str(rkf.view_of(), dkf.target_off, dkf.target_len), "sb:stripped_stem")
+}

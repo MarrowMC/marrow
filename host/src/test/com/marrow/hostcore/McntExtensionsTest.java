@@ -73,6 +73,7 @@ public final class McntExtensionsTest {
         testMbefBeaconEffects();
         testMsckStackClicks();
         testMbmdBlockModels();
+        testMbtcToolChanges();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3594,5 +3595,100 @@ public final class McntExtensionsTest {
         } catch (java.io.IOException ioe) {
             throw new AssertionError(ioe);
         }
+    }
+
+    private static byte[] buildMbtcMcnt(
+        long[] hashes, String[] froms, int[] tools, String[] targets,
+        int dirVer, int hdrVer, int hdrStride, boolean swapFirstTwo
+    ) {
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int n = hashes.length;
+        int[][] fSp = new int[n][];
+        int[][] tSp = new int[n][];
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            fSp[i] = addStr(pool, froms[i]);
+            tSp[i] = addStr(pool, targets[i]);
+            order[i] = Integer.valueOf(i);
+        }
+        Arrays.sort(order, (a, b) -> {
+            int c = Long.compareUnsigned(hashes[a.intValue()], hashes[b.intValue()]);
+            return c != 0 ? c : Integer.compare(tools[a.intValue()], tools[b.intValue()]);
+        });
+        if (swapFirstTwo && n >= 2) {
+            Integer tmp = order[0]; order[0] = order[1]; order[1] = tmp;
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int off = align8(poolOff + poolBytes.length);
+        int len = 16 + n * McntExtDir.STRIDE_TOOL_CHANGE;
+        int mextOff = align8(off + len);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MBTC_MAGIC);
+        bb.putInt(off + 4, n);
+        bb.putInt(off + 8, hdrStride);
+        bb.putInt(off + 12, hdrVer);
+        for (int i = 0; i < n; i++) {
+            int s = order[i].intValue();
+            int at = off + 16 + i * McntExtDir.STRIDE_TOOL_CHANGE;
+            bb.putLong(at, hashes[s]);
+            bb.putInt(at + 8, fSp[s][0]);
+            bb.putInt(at + 12, fSp[s][1]);
+            bb.putInt(at + 16, tSp[s][0]);
+            bb.putInt(at + 20, tSp[s][1]);
+            bb.put(at + 24, (byte) tools[s]);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBTC_MAGIC);
+        bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len);
+        bb.putShort(mextOff + 28, (short) dirVer);
+        bb.putShort(mextOff + 30, (short) 0);
+        return raw;
+    }
+
+    private static void testMbtcToolChanges() {
+        int st = McntExtDir.STRIDE_TOOL_CHANGE;
+        check(McntExtDir.MBTC_MAGIC == 0x4354_424D && McntExtDir.MBTC_VERSION == 1 && st == 32
+            && McntExtDir.TOOL_CHANGES_MAX_COUNT == 4_096
+            && McntExtDir.TOOL_CHANGE_AXE == 0 && McntExtDir.TOOL_CHANGE_SHOVEL == 1
+            && McntExtDir.TOOL_CHANGE_HOE == 2 && McntExtDir.TOOL_CHANGE_MAX == 2, "MBTC constants");
+        String f = "sb:soil";
+        long hf = Xxh64.hash(f);
+        byte[] ok = buildMbtcMcnt(
+            new long[] { hf, hf }, new String[] { f, f }, new int[] { 2, 1 },
+            new String[] { "minecraft:farmland", "minecraft:dirt_path" }, 1, 1, st, false);
+        McntExtDir.Parsed p = McntExtDir.parse(ok);
+        check(p.toolChanges().length == 2 && p.toolChanges()[0].tool() == 1 && p.toolChanges()[1].tool() == 2, "MBTC sorted");
+
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { hf }, new String[] { f }, new int[] { 0 }, new String[] { "sb:b" }, 2, 1, st, false)), "MBTC bad dirVer");
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { hf }, new String[] { f }, new int[] { 0 }, new String[] { "sb:b" }, 1, 2, st, false)), "MBTC bad hdrVer");
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { hf }, new String[] { f }, new int[] { 0 }, new String[] { "sb:b" }, 1, 1, 24, false)), "MBTC bad stride");
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { 0L }, new String[] { f }, new int[] { 0 }, new String[] { "sb:b" }, 1, 1, st, false)), "MBTC zero hash");
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { hf ^ 1L }, new String[] { f }, new int[] { 0 }, new String[] { "sb:b" }, 1, 1, st, false)), "MBTC forged hash");
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { hf }, new String[] { f }, new int[] { 3 }, new String[] { "sb:b" }, 1, 1, st, false)), "MBTC tool 3");
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { hf }, new String[] { f }, new int[] { 0 }, new String[] { f }, 1, 1, st, false)), "MBTC self-loop");
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { hf, hf }, new String[] { f, f }, new int[] { 1, 1 }, new String[] { "sb:a", "sb:b" }, 1, 1, st, false)), "MBTC dup key");
+        checkThrows(() -> McntExtDir.parse(buildMbtcMcnt(new long[] { hf, hf }, new String[] { f, f }, new int[] { 1, 2 }, new String[] { "sb:a", "sb:b" }, 1, 1, st, true)), "MBTC unsorted");
+        int rec0 = p.entries().get(Integer.valueOf(McntExtDir.MBTC_MAGIC)).offset() + 16;
+        byte[] badFl = ok.clone(); badFl[rec0 + 25] = 1;
+        checkThrows(() -> McntExtDir.parse(badFl), "MBTC non-zero flags");
+        byte[] badR0 = ok.clone(); badR0[rec0 + 26] = 1;
+        checkThrows(() -> McntExtDir.parse(badR0), "MBTC non-zero rsv0");
+        byte[] badR1 = ok.clone(); badR1[rec0 + 28] = 1;
+        checkThrows(() -> McntExtDir.parse(badR1), "MBTC non-zero rsv1");
     }
 }

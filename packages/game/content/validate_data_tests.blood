@@ -171,7 +171,7 @@ priv fn vdt_zero_alloc_probe() -> u64 {
     if !is_strict_resource_id("alchemy:Bad") { acc += 1u64 }
     if is_safe_mcnt_text("itemGroup.alchemy.main", 256u64) { acc += 1u64 }
     if !is_safe_mcnt_text("bad\nline", 256u64) { acc += 1u64 }
-    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && is_known_mext_tag(BLOCK_CLONE_ITEMS_MAGIC) && is_known_mext_tag(BEACON_EFFECTS_MAGIC) && is_known_mext_tag(BLOCK_MODELS_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
+    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && is_known_mext_tag(BLOCK_CLONE_ITEMS_MAGIC) && is_known_mext_tag(BEACON_EFFECTS_MAGIC) && is_known_mext_tag(BLOCK_MODELS_MAGIC) && is_known_mext_tag(TOOL_CHANGES_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
     if is_allowed_vanilla_creative_tab_path("tools_and_utilities") && !is_allowed_vanilla_creative_tab_path("op_blocks") { acc += 1u64 }
     acc
 }
@@ -1338,4 +1338,29 @@ test "validate_data_only_mcnt_mbmd_block_models" {
     wire.put_u64_le(mut bad, v.block_models.off, id_hash("comp", "not_in_tbl"))
     mitd_rehash(mut bad)
     assert validate_data_only_mcnt(bad.view_of(), ["comp"], true, false) is .Err { .. }
+}
+
+test "validate_data_only_mcnt_mbtc_tool_changes" {
+    let blk: BlockDef = vdt_block()
+    blk.state_bits = 0u16
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_block("sb", "stem", blk)
+    b.add_block("sb", "stripped_stem", blk)
+    assert b.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, "sb:stripped_stem")
+    assert b.set_tool_change("sb", "stem", TOOL_CHANGE_SHOVEL, "minecraft:dirt_path")
+    assert b.set_tool_change("sb", "stem", TOOL_CHANGE_HOE, "woods:tilled_stem")
+    let .Ok { value: raw } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let owned: [str; 1] = ["sb"]
+    let deps: [str; 1] = ["woods"]
+    assert validate_data_only_mcnt(raw.view_of(), owned, true, true) is .Err { .. }
+    let .Ok { value: canon } = validate_data_only_mcnt_with_deps(raw.view_of(), owned, deps, true, true) else { assert false; return }
+    assert std.bytes.eq(canon.view_of(), raw.view_of())
+
+    for bad_t in ["sb:missing_own", "marrow:x", "c:x", "realms:x", "stranger:x"] {
+        let bb: ContentPackBuilder = ContentPackBuilder.new()
+        bb.add_block("sb", "stem", blk)
+        assert bb.set_tool_change("sb", "stem", TOOL_CHANGE_AXE, bad_t)
+        let .Ok { value: rb } = ContentPackBuilder.finish_checked(move bb) else { assert false; return }
+        assert validate_data_only_mcnt_with_deps(rb.view_of(), owned, deps, true, true) is .Err { .. }
+    }
 }

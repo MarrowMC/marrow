@@ -2348,6 +2348,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.BeaconEffectDef[] beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
     private volatile McntExtDir.StackClickDef[] stackClickDefs = new McntExtDir.StackClickDef[0];
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
+    private volatile McntExtDir.ToolChangeDef[] toolChangeDefs = new McntExtDir.ToolChangeDef[0];
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
     private volatile NativeBackend.HostSyncCallHandler hostSyncCallHandler;
@@ -6442,6 +6443,7 @@ public final class HostCoreRuntime {
         this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
         this.stackClickDefs = new McntExtDir.StackClickDef[0];
         this.blockModelsByHash = Collections.emptyMap();
+        this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
             this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -6749,6 +6751,7 @@ public final class HostCoreRuntime {
         this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
         this.stackClickDefs = new McntExtDir.StackClickDef[0];
         this.blockModelsByHash = Collections.emptyMap();
+        this.toolChangeDefs = new McntExtDir.ToolChangeDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
         this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -17821,6 +17824,8 @@ public final class HostCoreRuntime {
     public McntExtDir.StackClickDef[] stackClickDefs() { return stackClickDefs.clone(); }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
+    /** Returns the merged {@code MEXT}/{@code MBTC} tool-change definitions (sorted by unsigned {@code fromHash}, then {@code tool}). */
+    public McntExtDir.ToolChangeDef[] toolChangeDefs() { return toolChangeDefs.clone(); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
     public boolean hasBlockAnimParticles() { return !blockAnimParticlesByHash.isEmpty(); }
     /** Returns {@code true} when at least one loaded {@code MEXT}/{@code MBAP} binding is currently enabled. */
@@ -18487,6 +18492,38 @@ public final class HostCoreRuntime {
                 m.put(key, d);
             }
             this.blockModelsByHash = Collections.unmodifiableMap(m);
+        }
+        McntExtDir.ToolChangeDef[] addMbtc = ext.toolChanges();
+        if (addMbtc.length > 0) {
+            java.util.TreeSet<McntExtDir.ToolChangeDef> sorted = new java.util.TreeSet<>((a, b) -> {
+                int c = Long.compareUnsigned(a.fromHash(), b.fromHash());
+                return c != 0 ? c : Integer.compare(a.tool(), b.tool());
+            });
+            for (McntExtDir.ToolChangeDef cur : this.toolChangeDefs) {
+                if (cur != null) {
+                    sorted.add(cur);
+                }
+            }
+            for (McntExtDir.ToolChangeDef d : addMbtc) {
+                if (d == null || d.fromHash() == 0L
+                    || d.tool() < 0 || d.tool() > McntExtDir.TOOL_CHANGE_MAX
+                    || !McntExtDir.isValidBlockOpenSoundId(d.fromId())
+                    || !McntExtDir.isValidBlockOpenSoundId(d.targetId())
+                    || d.fromId().equals(d.targetId())) {
+                    continue;
+                }
+                if (sorted.contains(d)) {
+                    continue;
+                }
+                if (sorted.size() >= McntExtDir.TOOL_CHANGES_MAX_COUNT) {
+                    diagRing.warn("MBTC_LIMIT",
+                        "Ignoring tool change '" + d.fromId() + "' -> '" + d.targetId()
+                            + "': exceeds cap of " + McntExtDir.TOOL_CHANGES_MAX_COUNT);
+                    continue;
+                }
+                sorted.add(d);
+            }
+            this.toolChangeDefs = sorted.toArray(new McntExtDir.ToolChangeDef[0]);
         }
     }
     /** Merges {@code MPRJ}, {@code MIT2}, and {@code MIAM} sub-tables from a parsed {@code MEXT} bundle. */

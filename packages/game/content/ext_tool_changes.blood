@@ -1,0 +1,439 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBTC` v1: declarative axe, shovel, and hoe block transformations
+// (`ContentPackBuilder.set_tool_change`), wired into Minecraft `26.4.1`'s `BlockTransformer`
+// (`BlockTransformers.AXE`, `SHOVEL`, `HOE`) with zero reflection.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBTC" (0x4354424D)
+//   4..8   count    u32  0..=4096 (TOOL_CHANGES_MAX_COUNT)
+//   8..12  stride   u32  32 (STRIDE_TOOL_CHANGE)
+//   12..16 version  u32  1 (TOOL_CHANGES_VERSION)
+//
+// Record layout (32 B, LE, sorted strictly ascending by `(unsigned from_hash, tool)`):
+//   0..8   from_hash   u64  xxh64(from, 0), non-zero, must match `from` string and own `TBL_BLOCK`
+//   8..12  from_off    u32  UTF-8 string-pool offset for strict lowercase `ns:path` source block ID
+//   12..16 from_len    u32  byte length of source block ID (3..=256)
+//   16..20 target_off  u32  UTF-8 string-pool offset for strict lowercase `ns:path` target block ID
+//   20..24 target_len  u32  byte length of target block ID (3..=256; must differ from `from`)
+//   24     tool        u8   TOOL_CHANGE_AXE (0), TOOL_CHANGE_SHOVEL (1), or TOOL_CHANGE_HOE (2)
+//   25     flags       u8   reserved, must be 0
+//   26..28 reserved0   u16  reserved, must be 0
+//   28..32 reserved1   u32  reserved, must be 0
+
+/// Declarative axe, shovel, or hoe block transformation stored in `MEXT`/`MBTC` v1 (`32` bytes).
+@derive(Copy, Eq)
+pub struct ToolChangeDef {
+    /// Source block `xxh64("ns:path", 0)` lookup key matching `from`.
+    pub from_hash: u64
+    /// Byte offset of the UTF-8 `ns:path` source block ID in the `MCNT` string pool.
+    pub from_off: u32
+    /// Byte length of the UTF-8 `ns:path` source block ID (`3..=256`).
+    pub from_len: u32
+    /// Byte offset of the UTF-8 `ns:path` target block ID in the `MCNT` string pool.
+    pub target_off: u32
+    /// Byte length of the UTF-8 `ns:path` target block ID (`3..=256`).
+    pub target_len: u32
+    /// Tool kind (`TOOL_CHANGE_AXE`, `TOOL_CHANGE_SHOVEL`, or `TOOL_CHANGE_HOE`).
+    pub tool: u8
+    /// Reserved flags byte (must be `0`).
+    pub flags: u8
+    /// Reserved `u16` padding (must be `0`).
+    pub reserved0: u16
+    /// Reserved `u32` padding (must be `0`).
+    pub reserved1: u32
+}
+
+@derive(Copy)
+priv struct ToolChangeEntry {
+    pub seq: u64
+    pub def: ToolChangeDef
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbtc_is_valid_tool(tool: u8) -> bool {
+    tool <= TOOL_CHANGE_MAX
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbtc_is_valid_block_id(raw: [u8]) -> bool {
+    raw.len() >= 3u64 && raw.len() <= TOOL_CHANGES_MAX_ID_BYTES && is_strict_resource_id(raw)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbtc_cmp_key(ah: u64, at: u8, bh: u64, bt: u8) -> Ordering {
+    if ah < bh { .Less }
+    else if ah > bh { .Greater }
+    else if at < bt { .Less }
+    else if at > bt { .Greater }
+    else { .Equal }
+}
+
+priv fn mbtc_has_key(b: ContentPackBuilder, from_hash: u64, tool: u8) -> bool {
+    let i: u64 = 0u64
+    while i < b.tool_changes.len() {
+        let d: ToolChangeDef = b.tool_changes[i].def
+        if d.from_hash == from_hash && d.tool == tool {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn upsert_tool_change_entry(
+    mut b: ContentPackBuilder,
+    from_id: str,
+    tool: u8,
+    target_id: str,
+    keep_first: bool,
+) -> bool {
+    let fb: [u8] = from_id
+    let tb: [u8] = target_id
+    if !mbtc_is_valid_tool(tool) || !mbtc_is_valid_block_id(fb) || !mbtc_is_valid_block_id(tb) {
+        return false
+    }
+    if std.bytes.eq(fb, tb) {
+        return false
+    }
+    let fh: u64 = std.hash.xxh64(fb, 0u64)
+    if fh == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < b.tool_changes.len() {
+        let d: ToolChangeDef = b.tool_changes[i].def
+        if d.from_hash == fh && d.tool == tool {
+            if !keep_first {
+                let fid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, from_id)
+                let tid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, target_id)
+                b.tool_changes[i].def.from_off = fid
+                b.tool_changes[i].def.from_len = 0u32
+                b.tool_changes[i].def.target_off = tid
+                b.tool_changes[i].def.target_len = 0u32
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if b.tool_changes.len() >= TOOL_CHANGES_MAX_COUNT {
+        return false
+    }
+    let fid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, from_id)
+    let tid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, target_id)
+    let seq: u64 = b.tool_changes.len()
+    b.tool_changes.push(ToolChangeEntry {
+        seq: seq
+        def: ToolChangeDef {
+            from_hash: fh
+            from_off: fid
+            from_len: 0u32
+            target_off: tid
+            target_len: 0u32
+            tool: tool
+            flags: 0u8
+            reserved0: 0u16
+            reserved1: 0u32
+        }
+    })
+    true
+}
+
+/// Declares that using `tool` (`TOOL_CHANGE_AXE`, `TOOL_CHANGE_SHOVEL`, or `TOOL_CHANGE_HOE`) on
+/// an already-added block `ns:path` transforms it into `target`, preserving every shared
+/// block-state property (such as `axis`, `facing`, or `waterlogged`) via `Block.withPropertiesOf`.
+///
+/// Runs through Minecraft `26.4.1`'s `BlockTransformer` (`BlockTransformers.AXE`, `SHOVEL`, `HOE`),
+/// so vanilla's sound (`AXE_STRIP`, `SHOVEL_FLATTEN`, `HOE_TILL`), `GameEvent.BLOCK_CHANGE`,
+/// `ITEM_USED_ON_BLOCK` criterion, 1-point tool wear, off-hand shield blocking check,
+/// `Direction.DOWN` exclusion and air-above check (for shovel and hoe), dispensers, and other mods'
+/// tools carrying `minecraft:block_transformer` all work automatically. `.BlockInteract` still runs
+/// first and can cancel the interaction.
+///
+/// Calling `set_tool_change` again for the same `(ns:path, tool)` replaces the prior target
+/// (last-write-wins). Stored in the optional `MEXT`/`MBTC` v1 sub-table (at most
+/// `TOOL_CHANGES_MAX_COUNT` = `4096` entries per pack). Returns `false` and leaves the builder
+/// unchanged when `ns:path` is invalid or has not been added to this builder, `tool` is not in
+/// `0..=2`, `target` is not a strict lowercase `"ns:path"` (`3..=256` bytes), `target` equals
+/// `ns:path` (self-loops are rejected to avoid wasting durability), or the `4096`-entry cap is
+/// full. `marrow check` and `marrow fuse` verify that `target` is in this mod's `TBL_BLOCK`, a
+/// `minecraft:*` ID (unknown vanilla IDs warn once with `MBTC_BLOCK` and are skipped at runtime),
+/// or a declared `deps`/`optional_deps` namespace.
+pub fn ContentPackBuilder.set_tool_change(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    tool: u8,
+    target: str,
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    if !mbtc_is_valid_tool(tool) || !mbtc_is_valid_block_id(target) {
+        return false
+    }
+    if find_latest_block_seq(b, ns, path) is .None {
+        return false
+    }
+    let from_id: str = "${ns}:${path}"
+    upsert_tool_change_entry(mut b, from_id, tool, target, false)
+}
+
+priv fn append_mbtc_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.tool_changes.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > TOOL_CHANGES_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: ToolChangeDef = b.tool_changes[i].def
+        if d.from_hash == 0u64 || !mbtc_is_valid_tool(d.tool)
+            || d.flags != 0u8 || d.reserved0 != 0u16 || d.reserved1 != 0u32
+        {
+            return .Err(.MalformedPacket)
+        }
+        let fsp: StrSpan = resolve_span(spans, d.from_off)
+        let tsp: StrSpan = resolve_span(spans, d.target_off)
+        let fo: u64 = fsp.off.to_u64()
+        let fl: u64 = fsp.len.to_u64()
+        let to: u64 = tsp.off.to_u64()
+        let tl: u64 = tsp.len.to_u64()
+        if fo > pool_view.len() || fl > pool_view.len() - fo
+            || to > pool_view.len() || tl > pool_view.len() - to
+        {
+            return .Err(.PoolOutOfBounds)
+        }
+        let fb: [u8] = pool_view[fo..fo + fl]
+        let tb: [u8] = pool_view[to..to + tl]
+        if !mbtc_is_valid_block_id(fb) || !mbtc_is_valid_block_id(tb)
+            || std.bytes.eq(fb, tb) || std.hash.xxh64(fb, 0u64) != d.from_hash
+        {
+            return .Err(.MalformedPacket)
+        }
+        b.tool_changes[i].def.from_off = fsp.off
+        b.tool_changes[i].def.from_len = fsp.len
+        b.tool_changes[i].def.target_off = tsp.off
+        b.tool_changes[i].def.target_len = tsp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.tool_changes.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: ToolChangeEntry, c: ToolChangeEntry| -> Ordering {
+            let k: Ordering = mbtc_cmp_key(a.def.from_hash, a.def.tool, c.def.from_hash, c.def.tool)
+            if k != .Equal { k }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        let prev: ToolChangeDef = b.tool_changes[i - 1u64].def
+        let cur: ToolChangeDef = b.tool_changes[i].def
+        if mbtc_cmp_key(prev.from_hash, prev.tool, cur.from_hash, cur.tool) != .Less {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(TOOL_CHANGES_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_TOOL_CHANGE)
+    out.push_u32_le(TOOL_CHANGES_VERSION)
+    i = 0u64
+    while i < n {
+        let d: ToolChangeDef = b.tool_changes[i].def
+        out.push_u64_le(d.from_hash)
+        out.push_u32_le(d.from_off)
+        out.push_u32_le(d.from_len)
+        out.push_u32_le(d.target_off)
+        out.push_u32_le(d.target_len)
+        out.push_byte(d.tool)
+        out.push_byte(0u8)
+        out.push_u16_le(0u16)
+        out.push_u32_le(0u32)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: TOOL_CHANGES_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: TOOL_CHANGES_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbtc_at(raw: [u8], at: u64) -> ToolChangeDef {
+    ToolChangeDef {
+        from_hash: wire.get_u64_le(raw, at)
+        from_off: wire.get_u32_le(raw, at + 8u64)
+        from_len: wire.get_u32_le(raw, at + 12u64)
+        target_off: wire.get_u32_le(raw, at + 16u64)
+        target_len: wire.get_u32_le(raw, at + 20u64)
+        tool: raw[at + 24u64]
+        flags: raw[at + 25u64]
+        reserved0: wire.get_u16_le(raw, at + 26u64)
+        reserved1: wire.get_u32_le(raw, at + 28u64)
+    }
+}
+
+priv fn validate_mext_tool_changes_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mbtc {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let prev_t: u8 = 0u8
+    let i: u64 = 0u64
+    while i < spans.mbtc.count {
+        let d: ToolChangeDef = read_mbtc_at(raw, spans.mbtc.off + i * spans.mbtc.stride)
+        if d.from_hash == 0u64 || (i > 0u64 && mbtc_cmp_key(prev_h, prev_t, d.from_hash, d.tool) != .Less) {
+            return .Err(.TableOutOfBounds)
+        }
+        if !mbtc_is_valid_tool(d.tool) || d.flags != 0u8 || d.reserved0 != 0u16 || d.reserved1 != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        let fo: u64 = d.from_off.to_u64()
+        let fl: u64 = d.from_len.to_u64()
+        let to: u64 = d.target_off.to_u64()
+        let tl: u64 = d.target_len.to_u64()
+        if fl < 3u64 || fl > TOOL_CHANGES_MAX_ID_BYTES || tl < 3u64 || tl > TOOL_CHANGES_MAX_ID_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, fo, fl) is .Err(e) {
+            return .Err(e)
+        }
+        if check_pool_span(raw, po, pl, to, tl) is .Err(e) {
+            return .Err(e)
+        }
+        let fb: [u8] = raw[po + fo..po + fo + fl]
+        let tb: [u8] = raw[po + to..po + to + tl]
+        if !mbtc_is_valid_block_id(fb) || !mbtc_is_valid_block_id(tb)
+            || std.bytes.eq(fb, tb) || std.hash.xxh64(fb, 0u64) != d.from_hash
+        {
+            return .Err(.MalformedPacket)
+        }
+        prev_h = d.from_hash
+        prev_t = d.tool
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_tool_changes_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.tool_changes_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.tool_change_at(raw, i) is .Some(d) {
+            if d.from_hash == 0u64 || !mbtc_is_valid_tool(d.tool)
+                || d.flags != 0u8 || d.reserved0 != 0u16 || d.reserved1 != 0u32
+            {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let fb: [u8] = view.read_str(raw, d.from_off, d.from_len)
+            let tb: [u8] = view.read_str(raw, d.target_off, d.target_len)
+            if !mbtc_is_valid_block_id(fb) || !mbtc_is_valid_block_id(tb)
+                || std.bytes.eq(fb, tb) || std.hash.xxh64(fb, 0u64) != d.from_hash
+            {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let fs: str = try { std.text.from_utf8_slice(fb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            let ts: str = try { std.text.from_utf8_slice(tb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            if strict && mbtc_has_key(b, d.from_hash, d.tool) {
+                return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TABLE_COUNT.to_u32() + 9u32, id_hash: d.from_hash })
+            }
+            if !upsert_tool_change_entry(mut b, fs, d.tool, ts, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of declarative tool-change entries in this view's `MEXT`/`MBTC` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.tool_changes_count(v: ContentPackView) -> u32 {
+    v.tool_changes.count.to_u32()
+}
+
+/// Returns the `ToolChangeDef` at sorted index `idx` from this view's `MEXT`/`MBTC` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.tool_change_at(
+    v: ContentPackView,
+    raw: [u8],
+    idx: u32,
+) -> Option<ToolChangeDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.tool_changes.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbtc_at(raw, v.tool_changes.off + i * v.tool_changes.stride))
+}
+
+/// Looks up the `ToolChangeDef` for `(from_hash, tool)` in this view's sorted `MEXT`/`MBTC` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.tool_change_for(
+    v: ContentPackView,
+    raw: [u8],
+    from_hash: u64,
+    tool: u8,
+) -> Option<ToolChangeDef> {
+    if v.tool_changes.count == 0u64 || raw.len() < v.total_bytes || from_hash == 0u64 || !mbtc_is_valid_tool(tool) {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.tool_changes.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.tool_changes.off + mid * v.tool_changes.stride
+        let mh: u64 = wire.get_u64_le(raw, at)
+        let mt: u8 = raw[at + 24u64]
+        match mbtc_cmp_key(mh, mt, from_hash, tool) {
+            .Equal => return .Some(read_mbtc_at(raw, at)),
+            .Less => { lo = mid + 1u64 },
+            .Greater => { hi = mid },
+        }
+    }
+    .None
+}

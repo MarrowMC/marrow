@@ -155,6 +155,17 @@ For standing and wall torches (with `state_bits: 0u16`), pair `BlockBase.torch()
 - **Waterlogging and tags:** Set `waterloggable: true` to implement `SimpleWaterloggedBlock` with the `waterlogged` property (default `false`); while waterlogged, smoke is suppressed and `particle` still spawns. Standing torches join `#minecraft:wall_post_override`. Only non-waterloggable torches join `#minecraft:washed_away_by_fluids`.
 
 
+
+To declare what an axe, shovel, or hoe turns one of your blocks into (for example stripping a log, flattening a path, or tilling soil), call `set_tool_change` after adding the source block (stored in the optional `MEXT`/`MBTC` v1 sub-table, up to `4096` entries per pack, last-write-wins per `(block, tool)`). Pass `content.TOOL_CHANGE_AXE` (`0`), `content.TOOL_CHANGE_SHOVEL` (`1`), or `content.TOOL_CHANGE_HOE` (`2`). It runs through Minecraft `26.4.1`'s `BlockTransformer` (`BlockTransformers.AXE`, `SHOVEL`, `HOE`), so vanilla's sound (`AXE_STRIP`, `SHOVEL_FLATTEN`, `HOE_TILL`), `GameEvent.BLOCK_CHANGE`, 1-point tool wear, off-hand shield blocking check, `Direction.DOWN` exclusion and air-above check (for shovel and hoe), dispensers, and other mods' tools carrying `minecraft:block_transformer` all work automatically. Every shared block-state property (such as `axis`, `facing`, or `waterlogged`) is preserved via `Block.withPropertiesOf`, and `.BlockInteract` still runs first and can cancel it. Self-loops (`from == target`) are rejected so players do not waste durability; `target` must be in your own `TBL_BLOCK`, a `minecraft:*` block ID (unknown vanilla IDs warn once with `MBTC_BLOCK` and are skipped at runtime), or a declared `deps`/`optional_deps` namespace:
+
+```blood
+assert pack.set_tool_change(
+    "soulblight", "soulblight_stem",
+    content.TOOL_CHANGE_AXE,
+    "soulblight:stripped_soulblight_stem",
+)
+```
+
 ### Automatic block states, models, and `set_block_model` {#auto-models}
 
 On Minecraft `26.4.1`, the host fills in simple client JSON files that your mod does not ship (explicit files in `assets/<ns>/` always win, and `marrow check` follows the same rules):

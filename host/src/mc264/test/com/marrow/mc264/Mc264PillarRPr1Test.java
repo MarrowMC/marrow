@@ -620,7 +620,7 @@ public final class Mc264PillarRPr1Test {
                 },
                 empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
                 empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
-                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks()));
+                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges()));
 
             record Emitted(ParticleOptions opts, double x, double y, double z) {}
             BlockPos pos = new BlockPos(10, 64, -20);
@@ -692,7 +692,7 @@ public final class Mc264PillarRPr1Test {
                 },
                 empty.blockTintProcs(), empty.spawnPlacements(), empty.zombies(), empty.blockExt2(),
                 empty.poiTypes(), empty.villagerProfs(), empty.potions(), empty.entityExts(),
-                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks()));
+                empty.vanillaBlockLights(), empty.blockOpenSounds(), empty.blockCloneItems(), empty.beaconEffects(), empty.blockModels(), empty.stackClicks(), empty.toolChanges()));
 
             BlockState furnaceBase = net.minecraft.world.level.block.Blocks.FURNACE.defaultBlockState();
             for (Direction dir : horiz) {

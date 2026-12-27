@@ -120,6 +120,7 @@ public final class Mc264PillarHPr3Test {
             EntityInsideRuntime.bindVanillaComponents();
             testItemMarksBootstrap();
             testBeaconEffectsBootstrap();
+            testToolChangesBootstrap();
             testFourWayRotateMirror();
             testBlockExtrasDescKeyAndClientLanguage();
             testBlockExtrasOffsetTypeDynamicShape();
@@ -588,6 +589,71 @@ public final class Mc264PillarHPr3Test {
         check(!Mc264BeaconEffects.isActive(), "i1428: starts inactive");
         check(Mc264BeaconEffects.filterRequiredLevels(Integer.MAX_VALUE, null) == Integer.MAX_VALUE, "i1428: inactive level");
         Mc264BeaconEffectsClient.layoutButtons(List.of(), 0, 0);
+    }
+
+    private static void testToolChangesBootstrap() {
+        var diag = new com.marrow.hostcore.HostDiagRing(32, 0L);
+        var defs = new com.marrow.hostcore.McntExtDir.ToolChangeDef[] {
+            // Pillar -> pillar preserves axis=X via Block.withPropertiesOf.
+            new com.marrow.hostcore.McntExtDir.ToolChangeDef(
+                Xxh64.hash("minecraft:quartz_pillar"), "minecraft:quartz_pillar",
+                com.marrow.hostcore.McntExtDir.TOOL_CHANGE_AXE, "minecraft:purpur_pillar"),
+            // Non-pillar -> non-pillar works without throwing.
+            new com.marrow.hostcore.McntExtDir.ToolChangeDef(
+                Xxh64.hash("minecraft:stone"), "minecraft:stone",
+                com.marrow.hostcore.McntExtDir.TOOL_CHANGE_SHOVEL, "minecraft:cobblestone"),
+            new com.marrow.hostcore.McntExtDir.ToolChangeDef(
+                Xxh64.hash("minecraft:stone"), "minecraft:stone",
+                com.marrow.hostcore.McntExtDir.TOOL_CHANGE_HOE, "minecraft:gravel"),
+            // Unresolved target warns once and is skipped.
+            new com.marrow.hostcore.McntExtDir.ToolChangeDef(
+                Xxh64.hash("minecraft:sand"), "minecraft:sand",
+                com.marrow.hostcore.McntExtDir.TOOL_CHANGE_AXE, "missing:nope"),
+        };
+        Mc264ToolChanges.reset();
+        try {
+            check(!Mc264ToolChanges.isActive(), "i1557: starts inactive");
+            check(Mc264ToolChanges.apply(defs, diag) == 3 && Mc264ToolChanges.isActive(), "i1557: applied 3");
+            check(Mc264ToolChanges.apply(defs, diag) == 3, "i1557: re-apply 3");
+            long warns = diag.snapshot().stream().filter(d -> d.toString().contains("MBTC_BLOCK")).count();
+            check(warns == 1L, "i1557: missing block warned once, got " + warns);
+
+            var srcX = net.minecraft.world.level.block.Blocks.QUARTZ_PILLAR.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, net.minecraft.core.Direction.Axis.X);
+            var outX = Mc264ToolChanges.resolveTargetState(com.marrow.hostcore.McntExtDir.TOOL_CHANGE_AXE, srcX);
+            check(outX != null && outX.is(net.minecraft.world.level.block.Blocks.PURPUR_PILLAR)
+                && outX.getValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS) == net.minecraft.core.Direction.Axis.X,
+                "i1557: axe preserves AXIS=X");
+            var outSh = Mc264ToolChanges.resolveTargetState(
+                com.marrow.hostcore.McntExtDir.TOOL_CHANGE_SHOVEL,
+                net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
+            check(outSh != null && outSh.is(net.minecraft.world.level.block.Blocks.COBBLESTONE), "i1557: shovel stone->cobble");
+            var outHoe = Mc264ToolChanges.resolveTargetState(
+                com.marrow.hostcore.McntExtDir.TOOL_CHANGE_HOE,
+                net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
+            check(outHoe != null && outHoe.is(net.minecraft.world.level.block.Blocks.GRAVEL), "i1557: hoe stone->gravel");
+
+            // Check transformer metadata matches vanilla 26.4.1 BlockTransformers.
+            var axeT = Mc264ToolChanges.extraTransformerFor(com.marrow.hostcore.McntExtDir.TOOL_CHANGE_AXE).transforms().get(0);
+            var shT = Mc264ToolChanges.extraTransformerFor(com.marrow.hostcore.McntExtDir.TOOL_CHANGE_SHOVEL).transforms().get(0);
+            var hoeT = Mc264ToolChanges.extraTransformerFor(com.marrow.hostcore.McntExtDir.TOOL_CHANGE_HOE).transforms().get(0);
+            check(axeT.sound().orElse(null) == net.minecraft.sounds.SoundEvents.AXE_STRIP
+                && axeT.disallowedFaces().isEmpty() && axeT.itemDamagePerUse() == 1, "i1557: axe metadata");
+            check(shT.sound().orElse(null) == net.minecraft.sounds.SoundEvents.SHOVEL_FLATTEN
+                && shT.disallowedFaces().equals(List.of(net.minecraft.core.Direction.DOWN))
+                && shT.itemDamagePerUse() == 1, "i1557: shovel metadata");
+            check(hoeT.sound().orElse(null) == net.minecraft.sounds.SoundEvents.HOE_TILL
+                && hoeT.disallowedFaces().equals(List.of(net.minecraft.core.Direction.DOWN))
+                && hoeT.itemDamagePerUse() == 1, "i1557: hoe metadata");
+
+            // Remote-vanilla suppression, restore, and revert.
+            check(Mc264ToolChanges.suppressForRemoteVanilla() && !Mc264ToolChanges.isActive(), "i1557: suppress");
+            check(Mc264ToolChanges.apply(defs, diag) == 0, "i1557: apply skipped while suppressed");
+            check(Mc264ToolChanges.clearRemoteVanillaSuppression(defs, diag) == 3, "i1557: restore");
+            check(Mc264ToolChanges.revertToVanilla() == 3 && !Mc264ToolChanges.isActive(), "i1557: revert");
+        } finally {
+            Mc264ToolChanges.reset();
+        }
     }
 
     private static void testBeaconEffectsBootstrap() {
@@ -2336,7 +2402,7 @@ public final class Mc264PillarHPr3Test {
                     ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
                     ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
                     ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
-                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks()));
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges()));
 
                 var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
                     McntDefs.PROP_INT, 5, 26, 0, 0, List.of());

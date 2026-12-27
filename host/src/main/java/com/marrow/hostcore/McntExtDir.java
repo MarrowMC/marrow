@@ -227,6 +227,17 @@ public final class McntExtDir {
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
+
+    /** Little-endian {@code "MBTC"} magic word ({@code 0x4354424D}) for declarative axe/shovel/hoe block transformations. */
+    public static final int MBTC_MAGIC = 0x4354_424D;
+    public static final int MBTC_VERSION = 1;
+    public static final int STRIDE_TOOL_CHANGE = 32;
+    public static final int TOOL_CHANGES_MAX_COUNT = 4_096;
+    public static final int TOOL_CHANGES_MAX_ID_BYTES = 256;
+    public static final int TOOL_CHANGE_AXE = 0;
+    public static final int TOOL_CHANGE_SHOVEL = 1;
+    public static final int TOOL_CHANGE_HOE = 2;
+    public static final int TOOL_CHANGE_MAX = 2;
     public static final int STRIDE_BLOCK_TINT = 16;
     public static final int BLOCK_TINT_MAX_COUNT = 8192;
     public static final int BLOCK_TINT_NONE = 0;
@@ -675,6 +686,14 @@ public final class McntExtDir {
         }
     }
 
+    /** Decoded 32-byte {@code MBTC} declarative axe/shovel/hoe block transformation entry. */
+    public record ToolChangeDef(long fromHash, String fromId, int tool, String targetId) {
+        public ToolChangeDef {
+            fromId = fromId == null ? "" : fromId;
+            targetId = targetId == null ? "" : targetId;
+        }
+    }
+
     /** Parsed {@code MEXT} payload bundle (empty when {@link #MCNT_FLAG_EXT_DIR} is clear). */
     public record Parsed(
         Map<Integer, DirEntry> entries,
@@ -700,7 +719,8 @@ public final class McntExtDir {
         BlockCloneItemDef[] blockCloneItems,
         BeaconEffectDef[] beaconEffects,
         BlockModelDef[] blockModels,
-        StackClickDef[] stackClicks
+        StackClickDef[] stackClicks,
+        ToolChangeDef[] toolChanges
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -710,7 +730,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0]);
     }
 
     private record Range(long start, long end) {}
@@ -904,10 +924,14 @@ public final class McntExtDir {
         StackClickDef[] stackClicks = msck != null
             ? parseStackClicks(mcnt, msck, (int) poolOff, (int) poolLen)
             : new StackClickDef[0];
+        DirEntry mbtc = entries.get(Integer.valueOf(MBTC_MAGIC));
+        ToolChangeDef[] toolChanges = mbtc != null
+            ? parseToolChanges(mcnt, mbtc, (int) poolOff, (int) poolLen)
+            : new ToolChangeDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -916,7 +940,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -1868,6 +1892,59 @@ public final class McntExtDir {
             }
             out[i] = new BlockModelDef(h, parent, textures);
             prevHash = h;
+        }
+        return out;
+    }
+
+    private static ToolChangeDef[] parseToolChanges(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MBTC_VERSION) {
+            throw new IllegalArgumentException("unsupported MBTC version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MBTC_MAGIC, STRIDE_TOOL_CHANGE, MBTC_VERSION, TOOL_CHANGES_MAX_COUNT, "MBTC");
+        ToolChangeDef[] out = new ToolChangeDef[cnt];
+        long prevHash = 0L;
+        int prevTool = -1;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_TOOL_CHANGE;
+            long fh = le64(mcnt, at);
+            int fOff = Xxh64.le32(mcnt, at + 8);
+            int fLen = Xxh64.le32(mcnt, at + 12);
+            int tOff = Xxh64.le32(mcnt, at + 16);
+            int tLen = Xxh64.le32(mcnt, at + 20);
+            int tool = mcnt[at + 24] & 0xFF;
+            int flags = mcnt[at + 25] & 0xFF;
+            int rsv0 = (mcnt[at + 26] & 0xFF) | ((mcnt[at + 27] & 0xFF) << 8);
+            int rsv1 = Xxh64.le32(mcnt, at + 28);
+            if (fh == 0L) {
+                throw new IllegalArgumentException("MBTC zero from_hash at " + i);
+            }
+            if (i > 0) {
+                int cmp = Long.compareUnsigned(fh, prevHash);
+                if (cmp < 0 || (cmp == 0 && tool <= prevTool)) {
+                    throw new IllegalArgumentException("MBTC (from_hash, tool) unsorted or duplicate at " + i);
+                }
+            }
+            if (fLen < 3 || fLen > TOOL_CHANGES_MAX_ID_BYTES
+                || tLen < 3 || tLen > TOOL_CHANGES_MAX_ID_BYTES
+                || tool > TOOL_CHANGE_MAX || flags != 0 || rsv0 != 0 || rsv1 != 0) {
+                throw new IllegalArgumentException("MBTC invalid record at " + i);
+            }
+            String fromId = readUtf8(mcnt, poolOff, poolLen, fOff, fLen);
+            String targetId = readUtf8(mcnt, poolOff, poolLen, tOff, tLen);
+            if (!isValidBlockOpenSoundId(fromId) || !isValidBlockOpenSoundId(targetId)) {
+                throw new IllegalArgumentException("MBTC invalid block identifier at " + i);
+            }
+            if (fromId.equals(targetId)) {
+                throw new IllegalArgumentException("MBTC self-loop rejected at " + i + ": " + fromId);
+            }
+            if (Xxh64.hash(fromId) != fh) {
+                throw new IllegalArgumentException("MBTC from_hash mismatch at " + i + " for " + fromId);
+            }
+            out[i] = new ToolChangeDef(fh, fromId, tool, targetId);
+            prevHash = fh;
+            prevTool = tool;
         }
         return out;
     }

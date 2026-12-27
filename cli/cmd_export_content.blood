@@ -563,6 +563,101 @@ priv fn fuse_check_mbef_effects(
     .Ok(move warnings)
 }
 
+/// Verifies every `MBTC` tool-change target across `mcnts` is either a `minecraft:*` block ID or
+/// present in the merged `TBL_BLOCK`. Returns an error when a cross-mod target is missing for a
+/// required or present dependency (or the owning mod itself), and appends a warning when it belongs
+/// solely to an absent `optional_deps` entry (matching `Mc264ToolChanges`, which warns once and
+/// skips unresolved IDs at runtime).
+priv fn fuse_check_mbtc_targets(
+    mcnts: [Vec<u8>],
+    mods: [manifest.ModManifest],
+    order: [u32],
+) -> Result<Vec<str>, str> {
+    let warnings: Vec<str> = Vec.new<str>()
+    if mcnts.len() == 0u64 {
+        return .Ok(move warnings)
+    }
+    let views: Vec<content.ContentPackView> = Vec.with_capacity<content.ContentPackView>(mcnts.len())
+    let mi: u64 = 0u64
+    while mi < mcnts.len() {
+        let .Ok { value: v } = content.ContentPackView.open(mcnts[mi].view_of()) else {
+            return .Ok(move warnings)
+        }
+        views.push(v)
+        mi += 1u64
+    }
+    mi = 0u64
+    while mi < mcnts.len() {
+        let raw: [u8] = mcnts[mi].view_of()
+        let v: content.ContentPackView = views[mi]
+        let tc: u32 = v.tool_changes_count()
+        let ti: u32 = 0u32
+        while ti < tc {
+            if v.tool_change_at(raw, ti) is .Some(d) {
+                let fb: [u8] = v.read_str(raw, d.from_off, d.from_len)
+                let tb: [u8] = v.read_str(raw, d.target_off, d.target_len)
+                let from_s: str = std.text.from_utf8_lossy(fb)
+                let target_s: str = std.text.from_utf8_lossy(tb)
+                if d.tool > content.TOOL_CHANGE_MAX {
+                    return .Err("tool change '${from_s}' -> '${target_s}' has unknown tool kind ${d.tool}")
+                }
+                if std.bytes.eq(fb, tb) {
+                    return .Err("tool change '${from_s}' -> '${target_s}' cannot target itself")
+                }
+                let from_ns: str = id_namespace_of(fb)
+                let target_ns: str = id_namespace_of(tb)
+                if target_ns == "minecraft" {
+                    // Resolved lazily against BuiltInRegistries.BLOCK at runtime (warns once if unknown).
+                } else if content.is_reserved_poi_dep_namespace(target_ns) {
+                    return .Err("tool change '${from_s}' -> '${target_s}' uses reserved namespace '${target_ns}'")
+                } else if !fuse_any_mcnt_has_block(mcnts, views.view_of(), std.hash.xxh64(tb, 0u64)) {
+                    let owner_idx: Option<u64> = .None
+                    let oi: u64 = 0u64
+                    while oi < order.len() {
+                        let idx: u64 = order[oi].to_u64()
+                        if idx < mods.len() && mod_owns_ns(mods[idx], from_ns) {
+                            owner_idx = .Some(idx)
+                            break
+                        }
+                        oi += 1u64
+                    }
+                    let absent_opt_dep: Option<str> = .None
+                    if owner_idx is .Some(oidx) && !fuse_any_present_mod_owns_ns(mods, order, target_ns) {
+                        let is_req: bool = false
+                        let ri: u64 = 0u64
+                        while ri < mods[oidx].deps.len() {
+                            if dep_id_matches_ns(mods[oidx].deps[ri].id, target_ns) {
+                                is_req = true
+                                break
+                            }
+                            ri += 1u64
+                        }
+                        if !is_req {
+                            let di: u64 = 0u64
+                            while di < mods[oidx].optional_deps.len() {
+                                let did: str = mods[oidx].optional_deps[di].id
+                                if dep_id_matches_ns(did, target_ns) && !fuse_mod_id_present(mods, order, did) {
+                                    absent_opt_dep = .Some(did.clone())
+                                    break
+                                }
+                                di += 1u64
+                            }
+                        }
+                    }
+                    if absent_opt_dep is .Some(dep_id) {
+                        warnings.push("tool change '${from_s}' -> '${target_s}' references absent optional dependency '${dep_id}'; the host will skip it at runtime")
+                    } else {
+                        return .Err("tool change '${from_s}' -> '${target_s}' target block is not defined in any fused mod's content")
+                    }
+                }
+            }
+            ti += 1u32
+        }
+        mi += 1u64
+    }
+    .Ok(move warnings)
+}
+
 /// Detects a mod's canonical content exporter function without executing any mod code.
 priv fn detect_mod_content_exporter(mod_dir: str, mod_id: str) -> Option<FuseContentBuilderHit> needs { std.sys.Fs } {
     let pkg_path: str = pjoin(mod_dir, "package.blood")

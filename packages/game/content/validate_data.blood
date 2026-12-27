@@ -174,7 +174,7 @@ pub fn is_allowed_vanilla_creative_tab_path(path: [u8]) -> bool {
         || std.bytes.eq(path, "spawn_eggs")
 }
 
-/// Returns `true` when `tag` is one of the 22 recognized `MEXT` v1 sub-table FourCC magics.
+/// Returns `true` when `tag` is one of the 23 recognized `MEXT` v1 sub-table FourCC magics.
 @budget(max_heap_allocs: 0)
 pub fn is_known_mext_tag(tag: u32) -> bool {
     tag == GAME_EVENT_MAGIC
@@ -199,6 +199,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == BLOCK_CLONE_ITEMS_MAGIC
         || tag == BEACON_EFFECTS_MAGIC
         || tag == BLOCK_MODELS_MAGIC
+        || tag == TOOL_CHANGES_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -2684,6 +2685,64 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += bmdc.to_u64()
+
+    // MBTC (declarative axe/shovel/hoe block transformations; sorted by (from_hash, tool)).
+    let btcc: u32 = view.tool_changes_count()
+    if btcc.to_u64() > TOOL_CHANGES_MAX_COUNT {
+        return .Err("MBTC record count ${btcc} exceeds limit of ${TOOL_CHANGES_MAX_COUNT}")
+    }
+    let prev_btc_h: u64 = 0u64
+    let prev_btc_t: u8 = 0u8
+    i = 0u32
+    while i < btcc {
+        let .Some(d) = view.tool_change_at(raw, i) else { return .Err("MBTC[${i}]: unreadable") }
+        if d.from_hash == 0u64 {
+            return .Err("MBTC[${i}]: zero from_hash")
+        }
+        if i > 0u32 && mbtc_cmp_key(prev_btc_h, prev_btc_t, d.from_hash, d.tool) != .Less {
+            return .Err("MBTC[${i}]: duplicate or unsorted (from_hash, tool)")
+        }
+        if !mbtc_is_valid_tool(d.tool) {
+            return .Err("MBTC[${i}]: unknown tool kind ${d.tool} (expected 0..=${TOOL_CHANGE_MAX})")
+        }
+        if d.flags != 0u8 || d.reserved0 != 0u16 || d.reserved1 != 0u32 {
+            return .Err("MBTC[${i}]: non-zero reserved field")
+        }
+        let fb: [u8] = match vd_check_req_ref_id(raw, view, d.from_off, d.from_len, mut expanded, "MBTC[${i}].from") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        let tb: [u8] = match vd_check_req_ref_id(raw, view, d.target_off, d.target_len, mut expanded, "MBTC[${i}].target") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if std.hash.xxh64(fb, 0u64) != d.from_hash {
+            return .Err("MBTC[${i}].from: from_hash does not match '${std.text.from_utf8_lossy(fb)}'")
+        }
+        if !vd_table_has_hash(raw, view, TBL_BLOCK, d.from_hash) {
+            return .Err("MBTC[${i}].from: '${std.text.from_utf8_lossy(fb)}' must be a block defined in this content.mcnt")
+        }
+        if std.bytes.eq(fb, tb) {
+            return .Err("MBTC[${i}].target: self-loop on '${std.text.from_utf8_lossy(fb)}' is not allowed")
+        }
+        let .Some(colon) = vd_find_colon(tb) else {
+            return .Err("MBTC[${i}].target: missing ':' in block ID")
+        }
+        let tns: [u8] = tb[0u64..colon]
+        if std.bytes.eq(tns, "minecraft") {
+            // Allowed; unknown vanilla block IDs warn once (MBTC_BLOCK) and are skipped at runtime.
+        } else if is_reserved_poi_dep_namespace(tns) {
+            return .Err("MBTC[${i}].target: reserved namespace '${std.text.from_utf8_lossy(tns)}' is not allowed")
+        } else if !vd_table_has_hash(raw, view, TBL_BLOCK, std.hash.xxh64(tb, 0u64))
+            && !vd_is_allowed_dep_poi_block(tb, owned, dep_namespaces)
+        {
+            return .Err("MBTC[${i}].target: '${std.text.from_utf8_lossy(tb)}' must be a minecraft block, a block defined in this content.mcnt, or in a declared dependency namespace")
+        }
+        prev_btc_h = d.from_hash
+        prev_btc_t = d.tool
+        i += 1u32
+    }
+    total_recs += btcc.to_u64()
     .Ok(())
 }
 
@@ -3003,7 +3062,7 @@ pub fn validate_data_only_mcnt(
 }
 
 /// Strictly validates a data-only `content.mcnt` blob like `validate_data_only_mcnt`, while also
-/// allowing `MPOI.blocks_csv` and `MBEF.effect` entries whose strict `<ns>:<path>` namespace belongs to
+/// allowing `MPOI.blocks_csv`, `MBEF.effect`, and `MBTC.target` entries whose strict `<ns>:<path>` namespace belongs to
 /// `dep_namespaces` (declared `deps` / `optional_deps` of the owning mod). Reserved namespaces
 /// (`minecraft`, `marrow`, `c`, `realms`), `owned_namespaces` (which must still be present in the
 /// mod's own `TBL_BLOCK`), and undeclared third-party namespaces are always rejected.
@@ -3318,6 +3377,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBCI", "block_clone_items", view.block_clone_items.count, mut total)
     vd_push_ext_count(mut exts, "MBEF", "beacon_effects", view.beacon_effects.count, mut total)
     vd_push_ext_count(mut exts, "MBMD", "block_models", view.block_models.count, mut total)
+    vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

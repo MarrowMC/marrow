@@ -483,6 +483,10 @@ priv fn merge_blob(
         .Ok { .. } => (),
         .Err { error } => return .Err(error),
     }
+    match merge_mext_tool_changes_table(slot_idx, raw, view, strict, mut counted_texts, mut text_bytes, mut b) {
+        .Ok { .. } => (),
+        .Err { error } => return .Err(error),
+    }
     merge_mext_combat_tables(raw, view, mut b)
     merge_mext_skull_tables(raw, view, mut b)
     merge_mext_block_tables(raw, view, mut b)

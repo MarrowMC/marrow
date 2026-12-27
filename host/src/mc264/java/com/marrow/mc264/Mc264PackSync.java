@@ -1720,7 +1720,7 @@ public final class Mc264PackSync {
                 return true;
             }
             McntExtDir.Parsed ext = McntExtDir.parse(raw);
-            return ext.vanillaBlockLights().length > 0 || ext.beaconEffects().length > 0 || ext.stackClicks().length > 0;
+            return ext.vanillaBlockLights().length > 0 || ext.beaconEffects().length > 0 || ext.stackClicks().length > 0 || ext.toolChanges().length > 0;
         } catch (RuntimeException e) {
             return true; // Fail closed if MCNT cannot be parsed cleanly.
         }

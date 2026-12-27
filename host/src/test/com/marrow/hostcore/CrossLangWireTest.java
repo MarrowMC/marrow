@@ -1758,6 +1758,19 @@ public final class CrossLangWireTest {
         }
         checkEq(3L, seenBm, "C4 MBMD v1 both records decoded accurately");
 
+        // Cross-language MEXT/MBTC v1 (tool changes, 32 B) decode.
+        byte[] mbtcV1 = Files.readAllBytes(ioDir.resolve("c4_mbtc_v1.bin"));
+        McntExtDir.Parsed tc1 = McntExtDir.parse(mbtcV1);
+        McntExtDir.DirEntry tce1 = tc1.entries().get(Integer.valueOf(McntExtDir.MBTC_MAGIC));
+        check(tce1 != null && tce1.version() == McntExtDir.MBTC_VERSION, "C4 MBTC v1 dir version == 1");
+        checkEq(2L, tc1.toolChanges().length, "C4 MBTC v1 count == 2");
+        int seenTc = 0;
+        for (McntExtDir.ToolChangeDef d : tc1.toolChanges()) {
+            if ("sb:stem".equals(d.fromId()) && d.tool() == McntExtDir.TOOL_CHANGE_AXE && "sb:stripped_stem".equals(d.targetId())) seenTc |= 1;
+            if ("sb:stem".equals(d.fromId()) && d.tool() == McntExtDir.TOOL_CHANGE_SHOVEL && "minecraft:dirt_path".equals(d.targetId())) seenTc |= 2;
+        }
+        checkEq(3L, seenTc, "C4 MBTC v1 both records decoded accurately");
+
         // Cross-language MBLB BLOCK_BASE_FALLING (19) and optional 24-bit RGB dust color parity.
         checkEq(McntDefs.BLOCK_BASE_FALLING, meta[35] & 0xFF, "C4 BLOCK_BASE_FALLING Blood == Java");
         checkEq(McntDefs.BLOCK_BASE_MAX, meta[36] & 0xFF, "C4 BLOCK_BASE_MAX Blood == Java");
@@ -3329,6 +3342,13 @@ public final class CrossLangWireTest {
         s.append("    assert content.ContentPackBuilder.set_block_model(mut cb_bm, \"comp\", \"plain\", \"minecraft:block/stone\", empty_bm_tex.view_of())\n");
         s.append("    let mcnt_bm: Vec<u8> = content.ContentPackBuilder.finish(move cb_bm)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mbmd_v1.bin\", mcnt_bm.view_of())?\n");
+        s.append("    let cb_tc: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    content.ContentPackBuilder.add_block(mut cb_tc, \"sb\", \"stem\", bx_def)\n");
+        s.append("    content.ContentPackBuilder.add_block(mut cb_tc, \"sb\", \"stripped_stem\", bx_def)\n");
+        s.append("    assert content.ContentPackBuilder.set_tool_change(mut cb_tc, \"sb\", \"stem\", content.TOOL_CHANGE_AXE, \"sb:stripped_stem\")\n");
+        s.append("    assert content.ContentPackBuilder.set_tool_change(mut cb_tc, \"sb\", \"stem\", content.TOOL_CHANGE_SHOVEL, \"minecraft:dirt_path\")\n");
+        s.append("    let mcnt_tc: Vec<u8> = content.ContentPackBuilder.finish(move cb_tc)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mbtc_v1.bin\", mcnt_tc.view_of())?\n");
         s.append("    let cb_fb: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"dust\", bx_def, content.BlockBase.falling())\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"silt\", bx_def, content.BlockBase.falling_colored(0x00DBD3A0u32))\n");

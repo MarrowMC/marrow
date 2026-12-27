@@ -305,6 +305,10 @@ public final class DedicatedServerTest {
         if (serverTargets.contains(Mc264Hooks.CLS_BEACON_SCREEN)) {
             throw new AssertionError("dedicated server must not target BeaconScreen");
         }
+        if (!serverTargets.contains(Mc264Hooks.CLS_ITEM)
+            || !serverTargets.contains(Mc264Hooks.CLS_TRANSFORM_BLOCK_DISPENSE)) {
+            throw new AssertionError("dedicated server must target Item and TransformBlockDispenseBehavior");
+        }
         if (!serverTargets.contains(Mc264Hooks.CLS_BEACON_BLOCK_ENTITY)) {
             throw new AssertionError("dedicated server must target BeaconBlockEntity");
         }

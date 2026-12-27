@@ -90,6 +90,7 @@ public final class Mc264Hooks {
     public static final String BLOCK_POLISH = "com/marrow/mc264/Mc264BlockPolish";
     public static final String BEACON_EFFECTS = "com/marrow/mc264/Mc264BeaconEffects";
     public static final String BEACON_EFFECTS_CLIENT = "com/marrow/mc264/Mc264BeaconEffectsClient";
+    public static final String TOOL_CHANGES = "com/marrow/mc264/Mc264ToolChanges";
     public static final String STAGED_CHUNK_GEN = "com/marrow/mc264/Mc264StagedChunkGen";
     public static final String WORLD_SPAWN = "com/marrow/mc264/Mc264WorldSpawn";
     public static final String WORLDGEN_REMOVALS = "com/marrow/mc264/Mc264WorldgenRemovals";
@@ -378,6 +379,8 @@ public final class Mc264Hooks {
         "net/minecraft/world/level/levelgen/structure/TemplateStructurePiece";
     public static final String CLS_BEACON_BLOCK_ENTITY =
         "net/minecraft/world/level/block/entity/BeaconBlockEntity";
+    public static final String CLS_TRANSFORM_BLOCK_DISPENSE =
+        "net/minecraft/core/dispenser/TransformBlockDispenseBehavior";
     public static final String CLS_EAT_BLOCK_GOAL =
         "net/minecraft/world/entity/ai/goal/EatBlockGoal";
     public static final String CLS_NETHERRACK_BLOCK =
@@ -1912,6 +1915,22 @@ public final class Mc264Hooks {
                 Arg.field(CLS_TEMPLATE_STRUCTURE_PIECE, "templateName", "Ljava/lang/String;"))
         )),
         // MBX2 block polish: rainbow BeaconBeamBlock, sheep EatBlockGoal grazing, modded nylium bonemeal, 3-band SWAMP grass.
+        // MEXT/MBTC v1: declarative axe/shovel/hoe block transformations via 26.4.1 BlockTransformer.
+        Map.entry(CLS_TRANSFORM_BLOCK_DISPENSE, List.of(
+            Hook.redirectInvoke(
+                "execute",
+                "(Lnet/minecraft/core/dispenser/BlockSource;Lnet/minecraft/world/item/ItemStack;)"
+                    + "Lnet/minecraft/core/dispenser/DispenseBehavior$DispenseResult;",
+                InvokeMatch.first(
+                    "net/minecraft/core/component/BlockTransformer",
+                    "transformBlock",
+                    "(Lnet/minecraft/world/item/context/UseOnContext;)Lnet/minecraft/world/InteractionResult;"),
+                TOOL_CHANGES, "transformBlock",
+                "(Lnet/minecraft/core/component/BlockTransformer;"
+                    + "Lnet/minecraft/world/item/context/UseOnContext;"
+                    + "Lnet/minecraft/core/Holder;)Lnet/minecraft/world/InteractionResult;",
+                Arg.field(CLS_TRANSFORM_BLOCK_DISPENSE, "transformer", "Lnet/minecraft/core/Holder;"))
+        )),
         Map.entry(CLS_BEACON_BLOCK_ENTITY, List.of(
             Hook.redirectInvoke(
                 "tick",
@@ -3373,6 +3392,19 @@ public final class Mc264Hooks {
         )),
         // Self- and forward-referencing MITX craft_remainder (zero reflection).
         Map.entry(CLS_ITEM, List.of(
+            // MEXT/MBTC v1: declarative axe/shovel/hoe block transformations via 26.4.1 BlockTransformer.
+            Hook.redirectInvoke(
+                "useOn",
+                "(Lnet/minecraft/world/item/context/UseOnContext;)Lnet/minecraft/world/InteractionResult;",
+                InvokeMatch.first(
+                    "net/minecraft/core/component/BlockTransformer",
+                    "transformBlock",
+                    "(Lnet/minecraft/world/item/context/UseOnContext;)Lnet/minecraft/world/InteractionResult;"),
+                TOOL_CHANGES, "transformBlock",
+                "(Lnet/minecraft/core/component/BlockTransformer;"
+                    + "Lnet/minecraft/world/item/context/UseOnContext;"
+                    + "Lnet/minecraft/core/Holder;)Lnet/minecraft/world/InteractionResult;",
+                Arg.aload(3)),
             Hook.tailFilterReturn(
                 "getCraftingRemainder",
                 "()Lnet/minecraft/world/item/ItemStackTemplate;",

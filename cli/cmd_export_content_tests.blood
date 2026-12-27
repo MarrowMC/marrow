@@ -899,3 +899,56 @@ test "cli_mbef_beacon_effects_validate_and_fuse" {
         .Err { error } => assert error.contains("opt_fx:glide"),
     }
 }
+
+priv fn cet_make_block_mcnt(ns: str, path: str) -> Vec<u8> {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b.add_block(ns, path, content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 1.0f32, blast_res: 1.0f32, light_level: 0u8,
+        min_tool_tier: 0u8, tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID,
+        flags: content.BLK_OPAQUE, state_bits: 0u16,
+        model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+    })
+    content.ContentPackBuilder.finish(move b)
+}
+
+test "cli_mbtc_tool_changes_validate_and_fuse" {
+    let sb_src: str = "Mod { id: \"sb\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, deps: [\"woods\"], optional_deps: [\"opt-soil\"] }\n"
+    let wd_src: str = "Mod { id: \"woods\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both }\n"
+    let os_src: str = "Mod { id: \"opt-soil\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, namespaces: [\"opt_soil\"] }\n"
+    let .Ok { value: sb_man } = (try manifest.parse_manifest(sb_src)) else { assert false; return }
+    let .Ok { value: wd_man } = (try manifest.parse_manifest(wd_src)) else { assert false; return }
+    let .Ok { value: os_man } = (try manifest.parse_manifest(os_src)) else { assert false; return }
+
+    let blk: content.BlockDef = content.BlockDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        hardness: 1.0f32, blast_res: 1.0f32, light_level: 0u8,
+        min_tool_tier: 0u8, tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID,
+        flags: content.BLK_OPAQUE, state_bits: 0u16,
+        model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+    }
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b.add_block("sb", "stem", blk)
+    assert b.set_tool_change("sb", "stem", content.TOOL_CHANGE_AXE, "woods:stripped")
+    assert b.set_tool_change("sb", "stem", content.TOOL_CHANGE_SHOVEL, "minecraft:dirt_path")
+    assert b.set_tool_change("sb", "stem", content.TOOL_CHANGE_HOE, "opt_soil:tilled")
+    let sb_raw: Vec<u8> = content.ContentPackBuilder.finish(move b)
+
+    assert validate_mod_content_mcnt_bytes(sb_raw.view_of(), sb_man, true) is .Ok { .. }
+
+    let wd_ok: Vec<u8> = cet_make_block_mcnt("woods", "stripped")
+    let peers_no_opt: [manifest.ModManifest; 2] = [wd_man, sb_man]
+    match fuse_check_mbtc_targets([wd_ok.clone(), sb_raw.clone()], peers_no_opt, [0u32, 1u32]) {
+        .Ok { value: ws } => assert ws.len() == 1u64 && ws[0u64].contains("opt_soil:tilled"),
+        .Err { .. } => assert false,
+    }
+
+    let wd_bad: Vec<u8> = cet_make_block_mcnt("woods", "other")
+    assert fuse_check_mbtc_targets([wd_bad, sb_raw.clone()], peers_no_opt, [0u32, 1u32]) is .Err { .. }
+
+    let .Ok { value: sb_man2 } = (try manifest.parse_manifest(sb_src)) else { assert false; return }
+    let .Ok { value: wd_man2 } = (try manifest.parse_manifest(wd_src)) else { assert false; return }
+    let os_bad: Vec<u8> = cet_make_block_mcnt("opt_soil", "other")
+    let peers_with_opt: [manifest.ModManifest; 3] = [wd_man2, os_man, sb_man2]
+    assert fuse_check_mbtc_targets([wd_ok, os_bad, sb_raw], peers_with_opt, [0u32, 1u32, 2u32]) is .Err { .. }
+}
