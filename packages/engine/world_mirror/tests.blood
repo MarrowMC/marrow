@@ -3123,7 +3123,7 @@ test "chunk mirror grows lazily past 16384 sections up to MAX_SECTIONS 131072" {
     assert section_max_capacity(cm) == 131072u64
     let init_stats: ChunkStorageStats = chunk_storage_stats(cm)
     assert init_stats.state_bytes_allocated == 378_096u64
-    assert init_stats.total_bytes_allocated == 464_752u64
+    assert init_stats.total_bytes_allocated == 465_008u64
 
     let empty_u8: [u8; 0] = []
     let empty_u32: [u32; 0] = []
@@ -3181,7 +3181,7 @@ test "chunk mirror grows lazily past 16384 sections up to MAX_SECTIONS 131072" {
     assert st.state_bytes_used == 3_500u64 * 2113u64 + 490u64 * 5122u64 + 10u64 * 16384u64
     assert st.state_bytes_used == 10_069_120u64
     assert st.state_bytes_allocated == 12_096_060u64
-    assert st.total_bytes_allocated == 18_695_100u64
+    assert st.total_bytes_allocated == 18_826_172u64
     // Spot-check sections past the old 16,384 limit.
     assert is_section_loaded(cm, 0i32, 0i32, 1i32, 70i32)
     assert get_block(cm, 0i32, 2i32, 16i32, 70i32 * 16i32) == 3u32
@@ -5693,7 +5693,7 @@ test "chunk mirror configurable max_sections bounds, lazy growth, and lowering" 
     let srv: ChunkMirror = ChunkMirror.with_max_sections(DEFAULT_SERVER_MAX_SECTIONS)
     assert section_capacity(srv) == DEFAULT_SECTION_CAP
     assert section_max_capacity(srv) == DEFAULT_SERVER_MAX_SECTIONS
-    assert chunk_storage_stats(srv).total_bytes_allocated == 464_752u64
+    assert chunk_storage_stats(srv).total_bytes_allocated == 465_008u64
 
     // with_max_sections clamps to 1..=MAX_CONFIGURABLE_SECTIONS without pre-allocating the cap.
     let tiny: ChunkMirror = ChunkMirror.with_max_sections(0u64)
@@ -5829,12 +5829,12 @@ test "chunk mirror server default holds 13 spread-out players with mixed terrain
 
     assert section_count(cm) == 137_616u64
     assert column_count(cm) == 5_734u64
-    // Grew lazily to 262,144 (not eagerly to 524,288), at exactly 134 B/slot + 456,176 B spares.
+    // Grew lazily to 262,144 (not eagerly to 524,288), at exactly 138 B/slot + 456,176 B spares.
     assert section_capacity(cm) == 262_144u64
     let st: ChunkStorageStats = chunk_storage_stats(cm)
     assert st.uniform_sections == 137_616u64
     assert st.state_bytes_used == 0u64
-    assert st.total_bytes_allocated == 262_144u64 * 134u64 + 456_176u64
+    assert st.total_bytes_allocated == 262_144u64 * 138u64 + 456_176u64
 
     // Spot-check every player's center and corners for exact block, light, biome, and opacity.
     let chk: i32 = 0i32

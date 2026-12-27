@@ -244,7 +244,7 @@ pub struct ChunkStorageStats {
 /// probing and tombstone-free backward-shift deletion, so unloading shifts only
 /// 24-byte index records rather than section payloads.
 /// Uniform block-state, light, biome, and opacity planes store a single scalar per slot and consume
-/// zero pages (134 B total per slot at power-of-two capacity, including index and column tables).
+/// zero pages (138 B total per slot at power-of-two capacity, including index and column tables).
 /// Non-uniform block-state planes use 4-bit (`<= 16` states), 8-bit (`<= 256` states), or dense
 /// `u32` (`> 256` states) pooled pages.
 pub struct ChunkMirror {
@@ -386,6 +386,8 @@ pub struct ChunkMirror {
     priv col_table: Vec<u32>
     /// Dense swap-remove array of loaded chunk columns (`0..col_count` active, `len == slot_cap`).
     priv col_entries: Vec<ColumnEntry>
+    /// Indices into `col_entries` by ascending `(dim, cx, cz)` (`0..col_count` active, `len == slot_cap`).
+    priv col_order: Vec<u32>
     /// Number of currently loaded chunk columns.
     priv col_count: u64
     /// Intrusive per-column doubly-linked list previous pool slot (`len == slot_cap`).
@@ -469,6 +471,7 @@ priv fn chunk_mirror_alloc(initial_cap: u64, initial_pages: u64, max_cap: u64) -
         fluid_bits: Vec.new<u64>(),
         col_table: Vec.filled<u32>(table_cap, WM_NONE_U32),
         col_entries: Vec.filled<ColumnEntry>(initial_cap, empty_column_entry()),
+        col_order: Vec.filled<u32>(initial_cap, WM_NONE_U32),
         col_count: 0u64,
         slot_col_prev: Vec.filled<u32>(initial_cap, WM_NONE_U32),
         slot_col_next: Vec.filled<u32>(initial_cap, WM_NONE_U32),
@@ -630,7 +633,7 @@ pub fn chunk_storage_stats(cm: ChunkMirror) -> ChunkStorageStats {
         + 4u64 + 1u64
         + 4u64 + 2u64 + 4u64
         + 4u64 + 4u64 + 4u64
-    let col_alloc: u64 = cm.col_table.len() * 4u64 + cm.col_entries.len() * 24u64
+    let col_alloc: u64 = cm.col_table.len() * 4u64 + cm.col_entries.len() * 24u64 + cm.col_order.len() * 4u64
     let total_alloc: u64 = cm.table.len() * 24u64
         + cm.slot_cap * slot_bytes
         + col_alloc
@@ -1480,6 +1483,7 @@ priv fn chunk_grow(mut cm: ChunkMirror) -> bool {
     extend_u16(mut cm.non_air_count, add, 0u16)
     extend_u32(mut cm.free_slots, add, 0u32)
     extend_col_entries(mut cm.col_entries, add)
+    extend_u32(mut cm.col_order, add, WM_NONE_U32)
     extend_u32(mut cm.slot_col_prev, add, WM_NONE_U32)
     extend_u32(mut cm.slot_col_next, add, WM_NONE_U32)
     extend_i32(mut cm.slot_sy, add, 0i32)

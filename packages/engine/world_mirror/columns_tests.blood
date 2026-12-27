@@ -95,6 +95,60 @@ test "issue_361_column_index_grow_unload_and_sorted_pagination" {
     assert chunk_check_invariants(cm)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn wm_t_page_zero_alloc(cm: ChunkMirror, dim: i32, offset: u32, mut out: [ColumnSummary]) -> u32 {
+    loaded_columns(cm, dim, offset, mut out)
+}
+
+test "loaded_columns_order_follows_loads_and_unloads_without_allocating" {
+    let cm: ChunkMirror = ChunkMirror.new()
+    let page: [ColumnSummary; 64] = [column_summary_empty(); 64]
+    assert wm_t_page_zero_alloc(cm, 0i32, 0u32, mut page) == 0u32
+
+    // Three dimensions at once, in a scattered order: (i * 37) % 144 meets each of 12 x 12 columns once.
+    let i: i32 = 0i32
+    while i < 144i32 {
+        let k: i32 = (i * 37i32) % 144i32
+        let dim: i32 = -1i32
+        while dim <= 1i32 {
+            assert load_section_empty(mut cm, dim, k / 12i32 - 6i32, 0i32, k % 12i32 - 6i32, 15u8)
+            dim += 1i32
+        }
+        assert chunk_check_invariants(cm)
+        i += 1i32
+    }
+    // Take the middle dimension's columns with cx = 0 out, then bring one back with two sections.
+    let z: i32 = -6i32
+    while z < 6i32 {
+        assert unload_column(mut cm, 0i32, 0i32, z) is .Some(_)
+        assert chunk_check_invariants(cm)
+        z += 1i32
+    }
+    assert load_section_empty(mut cm, 0i32, 0i32, 0i32, 2i32, 15u8)
+    assert load_section_empty(mut cm, 0i32, 0i32, 1i32, 2i32, 15u8)
+    assert chunk_check_invariants(cm)
+
+    // 72 columns with cx < 0, the one at (0, 2), then 60 with cx > 0: pages of 64 cut through it all.
+    assert wm_t_page_zero_alloc(cm, 0i32, 0u32, mut page) == 64u32
+    assert page[0u64].cx == -6i32 && page[0u64].cz == -6i32 && page[63u64].cx == -1i32 && page[63u64].cz == -3i32
+    assert wm_t_page_zero_alloc(cm, 0i32, 64u32, mut page) == 64u32
+    assert page[7u64].cx == -1i32 && page[7u64].cz == 5i32
+    assert page[8u64].cx == 0i32 && page[8u64].cz == 2i32 && page[8u64].section_count == 2u16
+    assert page[9u64].cx == 1i32 && page[9u64].cz == -6i32
+    assert wm_t_page_zero_alloc(cm, 0i32, 128u32, mut page) == 5u32
+    assert page[4u64].cx == 5i32 && page[4u64].cz == 5i32 && page[4u64].dim == 0i32
+
+    // Past the end, no such dimension, no room: nothing, and never a column of the next dimension.
+    assert wm_t_page_zero_alloc(cm, 0i32, 133u32, mut page) == 0u32
+    assert wm_t_page_zero_alloc(cm, 0i32, std.u32.MAX, mut page) == 0u32
+    assert wm_t_page_zero_alloc(cm, 7i32, 0u32, mut page) == 0u32
+    assert wm_t_page_zero_alloc(cm, 0i32, 0u32, mut page[0u64..0u64]) == 0u32
+    assert unload_dimension(mut cm, 0i32) == 134u32
+    assert chunk_check_invariants(cm)
+    assert wm_t_page_zero_alloc(cm, 0i32, 0u32, mut page) == 0u32
+    assert wm_t_page_zero_alloc(cm, 1i32, 143u32, mut page) == 1u32
+}
+
 test "issue_361_encode_column_mcs1_tiers_alternating_light_and_zero_alloc" {
     let cm: ChunkMirror = ChunkMirror.with_capacity(8u64)
     let empty_op: [u64; 0] = []

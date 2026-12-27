@@ -148,6 +148,30 @@ priv fn col_find_entry_idx(cm: ChunkMirror, dim: i32, cx: i32, cz: i32) -> u32 {
     }
 }
 
+/// Position in `col_order[0..col_count]` of the first column not below `(dim, cx, cz)`.
+@budget(max_heap_allocs: 0)
+priv fn col_order_find(cm: ChunkMirror, dim: i32, cx: i32, cz: i32) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = cm.col_count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let e: ColumnEntry = cm.col_entries[cm.col_order[mid].to_u64()]
+        if col_key_less(e.dim, e.cx, e.cz, dim, cx, cz) {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+priv fn col_key_less(a_dim: i32, a_cx: i32, a_cz: i32, b_dim: i32, b_cx: i32, b_cz: i32) -> bool {
+    if a_dim != b_dim {
+        return a_dim < b_dim
+    }
+    a_cx < b_cx || (a_cx == b_cx && a_cz < b_cz)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn col_link_slot(mut cm: ChunkMirror, dim: i32, cx: i32, sy: i32, cz: i32, slot: u32) {
     let su: u64 = slot.to_u64()
@@ -155,6 +179,13 @@ priv fn col_link_slot(mut cm: ChunkMirror, dim: i32, cx: i32, sy: i32, cz: i32, 
     let ei: u32 = col_find_entry_idx(cm, dim, cx, cz)
     if ei == WM_NONE_U32 {
         let new_ei: u64 = cm.col_count
+        let at: u64 = col_order_find(cm, dim, cx, cz)
+        let oi: u64 = new_ei
+        while oi > at {
+            cm.col_order[oi] = cm.col_order[oi - 1u64]
+            oi -= 1u64
+        }
+        cm.col_order[at] = new_ei.to_u32()
         cm.col_entries[new_ei] = ColumnEntry {
             dim: dim,
             cx: cx,
@@ -230,15 +261,23 @@ priv fn col_unlink_slot(mut cm: ChunkMirror, dim: i32, cx: i32, cz: i32, slot: u
     }
     cm.col_table[cur] = WM_NONE_U32
 
-    // Swap-remove `eu` from dense `col_entries[0..col_count]`.
+    // Swap-remove `eu` from dense `col_entries[0..col_count]`, and its place in `col_order`.
     let last: u64 = cm.col_count - 1u64
+    let oi: u64 = col_order_find(cm, dim, cx, cz)
     if eu != last {
         let moved: ColumnEntry = cm.col_entries[last]
+        let moved_oi: u64 = col_order_find(cm, moved.dim, moved.cx, moved.cz)
+        cm.col_order[moved_oi] = ei
         cm.col_entries[eu] = moved
         if col_find_table_idx(cm, moved.dim, moved.cx, moved.cz) is .Some(mti) {
             cm.col_table[mti] = ei
         }
     }
+    while oi < last {
+        cm.col_order[oi] = cm.col_order[oi + 1u64]
+        oi += 1u64
+    }
+    cm.col_order[last] = WM_NONE_U32
     cm.col_entries[last] = empty_column_entry()
     cm.col_count = last
 }
@@ -271,6 +310,7 @@ priv fn col_clear_all(mut cm: ChunkMirror) {
     let ci: u64 = 0u64
     while ci < cm.col_count {
         cm.col_entries[ci] = empty_column_entry()
+        cm.col_order[ci] = WM_NONE_U32
         ci += 1u64
     }
     cm.col_count = 0u64
@@ -284,7 +324,7 @@ priv fn col_clear_all(mut cm: ChunkMirror) {
 }
 
 priv fn col_check_invariants(cm: ChunkMirror) -> bool {
-    if cm.col_table.len() != cm.table.len() || cm.col_entries.len() != cm.slot_cap {
+    if cm.col_table.len() != cm.table.len() || cm.col_entries.len() != cm.slot_cap || cm.col_order.len() != cm.slot_cap {
         return false
     }
     if cm.col_count > cm.count || cm.col_count > cm.slot_cap {
@@ -329,6 +369,21 @@ priv fn col_check_invariants(cm: ChunkMirror) -> bool {
         }
         total_secs += walked.to_u64()
         i += 1u64
+    }
+    // Strictly ascending keys: every column stands in `col_order` exactly once.
+    let oi: u64 = 0u64
+    while oi < cm.col_count {
+        if cm.col_order[oi].to_u64() >= cm.col_count {
+            return false
+        }
+        if oi > 0u64 {
+            let a: ColumnEntry = cm.col_entries[cm.col_order[oi - 1u64].to_u64()]
+            let b: ColumnEntry = cm.col_entries[cm.col_order[oi].to_u64()]
+            if !col_key_less(a.dim, a.cx, a.cz, b.dim, b.cx, b.cz) {
+                return false
+            }
+        }
+        oi += 1u64
     }
     let table_live: u64 = 0u64
     let ti: u64 = 0u64
@@ -440,104 +495,29 @@ pub fn unload_column(mut cm: ChunkMirror, dim: i32, cx: i32, cz: i32) -> Option<
     .Some(sum)
 }
 
-@budget(max_heap_allocs: 0)
-priv fn col_summary_less(a: ColumnSummary, b: ColumnSummary) -> bool {
-    a.cx < b.cx || (a.cx == b.cx && a.cz < b.cz)
-}
-
-@budget(max_heap_allocs: 0)
-priv fn col_heap_sift_down(mut items: [ColumnSummary], start: u64, count: u64) {
-    let root: u64 = start
-    while true {
-        let left: u64 = root * 2u64 + 1u64
-        if left >= count {
-            break
-        }
-        let best: u64 = root
-        if col_summary_less(items[best], items[left]) {
-            best = left
-        }
-        let right: u64 = left + 1u64
-        if right < count && col_summary_less(items[best], items[right]) {
-            best = right
-        }
-        if best == root {
-            break
-        }
-        let tmp: ColumnSummary = items[root]
-        items[root] = items[best]
-        items[best] = tmp
-        root = best
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn col_sort_summaries(mut items: [ColumnSummary]) {
-    let n: u64 = items.len()
-    if n <= 1u64 {
-        return
-    }
-    let i: u64 = n / 2u64
-    while i > 0u64 {
-        i -= 1u64
-        col_heap_sift_down(mut items, i, n)
-    }
-    let end: u64 = n
-    while end > 1u64 {
-        end -= 1u64
-        let tmp: ColumnSummary = items[0u64]
-        items[0u64] = items[end]
-        items[end] = tmp
-        col_heap_sift_down(mut items, 0u64, end)
-    }
-}
-
 /// Copies up to `out.len()` loaded columns in `dim`, sorted deterministically by ascending
 /// `(cx, cz)`, starting at `offset`. Returns the number of entries written.
 ///
 /// Note: `min_section_y` and `section_mask` are left `0` in the returned summaries to avoid
 /// walking every column's section list during pagination; use `column_summary` when needed.
 pub fn loaded_columns(cm: ChunkMirror, dim: i32, offset: u32, mut out: [ColumnSummary]) -> u32 {
-    if out.len() == 0u64 || cm.col_count == 0u64 || offset.to_u64() >= cm.col_count {
-        return 0u32
-    }
-    let match_n: u64 = 0u64
-    let i: u64 = 0u64
-    while i < cm.col_count {
-        if cm.col_entries[i].dim == dim {
-            match_n += 1u64
+    let at: u64 = col_order_find(cm, dim, std.i32.MIN, std.i32.MIN) + offset.to_u64()
+    let n: u64 = 0u64
+    while n < out.len() && at + n < cm.col_count {
+        let e: ColumnEntry = cm.col_entries[cm.col_order[at + n].to_u64()]
+        if e.dim != dim {
+            break
         }
-        i += 1u64
-    }
-    let off: u64 = offset.to_u64()
-    if match_n <= off {
-        return 0u32
-    }
-    let list: Vec<ColumnSummary> = Vec.with_capacity<ColumnSummary>(match_n)
-    let j: u64 = 0u64
-    while j < cm.col_count {
-        let e: ColumnEntry = cm.col_entries[j]
-        if e.dim == dim {
-            let sc: u16 = if e.count > 65535u32 { 65535u16 } else { e.count.to_u16() }
-            list.push(ColumnSummary {
-                dim: e.dim,
-                cx: e.cx,
-                cz: e.cz,
-                min_section_y: 0i16,
-                section_count: sc,
-                generation: e.generation,
-                section_mask: 0u64,
-            })
+        out[n] = ColumnSummary {
+            dim: e.dim,
+            cx: e.cx,
+            cz: e.cz,
+            min_section_y: 0i16,
+            section_count: if e.count > 65535u32 { 65535u16 } else { e.count.to_u16() },
+            generation: e.generation,
+            section_mask: 0u64,
         }
-        j += 1u64
-    }
-    col_sort_summaries(mut list.view_of_mut())
-    let avail: u64 = match_n - off
-    let n: u64 = if avail < out.len() { avail } else { out.len() }
-    let k: u64 = 0u64
-    while k < n {
-        out[k] = list[off + k]
-        k += 1u64
+        n += 1u64
     }
     n.to_u32()
 }
