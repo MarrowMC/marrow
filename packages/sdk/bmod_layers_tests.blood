@@ -458,6 +458,17 @@ priv fn mock_dispatch(
         0x065Cu32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
         0x065Du32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
         0x065Fu32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
+        0x0666u32 => {
+            if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() != 12u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 52u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            wire.put_u32_le(mut out, 0u64, 1u32)
+            let ev: ClientExplosion = ClientExplosion {
+                seq: 5u64, pos: Vec3d { x: 1.0f64, y: 2.0f64, z: 3.0f64 }, radius: 4.0f32, block_count: 12u32, particle_hash: 0xBEEFu64,
+            }
+            let _ = encode_client_explosion(ev, mut out[4u64..52u64])
+            mock_finish(lm, 52u64)
+        },
         0x0660u32 => { let _ = encode_bool_resp(mut out, true); mock_finish(lm, 1u64) },
 
         0x065Bu32 => {
@@ -11662,5 +11673,36 @@ test "issue_1479_bmod_chunk_ticket_ticking_wire_and_gates" {
             assert !WorldWrite.chunk_ticket_ticking(0i32, 0i32, 0i32, 0u8, 10u32)
         }
         assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1493_bmod_client_explosions" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Gpu = BmodGpuLayer(ctx) } {
+            let empty: [ClientExplosion; 0] = []
+            assert Gpu.client_explosions(0u64, mut empty) == 0u32
+            assert mock_call_count(s) == 0u64
+            let out: [ClientExplosion; 2] = [client_explosion_empty(); 2]
+            assert Gpu.client_explosions(4u64, mut out) == 1u32
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_CLIENT_EXPLOSIONS)
+            assert out[0u64].seq == 5u64 && out[0u64].radius == 4.0f32 && out[0u64].block_count == 12u32 && out[0u64].particle_hash == 0xBEEFu64
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 12u64 && wire.get_u64_le(req.view_of(), 0u64) == 4u64 && wire.get_u32_le(req.view_of(), 8u64) == 2u32
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
+        provide { marrow.Gpu = BmodGpuLayer(c_deny) } {
+            let out: [ClientExplosion; 2] = [client_explosion_empty(); 2]
+            assert Gpu.client_explosions(0u64, mut out) == 0u32
+        }
+        let before: u64 = mock_call_count(s)
+        provide { marrow.Gpu = BmodGpuLayer(ctx_no) } {
+            let out: [ClientExplosion; 2] = [client_explosion_empty(); 2]
+            assert Gpu.client_explosions(0u64, mut out) == 0u32
+        }
+        assert mock_call_count(s) == before
     }
 }

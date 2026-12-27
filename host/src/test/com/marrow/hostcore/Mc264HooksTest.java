@@ -10968,8 +10968,8 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CHUNK_MAP, true), "server targets ChunkMap");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_LEVEL, false), "client targets ClientLevel");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_LEVEL, true), "dedicated server skips ClientLevel");
-        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, false, false, false).size() == 17,
-            "ClientLevel has 17 client hooks (incl. block-ack prediction, mimic particle, particle-filter, weather, held-item tint prune, and sky-override hooks)");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, false, false, false).size() == 18,
+            "ClientLevel has 18 client hooks (incl. block-ack prediction, mimic particle, particle-filter, explosion-scope, weather, held-item tint prune, and sky-override hooks)");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, true, false, false).isEmpty(),
             "dedicated server has 0 ClientLevel hooks");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_WEATHER_EFFECT_RENDERER, false, false, false).size() == 5,
@@ -13227,6 +13227,7 @@ public final class Mc264HooksTest {
                             { "handleSoundEvent", "(Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;)V", "onClientSoundEvent" },
                             { "handleSoundEntityEvent", "(Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V", "onClientSoundEntityEvent" },
                             { "handleTakeItemEntity", "(Lnet/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket;)V", "onClientTakeItemEntity" },
+                            { "handleExplosion", "(Lnet/minecraft/network/protocol/game/ClientboundExplodePacket;)V", "onClientExplosion" },
                         }) {
                             java.util.List<String> order = new java.util.ArrayList<>();
                             for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
@@ -13798,6 +13799,10 @@ public final class Mc264HooksTest {
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 Minecraft");
                     } else if (Mc264Hooks.CLS_CLIENT_LEVEL.equals(internal)) {
+                        Set<String> clTickInv = methodInvokes(patched, "tick", "(Ljava/util/function/BooleanSupplier;)V");
+                        check(clTickInv.contains(Mc264Hooks.CLIENT_PARTICLES + ".tickExplosionTracker")
+                            && !clTickInv.contains("net/minecraft/client/multiplayer/ClientExplosionTracker.tick"),
+                            "patched 26.4.1 ClientLevel.tick redirects ClientExplosionTracker.tick: " + clTickInv);
                         Set<String> twInv = methodInvokes(patched, "tickWeatherEffects", "()V");
                         check(twInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
                             && !twInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),

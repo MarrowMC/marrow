@@ -3687,13 +3687,26 @@ pub shareable service Gpu {
     /// Bypasses active `set_particle_filter` rules to prevent re-entry.
     fn spawn_client_particle(particle_hash: u64, pos: Vec3d, vel: Vec3d, extra: u64, flags: u32) -> bool
     /// Replaces or clears this mod's zero-tax client particle filter (`PARTICLE_FILTER_{OFF,SUPPRESS,INTERCEPT}`).
-    /// `scope_flags` combines `PARTICLE_FILTER_SCOPE_ANIMATE_TICK` and/or `PARTICLE_FILTER_SCOPE_ENTITY_TICK`
+    /// `scope_flags` combines `PARTICLE_FILTER_SCOPE_ANIMATE_TICK`, `PARTICLE_FILTER_SCOPE_ENTITY_TICK`,
+    /// and/or `PARTICLE_FILTER_SCOPE_EXPLOSION` (center and tracked block-break explosion particles)
     /// (`0` matches all non-mod emissions). When `source_type_hash != 0`, matches only while an entity of
     /// that `EntityType` is ticking. Auto-cleared on quarantine, disable, unload, and disconnect.
     fn set_particle_filter(particle_hashes: [u64], mode: u8, scope_flags: u8, source_type_hash: u64) -> bool
     /// Drains up to `min(out.len(), INTERCEPT_POLL_MAX)` particles captured by this mod's
     /// `PARTICLE_FILTER_INTERCEPT` filter and returns the count written.
     fn poll_intercepted_particles(mut out: [InterceptedParticle]) -> u32
+    /// Reads up to `min(out.len(), CLIENT_EXPLOSION_POLL_MAX)` (`64`) server-sent explosions
+    /// (`ClientboundExplodePacket`) with `seq > after_seq`, oldest first, from the client's bounded
+    /// `64`-entry ring, and returns the count written. Pass `0` initially and the last seen `seq`
+    /// on later calls; multiple mods can read independently without draining each other.
+    ///
+    /// `particle_hash` is `xxh64("ns:path", 0)` of `explosionParticle`'s `ParticleType`, or `0` when
+    /// absent. Pair with `PARTICLE_FILTER_SCOPE_EXPLOSION` in `set_particle_filter` to suppress or
+    /// replace explosion particles without affecting unrelated smoke or poof particles. Cleared on
+    /// world change, disconnect, client close, and uninstall (`seq` stays monotonic across clears).
+    /// Client-only, read-only (`.Render`; denied with `SVC_ERR_DENIED` on `.Server` hooks and
+    /// dedicated servers).
+    fn client_explosions(after_seq: u64, mut out: [ClientExplosion]) -> u32
     /// Submits a batch of tightly packed 32-byte billboard particle instances bound to `tex_id`
     /// (`0` selects the built-in white texture, matching `particles_draw`). Uses the same
     /// `blend` values as `particles_draw` (`0` cutout, `1` alpha, `2` additive; matches

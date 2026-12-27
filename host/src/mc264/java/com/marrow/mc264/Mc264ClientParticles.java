@@ -13,12 +13,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.block.BlockTintSource;
 import net.minecraft.client.entity.ClientMannequin;
+import net.minecraft.client.multiplayer.ClientExplosionTracker;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.player.LocalPlayer;
@@ -36,6 +38,8 @@ import net.minecraft.core.particles.SimpleParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
+import net.minecraft.network.protocol.game.ClientboundExplodePacket;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.network.protocol.game.ClientboundSoundEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket;
@@ -86,13 +90,18 @@ public final class Mc264ClientParticles {
             return Arrays.binarySearch(sortedHashes, h) >= 0;
         }
 
-        boolean matchesContext(boolean inAnimateTick, boolean inEntityTick, long curSourceTypeHash) {
+        boolean matchesContext(
+            boolean inAnimateTick, boolean inEntityTick, boolean inExplosion, long curSourceTypeHash
+        ) {
             if (scopeFlags != ClientVfxCodec.FILTER_SCOPE_ALL) {
                 boolean ok = false;
                 if ((scopeFlags & ClientVfxCodec.FILTER_SCOPE_ANIMATE_TICK) != 0 && inAnimateTick) {
                     ok = true;
                 }
                 if ((scopeFlags & ClientVfxCodec.FILTER_SCOPE_ENTITY_TICK) != 0 && inEntityTick) {
+                    ok = true;
+                }
+                if ((scopeFlags & ClientVfxCodec.FILTER_SCOPE_EXPLOSION) != 0 && inExplosion) {
                     ok = true;
                 }
                 if (!ok) {
@@ -112,6 +121,7 @@ public final class Mc264ClientParticles {
     // Client-thread-only tracking state (guarded by hasAnyFilter for zero tax when unused).
     private static boolean spawningFromMod;
     private static int animateTickDepth;
+    private static int explosionDepth;
     private static Entity tickingEntity;
     private static final ArrayDeque<Entity> TICKING_STACK = new ArrayDeque<>();
     private static int tickingDepth;
@@ -218,6 +228,7 @@ public final class Mc264ClientParticles {
         spawnedThisTick = 0;
         FIREWORK_BURSTS_THIS_TICK.set(0);
         animateTickDepth = 0;
+        explosionDepth = 0;
         tickingEntity = null;
         TICKING_STACK.clear();
         tickingDepth = 0;
@@ -243,6 +254,7 @@ public final class Mc264ClientParticles {
         }
         spawningFromMod = false;
         animateTickDepth = 0;
+        explosionDepth = 0;
         tickingEntity = null;
         TICKING_STACK.clear();
         tickingDepth = 0;
@@ -420,7 +432,8 @@ public final class Mc264ClientParticles {
         int flags = (overrideLimiter ? ClientVfxCodec.PARTICLE_FLAG_OVERRIDE_LIMITER : 0)
             | (alwaysShow ? ClientVfxCodec.PARTICLE_FLAG_ALWAYS_SHOW : 0);
         return evaluateFilter(
-            pHash, inAnim, inEnt, srcId, srcTypeHash, srcSize, blockStateId, tintRgba, flags, x, y, z, xd, yd, zd
+            pHash, inAnim, inEnt, explosionDepth > 0,
+            srcId, srcTypeHash, srcSize, blockStateId, tintRgba, flags, x, y, z, xd, yd, zd
         );
     }
 
@@ -428,6 +441,30 @@ public final class Mc264ClientParticles {
         long pHash,
         boolean inAnim,
         boolean inEnt,
+        long srcId,
+        long srcTypeHash,
+        int srcSize,
+        int blockStateId,
+        int tintRgba,
+        int flags,
+        double x,
+        double y,
+        double z,
+        double xd,
+        double yd,
+        double zd
+    ) {
+        return evaluateFilter(
+            pHash, inAnim, inEnt, false,
+            srcId, srcTypeHash, srcSize, blockStateId, tintRgba, flags, x, y, z, xd, yd, zd
+        );
+    }
+
+    static boolean evaluateFilter(
+        long pHash,
+        boolean inAnim,
+        boolean inEnt,
+        boolean inExplosion,
         long srcId,
         long srcTypeHash,
         int srcSize,
@@ -450,7 +487,7 @@ public final class Mc264ClientParticles {
             ? ClientVfxCodec.PARTICLE_SRC_ANIMATE_TICK
             : (inEnt ? ClientVfxCodec.PARTICLE_SRC_ENTITY_TICK : ClientVfxCodec.PARTICLE_SRC_OTHER);
         for (SlotFilter sf : snap) {
-            if (!sf.matchesHash(pHash) || !sf.matchesContext(inAnim, inEnt, srcTypeHash)) {
+            if (!sf.matchesHash(pHash) || !sf.matchesContext(inAnim, inEnt, inExplosion, srcTypeHash)) {
                 continue;
             }
             suppress = true;
@@ -758,7 +795,97 @@ public final class Mc264ClientParticles {
         return (ev != null && ev.location() != null) ? Xxh64.hash(ev.location().toString()) : 0L;
     }
 
-    // ---- Client-only sync-op dispatcher (400..409, 414..420) ----
+    /**
+     * Redirect hook for {@code Optional.ifPresent} inside {@code ClientPacketListener.handleExplosion}
+     * so the center explosion particle runs under {@link ClientVfxCodec#FILTER_SCOPE_EXPLOSION}.
+     */
+    public static <T> void ifPresentInExplosionScope(Optional<T> opt, Consumer<? super T> action) {
+        if (opt == null || action == null) {
+            return;
+        }
+        if (!hasAnyFilter && explosionDepth == 0) {
+            opt.ifPresent(action);
+            return;
+        }
+        explosionDepth++;
+        try {
+            opt.ifPresent(action);
+        } finally {
+            if (explosionDepth > 0) {
+                explosionDepth--;
+            }
+        }
+    }
+
+    /**
+     * Redirect hook for {@code ClientExplosionTracker.tick(ClientLevel)} inside {@code ClientLevel.tick}
+     * so delayed/tracked block-break explosion particles run under {@link ClientVfxCodec#FILTER_SCOPE_EXPLOSION}.
+     */
+    public static void tickExplosionTracker(ClientExplosionTracker tracker, ClientLevel level) {
+        if (tracker == null) {
+            return;
+        }
+        if (!hasAnyFilter && explosionDepth == 0) {
+            tracker.tick(level);
+            return;
+        }
+        explosionDepth++;
+        try {
+            tracker.tick(level);
+        } finally {
+            if (explosionDepth > 0) {
+                explosionDepth--;
+            }
+        }
+    }
+
+    static boolean isInExplosionScope() {
+        return explosionDepth > 0;
+    }
+
+    /**
+     * After-invoke hook on {@code ClientPacketListener.handleExplosion(ClientboundExplodePacket)}
+     * immediately after {@code PacketUtils.ensureRunningOnSameThread}.
+     */
+    public static void onClientExplosion(ClientPacketListener listener, ClientboundExplodePacket packet) {
+        if (listener == null || packet == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || rt.isDedicatedServer() || listener.getLevel() == null) {
+            return;
+        }
+        recordClientExplosion(packet);
+    }
+
+    /** Validates and appends one {@link ClientboundExplodePacket} to the bounded explosion ring. */
+    static boolean recordClientExplosion(ClientboundExplodePacket packet) {
+        if (packet == null) {
+            return false;
+        }
+        Vec3 c = packet.center();
+        float r = packet.radius();
+        if (c == null || !Double.isFinite(c.x) || !Double.isFinite(c.y) || !Double.isFinite(c.z)
+            || !Float.isFinite(r)) {
+            return false;
+        }
+        long pHash = 0L;
+        Optional<ParticleOptions> opt = packet.explosionParticle();
+        if (opt != null && opt.isPresent()) {
+            ParticleType<?> type = opt.get().getType();
+            if (type != null) {
+                pHash = hashOfParticleType(type);
+            }
+        }
+        Mc264BiomeClimate.pushExplosion(c.x, c.y, c.z, Math.max(0.0f, r), Math.max(0, packet.blockCount()), pHash);
+        return true;
+    }
+
+    // ---- Client-only sync-op dispatcher (400..409, 414..437) ----
 
     /** Handles client-only {@link ClientVfxCodec} sync calls (no client types in signature). */
     static int handleSyncCall(Mc264Adapter ad, int op, byte[] in, int inLen, byte[] out, int outCap) {
@@ -783,6 +910,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_CLIENT_BLOCK_EVENTS -> syncReadBlockEvents(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_CLIENT_ENTITY_EVENTS -> syncReadEntityEvents(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_CLIENT_SOUND_EVENTS -> syncReadSoundEvents(in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_CLIENT_EXPLOSIONS -> syncReadExplosions(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_WEATHER_SUPPRESS -> Mc264WeatherControl.syncSetWeatherSuppress(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_PARTICLE_TINT_RULE -> Mc264WeatherControl.syncSetParticleTintRule(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_CLIENT_PARTICLE_WIND -> Mc264WeatherControl.syncSetClientParticleWind(mc, in, inLen, out, outCap);
@@ -1044,6 +1172,15 @@ public final class Mc264ClientParticles {
         long afterSeq = PlayerOpsCodec.le64(in, 0);
         int maxCount = PlayerOpsCodec.le32(in, 8);
         return Mc264BiomeClimate.readSoundEvents(afterSeq, maxCount, out, outCap);
+    }
+
+    private static int syncReadExplosions(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != 12 || out == null || outCap < 4) {
+            return -1;
+        }
+        long afterSeq = PlayerOpsCodec.le64(in, 0);
+        int maxCount = PlayerOpsCodec.le32(in, 8);
+        return Mc264BiomeClimate.readExplosions(afterSeq, maxCount, out, outCap);
     }
 
     static long hashOfParticleType(ParticleType<?> type) {

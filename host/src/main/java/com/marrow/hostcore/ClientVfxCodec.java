@@ -122,6 +122,16 @@ public final class ClientVfxCodec {
     public static final int BLOCKS_HIDDEN_MAX_GLOBAL = 262_144;
     /** Maximum valid mod slot count (exclusive) for {@link #SYNC_OP_SET_BLOCKS_HIDDEN}. */
     public static final int BLOCKS_HIDDEN_MAX_MOD_SLOTS = 1024;
+    /** Read bounded server-sent client explosion events after {@code after_seq} ({@code Gpu.client_explosions}, read-only). */
+    public static final int SYNC_OP_CLIENT_EXPLOSIONS = 438;
+
+    // ---- Gpu.client_explosions ----
+    /** Capacity of the bounded client explosion ring. */
+    public static final int CLIENT_EXPLOSION_RING_CAP = 64;
+    /** Maximum {@code ClientExplosion} entries returned in one {@code Gpu.client_explosions} call. */
+    public static final int CLIENT_EXPLOSION_POLL_MAX = 64;
+    /** Fixed little-endian wire size of one {@code ClientExplosion} record (48 bytes). */
+    public static final int CLIENT_EXPLOSION_BYTES = 48;
     /** Fixed byte size of a {@link #SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN} request ({@code entity: u64, slot: u32, hidden: u8, reserved: u8[3]}). */
     public static final int ENTITY_NAME_TAG_SET_HIDDEN_SYNC_BYTES = 16;
     /** Maximum hidden name-tag entries per mod slot in {@link #SYNC_OP_ENTITY_NAME_TAG_SET_HIDDEN}. */
@@ -179,7 +189,7 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_SET_BLOCKS_HIDDEN);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_CLIENT_EXPLOSIONS);
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */
@@ -271,7 +281,9 @@ public final class ClientVfxCodec {
     public static final int FILTER_SCOPE_ALL = 0;
     public static final int FILTER_SCOPE_ANIMATE_TICK = 1 << 0;
     public static final int FILTER_SCOPE_ENTITY_TICK = 1 << 1;
-    public static final int FILTER_SCOPE_MASK = FILTER_SCOPE_ANIMATE_TICK | FILTER_SCOPE_ENTITY_TICK;
+    public static final int FILTER_SCOPE_EXPLOSION = 1 << 2;
+    public static final int FILTER_SCOPE_MASK =
+        FILTER_SCOPE_ANIMATE_TICK | FILTER_SCOPE_ENTITY_TICK | FILTER_SCOPE_EXPLOSION;
 
     public static final int PARTICLE_SRC_OTHER = 0;
     public static final int PARTICLE_SRC_ANIMATE_TICK = 1;
@@ -713,5 +725,31 @@ public final class ClientVfxCodec {
         dst[off + 50] = 0;
         dst[off + 51] = 0;
         PlayerOpsCodec.putLe32(dst, off + 52, 0);
+    }
+
+    /**
+     * Encodes a 48-byte {@code ClientExplosion} record into {@code dst[off..off+48]},
+     * sanitizing non-finite coordinates or radius to {@code 0.0} and clamping negative
+     * {@code radius}/{@code blockCount} to {@code 0}.
+     */
+    public static void encodeClientExplosion(
+        byte[] dst,
+        int off,
+        long seq,
+        double x,
+        double y,
+        double z,
+        float radius,
+        int blockCount,
+        long particleHash
+    ) {
+        PlayerOpsCodec.putLe64(dst, off, seq);
+        PlayerOpsCodec.putLe64(dst, off + 8, Double.doubleToRawLongBits(Double.isFinite(x) ? x : 0.0));
+        PlayerOpsCodec.putLe64(dst, off + 16, Double.doubleToRawLongBits(Double.isFinite(y) ? y : 0.0));
+        PlayerOpsCodec.putLe64(dst, off + 24, Double.doubleToRawLongBits(Double.isFinite(z) ? z : 0.0));
+        float safeR = (Float.isFinite(radius) && radius > 0.0f) ? radius : 0.0f;
+        PlayerOpsCodec.putLe32(dst, off + 32, Float.floatToRawIntBits(safeR));
+        PlayerOpsCodec.putLe32(dst, off + 36, Math.max(0, blockCount));
+        PlayerOpsCodec.putLe64(dst, off + 40, particleHash);
     }
 }

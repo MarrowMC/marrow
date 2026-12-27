@@ -3596,6 +3596,15 @@ public final class Mc264Hooks {
             Hook.exit(
                 "tickNonPassenger", "(Lnet/minecraft/world/entity/Entity;)V",
                 CLIENT_PARTICLES, "onExitEntityTick", "()V"),
+            // Wrap delayed/tracked block-break explosion particles in PARTICLE_FILTER_SCOPE_EXPLOSION.
+            Hook.redirectInvoke(
+                "tick", "(Ljava/util/function/BooleanSupplier;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/multiplayer/ClientExplosionTracker",
+                    "tick",
+                    "(Lnet/minecraft/client/multiplayer/ClientLevel;)V"),
+                CLIENT_PARTICLES, "tickExplosionTracker",
+                "(Lnet/minecraft/client/multiplayer/ClientExplosionTracker;Lnet/minecraft/client/multiplayer/ClientLevel;)V"),
             Hook.headVeto(
                 "addDestroyBlockEffect",
                 "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
@@ -4798,6 +4807,26 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/Holder;Lnet/minecraft/sounds/SoundSource;FFJ)V"),
                 CLIENT_VOICES, "playServerSeededEntitySound",
                 "(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/Holder;Lnet/minecraft/sounds/SoundSource;FFJ)V"),
+            // Record server-sent explosion packets once on the client thread and scope center explosion particles.
+            Hook.afterInvoke(
+                "handleExplosion",
+                "(Lnet/minecraft/network/protocol/game/ClientboundExplodePacket;)V",
+                InvokeMatch.first(
+                    "net/minecraft/network/protocol/PacketUtils",
+                    "ensureRunningOnSameThread",
+                    "(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/network/PacketProcessor;)V"),
+                CLIENT_PARTICLES, "onClientExplosion",
+                "(Lnet/minecraft/client/multiplayer/ClientPacketListener;Lnet/minecraft/network/protocol/game/ClientboundExplodePacket;)V",
+                Arg.THIS, Arg.aload(1)),
+            Hook.redirectInvoke(
+                "handleExplosion",
+                "(Lnet/minecraft/network/protocol/game/ClientboundExplodePacket;)V",
+                InvokeMatch.all(
+                    "java/util/Optional",
+                    "ifPresent",
+                    "(Ljava/util/function/Consumer;)V"),
+                CLIENT_PARTICLES, "ifPresentInExplosionScope",
+                "(Ljava/util/Optional;Ljava/util/function/Consumer;)V"),
             // Dispatch .ClientItemPickup once on the client thread before ItemEntity shrinks or is removed.
             Hook.afterInvoke(
                 "handleTakeItemEntity",

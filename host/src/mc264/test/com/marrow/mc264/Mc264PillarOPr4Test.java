@@ -112,7 +112,7 @@ public final class Mc264PillarOPr4Test {
         checkEq(429, ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES, "SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES");
         check(ClientVfxCodec.isClientSyncOp(429), "isClientSyncOp 429");
         check(!ClientVfxCodec.isCommonSyncOp(429), "!isCommonSyncOp 429");
-        check(!ClientVfxCodec.isClientSyncOp(438), "!isClientSyncOp 438");
+        check(!ClientVfxCodec.isClientSyncOp(439), "!isClientSyncOp 439");
         check(!ClientVfxCodec.isCommonSyncOp(430), "!isCommonSyncOp 430");
         checkEq(433, ClientVfxCodec.SYNC_OP_ENTITY_USE_ITEM_SHOW, "SYNC_OP_ENTITY_USE_ITEM_SHOW");
         check(ClientVfxCodec.isClientSyncOp(433), "isClientSyncOp 433");

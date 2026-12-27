@@ -5456,6 +5456,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_particle_filter_locked(mut st, owner, particle_hashes, mode, scope_flags, source_type_hash)
         })
     }
+    fn client_explosions(after_seq: u64, mut out: [ClientExplosion]) -> u32 {
+        let cap: u64 = out.len()
+        let items: Vec<ClientExplosion> = std.sync.Shared.with_mutex<SimState, Vec<ClientExplosion>>(
+            s,
+            |mut st: SimState| -> Vec<ClientExplosion> {
+                sim_client_explosions_locked(st, after_seq, cap)
+            },
+        )
+        let i: u64 = 0u64
+        while i < items.len() && i < cap { out[i] = items[i]; i += 1u64 }
+        items.len().to_u32()
+    }
     fn poll_intercepted_particles(mut out: [InterceptedParticle]) -> u32 {
         let cap: u64 = out.len()
         let items: Vec<InterceptedParticle> = std.sync.Shared.with_mutex<SimState, Vec<InterceptedParticle>>(

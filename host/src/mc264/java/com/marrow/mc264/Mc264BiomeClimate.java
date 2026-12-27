@@ -168,6 +168,15 @@ public final class Mc264BiomeClimate {
     private static long sndNextSeq = 1L;
     private static volatile int sndArmedTicks;
 
+    // ---- Bounded ClientExplosion ring (64 entries x 48 B, flat/lazy) ----
+
+    private static final Object EXP_LOCK = new Object();
+    private static byte[] expRing;
+    private static long[] expSeq;
+    private static int expHead;
+    private static int expCount;
+    private static long expNextSeq = 1L;
+
     private Mc264BiomeClimate() {}
 
     static void setClientLookup(ClientLookup lookup) {
@@ -212,6 +221,15 @@ public final class Mc264BiomeClimate {
 
     /** Clears all bounded client event rings while keeping sequence numbers strictly monotonic. */
     static void clearRings() {
+        synchronized (EXP_LOCK) {
+            if (expSeq != null) {
+                for (int i = 0; i < expSeq.length; i++) {
+                    expSeq[i] = 0L;
+                }
+            }
+            expHead = 0;
+            expCount = 0;
+        }
         synchronized (DMG_LOCK) {
             for (int i = 0; i < DMG_RING.length; i++) {
                 DMG_RING[i] = null;
@@ -1134,5 +1152,55 @@ public final class Mc264BiomeClimate {
         }
         PlayerOpsCodec.putLe32(out, 0, copied);
         return 4 + copied * ClientVfxCodec.CLIENT_SND_EVENT_BYTES;
+    }
+
+    // ---- Client-side server-sent explosion ring (64 entries x 48 B) ----
+
+    static long pushExplosion(
+        double x, double y, double z, float radius, int blockCount, long particleHash
+    ) {
+        synchronized (EXP_LOCK) {
+            if (expRing == null) {
+                expRing = new byte[ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP * ClientVfxCodec.CLIENT_EXPLOSION_BYTES];
+                expSeq = new long[ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP];
+            }
+            long seq = expNextSeq++;
+            int off = expHead * ClientVfxCodec.CLIENT_EXPLOSION_BYTES;
+            ClientVfxCodec.encodeClientExplosion(expRing, off, seq, x, y, z, radius, blockCount, particleHash);
+            expSeq[expHead] = seq;
+            expHead = (expHead + 1) % ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP;
+            if (expCount < ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP) {
+                expCount++;
+            }
+            return seq;
+        }
+    }
+
+    static int readExplosions(long afterSeq, int maxCount, byte[] out, int outCap) {
+        if (out == null || outCap < 4) {
+            return -1;
+        }
+        int cap = Math.min(Math.max(0, maxCount), ClientVfxCodec.CLIENT_EXPLOSION_POLL_MAX);
+        cap = Math.min(cap, (outCap - 4) / ClientVfxCodec.CLIENT_EXPLOSION_BYTES);
+        int copied = 0;
+        synchronized (EXP_LOCK) {
+            if (expRing != null && expCount > 0) {
+                int ringCap = ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP;
+                int start = (expHead - expCount + ringCap) % ringCap;
+                for (int i = 0; i < expCount && copied < cap; i++) {
+                    int idx = (start + i) % ringCap;
+                    if (Long.compareUnsigned(expSeq[idx], afterSeq) > 0) {
+                        System.arraycopy(
+                            expRing, idx * ClientVfxCodec.CLIENT_EXPLOSION_BYTES,
+                            out, 4 + copied * ClientVfxCodec.CLIENT_EXPLOSION_BYTES,
+                            ClientVfxCodec.CLIENT_EXPLOSION_BYTES
+                        );
+                        copied++;
+                    }
+                }
+            }
+        }
+        PlayerOpsCodec.putLe32(out, 0, copied);
+        return 4 + copied * ClientVfxCodec.CLIENT_EXPLOSION_BYTES;
     }
 }

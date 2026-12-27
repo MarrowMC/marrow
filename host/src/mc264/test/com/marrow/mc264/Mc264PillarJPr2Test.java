@@ -382,6 +382,66 @@ public final class Mc264PillarJPr2Test {
             "i1078: null adapter rejected");
         Mc264ClientParticles.reset();
 
+        // 10. Issue #1493: ClientExplosion (64-entry) ring + FILTER_SCOPE_EXPLOSION.
+        Mc264ClientParticles.reset();
+        long smokeH = Xxh64.hash("minecraft:smoke");
+        long emitterH = Xxh64.hash("minecraft:explosion_emitter");
+        check(!Mc264ClientParticles.setFilter(3, ClientVfxCodec.FILTER_MODE_SUPPRESS, 8, 0L, new long[] { smokeH }),
+            "i1493: reject unknown scope bit 8");
+        check(Mc264ClientParticles.setFilter(3, ClientVfxCodec.FILTER_MODE_SUPPRESS,
+            ClientVfxCodec.FILTER_SCOPE_EXPLOSION, 0L, new long[] { smokeH }), "i1493: set explosion filter");
+        check(!Mc264ClientParticles.evaluateFilter(smokeH, false, false, false, 0L, 0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            "i1493: campfire smoke outside explosion passes");
+        check(!Mc264ClientParticles.evaluateFilter(smokeH, true, false, false, 0L, 0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            "i1493: animateTick smoke passes");
+        check(Mc264ClientParticles.evaluateFilter(smokeH, false, false, true, 0L, 0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            "i1493: explosion smoke suppressed");
+        final boolean[] sawScope = { false };
+        try {
+            Mc264ClientParticles.ifPresentInExplosionScope(java.util.Optional.of("x"), v -> {
+                sawScope[0] = Mc264ClientParticles.isInExplosionScope();
+                throw new IllegalStateException("boom");
+            });
+        } catch (IllegalStateException expected) {
+            // verify finally restored depth
+        }
+        check(sawScope[0], "i1493: scope active inside ifPresentInExplosionScope");
+        check(!Mc264ClientParticles.isInExplosionScope(), "i1493: scope cleared in finally on throw");
+        Mc264ClientParticles.onClientExplosion(null, null);
+        long ex1 = Mc264BiomeClimate.pushExplosion(1.5, 64.0, -2.5, 4.0f, 17, emitterH);
+        long ex2 = Mc264BiomeClimate.pushExplosion(Double.NaN, 65.0, 3.0, -1.0f, -5, 0L);
+        check(ex2 == ex1 + 1L, "i1493: monotonic seq");
+        byte[] expOut = new byte[4 + 4 * ClientVfxCodec.CLIENT_EXPLOSION_BYTES];
+        checkEq(4 + 2 * ClientVfxCodec.CLIENT_EXPLOSION_BYTES,
+            Mc264BiomeClimate.readExplosions(0L, 4, expOut, expOut.length), "i1493: read 2");
+        checkEq(2, PlayerOpsCodec.le32(expOut, 0), "i1493: count 2");
+        checkEq(ex1, PlayerOpsCodec.le64(expOut, 4), "i1493: e1 seq");
+        check(Float.intBitsToFloat(PlayerOpsCodec.le32(expOut, 4 + 32)) == 4.0f, "i1493: e1 radius");
+        checkEq(17, PlayerOpsCodec.le32(expOut, 4 + 36), "i1493: e1 blockCount");
+        checkEq(emitterH, PlayerOpsCodec.le64(expOut, 4 + 40), "i1493: e1 particleHash");
+        int o2 = 4 + ClientVfxCodec.CLIENT_EXPLOSION_BYTES;
+        check(Double.longBitsToDouble(PlayerOpsCodec.le64(expOut, o2 + 8)) == 0.0, "i1493: NaN x sanitized");
+        check(Float.intBitsToFloat(PlayerOpsCodec.le32(expOut, o2 + 32)) == 0.0f, "i1493: neg radius clamped");
+        checkEq(0, PlayerOpsCodec.le32(expOut, o2 + 36), "i1493: neg blockCount clamped");
+        long lastE = ex2;
+        for (int i = 0; i < 70; i++) {
+            lastE = Mc264BiomeClimate.pushExplosion(0.0, 64.0, 0.0, 6.0f, i, emitterH);
+        }
+        byte[] expBig = new byte[4 + 80 * ClientVfxCodec.CLIENT_EXPLOSION_BYTES];
+        Mc264BiomeClimate.readExplosions(0L, 80, expBig, expBig.length);
+        checkEq(64, PlayerOpsCodec.le32(expBig, 0), "i1493: ring capped at 64");
+        checkEq(lastE - 63L, PlayerOpsCodec.le64(expBig, 4), "i1493: oldest retained");
+        Mc264ClientParticles.onWorldSwap();
+        Mc264BiomeClimate.readExplosions(0L, 4, expOut, expOut.length);
+        checkEq(0, PlayerOpsCodec.le32(expOut, 0), "i1493: world swap clears ring");
+        long exAfter = Mc264BiomeClimate.pushExplosion(0.0, 64.0, 0.0, 2.0f, 1, 0L);
+        check(exAfter > lastE, "i1493: seq monotonic across world swap");
+        Mc264ClientParticles.reset();
+        Mc264BiomeClimate.readExplosions(0L, 4, expOut, expOut.length);
+        checkEq(0, PlayerOpsCodec.le32(expOut, 0), "i1493: reset clears ring");
+        checkEq(-1, Mc264ClientParticles.handleSyncCall(null, ClientVfxCodec.SYNC_OP_CLIENT_EXPLOSIONS, new byte[12], 12, expOut, expOut.length),
+            "i1493: null adapter rejected");
+
         boolean booted = false;
         if (hasBootstrapDeps()) {
             BootstrapChecks.run();
