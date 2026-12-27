@@ -108,8 +108,13 @@ public final class MarrowTagCookingRecipes {
 
     static Item resolveFirstItem(TagKey<Item> tag) {
         if (tag == null) return null;
-        Optional<HolderSet.Named<Item>> opt = BuiltInRegistries.ITEM.get(tag);
-        if (opt.isEmpty()) return null;
+        Optional<HolderSet.Named<Item>> opt;
+        try {
+            opt = BuiltInRegistries.ITEM.get(tag);
+        } catch (IllegalStateException unbound) {
+            return null;
+        }
+        if (opt.isEmpty() || !opt.get().isBound()) return null;
         HolderSet.Named<Item> set = opt.get();
         int n = set.size();
         for (int i = 0; i < n; i++) {

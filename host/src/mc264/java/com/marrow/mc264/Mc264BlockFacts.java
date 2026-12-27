@@ -479,7 +479,7 @@ final class Mc264BlockFacts {
      */
     static byte[] buildMtl1() {
         int blockCount = BuiltInRegistries.BLOCK.size();
-        if (blockCount <= 0 || BuiltInRegistries.BLOCK.getTags().findAny().isEmpty()) {
+        if (blockCount <= 0 || !Mc264BlockOps.hasBoundTags(BuiltInRegistries.BLOCK)) {
             return null;
         }
         int words = (int) (((long) blockCount + 63L) / 64L);

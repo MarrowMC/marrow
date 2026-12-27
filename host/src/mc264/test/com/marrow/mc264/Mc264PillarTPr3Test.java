@@ -1510,6 +1510,103 @@ public final class Mc264PillarTPr3Test {
                             } finally {
                                 Mc264ItemBreaks.reset();
                             }
+                            // Issue #1799: apply() and matches() with #tag (and mixed #tag + plain item ID)
+                            // must not crash when MappedRegistry tags are unbound, must keep snapshotDirty
+                            // until tags bind, and must resolve tag members once bound (all 3 classes).
+                            {
+                                var itemReg = (net.minecraft.core.MappedRegistry<net.minecraft.world.item.Item>)
+                                    net.minecraft.core.registries.BuiltInRegistries.ITEM;
+                                var blockReg = (net.minecraft.core.MappedRegistry<net.minecraft.world.level.block.Block>)
+                                    net.minecraft.core.registries.BuiltInRegistries.BLOCK;
+                                java.lang.reflect.Field allTagsF =
+                                    net.minecraft.core.MappedRegistry.class.getDeclaredField("allTags");
+                                allTagsF.setAccessible(true);
+                                Class<?> tagSetCls = Class.forName("net.minecraft.core.MappedRegistry$TagSet");
+                                java.lang.reflect.Method unboundM = tagSetCls.getDeclaredMethod("unbound");
+                                unboundM.setAccessible(true);
+                                Object prevItemTags = allTagsF.get(itemReg);
+                                Object prevBlockTags = allTagsF.get(blockReg);
+                                var hoesTag = net.minecraft.tags.TagKey.create(
+                                    net.minecraft.core.registries.Registries.ITEM,
+                                    net.minecraft.resources.Identifier.parse("minecraft:hoes"));
+                                try {
+                                    allTagsF.set(itemReg, unboundM.invoke(null));
+                                    allTagsF.set(blockReg, unboundM.invoke(null));
+                                    boolean threwUnbound = false;
+                                    try {
+                                        itemReg.get(hoesTag);
+                                    } catch (IllegalStateException expected) {
+                                        threwUnbound = true;
+                                    }
+                                    check(threwUnbound, "i1799/bs: ITEM registry is genuinely unbound");
+                                    check(Mc264BlockFacts.buildMtl1() == null, "i1799/bs: buildMtl1 returns null when BLOCK tags unbound");
+                                    check(MarrowTagCookingRecipes.resolveFirstItem(hoesTag) == null, "i1799/bs: resolveFirstItem null when unbound");
+
+                                    long hHoes = com.marrow.hostcore.Xxh64.hash("#minecraft:hoes");
+                                    Mc264ItemUses.apply(new com.marrow.hostcore.McntExtDir.ItemUseDef[] {
+                                        new com.marrow.hostcore.McntExtDir.ItemUseDef(hHoes, "#minecraft:hoes", true),
+                                        new com.marrow.hostcore.McntExtDir.ItemUseDef(
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:bowl"), "minecraft:bowl", false)
+                                    });
+                                    Mc264StackClicks.apply(new com.marrow.hostcore.McntExtDir.StackClickDef[] {
+                                        new com.marrow.hostcore.McntExtDir.StackClickDef(hHoes, "#minecraft:hoes", true),
+                                        new com.marrow.hostcore.McntExtDir.StackClickDef(
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:shulker_box"), "minecraft:shulker_box", false)
+                                    });
+                                    Mc264ItemBreaks.apply(new com.marrow.hostcore.McntExtDir.ItemBreakDef[] {
+                                        new com.marrow.hostcore.McntExtDir.ItemBreakDef(hHoes, "#minecraft:hoes", true),
+                                        new com.marrow.hostcore.McntExtDir.ItemBreakDef(
+                                            com.marrow.hostcore.Xxh64.hash("minecraft:golden_sword"), "minecraft:golden_sword", false)
+                                    });
+                                    check(Mc264ItemUses.isActive() && Mc264ItemUses.isSnapshotDirty(), "i1799/bs: ItemUses lazy on apply");
+                                    check(Mc264StackClicks.isActive() && Mc264StackClicks.isSnapshotDirty(), "i1799/bs: StackClicks lazy on apply");
+                                    check(Mc264ItemBreaks.isActive() && Mc264ItemBreaks.isSnapshotDirty(), "i1799/bs: ItemBreaks lazy on apply");
+
+                                    // Calling matches() before tags bind resolves plain IDs, skips unbound tag, keeps dirty.
+                                    check(Mc264ItemUses.matches(net.minecraft.world.item.Items.BOWL)
+                                        && !Mc264ItemUses.matches(net.minecraft.world.item.Items.IRON_HOE)
+                                        && Mc264ItemUses.isSnapshotDirty(), "i1799/bs: ItemUses unbound matches + stays dirty");
+                                    check(Mc264StackClicks.matches(net.minecraft.world.item.Items.SHULKER_BOX)
+                                        && !Mc264StackClicks.matches(net.minecraft.world.item.Items.IRON_HOE)
+                                        && Mc264StackClicks.isSnapshotDirty(), "i1799/bs: StackClicks unbound matches + stays dirty");
+                                    check(Mc264ItemBreaks.matches(net.minecraft.world.item.Items.GOLDEN_SWORD)
+                                        && !Mc264ItemBreaks.matches(net.minecraft.world.item.Items.IRON_HOE)
+                                        && Mc264ItemBreaks.isSnapshotDirty(), "i1799/bs: ItemBreaks unbound matches + stays dirty");
+
+                                    // Bind #minecraft:hoes -> [iron_hoe] and confirm all three resolve it and clear dirty.
+                                    itemReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                                        net.minecraft.core.registries.Registries.ITEM,
+                                        java.util.Map.of(hoesTag, java.util.List.of(
+                                            itemReg.wrapAsHolder(net.minecraft.world.item.Items.IRON_HOE))))).apply();
+                                    check(Mc264ItemUses.matches(net.minecraft.world.item.Items.IRON_HOE)
+                                        && Mc264ItemUses.matches(net.minecraft.world.item.Items.BOWL)
+                                        && !Mc264ItemUses.matches(net.minecraft.world.item.Items.DIAMOND)
+                                        && !Mc264ItemUses.isSnapshotDirty(), "i1799/bs: ItemUses resolves bound tag");
+                                    check(Mc264StackClicks.matches(net.minecraft.world.item.Items.IRON_HOE)
+                                        && Mc264StackClicks.matches(net.minecraft.world.item.Items.SHULKER_BOX)
+                                        && !Mc264StackClicks.matches(net.minecraft.world.item.Items.DIAMOND)
+                                        && !Mc264StackClicks.isSnapshotDirty(), "i1799/bs: StackClicks resolves bound tag");
+                                    check(Mc264ItemBreaks.matches(net.minecraft.world.item.Items.IRON_HOE)
+                                        && Mc264ItemBreaks.matches(net.minecraft.world.item.Items.GOLDEN_SWORD)
+                                        && !Mc264ItemBreaks.matches(net.minecraft.world.item.Items.DIAMOND)
+                                        && !Mc264ItemBreaks.isSnapshotDirty(), "i1799/bs: ItemBreaks resolves bound tag");
+                                    check(MarrowTagCookingRecipes.resolveFirstItem(hoesTag) == net.minecraft.world.item.Items.IRON_HOE,
+                                        "i1799/bs: resolveFirstItem resolves bound tag");
+
+                                    // Server updateComponentsAndStaticRegistryTags tail hook marks all three dirty.
+                                    Mc264WorldOps.onAfterServerComponentsReload();
+                                    check(Mc264ItemUses.isSnapshotDirty()
+                                        && Mc264StackClicks.isSnapshotDirty()
+                                        && Mc264ItemBreaks.isSnapshotDirty(),
+                                        "i1799/bs: onAfterServerComponentsReload marks all 3 dirty");
+                                } finally {
+                                    allTagsF.set(itemReg, prevItemTags);
+                                    allTagsF.set(blockReg, prevBlockTags);
+                                    Mc264ItemUses.reset();
+                                    Mc264StackClicks.reset();
+                                    Mc264ItemBreaks.reset();
+                                }
+                            }
                         } finally {
                             ad.uninstall();
                         }

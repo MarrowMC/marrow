@@ -1733,6 +1733,7 @@ public final class Mc264WorldOps {
      * to remote clients.
      */
     public static void onAfterServerComponentsReload() {
+        Mc264CollisionPolicy.onTagsUpdated();
         if (!hasServerItemDefaults && !hasServerSnbtDefaults) {
             synchronized (OVERRIDE_LOCK) {
                 ORIGINAL_ITEM_COMPONENTS.clear();

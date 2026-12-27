@@ -27,8 +27,8 @@ import net.minecraft.world.item.Items;
 public final class Mc264ItemUses {
     private static final McntExtDir.ItemUseDef[] EMPTY_DEFS = new McntExtDir.ItemUseDef[0];
 
-    private record Snapshot(ReferenceOpenHashSet<Item> items, int registrySize) {
-        static final Snapshot EMPTY = new Snapshot(new ReferenceOpenHashSet<>(0), -1);
+    private record Snapshot(ReferenceOpenHashSet<Item> items, int registrySize, boolean tagsUnbound) {
+        static final Snapshot EMPTY = new Snapshot(new ReferenceOpenHashSet<>(0), -1, false);
     }
 
     private static volatile boolean hasAny;
@@ -68,7 +68,11 @@ public final class Mc264ItemUses {
         apply(defs);
     }
 
-    /** Installs {@code defs} and eagerly compiles the immutable {@link Item} lookup snapshot. */
+    /**
+     * Installs {@code defs} and marks the {@link Item} lookup snapshot dirty for lazy compilation
+     * on first use so startup registration ({@code onBeforeRegistryFreeze}) never touches unbound
+     * registry tags.
+     */
     public static synchronized void apply(McntExtDir.ItemUseDef[] defs) {
         if (suppressedForRemoteVanilla || defs == null || defs.length == 0) {
             activeDefs = EMPTY_DEFS;
@@ -78,8 +82,8 @@ public final class Mc264ItemUses {
             return;
         }
         activeDefs = defs.clone();
-        snapshot = compileSnapshot(activeDefs);
-        snapshotDirty = false;
+        snapshot = Snapshot.EMPTY;
+        snapshotDirty = true;
         hasAny = true;
     }
 
@@ -104,19 +108,37 @@ public final class Mc264ItemUses {
         }
     }
 
+    static boolean isSnapshotDirty() {
+        return snapshotDirty;
+    }
+
     private static Snapshot compileSnapshot(McntExtDir.ItemUseDef[] defs) {
         int regSize = BuiltInRegistries.ITEM.size();
         ReferenceOpenHashSet<Item> set = new ReferenceOpenHashSet<>();
+        boolean registryUnbound = false;
+        boolean anyUnbound = false;
         for (McntExtDir.ItemUseDef d : defs) {
             if (d == null || d.entry() == null || !McntExtDir.isValidStackClickEntry(d.entry())) {
                 continue;
             }
             if (d.isTag()) {
+                if (registryUnbound) continue;
                 Identifier id = Identifier.tryParse(d.entry().substring(1));
                 if (id == null) continue;
-                Optional<HolderSet.Named<Item>> opt =
-                    BuiltInRegistries.ITEM.get(TagKey.create(Registries.ITEM, id));
-                if (opt.isEmpty() || !opt.get().isBound()) continue;
+                Optional<HolderSet.Named<Item>> opt;
+                try {
+                    opt = BuiltInRegistries.ITEM.get(TagKey.create(Registries.ITEM, id));
+                } catch (IllegalStateException unbound) {
+                    // MappedRegistry$TagSet throws before tags are bound; keep snapshotDirty to retry.
+                    registryUnbound = true;
+                    anyUnbound = true;
+                    continue;
+                }
+                if (opt.isEmpty()) continue;
+                if (!opt.get().isBound()) {
+                    anyUnbound = true;
+                    continue;
+                }
                 for (Holder<Item> h : opt.get()) {
                     Item it = h != null ? h.value() : null;
                     if (it != null && it != Items.AIR && !Mc264StackClicks.isSelfDispatchingMarrowItem(it)) {
@@ -135,7 +157,7 @@ public final class Mc264ItemUses {
                 }
             }
         }
-        return new Snapshot(set, regSize);
+        return new Snapshot(set, regSize, anyUnbound);
     }
 
     private static synchronized Snapshot refreshSnapshotIfNeeded(Snapshot seen) {
@@ -152,7 +174,7 @@ public final class Mc264ItemUses {
         }
         Snapshot next = compileSnapshot(activeDefs);
         snapshot = next;
-        snapshotDirty = false;
+        snapshotDirty = next.tagsUnbound();
         return next;
     }
 
