@@ -152,6 +152,10 @@ pub fn pickaxe_wear(raw_cost: u32, unbreaking_lvl: u32, seed: u64) -> u32 {
 }
 ```
 
+### Mine slower than the bare hand {#slow-mining-speed}
+
+Leave `mining_speed` at `0.0f32` (unset) or `1.0f32` for normal bare-hand speed. Set a finite value strictly between `0.0f32` and `1.0f32` (for example `0.25f32`) to make an item mine slower than the bare hand without adding an attribute tooltip line. Marrow attaches `DataComponents.TOOL` with that `defaultMiningSpeed`, no rules, and `damagePerBlock = 0` (or `tool_damage_per_block` when `MITX_FLAG_HAS_TOOL_DAMAGE` is set). If the item also sets `ItemExtras.mineable_tag` or uses the shears item base, its rules keep their speed and `defaultMiningSpeed` applies to all other blocks.
+
 ### Wear down a crafting tool {#craft-damage}
 
 To spend two durability points each time a recipe uses the pickaxe, add this line in `register_gear` after registering it.

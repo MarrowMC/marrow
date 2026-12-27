@@ -401,6 +401,33 @@ test "validate_data_only_mcnt_rejects_namespaces_forgery_dos_and_hijacking" {
     bhuge.add_entity("alchemy", "giant", ed_big)
     vdt_expect_err(ContentPackBuilder.finish(move bhuge).view_of(), owned, true, "0..=64")
 
+    // Item mining_speed: finite (0, 1) accepted and canonical; negative and non-finite rejected.
+    let bslow: ContentPackBuilder = ContentPackBuilder.new()
+    let it_slow: ItemDef = vdt_item(ITEM_PLAIN)
+    it_slow.mining_speed = 0.25f32
+    bslow.add_item("alchemy", "plush", it_slow)
+    let slow_raw: Vec<u8> = ContentPackBuilder.finish(move bslow)
+    let .Ok { value: slow_canon } = validate_data_only_mcnt(slow_raw.view_of(), owned, true, true) else {
+        assert false
+        return
+    }
+    assert std.bytes.eq(slow_raw.view_of(), slow_canon.view_of())
+    let bad_speeds: [f32; 4] = [
+        -0.25f32,
+        f32.from_bits(0x7FC0_0000u32),
+        f32.from_bits(0x7F80_0000u32),
+        f32.from_bits(0xFF80_0000u32),
+    ]
+    let bsi: u64 = 0u64
+    while bsi < 4u64 {
+        let bbad: ContentPackBuilder = ContentPackBuilder.new()
+        let it_bad: ItemDef = vdt_item(ITEM_PLAIN)
+        it_bad.mining_speed = bad_speeds[bsi]
+        bbad.add_item("alchemy", "bad_speed", it_bad)
+        vdt_expect_err(ContentPackBuilder.finish(move bbad).view_of(), owned, true, "non-finite or negative item float field")
+        bsi += 1u64
+    }
+
     // State-prop cartesian product overflow (100 * 100 = 10000 > 4096)
     let bsp: ContentPackBuilder = ContentPackBuilder.new()
     let sp100: StatePropSpec = StatePropSpec { id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32, kind: PROP_INT, bit_width: 7u8, value_count: 100u16, min_val: 0i16, default_val: 0u16 }

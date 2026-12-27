@@ -224,6 +224,7 @@ public final class Mc264ItemComponentsTest {
             testItemNameAndCustomBar(worldLookup, byHash);
             testComponentQueriesMergeExtractAndBounds(worldLookup, byHash);
             testMitxItemProps(reloadable);
+            testSlowMiningSpeed(reloadable);
             testSkipImplicitLiquidBlockPairing();
             testKeepCraftRemainderComponents(worldLookup, reloadable);
             testMit2BlocksAttacksMatchesVanillaShield(reloadable);
@@ -650,6 +651,252 @@ public final class Mc264ItemComponentsTest {
             check(eq != null && eq.slot() == EquipmentSlot.HEAD, "helmet slot HEAD");
             checkEq(EquipmentAssets.IRON, eq.assetId().orElse(null), "helmet assetId IRON");
             check(eq.equipSound().isPresent(), "helmet equipSound present");
+        }
+
+        private static ItemDef88 miningSpeedItemDef(
+            int defId, String id, int maxStack, int durability, int category, float miningSpeed, int flags
+        ) {
+            return new ItemDef88(
+                defId, id, Xxh64.hash(id), 0, 0, maxStack, 0, durability,
+                ItemDef88.RARITY_COMMON, category, 0, ItemDef88.ARMOR_NONE,
+                0f, 0f, miningSpeed, 0f, 0f, 0f, 0, 0, 0f, flags, 0L, 0, 0,
+                McntDefs.CREATIVE_TAB_UNASSIGNED, 0
+            );
+        }
+
+        private static ItemExtras toolExtras(int flags, int toolDamagePerBlock, String mineableTag) {
+            return new ItemExtras(
+                flags, 0.0f, 0, 0, 0, ItemExtras.USE_ANIM_NONE, 0, toolDamagePerBlock, 0,
+                "", "", "", mineableTag, "", "", "", "", "", List.of(), List.of()
+            );
+        }
+
+        private static void testSlowMiningSpeed(HolderLookup.Provider reloadable) throws Exception {
+            HostDiagRing diag = new HostDiagRing(64, 0L);
+            RegistryOps<Tag> nbtOps = RegistryOps.create(NbtOps.INSTANCE, reloadable);
+            var jsonOps = RegistryOps.create(com.mojang.serialization.JsonOps.INSTANCE, reloadable);
+            BlockState stone = Blocks.STONE.defaultBlockState();
+            BlockState dirt = Blocks.DIRT.defaultBlockState();
+
+            // 1. 0.25f without mineable tag (plain, non-damageable plush toy).
+            ItemDef88 plushDef = miningSpeedItemDef(0, "shorks:plush", 1, 0, ItemDef88.ITEM_PLAIN, 0.25f, 0);
+            RecProps pp = new RecProps();
+            Mc264ItemProps.applyItemProperties(pp, plushDef, diag);
+            check(!pp.delayed.containsKey(DataComponents.TOOL), "i1304: tagless 0.25f TOOL is immediate");
+            Tool plushTool = pp.immediate.build().get(DataComponents.TOOL);
+            check(plushTool != null, "i1304: tagless 0.25f attaches TOOL");
+            check(plushTool.rules().isEmpty(), "i1304: tagless 0.25f has empty rules");
+            checkEq(0.25f, plushTool.defaultMiningSpeed(), "i1304: tagless 0.25f defaultMiningSpeed");
+            checkEq(0, plushTool.damagePerBlock(), "i1304: tagless 0.25f damagePerBlock == 0");
+            check(plushTool.canDestroyBlocksInCreative(), "i1304: tagless 0.25f canDestroyBlocksInCreative == true");
+            checkEq(0.25f, plushTool.getMiningSpeed(stone), "i1304: tagless 0.25f getMiningSpeed(stone)");
+            checkEq(0.25f, plushTool.getMiningSpeed(dirt), "i1304: tagless 0.25f getMiningSpeed(dirt)");
+            check(!plushTool.isCorrectForDrops(stone), "i1304: tagless 0.25f not correctForDrops(stone)");
+            Tag plushNbt = Tool.CODEC.encodeStart(nbtOps, plushTool).getOrThrow();
+            checkEq(plushTool, Tool.CODEC.parse(nbtOps, plushNbt).getOrThrow(), "i1304: tagless 0.25f NBT CODEC round-trip");
+            var plushJson = Tool.CODEC.encodeStart(jsonOps, plushTool).getOrThrow();
+            checkEq(plushTool, Tool.CODEC.parse(jsonOps, plushJson).getOrThrow(), "i1304: tagless 0.25f JSON CODEC round-trip");
+
+            // 2. Damageable 0.25f without tag: 0 damagePerBlock by default, respects FLAG_HAS_TOOL_DAMAGE.
+            RecProps dmgDefault = new RecProps();
+            Mc264ItemProps.applyItemProperties(
+                dmgDefault, miningSpeedItemDef(1, "shorks:worn_plush", 1, 100, ItemDef88.ITEM_PLAIN, 0.25f, 0), diag);
+            Tool dmgDefTool = dmgDefault.immediate.build().get(DataComponents.TOOL);
+            check(dmgDefTool != null && dmgDefTool.damagePerBlock() == 0 && dmgDefTool.defaultMiningSpeed() == 0.25f,
+                "i1304: damageable tagless 0.25f defaults to damagePerBlock == 0");
+
+            RecProps dmgExplicit = new RecProps();
+            Mc264ItemProps.applyItemProperties(
+                dmgExplicit,
+                miningSpeedItemDef(2, "shorks:fragile_plush", 1, 100, ItemDef88.ITEM_PLAIN, 0.25f, 0)
+                    .withExtras(toolExtras(ItemExtras.FLAG_HAS_TOOL_DAMAGE, 2, "")),
+                diag);
+            Tool dmgExpTool = dmgExplicit.immediate.build().get(DataComponents.TOOL);
+            check(dmgExpTool != null && dmgExpTool.damagePerBlock() == 2 && dmgExpTool.defaultMiningSpeed() == 0.25f,
+                "i1304: tagless 0.25f honors explicit FLAG_HAS_TOOL_DAMAGE");
+
+            // 3. 0.25f combined with ITEM_NO_CREATIVE_BREAK and FLAG_NO_CREATIVE_DESTROY.
+            RecProps noCr1 = new RecProps();
+            Mc264ItemProps.applyItemProperties(
+                noCr1, miningSpeedItemDef(3, "shorks:nocr1", 1, 0, ItemDef88.ITEM_PLAIN, 0.25f, ItemDef88.ITEM_NO_CREATIVE_BREAK), diag);
+            Tool noCrTool1 = noCr1.immediate.build().get(DataComponents.TOOL);
+            check(noCrTool1 != null && noCrTool1.defaultMiningSpeed() == 0.25f
+                && !noCrTool1.canDestroyBlocksInCreative() && noCrTool1.damagePerBlock() == 0,
+                "i1304: 0.25f preserves ITEM_NO_CREATIVE_BREAK");
+
+            RecProps noCr2 = new RecProps();
+            Mc264ItemProps.applyItemProperties(
+                noCr2,
+                miningSpeedItemDef(4, "shorks:nocr2", 1, 0, ItemDef88.ITEM_PLAIN, 0.25f, 0)
+                    .withExtras(toolExtras(ItemExtras.FLAG_NO_CREATIVE_DESTROY, 0, "")),
+                diag);
+            Tool noCrTool2 = noCr2.immediate.build().get(DataComponents.TOOL);
+            check(noCrTool2 != null && noCrTool2.defaultMiningSpeed() == 0.25f
+                && !noCrTool2.canDestroyBlocksInCreative(),
+                "i1304: 0.25f preserves FLAG_NO_CREATIVE_DESTROY");
+
+            // 4. 0.25f without tag on ITEM_TOOL / ITEM_WEAPON does not infer harvest/sword rules.
+            for (int cat : new int[] { ItemDef88.ITEM_TOOL, ItemDef88.ITEM_WEAPON }) {
+                RecProps cp = new RecProps();
+                Mc264ItemProps.applyItemProperties(
+                    cp, miningSpeedItemDef(5, "shorks:toy_cat_" + cat, 1, 50, cat, 0.25f, 0), diag);
+                Tool ct = cp.immediate.build().get(DataComponents.TOOL);
+                check(!cp.delayed.containsKey(DataComponents.TOOL) && ct != null
+                    && ct.rules().isEmpty() && ct.defaultMiningSpeed() == 0.25f && ct.canDestroyBlocksInCreative(),
+                    "i1304: tagless 0.25f category " + cat + " gets empty-rule slow TOOL");
+            }
+
+            // 5. Strict (0, 1) boundary values round-trip cleanly through Tool.CODEC.
+            for (float edge : new float[] { Float.MIN_VALUE, Math.nextDown(1.0f) }) {
+                RecProps ep = new RecProps();
+                Mc264ItemProps.applyItemProperties(
+                    ep, miningSpeedItemDef(6, "shorks:edge", 1, 0, ItemDef88.ITEM_PLAIN, edge, 0), diag);
+                Tool et = ep.immediate.build().get(DataComponents.TOOL);
+                check(et != null && Float.floatToRawIntBits(et.defaultMiningSpeed()) == Float.floatToRawIntBits(edge),
+                    "i1304: boundary speed " + edge + " preserved");
+                Tag en = Tool.CODEC.encodeStart(nbtOps, et).getOrThrow();
+                checkEq(et, Tool.CODEC.parse(nbtOps, en).getOrThrow(), "i1304: boundary speed " + edge + " NBT round-trip");
+            }
+
+            // 6. 0.25f with custom mineable tag keeps the tag rule speed and sets defaultMiningSpeed = 0.25f.
+            ItemDef88 taggedDef = miningSpeedItemDef(7, "shorks:soft_hoe", 1, 100, ItemDef88.ITEM_TOOL, 0.25f, 0)
+                .withExtras(toolExtras(0, 0, "minecraft:mineable/hoe"));
+            RecProps tp = new RecProps();
+            Mc264ItemProps.applyItemProperties(tp, taggedDef, diag);
+            check(!tp.immediate.build().has(DataComponents.TOOL), "i1304: tagged 0.25f TOOL is delayed");
+            Tool taggedTool = tp.resolve(DataComponents.TOOL, reloadable);
+            check(taggedTool != null && taggedTool.rules().size() == 2, "i1304: tagged 0.25f has 2 rules");
+            checkEq(0.25f, taggedTool.defaultMiningSpeed(), "i1304: tagged 0.25f defaultMiningSpeed");
+            checkEq(1, taggedTool.damagePerBlock(), "i1304: tagged 0.25f keeps tool damagePerBlock == 1");
+            check(taggedTool.canDestroyBlocksInCreative(), "i1304: tagged 0.25f canDestroyBlocksInCreative == true");
+            Tool.Rule hoeRule = taggedTool.rules().get(1);
+            checkEq(BlockTags.MINEABLE_WITH_HOE, hoeRule.blocks().unwrapKey().orElse(null), "i1304: tagged 0.25f rule tag");
+            checkEq(0.25f, hoeRule.speed().orElse(null), "i1304: tagged 0.25f rule speed");
+            checkEq(Boolean.TRUE, hoeRule.correctForDrops().orElse(null), "i1304: tagged 0.25f rule correctForDrops");
+            checkEq(0.25f, taggedTool.getMiningSpeed(stone), "i1304: tagged 0.25f getMiningSpeed(stone)");
+            Tag taggedNbt = Tool.CODEC.encodeStart(nbtOps, taggedTool).getOrThrow();
+            Tool taggedDecNbt = Tool.CODEC.parse(nbtOps, taggedNbt).getOrThrow();
+            checkEq(0.25f, taggedDecNbt.defaultMiningSpeed(), "i1304: tagged 0.25f NBT decoded defaultMiningSpeed");
+            checkEq(2, taggedDecNbt.rules().size(), "i1304: tagged 0.25f NBT decoded rule count");
+            checkEq(0.25f, taggedDecNbt.rules().get(1).speed().orElse(null), "i1304: tagged 0.25f NBT decoded rule speed");
+            checkEq(taggedNbt, Tool.CODEC.encodeStart(nbtOps, taggedDecNbt).getOrThrow(),
+                "i1304: tagged 0.25f NBT CODEC re-encode matches");
+            var taggedJson = Tool.CODEC.encodeStart(jsonOps, taggedTool).getOrThrow();
+            Tool taggedDecJson = Tool.CODEC.parse(jsonOps, taggedJson).getOrThrow();
+            checkEq(taggedJson, Tool.CODEC.encodeStart(jsonOps, taggedDecJson).getOrThrow(),
+                "i1304: tagged 0.25f JSON CODEC re-encode matches");
+
+            // 7. 0.25f with invalid mineable_tag still attaches slow defaultMiningSpeed.
+            RecProps badTagProps = new RecProps();
+            Mc264ItemProps.applyItemProperties(
+                badTagProps,
+                miningSpeedItemDef(8, "shorks:bad_tag", 1, 0, ItemDef88.ITEM_PLAIN, 0.25f, 0)
+                    .withExtras(toolExtras(0, 0, "not a valid id")),
+                diag);
+            Tool badTagTool = badTagProps.immediate.build().get(DataComponents.TOOL);
+            check(!badTagProps.delayed.containsKey(DataComponents.TOOL)
+                && badTagTool != null && badTagTool.rules().isEmpty() && badTagTool.defaultMiningSpeed() == 0.25f,
+                "i1304: invalid mineable_tag still gets slow empty-rule TOOL");
+
+            // 8. 0.0f (unset), -0.0f, 1.0f (bare hand), negative, and non-finite stay unchanged.
+            float[] noToolSpeeds = {
+                0.0f, -0.0f, 1.0f, -0.25f, -1.0f,
+                Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY
+            };
+            for (float s : noToolSpeeds) {
+                for (int cat : new int[] { ItemDef88.ITEM_PLAIN, ItemDef88.ITEM_TOOL }) {
+                    RecProps np = new RecProps();
+                    Mc264ItemProps.applyItemProperties(
+                        np, miningSpeedItemDef(9, "shorks:notool_pickaxe", 1, 0, cat, s, 0), diag);
+                    check(!np.immediate.build().has(DataComponents.TOOL) && !np.delayed.containsKey(DataComponents.TOOL),
+                        "i1304: speed " + s + " cat " + cat + " without tag attaches no TOOL");
+                }
+                RecProps ntp = new RecProps();
+                Mc264ItemProps.applyItemProperties(
+                    ntp,
+                    miningSpeedItemDef(10, "shorks:tagged_default", 1, 0, ItemDef88.ITEM_PLAIN, s, 0)
+                        .withExtras(toolExtras(0, 0, "minecraft:mineable/hoe")),
+                    diag);
+                Tool ntt = ntp.resolve(DataComponents.TOOL, reloadable);
+                check(ntt != null && ntt.defaultMiningSpeed() == 1.0f
+                    && Float.valueOf(1.0f).equals(ntt.rules().get(1).speed().orElse(null)),
+                    "i1304: speed " + s + " with tag keeps rule speed and defaultMiningSpeed == 1.0f");
+            }
+
+            // 0.0f + ITEM_NO_CREATIVE_BREAK stays defaultMiningSpeed == 1.0f.
+            RecProps zeroNoCr = new RecProps();
+            Mc264ItemProps.applyItemProperties(
+                zeroNoCr, miningSpeedItemDef(11, "shorks:zero_nocr", 1, 0, ItemDef88.ITEM_PLAIN, 0.0f, ItemDef88.ITEM_NO_CREATIVE_BREAK), diag);
+            checkEq(new Tool(List.of(), 1.0f, 0, false), zeroNoCr.immediate.build().get(DataComponents.TOOL),
+                "i1304: 0.0f + ITEM_NO_CREATIVE_BREAK keeps 1.0f defaultMiningSpeed");
+
+            // 9. > 1.0f stays unchanged (tool gets rule speed 6.0f & default 1.0f; plain without tag gets no TOOL).
+            RecProps fastPick = new RecProps();
+            Mc264ItemProps.applyItemProperties(
+                fastPick, miningSpeedItemDef(12, "shorks:fast_pickaxe", 1, 250, ItemDef88.ITEM_TOOL, 6.0f, 0), diag);
+            Tool fastPickTool = fastPick.resolve(DataComponents.TOOL, reloadable);
+            check(fastPickTool != null && fastPickTool.defaultMiningSpeed() == 1.0f
+                && Float.valueOf(6.0f).equals(fastPickTool.rules().get(1).speed().orElse(null)),
+                "i1304: 6.0f pickaxe keeps rule 6.0f and default 1.0f");
+
+            RecProps fastPlain = new RecProps();
+            Mc264ItemProps.applyItemProperties(
+                fastPlain, miningSpeedItemDef(13, "shorks:fast_plain", 1, 0, ItemDef88.ITEM_PLAIN, 6.0f, 0), diag);
+            check(!fastPlain.immediate.build().has(DataComponents.TOOL) && !fastPlain.delayed.containsKey(DataComponents.TOOL),
+                "i1304: 6.0f plain item without tag stays without TOOL");
+
+            // 10. Real registered items (including ITEM_BASE_SHEARS) preserve ItemStack.getDestroySpeed.
+            unfreezeRegistry(BuiltInRegistries.ITEM);
+            Path tmp = Files.createTempDirectory("marrow-mc264-slowmine-");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                String regPlushId = "shorks:reg_plush";
+                String regZeroId = "shorks:reg_zero";
+                String regShearsId = "shorks:reg_slow_shears";
+                long shearsHash = Xxh64.hash(regShearsId);
+                var shearsExt = new McntExtDir.ItemExt2Def(
+                    shearsHash, McntExtDir.ITEM_BASE_SHEARS, 0, 0, 0,
+                    0.0f, 0.0f, 0.0f, 0.0f, "", "", "", 0.0f, 0.0f, 0, 0, 0.0f, 0.0f);
+                setField(rt, HostCoreRuntime.class, "itemExt2ByItemHash", Map.of(shearsHash, shearsExt));
+
+                Item regPlush = Mc264ItemProps.registerModItem(
+                    miningSpeedItemDef(20, regPlushId, 1, 0, ItemDef88.ITEM_PLAIN, 0.25f, 0),
+                    Identifier.parse(regPlushId), Map.of(), Map.of(), rt);
+                Item regZero = Mc264ItemProps.registerModItem(
+                    miningSpeedItemDef(21, regZeroId, 64, 0, ItemDef88.ITEM_PLAIN, 0.0f, 0),
+                    Identifier.parse(regZeroId), Map.of(), Map.of(), rt);
+                Item regShears = Mc264ItemProps.registerModItem(
+                    miningSpeedItemDef(22, regShearsId, 1, 238, ItemDef88.ITEM_TOOL, 0.25f, 0),
+                    Identifier.parse(regShearsId), Map.of(), Map.of(), rt);
+                for (DataComponentInitializers.PendingComponents<?> p
+                    : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) {
+                    p.apply();
+                }
+
+                ItemStack plushStack = new ItemStack(regPlush);
+                checkEq(0.25f, plushStack.getDestroySpeed(dirt), "i1304: registered plush ItemStack.getDestroySpeed(dirt)");
+                checkEq(0.25f, plushStack.getDestroySpeed(stone), "i1304: registered plush ItemStack.getDestroySpeed(stone)");
+                check(!plushStack.isCorrectToolForDrops(stone), "i1304: registered plush not correctToolForDrops(stone)");
+
+                ItemStack zeroStack = new ItemStack(regZero);
+                check(zeroStack.get(DataComponents.TOOL) == null, "i1304: registered 0.0f item has no TOOL");
+                checkEq(1.0f, zeroStack.getDestroySpeed(dirt), "i1304: registered 0.0f item mines at 1.0f");
+
+                Tool shearsTool = regShears.components().get(DataComponents.TOOL);
+                check(shearsTool != null && !shearsTool.rules().isEmpty() && shearsTool.defaultMiningSpeed() == 0.25f
+                    && shearsTool.canDestroyBlocksInCreative(),
+                    "i1304: ITEM_BASE_SHEARS with 0.25f keeps shears rules and sets defaultMiningSpeed == 0.25f");
+                checkEq(0.25f, new ItemStack(regShears).getDestroySpeed(stone),
+                    "i1304: slow shears mines stone at 0.25f");
+            } finally {
+                rt.shutdown();
+                try (var walk = Files.walk(tmp)) {
+                    for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                        Files.deleteIfExists(p);
+                    }
+                }
+            }
         }
 
         private static void testMit2BlocksAttacksMatchesVanillaShield(HolderLookup.Provider reloadable)

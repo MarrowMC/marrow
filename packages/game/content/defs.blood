@@ -1472,7 +1472,12 @@ pub struct ItemDef {
     pub attack_dmg: f32
     /// Base melee attack speed modifier.
     pub attack_speed: f32
-    /// Mining efficiency multiplier on matching blocks.
+    /// Mining speed multiplier (`0.0` = unset/default, `1.0` = bare hand). Values above `1.0` apply
+    /// to matching blocks on tools, weapons, or items with `ItemExtras.mineable_tag`. Finite values
+    /// strictly between `0.0` and `1.0` attach `DataComponents.TOOL` with that `defaultMiningSpeed`
+    /// (empty rules and `damagePerBlock = 0` unless `mineable_tag`, the shears item base, or
+    /// `MITX_FLAG_HAS_TOOL_DAMAGE` is set) so the item mines slower than the bare hand without a
+    /// tooltip line.
     pub mining_speed: f32
     /// Harvest tool tier using `combat.TIER_*` (`0` wood/gold, `1` stone, `2` iron, `3` diamond, `4` netherite).
     /// Distinct from `BlockDef.min_tool_tier`, which uses `TOOL_TIER_*` (`0` hand through `5` netherite).

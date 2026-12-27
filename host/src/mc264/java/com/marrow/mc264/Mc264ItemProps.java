@@ -833,6 +833,10 @@ public final class Mc264ItemProps {
 
         final boolean canBreakInCreative = (it.flags & ItemDef88.ITEM_NO_CREATIVE_BREAK) == 0
             && !ex.hasFlag(ItemExtras.FLAG_NO_CREATIVE_DESTROY);
+        // 0.0f means unset/default; finite (0.0f, 1.0f) slows default mining below the bare hand.
+        final boolean hasSlowMiningSpeed = Float.isFinite(it.miningSpeed)
+            && it.miningSpeed > 0.0f && it.miningSpeed < 1.0f;
+        final float defaultMiningSpeed = hasSlowMiningSpeed ? it.miningSpeed : 1.0f;
         boolean attachedTool = false;
         boolean hasCustomMineable = !ex.mineableTag.isEmpty();
         if (hasCustomMineable || (Float.isFinite(it.miningSpeed) && it.miningSpeed > 1.0f)) {
@@ -845,7 +849,8 @@ public final class Mc264ItemProps {
                     final List<TagKey<Block>> mineableTags = List.of(TagKey.create(Registries.BLOCK, tagId));
                     props.delayedComponent(
                         DataComponents.TOOL,
-                        registries -> createToolComponent(registries, incorrectTag, mineableTags, speed, dmgPerBlock, canBreakInCreative)
+                        registries -> createToolComponent(
+                            registries, incorrectTag, mineableTags, speed, defaultMiningSpeed, dmgPerBlock, canBreakInCreative)
                     );
                     attachedTool = true;
                 } else if (diag != null) {
@@ -864,7 +869,8 @@ public final class Mc264ItemProps {
                     final List<TagKey<Block>> mineableTags = mineableTagsForPath(path);
                     props.delayedComponent(
                         DataComponents.TOOL,
-                        registries -> createToolComponent(registries, incorrectTag, mineableTags, speed, dmgPerBlock, canBreakInCreative)
+                        registries -> createToolComponent(
+                            registries, incorrectTag, mineableTags, speed, defaultMiningSpeed, dmgPerBlock, canBreakInCreative)
                     );
                 }
                 attachedTool = true;
@@ -879,9 +885,11 @@ public final class Mc264ItemProps {
         if (isShearsBase && !attachedTool) {
             props.delayedComponent(DataComponents.TOOL, registries -> {
                 Tool base = ShearsItem.createToolProperties(registries);
-                return canBreakInCreative
-                    ? base
-                    : new Tool(base.rules(), base.defaultMiningSpeed(), base.damagePerBlock(), false);
+                if (canBreakInCreative && !hasSlowMiningSpeed) {
+                    return base;
+                }
+                float defSpeed = hasSlowMiningSpeed ? defaultMiningSpeed : base.defaultMiningSpeed();
+                return new Tool(base.rules(), defSpeed, base.damagePerBlock(), canBreakInCreative);
             });
             attachedTool = true;
         }
@@ -900,8 +908,11 @@ public final class Mc264ItemProps {
                     net.minecraft.world.item.component.BlockTransformers.HOE);
             }
         }
-        if (!canBreakInCreative && !attachedTool) {
-            props.component(DataComponents.TOOL, new Tool(List.of(), 1.0f, 0, false));
+        if (!attachedTool && (hasSlowMiningSpeed || !canBreakInCreative)) {
+            int dmgPerBlock = (hasSlowMiningSpeed && ex.hasFlag(ItemExtras.FLAG_HAS_TOOL_DAMAGE))
+                ? Math.max(0, ex.toolDamagePerBlock)
+                : 0;
+            props.component(DataComponents.TOOL, new Tool(List.of(), defaultMiningSpeed, dmgPerBlock, canBreakInCreative));
         }
 
         if (!ex.descKey.isEmpty()) {
@@ -1194,6 +1205,7 @@ public final class Mc264ItemProps {
         TagKey<Block> incorrectTag,
         List<TagKey<Block>> mineableTags,
         float speed,
+        float defaultMiningSpeed,
         int damagePerBlock,
         boolean canDestroyInCreative
     ) {
@@ -1202,7 +1214,7 @@ public final class Mc264ItemProps {
         for (int i = 0; i < mineableTags.size(); i++) {
             rules.add(Tool.Rule.minesAndDrops(registries.getOrThrow(mineableTags.get(i)), speed));
         }
-        return new Tool(List.copyOf(rules), 1.0f, damagePerBlock, canDestroyInCreative);
+        return new Tool(List.copyOf(rules), defaultMiningSpeed, damagePerBlock, canDestroyInCreative);
     }
 
     private static Tool createSwordToolComponent(HolderLookup.Provider registries, float speed, int damagePerBlock) {
