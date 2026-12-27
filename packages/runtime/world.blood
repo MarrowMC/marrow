@@ -7133,6 +7133,11 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         rtw_entity_placement(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity, partial_tick)
     }
+    fn chat_message_text(mut out: [u8]) -> i64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        rtw_chat_message_text(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], mut out)
+    }
     fn entity_block_state(entity: ai.EntityId) -> Option<u32> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
@@ -8781,6 +8786,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_container_signal_of(b_sl[0u64], state_id, nbt)
+    }
+    fn chat_message_set(component: str) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_chat_message_set(mut b_sl[0u64], component)
     }
     fn component_set_container(base_meta_id: u32, slots: [marrow.ContainerSlot]) -> u32 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

@@ -501,6 +501,9 @@ pub const HOOK_ID_BLOCK_RANDOM_TICK: u16 = 1031u16
 /// Extended hook identifier of `.AnimalBreed` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_ANIMAL_BREED`) stored in `EventContext.hook_id`.
 /// Fires on the server inside `Animal.spawnChildFromBreeding` after the baby is created, marked baby, and snapped to `parent_a`, before `finalizeSpawnChildFromBreeding` and `addFreshEntityWithPassengers`. Cancellable via `Core.cancel_event()`.
 pub const HOOK_ID_ANIMAL_BREED: u16 = 1032u16
+/// Extended hook identifier of `.ChatMessage` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CHAT_MESSAGE`) stored in `EventContext.hook_id`.
+/// Fires on the server thread before a player chat message is broadcast; `Core.cancel_event()` (requires `.WorldWrite`) drops the message.
+pub const HOOK_ID_CHAT_MESSAGE: u16 = 1033u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
@@ -5037,6 +5040,14 @@ pub shareable service WorldRead {
     /// `NaN`/`Inf`, null/invalid/removed entities, non-finite outputs, off-thread calls, and
     /// stopping/stopped servers return `.None`. Leaves `WorldRead.entity_get` unchanged.
     fn entity_placement(entity: ai.EntityId, partial_tick: f32) -> Option<EntityPlacement>
+    /// Reads the signed UTF-8 text of the active server-side `.ChatMessage` event into `out`
+    /// (probe-then-read, matching `Ui.client_message_key`).
+    ///
+    /// Returns `-1` outside `.ChatMessage`, on client hooks, on remote sessions, or when denied.
+    /// Otherwise returns the full UTF-8 byte length (`0..=CHAT_MESSAGE_TEXT_MAX_BYTES`, `1024`),
+    /// copies up to `out.len()` bytes without splitting a UTF-8 code point, and zeros any trailing
+    /// gap up to `min(ret, out.len())`. Pass an empty `out` slice to probe the length.
+    fn chat_message_text(mut out: [u8]) -> i64
     /// Returns the numeric `Block.getId(BlockState)` displayed by a loaded `Display.BlockDisplay`
     /// or carried by a loaded `FallingBlockEntity` on both server and client hooks, matching
     /// `get_block`, `block_facts`, `block_state_*`, and `block_to_item`, without loading chunks or
@@ -7562,6 +7573,21 @@ pub shareable service WorldWrite {
     /// Returns `.Some(0)` without rolling when an unrolled `LootTable` is present, and `.None` for
     /// unsupported blocks or empty, malformed, or oversized NBT.
     fn container_signal_of(state_id: u32, nbt: [u8]) -> Option<u8>
+    /// Replaces the displayed text of the active server-side `.ChatMessage` event with the strict
+    /// Minecraft `26.4.1` JSON text component `component` (`1..=CHAT_MESSAGE_JSON_MAX_BYTES`,
+    /// `16384` UTF-8 bytes), applied via `PlayerChatMessage.withUnsignedContent` so the original
+    /// signed message stays intact.
+    ///
+    /// Allows `text`, `translatable`, and `keybind` contents plus `hover_event` (`show_text`,
+    /// `show_item` including `count` and `components`, and `show_entity`). Strictly rejects all
+    /// `click_event` entries (including `run_command`, `open_file`, `open_url`,
+    /// `copy_to_clipboard`, `suggest_command`, `change_page`, `show_dialog`, and `custom`), legacy
+    /// `clickEvent`/`hoverEvent`, `nbt`, `selector`, `score`, `object`, raw or `\u0000`-escaped
+    /// NUL bytes, unpaired UTF-16 surrogates, depth `> 16`, nodes `> 256`, and unknown registry IDs
+    /// (such as invalid `show_item` items). Returns `false` outside `.ChatMessage` or when rejected.
+    /// If the calling mod traps later in the same `on_chat_message()` invocation, its change (and
+    /// any `Core.cancel_event()`) is rolled back.
+    fn chat_message_set(component: str) -> bool
     /// Writes or clears vanilla `minecraft:container` (`ItemContainerContents`) onto `base_meta_id`,
     /// preserving all sibling `MCP1` components and nested child `meta_id`s. Pass an empty `slots` slice
     /// to remove `minecraft:container` from the patch. Validates `slots.len() <= 256`, unique `slot < 256`,

@@ -1411,3 +1411,82 @@ test "issue_1519_animal_breed_codec_and_simhost" {
     }
     assert sim_event_cancelled(sim)
 }
+
+test "chat_message_mcm1_codec_json_validator_and_sim_host_parity" {
+    assert HOOK_ID_CHAT_MESSAGE == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CHAT_MESSAGE.to_u16()
+    assert HOOK_ID_CHAT_MESSAGE == 1033u16
+    assert OP_WR_CHAT_MESSAGE_TEXT == 0x07D6u32
+    assert OP_WW_CHAT_MESSAGE_SET == 0x08D9u32
+    assert CHAT_MESSAGE_BYTES == 24u64
+    assert CHAT_MESSAGE_TEXT_MAX_BYTES == 1024u64
+    assert CHAT_MESSAGE_JSON_MAX_BYTES == 16_384u64
+
+    let mcm: [u8; 24] = [0u8; 24]
+    assert !encode_chat_message_mailbox(mut mcm[0u64..23u64], 0i32, 7u32, 5u32)
+    assert !encode_chat_message_mailbox(mut mcm, 0i32, 7u32, 1025u32)
+    assert encode_chat_message_mailbox(mut mcm, -1i32, 42u32, 17u32)
+    let .Some(ctx) = decode_chat_message_event_context(mcm) else { assert false; return }
+    assert ctx.hook_id == HOOK_ID_CHAT_MESSAGE && ctx.dim == -1i32 && ctx.player_id == 42u32
+    let bad: [u8; 24] = mcm
+    wire.put_u16_le(mut bad, 6u64, 1u16); assert decode_chat_message_event_context(bad).is_none()
+    bad = mcm; wire.put_u32_le(mut bad, 16u64, 1025u32); assert decode_chat_message_event_context(bad).is_none()
+    bad = mcm; wire.put_u32_le(mut bad, 20u64, 1u32); assert decode_chat_message_event_context(bad).is_none()
+
+    // Strict JSON validator: show_text and show_item (with components) allowed; all click_event, nbt/selector/score, NUL rejected.
+    assert chat_message_json_valid("{\"text\":\"look at \",\"extra\":[{\"text\":\"[Sword]\",\"color\":\"aqua\",\"hover_event\":{\"action\":\"show_item\",\"id\":\"minecraft:diamond_sword\",\"count\":1,\"components\":{\"minecraft:enchantments\":{\"minecraft:sharpness\":5}}}}]}")
+    assert chat_message_json_valid("{\"text\":\"hi\",\"hover_event\":{\"action\":\"show_text\",\"value\":\"tip\"}}")
+    assert !chat_message_json_valid("")
+    assert !chat_message_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op\"}}")
+    assert !chat_message_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"open_file\",\"path\":\"x\"}}")
+    assert !chat_message_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"open_url\",\"url\":\"https://example.com\"}}")
+    assert !chat_message_json_valid("{\"text\":\"a\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}")
+    assert !chat_message_json_valid("{\"text\":\"a\",\"hoverEvent\":{\"action\":\"show_text\",\"value\":\"x\"}}")
+    assert !chat_message_json_valid("{\"selector\":\"@a\"}")
+    assert !chat_message_json_valid("{\"score\":{\"name\":\"@p\",\"objective\":\"x\"}}")
+    assert !chat_message_json_valid("{\"nbt\":\"a\",\"entity\":\"@p\"}")
+    assert !chat_message_json_valid("{\"text\":\"a\\u0000b\"}")
+
+    // SimHost parity: outside hook -> -1 / false; inside -> probe, UTF-8 safe truncation, set, cancel gating.
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    let buf: [u8; 64] = [0xAAu8; 64]
+    let empty: [u8; 0] = []
+    provide { SimHost(sim) } {
+        assert WorldRead.chat_message_text(mut buf) == -1i64
+        assert !WorldWrite.chat_message_set("{\"text\":\"no\"}")
+    }
+    sim_raise_chat_message(sim, 0i32, 77u32, "hi \u{00E9}!")
+    provide { SimHost(sim) } {
+        let ec: EventContext = Core.event_context()
+        assert ec.hook_id == HOOK_ID_CHAT_MESSAGE && ec.player_id == 77u32
+        assert WorldRead.chat_message_text(mut empty) == 6i64
+        // 4 bytes stops mid-codepoint (0xC3 0xA9 at indices 3..5); byte 3 must be zeroed.
+        let small: [u8; 4] = [0xFFu8; 4]
+        assert WorldRead.chat_message_text(mut small) == 6i64
+        assert small[0u64] == 'h' && small[1u64] == 'i' && small[2u64] == ' ' && small[3u64] == 0u8
+        assert WorldRead.chat_message_text(mut buf) == 6i64
+        assert buf[5u64] == '!'
+        assert !WorldWrite.chat_message_set("{\"selector\":\"@a\"}")
+        assert WorldWrite.chat_message_set("{\"text\":\"decorated\"}")
+        Core.cancel_event()
+    }
+    assert sim_chat_message_override(sim) == .Some("{\"text\":\"decorated\"}")
+    assert sim_event_cancelled(sim)
+
+    // Without SVC_BIT_WORLD_WRITE, cancel_event and chat_message_set are denied.
+    sim_raise_chat_message(sim, 0i32, 77u32, "ok")
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.host_caps_mask = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ
+    })
+    provide { SimHost(sim) } {
+        assert WorldRead.chat_message_text(mut empty) == 2i64
+        assert !WorldWrite.chat_message_set("{\"text\":\"nope\"}")
+        Core.cancel_event()
+    }
+    assert !sim_event_cancelled(sim)
+    assert sim_chat_message_override(sim) is .None
+    sim_clear_chat_message(sim)
+    provide { SimHost(sim) } {
+        assert WorldRead.chat_message_text(mut empty) == -1i64
+    }
+}

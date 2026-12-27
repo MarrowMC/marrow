@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonPrimitive;
 import com.marrow.bridge.MarrowFoodDataAccess;
+import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
@@ -55,7 +56,9 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.PlayerChatMessage;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.ComponentContents;
 import net.minecraft.network.chat.ComponentSerialization;
@@ -3699,5 +3702,220 @@ public final class Mc264PlayerOps {
             );
         }
         return 8 + written * PlayerOpsCodec.CONTAINER_SLOT_BYTES;
+    }
+
+    // -----------------------------------------------------------------------
+    // .ChatMessage (EXT_HOOK_ID_CHAT_MESSAGE, MCM1, 24 B)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Parses and strictly validates a JSON text component for {@code WorldWrite.chat_message_set}.
+     *
+     * <p>Combines the server {@code MSG_FLAG_JSON} rule (rejects all {@code click_event} and
+     * {@code clickEvent} entries anywhere in the tree, including inside {@code hover_event}) with
+     * the strict content allowlist ({@code text}, {@code translatable}, and {@code keybind} only;
+     * {@code hover_event} allows {@code show_text}, {@code show_item} with optional {@code count}
+     * and {@code components}, and {@code show_entity}; rejects {@code nbt}, {@code selector},
+     * {@code score}, {@code object}, and legacy {@code hoverEvent}), rejects raw and
+     * escaped {@code U+0000} NUL characters, never resolves contents, and enforces
+     * {@link PlayerOpsCodec#JSON_COMPONENT_MAX_DEPTH}, {@link PlayerOpsCodec#JSON_COMPONENT_MAX_NODES},
+     * and {@link CombatEntityCodec#CHAT_MESSAGE_JSON_MAX_BYTES}.
+     */
+    static Component parseChatMessageJsonComponent(DynamicOps<JsonElement> ops, String text, HostDiagRing diag) {
+        if (text == null || text.isEmpty() || text.indexOf('\0') >= 0) {
+            if (diag != null) {
+                diag.warn("CHAT_MSG_JSON_BAD", "Malformed chat message JSON: empty or contains NUL");
+            }
+            return null;
+        }
+        if (text.length() > CombatEntityCodec.CHAT_MESSAGE_JSON_MAX_BYTES
+            || text.getBytes(StandardCharsets.UTF_8).length > CombatEntityCodec.CHAT_MESSAGE_JSON_MAX_BYTES) {
+            if (diag != null) {
+                diag.warn("CHAT_MSG_JSON_REJECTED", "Rejected chat message JSON exceeding byte limit");
+            }
+            return null;
+        }
+        if (!withinJsonNestingDepth(text, PlayerOpsCodec.JSON_COMPONENT_MAX_DEPTH)) {
+            if (diag != null) {
+                diag.warn("CHAT_MSG_JSON_REJECTED", "Rejected chat message JSON exceeding depth limit");
+            }
+            return null;
+        }
+        final JsonElement elem;
+        try {
+            elem = StrictJsonParser.parse(text);
+        } catch (JsonParseException e) {
+            if (diag != null) {
+                diag.warn("CHAT_MSG_JSON_BAD", "Malformed chat message JSON: " + e.getMessage());
+            }
+            return null;
+        }
+        if (elem == null || elem.isJsonNull() || !isSafeJsonComponent(elem, 0, new int[1]) || hasJsonNul(elem)) {
+            if (diag != null) {
+                diag.warn(
+                    "CHAT_MSG_JSON_REJECTED",
+                    "Rejected chat message JSON with click_event, NUL, or exceeding depth/node limit"
+                );
+            }
+            return null;
+        }
+        Component comp = parseJsonComponent(
+            ops, text, true, diag, "CHAT_MSG_JSON_REJECTED", "CHAT_MSG_JSON_BAD"
+        );
+        if (comp == null || hasClickEvent(comp, 0, new int[1])) {
+            if (comp != null && diag != null) {
+                diag.warn("CHAT_MSG_JSON_REJECTED", "Rejected decoded chat message JSON with click_event");
+            }
+            return null;
+        }
+        return comp;
+    }
+
+    private static int utf8TruncateLen(byte[] buf, int maxLen) {
+        if (buf == null || maxLen <= 0) {
+            return 0;
+        }
+        if (maxLen >= buf.length) {
+            return buf.length;
+        }
+        int n = maxLen;
+        while (n > 0 && (buf[n] & 0xC0) == 0x80) {
+            n--;
+        }
+        return n;
+    }
+
+    private static void putIntLe(byte[] out, int off, int v) {
+        out[off] = (byte) v;
+        out[off + 1] = (byte) (v >>> 8);
+        out[off + 2] = (byte) (v >>> 16);
+        out[off + 3] = (byte) (v >>> 24);
+    }
+
+    /** Handles {@link CombatEntityCodec#SYNC_OP_CHAT_MESSAGE_TEXT} (server-only, read-only). */
+    static int syncChatMessageText(MinecraftServer srv, int inLen, byte[] out, int outCap) {
+        if (inLen != 0 || out == null || outCap < CombatEntityCodec.CHAT_MESSAGE_TEXT_REPLY_HDR_BYTES
+            || out.length < outCap) {
+            return -1;
+        }
+        if (srv != null && !srv.isSameThread()) {
+            putIntLe(out, 0, -1);
+            return 4;
+        }
+        byte[] txt = HostCoreRuntime.activeChatMessageText();
+        if (txt == null) {
+            putIntLe(out, 0, -1);
+            return 4;
+        }
+        int total = utf8TruncateLen(txt, CombatEntityCodec.CHAT_MESSAGE_TEXT_MAX_BYTES);
+        int avail = Math.min(total, outCap - CombatEntityCodec.CHAT_MESSAGE_TEXT_REPLY_HDR_BYTES);
+        int copied = utf8TruncateLen(txt, avail);
+        putIntLe(out, 0, total);
+        if (copied > 0) {
+            System.arraycopy(txt, 0, out, 4, copied);
+        }
+        return 4 + copied;
+    }
+
+    /** Handles {@link CombatEntityCodec#SYNC_OP_CHAT_MESSAGE_SET} (server-only, mutating). */
+    static int syncChatMessageSet(
+        MinecraftServer srv, Mc264Adapter adapter, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (out == null || outCap < 1 || out.length < 1 || in == null || inLen < 1 || in.length < inLen) {
+            return -1;
+        }
+        if (srv != null && !srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        int mode = in[0] & 0xFF;
+        if (mode == CombatEntityCodec.CHAT_MSG_SET_COMMIT) {
+            if (inLen != 1) {
+                return -1;
+            }
+            out[0] = (byte) (HostCoreRuntime.commitActiveChatMessageOverride() ? 1 : 0);
+            return 1;
+        }
+        if (mode == CombatEntityCodec.CHAT_MSG_SET_ROLLBACK) {
+            if (inLen != 1) {
+                return -1;
+            }
+            out[0] = (byte) (HostCoreRuntime.rollbackActiveChatMessageOverride() ? 1 : 0);
+            return 1;
+        }
+        if (mode != CombatEntityCodec.CHAT_MSG_SET_STAGE) {
+            return -1;
+        }
+        int jsonLen = inLen - 1;
+        if (jsonLen < 1 || jsonLen > CombatEntityCodec.CHAT_MESSAGE_JSON_MAX_BYTES
+            || !HostCoreRuntime.hasActiveChatMessageScope()) {
+            out[0] = 0;
+            return 1;
+        }
+        String text = HudBridgeCodec.decodeStrictUtf8(in, 1, jsonLen);
+        if (text == null) {
+            out[0] = 0;
+            return 1;
+        }
+        DynamicOps<JsonElement> ops = srv != null
+            ? srv.registryAccess().createSerializationContext(JsonOps.INSTANCE)
+            : JsonOps.INSTANCE;
+        HostDiagRing diag = (adapter != null && adapter.runtime() != null) ? adapter.runtime().diagnostics() : null;
+        Component comp = parseChatMessageJsonComponent(ops, text, diag);
+        out[0] = (byte) (comp != null && HostCoreRuntime.stageActiveChatMessageOverride(comp) ? 1 : 0);
+        return 1;
+    }
+
+    /**
+     * Redirects {@code PlayerList.broadcastChatMessage(PlayerChatMessage, ServerPlayer, ChatType.Bound)}
+     * inside {@code ServerGamePacketListenerImpl.broadcastChatMessage(PlayerChatMessage)} (runs on
+     * the server thread via {@code chatMessageChain = new FutureChain(server)}; excludes {@code /say}
+     * and {@code /me}). Applies any committed {@code WorldWrite.chat_message_set} component via
+     * {@link PlayerChatMessage#withUnsignedContent(Component)} so the original signed message stays
+     * intact, or drops the broadcast when cancelled.
+     */
+    public static void onBroadcastChatMessage(
+        PlayerList playerList, PlayerChatMessage message, ServerPlayer sender, ChatType.Bound bound
+    ) {
+        if (playerList == null) {
+            return;
+        }
+        if (message == null || sender == null || sender.isRemoved()) {
+            playerList.broadcastChatMessage(message, sender, bound);
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CHAT_MESSAGE)
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
+            playerList.broadcastChatMessage(message, sender, bound);
+            return;
+        }
+        if (!(sender.level() instanceof ServerLevel sl)) {
+            playerList.broadcastChatMessage(message, sender, bound);
+            return;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            playerList.broadcastChatMessage(message, sender, bound);
+            return;
+        }
+        String signed = message.signedContent();
+        byte[] raw = (signed != null ? signed : "").getBytes(StandardCharsets.UTF_8);
+        if (raw.length > CombatEntityCodec.CHAT_MESSAGE_TEXT_MAX_BYTES) {
+            int keep = utf8TruncateLen(raw, CombatEntityCodec.CHAT_MESSAGE_TEXT_MAX_BYTES);
+            raw = java.util.Arrays.copyOf(raw, keep);
+        }
+        Mc264Adapter.refreshActingPlayer(sender);
+        HostCoreRuntime.ChatMessageOutcome outcome = rt.dispatchChatMessage(
+            Mc264Adapter.dimensionId(sl), sender.getId(), raw
+        );
+        if (outcome != null && outcome.cancelled()) {
+            return;
+        }
+        PlayerChatMessage effective = (outcome != null && outcome.overrideComponent() instanceof Component comp)
+            ? message.withUnsignedContent(comp)
+            : message;
+        playerList.broadcastChatMessage(effective, sender, bound);
     }
 }

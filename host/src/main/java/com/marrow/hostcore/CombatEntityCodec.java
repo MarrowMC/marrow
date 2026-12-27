@@ -136,6 +136,22 @@ public final class CombatEntityCodec {
 
     /** Server-only: install, replace, or remove a per-slot {@code MeleeAttackGoal} on a goal-driven {@code PathfinderMob} (24 B -> 1 B bool). */
     public static final int SYNC_OP_ENTITY_SET_MELEE = 540;
+    /** Server-only, read-only: read the active {@code .ChatMessage} signed UTF-8 text (0 B -> 4 B i32 total + UTF-8 prefix). */
+    public static final int SYNC_OP_CHAT_MESSAGE_TEXT = 543;
+    /** Server-only, mutating: stage, commit, or roll back a {@code .ChatMessage} JSON component override (1 + len B -> 1 B bool). */
+    public static final int SYNC_OP_CHAT_MESSAGE_SET = 544;
+    /** Maximum UTF-8 byte length of the active {@code .ChatMessage} signed text. */
+    public static final int CHAT_MESSAGE_TEXT_MAX_BYTES = 1_024;
+    /** Fixed reply header byte length for {@link #SYNC_OP_CHAT_MESSAGE_TEXT} ({@code total_len: i32} LE). */
+    public static final int CHAT_MESSAGE_TEXT_REPLY_HDR_BYTES = 4;
+    /** Maximum UTF-8 byte length of a JSON text component accepted by {@code WorldWrite.chat_message_set}. */
+    public static final int CHAT_MESSAGE_JSON_MAX_BYTES = 16_384;
+    /** {@link #SYNC_OP_CHAT_MESSAGE_SET} mode: validate and stage a replacement JSON component. */
+    public static final int CHAT_MSG_SET_STAGE = 0;
+    /** {@link #SYNC_OP_CHAT_MESSAGE_SET} mode: commit the staged override after a mod slot returns cleanly. */
+    public static final int CHAT_MSG_SET_COMMIT = 1;
+    /** {@link #SYNC_OP_CHAT_MESSAGE_SET} mode: roll back the staged override after a mod slot traps. */
+    public static final int CHAT_MSG_SET_ROLLBACK = 2;
 
     /** Exact host-sync request byte length for {@link #SYNC_OP_ENTITY_SET_MELEE} ({@code slot:u32, entity:u64, damage:f32, speed:f32, priority:u8, pad:u8[3]}). */
     public static final int ENTITY_SET_MELEE_SYNC_REQ_BYTES = 24;

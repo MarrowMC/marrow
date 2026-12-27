@@ -178,6 +178,11 @@ final class Mc264EntityCombat {
         }
         if (op == CombatEntityCodec.SYNC_OP_ARROW_COLOR) {
             return Mc264EntityInspect.syncArrowColor(srv, adapter, in, inLen, out, outCap);
+        if (op == CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_TEXT) {
+            return Mc264PlayerOps.syncChatMessageText(srv, inLen, out, outCap);
+        }
+        if (op == CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_SET) {
+            return Mc264PlayerOps.syncChatMessageSet(srv, adapter, in, inLen, out, outCap);
         }
         if (op == CombatEntityCodec.SYNC_OP_ANVIL_ADJUST) {
             if (srv != null && !srv.isSameThread()) {

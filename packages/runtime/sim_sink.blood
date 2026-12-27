@@ -1408,6 +1408,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_ENTITY_OWNER
         || op == SYNC_OP_ARROW_COLOR
         || op == SYNC_OP_ENTITY_PLACEMENT
+        || op == SYNC_OP_CHAT_MESSAGE_TEXT
         || op == HC_BLOCK_ENTITY_NBT_GET
         || op == HC_BLOCK_CAN_SURVIVE
         || op == HC_BLOCK_STATE_TRANSFORM
@@ -1592,6 +1593,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_PLAYER_ADD_XP_EX
         || op == SYNC_OP_OPEN_PLAYER_INVENTORY
         || op == SYNC_OP_ENTITY_SET_MELEE
+        || op == SYNC_OP_CHAT_MESSAGE_SET
         || op == SYNC_OP_ENTITY_SET_SIZE
         || op == SYNC_OP_ENTITY_EQUIP_SET
         || op == SYNC_OP_TRIGGER_CRITERION

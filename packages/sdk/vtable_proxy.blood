@@ -2894,6 +2894,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_TRADE_PRICES
                 && hid != HOOK_ID_BLOCK_BREAK_COMMITTED
                 && hid != HOOK_ID_ITEM_LOST
+                && (hid != HOOK_ID_CHAT_MESSAGE || (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64)
             {
                 st.event_cancelled = true
             }
@@ -6859,6 +6860,26 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, Option<EntityPlacement>>(s, |mut st: SimState| -> Option<EntityPlacement> {
             sim_entity_placement_locked(st, entity, partial_tick)
         })
+    }
+    fn chat_message_text(mut out: [u8]) -> i64 {
+        let want: u64 = if out.len() < CHAT_MESSAGE_TEXT_MAX_BYTES { out.len() } else { CHAT_MESSAGE_TEXT_MAX_BYTES }
+        let (total, copied, data): (i64, u64, [u8; 1024]) = std.sync.Shared.with_mutex<SimState, (i64, u64, [u8; 1024])>(s, |mut st: SimState| -> (i64, u64, [u8; 1024]) {
+            let tmp: [u8; 1024] = [0u8; 1024]
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
+                return (-1i64, 0u64, tmp)
+            }
+            let (t, c): (i64, u64) = sim_chat_message_text_locked(st, mut tmp[0u64..want])
+            (t, c, tmp)
+        })
+        if total < 0i64 { return -1i64 }
+        let _n: u64 = copy_bytes_into(data[0u64..copied], mut out)
+        let want_copy: u64 = if total.to_u64() < want { total.to_u64() } else { want }
+        let z: u64 = copied
+        while z < want_copy {
+            out[z] = 0u8
+            z += 1u64
+        }
+        total
     }
     fn entity_block_state(entity: ai.EntityId) -> Option<u32> {
         std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
@@ -11609,6 +11630,12 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn container_signal_of(state_id: u32, nbt: [u8]) -> Option<u8> {
         std.sync.Shared.with_mutex<SimState, Option<u8>>(s, |mut st: SimState| -> Option<u8> {
             sim_container_signal_of_locked(st, state_id, nbt)
+        })
+    }
+    fn chat_message_set(component: str) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64
+                && sim_chat_message_set_locked(mut st, component)
         })
     }
     fn component_set_container(base_meta_id: u32, slots: [ContainerSlot]) -> u32 {

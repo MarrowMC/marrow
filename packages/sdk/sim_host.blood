@@ -2106,6 +2106,12 @@ pub struct SimState {
     pub job_state_held: Map<u64, bool>
     /// Active lifecycle or interaction event snapshot returned by `Core.event_context`.
     pub current_event: EventContext
+    /// Active `.ChatMessage` signed UTF-8 text (empty outside `.ChatMessage`).
+    pub chat_message_text: str
+    /// Active `.ChatMessage` replacement JSON text component set by `WorldWrite.chat_message_set`.
+    pub chat_message_override: Option<str>
+    /// Monotonic counter incremented on each accepted `WorldWrite.chat_message_set` during `.ChatMessage`.
+    pub chat_message_seq: u32
     /// True when a simulated Minecraft or Marrow GUI screen is open (`Core.gui_screen_open`).
     pub gui_screen_open: bool
     /// Active simulated GUI screen identifier returned by `Core.gui_screen_id` (`0` when closed).
@@ -2959,6 +2965,9 @@ pub fn SimState.new() -> SimState {
         job_state_handles: Map.new<u64, u64>()
         job_state_held: Map.new<u64, bool>()
         current_event: event_context_empty()
+        chat_message_text: ""
+        chat_message_override: .None
+        chat_message_seq: 0u32
         gui_screen_open: false
         gui_screen_id: 0u32
         partial_tick: 0.0f32

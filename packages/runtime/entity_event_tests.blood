@@ -39,7 +39,7 @@ priv layer EntityEventDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 if !valid {
                     return 0i64
                 }
-                return (wire.BMOD_EXT_HOOKS_TAG | (mask & 0xFFFF_FFFFu64)).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -396,7 +396,7 @@ priv layer BicDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
             }
             if a0 == 5u64 {
                 let m: u64 = if is_bic_slot { wire.EXT_HOOK_BLOCK_INTERACT_COMMITTED } else { 0u64 }
-                return (wire.BMOD_EXT_HOOKS_TAG | m).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (m) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((m) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -710,7 +710,7 @@ priv layer IptDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
             }
             if a0 == 5u64 {
-                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -1027,7 +1027,7 @@ priv layer CeiDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
             }
             if a0 == 5u64 {
-                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -1345,7 +1345,7 @@ priv layer PsDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
             }
             if a0 == 5u64 {
-                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -1587,7 +1587,7 @@ priv layer IadDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
             }
             if a0 == 5u64 {
-                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -1815,7 +1815,7 @@ priv layer FtDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
             }
             if a0 == 5u64 {
-                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -2077,7 +2077,7 @@ priv layer CsDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
             }
             if a0 == 5u64 {
-                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -2434,7 +2434,7 @@ priv layer BbcDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
             }
             if a0 == 5u64 {
-                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -2659,7 +2659,7 @@ priv layer IlDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
                 return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
             }
             if a0 == 5u64 {
-                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
             }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
@@ -2837,7 +2837,7 @@ priv layer MrDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
         if op == wire.BMOD_OP_ABI_VER {
             let mask: u64 = if slot == s1 || slot == s2 { wire.EXT_HOOK_MONSTER_PREVENTS_REST } else { 0u64 }
             if a0 == 4u64 { return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64() }
-            if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64() }
+            if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | (if (_a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (_a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64() }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
         if op != wire.BMOD_OP_EXT_HOOK { return 0i64 }
@@ -2988,7 +2988,7 @@ priv layer BrtDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
         if op == wire.BMOD_OP_ABI_VER {
             let mask: u64 = if slot == s1 || slot == s2 { wire.EXT_HOOK_BLOCK_RANDOM_TICK } else { 0u64 }
             if a0 == 4u64 { return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64() }
-            if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64() }
+            if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | (if (_a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (_a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64() }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
         if op != wire.BMOD_OP_EXT_HOOK { return 0i64 }
@@ -3073,5 +3073,196 @@ test "rt_block_random_tick_filters_to_watching_slots_and_cancels" {
         // Clearing world clears the watch mirror.
         rt_random_tick_clear_world_boxed(bh)
         assert !rt_random_tick_watch_slot_matches_boxed(s2, wheat)
+    }
+}
+
+priv struct CmDynState {
+    pub ro_slot: u32
+    pub ok_slot: u32
+    pub trap_slot: u32
+    pub ro_cancel_rc: i32
+    pub ok_set_ok: bool
+    pub ok_seen_pid: u32
+    pub ok_seen_hid: u16
+    pub trap_called: bool
+    pub should_ok_cancel: bool
+}
+
+priv layer CmDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, _a0: u64, _a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: CmDynState = std.hot.box_take<CmDynState>(sh)
+        let ro: u32 = st0.ro_slot
+        let ok: u32 = st0.ok_slot
+        let tr: u32 = st0.trap_slot
+        let ok_cancel: bool = st0.should_ok_cancel
+        std.hot.box_put<CmDynState>(sh, move st0)
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == ro || slot == ok || slot == tr { wire.EXT_HOOK_CHAT_MESSAGE } else { 0u64 }
+            if _a0 == 4u64 {
+                return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
+            }
+            if _a0 == 5u64 {
+                return (wire.BMOD_EXT_HOOKS_TAG | (if (_a1 >> 16u64) == 0u64 { (mask) & 0xFFFF_FFFFu64 } else if (_a1 >> 16u64) == 1u64 { ((mask) >> 32u64) & 0xFFFF_FFFFu64 } else { 0u64 })).to_i64()
+            }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK { return 0i64 }
+        if slot == ro {
+            let rc_c: i32 = svc_dispatch_with_handles(abi_vtable.SVC_CORE, RtC.mrt_slot_caps_get(slot), RtC.mrt_slot_flags_get(slot), 0u64, slot, marrow.OP_CORE_CANCEL_EVENT, 0u64, 0u32, 0u64, 0u32, 0u64, bridge_handle())
+            let st1: CmDynState = std.hot.box_take<CmDynState>(sh)
+            st1.ro_cancel_rc = rc_c
+            std.hot.box_put<CmDynState>(sh, move st1)
+            // Even returning OUT_CANCEL_EVENT directly must be stripped without WorldWrite.
+            return wire.OUT_CANCEL_EVENT.to_i64()
+        }
+        if slot == ok {
+            let bh: u64 = bridge_handle()
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            let pid: u32 = b.current_event.player_id
+            let hid: u16 = b.current_event.hook_id
+            b.sim.current_event = b.current_event
+            let set_ok: bool = marrow.sim_chat_message_set_locked(mut b.sim, "{\"text\":\"from_ok\"}")
+            if ok_cancel {
+                b.out_flags = b.out_flags | wire.OUT_CANCEL_EVENT
+            }
+            rt_slot_put<HostBridge>(bh, move b)
+            let st1: CmDynState = std.hot.box_take<CmDynState>(sh)
+            st1.ok_set_ok = set_ok
+            st1.ok_seen_pid = pid
+            st1.ok_seen_hid = hid
+            std.hot.box_put<CmDynState>(sh, move st1)
+            return 0i64
+        }
+        if slot == tr {
+            let bh: u64 = bridge_handle()
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.sim.current_event = b.current_event
+            let _s: bool = marrow.sim_chat_message_set_locked(mut b.sim, "{\"text\":\"from_trap\"}")
+            b.out_flags = b.out_flags | wire.OUT_CANCEL_EVENT
+            rt_slot_put<HostBridge>(bh, move b)
+            let st1: CmDynState = std.hot.box_take<CmDynState>(sh)
+            st1.trap_called = true
+            std.hot.box_put<CmDynState>(sh, move st1)
+            mock_write_trap(mut trap_out, "boom in on_chat_message")
+            return 0i64
+        }
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "rt_chat_message_dispatch_cancel_gate_and_trap_rollback" {
+    assert marrow.HOOK_ID_CHAT_MESSAGE == 1033u16
+    assert SYNC_OP_CHAT_MESSAGE_TEXT == 543u32 && rt_host_sync_op_is_read_only(SYNC_OP_CHAT_MESSAGE_TEXT)
+    assert SYNC_OP_CHAT_MESSAGE_SET == 544u32 && rt_host_sync_op_is_mutating(SYNC_OP_CHAT_MESSAGE_SET)
+    assert wire.ABI_SCHEMA_HASH == wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+
+        let ro: u32 = BUILTIN_MOD_COUNT
+        let ok: u32 = BUILTIN_MOD_COUNT + 1u32
+        let tr: u32 = BUILTIN_MOD_COUNT + 2u32
+        let sh: u64 = std.hot.box_new<CmDynState>(CmDynState {
+            ro_slot: ro, ok_slot: ok, trap_slot: tr,
+            ro_cancel_rc: 0i32, ok_set_ok: false, ok_seen_pid: 0u32, ok_seen_hid: 0u16,
+            trap_called: false, should_ok_cancel: false,
+        })
+        let ro_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "ro", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 }]
+        let rw_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "rw", caps_mask: manifest.CAP_WORLD_READ | manifest.CAP_WORLD_WRITE, hooks_mask: 0u64 }]
+        let bad_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "bad", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 }]
+        provide { CmDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(ro, 1u32, ro_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(ro, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+        }
+
+        RtC.mrt_slot_caps_set(ro, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(ok, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(tr, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(ro, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(ok, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(tr, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (tr + 1u32).to_u64())
+        c0.mod_count = tr + 1u32
+        test_mount_module(mut c0, ro, 0u64)
+        test_mount_module(mut c0, ok, 0u64)
+        test_mount_module(mut c0, tr, 0u64)
+        provide { CmDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, ro, 1u32, ro, ro_sib)
+            apply_slot_run_job_features(mut c0.loader, ok, 1u32, ok, rw_sib)
+            apply_slot_run_job_features(mut c0.loader, tr, 1u32, tr, rw_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[ro.to_u64()] = true
+        c0.agent.mod_enabled[ok.to_u64()] = true
+        c0.agent.mod_enabled[tr.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        c0.active_caps_mask = wire.ABI_CAP_WORLD_READ | wire.ABI_CAP_WORLD_WRITE
+        write_core_active_masks(c0, f_addr)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+        assert (sys.SysC.msys_atomic_load_u64_acq(m_addr) & wire.EXT_HOOK_CHAT_MESSAGE) != 0u64
+
+        let mcm: [u8; 24] = [0u8; 24]
+        assert marrow.encode_chat_message_mailbox(mut mcm, 0i32, 55u32, 5u32)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mcm)
+        let word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_CHAT_MESSAGE.to_u64()
+        provide { CmDyn(sh) } {
+            let rc: u32 = rt_dispatch_inner(f_addr, word)
+            // ro's cancel denied/stripped, tr's cancel rolled back!
+            assert (rc & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)) == 0u32
+        }
+        let st_chk: CmDynState = std.hot.box_take<CmDynState>(sh)
+        assert st_chk.ro_cancel_rc == abi_vtable.SVC_ERR_DENIED
+        assert st_chk.ok_set_ok && st_chk.ok_seen_pid == 55u32 && st_chk.ok_seen_hid == marrow.HOOK_ID_CHAT_MESSAGE
+        assert st_chk.trap_called
+        st_chk.should_ok_cancel = true
+        std.hot.box_put<CmDynState>(sh, move st_chk)
+
+        // Override rolled back from tr's "from_trap" to ok's "from_ok".
+        let b1: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b1.sim.chat_message_override == .Some("{\"text\":\"from_ok\"}")
+        rt_slot_put<HostBridge>(bh, move b1)
+
+        // Clean cancel from ok survives tr's subsequent trap.
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mcm)
+        provide { CmDyn(sh) } {
+            let rc2: u32 = rt_dispatch_inner(f_addr, word)
+            assert (rc2 & wire.OUT_CANCEL_EVENT) != 0u32
+        }
     }
 }

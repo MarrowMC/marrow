@@ -823,6 +823,23 @@ public final class HostCoreRuntime {
     public static final int MONSTER_REST_BYTES = 24;
     /** Byte offset of the chained {@code prevents: u8} field inside an {@code MMR1} payload. */
     public static final long MONSTER_REST_PREVENTS_OFF = 6L;
+    /** 1-based extended hook ID for server-side cancellable {@code .ChatMessage} ({@code on_chat_message}). */
+    public static final int EXT_HOOK_ID_CHAT_MESSAGE = 33;
+    /** Little-endian {@code "MCM1"} magic for {@code .ChatMessage} mailbox payloads (24 B). */
+    public static final int CHAT_MESSAGE_MAGIC = 0x314D_434D;
+    /** Wire format version for {@code MCM1} mailbox payloads. */
+    public static final int CHAT_MESSAGE_VERSION = 1;
+    /** Fixed byte size of one {@code MCM1} mailbox payload ({@code 24} bytes). */
+    public static final int CHAT_MESSAGE_BYTES = 24;
+    /** Outcome of one server-side {@code .ChatMessage} dispatch ({@code overrideComponent} is a parsed {@code Component} or {@code null}). */
+    public record ChatMessageOutcome(boolean cancelled, Object overrideComponent) {}
+    private static final class ChatMessageScope {
+        final byte[] textUtf8;
+        Object committed;
+        Object staged;
+        ChatMessageScope(byte[] textUtf8) { this.textUtf8 = textUtf8; }
+    }
+    private static final ThreadLocal<ChatMessageScope> ACTIVE_CHAT_MESSAGE = new ThreadLocal<>();
     /** Little-endian {@code "MVP1"} magic for {@code .TradePrices} mailbox payloads (32 B). */
     public static final int TRADE_PRICES_MAGIC = 0x3150_564D;
     /** Wire format version for {@code MVP1} mailbox payloads. */
@@ -8279,7 +8296,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_ITEM_LOST
             || id == EXT_HOOK_ID_MONSTER_PREVENTS_REST
             || id == EXT_HOOK_ID_BLOCK_RANDOM_TICK
-            || id == EXT_HOOK_ID_ANIMAL_BREED;
+            || id == EXT_HOOK_ID_ANIMAL_BREED
+            || id == EXT_HOOK_ID_CHAT_MESSAGE;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11028,6 +11046,114 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 40L, s5);
             }
         }
+    }
+
+    /** Returns {@code true} while a {@link #dispatchChatMessage} scope is active on the calling thread. */
+    public static boolean hasActiveChatMessageScope() {
+        return ACTIVE_CHAT_MESSAGE.get() != null;
+    }
+
+    /** Returns the active {@code .ChatMessage} signed UTF-8 bytes on the calling thread, or {@code null}. */
+    public static byte[] activeChatMessageText() {
+        ChatMessageScope scope = ACTIVE_CHAT_MESSAGE.get();
+        return scope != null ? scope.textUtf8 : null;
+    }
+
+    /** Stages a validated replacement component for the active {@code .ChatMessage} slot invocation. */
+    public static boolean stageActiveChatMessageOverride(Object component) {
+        ChatMessageScope scope = ACTIVE_CHAT_MESSAGE.get();
+        if (scope == null || component == null) {
+            return false;
+        }
+        scope.staged = component;
+        return true;
+    }
+
+    /** Commits the staged replacement component after an {@code on_chat_message()} slot returns cleanly. */
+    public static boolean commitActiveChatMessageOverride() {
+        ChatMessageScope scope = ACTIVE_CHAT_MESSAGE.get();
+        if (scope == null) {
+            return false;
+        }
+        scope.committed = scope.staged;
+        return true;
+    }
+
+    /** Rolls back the staged replacement component to the last committed value after a slot traps. */
+    public static boolean rollbackActiveChatMessageOverride() {
+        ChatMessageScope scope = ACTIVE_CHAT_MESSAGE.get();
+        if (scope == null) {
+            return false;
+        }
+        scope.staged = scope.committed;
+        return true;
+    }
+
+    /**
+     * Dispatches the cancellable server-side {@code .ChatMessage} extended hook
+     * ({@link #EXT_HOOK_ID_CHAT_MESSAGE}, {@code MCM1}, 24 B) on the server thread before a player
+     * chat message is broadcast. Returns {@code null} when unsubscribed, skipped, or left untouched
+     * (not cancelled and no committed override).
+     */
+    public ChatMessageOutcome dispatchChatMessage(int dimId, int playerId, byte[] textUtf8) {
+        if (textUtf8 == null
+            || textUtf8.length > CombatEntityCodec.CHAT_MESSAGE_TEXT_MAX_BYTES
+            || shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_CHAT_MESSAGE)) {
+            return null;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_CHAT_MESSAGE", EXT_HOOK_ACTIVE_BIT)) {
+            return null;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        final ChatMessageScope scope = new ChatMessageScope(textUtf8);
+        final ChatMessageScope prevScope = ACTIVE_CHAT_MESSAGE.get();
+        boolean cancelled = false;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CHAT_MESSAGE)) {
+                return null;
+            }
+            serverDimensionId = dimId;
+            boolean prevActive = serverDimensionDispatchActive;
+            int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            serverDimensionDispatchActive = true;
+            ACTIVE_CHAT_MESSAGE.set(scope);
+            try {
+                frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
+                frame.putInt(base, CHAT_MESSAGE_MAGIC);
+                frame.putShort(base + 4L, (short) CHAT_MESSAGE_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                frame.putInt(base + 8L, dimId);
+                frame.putInt(base + 12L, playerId);
+                frame.putInt(base + 16L, textUtf8.length);
+                frame.putInt(base + 20L, 0);
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CHAT_MESSAGE));
+                cancelled = (out & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT)) != 0;
+            } finally {
+                if (prevScope != null) {
+                    ACTIVE_CHAT_MESSAGE.set(prevScope);
+                } else {
+                    ACTIVE_CHAT_MESSAGE.remove();
+                }
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                serverDimensionDispatchActive = prevActive;
+                if (prevActive || !dedicatedServer) {
+                    int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
+                    frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                }
+            }
+        }
+        drainDeferredPostDispatch();
+        drainServerCommandsForActor(Integer.toUnsignedLong(playerId));
+        if (!cancelled && scope.committed == null) {
+            return null;
+        }
+        return new ChatMessageOutcome(cancelled, scope.committed);
     }
 
     /**

@@ -44,12 +44,13 @@ public final class VersionPolicy {
      * Canonical SDK v3 service/opcode schema fingerprint (mirrors
      * {@code packages/sdk/opcodes_gen.blood} {@code SDK_SCHEMA_HASH}).
      */
-    public static final long SDK_SCHEMA_HASH = 0xB750E98C56117EB2L;
+    public static final long SDK_SCHEMA_HASH = 0x38F00237A332BF6BL;
     /**
      * Verified additive ABI v4 {@code SDK_SCHEMA_HASH} prefix snapshots (mirrors
      * {@code packages/sdk/opcodes_gen.blood} {@code is_compatible_sdk_schema_hash}).
      */
     private static final long[] COMPATIBLE_SDK_SCHEMA_HASHES = {
+        0x38F00237A332BF6BL,
         0xB750E98C56117EB2L,
         0xC8299E47D551518BL,
         0x0BE6C37C9E309728L,
@@ -287,7 +288,7 @@ public final class VersionPolicy {
         0x0E35FF827C5260FDL,
         0xD4CB3CDF305D6FB0L,
         0xB0DCC11B2FC9317AL,
-        0xADA51886094E9D5DL
+        0xADA51886094E9D5DL,
     };
     public static final int MMET_FORMAT_VERSION = 1;
     public static final int MMET_HEADER_BYTES = 48;

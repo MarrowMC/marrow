@@ -1902,6 +1902,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_brt_ok, ".WorldRead, .WorldWrite", ".BlockRandomTick", "namespace demo\npub fn on_block_random_tick(_ev: marrow.BlockRandomTickEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
         assert check_mod_dir_manifest_hooks(d_brt_ok) is .Ok
 
+        // 9f12. .ChatMessage (server) requires .WorldRead, 0-arg signature, and server-scoped services.
+        let d_cm_nc: str = pjoin(base, "cm-nocap")
+        mpf_write_case(d_cm_nc, "", ".ChatMessage", "namespace demo\npub fn on_chat_message() {}\n")
+        assert check_mod_dir_manifest_hooks(d_cm_nc) is .Err
+        let d_cm_ar: str = pjoin(base, "cm-arity")
+        mpf_write_case(d_cm_ar, ".WorldRead", ".ChatMessage", "namespace demo\npub fn on_chat_message(_x: u32) {}\n")
+        assert check_mod_dir_manifest_hooks(d_cm_ar) is .Err
+        let d_cm_ui: str = pjoin(base, "cm-ui")
+        mpf_write_case(d_cm_ui, ".WorldRead, .Hud", ".ChatMessage", "namespace demo\npub fn on_chat_message() needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_cm_ui) is .Err
+        let d_cm_ok: str = pjoin(base, "cm-ok")
+        mpf_write_case(d_cm_ok, ".WorldRead, .WorldWrite", ".ChatMessage", "namespace demo\npub fn on_chat_message() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_cm_ok) is .Ok
+
         // 9f8. .TradePrices (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
         let d_tp_nc: str = pjoin(base, "tp-nocap")
         mpf_write_case(d_tp_nc, ".WorldRead", ".TradePrices", "namespace demo\npub fn on_trade_prices(_ev: marrow.TradePricesEvent) {}\n")

@@ -8356,6 +8356,12 @@ priv fn dispatch_dynamic_ext_mods_with(
             if is_mr {
                 sys.SysC.msys_mem_copy(payload_ptr + wire.MONSTER_REST_PREVENTS_OFF, mut mr_prev)
             }
+            let is_cm: bool = ext_id == wire.EXT_HOOK_ID_CHAT_MESSAGE
+            let (cm_prev_cancel, cm_prev_seq, cm_prev_ov): (u32, u32, Option<str>) = if is_cm {
+                rt_chat_msg_begin_slot()
+            } else {
+                (0u32, 0u32, .None)
+            }
             trap_buf[0u64] = 0u8
             let t0: u64 = if has_t_prev { t_prev } else { std.sys.Clock.now() }
             let rc: i64 = LoaderDyn.call(
@@ -8386,6 +8392,9 @@ priv fn dispatch_dynamic_ext_mods_with(
                     }
                 }
             }
+            if is_cm {
+                rt_chat_msg_finish_slot(trapped, cm_prev_cancel, cm_prev_seq, cm_prev_ov)
+            }
             rt_leave_dynamic_mod_context_cached_ex(mut core, ai, slot_u, swapped, hook_tag, clip_scope, trapped, false, 0u64, 0u64)
             let dur: u64 = elapsed_us(t0, t1)
             let dur_u32: u32 = if dur > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { dur.to_u32() }
@@ -8415,7 +8424,13 @@ priv fn dispatch_dynamic_ext_mods_with(
                 }
                 has_t_prev = false
             } else if rc > 0i64 {
-                out_flags = out_flags | (rc.to_u64() & 0xFFFF_FFFFu64).to_u32()
+                let slot_flags: u32 = (rc.to_u64() & 0xFFFF_FFFFu64).to_u32()
+                let eff_flags: u32 = if is_cm && (side_caps & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                    slot_flags & (~(wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT))
+                } else {
+                    slot_flags
+                }
+                out_flags = out_flags | eff_flags
             }
         }
         oi += 1u64
@@ -8659,6 +8674,8 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.block_random_tick_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_CHAT_MESSAGE {
+        marrow.decode_chat_message_event_context(mbox)
     } else {
         .None
     }

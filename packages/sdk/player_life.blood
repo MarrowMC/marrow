@@ -1197,3 +1197,168 @@ pub fn sim_raise_animal_breed(
         st.event_cancelled = false
     })
 }
+
+/// Fixed little-endian byte size of one `MCM1` `.ChatMessage` mailbox payload (`24` bytes).
+pub const CHAT_MESSAGE_BYTES: u64 = wire.CHAT_MESSAGE_BYTES
+/// Maximum UTF-8 byte length of the active `.ChatMessage` signed text returned by `WorldRead.chat_message_text` (`1024`).
+pub const CHAT_MESSAGE_TEXT_MAX_BYTES: u64 = wire.CHAT_MESSAGE_TEXT_MAX_BYTES
+/// Fixed reply header byte length for `OP_WR_CHAT_MESSAGE_TEXT` (`total_len: i32` LE, `-1` outside `.ChatMessage`).
+pub const CHAT_MESSAGE_TEXT_REPLY_HDR_BYTES: u64 = 4u64
+/// Maximum UTF-8 byte length of a JSON text component accepted by `WorldWrite.chat_message_set` (`16384`).
+pub const CHAT_MESSAGE_JSON_MAX_BYTES: u64 = wire.CHAT_MESSAGE_JSON_MAX_BYTES
+
+/// Synchronously validates a JSON text component for `WorldWrite.chat_message_set`.
+///
+/// Reuses the strict RFC 8259 and Minecraft `26.4.1` component validator behind `MSG_FLAG_JSON`
+/// (depth `<= 16`, nodes `<= 256`, `text`/`translatable`/`keybind` only, `hover_event` allowing
+/// `show_text`, `show_item` with optional `count`/`components`, and `show_entity`; rejecting `nbt`,
+/// `selector`, `score`, `object`, legacy `clickEvent`/`hoverEvent`, and unpaired UTF-16 surrogate
+/// escapes), rejects all `click_event` entries anywhere in the tree (matching server
+/// `Mc264PlayerOps.parseJsonComponent`), rejects raw and `\u0000`-escaped NUL bytes, and bounds
+/// length to `1..=CHAT_MESSAGE_JSON_MAX_BYTES` (`16384`). Registry-dependent fields (such as
+/// `show_item` item IDs and enchantment/component IDs) are also verified by the `26.4.1` host codec.
+pub fn chat_message_json_valid(text: str) -> bool {
+    cmj_validate_json_component(text, CHAT_MESSAGE_JSON_MAX_BYTES, false, true)
+}
+
+/// Encodes a 24-byte little-endian `MCM1` `.ChatMessage` mailbox payload into `out`.
+/// Returns `false` without writing when `out.len() < 24` or `text_len > CHAT_MESSAGE_TEXT_MAX_BYTES`.
+@budget(max_heap_allocs: 0)
+pub fn encode_chat_message_mailbox(mut out: [u8], dim: i32, player_id: u32, text_len: u32) -> bool {
+    if out.len() < CHAT_MESSAGE_BYTES || text_len.to_u64() > CHAT_MESSAGE_TEXT_MAX_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.CHAT_MESSAGE_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.CHAT_MESSAGE_VERSION)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_i32_le(mut out, 8u64, dim)
+    wire.put_u32_le(mut out, 12u64, player_id)
+    wire.put_u32_le(mut out, 16u64, text_len)
+    wire.put_u32_le(mut out, 20u64, 0u32)
+    true
+}
+
+/// Strictly decodes a 24-byte little-endian `MCM1` `.ChatMessage` mailbox payload into the
+/// `EventContext` exposed via `Core.event_context()` while `on_chat_message()` runs.
+@budget(max_heap_allocs: 0)
+pub fn decode_chat_message_event_context(src: [u8]) -> Option<EventContext> {
+    if src.len() < CHAT_MESSAGE_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.CHAT_MESSAGE_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.CHAT_MESSAGE_VERSION
+        || wire.get_u16_le(src, 6u64) != 0u16
+        || wire.get_u32_le(src, 20u64) != 0u32
+    {
+        return .None
+    }
+    let text_len: u32 = wire.get_u32_le(src, 16u64)
+    if text_len.to_u64() > CHAT_MESSAGE_TEXT_MAX_BYTES {
+        return .None
+    }
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_CHAT_MESSAGE
+    ctx.dim = wire.get_i32_le(src, 8u64)
+    ctx.player_id = wire.get_u32_le(src, 12u64)
+    .Some(ctx)
+}
+
+/// Decodes an `OP_WR_CHAT_MESSAGE_TEXT` reply (`total_len: i32` LE + UTF-8 prefix) into `out`,
+/// preserving UTF-8 code-point boundaries and zeroing any trailing gap up to `min(total, out.len())`.
+@budget(max_heap_allocs: 0)
+pub fn decode_chat_message_text_reply(resp: [u8], mut out: [u8]) -> i64 {
+    if resp.len() < CHAT_MESSAGE_TEXT_REPLY_HDR_BYTES {
+        return -1i64
+    }
+    let total_i: i32 = wire.get_i32_le(resp, 0u64)
+    if total_i < 0i32 || total_i.to_u64() > CHAT_MESSAGE_TEXT_MAX_BYTES {
+        return -1i64
+    }
+    let total: u64 = total_i.to_u64()
+    let payload: [u8] = resp[CHAT_MESSAGE_TEXT_REPLY_HDR_BYTES..resp.len()]
+    if payload.len() > out.len() || payload.len() > total {
+        return -1i64
+    }
+    let cap: u64 = if out.len() < CHAT_MESSAGE_TEXT_MAX_BYTES { out.len() } else { CHAT_MESSAGE_TEXT_MAX_BYTES }
+    let want_copy: u64 = if total < cap { total } else { cap }
+    let copied: u64 = utf8_truncate_len(payload, want_copy)
+    let _n: u64 = copy_bytes_into(payload[0u64..copied], mut out)
+    let z: u64 = copied
+    while z < want_copy {
+        out[z] = 0u8
+        z += 1u64
+    }
+    total.to_i64()
+}
+
+/// Reads the active simulated `.ChatMessage` text from a locked `SimState` into `out` without
+/// splitting a UTF-8 code point. Returns `(total_len_or_neg1, copied_len)`.
+pub fn sim_chat_message_text_locked(st: SimState, mut out: [u8]) -> (i64, u64) {
+    if st.current_event.hook_id != HOOK_ID_CHAT_MESSAGE {
+        return (-1i64, 0u64)
+    }
+    let raw: [u8] = st.chat_message_text
+    let total: u64 = utf8_truncate_len(raw, CHAT_MESSAGE_TEXT_MAX_BYTES)
+    let cap: u64 = if out.len() < total { out.len() } else { total }
+    let copied: u64 = utf8_truncate_len(raw[0u64..total], cap)
+    let _n: u64 = copy_bytes_into(raw[0u64..copied], mut out)
+    (total.to_i64(), copied)
+}
+
+/// Validates and stores a replacement JSON text component for the active simulated `.ChatMessage`
+/// on a locked `SimState`. Returns `false` outside `.ChatMessage` or on invalid JSON.
+pub fn sim_chat_message_set_locked(mut st: SimState, component: str) -> bool {
+    if st.current_event.hook_id != HOOK_ID_CHAT_MESSAGE || !chat_message_json_valid(component) {
+        return false
+    }
+    st.chat_message_override = .Some(component.clone())
+    st.chat_message_seq = std.u32.wrapping_add(st.chat_message_seq, 1u32)
+    true
+}
+
+/// Installs a simulated `.ChatMessage` `EventContext` and signed message `text` on `SimHost`,
+/// clearing `event_cancelled` and any prior `chat_message_override`.
+pub fn sim_raise_chat_message(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    player_id: u32,
+    text: str,
+) {
+    let raw: [u8] = text
+    let keep: u64 = utf8_truncate_len(raw, CHAT_MESSAGE_TEXT_MAX_BYTES)
+    let kept: str = match try std.text.from_utf8_slice(raw[0u64..keep]) {
+        .Ok(v) => move v,
+        .Err(_) => "",
+    }
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_CHAT_MESSAGE
+    ctx.dim = dim
+    ctx.player_id = player_id
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = ctx
+        st.event_cancelled = false
+        st.chat_message_text = kept.clone()
+        st.chat_message_override = .None
+    })
+}
+
+/// Clears any active simulated `.ChatMessage` event, text, and override on `SimHost`.
+pub fn sim_clear_chat_message(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if st.current_event.hook_id == HOOK_ID_CHAT_MESSAGE {
+            st.current_event = event_context_empty()
+        }
+        st.chat_message_text = ""
+        st.chat_message_override = .None
+    })
+}
+
+/// Returns the latest replacement JSON component accepted by `WorldWrite.chat_message_set` on `SimHost`.
+pub fn sim_chat_message_override(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<str> {
+    std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
+        match st.chat_message_override {
+            .Some(v) => .Some(v.clone()),
+            .None => .None,
+        }
+    })
+}

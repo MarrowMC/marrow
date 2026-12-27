@@ -9297,6 +9297,16 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_PLACEMENT_RESP_WIRE_BYTES { return .None }
         decode_entity_placement(resp)
     }
+    fn chat_message_text(mut out: [u8]) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return -1i64 }
+        let want: u64 = if out.len() < CHAT_MESSAGE_TEXT_MAX_BYTES { out.len() } else { CHAT_MESSAGE_TEXT_MAX_BYTES }
+        let req: [u8; 0] = []
+        let resp: [u8; 1028] = [0u8; 1028]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_CHAT_MESSAGE_TEXT, req, mut resp[0u64..(CHAT_MESSAGE_TEXT_REPLY_HDR_BYTES + want)]) else {
+            return -1i64
+        }
+        decode_chat_message_text_reply(resp[0u64..n], mut out)
+    }
     fn entity_block_state(entity: ai.EntityId) -> Option<u32> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
         let req: [u8; 8] = [0u8; 8]
@@ -12023,6 +12033,13 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_CONTAINER_SIGNAL_OF, req.view_of(), mut out)
         if rc < 2i32 || out[0u64] == 0u8 || out[1u64] > 15u8 { return .None }
         .Some(out[1u64])
+    }
+    fn chat_message_set(component: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !chat_message_json_valid(component) {
+            return false
+        }
+        let raw: [u8] = component
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_CHAT_MESSAGE_SET, raw)
     }
     fn component_set_container(base_meta_id: u32, slots: [ContainerSlot]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)

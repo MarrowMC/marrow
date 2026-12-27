@@ -75,6 +75,7 @@ public final class Mc264PillarTPr3Test {
         testMonsterPreventsRestContract();
         testBlockBreakCommittedContract();
         testItemLostContract();
+        testChatMessageContract();
         testScreenMetaCreateWorldAndModConfig();
         testServerExportsAndConfigJson();
         if (runtimeCp) {
@@ -397,6 +398,48 @@ public final class Mc264PillarTPr3Test {
             }
         }
         checkEq(3, audited, "i1348: audited all 3 .PlayerSleep methods");
+    }
+
+    private static void testChatMessageContract() throws IOException {
+        checkEq(33, HostCoreRuntime.EXT_HOOK_ID_CHAT_MESSAGE, "i1482: EXT_HOOK_ID_CHAT_MESSAGE");
+        checkEq(0x314D_434D, HostCoreRuntime.CHAT_MESSAGE_MAGIC, "i1482: MCM1 magic");
+        checkEq(24, HostCoreRuntime.CHAT_MESSAGE_BYTES, "i1482: MCM1 bytes");
+        for (boolean dedi : new boolean[] { true, false }) {
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_GAME_NET, dedi).stream()
+                    .anyMatch(h -> "broadcastChatMessage".equals(h.methodName()) && "onBroadcastChatMessage".equals(h.targetName())),
+                "i1482: SGPLI.broadcastChatMessage hook dedi=" + dedi);
+        }
+        try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264PlayerOps.class")) {
+            check(is != null, "i1482: Mc264PlayerOps.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            int audited = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"onBroadcastChatMessage".equals(mn) && !"parseChatMessageJsonComponent".equals(mn)
+                    && !"syncChatMessageText".equals(mn) && !"syncChatMessageSet".equals(mn)) {
+                    continue;
+                }
+                audited++;
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1482: no reflection in " + mn);
+                        check(!owner.startsWith("net/minecraft/client/"), "i1482: no client ref in " + mn);
+                    }
+                }
+            }
+            checkEq(4, audited, "i1482: audited 4 ChatMessage methods");
+        }
+        // Outside .ChatMessage, syncChatMessageText returns -1 and syncChatMessageSet returns 0.
+        byte[] tOut = new byte[16];
+        checkEq(4, Mc264PlayerOps.syncChatMessageText(null, 0, tOut, tOut.length), "i1482: text outside len");
+        checkEq(-1, (tOut[0] & 0xFF) | ((tOut[1] & 0xFF) << 8) | ((tOut[2] & 0xFF) << 16) | ((tOut[3] & 0xFF) << 24),
+            "i1482: text outside == -1");
+        byte[] sOut = new byte[1];
+        byte[] sIn = "\0{\"text\":\"hi\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        checkEq(1, Mc264PlayerOps.syncChatMessageSet(null, null, sIn, sIn.length, sOut, 1), "i1482: set outside len");
+        checkEq(0, sOut[0], "i1482: set outside == 0");
     }
 
     private static void testItemLostContract() throws IOException {
@@ -1190,6 +1233,70 @@ public final class Mc264PillarTPr3Test {
                             Mc264PickupAnvil.onEntityBelowWorldDiscard(ieOff);
                             setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
                             check(ieOff.isRemoved() && losses.size() == 3, "i1429/bs: off-thread skipped");
+
+                            // Issue #1482: .ChatMessage strict JSON component parser, sync ops, and withUnsignedContent.
+                            var regOps = wl.createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+                            var showItemJson = "{\"text\":\"look at \",\"extra\":[{\"text\":\"[Sword]\",\"color\":\"aqua\","
+                                + "\"hover_event\":{\"action\":\"show_item\",\"id\":\"minecraft:diamond_sword\",\"count\":1,"
+                                + "\"components\":{\"minecraft:enchantments\":{\"minecraft:sharpness\":5}}}}]}";
+                            var parsedItem = Mc264PlayerOps.parseChatMessageJsonComponent(regOps, showItemJson, null);
+                            check(parsedItem != null && "look at [Sword]".equals(parsedItem.getString()),
+                                "i1482/bs: enchanted show_item hover accepted");
+                            check(Mc264PlayerOps.parseChatMessageJsonComponent(regOps,
+                                "{\"text\":\"hi\",\"hover_event\":{\"action\":\"show_text\",\"value\":\"tip\"}}", null) != null,
+                                "i1482/bs: show_text hover accepted");
+                            // Rejected cases: all click_event, legacy hoverEvent, nbt/selector/score, NUL, unknown item, >16 KiB.
+                            for (String badJson : new String[] {
+                                "",
+                                "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op\"}}",
+                                "{\"text\":\"x\",\"click_event\":{\"action\":\"open_file\",\"path\":\"/etc/passwd\"}}",
+                                "{\"text\":\"x\",\"click_event\":{\"action\":\"open_url\",\"url\":\"https://example.com\"}}",
+                                "{\"text\":\"x\",\"click_event\":{\"action\":\"copy_to_clipboard\",\"value\":\"1\"}}",
+                                "{\"text\":\"x\",\"hover_event\":{\"action\":\"show_item\",\"id\":\"minecraft:diamond\",\"components\":{\"minecraft:custom_name\":{\"text\":\"b\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op\"}}}}}",
+                                "{\"text\":\"x\",\"hoverEvent\":{\"action\":\"show_text\",\"value\":\"hi\"}}",
+                                "{\"selector\":\"@a\"}",
+                                "{\"score\":{\"name\":\"@p\",\"objective\":\"x\"}}",
+                                "{\"nbt\":\"a\",\"entity\":\"@p\"}",
+                                "{\"text\":\"a\\u0000b\"}",
+                                "{\"text\":\"a\0b\"}",
+                                "{\"text\":\"x\",\"hover_event\":{\"action\":\"show_item\",\"id\":\"minecraft:does_not_exist\"}}",
+                                "{\"text\":\"" + "a".repeat(16_384) + "\"}"
+                            }) {
+                                check(Mc264PlayerOps.parseChatMessageJsonComponent(regOps, badJson, null) == null,
+                                    "i1482/bs: rejected unsafe/invalid JSON len=" + badJson.length());
+                            }
+                            // Verify syncChatMessageText (UTF-8 boundary) + syncChatMessageSet (stage/commit/rollback) + withUnsignedContent.
+                            final long cmWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_CHAT_MESSAGE;
+                            final long cmBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CHAT_MESSAGE);
+                            setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, cmBit);
+                            be.onDispatch = hb -> {
+                                if (hb == cmWord) {
+                                    byte[] probe = new byte[4];
+                                    checkEq(4, Mc264PlayerOps.syncChatMessageText(srv, 0, probe, 4), "i1482/bs: probe rc");
+                                    int tot = (probe[0] & 0xFF) | ((probe[1] & 0xFF) << 8);
+                                    checkEq(6, tot, "i1482/bs: probe total 6");
+                                    byte[] trunc = new byte[8]; // 4 hdr + 4 body (stops mid 2-byte e-acute)
+                                    int trc = Mc264PlayerOps.syncChatMessageText(srv, 0, trunc, 8);
+                                    checkEq(7, trc, "i1482/bs: utf8 boundary stops at 3 bytes");
+                                    byte[] sOut = new byte[1];
+                                    byte[] stg = ("\0{\"text\":\"decorated\",\"color\":\"gold\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                                    checkEq(1, Mc264PlayerOps.syncChatMessageSet(null, ad, stg, stg.length, sOut, 1), "i1482/bs: stage rc");
+                                    checkEq(1, sOut[0], "i1482/bs: stage ok");
+                                    checkEq(1, Mc264PlayerOps.syncChatMessageSet(null, ad, new byte[] { 1 }, 1, sOut, 1), "i1482/bs: commit rc");
+                                    checkEq(1, sOut[0], "i1482/bs: commit ok");
+                                    byte[] stgBad = ("\0{\"text\":\"trapped\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                                    Mc264PlayerOps.syncChatMessageSet(null, ad, stgBad, stgBad.length, sOut, 1);
+                                    Mc264PlayerOps.syncChatMessageSet(null, ad, new byte[] { 2 }, 1, sOut, 1);
+                                }
+                                return 0;
+                            };
+                            var origMsg = net.minecraft.network.chat.PlayerChatMessage.unsigned(throwerUuid, "hi \u00e9!");
+                            var cmOut = rt.dispatchChatMessage(0, 77, origMsg.signedContent().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            check(cmOut != null && !cmOut.cancelled() && cmOut.overrideComponent() instanceof net.minecraft.network.chat.Component,
+                                "i1482/bs: outcome has committed Component");
+                            var decMsg = origMsg.withUnsignedContent((net.minecraft.network.chat.Component) cmOut.overrideComponent());
+                            checkEq("hi \u00e9!", decMsg.signedContent(), "i1482/bs: signedContent preserved");
+                            checkEq("decorated", decMsg.decoratedContent().getString(), "i1482/bs: decoratedContent updated");
                         } finally {
                             ad.uninstall();
                         }

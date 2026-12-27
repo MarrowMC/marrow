@@ -139,6 +139,7 @@ public final class HostCoreRuntimeTest {
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
             testIssue1429ItemLostDispatch(tmp);
+            testIssue1482ChatMessageDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -18155,7 +18156,7 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD74F964DF7FEDE9BL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1494: prior 860-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-866.clot",
-            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x81825B8103D2FED4L, 0L, 5141, "0.3.15"),
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2387FFBA1CC0BC61L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1494: prior 866-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 231, "i1494: at least 231 compatible ABI v4 hashes");
         checkEq(8, ClientMediaCodec.ITEM_MARKS_REQ_HDR_BYTES, "i1367: ITEM_MARKS_REQ_HDR_BYTES == 8");
@@ -19885,6 +19886,80 @@ public final class HostCoreRuntimeTest {
             } finally {
                 rt.shutdown();
             }
+        }
+    }
+
+    private static void testIssue1482ChatMessageDispatch(Path tmp) throws Exception {
+        checkEq(33, HostCoreRuntime.EXT_HOOK_ID_CHAT_MESSAGE, "i1482: ext hook id 33");
+        checkEq(0x314D_434D, HostCoreRuntime.CHAT_MESSAGE_MAGIC, "i1482: MCM1 magic");
+        checkEq(1, HostCoreRuntime.CHAT_MESSAGE_VERSION, "i1482: MCM1 version");
+        checkEq(24, HostCoreRuntime.CHAT_MESSAGE_BYTES, "i1482: MCM1 bytes");
+        checkEq(543, CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_TEXT, "i1482: sync op text 543");
+        checkEq(544, CombatEntityCodec.SYNC_OP_CHAT_MESSAGE_SET, "i1482: sync op set 544");
+        check(VersionPolicy.checkClotCompat("prev-854.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB750E98C56117EB2L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1482: prior 879-op SDK_SCHEMA_HASH stays compatible");
+        check(!HostCoreRuntime.hasActiveChatMessageScope(), "i1482: no scope initially");
+        check(HostCoreRuntime.activeChatMessageText() == null, "i1482: null text outside");
+        check(!HostCoreRuntime.stageActiveChatMessageOverride("x"), "i1482: stage fails outside");
+
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_CHAT_MESSAGE;
+        final long cmBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CHAT_MESSAGE);
+        checkEq(1L << 32, cmBit, "i1482: cmBit == 1<<32");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1482-rt")), HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            check(rt.init(0L), "i1482: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            byte[] msg = "look at my [item]".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            int before = be.dispatchedHooks.size();
+
+            check(rt.dispatchChatMessage(0, 7, msg) == null, "i1482: unsub returns null");
+            checkEq(before, be.dispatchedHooks.size(), "i1482: unsub skips");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, be.hooksMask);
+            rt.extHooksMaskRegion().storeLongRelease(0L, cmBit);
+            rt.syncHooksMask();
+
+            check(rt.dispatchChatMessage(0, 7, new byte[1025]) == null, "i1482: oversized text skipped");
+            for (int i = 0; i < 4; i++) frame.putLong(base + i * 8L, 0x7700_0000_0000_0000L | i);
+
+            // Stage A -> commit -> stage B -> rollback => A survives.
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb == word) {
+                    checkEq(HostCoreRuntime.CHAT_MESSAGE_MAGIC, frame.getInt(base), "i1482: magic");
+                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1482: ver");
+                    checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1482: rsv0");
+                    checkEq(-1, frame.getInt(base + 8L), "i1482: dim");
+                    checkEq(42, frame.getInt(base + 12L), "i1482: playerId");
+                    checkEq(msg.length, frame.getInt(base + 16L), "i1482: textLen");
+                    checkEq(0, frame.getInt(base + 20L), "i1482: rsv1");
+                    checkEq(0x7700_0000_0000_0003L, frame.getLong(base + 24L), "i1482: past 24 B untouched");
+                    check(java.util.Arrays.equals(msg, HostCoreRuntime.activeChatMessageText()), "i1482: active text");
+                    check(HostCoreRuntime.stageActiveChatMessageOverride("compA"), "i1482: stage A");
+                    check(HostCoreRuntime.commitActiveChatMessageOverride(), "i1482: commit A");
+                    check(HostCoreRuntime.stageActiveChatMessageOverride("compB"), "i1482: stage B");
+                    check(HostCoreRuntime.rollbackActiveChatMessageOverride(), "i1482: rollback B");
+                    check(rt.dispatchChatMessage(0, 1, msg) == null, "i1482: re-entry skipped");
+                }
+                return 0L;
+            };
+            var out1 = rt.dispatchChatMessage(-1, 42, msg);
+            check(out1 != null && !out1.cancelled() && "compA".equals(out1.overrideComponent()), "i1482: committed A survives rollback");
+            check(!HostCoreRuntime.hasActiveChatMessageScope(), "i1482: scope cleared");
+            for (int i = 0; i < 4; i++) checkEq(0x7700_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1482: restored " + i);
+
+            // Cancel returns cancelled=true.
+            be.onDispatchHook = (fa, hb) -> hb == word ? HostAbi.OUT_CANCEL_EVENT : 0L;
+            var out2 = rt.dispatchChatMessage(0, 42, msg);
+            check(out2 != null && out2.cancelled(), "i1482: cancelled");
+        } finally {
+            rt.shutdown();
         }
     }
 

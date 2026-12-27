@@ -1818,7 +1818,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 32u64
+pub const EXT_HOOK_COUNT: u64 = 33u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1916,6 +1916,9 @@ pub const EXT_HOOK_ID_BLOCK_RANDOM_TICK: u32 = 31u32
 /// 1-based extended hook ID for server-side cancellable `.AnimalBreed` (`on_animal_breed`).
 pub const EXT_HOOK_ID_ANIMAL_BREED: u32 = 32u32
 
+/// 1-based extended hook ID for server-side `.ChatMessage` (`on_chat_message`).
+pub const EXT_HOOK_ID_CHAT_MESSAGE: u32 = 33u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -2011,6 +2014,9 @@ pub const EXT_HOOK_BLOCK_RANDOM_TICK: u64 = 1u64 << 30u64
 
 /// Extended hook subscription bit (`31`) for server-side cancellable `.AnimalBreed` (`on_animal_breed`).
 pub const EXT_HOOK_ANIMAL_BREED: u64 = 1u64 << 31u64
+
+/// Extended hook subscription bit (`32`) for server-side `.ChatMessage` (`on_chat_message`).
+pub const EXT_HOOK_CHAT_MESSAGE: u64 = 1u64 << 32u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2250,6 +2256,17 @@ pub const ANIMAL_BREED_MAGIC: u32 = 0x3142_414Du32
 pub const ANIMAL_BREED_VERSION: u16 = 1u16
 /// Fixed little-endian byte size of one `MAB1` payload (`<= PLAYER_LIFE_BYTES`).
 pub const ANIMAL_BREED_BYTES: u64 = 40u64
+
+/// Little-endian FourCC magic (`"MCM1"`) for `.ChatMessage` mailbox payloads.
+pub const CHAT_MESSAGE_MAGIC: u32 = 0x314D_434Du32
+/// Wire format version for `MCM1` `.ChatMessage` mailbox payloads.
+pub const CHAT_MESSAGE_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MCM1` payload (`<= PLAYER_LIFE_BYTES`).
+pub const CHAT_MESSAGE_BYTES: u64 = 24u64
+/// Maximum UTF-8 byte length of the active `.ChatMessage` signed text exposed via `WorldRead.chat_message_text`.
+pub const CHAT_MESSAGE_TEXT_MAX_BYTES: u64 = 1024u64
+/// Maximum UTF-8 byte length of a JSON text component passed to `WorldWrite.chat_message_set`.
+pub const CHAT_MESSAGE_JSON_MAX_BYTES: u64 = 16_384u64
 
 /// Little-endian FourCC magic (`"MBR1"`) for `.BlockRandomTick` mailbox payloads.
 pub const BLOCK_RANDOM_TICK_MAGIC: u32 = 0x3152_424Du32

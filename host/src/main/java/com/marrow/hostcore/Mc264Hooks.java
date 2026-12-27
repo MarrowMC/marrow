@@ -2810,7 +2810,18 @@ public final class Mc264Hooks {
                 "(Z)Z",
                 SERVER_POLICY, "shouldSkipMovementCheck",
                 "(Lnet/minecraft/server/network/ServerGamePacketListenerImpl;)Z",
-                Arg.THIS)
+                Arg.THIS),
+            // Opt-in .ChatMessage: runs on the server thread (via chatMessageChain = FutureChain(server))
+            // before PlayerList.broadcastChatMessage; leaves /say and /me out and preserves detectChatRateSpam().
+            Hook.redirectInvoke(
+                "broadcastChatMessage",
+                "(Lnet/minecraft/network/chat/PlayerChatMessage;)V",
+                InvokeMatch.first(
+                    "net/minecraft/server/players/PlayerList",
+                    "broadcastChatMessage",
+                    "(Lnet/minecraft/network/chat/PlayerChatMessage;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/network/chat/ChatType$Bound;)V"),
+                PLAYER_OPS, "onBroadcastChatMessage",
+                "(Lnet/minecraft/server/players/PlayerList;Lnet/minecraft/network/chat/PlayerChatMessage;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/network/chat/ChatType$Bound;)V")
         )),
         Map.entry(CLS_CONNECTION, List.of(
             // Track Connection -> Netty Channel weakly without reflection (Connection.channel is private).

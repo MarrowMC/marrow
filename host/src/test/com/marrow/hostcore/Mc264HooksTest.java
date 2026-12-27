@@ -11478,6 +11478,12 @@ public final class Mc264HooksTest {
                         Set<String> posInv = methodInvokes(patched, "handlePlayerPositionChange", "(DDDFFZZ)V");
                         check(posInv.contains(Mc264Hooks.ENTITY_CARRIER + ".onPlayerPositionChange"),
                             "patched 26.4.1 SGPLI.handlePlayerPositionChange invokes onPlayerPositionChange: " + posInv);
+                        // #1482: SGPLI.broadcastChatMessage redirects PlayerList.broadcastChatMessage and keeps detectChatRateSpam.
+                        Set<String> bcmInv = methodInvokes(patched, "broadcastChatMessage", "(Lnet/minecraft/network/chat/PlayerChatMessage;)V");
+                        check(bcmInv.contains(Mc264Hooks.PLAYER_OPS + ".onBroadcastChatMessage")
+                                && !bcmInv.contains("net/minecraft/server/players/PlayerList.broadcastChatMessage")
+                                && bcmInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".detectChatRateSpam"),
+                            "i1482: SGPLI.broadcastChatMessage redirects to onBroadcastChatMessage: " + bcmInv);
                         Set<String> nbInv = methodInvokes(patched, "noBlocksAround", "(Lnet/minecraft/world/entity/Entity;)Z");
                         check(nbInv.contains(Mc264Hooks.ENTITY_CARRIER + ".isCarriedServer"),
                             "patched 26.4.1 SGPLI.noBlocksAround invokes isCarriedServer: " + nbInv);

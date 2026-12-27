@@ -1293,23 +1293,39 @@ priv fn push_bmod_ext_hook_fns(
     b.push_str("priv fn bmod_slot_ext_hooks(arg: u64) -> u64 {\n")
     b.push_str("    let word: u64 = arg >> 16u64\n")
     b.push_str("    let slot_off: u64 = arg & 0xFFFFu64\n")
-    b.push_str("    if word != 0u64 {\n")
-    b.push_str("        return 0u64\n")
-    b.push_str("    }\n")
-    b.push_str("    match slot_off {\n")
+    b.push_str("    if word == 0u64 {\n")
+    b.push_str("        return match slot_off {\n")
     let s: u64 = 0u64
     while s < slots.len() && s < BMOD_MAX_MOD_SLOTS {
         let midx: u64 = slots[s].to_u64()
         let em: u64 = mods[midx].ext_hooks_mask & EXT_HOOK_VALID_MASK & 0xFFFF_FFFFu64
         if em != 0u64 {
-            b.push_str("        ${s}u64 => ")
+            b.push_str("            ${s}u64 => ")
             push_hex_u64(mut b, em)
             b.push_str("u64,\n")
         }
         s += 1u64
     }
-    b.push_str("        _ => 0u64,\n")
+    b.push_str("            _ => 0u64,\n")
+    b.push_str("        }\n")
     b.push_str("    }\n")
+    b.push_str("    if word == 1u64 {\n")
+    b.push_str("        return match slot_off {\n")
+    let s1: u64 = 0u64
+    while s1 < slots.len() && s1 < BMOD_MAX_MOD_SLOTS {
+        let midx1: u64 = slots[s1].to_u64()
+        let em1: u64 = ((mods[midx1].ext_hooks_mask & EXT_HOOK_VALID_MASK) >> 32u64) & 0xFFFF_FFFFu64
+        if em1 != 0u64 {
+            b.push_str("            ${s1}u64 => ")
+            push_hex_u64(mut b, em1)
+            b.push_str("u64,\n")
+        }
+        s1 += 1u64
+    }
+    b.push_str("            _ => 0u64,\n")
+    b.push_str("        }\n")
+    b.push_str("    }\n")
+    b.push_str("    0u64\n")
     b.push_str("}\n\n")
 
     b.push_str("priv fn bmod_dispatch_ext_hook(ext_arg: u64, payload_ptr: u64) -> i64 needs { BmodC } {\n")
@@ -1737,6 +1753,15 @@ priv fn push_bmod_ext_hook_fns(
         b.push_str("        let base_ctx: marrow.VtableCallCtx = bmod_load_ctx()\n")
         b.push_str("        provide { marrow.VtableInvoker = BmodCInvoker } {\n")
         push_bmod_ext_hook_slots(mut b, mods, slots, slot_ns, 30u32)
+        b.push_str("        }\n")
+        b.push_str("        return 0i64\n")
+        b.push_str("    }\n")
+    }
+    if (union_ext_hooks & EXT_HOOK_CHAT_MESSAGE) != 0u64 {
+        b.push_str("    if ext_id == 33u64 {\n")
+        b.push_str("        let base_ctx: marrow.VtableCallCtx = bmod_load_ctx()\n")
+        b.push_str("        provide { marrow.VtableInvoker = BmodCInvoker } {\n")
+        push_bmod_ext_hook_slots(mut b, mods, slots, slot_ns, 32u32)
         b.push_str("        }\n")
         b.push_str("        return 0i64\n")
         b.push_str("    }\n")
