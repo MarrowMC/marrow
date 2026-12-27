@@ -337,7 +337,10 @@ pub fn ConfigScreenState.draft_value(state: ConfigScreenState, index: u64) -> Op
 /// Renders a centered Minecraft-native settings screen for `schema` and `store`,
 /// resolving `title`, `label`, `comment`, enum choices, and standard button
 /// labels as translation keys via `marrow.Assets.localize` (falling back to the
-/// literal text when absent).
+/// literal text when absent). Each enum choice checks
+/// `config.<mod_id>.<key>.<choice>` first (when `mod_id` and `key` are
+/// non-empty), then `<choice>` itself, then the plain `<choice>` value; the
+/// stored config value stays unchanged.
 ///
 /// Fields with `CfgScope.Server` are shown but locked while connected to a
 /// remote server (`marrow.Ui.server_address`) or when `state.lock_server_fields`
@@ -490,6 +493,17 @@ priv fn cfg_localize_self(key: str) -> str needs { marrow.Assets } {
     cfg_localize_or(key, key)
 }
 
+priv fn cfg_localize_choice(mod_id: str, key: str, choice: str) -> str needs { marrow.Assets } {
+    let scoped: str = content.CfgField.default_choice_key(mod_id, key, choice)
+    if !scoped.is_empty() {
+        let hit: str = cfg_localize_or(scoped, "")
+        if !hit.is_empty() && hit != scoped {
+            return hit
+        }
+    }
+    cfg_localize_self(choice)
+}
+
 priv fn cfg_extra_at(state: ConfigScreenState, extra_rows: [ConfigExtraRow], idx: u64) -> (str, str, str, str) {
     let ns: u64 = state.extra_rows.len()
     if idx < ns {
@@ -544,7 +558,7 @@ priv fn cfg_resolve_texts_localized(
         if schema.fields[i].kind == content.CfgKind.Enum {
             let ci: u64 = 0u64
             while ci < schema.fields[i].choices.len() {
-                choice_labels.push(cfg_localize_self(schema.fields[i].choices[ci]))
+                choice_labels.push(cfg_localize_choice(schema.mod_id, schema.fields[i].key, schema.fields[i].choices[ci]))
                 ci += 1u64
             }
         }

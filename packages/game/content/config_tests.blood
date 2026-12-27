@@ -63,8 +63,12 @@ test "cfg_field_short_constructors_builders_and_default_keys" {
     // Default translation keys
     assert CfgField.default_label_key("fast_trading", "enabled") == "config.fast_trading.enabled"
     assert CfgField.default_tooltip_key("fast_trading", "enabled") == "config.fast_trading.enabled.tooltip"
+    assert CfgField.default_choice_key("demo", "mode", "PICK_UP") == "config.demo.mode.PICK_UP"
     assert CfgField.default_label_key("", "enabled") == "enabled"
     assert CfgField.default_tooltip_key("", "enabled") == ""
+    assert CfgField.default_choice_key("", "mode", "PICK_UP") == ""
+    assert CfgField.default_choice_key("demo", "", "PICK_UP") == ""
+    assert CfgField.default_choice_key("demo", "mode", "") == ""
 
     // Empty comment stays absent from encode_bcfg (no raw translation key leaked as comment)
     let store: CfgStore = CfgStore.from_schema(sc)

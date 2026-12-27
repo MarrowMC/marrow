@@ -1069,3 +1069,100 @@ test "config_screen resolves default config.<mod_id>.<key> labels and optional t
     assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
     assert !ctest_has_glyph(s, "config.fast_trading.delay.tooltip")
 }
+
+test "config_screen resolves scoped config.<mod_id>.<key>.<choice> labels with fallback and isolation" {
+    let s: std.sync.Shared<std.sync.Mutex<marrow.SimState>> = marrow.sim_new()
+    defer marrow.sim_close(move s)
+    ctest_set_viewport(s, 427i32, 240i32)
+    ctest_set_pointer(s, -10.0f32, -10.0f32, 0u32)
+
+    // Scoped key beats bare choice key; DROP has only bare key; ECHO echoes the key; RAW has neither.
+    ctest_put_locale(s, "config.demo.mode.PICK_UP", "Pick Up")
+    ctest_put_locale(s, "PICK_UP", "Wrong Shared")
+    ctest_put_locale(s, "DROP", "Drop Item")
+    ctest_put_locale(s, "config.demo.mode.ECHO", "config.demo.mode.ECHO")
+    // Empty mod_id must never look up "config..mode.RAW".
+    ctest_put_locale(s, "config..mode.RAW", "Should Not Match")
+
+    let sc: content.CfgSchema = content.CfgSchema.for_mod("demo")
+    sc.add(content.CfgField.choice("mode", ["PICK_UP", "DROP", "ECHO", "RAW"], "PICK_UP"))
+    let store: content.CfgStore = content.CfgStore.from_schema(sc)
+    let ui_st: ConfigScreenState = ConfigScreenState.new("dm", "Demo")
+
+    // 1. Scoped translation is drawn and stored value stays "PICK_UP".
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "Pick Up")
+    assert !ctest_has_glyph(s, "PICK_UP")
+    assert !ctest_has_glyph(s, "Wrong Shared")
+    assert ui_st.draft_value(0u64) == .Some("PICK_UP")
+    assert store.get_str(sc, "mode") == .Some("PICK_UP")
+
+    // 2. Without scoped key, falls back to bare <choice> translation ("DROP" -> "Drop Item").
+    marrow.sim_advance_frame(s)
+    marrow.sim_click(s, "dm.field.mode")
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "Drop Item")
+    assert ui_st.draft_value(0u64) == .Some("DROP")
+
+    // 3. Untranslated echo (value == scoped key) falls back to plain choice ("ECHO").
+    marrow.sim_advance_frame(s)
+    marrow.sim_click(s, "dm.field.mode")
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "ECHO")
+    assert !ctest_has_glyph(s, "config.demo.mode.ECHO")
+    assert ui_st.draft_value(0u64) == .Some("ECHO")
+
+    // 4. Without either key, falls back to the plain choice ("RAW").
+    marrow.sim_advance_frame(s)
+    marrow.sim_click(s, "dm.field.mode")
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "RAW")
+    assert ui_st.draft_value(0u64) == .Some("RAW")
+
+    // 5. Wrap back to "PICK_UP" and commit on Done: stored value stays "PICK_UP", not "Pick Up".
+    marrow.sim_advance_frame(s)
+    marrow.sim_click(s, "dm.field.mode")
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "Pick Up")
+    marrow.sim_advance_frame(s)
+    marrow.sim_click(s, "dm.done")
+    assert ctest_step(s, mut ui_st, sc, mut store) == ConfigScreenAction.Saved
+    assert store.get_str(sc, "mode") == .Some("PICK_UP")
+
+    // 6. Empty mod_id skips scoped lookup and falls back to plain value.
+    let sc_plain: content.CfgSchema = content.CfgSchema.new()
+    sc_plain.add(content.CfgField.choice("mode", ["RAW"], "RAW"))
+    let st_plain: content.CfgStore = content.CfgStore.from_schema(sc_plain)
+    let ui_plain: ConfigScreenState = ConfigScreenState.new("pl", "Plain")
+    marrow.sim_advance_frame(s)
+    assert ctest_step(s, mut ui_plain, sc_plain, mut st_plain) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "RAW")
+    assert !ctest_has_glyph(s, "Should Not Match")
+
+    // 7. Two mods sharing the choice "ALWAYS" get distinct labels without colliding.
+    ctest_put_locale(s, "ALWAYS", "Shared Always")
+    ctest_put_locale(s, "config.alpha.when.ALWAYS", "Every Tick")
+    ctest_put_locale(s, "config.beta.when.ALWAYS", "On Every Join")
+
+    let sc_a: content.CfgSchema = content.CfgSchema.for_mod("alpha")
+    sc_a.add(content.CfgField.choice("when", ["ALWAYS", "NEVER"], "ALWAYS"))
+    let st_a: content.CfgStore = content.CfgStore.from_schema(sc_a)
+    let ui_a: ConfigScreenState = ConfigScreenState.new("al", "Alpha")
+    marrow.sim_advance_frame(s)
+    assert ctest_step(s, mut ui_a, sc_a, mut st_a) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "Every Tick")
+    assert !ctest_has_glyph(s, "On Every Join")
+    assert !ctest_has_glyph(s, "Shared Always")
+    assert st_a.get_str(sc_a, "when") == .Some("ALWAYS")
+
+    let sc_b: content.CfgSchema = content.CfgSchema.for_mod("beta")
+    sc_b.add(content.CfgField.choice("when", ["ALWAYS", "NEVER"], "ALWAYS"))
+    let st_b: content.CfgStore = content.CfgStore.from_schema(sc_b)
+    let ui_b: ConfigScreenState = ConfigScreenState.new("be", "Beta")
+    marrow.sim_advance_frame(s)
+    assert ctest_step(s, mut ui_b, sc_b, mut st_b) == ConfigScreenAction.None
+    assert ctest_has_glyph(s, "On Every Join")
+    assert !ctest_has_glyph(s, "Every Tick")
+    assert !ctest_has_glyph(s, "Shared Always")
+    assert st_b.get_str(sc_b, "when") == .Some("ALWAYS")
+}

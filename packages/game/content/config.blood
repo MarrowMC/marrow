@@ -372,6 +372,16 @@ pub fn CfgField.default_tooltip_key(mod_id: str, key: str) -> str {
     }
 }
 
+/// Returns the default enum-choice translation key `config.<mod_id>.<key>.<choice>`, or `""` when
+/// `mod_id`, `key`, or `choice` is empty.
+pub fn CfgField.default_choice_key(mod_id: str, key: str, choice: str) -> str {
+    if mod_id.is_empty() || key.is_empty() || choice.is_empty() {
+        ""
+    } else {
+        "config.${mod_id}.${key}.${choice}"
+    }
+}
+
 // ---------------------------------------------------------------------------
 // CfgSchema & CfgStore API
 // ---------------------------------------------------------------------------
