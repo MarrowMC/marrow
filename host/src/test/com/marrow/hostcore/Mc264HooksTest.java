@@ -13378,6 +13378,53 @@ public final class Mc264HooksTest {
                             "dedicated server skips patching 26.4.1 Gui");
                     } else if (Mc264Hooks.CLS_HUD.equals(internal)) {
                         verifyPatchedRealHud(raw, patched);
+                        var hudModel = ClassFile.of().parse(patched);
+                        check(hudModel.interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.HUD_TITLE_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 Hud implements HudTitleAccess");
+                        String[][] hudTitleGetters = {
+                            { "marrow$getTitle", "()Lnet/minecraft/network/chat/Component;", "title", "Lnet/minecraft/network/chat/Component;" },
+                            { "marrow$getTitleTime", "()I", "titleTime", "I" },
+                            { "marrow$getTitleFadeInTime", "()I", "titleFadeInTime", "I" },
+                            { "marrow$getTitleStayTime", "()I", "titleStayTime", "I" },
+                            { "marrow$getTitleFadeOutTime", "()I", "titleFadeOutTime", "I" },
+                        };
+                        for (String[] g : hudTitleGetters) {
+                            check(hudModel.methods().stream().anyMatch(mm ->
+                                    g[0].equals(mm.methodName().stringValue())
+                                        && g[1].equals(mm.methodType().stringValue())
+                                        && mm.code().isPresent()
+                                        && mm.code().get().elementStream().anyMatch(ce ->
+                                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                                && g[2].equals(fi.name().stringValue())
+                                                && g[3].equals(fi.type().stringValue()))
+                                        && mm.code().get().elementStream().noneMatch(ce ->
+                                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                                && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD)),
+                                "patched 26.4.1 Hud exposes read-only " + g[0] + g[1]);
+                        }
+                        check(ClassFileHooker.implementFieldAccessors(
+                                patched,
+                                Mc264Hooks.HUD_TITLE_ACCESS,
+                                List.of(
+                                    new ClassFileHooker.FieldAccessor("title", "Lnet/minecraft/network/chat/Component;", "marrow$getTitle", null),
+                                    new ClassFileHooker.FieldAccessor("titleTime", "I", "marrow$getTitleTime", null),
+                                    new ClassFileHooker.FieldAccessor("titleFadeInTime", "I", "marrow$getTitleFadeInTime", null),
+                                    new ClassFileHooker.FieldAccessor("titleStayTime", "I", "marrow$getTitleStayTime", null),
+                                    new ClassFileHooker.FieldAccessor("titleFadeOutTime", "I", "marrow$getTitleFadeOutTime", null)
+                                ),
+                                resolver) == null,
+                            "HudTitleAccess accessor injection is idempotent");
+                        Set<String> hudBaseline = new java.util.HashSet<>();
+                        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                            hudBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+                        }
+                        List<VerifyError> hudErrs = ClassFileHooker.verify(patched, resolver).stream()
+                            .filter(e -> !hudBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                            .toList();
+                        check(hudErrs.isEmpty(),
+                            "patched 26.4.1 Hud introduces no ClassFile.verify errors: " + hudErrs);
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 Hud");
                     } else if (Mc264Hooks.CLS_GUI_RENDER_STATE.equals(internal)) {

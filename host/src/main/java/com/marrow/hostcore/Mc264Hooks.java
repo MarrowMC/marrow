@@ -143,6 +143,7 @@ public final class Mc264Hooks {
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
     public static final String MERCHANT_SCREEN_ACCESS = "com/marrow/mc264/MerchantScreenAccess";
     public static final String CHAT_SCREEN_ACCESS = "com/marrow/mc264/ChatScreenAccess";
+    public static final String HUD_TITLE_ACCESS = "com/marrow/mc264/HudTitleAccess";
     public static final String ENTITY_INSPECT = "com/marrow/mc264/Mc264EntityInspect";
     public static final String CRAFT_BLOCK_OPS = "com/marrow/mc264/Mc264CraftBlockOps";
 
@@ -5221,6 +5222,28 @@ public final class Mc264Hooks {
                 ANVIL_SCREEN_ACCESS,
                 List.of(new ClassFileHooker.FieldAccessor(
                     "name", "Lnet/minecraft/client/gui/components/EditBox;", "marrow$getNameBox", null)),
+                List.of(),
+                resolver
+            );
+            return next != null ? next : patched;
+        }
+        if (!dedicatedServer && CLS_HUD.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = ClassFileHooker.implementFieldAccessors(
+                base,
+                HUD_TITLE_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor(
+                        "title", "Lnet/minecraft/network/chat/Component;", "marrow$getTitle", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "titleTime", "I", "marrow$getTitleTime", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "titleFadeInTime", "I", "marrow$getTitleFadeInTime", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "titleStayTime", "I", "marrow$getTitleStayTime", null),
+                    new ClassFileHooker.FieldAccessor(
+                        "titleFadeOutTime", "I", "marrow$getTitleFadeOutTime", null)
+                ),
                 List.of(),
                 resolver
             );

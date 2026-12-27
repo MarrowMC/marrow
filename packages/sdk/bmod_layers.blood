@@ -4190,6 +4190,17 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         decode_delta_tracker_info(out[1u64..17u64])
     }
+    fn title_state() -> Option<TitleState> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+            return .None
+        }
+        let out: [u8; 17] = [0u8; 17]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_UI, OP_UI_TITLE_STATE, "", mut out)
+        if rc != 17i32 || out[0u64] != 1u8 {
+            return .None
+        }
+        decode_title_state(out[1u64..17u64])
+    }
     fn set_hud_suppress(mask: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return false

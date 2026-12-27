@@ -295,7 +295,8 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
                  HostQueryCodec.OP_CLIENT_OPTION,
                  HostQueryCodec.OP_PLAYER_SKIN,
                  HostQueryCodec.OP_HIDE_SIDEBAR_CHARS,
-                 HostQueryCodec.OP_DELTA_TRACKER -> {
+                 HostQueryCodec.OP_DELTA_TRACKER,
+                 HostQueryCodec.OP_TITLE_STATE -> {
                 HostQueryCodec.Handler h = this.clientTextHandler;
                 yield h != null ? h.handle(op, in, out) : HostQueryCodec.ERR_NOT_FOUND;
             }

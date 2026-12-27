@@ -276,6 +276,39 @@ public final class ClientTextTest {
         check(ctCalls.contains("com/marrow/mc264/Mc264HudPhases.readDeltaTracker"),
             "Mc264ClientText routes OP_DELTA_TRACKER to Mc264HudPhases.readDeltaTracker");
 
+        // Ui.title_state bytecode audit: read-only HudTitleAccess getters only, zero reflection/OpenGL,
+        // and never consults shouldSuppressTitles / activeSuppressMask so suppressed titles stay readable.
+        Set<String> titleCalls = new HashSet<>();
+        for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(dir.resolve("Mc264HudPhases.class"))).methods()) {
+            if ("readTitleState".equals(method.methodName().stringValue()) && method.code().isPresent()) {
+                for (CodeElement element : method.code().get()) {
+                    if (element instanceof InvokeInstruction call) {
+                        titleCalls.add(call.owner().asInternalName() + "." + call.name().stringValue());
+                    }
+                }
+            }
+        }
+        for (String reqCall : List.of(
+            "com/marrow/mc264/HudTitleAccess.marrow$getTitle",
+            "com/marrow/mc264/HudTitleAccess.marrow$getTitleTime",
+            "com/marrow/mc264/HudTitleAccess.marrow$getTitleFadeInTime",
+            "com/marrow/mc264/HudTitleAccess.marrow$getTitleStayTime",
+            "com/marrow/mc264/HudTitleAccess.marrow$getTitleFadeOutTime"
+        )) {
+            check(titleCalls.contains(reqCall), "Mc264HudPhases.readTitleState calls " + reqCall);
+        }
+        for (String call : titleCalls) {
+            check(!call.startsWith("java/lang/reflect/")
+                && !call.startsWith("java/lang/invoke/MethodHandle")
+                && !call.startsWith("java/lang/Class.")
+                && !call.startsWith("org/lwjgl/opengl/")
+                && !call.endsWith(".shouldSuppressTitles")
+                && !call.endsWith(".activeSuppressMask"),
+                "Mc264HudPhases.readTitleState is pure read-only and ignores suppress mask: " + call);
+        }
+        check(ctCalls.contains("com/marrow/mc264/Mc264HudPhases.readTitleState"),
+            "Mc264ClientText routes OP_TITLE_STATE to Mc264HudPhases.readTitleState");
+
         // Mc264TooltipBridge.resolve must guard against active native dispatch so upcalls never poison nameCache.
         Path tbClass = dir.resolve("Mc264TooltipBridge.class");
         boolean resolveGuardsDispatch = false;
@@ -537,6 +570,9 @@ public final class ClientTextTest {
         check(HostQueryCodec.OP_DELTA_TRACKER == 50, "OP_DELTA_TRACKER == 50");
         check(HostQueryCodec.DELTA_TRACKER_REQ_BYTES == 0, "DELTA_TRACKER_REQ_BYTES == 0");
         check(HostQueryCodec.DELTA_TRACKER_REPLY_BYTES == 16, "DELTA_TRACKER_REPLY_BYTES == 16");
+        check(HostQueryCodec.OP_TITLE_STATE == 54, "OP_TITLE_STATE == 54");
+        check(HostQueryCodec.TITLE_STATE_REQ_BYTES == 0, "TITLE_STATE_REQ_BYTES == 0");
+        check(HostQueryCodec.TITLE_STATE_REPLY_BYTES == 16, "TITLE_STATE_REPLY_BYTES == 16");
         check(HostQueryCodec.HIDE_SIDEBAR_CHARS_REQ_BYTES == 12, "HIDE_SIDEBAR_CHARS_REQ_BYTES == 12");
         check(HostQueryCodec.PLAYER_SKIN_REQ_BYTES == 16, "PLAYER_SKIN_REQ_BYTES == 16");
         check(HostQueryCodec.PLAYER_SKIN_REPLY_BYTES == 16_385, "PLAYER_SKIN_REPLY_BYTES == 16385");

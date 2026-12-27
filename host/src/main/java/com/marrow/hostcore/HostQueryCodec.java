@@ -149,6 +149,13 @@ public final class HostQueryCodec {
     public static final int OP_ENTITY_TYPE_IS_LIVING = 52;
     /** Client: hide one registered item data component's vanilla tooltip lines during {@code HOOK_ITEM_TOOLTIP} (8-byte u64 LE req, 1-byte bool resp). */
     public static final int OP_TOOLTIP_HIDE_COMPONENT = 53;
+    /** Client: read the active vanilla {@code Hud} title timing (0-byte req, 16-byte 4x u32 LE resp or {@link #ERR_NOT_FOUND}). */
+    public static final int OP_TITLE_STATE = 54;
+
+    /** Request byte size for {@link #OP_TITLE_STATE} (empty). */
+    public static final int TITLE_STATE_REQ_BYTES = 0;
+    /** Reply byte size for {@link #OP_TITLE_STATE}: 4 little-endian {@code u32} values ({@code ticks_left, fade_in, stay, fade_out}). */
+    public static final int TITLE_STATE_REPLY_BYTES = 16;
 
     /** Request byte size for {@link #OP_TOOLTIP_HIDE_COMPONENT}: one little-endian {@code u64} {@code component_hash}. */
     public static final int TOOLTIP_HIDE_COMPONENT_REQ_BYTES = 8;

@@ -451,6 +451,38 @@ public final class Mc264HudPhases {
         return true;
     }
 
+    /**
+     * Reads the active vanilla {@link Hud} title timing into {@code out} as 4 little-endian
+     * {@code u32} values ({@code ticks_left, fade_in, stay, fade_out}). Returns {@code false} when
+     * {@code out} is null/short, {@code hud} is null or does not implement {@link HudTitleAccess},
+     * {@code title == null}, or {@code titleTime <= 0}. Negative fade/stay durations are clamped
+     * to {@code 0}. Intentionally ignores {@link HudPhaseCodec#SUPPRESS_TITLES} so mods suppressing
+     * vanilla titles to draw their own can still read the active timing.
+     */
+    static boolean readTitleState(Object hud, byte[] out) {
+        if (out == null || out.length < com.marrow.hostcore.HostQueryCodec.TITLE_STATE_REPLY_BYTES) {
+            return false;
+        }
+        if (!(hud instanceof HudTitleAccess access)) {
+            return false;
+        }
+        if (access.marrow$getTitle() == null) {
+            return false;
+        }
+        int ticksLeft = access.marrow$getTitleTime();
+        if (ticksLeft <= 0) {
+            return false;
+        }
+        int fadeIn = Math.max(0, access.marrow$getTitleFadeInTime());
+        int stay = Math.max(0, access.marrow$getTitleStayTime());
+        int fadeOut = Math.max(0, access.marrow$getTitleFadeOutTime());
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, ticksLeft);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 4, fadeIn);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 8, stay);
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 12, fadeOut);
+        return true;
+    }
+
     private static void captureDeltaTrackerLocked(net.minecraft.client.DeltaTracker tracker) {
         if (tracker == null) {
             clearDeltaFieldsLocked();

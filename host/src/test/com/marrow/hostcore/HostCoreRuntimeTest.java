@@ -17463,6 +17463,9 @@ public final class HostCoreRuntimeTest {
         checkEq(8, HostQueryCodec.TOOLTIP_HIDE_COMPONENT_REQ_BYTES, "i1248: req == 8");
         checkEq(1, HostQueryCodec.TOOLTIP_HIDE_COMPONENT_REPLY_BYTES, "i1248: reply == 1");
         checkEq(64, HostQueryCodec.TOOLTIP_HIDDEN_COMPONENTS_MAX, "i1248: max == 64");
+        checkEq(54, HostQueryCodec.OP_TITLE_STATE, "i1280: HostQueryCodec.OP_TITLE_STATE == 54");
+        checkEq(0, HostQueryCodec.TITLE_STATE_REQ_BYTES, "i1280: req == 0");
+        checkEq(16, HostQueryCodec.TITLE_STATE_REPLY_BYTES, "i1280: reply == 16");
         checkEq(11, ScreenMetaCodec.ACT_CLIENT_SESSION, "i1185: ScreenMetaCodec.ACT_CLIENT_SESSION == 11");
         checkEq(45, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE, "i1171: SYNC_OP_COPPER_GOLEM_WEATHER_STATE == 45");
         checkEq(46, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_IS_WAXED, "i1171: SYNC_OP_COPPER_GOLEM_IS_WAXED == 46");
@@ -18043,7 +18046,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-756.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x74D64DDBA19B83FCL, 0L, 5141, "0.3.12"),
             HostAbi.MC_26_4_1, true).ok(), "i1069: prior 756-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 143, "i1069: at least 143 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-804.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x2BFEB1B66A5DF993L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1280: prior 804-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 180, "i1280: at least 180 compatible ABI v4 hashes");
         checkEq(428, ClientVfxCodec.SYNC_OP_SET_SKY_OVERRIDE, "i1069: SYNC_OP_SET_SKY_OVERRIDE == 428");
         check(ClientVfxCodec.isClientSyncOp(428) && !ClientVfxCodec.isCommonSyncOp(428), "i1069: client-only 428");
         check(!ClientVfxCodec.isClientSyncOp(429), "i1069: 429 unassigned");

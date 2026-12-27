@@ -240,6 +240,7 @@ public final class Mc264TooltipBridgeTest {
             checkEq(0, Mc264ClientText.encodeRuns(List.of()).totalBytes(), "empty lines -> 0");
             runHiddenMessageChecks();
             runDeltaTrackerChecks(ct);
+            runTitleStateChecks(ct);
             runHideSidebarCharsChecks();
             runScoreboardChecks(ct);
             runClientOptionChecks(ct);
@@ -436,6 +437,56 @@ public final class Mc264TooltipBridgeTest {
             check(Mc264HudPhases.readDeltaTracker(out), "delta: ZERO present");
             Mc264HudPhases.endDeltaTrackerFrame();
             check(!Mc264HudPhases.readDeltaTracker(out), "delta: cleared after standalone exit");
+        }
+
+        private static void runTitleStateChecks(Mc264ClientText ct) {
+            int op = HostQueryCodec.OP_TITLE_STATE;
+            checkEq(54, op, "title: OP_TITLE_STATE == 54");
+            checkEq(0, HostQueryCodec.TITLE_STATE_REQ_BYTES, "title: req == 0");
+            checkEq(16, HostQueryCodec.TITLE_STATE_REPLY_BYTES, "title: reply == 16");
+            byte[] empty = new byte[0];
+            byte[] out = new byte[HostQueryCodec.TITLE_STATE_REPLY_BYTES];
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, null, out), "title: reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, empty, null), "title: reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, new byte[1], out), "title: reject non-empty in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, empty, new byte[15]), "title: reject short out");
+
+            check(!Mc264HudPhases.readTitleState(null, out), "title: null hud");
+            check(!Mc264HudPhases.readTitleState(new Object(), out), "title: unpatched hud");
+            HudTitleAccess nullTitle = new HudTitleAccess() {
+                @Override public Component marrow$getTitle() { return null; }
+                @Override public int marrow$getTitleTime() { return 50; }
+                @Override public int marrow$getTitleFadeInTime() { return 10; }
+                @Override public int marrow$getTitleStayTime() { return 70; }
+                @Override public int marrow$getTitleFadeOutTime() { return 20; }
+            };
+            check(!Mc264HudPhases.readTitleState(nullTitle, null), "title: null out");
+            check(!Mc264HudPhases.readTitleState(nullTitle, new byte[15]), "title: 15B out");
+            check(!Mc264HudPhases.readTitleState(nullTitle, out), "title: null title -> false");
+
+            // Bytecode audit: Mc264ItemComponents.handle switches on OP_TITLE_STATE (54).
+            try (java.io.InputStream is = Mc264TooltipBridgeTest.class.getResourceAsStream("Mc264ItemComponents.class")) {
+                check(is != null, "title: readable Mc264ItemComponents.class");
+                var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+                boolean hasCase54 = false;
+                for (var mm : cm.methods()) {
+                    if (!"handle".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+                    for (var ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.TableSwitchInstruction ts) {
+                            for (var c : ts.cases()) {
+                                if (c.caseValue() == op) hasCase54 = true;
+                            }
+                        } else if (ce instanceof java.lang.classfile.instruction.LookupSwitchInstruction ls) {
+                            for (var c : ls.cases()) {
+                                if (c.caseValue() == op) hasCase54 = true;
+                            }
+                        }
+                    }
+                }
+                check(hasCase54, "title: Mc264ItemComponents.handle switches on OP_TITLE_STATE (54)");
+            } catch (java.io.IOException ioe) {
+                throw new AssertionError("title: failed reading Mc264ItemComponents.class", ioe);
+            }
         }
 
         private static void runHideSidebarCharsChecks() {
@@ -921,6 +972,181 @@ public final class Mc264TooltipBridgeTest {
             return new String(name, StandardCharsets.UTF_8) + "=" + value;
         }
 
+        private static final class SingleClassLoader extends ClassLoader {
+            SingleClassLoader(ClassLoader parent) {
+                super(parent);
+            }
+
+            Class<?> define(String binaryName, byte[] bytes) {
+                return defineClass(binaryName, bytes, 0, bytes.length);
+            }
+        }
+
+        private static void assertTitleState(Object hud, int ticksLeft, int fadeIn, int stay, int fadeOut, String msg) {
+            byte[] out = new byte[HostQueryCodec.TITLE_STATE_REPLY_BYTES];
+            check(Mc264HudPhases.readTitleState(hud, out), msg + " (present)");
+            ByteBuffer bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN);
+            checkEq(ticksLeft, bb.getInt(0), msg + " ticks_left");
+            checkEq(fadeIn, bb.getInt(4), msg + " fade_in");
+            checkEq(stay, bb.getInt(8), msg + " stay");
+            checkEq(fadeOut, bb.getInt(12), msg + " fade_out");
+        }
+
+        private static void runTitleStateBootstrapChecks() throws Exception {
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method alloc = uc.getMethod("allocateInstance", Class.class);
+
+            // Patch real 26.4.1 Hud.class and verify with full-runtime ClassHierarchyResolver.
+            ClassLoader baseCl = net.minecraft.client.gui.Hud.class.getClassLoader();
+            byte[] raw;
+            try (java.io.InputStream in = baseCl.getResourceAsStream(
+                com.marrow.hostcore.Mc264Hooks.CLS_HUD + ".class")) {
+                check(in != null, "title: Hud.class resource present");
+                raw = in.readAllBytes();
+            }
+            var resolver = com.marrow.hostcore.ClassFileHooker.resolverFor(baseCl);
+            byte[] patched = com.marrow.hostcore.Mc264Hooks.patchClass(
+                com.marrow.hostcore.Mc264Hooks.CLS_HUD, raw, false, resolver);
+            check(patched != null, "title: Mc264Hooks patches real 26.4.1 Hud");
+            List<VerifyError> vErrs = com.marrow.hostcore.ClassFileHooker.verify(patched, resolver);
+            check(vErrs.isEmpty(), "title: patched 26.4.1 Hud passes ClassFile.verify: " + vErrs);
+
+            Class<?> patchedHudCls = new SingleClassLoader(baseCl)
+                .define("net.minecraft.client.gui.Hud", patched);
+            Object hud = alloc.invoke(unsafe, patchedHudCls);
+            check(hud instanceof HudTitleAccess, "title: patched Hud implements HudTitleAccess");
+
+            java.lang.reflect.Method mReset = patchedHudCls.getMethod("resetTitleTimes");
+            java.lang.reflect.Method mSetTimes = patchedHudCls.getMethod("setTimes", int.class, int.class, int.class);
+            java.lang.reflect.Method mSetTitle = patchedHudCls.getMethod("setTitle", Component.class);
+            java.lang.reflect.Method mSetSub = patchedHudCls.getMethod("setSubtitle", Component.class);
+            java.lang.reflect.Method mClear = patchedHudCls.getMethod("clearTitles");
+            byte[] out = new byte[HostQueryCodec.TITLE_STATE_REPLY_BYTES];
+
+            // Initial and subtitle-only: no active title.
+            mReset.invoke(hud);
+            check(!Mc264HudPhases.readTitleState(hud, out), "title: initial absent");
+            mSetSub.invoke(hud, Component.literal("Sub only"));
+            check(!Mc264HudPhases.readTitleState(hud, out), "title: subtitle-only absent");
+
+            // Default times (10, 70, 20) -> 100 ticks left.
+            mSetTitle.invoke(hud, Component.literal("Plains"));
+            assertTitleState(hud, 100, 10, 70, 20, "title: default setTitle");
+
+            // /title times updates durations and resets active titleTime; negative args keep prior values.
+            mSetTimes.invoke(hud, 5, 200, 15);
+            assertTitleState(hud, 220, 5, 200, 15, "title: custom setTimes");
+            mSetTimes.invoke(hud, -1, 40, -1);
+            assertTitleState(hud, 60, 5, 40, 15, "title: negative setTimes keeps prior");
+
+            // resetTitleTimes() while active keeps remaining titleTime (60) and resets 10/70/20.
+            mReset.invoke(hud);
+            assertTitleState(hud, 60, 10, 70, 20, "title: resetTitleTimes mid-title");
+
+            // Negative fade/stay fields (if ever present) clamp to 0; titleTime <= 0 returns false.
+            java.lang.reflect.Field fTime = patchedHudCls.getDeclaredField("titleTime");
+            java.lang.reflect.Field fIn = patchedHudCls.getDeclaredField("titleFadeInTime");
+            java.lang.reflect.Field fStay = patchedHudCls.getDeclaredField("titleStayTime");
+            java.lang.reflect.Field fOut = patchedHudCls.getDeclaredField("titleFadeOutTime");
+            fTime.setAccessible(true);
+            fIn.setAccessible(true);
+            fStay.setAccessible(true);
+            fOut.setAccessible(true);
+            fIn.setInt(hud, -5);
+            fStay.setInt(hud, -1);
+            fOut.setInt(hud, Integer.MIN_VALUE);
+            fTime.setInt(hud, Integer.MAX_VALUE);
+            assertTitleState(hud, Integer.MAX_VALUE, 0, 0, 0, "title: negative fades clamped, max ticks_left");
+            fTime.setInt(hud, 0);
+            check(!Mc264HudPhases.readTitleState(hud, out), "title: titleTime == 0 absent");
+            fTime.setInt(hud, -10);
+            check(!Mc264HudPhases.readTitleState(hud, out), "title: titleTime < 0 absent");
+
+            // /title clear clears title and titleTime.
+            mReset.invoke(hud);
+            mSetTitle.invoke(hud, Component.literal("Desert"));
+            assertTitleState(hud, 100, 10, 70, 20, "title: before clearTitles");
+            mClear.invoke(hud);
+            check(!Mc264HudPhases.readTitleState(hud, out), "title: after clearTitles absent");
+
+            // Zero-sum and int-overflow times produce titleTime <= 0 -> absent.
+            mSetTimes.invoke(hud, 0, 0, 0);
+            mSetTitle.invoke(hud, Component.literal("Instant"));
+            check(!Mc264HudPhases.readTitleState(hud, out), "title: 0/0/0 absent");
+            mSetTimes.invoke(hud, Integer.MAX_VALUE, 10, 10);
+            mSetTitle.invoke(hud, Component.literal("Overflow"));
+            check(!Mc264HudPhases.readTitleState(hud, out), "title: overflow titleTime absent");
+
+            // HUD_SUPPRESS_TITLES does not hide readTitleState (extractTitle is vetoed, fields remain readable).
+            mReset.invoke(hud);
+            mSetTitle.invoke(hud, Component.literal("Suppressed"));
+            com.marrow.hostcore.HostCoreRuntime stubRt =
+                (com.marrow.hostcore.HostCoreRuntime) alloc.invoke(unsafe, com.marrow.hostcore.HostCoreRuntime.class);
+            java.lang.reflect.Field fCaps = com.marrow.hostcore.HostCoreRuntime.class.getDeclaredField("activeCapsMask");
+            fCaps.setAccessible(true);
+            fCaps.setLong(stubRt, com.marrow.hostcore.HostAbi.CAP_HUD);
+            Class<?> ohrCls = Class.forName("com.marrow.hostcore.OffHeapRegion");
+            Object stubOhr = java.lang.reflect.Proxy.newProxyInstance(
+                ohrCls.getClassLoader(),
+                new Class<?>[] { ohrCls },
+                (proxy, method, mArgs) -> {
+                    if ("getInt".equals(method.getName()) && mArgs != null && mArgs.length == 1) {
+                        long off = ((Number) mArgs[0]).longValue();
+                        if (off == com.marrow.hostcore.HudPhaseCodec.MHC1_OFF) {
+                            return Integer.valueOf(com.marrow.hostcore.HudPhaseCodec.MHC1_MAGIC);
+                        }
+                        if (off == com.marrow.hostcore.HudPhaseCodec.MHC1_SUPPRESS_OFF) {
+                            return Integer.valueOf(com.marrow.hostcore.HudPhaseCodec.SUPPRESS_TITLES);
+                        }
+                    }
+                    return Integer.valueOf(0);
+                });
+            Class<?> rrCls = Class.forName("com.marrow.hostcore.HostCoreRuntime$RetainedRegion");
+            Object stubRr = alloc.invoke(unsafe, rrCls);
+            java.lang.reflect.Field fRrReg = rrCls.getDeclaredField("region");
+            fRrReg.setAccessible(true);
+            fRrReg.set(stubRr, stubOhr);
+            java.lang.reflect.Field fHudReg = com.marrow.hostcore.HostCoreRuntime.class.getDeclaredField("hudStateRegion");
+            fHudReg.setAccessible(true);
+            fHudReg.set(stubRt, stubRr);
+            Mc264Adapter stubAd = (Mc264Adapter) alloc.invoke(unsafe, Mc264Adapter.class);
+            java.lang.reflect.Field fRt = Mc264Adapter.class.getDeclaredField("runtime");
+            java.lang.reflect.Field fActive = Mc264Adapter.class.getDeclaredField("active");
+            fRt.setAccessible(true);
+            fActive.setAccessible(true);
+            fRt.set(stubAd, stubRt);
+            Object prevActive = fActive.get(null);
+            try {
+                fActive.set(null, stubAd);
+                check(Mc264HudPhases.shouldSuppressTitles(), "title: shouldSuppressTitles active");
+                assertTitleState(hud, 100, 10, 70, 20, "title: readable while HUD_SUPPRESS_TITLES active");
+            } finally {
+                fActive.set(null, prevActive);
+            }
+
+            // Uninstalled (non-active) adapter fails closed to ERR_NOT_FOUND.
+            Mc264ClientText uninstalledCt = new Mc264ClientText(stubAd, null);
+            checkEq(HostQueryCodec.ERR_NOT_FOUND,
+                uninstalledCt.handle(HostQueryCodec.OP_TITLE_STATE, new byte[0], out),
+                "title: uninstalled adapter -> ERR_NOT_FOUND");
+
+            // Unpatched Hud fails closed.
+            Object unpatchedHud = alloc.invoke(unsafe, net.minecraft.client.gui.Hud.class);
+            if (!(unpatchedHud instanceof HudTitleAccess)) {
+                check(!Mc264HudPhases.readTitleState(unpatchedHud, out), "title: unpatched Hud absent");
+            }
+
+            // Null Minecraft instance -> ERR_NOT_FOUND.
+            if (net.minecraft.client.Minecraft.getInstance() == null) {
+                checkEq(HostQueryCodec.ERR_NOT_FOUND,
+                    new Mc264ClientText(null, null).handle(HostQueryCodec.OP_TITLE_STATE, new byte[0], out),
+                    "title: null Minecraft -> ERR_NOT_FOUND");
+            }
+        }
+
         static int runAll() throws Exception {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
@@ -932,6 +1158,7 @@ public final class Mc264TooltipBridgeTest {
             }
 
             runScoreboardBoardChecks();
+            runTitleStateBootstrapChecks();
             // Issue #1186: verify authlib & SkinManager descriptors referenced by Mc264Hooks.patchLocalSkinAccess.
             ClassLoader cl = Mc264TooltipBridgeTest.class.getClassLoader();
             Class<?> prCls = Class.forName("com.mojang.authlib.services.ProfileResult", false, cl);

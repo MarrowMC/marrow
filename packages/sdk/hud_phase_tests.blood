@@ -675,3 +675,75 @@ test "crosshair_offset_codec_and_sim_host" {
     }
     assert sim_crosshair_offset(s) == (0.0f32, 0.0f32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ts_codec_roundtrip_zero_alloc(state: TitleState) -> Option<TitleState> {
+    let buf: [u8; 16] = [0u8; 16]
+    if !encode_title_state(mut buf, state) {
+        return .None
+    }
+    decode_title_state(buf)
+}
+
+test "issue_1280_title_state_codec_and_sim_host" {
+    assert TITLE_STATE_WIRE_BYTES == 16u64
+    let def_ts: TitleState = TitleState { ticks_left: 100u32, fade_in: 10u32, stay: 70u32, fade_out: 20u32 }
+    let zero_fades: TitleState = TitleState { ticks_left: 1u32, fade_in: 0u32, stay: 0u32, fade_out: 0u32 }
+    let max_ts: TitleState = TitleState {
+        ticks_left: 0x7FFF_FFFFu32, fade_in: 0x7FFF_FFFFu32, stay: 0x7FFF_FFFFu32, fade_out: 0x7FFF_FFFFu32,
+    }
+    // resetTitleTimes() while a longer title is active leaves ticks_left > fade_in + stay + fade_out.
+    let reset_mid: TitleState = TitleState { ticks_left: 250u32, fade_in: 10u32, stay: 70u32, fade_out: 20u32 }
+    assert ts_codec_roundtrip_zero_alloc(def_ts) == .Some(def_ts)
+    assert ts_codec_roundtrip_zero_alloc(zero_fades) == .Some(zero_fades)
+    assert ts_codec_roundtrip_zero_alloc(max_ts) == .Some(max_ts)
+    assert ts_codec_roundtrip_zero_alloc(reset_mid) == .Some(reset_mid)
+
+    let short: [u8; 15] = [1u8; 15]
+    assert !encode_title_state(mut short, def_ts)
+    assert decode_title_state(short) is .None
+
+    let hi: u32 = 0x8000_0000u32
+    assert ts_codec_roundtrip_zero_alloc(TitleState { ticks_left: 0u32, fade_in: 10u32, stay: 70u32, fade_out: 20u32 }) is .None
+    assert ts_codec_roundtrip_zero_alloc(TitleState { ticks_left: hi, fade_in: 10u32, stay: 70u32, fade_out: 20u32 }) is .None
+    assert ts_codec_roundtrip_zero_alloc(TitleState { ticks_left: 10u32, fade_in: hi, stay: 70u32, fade_out: 20u32 }) is .None
+    assert ts_codec_roundtrip_zero_alloc(TitleState { ticks_left: 10u32, fade_in: 10u32, stay: hi, fade_out: 20u32 }) is .None
+    assert ts_codec_roundtrip_zero_alloc(TitleState { ticks_left: 10u32, fade_in: 10u32, stay: 70u32, fade_out: hi }) is .None
+
+    let raw_bad: [u8; 16] = [0u8; 16]
+    assert decode_title_state(raw_bad) is .None
+    wire.put_u32_le(mut raw_bad, 0u64, 5u32)
+    wire.put_u32_le(mut raw_bad, 12u64, hi)
+    assert decode_title_state(raw_bad) is .None
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Ui.title_state() is .None
+        sim_set_title_state(s, def_ts)
+        assert Ui.title_state() == .Some(def_ts)
+        // HUD_SUPPRESS_TITLES must not hide Ui.title_state().
+        assert Ui.set_hud_suppress(HUD_SUPPRESS_TITLES)
+        assert Ui.title_state() == .Some(def_ts)
+        // Invalid ticks_left == 0 or >= 0x8000_0000 stores .None.
+        sim_set_title_state(s, TitleState { ticks_left: 0u32, fade_in: 10u32, stay: 70u32, fade_out: 20u32 })
+        assert Ui.title_state() is .None
+        sim_set_title_state(s, reset_mid)
+        assert Ui.title_state() == .Some(reset_mid)
+        sim_set_title_state(s, TitleState { ticks_left: 10u32, fade_in: hi, stay: 0u32, fade_out: 0u32 })
+        assert Ui.title_state() is .None
+        sim_set_title_state(s, def_ts)
+        sim_clear_title_state(s)
+        assert Ui.title_state() is .None
+        sim_set_title_state(s, def_ts)
+        sim_clear_client_hud(s)
+        assert Ui.title_state() is .None
+        sim_set_title_state(s, def_ts)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = 0u64
+    })
+    provide { SimHost(s) } {
+        assert Ui.title_state() is .None
+    }
+}

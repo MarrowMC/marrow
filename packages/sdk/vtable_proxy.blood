@@ -9206,6 +9206,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
         })
     }
+    fn title_state() -> Option<TitleState> {
+        std.sync.Shared.with_mutex<SimState, Option<TitleState>>(s, |mut st: SimState| -> Option<TitleState> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return .None
+            }
+            match st.title_state {
+                .Some(ts) => normalize_title_state(ts),
+                .None => .None,
+            }
+        })
+    }
     fn set_hud_suppress(mask: u32) -> bool {
         if (mask & (~HUD_SUPPRESS_VALID_MASK)) != 0u32 {
             return false
@@ -13840,6 +13851,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hidden_messages.clear()
         st.hidden_sidebar_chars.clear()
         st.delta_tracker = .None
+        st.title_state = .None
         st.menu_selected_offer = .None
         st.crosshair_offset = (0.0f32, 0.0f32)
         let i: u64 = 0u64
@@ -15017,6 +15029,25 @@ pub fn sim_set_delta_tracker(
 pub fn sim_clear_delta_tracker(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.delta_tracker = .None
+    })
+}
+
+/// Sets the simulated `TitleState` returned by `Ui.title_state()` on `SimHost`,
+/// storing `.None` if `ticks_left == 0` or any field exceeds `0x7FFF_FFFF`.
+pub fn sim_set_title_state(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    state: TitleState,
+) {
+    let norm: Option<TitleState> = normalize_title_state(state)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.title_state = norm
+    })
+}
+
+/// Clears the simulated `TitleState` so `Ui.title_state()` returns `.None` on `SimHost`.
+pub fn sim_clear_title_state(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.title_state = .None
     })
 }
 

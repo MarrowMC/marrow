@@ -43,8 +43,9 @@ import net.minecraft.world.scores.Scoreboard;
  * {@link HostQueryCodec#OP_SCOREBOARD} (op 46) for the scores of one display slot, and
  * {@link HostQueryCodec#OP_CLIENT_OPTION} (op 47) for allowlisted vanilla options (see {@link Mc264ClientOptions}),
  * {@link HostQueryCodec#OP_PLAYER_SKIN} (op 48) for player skin pixels (see {@link Mc264PlayerSkins}),
- * {@link HostQueryCodec#OP_HIDE_SIDEBAR_CHARS} (op 49) for per-frame, per-slot sidebar character filtering, and
- * {@link HostQueryCodec#OP_DELTA_TRACKER} (op 50) for the active GUI/HUD frame {@code DeltaTracker} snapshot.
+ * {@link HostQueryCodec#OP_HIDE_SIDEBAR_CHARS} (op 49) for per-frame, per-slot sidebar character filtering,
+ * {@link HostQueryCodec#OP_DELTA_TRACKER} (op 50) for the active GUI/HUD frame {@code DeltaTracker} snapshot, and
+ * {@link HostQueryCodec#OP_TITLE_STATE} (op 54) for the active vanilla {@code Hud} title timing.
  */
 final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Source IDs matching {@code packages/sdk/client_text.blood}. */
@@ -499,6 +500,22 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             }
             return Mc264HudPhases.readDeltaTracker(out)
                 ? HostQueryCodec.DELTA_TRACKER_REPLY_BYTES
+                : HostQueryCodec.ERR_NOT_FOUND;
+        }
+        if (op == HostQueryCodec.OP_TITLE_STATE) {
+            if (in == null || out == null
+                || in.length != HostQueryCodec.TITLE_STATE_REQ_BYTES
+                || out.length < HostQueryCodec.TITLE_STATE_REPLY_BYTES
+                || (adapter != null && (adapter.hostRuntime().isDedicatedServer()
+                    || Mc264Adapter.activeAdapter() != adapter))) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread() || mc.level == null || mc.gui == null || mc.gui.hud == null) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            return Mc264HudPhases.readTitleState(mc.gui.hud, out)
+                ? HostQueryCodec.TITLE_STATE_REPLY_BYTES
                 : HostQueryCodec.ERR_NOT_FOUND;
         }
         if (op != HostQueryCodec.OP_CLIENT_TEXT

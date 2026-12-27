@@ -1620,3 +1620,67 @@ pub fn decode_delta_tracker_info(src: [u8]) -> Option<DeltaTrackerInfo> {
         game_time_partial_tick_ignore_freeze: wire.get_f32_le(src, 12u64)
     })
 }
+
+/// Wire byte length of one little-endian `TitleState` payload (4 x `u32`).
+pub const TITLE_STATE_WIRE_BYTES: u64 = 16u64
+
+/// Read-only snapshot of the active vanilla `Hud` title timing returned by `Ui.title_state`.
+@derive(Copy, Eq)
+pub struct TitleState {
+    /// Remaining display ticks (`Hud.titleTime`, always `1..=0x7FFF_FFFF` when returned).
+    pub ticks_left: u32
+    /// Configured fade-in duration in ticks (`Hud.titleFadeInTime`, default `10`, `0..=0x7FFF_FFFF`).
+    pub fade_in: u32
+    /// Configured stay duration in ticks (`Hud.titleStayTime`, default `70`, `0..=0x7FFF_FFFF`).
+    pub stay: u32
+    /// Configured fade-out duration in ticks (`Hud.titleFadeOutTime`, default `20`, `0..=0x7FFF_FFFF`).
+    pub fade_out: u32
+}
+
+/// Validates a `TitleState`, returning `.None` when `ticks_left == 0` or any field exceeds `0x7FFF_FFFF`.
+@budget(max_heap_allocs: 0)
+pub fn normalize_title_state(state: TitleState) -> Option<TitleState> {
+    if state.ticks_left == 0u32
+        || state.ticks_left >= 0x8000_0000u32
+        || state.fade_in >= 0x8000_0000u32
+        || state.stay >= 0x8000_0000u32
+        || state.fade_out >= 0x8000_0000u32
+    {
+        return .None
+    }
+    .Some(state)
+}
+
+/// Encodes a validated 16-byte little-endian `TitleState` into `out`.
+/// Returns `false` if `out` is shorter than `TITLE_STATE_WIRE_BYTES`, `ticks_left == 0`,
+/// or any field exceeds `0x7FFF_FFFF`.
+@budget(max_heap_allocs: 0)
+pub fn encode_title_state(mut out: [u8], state: TitleState) -> bool {
+    if out.len() < TITLE_STATE_WIRE_BYTES {
+        return false
+    }
+    let .Some(n) = normalize_title_state(state) else {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, n.ticks_left)
+    wire.put_u32_le(mut out, 4u64, n.fade_in)
+    wire.put_u32_le(mut out, 8u64, n.stay)
+    wire.put_u32_le(mut out, 12u64, n.fade_out)
+    true
+}
+
+/// Decodes a 16-byte little-endian `TitleState`.
+/// Returns `.None` if `src` is shorter than `TITLE_STATE_WIRE_BYTES`, `ticks_left == 0`,
+/// or any field exceeds `0x7FFF_FFFF`.
+@budget(max_heap_allocs: 0)
+pub fn decode_title_state(src: [u8]) -> Option<TitleState> {
+    if src.len() < TITLE_STATE_WIRE_BYTES {
+        return .None
+    }
+    normalize_title_state(TitleState {
+        ticks_left: wire.get_u32_le(src, 0u64)
+        fade_in: wire.get_u32_le(src, 4u64)
+        stay: wire.get_u32_le(src, 8u64)
+        fade_out: wire.get_u32_le(src, 12u64)
+    })
+}

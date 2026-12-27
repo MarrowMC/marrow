@@ -1777,6 +1777,14 @@ pub shareable service Ui {
     /// GUI/HUD frame, when any value is non-finite, or after disconnect/close/uninstall. Denied on
     /// `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`.
     fn delta_tracker() -> Option<DeltaTrackerInfo>
+    /// Returns the active vanilla `Hud` title timing (`ticks_left`, `fade_in`, `stay`, `fade_out`,
+    /// in ticks) while a title is displayed (`Hud.title != null && Hud.titleTime > 0`) in a live
+    /// client world, including while `HUD_SUPPRESS_TITLES` hides vanilla title rendering. Negative
+    /// fade or stay durations are clamped to `0`. Returns `.None` when no title is shown (including
+    /// subtitle-only before `setTitle`, after `/title clear`, or after disconnect), when no client
+    /// world or `Hud` is present, off the client thread, or after uninstall. Denied on `.Server`
+    /// hooks and dedicated servers with `SVC_ERR_DENIED`.
+    fn title_state() -> Option<TitleState>
     /// Sets this mod slot's vanilla HUD suppression bitmask (`HUD_SUPPRESS_*`), OR-combined
     /// across all active non-quarantined mods and cleared automatically on quarantine, disable,
     /// unload, shutdown, or disconnect. Per-bar bits (`HUD_SUPPRESS_HEALTH`, `HUD_SUPPRESS_ARMOR`,

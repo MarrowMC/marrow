@@ -364,6 +364,7 @@ public final class SyncOpRegistryTest {
         check(HostQueryCodec.OP_MENU_SELECTED_OFFER == 51, "HostQueryCodec.OP_MENU_SELECTED_OFFER == 51");
         check(HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING == 52, "HostQueryCodec.OP_ENTITY_TYPE_IS_LIVING == 52");
         check(HostQueryCodec.OP_TOOLTIP_HIDE_COMPONENT == 53, "HostQueryCodec.OP_TOOLTIP_HIDE_COMPONENT == 53");
+        check(HostQueryCodec.OP_TITLE_STATE == 54, "HostQueryCodec.OP_TITLE_STATE == 54");
         checkUniqueIntPrefix(PlayerOpsCodec.class, "SUB_");
         checkUniqueIntPrefix(DebugScreenCodec.class, "OPT_");
 

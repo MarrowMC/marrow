@@ -550,6 +550,7 @@ test "every operation keeps its number" {
         OP_UI_MENU_SELECTED_OFFER,
         OP_UI_SET_CROSSHAIR_OFFSET,
         OP_UI_TOOLTIP_HIDE_COMPONENT,
+        OP_UI_TITLE_STATE,
     ])
     check_opcodes(abi_vtable.SVC_GPU, [
         OP_GPU_MESH_REGISTER, OP_GPU_MESH_DRAW_INSTANCED, OP_GPU_BONES_UPLOAD, OP_GPU_PARTICLES_DRAW, OP_GPU_SET_CAMERA,
