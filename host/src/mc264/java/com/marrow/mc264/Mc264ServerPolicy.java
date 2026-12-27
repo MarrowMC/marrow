@@ -3414,6 +3414,158 @@ public final class Mc264ServerPolicy {
     }
 
     // =========================================================================
+    // #1871: per-(mobType, targetType, ownerSlot) mob target rules (deny wins)
+    // =========================================================================
+
+    private static final Object MOB_TARGET_LOCK = new Object();
+    private record MobTargetPair(long mobType, long targetType) {}
+    private record SlotMobTargetKey(int slot, long mobType, long targetType) {}
+    private static final HashMap<SlotMobTargetKey, Integer> MOB_TARGET_BY_SLOT = new HashMap<>();
+    private static final int[] MOB_TARGET_SLOT_COUNTS = new int[ServerPolicyCodec.MAX_MOD_SLOTS];
+    private static volatile Map<MobTargetPair, Integer> mobTargetSnapshot = Map.of();
+    private static volatile boolean hasAnyMobTargetRule;
+
+    static boolean hasAnyMobTargetRule() {
+        return hasAnyMobTargetRule;
+    }
+
+    private static void publishMobTargetSnapshotLocked() {
+        if (MOB_TARGET_BY_SLOT.isEmpty()) {
+            mobTargetSnapshot = Map.of();
+            hasAnyMobTargetRule = false;
+            return;
+        }
+        HashMap<MobTargetPair, Integer> merged = new HashMap<>(MOB_TARGET_BY_SLOT.size() * 2);
+        for (var e : MOB_TARGET_BY_SLOT.entrySet()) {
+            MobTargetPair p = new MobTargetPair(e.getKey().mobType(), e.getKey().targetType());
+            int v = e.getValue().intValue();
+            Integer cur = merged.get(p);
+            if (cur == null || v < cur.intValue()) {
+                // DENY (-1) always wins over ALLOW (+1).
+                merged.put(p, Integer.valueOf(v));
+            }
+        }
+        mobTargetSnapshot = merged.isEmpty() ? Map.of() : Map.copyOf(merged);
+        hasAnyMobTargetRule = !mobTargetSnapshot.isEmpty();
+    }
+
+    private static void clearAllMobTargetRules() {
+        if (!hasAnyMobTargetRule) {
+            return;
+        }
+        synchronized (MOB_TARGET_LOCK) {
+            MOB_TARGET_BY_SLOT.clear();
+            Arrays.fill(MOB_TARGET_SLOT_COUNTS, 0);
+            mobTargetSnapshot = Map.of();
+            hasAnyMobTargetRule = false;
+        }
+    }
+
+    /** Handles {@link com.marrow.hostcore.CombatEntityCodec#SYNC_OP_MOB_TARGET_RULE} (24 B -> 1 B bool). */
+    static int hcMobTargetRule(
+        MinecraftServer srv, Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || inLen != com.marrow.hostcore.CombatEntityCodec.MOB_TARGET_RULE_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long mobType = HostCallCodec.getLe64(in, 4);
+        long targetType = HostCallCodec.getLe64(in, 12);
+        int rule = HostCallCodec.getLe32(in, 20);
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (mobType == 0L || targetType == 0L) {
+            return 1;
+        }
+        if (srv == null || ad == null || !srv.isSameThread()
+            || ad.isServerStoppingOrStopped() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        out[0] = setMobTargetRule(ownerSlot, mobType, targetType, rule) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Sets ({@code < 0} deny, {@code > 0} allow) or clears ({@code 0}) {@code ownerSlot}'s rule for {@code (mobType, targetType)}. */
+    static boolean setMobTargetRule(int ownerSlot, long mobType, long targetType, int rawRule) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS || mobType == 0L || targetType == 0L) {
+            return false;
+        }
+        int rule = com.marrow.hostcore.CombatEntityCodec.normalizeMobTargetRule(rawRule);
+        SlotMobTargetKey key = new SlotMobTargetKey(ownerSlot, mobType, targetType);
+        synchronized (MOB_TARGET_LOCK) {
+            Integer prev = MOB_TARGET_BY_SLOT.get(key);
+            if (rule == com.marrow.hostcore.CombatEntityCodec.MOB_TARGET_DEFAULT) {
+                if (prev != null) {
+                    MOB_TARGET_BY_SLOT.remove(key);
+                    MOB_TARGET_SLOT_COUNTS[ownerSlot]--;
+                    publishMobTargetSnapshotLocked();
+                }
+                return true;
+            }
+            if (prev != null && prev.intValue() == rule) {
+                return true;
+            }
+            if (prev == null) {
+                if (MOB_TARGET_BY_SLOT.size() >= com.marrow.hostcore.CombatEntityCodec.MOB_TARGET_RULE_MAX_TOTAL
+                    || MOB_TARGET_SLOT_COUNTS[ownerSlot] >= com.marrow.hostcore.CombatEntityCodec.MOB_TARGET_RULE_MAX_PER_SLOT) {
+                    return false;
+                }
+                MOB_TARGET_SLOT_COUNTS[ownerSlot]++;
+            }
+            MOB_TARGET_BY_SLOT.put(key, Integer.valueOf(rule));
+            publishMobTargetSnapshotLocked();
+            return true;
+        }
+    }
+
+    /** Returns the merged rule ({@code -1} deny, {@code 0} default, {@code 1} allow) for {@code (mobType, targetType)}. */
+    static int resolveMobTargetRule(long mobType, long targetType) {
+        if (!hasAnyMobTargetRule || mobType == 0L || targetType == 0L) {
+            return 0;
+        }
+        Integer r = mobTargetSnapshot.get(new MobTargetPair(mobType, targetType));
+        return r != null ? r.intValue() : 0;
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code canAttack(LivingEntity)} for {@code Mob} and all 7
+     * {@code 26.4.1} subclasses that override it ({@code TamableAnimal}, {@code EnderDragon},
+     * {@code IronGolem}, {@code Dolphin}, {@code Breeze}, {@code AbstractIllager}, {@code Warden}).
+     * Server-side only; single {@code volatile boolean} read when idle. {@code ALLOW} never
+     * overrides self, removed/dead, invulnerable, or creative/spectator targets.
+     */
+    public static boolean filterMobCanAttack(
+        boolean orig,
+        net.minecraft.world.entity.Mob mob,
+        net.minecraft.world.entity.LivingEntity target
+    ) {
+        if (!hasAnyMobTargetRule || mob == null || target == null || !(mob.level() instanceof ServerLevel)) {
+            return orig;
+        }
+        long mh = Mc264SpawnHooks.entityTypeHash(mob.getType());
+        long th = Mc264SpawnHooks.entityTypeHash(target.getType());
+        int rule = resolveMobTargetRule(mh, th);
+        if (rule == 0) {
+            return orig;
+        }
+        if (rule < 0) {
+            return false;
+        }
+        if (mob == target || target.isRemoved() || target.isDeadOrDying() || !target.canBeSeenAsEnemy()) {
+            return false;
+        }
+        if (target instanceof net.minecraft.world.entity.player.Player p && (p.isCreative() || p.isSpectator())) {
+            return false;
+        }
+        return true;
+    }
+
+    // =========================================================================
     // #1585: server-side per-(ownerSlot, key) boss bars (ServerBossEvent)
     // =========================================================================
 
@@ -4075,6 +4227,7 @@ public final class Mc264ServerPolicy {
         clearAllWearScales();
         clearServerBoatFriction();
         clearAllMinecartMaxSpeeds();
+        clearAllMobTargetRules();
         clearAllPlayerDisplayNames();
         Set<UUID> hadSprintBlocked;
         synchronized (SPRINT_LOCK) {
@@ -4191,6 +4344,15 @@ public final class Mc264ServerPolicy {
             }
         }
         GE_RINGS.remove(Integer.valueOf(slot));
+        if (hasAnyMobTargetRule) {
+            synchronized (MOB_TARGET_LOCK) {
+                if (MOB_TARGET_SLOT_COUNTS[slot] > 0) {
+                    MOB_TARGET_BY_SLOT.keySet().removeIf(k -> k.slot() == slot);
+                    MOB_TARGET_SLOT_COUNTS[slot] = 0;
+                    publishMobTargetSnapshotLocked();
+                }
+            }
+        }
         java.util.List<UUID> dnChanged = clearPlayerDisplayNamesForSlot(slot);
         if (!dnChanged.isEmpty()) {
             broadcastDisplayNameUpdates(ad, dnChanged);
@@ -4476,6 +4638,7 @@ public final class Mc264ServerPolicy {
         clearServerBoatFriction();
         clearRemoteBoatFriction();
         clearAllMinecartMaxSpeeds();
+        clearAllMobTargetRules();
         Set<UUID> hadDisplayNames = clearAllPlayerDisplayNames();
         if (!hadDisplayNames.isEmpty()) {
             broadcastDisplayNameUpdates(Mc264Adapter.activeAdapter(), hadDisplayNames);

@@ -231,6 +231,24 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_ENTITY_SET_MELEE = 540;
     /** {@code WorldWrite.set_minecart_max_speed}: {@code slot:u32@0, entity:u64@4, speed:f32@12 -> ok:u8}. */
     public static final int SYNC_OP_SET_MINECART_MAX_SPEED = 557;
+    /** Server-only, mutating {@code WorldWrite.mob_target_rule}: {@code slot:u32@0, mob_type:u64@4, target_type:u64@12, rule:i32@20 -> ok:u8}. */
+    public static final int SYNC_OP_MOB_TARGET_RULE = 565;
+    /** Exact host-call request byte length for {@link #SYNC_OP_MOB_TARGET_RULE}. */
+    public static final int MOB_TARGET_RULE_HC_REQ_BYTES = 24;
+    /** {@code WorldWrite.mob_target_rule}: forbid {@code mob_type} from attacking {@code target_type} (wins over allow and vanilla). */
+    public static final int MOB_TARGET_DENY = -1;
+    /** {@code WorldWrite.mob_target_rule}: clear this mod slot's rule. */
+    public static final int MOB_TARGET_DEFAULT = 0;
+    /** {@code WorldWrite.mob_target_rule}: allow {@code mob_type} to attack {@code target_type}. */
+    public static final int MOB_TARGET_ALLOW = 1;
+    /** Maximum active {@code (slot, mob_type, target_type)} rules across all mod slots. */
+    public static final int MOB_TARGET_RULE_MAX_TOTAL = 4096;
+    /** Maximum active {@code (mob_type, target_type)} rules per mod slot. */
+    public static final int MOB_TARGET_RULE_MAX_PER_SLOT = 1024;
+    /** Normalizes any {@code rule} to {@code -1} (deny), {@code 0} (default/clear), or {@code 1} (allow). */
+    public static int normalizeMobTargetRule(int rule) {
+        return rule < 0 ? MOB_TARGET_DENY : (rule > 0 ? MOB_TARGET_ALLOW : MOB_TARGET_DEFAULT);
+    }
     /** Server-only, mutating: override critical-hit flag/factor during {@code .PlayerCrit} (8 B -> 1 B bool; 1 B internal commit/rollback). */
     public static final int SYNC_OP_CRIT_SET = 558;
     /** Exact mod-facing request byte length for {@link #SYNC_OP_CRIT_SET}. */

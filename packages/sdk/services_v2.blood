@@ -9331,6 +9331,15 @@ pub shareable service WorldWrite {
     /// golem or a creative/spectator player); any ignore rule passed in the same call is still applied.
     /// Server-only.
     fn entity_set_target(entity: ai.EntityId, target: ai.EntityId, ignore_entity: ai.EntityId, ignore_ticks: u32) -> bool
+    /// Allows (`rule > 0`, `MOB_TARGET_ALLOW = 1`) or forbids (`rule < 0`, `MOB_TARGET_DENY = -1`)
+    /// server-side `Mob`s of `mob_type` to attack `target_type` (`xxh64("ns:path", 0)`), or clears
+    /// this mod slot's rule (`0`, `MOB_TARGET_DEFAULT`). Rejects `mob_type == 0` or `target_type == 0`.
+    /// Deny wins over allow and vanilla when two mods disagree. Creative, spectator, and invulnerable
+    /// targets (`!canBeSeenAsEnemy()`), dead/removed targets, and `mob == target` always stay
+    /// untouchable. Capped at `1024` per slot / `4096` total; cleared on slot clear/disable/unload,
+    /// pack swap, world load, server stop, and uninstall. Server-only (`SVC_ERR_DENIED` on client
+    /// hooks and `remote_session`).
+    fn mob_target_rule(mob_type: u64, target_type: u64, rule: i32) -> bool
     /// Installs, replaces, or removes a per-mod-slot `MeleeAttackGoal` on a live, goal-driven
     /// `PathfinderMob` so it chases and attacks the target set by `entity_set_target`.
     ///

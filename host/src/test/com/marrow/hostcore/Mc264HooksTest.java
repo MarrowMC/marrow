@@ -10189,7 +10189,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 197, "expected 197 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 202, "expected 202 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL, true), "server targets EndermanTakeBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL, true), "server targets EndermanLeaveBlockGoal");
@@ -10209,7 +10209,13 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ANIMAL, true).size() == 2, "Animal has exactly 2 hooks");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAMABLE_ANIMAL, true), "server targets TamableAnimal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAMABLE_ANIMAL, false, false, false), "base client targets TamableAnimal");
-        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TAMABLE_ANIMAL, true).size() == 1, "TamableAnimal has exactly 1 hook");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TAMABLE_ANIMAL, true).size() == 2, "TamableAnimal has exactly 2 hooks");
+        for (String cls : List.of(Mc264Hooks.CLS_MOB, Mc264Hooks.CLS_TAMABLE_ANIMAL, Mc264Hooks.CLS_ENDER_DRAGON,
+                Mc264Hooks.CLS_IRON_GOLEM, Mc264Hooks.CLS_DOLPHIN, Mc264Hooks.CLS_BREEZE,
+                Mc264Hooks.CLS_ABSTRACT_ILLAGER, Mc264Hooks.CLS_WARDEN)) {
+            check(Mc264Hooks.hooksFor(cls, true).stream().anyMatch(h -> "filterMobCanAttack".equals(h.targetName())),
+                "i1871: " + cls + ".canAttack hooks filterMobCanAttack");
+        }
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TAMABLE_ANIMAL, true).stream().anyMatch(hook ->
             hook.methodName().equals("unableToMoveToOwner")
                 && hook.methodDesc().equals("()Z")
@@ -10265,13 +10271,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 327,
-            "expected 327 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 332,
+            "expected 332 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 328,
-            "expected 328 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 333,
+            "expected 333 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 329, "expected 329 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 334, "expected 334 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");

@@ -1890,3 +1890,39 @@ test "issue_1873_precipitation_place_codec_and_sim_cancellable" {
     }
     assert sim_event_cancelled(s)
 }
+
+test "issue_1871_mob_target_rule_codec_and_simhost" {
+    let golem: u64 = std.hash.xxh64("minecraft:iron_golem", 0u64)
+    let creeper: u64 = std.hash.xxh64("minecraft:creeper", 0u64)
+    let buf: [u8; 20] = [0u8; 20]
+    assert !encode_mob_target_rule_req(mut buf, 0u64, creeper, 1i32)
+    assert !encode_mob_target_rule_req(mut buf, golem, 0u64, 1i32)
+    assert encode_mob_target_rule_req(mut buf, golem, creeper, 9i32)
+    assert decode_mob_target_rule_req(buf) == .Some((golem, creeper, MOB_TARGET_ALLOW))
+    assert decode_mob_target_rule_req(buf[0u64..19u64]).is_none()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    assert sim_mob_target_rule(s, golem, creeper) == MOB_TARGET_DEFAULT
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.mob_target_rule(0u64, creeper, MOB_TARGET_ALLOW)
+        assert !WorldWrite.mob_target_rule(golem, 0u64, MOB_TARGET_ALLOW)
+        assert WorldWrite.mob_target_rule(golem, creeper, 5i32)
+    }
+    assert sim_mob_target_rule(s, golem, creeper) == MOB_TARGET_ALLOW
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } { assert WorldWrite.mob_target_rule(golem, creeper, -3i32) }
+    assert sim_mob_target_rule(s, golem, creeper) == MOB_TARGET_DENY
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 2u32) == 1u32
+    })
+    assert sim_mob_target_rule(s, golem, creeper) == MOB_TARGET_ALLOW
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } { assert WorldWrite.mob_target_rule(golem, creeper, MOB_TARGET_DEFAULT) }
+    assert sim_mob_target_rule(s, golem, creeper) == MOB_TARGET_DEFAULT
+}

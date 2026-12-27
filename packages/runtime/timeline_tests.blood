@@ -2787,7 +2787,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_DRAGON_KILLED_BEFORE,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 268] = [
+        let mut_ops: [u32; 269] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2939,6 +2939,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_ANVIL_ADJUST,
             SYNC_OP_ENTITY_SET_MELEE,
             SYNC_OP_SET_MINECART_MAX_SPEED,
+            SYNC_OP_MOB_TARGET_RULE,
             SYNC_OP_CRIT_SET,
             SYNC_OP_CHAT_MESSAGE_SET,
             HC_FEATURE_SET_BLOCK,

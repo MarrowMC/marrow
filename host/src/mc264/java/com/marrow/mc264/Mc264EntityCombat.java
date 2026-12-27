@@ -149,6 +149,9 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_SET_MINECART_MAX_SPEED) {
             return Mc264ServerPolicy.hcSetMinecartMaxSpeed(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE) {
+            return Mc264ServerPolicy.hcMobTargetRule(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION) {
             return Mc264EntityInspect.syncEntityNavigation(srv, adapter, in, inLen, out, outCap);
         }

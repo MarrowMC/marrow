@@ -568,6 +568,11 @@ public final class Mc264Hooks {
     public static final String CLS_SERVER_EXPLOSION = "net/minecraft/world/level/ServerExplosion";
     public static final String CLS_ANIMAL = "net/minecraft/world/entity/animal/Animal";
     public static final String CLS_TAMABLE_ANIMAL = "net/minecraft/world/entity/TamableAnimal";
+    public static final String CLS_IRON_GOLEM = "net/minecraft/world/entity/animal/golem/IronGolem";
+    public static final String CLS_DOLPHIN = "net/minecraft/world/entity/animal/dolphin/Dolphin";
+    public static final String CLS_BREEZE = "net/minecraft/world/entity/monster/breeze/Breeze";
+    public static final String CLS_ABSTRACT_ILLAGER = "net/minecraft/world/entity/monster/illager/AbstractIllager";
+    public static final String CLS_WARDEN = "net/minecraft/world/entity/monster/warden/Warden";
     public static final String CLS_PROJECTILE = "net/minecraft/world/entity/projectile/Projectile";
     public static final String CLS_POI_TYPES = "net/minecraft/world/entity/ai/village/poi/PoiTypes";
     public static final String CLS_GIVE_GIFT_TO_HERO = "net/minecraft/world/entity/ai/behavior/GiveGiftToHero";
@@ -1281,6 +1286,11 @@ public final class Mc264Hooks {
                 Arg.THIS)
         )),
         Map.entry(CLS_MOB, List.of(
+            Hook.tailFilterReturn(
+                "canAttack", "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                SERVER_POLICY, "filterMobCanAttack",
+                "(ZLnet/minecraft/world/entity/Mob;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS, Arg.aload(1)),
             Hook.headVeto(
                 "setTarget",
                 "(Lnet/minecraft/world/entity/LivingEntity;)V",
@@ -1553,7 +1563,47 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/entity/monster/Creeper;)V",
                 Arg.THIS)
         )),
+        Map.entry(CLS_IRON_GOLEM, List.of(
+            Hook.tailFilterReturn(
+                "canAttack", "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                SERVER_POLICY, "filterMobCanAttack",
+                "(ZLnet/minecraft/world/entity/Mob;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS, Arg.aload(1))
+        )),
+        Map.entry(CLS_DOLPHIN, List.of(
+            Hook.tailFilterReturn(
+                "canAttack", "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                SERVER_POLICY, "filterMobCanAttack",
+                "(ZLnet/minecraft/world/entity/Mob;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS, Arg.aload(1))
+        )),
+        Map.entry(CLS_BREEZE, List.of(
+            Hook.tailFilterReturn(
+                "canAttack", "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                SERVER_POLICY, "filterMobCanAttack",
+                "(ZLnet/minecraft/world/entity/Mob;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS, Arg.aload(1))
+        )),
+        Map.entry(CLS_ABSTRACT_ILLAGER, List.of(
+            Hook.tailFilterReturn(
+                "canAttack", "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                SERVER_POLICY, "filterMobCanAttack",
+                "(ZLnet/minecraft/world/entity/Mob;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS, Arg.aload(1))
+        )),
+        Map.entry(CLS_WARDEN, List.of(
+            Hook.tailFilterReturn(
+                "canAttack", "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                SERVER_POLICY, "filterMobCanAttack",
+                "(ZLnet/minecraft/world/entity/Mob;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS, Arg.aload(1))
+        )),
         Map.entry(CLS_TAMABLE_ANIMAL, List.of(
+            Hook.tailFilterReturn(
+                "canAttack", "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                SERVER_POLICY, "filterMobCanAttack",
+                "(ZLnet/minecraft/world/entity/Mob;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS, Arg.aload(1)),
             Hook.tailFilterReturn(
                 "unableToMoveToOwner", "()Z",
                 ENTITY_TRAITS, "filterUnableToMoveToOwner",
@@ -3568,6 +3618,11 @@ public final class Mc264Hooks {
                 Arg.field(CLS_WITHER_BOSS, "bossEvent", "Lnet/minecraft/server/level/ServerBossEvent;"))
         )),
         Map.entry(CLS_ENDER_DRAGON, List.of(
+            Hook.tailFilterReturn(
+                "canAttack", "(Lnet/minecraft/world/entity/LivingEntity;)Z",
+                SERVER_POLICY, "filterMobCanAttack",
+                "(ZLnet/minecraft/world/entity/Mob;Lnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS, Arg.aload(1)),
             Hook.redirectInvoke(
                 "checkWalls",
                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/phys/AABB;)Z",

@@ -670,6 +670,36 @@ public final class Mc264PillarPPr3Test {
         checkEq(1,
             Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_FROZEN_TICKS, ftSetReq, 12, out, 1), "i1849: set null srv 1B");
         checkEq(0, out[0], "i1849: set null srv -> false");
+        // --- #1871: mob_target_rule framing, normalization, deny-wins, clearSlot, stop ---
+        Mc264ServerPolicy.reset();
+        try {
+            checkEq(565, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, "i1871: op id");
+            byte[] mtr = new byte[24];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, mtr, 23, out, 1), "i1871: short");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, mtr, 24, out, 0), "i1871: small out");
+            HostCallCodec.putLe32(mtr, 0, com.marrow.hostcore.ServerPolicyCodec.MAX_MOD_SLOTS);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, mtr, 24, out, 1), "i1871: bad slot");
+            HostCallCodec.putLe32(mtr, 0, 1);
+            out[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_MOB_TARGET_RULE, mtr, 24, out, 1), "i1871: zero hash 1B");
+            checkEq(0, out[0], "i1871: zero hash -> false");
+            check(!Mc264ServerPolicy.hasAnyMobTargetRule(), "i1871: idle false");
+            check(!Mc264ServerPolicy.setMobTargetRule(1, 0L, 2L, 1), "i1871: mob_type 0 rejected");
+            check(!Mc264ServerPolicy.setMobTargetRule(1, 2L, 0L, 1), "i1871: target_type 0 rejected");
+            check(Mc264ServerPolicy.setMobTargetRule(1, 10L, 20L, 7), "i1871: slot1 allow");
+            checkEq(1, Mc264ServerPolicy.resolveMobTargetRule(10L, 20L), "i1871: normalized +1");
+            check(Mc264ServerPolicy.setMobTargetRule(2, 10L, 20L, -9), "i1871: slot2 deny");
+            checkEq(-1, Mc264ServerPolicy.resolveMobTargetRule(10L, 20L), "i1871: deny wins");
+            Mc264ServerPolicy.clearSlot(2);
+            checkEq(1, Mc264ServerPolicy.resolveMobTargetRule(10L, 20L), "i1871: clearSlot 2 -> allow");
+            check(Mc264ServerPolicy.setMobTargetRule(1, 10L, 20L, 0), "i1871: slot1 clear");
+            check(!Mc264ServerPolicy.hasAnyMobTargetRule(), "i1871: idle after clear");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
         out[0] = 1;
         checkEq(1, Mc264EntityCombat.handleSyncCall(
             null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, cnClear, 16, out, 1),
@@ -875,6 +905,30 @@ public final class Mc264PillarPPr3Test {
                 check(golem.getTarget() == zombie, "i1870: golem target is zombie");
                 check(Mc264EntityControl.applyExplicitMobTarget(golem, null), "i1870: clearing target -> true");
                 check(golem.getTarget() == null, "i1870: golem target cleared");
+                // #1871: real 26.4.1 filterMobCanAttack (IronGolem vs Creeper allow, deny wins, self/dead/invuln untouchable).
+                long golemH = com.marrow.hostcore.Xxh64.hash("minecraft:iron_golem");
+                long creeperH = com.marrow.hostcore.Xxh64.hash("minecraft:creeper");
+                long zombieH = com.marrow.hostcore.Xxh64.hash("minecraft:zombie");
+                Mc264ServerPolicy.reset();
+                try {
+                    check(!Mc264ServerPolicy.filterMobCanAttack(false, golem, creeper), "i1871: default false");
+                    check(Mc264ServerPolicy.setMobTargetRule(1, golemH, creeperH, 1), "i1871: allow golem->creeper");
+                    check(!Mc264ServerPolicy.filterMobCanAttack(false, golem, creeper), "i1871: ClientLevel ignored");
+                    setField(golem, net.minecraft.world.entity.Entity.class, "level", lvl);
+                    check(Mc264ServerPolicy.filterMobCanAttack(false, golem, creeper), "i1871: golem allowed creeper");
+                    var invulnCreeper = new net.minecraft.world.entity.monster.Creeper(EntityTypes.CREEPER, mobLvl) {
+                        @Override public boolean isInvulnerable() { return true; }
+                    };
+                    check(!Mc264ServerPolicy.filterMobCanAttack(false, golem, invulnCreeper), "i1871: invulnerable untouchable");
+                    check(Mc264ServerPolicy.setMobTargetRule(1, golemH, golemH, 1), "i1871: allow golem->golem");
+                    check(!Mc264ServerPolicy.filterMobCanAttack(false, golem, golem), "i1871: self untouchable");
+                    check(Mc264ServerPolicy.setMobTargetRule(1, golemH, zombieH, -1), "i1871: deny golem->zombie");
+                    check(!Mc264ServerPolicy.filterMobCanAttack(true, golem, zombie), "i1871: golem denied zombie");
+                    creeper.setHealth(0.0f);
+                    check(!Mc264ServerPolicy.filterMobCanAttack(false, golem, creeper), "i1871: dead untouchable");
+                } finally {
+                    Mc264ServerPolicy.reset();
+                }
                 // #1843: real 26.4.1 entity_can_take_effect checks (Zombie, Spider, WitherBoss, EnderDragon, ItemFrame, dead).
                 long speedH = com.marrow.hostcore.Xxh64.hash("minecraft:speed");
                 long poisonH = com.marrow.hostcore.Xxh64.hash("minecraft:poison");

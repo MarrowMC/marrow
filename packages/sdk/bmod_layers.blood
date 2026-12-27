@@ -11423,6 +11423,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_boat_friction_req(mut req, block_hash, friction) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_BOAT_FRICTION, req)
     }
+    fn mob_target_rule(mob_type: u64, target_type: u64, rule: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || mob_type == 0u64 || target_type == 0u64 {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_mob_target_rule_req(mut req, mob_type, target_type, rule) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_MOB_TARGET_RULE, req)
+    }
     fn set_minecart_max_speed(entity: ai.EntityId, speed: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || entity.bits == 0u64 || !minecart_max_speed_valid(speed) {
             return false

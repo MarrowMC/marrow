@@ -318,6 +318,8 @@ pub struct SimBlockPolicyState {
     pub boat_frictions: Vec<SimBoatFriction>
     /// Active per-slot `WorldWrite.set_minecart_max_speed` overrides.
     pub minecart_max_speeds: Vec<SimMinecartMaxSpeed>
+    /// Active per-slot `WorldWrite.mob_target_rule` entries.
+    pub mob_target_rules: Vec<SimMobTargetRule>
     /// Simulated per-entity status-effect immunities for `WorldRead.entity_can_take_effect`.
     pub entity_effect_immunities: Vec<SimEntityEffectImmunity>
     /// Active per-slot `WorldWrite.set_player_display_name` overrides.
@@ -676,6 +678,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         wear_scales: Vec.new<SimPlayerWearScale>(),
         boat_frictions: Vec.new<SimBoatFriction>(),
         minecart_max_speeds: Vec.new<SimMinecartMaxSpeed>(),
+        mob_target_rules: Vec.new<SimMobTargetRule>(),
         entity_effect_immunities: Vec.new<SimEntityEffectImmunity>(),
         player_display_names: Vec.new<SimPlayerDisplayName>(),
         entity_freezes: Vec.new<SimEntityFreeze>(),
@@ -1196,6 +1199,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.minecart_max_speeds.len() {
         if st.minecart_max_speeds[i].owner_slot == slot {
             let _rm = st.minecart_max_speeds.swap_remove(i) ?? SimMinecartMaxSpeed { owner_slot: 0u32, entity_bits: 0u64, speed: 0.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.mob_target_rules.len() {
+        if st.mob_target_rules[i].owner_slot == slot {
+            let _rm = st.mob_target_rules.swap_remove(i) ?? SimMobTargetRule { owner_slot: 0u32, mob_type: 0u64, target_type: 0u64, rule: 0i32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -6704,5 +6716,120 @@ pub fn sim_raise_precipitation_place(
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = next_ev
         st.event_cancelled = false
+    })
+}
+
+/// Fixed SDK request byte size for `WorldWrite.mob_target_rule` (`mob_type:u64, target_type:u64, rule:i32`).
+pub const MOB_TARGET_RULE_REQ_BYTES: u64 = 20u64
+/// `WorldWrite.mob_target_rule`: forbid `mob_type` from attacking `target_type` (wins over allow and vanilla).
+pub const MOB_TARGET_DENY: i32 = -1i32
+/// `WorldWrite.mob_target_rule`: clear this mod slot's rule.
+pub const MOB_TARGET_DEFAULT: i32 = 0i32
+/// `WorldWrite.mob_target_rule`: allow `mob_type` to attack `target_type`.
+pub const MOB_TARGET_ALLOW: i32 = 1i32
+/// Maximum active `(slot, mob_type, target_type)` rules across all mod slots.
+pub const MOB_TARGET_RULE_MAX_TOTAL: u64 = 4096u64
+/// Maximum active `(mob_type, target_type)` rules per mod slot.
+pub const MOB_TARGET_RULE_MAX_PER_SLOT: u64 = 1024u64
+
+/// Simulated per-slot `WorldWrite.mob_target_rule` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimMobTargetRule {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Attacker entity type hash (`xxh64("ns:path", 0)`), non-zero.
+    pub mob_type: u64
+    /// Target entity type hash (`xxh64("ns:path", 0)`), non-zero.
+    pub target_type: u64
+    /// Normalized rule (`MOB_TARGET_DENY = -1` or `MOB_TARGET_ALLOW = 1`).
+    pub rule: i32
+}
+
+/// Normalizes any `rule` to `MOB_TARGET_DENY` (`-1`), `MOB_TARGET_DEFAULT` (`0`), or `MOB_TARGET_ALLOW` (`1`).
+@budget(max_heap_allocs: 0)
+pub fn normalize_mob_target_rule(rule: i32) -> i32 {
+    if rule < 0i32 { MOB_TARGET_DENY } else if rule > 0i32 { MOB_TARGET_ALLOW } else { MOB_TARGET_DEFAULT }
+}
+
+/// Encodes a 20-byte `WorldWrite.mob_target_rule` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_mob_target_rule_req(mut out: [u8], mob_type: u64, target_type: u64, rule: i32) -> bool {
+    if out.len() < MOB_TARGET_RULE_REQ_BYTES || mob_type == 0u64 || target_type == 0u64 {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, mob_type)
+    wire.put_u64_le(mut out, 8u64, target_type)
+    wire.put_i32_le(mut out, 16u64, normalize_mob_target_rule(rule))
+    true
+}
+
+/// Decodes and validates an exact 20-byte `WorldWrite.mob_target_rule` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_mob_target_rule_req(raw: [u8]) -> Option<(u64, u64, i32)> {
+    if raw.len() != MOB_TARGET_RULE_REQ_BYTES { return .None }
+    let mob_type: u64 = wire.get_u64_le(raw, 0u64)
+    let target_type: u64 = wire.get_u64_le(raw, 8u64)
+    if mob_type == 0u64 || target_type == 0u64 { return .None }
+    .Some((mob_type, target_type, normalize_mob_target_rule(wire.get_i32_le(raw, 16u64))))
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.mob_target_rule`.
+pub fn sim_mob_target_rule_set_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    mob_type: u64,
+    target_type: u64,
+    raw_rule: i32,
+) -> bool {
+    if owner_slot >= CHUNK_TICKET_MAX_SLOTS || mob_type == 0u64 || target_type == 0u64 {
+        return false
+    }
+    let rule: i32 = normalize_mob_target_rule(raw_rule)
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.mob_target_rules.len() {
+        let cur: SimMobTargetRule = st.mob_target_rules[i]
+        if cur.owner_slot == owner_slot {
+            if cur.mob_type == mob_type && cur.target_type == target_type {
+                if rule == MOB_TARGET_DEFAULT {
+                    let _rm = st.mob_target_rules.swap_remove(i) ?? cur
+                } else {
+                    st.mob_target_rules[i] = SimMobTargetRule { owner_slot, mob_type, target_type, rule }
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if rule == MOB_TARGET_DEFAULT { return true }
+    if st.mob_target_rules.len() >= MOB_TARGET_RULE_MAX_TOTAL || slot_count >= MOB_TARGET_RULE_MAX_PER_SLOT {
+        return false
+    }
+    st.mob_target_rules.push(SimMobTargetRule { owner_slot, mob_type, target_type, rule })
+    true
+}
+
+/// Returns the merged rule (`-1` deny, `0` default, `1` allow; deny wins) for `(mob_type, target_type)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_mob_target_rule_locked(st: SimBlockPolicyState, mob_type: u64, target_type: u64) -> i32 {
+    if mob_type == 0u64 || target_type == 0u64 { return MOB_TARGET_DEFAULT }
+    let out: i32 = MOB_TARGET_DEFAULT
+    let i: u64 = 0u64
+    while i < st.mob_target_rules.len() {
+        let cur: SimMobTargetRule = st.mob_target_rules[i]
+        if cur.mob_type == mob_type && cur.target_type == target_type {
+            if cur.rule < 0i32 { return MOB_TARGET_DENY }
+            out = MOB_TARGET_ALLOW
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Returns the merged `WorldWrite.mob_target_rule` (`-1` deny, `0` default, `1` allow; deny wins) in `SimHost`.
+pub fn sim_mob_target_rule(s: std.sync.Shared<std.sync.Mutex<SimState>>, mob_type: u64, target_type: u64) -> i32 {
+    std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+        sim_mob_target_rule_locked(st.block_policy, mob_type, target_type)
     })
 }

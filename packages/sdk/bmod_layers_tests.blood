@@ -2371,6 +2371,11 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08FCu32 => {
+            if decode_mob_target_rule_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08D8u32 => {
             let .Some((pid, _mk)) = decode_player_hunger_rules_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, pid != 0u32)
@@ -14444,6 +14449,29 @@ test "issue_1866_bmod_entity_owner_uuid_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.entity_owner_uuid(pet) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1871_bmod_mob_target_rule_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.mob_target_rule(10u64, 20u64, -5i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_MOB_TARGET_RULE)
+            assert decode_mob_target_rule_req(mock_last_req(s).view_of()) == .Some((10u64, 20u64, MOB_TARGET_DENY))
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.mob_target_rule(0u64, 20u64, 1i32)
+            assert !WorldWrite.mob_target_rule(10u64, 0u64, 1i32)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert !WorldWrite.mob_target_rule(10u64, 20u64, 1i32)
         }
         assert mock_call_count(s) == before_no
     }
