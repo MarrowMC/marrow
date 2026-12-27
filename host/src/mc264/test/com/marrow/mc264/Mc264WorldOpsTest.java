@@ -55,6 +55,118 @@ public final class Mc264WorldOpsTest {
         check(Math.abs(exp - got) < 1e-5f, msg + " (expected=" + exp + " got=" + got + ")");
     }
 
+    private static void testIssue1809DeathEventSetText() {
+        Mc264WorldOps.resetAll();
+        try {
+            byte[] out = new byte[1];
+            byte[] req = new byte[4];
+            // Wire validation via Mc264ServerPolicy.handleSyncCall.
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, req, 3, out, 1),
+                "i1809: short hdr");
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, req, 4, out, 0),
+                "i1809: small out");
+            req[1] = 1;
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, req, 4, out, 1),
+                "i1809: nonzero pad");
+            req[1] = 0;
+            req[2] = 2;
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, req, 4, out, 1),
+                "i1809: len mismatch");
+            req[2] = 0;
+            out[0] = 9;
+            checkEq(1,
+                Mc264ServerPolicy.handleSyncCall(null, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT, req, 4, out, 1),
+                "i1809: null adapter ok=0");
+            checkEq(0, out[0], "i1809: null adapter out=0");
+
+            // Outside .PlayerDeath -> false.
+            byte[] plain = "Alex died of cowardice".getBytes(StandardCharsets.UTF_8);
+            check(!Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_PLAIN, plain, 0, plain.length),
+                "i1809: rejected outside .PlayerDeath");
+
+            // Plain text validation helper.
+            check(com.marrow.hostcore.ServerPolicyCodec.isValidPlainDeathText("Alex fell"), "i1809: valid plain");
+            check(!com.marrow.hostcore.ServerPolicyCodec.isValidPlainDeathText("a\nb"), "i1809: reject C0");
+            check(!com.marrow.hostcore.ServerPolicyCodec.isValidPlainDeathText("a\u007Fb"), "i1809: reject DEL");
+            check(!com.marrow.hostcore.ServerPolicyCodec.isValidPlainDeathText("a\u0085b"), "i1809: reject C1");
+            check(!com.marrow.hostcore.ServerPolicyCodec.isValidPlainDeathText("\u00A7cRed"), "i1809: reject section sign");
+
+            boolean hasFullCp = false;
+            try {
+                Class.forName("io.netty.handler.codec.DecoderException", false, Mc264WorldOpsTest.class.getClassLoader());
+                Class.forName("org.slf4j.LoggerFactory", false, Mc264WorldOpsTest.class.getClassLoader());
+                hasFullCp = true;
+            } catch (ClassNotFoundException ignored) {}
+            // Inside .PlayerDeath: plain set, invalid does not overwrite, JSON set (rejects click_event), read-back, stage, clear.
+            Mc264WorldOps.DeathContext prev = Mc264WorldOps.pushPlayerDeathContext(null, null);
+            try {
+                check(!Mc264WorldOps.applyDeathEventSetText(null, null, 2, plain, 0, plain.length), "i1809: bad kind");
+                check(!Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_PLAIN, new byte[] { (byte) 0xFF }, 0, 1), "i1809: bad utf8");
+                check(!Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_PLAIN, new byte[1025], 0, 1025), "i1809: plain >1024");
+                check(!Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_JSON, new byte[4097], 0, 4097), "i1809: json >4096");
+                check(Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_PLAIN, plain, 0, plain.length), "i1809: set plain");
+
+                // Invalid JSON / click_event / section sign must NOT wipe prior valid override.
+                byte[] badJson = "{nope".getBytes(StandardCharsets.UTF_8);
+                byte[] clickJson = "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/op a\"}}".getBytes(StandardCharsets.UTF_8);
+                byte[] secPlain = "\u00A74boom".getBytes(StandardCharsets.UTF_8);
+                check(!Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_JSON, badJson, 0, badJson.length), "i1809: bad json");
+                check(!Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_JSON, clickJson, 0, clickJson.length), "i1809: click_event rejected");
+                check(!Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_PLAIN, secPlain, 0, secPlain.length), "i1809: sec plain rejected");
+
+                byte[] rreq = new byte[] { (byte) PlayerOpsCodec.DEATH_TEXT_PLAIN, 0, 0, 0 };
+                byte[] rout = new byte[256];
+                int rc = Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_DEATH_EVENT_TEXT, rreq, 4, rout, rout.length);
+                checkEq(12 + plain.length, rc, "i1809: read-back plain len");
+                check("Alex died of cowardice".equals(new String(rout, 12, plain.length, StandardCharsets.UTF_8)), "i1809: read-back plain preserved");
+
+                // Last writer wins: valid JSON component (requires netty-codec on full runtime CP for ComponentSerialization).
+                if (hasFullCp) {
+                    byte[] okJson = "{\"text\":\"Alex vanished\",\"color\":\"gold\"}".getBytes(StandardCharsets.UTF_8);
+                    check(Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_JSON, okJson, 0, okJson.length), "i1809: set json");
+                    rc = Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_DEATH_EVENT_TEXT, rreq, 4, rout, rout.length);
+                    check("Alex vanished".equals(new String(rout, 12, rc - 12, StandardCharsets.UTF_8)), "i1809: read-back json as plain");
+                }
+            } finally {
+                Mc264WorldOps.popPlayerDeathContext(prev);
+            }
+            check(Mc264WorldOps.hasAnyStagedDeathMessage(), "i1809: staged after pop");
+            net.minecraft.network.chat.Component resolved = Mc264WorldOps.resolvePlayerDeathMessage(null);
+            String expected = hasFullCp ? "Alex vanished" : "Alex died of cowardice";
+            check(resolved != null && expected.equals(resolved.getString()), "i1809: resolvePlayerDeathMessage returns override");
+            Mc264WorldOps.clearStagedDeathMessage(null);
+            check(!Mc264WorldOps.hasAnyStagedDeathMessage(), "i1809: cleared after die exit");
+
+            // Empty string hides death message (both PLAIN and JSON).
+            prev = Mc264WorldOps.pushPlayerDeathContext(null, null);
+            try {
+                check(Mc264WorldOps.applyDeathEventSetText(null, null, PlayerOpsCodec.DEATH_TEXT_JSON, new byte[0], 0, 0), "i1809: hide via empty json");
+                byte[] rreq = new byte[] { (byte) PlayerOpsCodec.DEATH_TEXT_PLAIN, 0, 0, 0 };
+                byte[] rout = new byte[64];
+                int rc = Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_DEATH_EVENT_TEXT, rreq, 4, rout, rout.length);
+                checkEq(12, rc, "i1809: hidden read-back empty");
+                checkEq(0L, PlayerOpsCodec.le64(rout, 0), "i1809: hidden total=0");
+            } finally {
+                Mc264WorldOps.popPlayerDeathContext(prev);
+            }
+            if (hasFullCp) {
+                SharedConstants.tryDetectVersion();
+                Bootstrap.bootStrap();
+                check(Boolean.FALSE.equals(Mc264WorldOps.getShowDeathMessagesRule(null, net.minecraft.world.level.gamerules.GameRules.SHOW_DEATH_MESSAGES)),
+                    "i1809: hidden returns Boolean.FALSE for SHOW_DEATH_MESSAGES");
+            }
+            check(Mc264WorldOps.resolvePlayerDeathMessage(null).getString().isEmpty(), "i1809: hidden component empty");
+            Mc264WorldOps.resetAll();
+            check(!Mc264WorldOps.hasAnyStagedDeathMessage(), "i1809: resetAll clears staged");
+        } finally {
+            Mc264WorldOps.resetAll();
+        }
+    }
+
     private static void testItemDefaultsSyncCodec() {
         Mc264WorldOps.resetAll();
         try {
@@ -419,6 +531,7 @@ public final class Mc264WorldOpsTest {
 
         // 11a. Issue #1380: MBS1_ITEM_DEFAULTS_SET merge, coalescing, chunking, and strict frame validation.
         testItemDefaultsSyncCodec();
+        testIssue1809DeathEventSetText();
 
         checkEq(0L, Mc264WorldOps.parseTimeSetTicks("0"), "time 0");
         checkEq(6000L, Mc264WorldOps.parseTimeSetTicks("6000"), "time 6000");

@@ -3899,7 +3899,20 @@ public final class Mc264HooksTest {
                         .return_());
             cb.withMethodBody("die",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/damagesource/DamageSource;)V"),
-                pub, c -> c.return_());
+                pub, c -> {
+                    var skip = c.newLabel();
+                    c.aload(1).ifnonnull(skip)
+                        .aconst_null().aconst_null()
+                        .invokevirtual(ClassDesc.ofInternalName("net/minecraft/world/level/gamerules/GameRules"),
+                            "get", MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/level/gamerules/GameRule;)Ljava/lang/Object;"))
+                        .pop()
+                        .aconst_null()
+                        .invokevirtual(ClassDesc.ofInternalName("net/minecraft/world/damagesource/CombatTracker"),
+                            "getDeathMessage", MethodTypeDesc.ofDescriptor("()Lnet/minecraft/network/chat/Component;"))
+                        .pop()
+                        .labelBinding(skip)
+                        .return_();
+                });
             cb.withMethodBody("initMenu",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/inventory/AbstractContainerMenu;)V"),
                 ClassFile.ACC_PRIVATE, c -> c.return_());
@@ -12747,6 +12760,10 @@ public final class Mc264HooksTest {
                                 && dieInv.contains(Mc264Hooks.ADAPTER + ".onPlayerDeath")
                                 && dieInv.contains(Mc264Hooks.ADAPTER + ".onAfterPlayerDeath"),
                             "patched 26.4.1 ServerPlayer.die calls onServerPlayerDie, onPlayerDeath, and onAfterPlayerDeath");
+                        check(dieInv.contains(Mc264Hooks.WORLD_OPS + ".getShowDeathMessagesRule")
+                                && dieInv.contains(Mc264Hooks.WORLD_OPS + ".resolvePlayerDeathMessage")
+                                && !dieInv.contains("net/minecraft/world/damagesource/CombatTracker.getDeathMessage"),
+                            "i1809: patched 26.4.1 ServerPlayer.die redirects SHOW_DEATH_MESSAGES and getDeathMessage: " + dieInv);
                         check(methodInvokes(patched, "initMenu",
                                 "(Lnet/minecraft/world/inventory/AbstractContainerMenu;)V")
                                 .contains(Mc264Hooks.ADAPTER + ".onServerPlayerInitMenu"),

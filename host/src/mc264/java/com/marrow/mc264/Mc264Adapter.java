@@ -18349,7 +18349,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (attacker instanceof ServerPlayer asp && asp != player) {
                 refreshActingPlayer(asp);
             }
-            Mc264WorldOps.DeathContext prevDeath = Mc264WorldOps.pushDeathContext(player, source);
+            Mc264WorldOps.DeathContext prevDeath = Mc264WorldOps.pushPlayerDeathContext(player, source);
             try {
                 rc = ad.runtime.dispatchPlayerDeath(
                     liveEntityId(player.getId()),
@@ -18363,7 +18363,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     flags
                 );
             } finally {
-                Mc264WorldOps.popDeathContext(prevDeath);
+                Mc264WorldOps.popPlayerDeathContext(prevDeath);
             }
         }
         if (!keepInv && ((rc | livingRc) & HostAbi.OUT_SUPPRESS_VANILLA_DROPS) != 0) {
@@ -18379,6 +18379,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (player == null) {
             return;
         }
+        Mc264WorldOps.clearStagedDeathMessage(player);
         java.util.ArrayDeque<ServerPlayer> q = SUPPRESSED_DEATH_LOOT.get();
         if (!q.isEmpty()) {
             q.removeLastOccurrence(player);

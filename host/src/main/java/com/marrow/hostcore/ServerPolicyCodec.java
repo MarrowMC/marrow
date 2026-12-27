@@ -731,6 +731,26 @@ public final class ServerPolicyCodec {
         return colon >= 0;
     }
 
+    /** {@code WorldWrite.death_event_set_text}: {@code kind:u8@0, pad:u8=0@1, len:u16@2, utf8[len]@4 -> ok:u8}. */
+    public static final int SYNC_OP_DEATH_EVENT_SET_TEXT = 940;
+    /** Fixed header byte size for {@link #SYNC_OP_DEATH_EVENT_SET_TEXT}. */
+    public static final int DEATH_TEXT_SET_HDR_BYTES = 4;
+    /** Maximum UTF-8 bytes for {@code DEATH_TEXT_PLAIN} in {@link #SYNC_OP_DEATH_EVENT_SET_TEXT}. */
+    public static final int DEATH_TEXT_PLAIN_MAX_BYTES = 1024;
+    /** Maximum UTF-8 bytes for {@code DEATH_TEXT_JSON} in {@link #SYNC_OP_DEATH_EVENT_SET_TEXT}. */
+    public static final int DEATH_TEXT_JSON_MAX_BYTES = PlayerOpsCodec.DEATH_TEXT_MAX_BYTES;
+    /** Returns {@code true} when {@code text} has no NUL, C0, DEL, C1, or legacy section sign ({@code U+00A7}). */
+    public static boolean isValidPlainDeathText(String text) {
+        if (text == null) return false;
+        for (int i = 0, n = text.length(); i < n; i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F) || c == '\u00A7') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

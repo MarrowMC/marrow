@@ -11839,6 +11839,21 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         req[13u64] = if enabled { 1u8 } else { 0u8 }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ITEM_SET_RUNTIME_PROPS, req)
     }
+    fn death_event_set_text(kind: u8, text: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let raw: [u8] = text
+        if !death_event_set_text_bytes_valid(kind, raw) { return false }
+        let n: u64 = raw.len()
+        let need: u64 = DEATH_TEXT_SET_HDR_BYTES + n
+        if n <= 256u64 {
+            let sreq: [u8; 260] = [0u8; 260]
+            if !encode_death_event_set_text_req(mut sreq[0u64..need], kind, raw) { return false }
+            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DEATH_EVENT_SET_TEXT, sreq[0u64..need])
+        }
+        let vreq: Vec<u8> = Vec.filled<u8>(need, 0u8)
+        if !encode_death_event_set_text_req(mut vreq.view_of_mut(), kind, raw) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DEATH_EVENT_SET_TEXT, vreq.view_of())
+    }
     fn item_crafted_set_meta(meta_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || meta_id == META_ID_INVALID {
             return false

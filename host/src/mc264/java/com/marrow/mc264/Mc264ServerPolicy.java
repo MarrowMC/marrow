@@ -733,6 +733,8 @@ public final class Mc264ServerPolicy {
                 hcSetBoatFriction(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_WORLD_WEATHER ->
                 hcSetWeather(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_DEATH_EVENT_SET_TEXT ->
+                Mc264WorldOps.hcDeathEventSetText(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->

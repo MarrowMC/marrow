@@ -2485,7 +2485,29 @@ public final class Mc264Hooks {
                 ADAPTER, "onPlayerDeath",
                 "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/damagesource/DamageSource;)V",
                 Arg.THIS, Arg.aload(1)),
-            // Always clear any latched OUT_SUPPRESS_VANILLA_DROPS entry when ServerPlayer.die exits.
+            // #1809: WorldWrite.death_event_set_text hides the broadcast (still sending
+            // ClientboundPlayerCombatKillPacket with CommonComponents.EMPTY) by returning FALSE
+            // for the first GameRules.get (SHOW_DEATH_MESSAGES), or replaces the Component
+            // returned by CombatTracker.getDeathMessage() for both death screen and broadcast.
+            Hook.redirectInvoke(
+                "die",
+                "(Lnet/minecraft/world/damagesource/DamageSource;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/gamerules/GameRules",
+                    "get",
+                    "(Lnet/minecraft/world/level/gamerules/GameRule;)Ljava/lang/Object;"),
+                WORLD_OPS, "getShowDeathMessagesRule",
+                "(Lnet/minecraft/world/level/gamerules/GameRules;Lnet/minecraft/world/level/gamerules/GameRule;)Ljava/lang/Object;"),
+            Hook.redirectInvoke(
+                "die",
+                "(Lnet/minecraft/world/damagesource/DamageSource;)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/damagesource/CombatTracker",
+                    "getDeathMessage",
+                    "()Lnet/minecraft/network/chat/Component;"),
+                WORLD_OPS, "resolvePlayerDeathMessage",
+                "(Lnet/minecraft/world/damagesource/CombatTracker;)Lnet/minecraft/network/chat/Component;"),
+            // Always clear any latched OUT_SUPPRESS_VANILLA_DROPS / death-text entry when ServerPlayer.die exits.
             Hook.exit(
                 "die",
                 "(Lnet/minecraft/world/damagesource/DamageSource;)V",

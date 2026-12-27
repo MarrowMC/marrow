@@ -1324,3 +1324,47 @@ test "issue_1589_open_vanilla_menu_at_codec_and_sim_host" {
     assert rec[0u64] == SimOpenedVanillaMenuAt { player_id: 7u32, kind: VANILLA_MENU_CRAFTING, dim: 0i32, x: 2i32, y: 64i32, z: 0i32, state_id: 42u32 }
     assert rec[1u64].kind == VANILLA_MENU_ENDER_CHEST
 }
+
+test "issue_1809_death_event_set_text_codec_and_simhost" {
+    let buf: [u8; 32] = [0u8; 32]
+    assert !encode_death_event_set_text_req(mut buf, 2u8, "hi")
+    assert !encode_death_event_set_text_req(mut buf, DEATH_TEXT_PLAIN, "a\nb")
+    assert !death_event_set_text_bytes_valid(DEATH_TEXT_PLAIN, [0xC2u8, 0xA7u8])
+    assert !death_event_set_text_bytes_valid(DEATH_TEXT_PLAIN, [0xC2u8, 0x80u8])
+    assert !death_event_set_text_bytes_valid(DEATH_TEXT_PLAIN, [0x7Fu8])
+    assert !death_event_set_text_bytes_valid(DEATH_TEXT_PLAIN, [0xFFu8])
+    assert !death_event_set_text_bytes_valid(DEATH_TEXT_JSON, [0x7Bu8, 0x00u8, 0x7Du8])
+    assert encode_death_event_set_text_req(mut buf, DEATH_TEXT_PLAIN, "Alex fell")
+    assert decode_death_event_set_text_req(buf[0u64..13u64]) == .Some((DEATH_TEXT_PLAIN, 9u64))
+    assert decode_death_event_set_text_req(buf[0u64..12u64]).is_none()
+    buf[1u64] = 1u8
+    assert decode_death_event_set_text_req(buf[0u64..13u64]).is_none()
+    assert encode_death_event_set_text_req(mut buf, DEATH_TEXT_JSON, "")
+    assert decode_death_event_set_text_req(buf[0u64..4u64]) == .Some((DEATH_TEXT_JSON, 0u64))
+
+    let sim = sim_new()
+    defer std.sync.Shared.release_mutex(move sim)
+    provide { SimHost(sim) } {
+        assert !WorldWrite.death_event_set_text(DEATH_TEXT_PLAIN, "outside")
+    }
+    assert sim_last_death_text(sim).is_none()
+
+    sim_set_death_event_text(sim, "Alice fell", "{\"text\":\"Alice fell\"}", "fall")
+    provide { SimHost(sim) } {
+        assert WorldWrite.death_event_set_text(DEATH_TEXT_PLAIN, "Alice died of cowardice")
+        assert !WorldWrite.death_event_set_text(9u8, "bad")
+        assert !WorldWrite.death_event_set_text(DEATH_TEXT_PLAIN, "bad\nline")
+        let out: [u8; 64] = [0u8; 64]
+        let n: i64 = WorldRead.death_event_text(DEATH_TEXT_PLAIN, mut out)
+        assert n == 23i64
+        assert std.text.from_utf8_lossy(out[0u64..23u64]) == "Alice died of cowardice"
+        assert WorldWrite.death_event_set_text(DEATH_TEXT_PLAIN, "")
+        assert WorldRead.death_event_text(DEATH_TEXT_PLAIN, mut out) == 0i64
+        assert WorldRead.death_event_text(DEATH_TEXT_JSON, mut out) == 0i64
+    }
+    assert (sim_death_event_text(sim, DEATH_TEXT_PLAIN) ?? "x") == ""
+    sim_clear_death_event_text(sim)
+    assert sim_death_event_text(sim, DEATH_TEXT_PLAIN).is_none()
+    let .Some((lk, lt)) = sim_last_death_text(sim) else { assert false; return }
+    assert lk == DEATH_TEXT_PLAIN && lt == ""
+}

@@ -11993,6 +11993,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_item_set_runtime_props_locked(mut st, item_hash, mask, use_duration_ticks, enabled)
         })
     }
+    fn death_event_set_text(kind: u8, text: str) -> bool {
+        let raw: [u8] = text
+        if !death_event_set_text_bytes_valid(kind, raw) { return false }
+        let owned: str = text.clone()
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            sim_death_event_set_text_locked(mut st, kind, owned)
+        })
+    }
     fn item_crafted_set_meta(meta_id: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             sim_item_crafted_set_meta_locked(mut st, meta_id)

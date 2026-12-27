@@ -541,6 +541,16 @@ pub struct SimWorldOpsState {
     pub death_text_json: str
     /// Active `DamageSource.getMsgId()`.
     pub death_text_msg_id: str
+    /// Whether `WorldWrite.death_event_set_text` overrode the active death message.
+    pub death_text_overridden: bool
+    /// Whether the active death message was hidden (`""`).
+    pub death_text_hidden: bool
+    /// Whether `last_death_text` holds a recorded `death_event_set_text` call.
+    pub last_death_text_set: bool
+    /// `kind` from the most recent `death_event_set_text` call.
+    pub last_death_text_kind: u8
+    /// `text` from the most recent `death_event_set_text` call (empty when hidden).
+    pub last_death_text: str
     /// Per-dimension `WorldBorderInfo` overrides (defaults to `world_border_default()`).
     pub borders: Map<i32, WorldBorderInfo>
     /// Per-`(player_id, item_hash)` cooldown `(remaining_ticks, total_ticks)` keyed by mixed `u64`.
@@ -580,6 +590,11 @@ pub fn SimWorldOpsState.new() -> SimWorldOpsState {
         death_text_plain: "",
         death_text_json: "",
         death_text_msg_id: "",
+        death_text_overridden: false,
+        death_text_hidden: false,
+        last_death_text_set: false,
+        last_death_text_kind: 0u8,
+        last_death_text: "",
         borders: Map.new<i32, WorldBorderInfo>(),
         cooldowns: Map.new<u64, (i32, i32)>(),
         spawned_nbt: Vec.new<SimSpawnedEntityNbt>(),
@@ -631,6 +646,11 @@ pub fn sim_set_death_event_text(
         st.world_ops.death_text_plain = move p
         st.world_ops.death_text_json = move j
         st.world_ops.death_text_msg_id = move m
+        st.world_ops.death_text_overridden = false
+        st.world_ops.death_text_hidden = false
+        st.world_ops.last_death_text_set = false
+        st.world_ops.last_death_text_kind = 0u8
+        st.world_ops.last_death_text = ""
     })
 }
 
@@ -641,6 +661,8 @@ pub fn sim_clear_death_event_text(s: std.sync.Shared<std.sync.Mutex<SimState>>) 
         st.world_ops.death_text_plain = ""
         st.world_ops.death_text_json = ""
         st.world_ops.death_text_msg_id = ""
+        st.world_ops.death_text_overridden = false
+        st.world_ops.death_text_hidden = false
     })
 }
 
@@ -2595,4 +2617,162 @@ pub fn sim_component_set_container_locked(mut st: SimState, base_meta_id: u32, s
         loot_table: "",
     })
     id
+}
+
+/// Fixed header byte size for `WorldWrite.death_event_set_text` (`kind:u8, pad:u8=0, len:u16`).
+pub const DEATH_TEXT_SET_HDR_BYTES: u64 = 4u64
+/// Maximum UTF-8 bytes accepted for `DEATH_TEXT_PLAIN` in `WorldWrite.death_event_set_text`.
+pub const DEATH_TEXT_PLAIN_MAX_BYTES: u64 = 1024u64
+
+/// Returns `true` when `(kind, raw)` satisfies `WorldWrite.death_event_set_text` lexical bounds
+/// (`kind` is `DEATH_TEXT_PLAIN` or `DEATH_TEXT_JSON`, valid UTF-8, no NUL, `<= 1024` B plain /
+/// `<= 4096` B JSON, and no C0/DEL/C1 or `U+00A7` section sign for plain text). Empty `raw` is
+/// valid for both kinds and hides the death message.
+@budget(max_heap_allocs: 0)
+pub fn death_event_set_text_bytes_valid(kind: u8, raw: [u8]) -> bool {
+    if kind != DEATH_TEXT_PLAIN && kind != DEATH_TEXT_JSON {
+        return false
+    }
+    let max_len: u64 = if kind == DEATH_TEXT_PLAIN { DEATH_TEXT_PLAIN_MAX_BYTES } else { DEATH_TEXT_MAX_BYTES }
+    if raw.len() > max_len {
+        return false
+    }
+    if raw.is_empty() {
+        return true
+    }
+    if !std.bytes.is_valid_utf8(raw) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b == 0u8 {
+            return false
+        }
+        if kind == DEATH_TEXT_PLAIN {
+            if b < 0x20u8 || b == 0x7Fu8 {
+                return false
+            }
+            if b == 0xC2u8 && i + 1u64 < raw.len() {
+                let b1: u8 = raw[i + 1u64]
+                if (b1 >= 0x80u8 && b1 <= 0x9Fu8) || b1 == 0xA7u8 {
+                    return false
+                }
+            }
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes a `WorldWrite.death_event_set_text` request (`4 + raw.len()` bytes) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_death_event_set_text_req(mut out: [u8], kind: u8, raw: [u8]) -> bool {
+    let need: u64 = DEATH_TEXT_SET_HDR_BYTES + raw.len()
+    if out.len() < need || !death_event_set_text_bytes_valid(kind, raw) {
+        return false
+    }
+    out[0u64] = kind
+    out[1u64] = 0u8
+    wire.put_u16_le(mut out, 2u64, raw.len().to_u16())
+    let i: u64 = 0u64
+    while i < raw.len() {
+        out[4u64 + i] = raw[i]
+        i += 1u64
+    }
+    true
+}
+
+/// Decodes and validates a `WorldWrite.death_event_set_text` request header and payload, returning
+/// `(kind, text_len)` when `buf` is an exact `4 + text_len` valid request.
+@budget(max_heap_allocs: 0)
+pub fn decode_death_event_set_text_req(buf: [u8]) -> Option<(u8, u64)> {
+    if buf.len() < DEATH_TEXT_SET_HDR_BYTES || buf[1u64] != 0u8 {
+        return .None
+    }
+    let kind: u8 = buf[0u64]
+    let n: u64 = wire.get_u16_le(buf, 2u64).to_u64()
+    if buf.len() != DEATH_TEXT_SET_HDR_BYTES + n {
+        return .None
+    }
+    if !death_event_set_text_bytes_valid(kind, buf[4u64..(4u64 + n)]) {
+        return .None
+    }
+    .Some((kind, n))
+}
+
+priv fn wo_json_quote_plain(text: str) -> str {
+    let raw: [u8] = text
+    let out: Vec<u8> = Vec.with_capacity<u8>(raw.len() + 16u64)
+    let pfx: [u8] = "{\"text\":\""
+    let pi: u64 = 0u64
+    while pi < pfx.len() { out.push(pfx[pi]); pi += 1u64 }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw[i]
+        if b == 0x22u8 || b == 0x5Cu8 {
+            out.push(0x5Cu8)
+        }
+        out.push(b)
+        i += 1u64
+    }
+    out.push(0x22u8)
+    out.push(0x7Du8)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Locked `SimState` implementation of `WorldWrite.death_event_set_text`.
+pub fn sim_death_event_set_text_locked(mut st: SimState, kind: u8, text: str) -> bool {
+    let raw: [u8] = text
+    if !death_event_set_text_bytes_valid(kind, raw) {
+        return false
+    }
+    let pd_hook: u16 = wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_PLAYER_DEATH.to_u16()
+    if !st.world_ops.death_text_active && st.current_event.hook_id != pd_hook {
+        return false
+    }
+    st.world_ops.death_text_active = true
+    st.world_ops.death_text_overridden = true
+    st.world_ops.last_death_text_set = true
+    st.world_ops.last_death_text_kind = kind
+    st.world_ops.last_death_text = text.clone()
+    if raw.is_empty() {
+        st.world_ops.death_text_hidden = true
+        st.world_ops.death_text_plain = ""
+        st.world_ops.death_text_json = ""
+    } else if kind == DEATH_TEXT_PLAIN {
+        st.world_ops.death_text_hidden = false
+        st.world_ops.death_text_plain = text.clone()
+        st.world_ops.death_text_json = wo_json_quote_plain(text)
+    } else {
+        st.world_ops.death_text_hidden = false
+        st.world_ops.death_text_json = text.clone()
+        st.world_ops.death_text_plain = text.clone()
+    }
+    true
+}
+
+/// Returns the active simulated death-event text for `kind` (`DEATH_TEXT_PLAIN`, `DEATH_TEXT_JSON`,
+/// or `DEATH_TEXT_MSG_ID`), or `.None` when no death event is active.
+pub fn sim_death_event_text(s: std.sync.Shared<std.sync.Mutex<SimState>>, kind: u8) -> Option<str> {
+    if kind > DEATH_TEXT_MSG_ID { return .None }
+    std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
+        if !st.world_ops.death_text_active { return .None }
+        if kind == DEATH_TEXT_PLAIN {
+            .Some(st.world_ops.death_text_plain.clone())
+        } else if kind == DEATH_TEXT_JSON {
+            .Some(st.world_ops.death_text_json.clone())
+        } else {
+            .Some(st.world_ops.death_text_msg_id.clone())
+        }
+    })
+}
+
+/// Returns the most recent `(kind, text)` set via `WorldWrite.death_event_set_text` in `SimHost`
+/// (empty `text` means hidden), or `.None` if none was set.
+pub fn sim_last_death_text(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<(u8, str)> {
+    std.sync.Shared.with_mutex<SimState, Option<(u8, str)>>(s, |mut st: SimState| -> Option<(u8, str)> {
+        if !st.world_ops.last_death_text_set { return .None }
+        .Some((st.world_ops.last_death_text_kind, st.world_ops.last_death_text.clone()))
+    })
 }

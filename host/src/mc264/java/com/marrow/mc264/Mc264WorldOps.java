@@ -125,12 +125,19 @@ public final class Mc264WorldOps {
     static final class DeathContext {
         final LivingEntity entity;
         final DamageSource source;
+        final boolean isPlayerDeath;
+        boolean hasOverride;
+        boolean hidden;
+        Component overrideComponent;
 
-        DeathContext(LivingEntity entity, DamageSource source) {
+        DeathContext(LivingEntity entity, DamageSource source, boolean isPlayerDeath) {
             this.entity = entity;
             this.source = source;
+            this.isPlayerDeath = isPlayerDeath;
         }
     }
+
+    private record StagedDeathMessage(ServerPlayer player, boolean active, boolean hidden, Component component) {}
 
     private static final class CraftContext {
         final ItemStack stack;
@@ -142,6 +149,8 @@ public final class Mc264WorldOps {
     }
 
     private static final ThreadLocal<DeathContext> ACTIVE_DEATH = new ThreadLocal<>();
+    private static final ThreadLocal<java.util.ArrayDeque<StagedDeathMessage>> STAGED_DEATH_MSG = new ThreadLocal<>();
+    private static volatile boolean hasAnyStagedDeathMsg;
     private static final ThreadLocal<CraftContext> ACTIVE_CRAFT = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> SUPPRESS_MARROW_CRAFT_DISPATCH = new ThreadLocal<>();
 
@@ -240,7 +249,13 @@ public final class Mc264WorldOps {
 
     static DeathContext pushDeathContext(LivingEntity entity, DamageSource source) {
         DeathContext prev = ACTIVE_DEATH.get();
-        ACTIVE_DEATH.set(entity != null ? new DeathContext(entity, source) : null);
+        ACTIVE_DEATH.set(entity != null ? new DeathContext(entity, source, false) : null);
+        return prev;
+    }
+
+    static DeathContext pushPlayerDeathContext(ServerPlayer player, DamageSource source) {
+        DeathContext prev = ACTIVE_DEATH.get();
+        ACTIVE_DEATH.set(new DeathContext(player, source, true));
         return prev;
     }
 
@@ -250,6 +265,194 @@ public final class Mc264WorldOps {
         } else {
             ACTIVE_DEATH.remove();
         }
+    }
+
+    static void popPlayerDeathContext(DeathContext prev) {
+        DeathContext cur = ACTIVE_DEATH.get();
+        popDeathContext(prev);
+        if (cur == null || !cur.isPlayerDeath) {
+            return;
+        }
+        ServerPlayer player = cur.entity instanceof ServerPlayer sp ? sp : null;
+        if (cur.hasOverride) {
+            java.util.ArrayDeque<StagedDeathMessage> q = STAGED_DEATH_MSG.get();
+            if (q == null) {
+                q = new java.util.ArrayDeque<>(2);
+                STAGED_DEATH_MSG.set(q);
+            }
+            q.addLast(new StagedDeathMessage(player, true, cur.hidden, cur.overrideComponent));
+            hasAnyStagedDeathMsg = true;
+        } else if (hasAnyStagedDeathMsg) {
+            // Isolate a nested ServerPlayer.die with no override from an outer player's staged message.
+            java.util.ArrayDeque<StagedDeathMessage> q = STAGED_DEATH_MSG.get();
+            if (q != null && !q.isEmpty()) {
+                q.addLast(new StagedDeathMessage(player, false, false, null));
+            }
+        }
+    }
+
+    /** Clears any staged {@code WorldWrite.death_event_set_text} override when {@code ServerPlayer.die} exits. */
+    static void clearStagedDeathMessage(ServerPlayer player) {
+        if (!hasAnyStagedDeathMsg) {
+            return;
+        }
+        java.util.ArrayDeque<StagedDeathMessage> q = STAGED_DEATH_MSG.get();
+        if (q == null || q.isEmpty()) {
+            return;
+        }
+        java.util.Iterator<StagedDeathMessage> it = q.descendingIterator();
+        while (it.hasNext()) {
+            if (it.next().player() == player) {
+                it.remove();
+                break;
+            }
+        }
+        if (q.isEmpty()) {
+            STAGED_DEATH_MSG.remove();
+            hasAnyStagedDeathMsg = false;
+        }
+    }
+
+    private static StagedDeathMessage peekStagedDeathMessage() {
+        java.util.ArrayDeque<StagedDeathMessage> q = STAGED_DEATH_MSG.get();
+        return q != null ? q.peekLast() : null;
+    }
+
+    static boolean hasAnyStagedDeathMessage() {
+        return hasAnyStagedDeathMsg;
+    }
+
+    /**
+     * {@code redirectInvoke} on the first {@code GameRules.get} in {@code ServerPlayer.die}
+     * ({@code GameRules.SHOW_DEATH_MESSAGES}). Returns {@link Boolean#FALSE} when the active
+     * {@code .PlayerDeath} override hid the message, so vanilla skips all chat broadcasts while
+     * still sending {@code ClientboundPlayerCombatKillPacket(id, CommonComponents.EMPTY)}.
+     */
+    public static Object getShowDeathMessagesRule(
+        net.minecraft.world.level.gamerules.GameRules rules,
+        net.minecraft.world.level.gamerules.GameRule<?> rule
+    ) {
+        if (hasAnyStagedDeathMsg
+            && rule == net.minecraft.world.level.gamerules.GameRules.SHOW_DEATH_MESSAGES) {
+            StagedDeathMessage s = peekStagedDeathMessage();
+            if (s != null && s.active() && s.hidden()) {
+                return Boolean.FALSE;
+            }
+        }
+        return rules.get(rule);
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code CombatTracker.getDeathMessage()} in {@code ServerPlayer.die}.
+     * Replaces the {@link Component} for both the death screen and the team-scoped broadcast when
+     * a mod called {@code WorldWrite.death_event_set_text} during {@code .PlayerDeath}.
+     */
+    public static Component resolvePlayerDeathMessage(
+        net.minecraft.world.damagesource.CombatTracker tracker
+    ) {
+        if (hasAnyStagedDeathMsg) {
+            StagedDeathMessage s = peekStagedDeathMessage();
+            if (s != null && s.active()) {
+                if (s.hidden()) {
+                    return Component.empty();
+                }
+                if (s.component() != null) {
+                    return s.component();
+                }
+            }
+        }
+        return tracker.getDeathMessage();
+    }
+
+    /**
+     * Handles {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_DEATH_EVENT_SET_TEXT}
+     * ({@code kind:u8@0, pad:u8=0@1, len:u16@2, utf8[len]@4 -> ok:u8}).
+     */
+    static int hcDeathEventSetText(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < com.marrow.hostcore.ServerPolicyCodec.DEATH_TEXT_SET_HDR_BYTES || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int kind = in[0] & 0xFF;
+        int pad = in[1] & 0xFF;
+        int len = (in[2] & 0xFF) | ((in[3] & 0xFF) << 8);
+        if (pad != 0 || inLen != com.marrow.hostcore.ServerPolicyCodec.DEATH_TEXT_SET_HDR_BYTES + len) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        MinecraftServer srv = ad != null && !ad.isServerStoppingOrStopped() ? ad.server() : null;
+        if (srv == null || !srv.isSameThread()) {
+            return 1;
+        }
+        com.marrow.hostcore.HostDiagRing diag = null;
+        out[0] = applyDeathEventSetText(srv, diag, kind, in, com.marrow.hostcore.ServerPolicyCodec.DEATH_TEXT_SET_HDR_BYTES, len)
+            ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Validates and applies a {@code WorldWrite.death_event_set_text} override to the active
+     * {@code .PlayerDeath} context. Returns {@code false} without touching any prior override on
+     * invalid input or when called outside {@code .PlayerDeath}.
+     */
+    static boolean applyDeathEventSetText(
+        MinecraftServer srv,
+        com.marrow.hostcore.HostDiagRing diag,
+        int kind,
+        byte[] raw,
+        int off,
+        int len
+    ) {
+        if (kind != PlayerOpsCodec.DEATH_TEXT_PLAIN && kind != PlayerOpsCodec.DEATH_TEXT_JSON) {
+            return false;
+        }
+        int maxBytes = kind == PlayerOpsCodec.DEATH_TEXT_PLAIN
+            ? com.marrow.hostcore.ServerPolicyCodec.DEATH_TEXT_PLAIN_MAX_BYTES
+            : com.marrow.hostcore.ServerPolicyCodec.DEATH_TEXT_JSON_MAX_BYTES;
+        if (len < 0 || len > maxBytes || (len > 0 && (raw == null || off < 0 || raw.length - off < len))) {
+            return false;
+        }
+        DeathContext ctx = ACTIVE_DEATH.get();
+        if (ctx == null || !ctx.isPlayerDeath) {
+            return false;
+        }
+        if (len == 0) {
+            ctx.hasOverride = true;
+            ctx.hidden = true;
+            ctx.overrideComponent = null;
+            return true;
+        }
+        String text = com.marrow.hostcore.HudBridgeCodec.decodeStrictUtf8(raw, off, len);
+        if (text == null || text.indexOf('\0') >= 0) {
+            return false;
+        }
+        final Component comp;
+        if (kind == PlayerOpsCodec.DEATH_TEXT_PLAIN) {
+            if (!com.marrow.hostcore.ServerPolicyCodec.isValidPlainDeathText(text)) {
+                return false;
+            }
+            comp = Component.literal(text);
+        } else {
+            com.mojang.serialization.DynamicOps<JsonElement> ops = srv != null
+                ? RegistryOps.create(JsonOps.INSTANCE, srv.registryAccess())
+                : JsonOps.INSTANCE;
+            comp = Mc264PlayerOps.parseJsonComponent(
+                ops, text, false, diag, "DEATH_TEXT_JSON_REJECTED", "DEATH_TEXT_JSON_BAD"
+            );
+            if (comp == null) {
+                return false;
+            }
+            String plain = comp.getString(PlayerOpsCodec.DEATH_TEXT_MAX_BYTES + 1);
+            if (plain != null && plain.indexOf('\0') >= 0) {
+                return false;
+            }
+        }
+        ctx.hasOverride = true;
+        ctx.hidden = false;
+        ctx.overrideComponent = comp;
+        return true;
     }
 
     // ---- Block guard hooks (BLK_BYPASS_SPAWN_PROTECTION, BLK_PROTECT_FROM_END_PLATFORM) ----
@@ -628,6 +831,9 @@ public final class Mc264WorldOps {
 
     /** Restores all runtime item default-component overrides, item runtime props, and block shape overrides. */
     static void resetAll() {
+        ACTIVE_DEATH.remove();
+        STAGED_DEATH_MSG.remove();
+        hasAnyStagedDeathMsg = false;
         Mc264CropQueryOps.reset();
         synchronized (OVERRIDE_LOCK) {
             restoreRemoteItemDefaultsLocked();
@@ -720,7 +926,7 @@ public final class Mc264WorldOps {
             return 12;
         }
         DeathContext ctx = ACTIVE_DEATH.get();
-        if (ctx == null || ctx.entity == null) {
+        if (ctx == null || (ctx.entity == null && !ctx.hasOverride)) {
             PlayerOpsCodec.putLe64(out, 0, -1L);
             PlayerOpsCodec.putLe32(out, 8, 0);
             return 12;
@@ -733,10 +939,14 @@ public final class Mc264WorldOps {
                 return 12;
             }
             text = ctx.source.getMsgId();
+        } else if (ctx.hasOverride && ctx.hidden) {
+            text = "";
         } else {
-            Component comp = ctx.source != null
-                ? ctx.source.getLocalizedDeathMessage(ctx.entity)
-                : ctx.entity.getCombatTracker().getDeathMessage();
+            Component comp = ctx.hasOverride
+                ? ctx.overrideComponent
+                : (ctx.source != null
+                    ? ctx.source.getLocalizedDeathMessage(ctx.entity)
+                    : ctx.entity.getCombatTracker().getDeathMessage());
             if (comp == null) {
                 PlayerOpsCodec.putLe64(out, 0, -1L);
                 PlayerOpsCodec.putLe32(out, 8, 0);
@@ -745,7 +955,9 @@ public final class Mc264WorldOps {
             if (kind == PlayerOpsCodec.DEATH_TEXT_PLAIN) {
                 text = comp.getString();
             } else {
-                RegistryOps<JsonElement> ops = RegistryOps.create(JsonOps.INSTANCE, srv.registryAccess());
+                com.mojang.serialization.DynamicOps<JsonElement> ops = srv != null
+                    ? RegistryOps.create(JsonOps.INSTANCE, srv.registryAccess())
+                    : JsonOps.INSTANCE;
                 DataResult<JsonElement> enc = ComponentSerialization.CODEC.encodeStart(ops, comp);
                 JsonElement el = enc.result().orElse(null);
                 if (el == null) {

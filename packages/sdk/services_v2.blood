@@ -8220,6 +8220,18 @@ pub shareable service WorldWrite {
     /// `HOOK_ITEM_ACTION` with `EV_FLAG_ITEM_CRAFTED`. Returns `false` for vanilla items, outside that
     /// callback, or if invalid.
     fn item_crafted_set_meta(meta_id: u32) -> bool
+    /// Inside `.PlayerDeath`, replaces or hides the death message for this death. `kind` is
+    /// `DEATH_TEXT_PLAIN` (`0`, max `1024` UTF-8 bytes, no NUL/C0/DEL/C1/`U+00A7`) or
+    /// `DEATH_TEXT_JSON` (`1`, max `4096` UTF-8 bytes, validated with `ComponentSerialization.CODEC`
+    /// and rejecting `click_event`, NUL, and excess depth/nodes). Empty `text` (`""`, either kind)
+    /// hides the chat broadcast while still sending `ClientboundPlayerCombatKillPacket` with an empty
+    /// component so the death screen opens cleanly. Non-empty `text` replaces the message for both
+    /// the death screen and the broadcast, preserving `show_death_messages` and team visibility.
+    /// Last writer wins, and subsequent `WorldRead.death_event_text` calls in the same `.PlayerDeath`
+    /// return the new text (empty when hidden). Returns `false` outside `.PlayerDeath` or on invalid
+    /// input without overwriting a prior valid override. Server-only (`SVC_ERR_DENIED` on client
+    /// hooks and `remote_session`).
+    fn death_event_set_text(kind: u8, text: str) -> bool
     /// Reversibly overrides default `MAX_STACK_SIZE` (`ITEM_DEFAULT_MAX_STACK`, `1..=99`, rejected on
     /// damageable items when `> 1`), `FOOD` (`ITEM_DEFAULT_FOOD`, where `saturation` is total
     /// saturation restored, i.e. `nutrition * modifier * 2.0`), `EQUIPPABLE`

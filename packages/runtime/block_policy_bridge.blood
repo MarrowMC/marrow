@@ -98,6 +98,8 @@ pub const SYNC_OP_ENCHANTMENT_DENY: u32 = 937u32
 pub const SYNC_OP_PLAYER_HAS_ADVANCEMENT: u32 = 938u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
 pub const SYNC_OP_SET_WORLD_WEATHER: u32 = 939u32
+/// Host sync opcode: replace or hide the active `.PlayerDeath` message (mutating).
+pub const SYNC_OP_DEATH_EVENT_SET_TEXT: u32 = 940u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
@@ -1488,6 +1490,40 @@ pub fn rtw_set_minecart_max_speed(
     ok
 }
 
+/// Applies `WorldWrite.death_event_set_text` against `b` (valid only during `.PlayerDeath`).
+pub fn rtw_death_event_set_text(
+    mut b: HostBridge,
+    kind: u8,
+    text: str,
+) -> bool needs { sys.SysC } {
+    let raw: [u8] = text
+    if b.mod_cfg.remote_session || !marrow.death_event_set_text_bytes_valid(kind, raw) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_death_event_set_text_locked(mut b.sim, kind, text)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    let n: u64 = raw.len()
+    let need: u64 = marrow.DEATH_TEXT_SET_HDR_BYTES + n
+    let out: [u8; 1] = [0u8; 1]
+    if n <= 256u64 {
+        let sreq: [u8; 260] = [0u8; 260]
+        if !marrow.encode_death_event_set_text_req(mut sreq[0u64..need], kind, raw) { return false }
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_DEATH_EVENT_SET_TEXT, sreq[0u64..need], mut out)
+        return rc == 1i32 && out[0u64] == 1u8
+    }
+    let vreq: Vec<u8> = Vec.filled<u8>(need, 0u8)
+    if !marrow.encode_death_event_set_text_req(mut vreq.view_of_mut(), kind, raw) { return false }
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_DEATH_EVENT_SET_TEXT, vreq.view_of(), mut out)
+    rc == 1i32 && out[0u64] == 1u8
+}
+
 /// Applies `WorldWrite.boss_bar_set` for `mod_slot` against `b`.
 pub fn rtw_boss_bar_set(
     mut b: HostBridge,
@@ -1772,6 +1808,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_SET_SPRINT_BLOCKED
         || op == marrow.OP_WW_PLAY_SOUND_TO_PLAYER
         || op == marrow.OP_WW_SET_WORLD_WEATHER
+        || op == marrow.OP_WW_DEATH_EVENT_SET_TEXT
         || op == marrow.OP_WW_ANVIL_ADJUST_WEAR
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
@@ -2724,6 +2761,24 @@ pub fn rt_dispatch_ww_block_policy_raw(
         sys.SysC.msys_mem_copy(in_ptr, mut req)
         let .Some((player_id, max)) = marrow.decode_player_food_max_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
         let ok: bool = rtw_player_set_food_max(mut b_sl[0u64], mod_slot, player_id, max)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_DEATH_EVENT_SET_TEXT {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let max_in: u32 = (marrow.DEATH_TEXT_SET_HDR_BYTES + marrow.DEATH_TEXT_MAX_BYTES).to_u32()
+        if in_len < 4u32 || in_len > max_in || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let n_in: u64 = in_len.to_u64()
+        let buf: Vec<u8> = Vec.filled<u8>(n_in, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut buf.view_of_mut())
+        let bs: [u8] = buf.view_of()
+        let .Some((kind, tlen)) = marrow.decode_death_event_set_text_req(bs) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let .Ok(txt) = try std.text.from_utf8_slice(bs[4u64..(4u64 + tlen)]) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let ok: bool = rtw_death_event_set_text(mut b_sl[0u64], kind, txt)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_WORLD_WEATHER {
