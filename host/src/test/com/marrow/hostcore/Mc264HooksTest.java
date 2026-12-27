@@ -10320,6 +10320,477 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
+        verifyHookRegistryAndSynthetic(serverTargets, clientTargets);
+        Path tmpGame = Files.createTempDirectory("marrow-mc264-test-");
+        HostCoreRuntime rt = new HostCoreRuntime(new FfmNativeBackend(), tmpGame, HostAbi.MC_26_4_1, true, false, false);
+        try {
+            byte[] eName = "marrow:drone".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] fName = "marrow:haste".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            int entOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+            int effOff = entOff + McntDefs.STRIDE_ENTITY;
+            int poolOff = effOff + McntDefs.STRIDE_EFFECT;
+            int total = poolOff + eName.length + fName.length;
+            java.nio.ByteBuffer mb = java.nio.ByteBuffer.allocate(total).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            mb.putInt(0, ItemDef88.MCNT_MAGIC);
+            mb.putInt(4, ItemDef88.MCNT_VERSION);
+            mb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+            mb.putLong(16, total);
+            mb.putInt(24, poolOff);
+            mb.putInt(28, eName.length + fName.length);
+            int dEnt = ItemDef88.MCNT_HEADER_BYTES + McntDefs.TBL_ENTITY * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+            mb.putInt(dEnt, entOff);
+            mb.putInt(dEnt + 4, 1);
+            mb.putInt(dEnt + 8, McntDefs.STRIDE_ENTITY);
+            mb.putLong(entOff, Xxh64.hash("marrow:drone"));
+            mb.putInt(entOff + 8, 0);
+            mb.putInt(entOff + 12, eName.length);
+            mb.putFloat(entOff + 16, 0.8f);
+            mb.putFloat(entOff + 20, 0.8f);
+            mb.putFloat(entOff + 24, 0.4f);
+            mb.putFloat(entOff + 28, 30.0f);
+            mb.putFloat(entOff + 32, 0.25f);
+            mb.putFloat(entOff + 36, 4.0f);
+            mb.putFloat(entOff + 40, 2.0f);
+            int dEff = ItemDef88.MCNT_HEADER_BYTES + McntDefs.TBL_EFFECT * ItemDef88.MCNT_DIR_ENTRY_BYTES;
+            mb.putInt(dEff, effOff);
+            mb.putInt(dEff + 4, 1);
+            mb.putInt(dEff + 8, McntDefs.STRIDE_EFFECT);
+            mb.putLong(effOff, Xxh64.hash("marrow:haste"));
+            mb.putInt(effOff + 8, eName.length);
+            mb.putInt(effOff + 12, fName.length);
+            mb.position(poolOff);
+            mb.put(eName);
+            mb.put(fName);
+            rt.loadContentDefs(mb.array());
+            McntDefs.EntityDef[] eds = rt.entityDefs();
+            McntDefs.EffectDef[] fds = rt.effectDefs();
+            check(eds.length == 1 && "marrow:drone".equals(eds[0].id) && eds[0].maxHp == 30.0f, "loadContentDefs parsed EntityDef");
+            check(fds.length == 1 && "marrow:haste".equals(fds[0].id), "loadContentDefs parsed EffectDef");
+            byte[] mem1 = new byte[16];
+            mem1[0] = 'M'; mem1[1] = 'E'; mem1[2] = 'M'; mem1[3] = '1';
+            check(rt.publishEntityMirrorBatch(mem1, 0, mem1.length), "publishEntityMirrorBatch enqueued");
+            check(rt.entityMirrorRing() != null, "entityMirrorRing allocated");
+            byte[] mmn1 = new byte[40];
+            mmn1[0] = 'M'; mmn1[1] = 'M'; mmn1[2] = 'N'; mmn1[3] = '1';
+            check(rt.publishMenuMirrorSnapshot(mmn1, 0, mmn1.length), "publishMenuMirrorSnapshot enqueued");
+            OffHeapRegion mmRegion = rt.menuMirrorRing();
+            check(mmRegion != null, "menuMirrorRing allocated");
+            int mmn1MaxBytes = 64 + 512 * 24 + 256 * 4 + 128 * 104;
+            check(mmn1MaxBytes == 26688 && mmn1MaxBytes * 2L < HostCoreRuntime.MENU_MIRROR_RING_CAPACITY,
+                "max MMN1 snapshot (with 128 offers) fits twice inside 64 KiB ring");
+            byte[] mmn1Max = new byte[mmn1MaxBytes];
+            mmn1Max[0] = 'M'; mmn1Max[1] = 'M'; mmn1Max[2] = 'N'; mmn1Max[3] = '1';
+            mmn1Max[4] = 1; // MMN1_FLAG_OPEN
+            mmn1Max[36] = (byte) 128; // offer_count = 128
+            check(rt.publishMenuMirrorSnapshot(mmn1Max, 0, mmn1Max.length), "publishMenuMirrorSnapshot max-size enqueued");
+            DualSpscRing mmRing = DualSpscRing.attach(mmRegion);
+            byte[] mmPop = new byte[mmn1MaxBytes];
+            check(mmRing.tryPop(mmPop) == 40, "menuMirrorRing pops 40 B closed MMN1");
+            check(mmRing.tryPop(mmPop) == mmn1MaxBytes && (mmPop[36] & 0xFF) == 128,
+                "menuMirrorRing pops 26688 B max MMN1 with offer_count=128");
+            OffHeapRegion maRegion = rt.menuActionRing();
+            check(maRegion != null, "menuActionRing allocated");
+            DualSpscRing maRing = DualSpscRing.attach(maRegion);
+            byte[] mma1 = new byte[24];
+            mma1[0] = 'M'; mma1[1] = 'M'; mma1[2] = 'A'; mma1[3] = '1';
+            mma1[4] = 2; // MMA1_OP_BUTTON
+            mma1[8] = 7; // container_id
+            mma1[12] = 3; // button
+            check(maRing.tryPush(mma1), "menuActionRing push");
+            byte[] mma1Trade = new byte[24];
+            mma1Trade[0] = 'M'; mma1Trade[1] = 'M'; mma1Trade[2] = 'A'; mma1Trade[3] = '1';
+            mma1Trade[4] = 4; // MMA1_OP_SELECT_TRADE
+            mma1Trade[8] = 9; // container_id
+            mma1Trade[20] = 5; // offer_index
+            check(maRing.tryPush(mma1Trade), "menuActionRing push select_trade");
+            byte[] popped = new byte[24];
+            check(rt.pollMenuAction(popped) == 24 && popped[4] == 2 && popped[8] == 7 && popped[12] == 3, "pollMenuAction FIFO");
+            check(rt.pollMenuAction(popped) == 24 && popped[4] == 4 && popped[8] == 9 && popped[20] == 5, "pollMenuAction FIFO select_trade");
+            check(rt.pollMenuAction(popped) == -1, "pollMenuAction empty");
+            check(maRing.tryPush(mma1), "menuActionRing push before clear");
+            rt.clearMenuActionRing();
+            check(rt.pollMenuAction(popped) == -1, "clearMenuActionRing discards unread");
+        } finally {
+            rt.shutdown();
+            Files.walk(tmpGame).sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
+            });
+        }
+
+        Path jarPath = findMc264Jar();
+        int verified = 0;
+        if (jarPath != null) {
+            List<JarFile> extraCpJars = new ArrayList<>();
+            String mcCpEnv = System.getenv("MARROW_MC264_CP");
+            if (mcCpEnv != null && !mcCpEnv.isBlank()) {
+                for (String cpEntry : mcCpEnv.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
+                    if (cpEntry.isBlank()) continue;
+                    Path cpPath = Path.of(cpEntry.trim());
+                    if (Files.isRegularFile(cpPath) && !cpPath.toAbsolutePath().normalize().equals(jarPath.toAbsolutePath().normalize())) {
+                        extraCpJars.add(new JarFile(cpPath.toFile()));
+                    }
+                }
+            }
+            try (JarFile jar = new JarFile(jarPath.toFile())) {
+                ClassHierarchyResolver primary = ClassFileHooker.resolverForJar(jar);
+                for (JarFile extraJar : extraCpJars) {
+                    primary = primary.orElse(ClassFileHooker.resolverForJar(extraJar));
+                }
+                ClassHierarchyResolver resolver = ClassFileHooker.offlineResolver(primary);
+                for (String internal : clientTargets) {
+                    JarEntry entry = jar.getJarEntry(internal + ".class");
+                    check(entry != null, "26.4.1 JAR contains " + internal);
+                    byte[] raw;
+                    try (InputStream in = jar.getInputStream(entry)) {
+                        raw = in.readAllBytes();
+                    }
+                    byte[] patched = Mc264Hooks.patchClass(internal, raw, false, resolver);
+                    check(patched != null && patched.length > 0, "patched " + internal);
+                    Set<String> baseline = new java.util.HashSet<>();
+                    for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                        baseline.add(String.valueOf(e.getMessage())
+                            .replaceAll(" @\\d+", " @*")
+                            .replaceAll("exception handler \\d+", "exception handler *"));
+                    }
+                    List<VerifyError> newErrs = ClassFileHooker.verify(patched, resolver).stream()
+                        .filter(e -> !baseline.contains(String.valueOf(e.getMessage())
+                            .replaceAll(" @\\d+", " @*")
+                            .replaceAll("exception handler \\d+", "exception handler *")))
+                        .toList();
+                    check(newErrs.isEmpty(), "ClassFile.verify introduced errors in " + internal + ": " + newErrs);
+                    if (!verifyRealPatchedClassPart1(internal, raw, patched, resolver, jar, baseline)
+                        && !verifyRealPatchedClassPart2(internal, raw, patched, resolver, jar, baseline)) {
+                        verifyRealPatchedClassPart3(internal, raw, patched, resolver, jar, baseline);
+                    }
+                    List<String[]> containerSigs = CONTAINER_MIRROR_HOOKS.get(internal);
+                    if (containerSigs != null) {
+                        for (String[] sig : containerSigs) {
+                            verifyContainerDirtyTail(internal, raw, patched, sig[0], sig[1]);
+                        }
+                        if (Mc264Hooks.CLS_ABSTRACT_FURNACE_BLOCK_ENTITY.equals(internal)) {
+                            testRealFurnaceSetItemExecution(patched, "real-26.4.1(client)");
+                        }
+                    }
+                    if (Mc264Hooks.CLS_ENTITY.equals(internal)
+                        || Mc264Hooks.CLS_ENTITY_TYPE.equals(internal)
+                        || Mc264Hooks.CLS_SERVER_PLAYER.equals(internal)
+                        || Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK_ITEM.equals(internal)
+                        || Mc264Hooks.CLS_SERVER.equals(internal)
+                        || Mc264Hooks.CLS_ENTITY_STORAGE.equals(internal)
+                        || Mc264Hooks.CLS_LEVEL_CHUNK.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK_ENTITY.equals(internal)
+                        || Mc264Hooks.CLS_BREWING_STAND_BLOCK_ENTITY.equals(internal)
+                        || containerSigs != null
+                        || Mc264Hooks.CLS_SERVER_ENTITY_CALLBACKS.equals(internal)
+                        || Mc264Hooks.CLS_PIGLIN_AI.equals(internal)
+                        || Mc264Hooks.CLS_POWDER_SNOW_BLOCK.equals(internal)
+                        || Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)
+                        || Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL.equals(internal)
+                        || Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL.equals(internal)
+                        || Mc264Hooks.CLS_BREAK_DOOR_GOAL.equals(internal)
+                        || Mc264Hooks.CLS_REMOVE_BLOCK_GOAL.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK.equals(internal)
+                        || Mc264Hooks.CLS_ITEM_ENTITY.equals(internal)
+                        || Mc264Hooks.CLS_ABSTRACT_ARROW.equals(internal)
+                        || Mc264Hooks.CLS_INVENTORY.equals(internal)
+                        || Mc264Hooks.CLS_ENDERMAN.equals(internal)
+                        || Mc264Hooks.CLS_SHULKER.equals(internal)
+                        || Mc264Hooks.CLS_THROWN_ENDERPEARL.equals(internal)
+                        || Mc264Hooks.CLS_TELEPORT_RANDOMLY_EFFECT.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK_COLLISIONS.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE.equals(internal)
+                        || Mc264Hooks.CLS_BLOCK_GETTER.equals(internal)
+                        || Mc264Hooks.CLS_ABSTRACT_BOAT.equals(internal)
+                        || Mc264Hooks.CLS_LEASHABLE.equals(internal)
+                        || Mc264Hooks.CLS_MAP_ITEM.equals(internal)
+                        || Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA.equals(internal)
+                        || Mc264Hooks.CLS_EXPERIENCE_ORB.equals(internal)
+                        || Mc264Hooks.CLS_NODE_EVALUATOR.equals(internal)
+                        || Mc264Hooks.CLS_ABSTRACT_THROWN_POTION.equals(internal)
+                        || Mc264Hooks.CLS_APPLY_BONUS_COUNT.equals(internal)
+                        || Mc264Hooks.CLS_ENCHANTED_COUNT_INCREASE.equals(internal)
+                        || Mc264Hooks.CLS_DISPENSER_BLOCK.equals(internal)
+                        || Mc264Hooks.CLS_SERVER_PLACE_RECIPE.equals(internal)
+                        || Mc264Hooks.CLS_TAG_LOADER.equals(internal)
+                        || Mc264Hooks.CLS_REGISTRY_PENDING_REGISTRATION.equals(internal)
+                        || Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK.equals(internal)
+                        || Mc264Hooks.CLS_RECIPE_MANAGER.equals(internal)
+                        || Mc264Hooks.CLS_ORE_FEATURE.equals(internal)
+                        || Mc264Hooks.CLS_WORLD_DIMENSIONS.equals(internal)
+                        || Mc264Hooks.CLS_MAPPED_REGISTRY.equals(internal)
+                        || Mc264Hooks.CLS_ID_MAPPER.equals(internal)
+                        || Mc264Hooks.CLS_DATA_COMPONENT_INITIALIZERS.equals(internal)
+                        || Mc264Hooks.CLS_STAT_TYPE.equals(internal)
+                        || Mc264Hooks.CLS_CREATIVE_MODE_TABS.equals(internal)
+                        || Mc264Hooks.CLS_PALETTED_CONTAINER.equals(internal)) {
+                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+                        check(srvPatched != null && srvPatched.length > 0, "server-patched " + internal);
+                        List<VerifyError> srvErrs = ClassFileHooker.verify(srvPatched, resolver).stream()
+                            .filter(e -> !baseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                            .toList();
+                        check(srvErrs.isEmpty(), "server ClassFile.verify introduced errors in " + internal + ": " + srvErrs);
+                        if (containerSigs != null) {
+                            for (String[] sig : containerSigs) {
+                                verifyContainerDirtyTail(internal, raw, srvPatched, sig[0], sig[1]);
+                            }
+                            if (Mc264Hooks.CLS_ABSTRACT_FURNACE_BLOCK_ENTITY.equals(internal)) {
+                                testRealFurnaceSetItemExecution(srvPatched, "real-26.4.1(server)");
+                            }
+                        }
+                        if (Mc264Hooks.CLS_BLOCK_ITEM.equals(internal)) {
+                            testRealBlockItemPlaceExecution(srvPatched, "real-26.4.1(server)");
+                        }
+                    }
+                    verified++;
+                }
+            } finally {
+                for (JarFile extraJar : extraCpJars) {
+                    try { extraJar.close(); } catch (java.io.IOException ignored) {}
+                }
+            }
+        }
+        Path classesRoot = Path.of("host", "build", "core-classes-agent");
+        Path adapterClass = classesRoot.resolve("com/marrow/mc264/Mc264Adapter.class");
+        if (!Files.isRegularFile(adapterClass)) {
+            classesRoot = Path.of("host", "build", "core-classes-mc264");
+            adapterClass = classesRoot.resolve("com/marrow/mc264/Mc264Adapter.class");
+        }
+        if (Files.isRegularFile(adapterClass)) {
+            java.lang.classfile.ClassModel am = java.lang.classfile.ClassFile.of().parse(Files.readAllBytes(adapterClass));
+            Map<String, Set<String>> exportedByOwner = new HashMap<>();
+            for (String internal : clientTargets) {
+                for (ClassFileHooker.Hook h : Mc264Hooks.hooksFor(internal, false)) {
+                    String owner = h.targetOwner();
+                    Set<String> exported = exportedByOwner.get(owner);
+                    if (exported == null) {
+                        Path ownerClass = classesRoot.resolve(owner + ".class");
+                        if (!Files.isRegularFile(ownerClass) && Mc264Hooks.BRIDGE.equals(owner)) {
+                            ownerClass = Path.of("host", "build", "core-classes-bridge").resolve(owner + ".class");
+                        }
+                        check(Files.isRegularFile(ownerClass), "compiled hook target class exists: " + owner);
+                        java.lang.classfile.ClassModel om = java.lang.classfile.ClassFile.of()
+                            .parse(Files.readAllBytes(ownerClass));
+                        check(om.flags().has(java.lang.reflect.AccessFlag.PUBLIC),
+                            "hook target class is public: " + owner);
+                        exported = new java.util.HashSet<>();
+                        for (java.lang.classfile.MethodModel mm : om.methods()) {
+                            if (mm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
+                                && mm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
+                                exported.add(mm.methodName().stringValue() + mm.methodType().stringValue());
+                            }
+                        }
+                        exportedByOwner.put(owner, exported);
+                    }
+                    String sig = h.targetName() + h.targetDesc();
+                    check(exported.contains(sig), owner + " exports public static " + sig);
+                }
+            }
+            Set<String> adapterExported = exportedByOwner.getOrDefault("com/marrow/mc264/Mc264Adapter", Set.of());
+            check(adapterExported.contains("onBloodstreamMainPass" + Mc264Hooks.DESC_BS_MAIN_PASS),
+                "Mc264Adapter exports public static onBloodstreamMainPass" + Mc264Hooks.DESC_BS_MAIN_PASS);
+            check(adapterExported.contains("onBloodstreamRedirectPipeline" + Mc264Hooks.DESC_BS_REDIRECT_PIPELINE),
+                "Mc264Adapter exports public static onBloodstreamRedirectPipeline" + Mc264Hooks.DESC_BS_REDIRECT_PIPELINE);
+            check(adapterExported.contains("onLodPrepare" + Mc264Hooks.DESC_LOD_PREPARE),
+                "Mc264Adapter exports public static onLodPrepare" + Mc264Hooks.DESC_LOD_PREPARE);
+            check(adapterExported.contains("onLodRenderOpaque" + Mc264Hooks.DESC_LOD_RENDER_PASS),
+                "Mc264Adapter exports public static onLodRenderOpaque" + Mc264Hooks.DESC_LOD_RENDER_PASS);
+            check(adapterExported.contains("onLodRenderTranslucent" + Mc264Hooks.DESC_LOD_RENDER_PASS),
+                "Mc264Adapter exports public static onLodRenderTranslucent" + Mc264Hooks.DESC_LOD_RENDER_PASS);
+            check(adapterExported.contains("onLodRenderTranslucentOit" + Mc264Hooks.DESC_LOD_RENDER_OIT),
+                "Mc264Adapter exports public static onLodRenderTranslucentOit" + Mc264Hooks.DESC_LOD_RENDER_OIT);
+            check(adapterExported.contains("onCaptureOpaqueDepthClassic" + Mc264Hooks.DESC_OPAQUE_DEPTH_CLASSIC),
+                "Mc264Adapter exports public static onCaptureOpaqueDepthClassic" + Mc264Hooks.DESC_OPAQUE_DEPTH_CLASSIC);
+            check(adapterExported.contains("onCaptureOpaqueDepthOit" + Mc264Hooks.DESC_OPAQUE_DEPTH_OIT),
+                "Mc264Adapter exports public static onCaptureOpaqueDepthOit" + Mc264Hooks.DESC_OPAQUE_DEPTH_OIT);
+            check(adapterExported.contains("onCameraDepthFar(FF)F"),
+                "Mc264Adapter exports public static onCameraDepthFar(FF)F");
+            check(adapterExported.contains("onCameraCullFov(FF)F"),
+                "Mc264Adapter exports public static onCameraCullFov(FF)F");
+            check(adapterExported.contains("shouldHideFirstPersonHand()Z"),
+                "Mc264Adapter exports public static shouldHideFirstPersonHand()Z");
+            check(adapterExported.contains("onAfterRenderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"),
+                "Mc264Adapter exports public static onAfterRenderItemInHand");
+            check(adapterExported.contains("shouldSuppressBlockOutline()Z"),
+                "Mc264Adapter exports public static shouldSuppressBlockOutline()Z");
+            check(adapterExported.contains("onFirstPersonItemSubmit(Lnet/minecraft/world/InteractionHand;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V"),
+                "Mc264Adapter exports public static onFirstPersonItemSubmit");
+            check(adapterExported.contains("onFogUpdateBuffer" + Mc264Hooks.DESC_FOG_UPDATE_BUFFER),
+                "Mc264Adapter exports public static onFogUpdateBuffer" + Mc264Hooks.DESC_FOG_UPDATE_BUFFER);
+            // Verify Mc264RegistrySwap exports every static trampoline invoked by injected reset methods,
+            // and that neither Mc264RegistrySwap nor Mc264ClientRegistrySwap uses reflection or Unsafe.
+            Path swapClass = classesRoot.resolve(Mc264Hooks.REGISTRY_SWAP + ".class");
+            check(Files.isRegularFile(swapClass), "compiled Mc264RegistrySwap.class exists");
+            ClassModel sm = ClassFile.of().parse(Files.readAllBytes(swapClass));
+            Set<String> swapExported = new java.util.HashSet<>();
+            for (java.lang.classfile.MethodModel mm : sm.methods()) {
+                if (mm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
+                    && mm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
+                    swapExported.add(mm.methodName().stringValue() + mm.methodType().stringValue());
+                }
+            }
+            for (String sig : List.of(
+                "truncateRegistryBacking" + Mc264Hooks.DESC_TRUNCATE_REGISTRY_BACKING,
+                "truncateIdMapperBacking" + Mc264Hooks.DESC_TRUNCATE_ID_MAPPER_BACKING,
+                "truncateList" + Mc264Hooks.DESC_TRUNCATE_LIST,
+                "copyIdentityKeySet" + Mc264Hooks.DESC_COPY_IDENTITY_KEY_SET,
+                "pruneStatTypeMap" + Mc264Hooks.DESC_PRUNE_STAT_TYPE_MAP
+            )) {
+                check(swapExported.contains(sig), "Mc264RegistrySwap exports public static " + sig);
+            }
+            Path clientSwapClass = classesRoot.resolve(Mc264Hooks.CLIENT_REGISTRY_SWAP + ".class");
+            check(Files.isRegularFile(clientSwapClass), "compiled Mc264ClientRegistrySwap.class exists");
+            ClassModel csm = ClassFile.of().parse(Files.readAllBytes(clientSwapClass));
+            Set<String> clientSwapExported = new java.util.HashSet<>();
+            for (java.lang.classfile.MethodModel mm : csm.methods()) {
+                if (mm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
+                    && mm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
+                    clientSwapExported.add(mm.methodName().stringValue() + mm.methodType().stringValue());
+                }
+            }
+            check(clientSwapExported.contains("captureVanillaParticleProvidersOnce(Lnet/minecraft/core/WritableRegistry;Ljava/util/Map;)V"),
+                "Mc264ClientRegistrySwap exports captureVanillaParticleProvidersOnce");
+            check(clientSwapExported.contains("onParticleResourcesInit(Ljava/util/Map;)V"),
+                "Mc264ClientRegistrySwap exports onParticleResourcesInit");
+            for (Path p : List.of(swapClass, clientSwapClass)) {
+                check(Files.isRegularFile(p), "compiled swap class exists: " + p.getFileName());
+                ClassModel pm = ClassFile.of().parse(Files.readAllBytes(p));
+                for (java.lang.classfile.constantpool.PoolEntry pe : pm.constantPool()) {
+                    if (pe instanceof java.lang.classfile.constantpool.ClassEntry ce) {
+                        String cn = ce.asInternalName();
+                        check(!cn.startsWith("java/lang/reflect/") && !cn.equals("sun/misc/Unsafe")
+                                && !cn.equals("jdk/internal/misc/Unsafe"),
+                            p.getFileName() + " must not reference " + cn);
+                        if (p.equals(swapClass)) {
+                            check(!cn.startsWith("net/minecraft/client/"),
+                                "Mc264RegistrySwap must not reference client class " + cn);
+                        }
+                    } else if (pe instanceof java.lang.classfile.constantpool.MemberRefEntry mre) {
+                        String mn = mre.name().stringValue();
+                        check(!"setAccessible".equals(mn) && !"privateLookupIn".equals(mn),
+                            p.getFileName() + " must not call " + mn);
+                    }
+                }
+            }
+            Path bridgeRoot = Path.of("host", "build", "core-classes-bridge");
+            for (String bName : List.of(
+                Mc264Hooks.IFACE_REGISTRY_RESET,
+                Mc264Hooks.IFACE_ID_MAPPER_RESET,
+                Mc264Hooks.IFACE_LIST_RESET,
+                Mc264Hooks.IFACE_STAT_TYPE_RESET,
+                Mc264Hooks.CREATIVE_RESET
+            )) {
+                Path bp = bridgeRoot.resolve(bName + ".class");
+                check(Files.isRegularFile(bp), "bridge class exists: " + bName);
+                ClassModel bm = ClassFile.of().parse(Files.readAllBytes(bp));
+                for (java.lang.classfile.constantpool.PoolEntry pe : bm.constantPool()) {
+                    if (pe instanceof java.lang.classfile.constantpool.ClassEntry ce) {
+                        check(!ce.asInternalName().startsWith("net/minecraft/"),
+                            bName + " must not reference net.minecraft.*: " + ce.asInternalName());
+                    }
+                }
+            }
+            testMc264AdapterRegistrationContract(adapterClass, am);
+            // Deferred HOOK_CHUNK_GEN writes must never invoke Level/ServerLevel.setBlock (cascading worldgen).
+            boolean sawDeferredApply = false;
+            boolean sawDeferredSetBlockState = false;
+            boolean sawDeferredBoundsCheck = false;
+            boolean sawApplyBoundsCheck = false;
+            for (java.lang.classfile.MethodModel mm : am.methods()) {
+                if (mm.code().isEmpty()) {
+                    continue;
+                }
+                String mn = mm.methodName().stringValue();
+                boolean isDeferred = "drainDeferredChunkGenWrites".equals(mn)
+                    || "flushDeferredChunkGenWritesForChunk".equals(mn)
+                    || "applyDeferredWritesToChunk".equals(mn);
+                if (!isDeferred && !"applyServerBlockWrite".equals(mn)) {
+                    continue;
+                }
+                if ("applyDeferredWritesToChunk".equals(mn)) {
+                    sawDeferredApply = true;
+                }
+                for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (isDeferred) {
+                            check(!"setBlock".equals(name),
+                                "Mc264Adapter." + mn + " must not call " + owner + ".setBlock");
+                            if ("applyDeferredWritesToChunk".equals(mn)) {
+                                if (Mc264Hooks.CLS_LEVEL_CHUNK.equals(owner) && "setBlockState".equals(name)) {
+                                    sawDeferredSetBlockState = true;
+                                }
+                                if ("isInValidBounds".equals(name)) {
+                                    sawDeferredBoundsCheck = true;
+                                }
+                            }
+                        } else if ("isInValidBounds".equals(name)) {
+                            sawApplyBoundsCheck = true;
+                        }
+                    }
+                }
+            }
+            check(sawDeferredApply && sawDeferredSetBlockState && sawDeferredBoundsCheck,
+                "applyDeferredWritesToChunk checks isInValidBounds and writes via LevelChunk.setBlockState");
+            check(sawApplyBoundsCheck, "applyServerBlockWrite checks isInValidBounds during HOOK_CHUNK_GEN");
+            // Startup lifecycle checkpoints must invoke verifyMc264Hooks -> Boot.requireMc264HooksHealthy.
+            Set<String> hookCheckpoints = Set.of(
+                "onBootstrapStreamsWrapped",
+                "onBeforeRegistryFreeze",
+                "onBeforeWindowCreate",
+                "onClientInit",
+                "onBeforeServerLoadLevel",
+                "onServerLoadLevel"
+            );
+            Set<String> wiredCheckpoints = new java.util.HashSet<>();
+            boolean helperCallsBoot = false;
+            for (java.lang.classfile.MethodModel mm : am.methods()) {
+                if (mm.code().isEmpty()) {
+                    continue;
+                }
+                String mn = mm.methodName().stringValue();
+                if (hookCheckpoints.contains(mn)) {
+                    for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && Mc264Hooks.ADAPTER.equals(inv.owner().asInternalName())
+                            && "verifyMc264Hooks".equals(inv.name().stringValue())) {
+                            wiredCheckpoints.add(mn);
+                        }
+                    }
+                } else if ("verifyMc264Hooks".equals(mn)) {
+                    for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && "com/marrow/hostcore/HostCoreAgent$Boot".equals(inv.owner().asInternalName())
+                            && "requireMc264HooksHealthy".equals(inv.name().stringValue())) {
+                            helperCallsBoot = true;
+                        }
+                    }
+                }
+            }
+            check(wiredCheckpoints.equals(hookCheckpoints),
+                "Mc264Adapter startup checkpoints call verifyMc264Hooks: " + wiredCheckpoints);
+            check(helperCallsBoot, "Mc264Adapter.verifyMc264Hooks delegates to Boot.requireMc264HooksHealthy");
+            byte[] adapterBytes = Files.readAllBytes(adapterClass);
+            Set<String> guiExtInv = methodInvokes(adapterBytes, "onGuiExtract", "(Lnet/minecraft/client/gui/Gui;ZZ)V");
+            check(guiExtInv.contains(Mc264Hooks.HUD_PHASES + ".blocksHud2dForProtectedScreen")
+                    && guiExtInv.contains(Mc264Hooks.HUD_PHASES + ".replacesOpenScreen"),
+                "Mc264Adapter.onGuiExtract gates HOOK_HUD_2D on blocksHud2dForProtectedScreen and replacesOpenScreen");
+            verifyMc264HudPhasesClass(adapterClass.resolveSibling("Mc264HudPhases.class"));
+            testRenderpearlWorldBridgeSamplers(adapterClass.resolveSibling("RenderpearlWorldBridge.class"));
+            testTerrainMaterialClassifierClass(adapterClass.resolveSibling("TerrainMaterialClassifier.class"));
+            testTerrainStrandSubdividerClass(adapterClass.resolveSibling("TerrainStrandSubdivider.class"));
+            testMetalPrimitiveTopology(
+                adapterClass.resolveSibling("metal").resolve("MetalBackend$MetalDeviceBackend.class"));
+        }
+        testPendingBakeQueue();
+        testHostWiringMatchesSchema(adapterClass);
+        testMc264ClassTransformerRealJar(jarPath);
+        int sdlVerified = testHeadlessSdl3RealJar(jarPath);
+        System.out.println("[Mc264HooksTest] PASS (" + checks + " checks, real264ClassesVerified=" + verified + ", realSdlClassesVerified=" + sdlVerified + ")");
+    }
+
+    private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
         check(Mc264Hooks.targetClasses(false, false, false).size() == 333,
             "expected 333 base client target classes when agent=false, got "
@@ -11484,4343 +11955,3903 @@ public final class Mc264HooksTest {
         testWorldDimensionsBakeHookSynthetic();
         testPalettedContainerAccessSynthetic();
         testBlockStateLightAccessSynthetic();
-        Path tmpGame = Files.createTempDirectory("marrow-mc264-test-");
-        HostCoreRuntime rt = new HostCoreRuntime(new FfmNativeBackend(), tmpGame, HostAbi.MC_26_4_1, true, false, false);
-        try {
-            byte[] eName = "marrow:drone".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            byte[] fName = "marrow:haste".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            int entOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
-            int effOff = entOff + McntDefs.STRIDE_ENTITY;
-            int poolOff = effOff + McntDefs.STRIDE_EFFECT;
-            int total = poolOff + eName.length + fName.length;
-            java.nio.ByteBuffer mb = java.nio.ByteBuffer.allocate(total).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            mb.putInt(0, ItemDef88.MCNT_MAGIC);
-            mb.putInt(4, ItemDef88.MCNT_VERSION);
-            mb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
-            mb.putLong(16, total);
-            mb.putInt(24, poolOff);
-            mb.putInt(28, eName.length + fName.length);
-            int dEnt = ItemDef88.MCNT_HEADER_BYTES + McntDefs.TBL_ENTITY * ItemDef88.MCNT_DIR_ENTRY_BYTES;
-            mb.putInt(dEnt, entOff);
-            mb.putInt(dEnt + 4, 1);
-            mb.putInt(dEnt + 8, McntDefs.STRIDE_ENTITY);
-            mb.putLong(entOff, Xxh64.hash("marrow:drone"));
-            mb.putInt(entOff + 8, 0);
-            mb.putInt(entOff + 12, eName.length);
-            mb.putFloat(entOff + 16, 0.8f);
-            mb.putFloat(entOff + 20, 0.8f);
-            mb.putFloat(entOff + 24, 0.4f);
-            mb.putFloat(entOff + 28, 30.0f);
-            mb.putFloat(entOff + 32, 0.25f);
-            mb.putFloat(entOff + 36, 4.0f);
-            mb.putFloat(entOff + 40, 2.0f);
-            int dEff = ItemDef88.MCNT_HEADER_BYTES + McntDefs.TBL_EFFECT * ItemDef88.MCNT_DIR_ENTRY_BYTES;
-            mb.putInt(dEff, effOff);
-            mb.putInt(dEff + 4, 1);
-            mb.putInt(dEff + 8, McntDefs.STRIDE_EFFECT);
-            mb.putLong(effOff, Xxh64.hash("marrow:haste"));
-            mb.putInt(effOff + 8, eName.length);
-            mb.putInt(effOff + 12, fName.length);
-            mb.position(poolOff);
-            mb.put(eName);
-            mb.put(fName);
-            rt.loadContentDefs(mb.array());
-            McntDefs.EntityDef[] eds = rt.entityDefs();
-            McntDefs.EffectDef[] fds = rt.effectDefs();
-            check(eds.length == 1 && "marrow:drone".equals(eds[0].id) && eds[0].maxHp == 30.0f, "loadContentDefs parsed EntityDef");
-            check(fds.length == 1 && "marrow:haste".equals(fds[0].id), "loadContentDefs parsed EffectDef");
-            byte[] mem1 = new byte[16];
-            mem1[0] = 'M'; mem1[1] = 'E'; mem1[2] = 'M'; mem1[3] = '1';
-            check(rt.publishEntityMirrorBatch(mem1, 0, mem1.length), "publishEntityMirrorBatch enqueued");
-            check(rt.entityMirrorRing() != null, "entityMirrorRing allocated");
-            byte[] mmn1 = new byte[40];
-            mmn1[0] = 'M'; mmn1[1] = 'M'; mmn1[2] = 'N'; mmn1[3] = '1';
-            check(rt.publishMenuMirrorSnapshot(mmn1, 0, mmn1.length), "publishMenuMirrorSnapshot enqueued");
-            OffHeapRegion mmRegion = rt.menuMirrorRing();
-            check(mmRegion != null, "menuMirrorRing allocated");
-            int mmn1MaxBytes = 64 + 512 * 24 + 256 * 4 + 128 * 104;
-            check(mmn1MaxBytes == 26688 && mmn1MaxBytes * 2L < HostCoreRuntime.MENU_MIRROR_RING_CAPACITY,
-                "max MMN1 snapshot (with 128 offers) fits twice inside 64 KiB ring");
-            byte[] mmn1Max = new byte[mmn1MaxBytes];
-            mmn1Max[0] = 'M'; mmn1Max[1] = 'M'; mmn1Max[2] = 'N'; mmn1Max[3] = '1';
-            mmn1Max[4] = 1; // MMN1_FLAG_OPEN
-            mmn1Max[36] = (byte) 128; // offer_count = 128
-            check(rt.publishMenuMirrorSnapshot(mmn1Max, 0, mmn1Max.length), "publishMenuMirrorSnapshot max-size enqueued");
-            DualSpscRing mmRing = DualSpscRing.attach(mmRegion);
-            byte[] mmPop = new byte[mmn1MaxBytes];
-            check(mmRing.tryPop(mmPop) == 40, "menuMirrorRing pops 40 B closed MMN1");
-            check(mmRing.tryPop(mmPop) == mmn1MaxBytes && (mmPop[36] & 0xFF) == 128,
-                "menuMirrorRing pops 26688 B max MMN1 with offer_count=128");
-            OffHeapRegion maRegion = rt.menuActionRing();
-            check(maRegion != null, "menuActionRing allocated");
-            DualSpscRing maRing = DualSpscRing.attach(maRegion);
-            byte[] mma1 = new byte[24];
-            mma1[0] = 'M'; mma1[1] = 'M'; mma1[2] = 'A'; mma1[3] = '1';
-            mma1[4] = 2; // MMA1_OP_BUTTON
-            mma1[8] = 7; // container_id
-            mma1[12] = 3; // button
-            check(maRing.tryPush(mma1), "menuActionRing push");
-            byte[] mma1Trade = new byte[24];
-            mma1Trade[0] = 'M'; mma1Trade[1] = 'M'; mma1Trade[2] = 'A'; mma1Trade[3] = '1';
-            mma1Trade[4] = 4; // MMA1_OP_SELECT_TRADE
-            mma1Trade[8] = 9; // container_id
-            mma1Trade[20] = 5; // offer_index
-            check(maRing.tryPush(mma1Trade), "menuActionRing push select_trade");
-            byte[] popped = new byte[24];
-            check(rt.pollMenuAction(popped) == 24 && popped[4] == 2 && popped[8] == 7 && popped[12] == 3, "pollMenuAction FIFO");
-            check(rt.pollMenuAction(popped) == 24 && popped[4] == 4 && popped[8] == 9 && popped[20] == 5, "pollMenuAction FIFO select_trade");
-            check(rt.pollMenuAction(popped) == -1, "pollMenuAction empty");
-            check(maRing.tryPush(mma1), "menuActionRing push before clear");
-            rt.clearMenuActionRing();
-            check(rt.pollMenuAction(popped) == -1, "clearMenuActionRing discards unread");
-        } finally {
-            rt.shutdown();
-            Files.walk(tmpGame).sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
-                try { Files.deleteIfExists(p); } catch (java.io.IOException ignored) {}
-            });
-        }
+    }
 
-        Path jarPath = findMc264Jar();
-        int verified = 0;
-        if (jarPath != null) {
-            List<JarFile> extraCpJars = new ArrayList<>();
-            String mcCpEnv = System.getenv("MARROW_MC264_CP");
-            if (mcCpEnv != null && !mcCpEnv.isBlank()) {
-                for (String cpEntry : mcCpEnv.split(java.util.regex.Pattern.quote(File.pathSeparator))) {
-                    if (cpEntry.isBlank()) continue;
-                    Path cpPath = Path.of(cpEntry.trim());
-                    if (Files.isRegularFile(cpPath) && !cpPath.toAbsolutePath().normalize().equals(jarPath.toAbsolutePath().normalize())) {
-                        extraCpJars.add(new JarFile(cpPath.toFile()));
+    private static boolean verifyRealPatchedClassPart1(
+        String internal, byte[] raw, byte[] patched, ClassHierarchyResolver resolver, JarFile jar, Set<String> baseline
+    ) throws Exception {
+        if (Mc264Hooks.CLS_LEVEL_RENDERER.equals(internal)) {
+            List<String> seq = new ArrayList<>();
+            ClassModel lrm = ClassFile.of().parse(patched);
+            for (java.lang.classfile.MethodModel mm : lrm.methods()) {
+                if ("lambda$addMainPass$0".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            String n = inv.name().stringValue();
+                            if (Set.of(
+                                "onLodPrepare", "onBloodstreamMainPass", "getImprovedFogTextures",
+                                "executeSolid", "onLodRenderOpaque", "blitSky",
+                                "onCaptureOpaqueDepthClassic", "onLodRenderTranslucent",
+                                "executeClassicTransparency", "onCaptureOpaqueDepthOit",
+                                "onLodRenderTranslucentOit", "executeOit", "executeOutline"
+                            ).contains(n)) {
+                                seq.add(n);
+                            }
+                        }
+                    }
+                    // Confirm onCaptureOpaqueDepthClassic stores the returned RenderPass back into local 14
+                    // before onLodRenderTranslucent / executeClassicTransparency and try-with-resources close.
+                    boolean sawClassic = false;
+                    boolean storedLocal14 = false;
+                    for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            String n = inv.name().stringValue();
+                            if ("onCaptureOpaqueDepthClassic".equals(n)) {
+                                sawClassic = true;
+                            } else if (sawClassic && "onLodRenderTranslucent".equals(n)) {
+                                break;
+                            }
+                        } else if (sawClassic
+                            && el instanceof java.lang.classfile.instruction.StoreInstruction st
+                            && st.slot() == 14) {
+                            storedLocal14 = true;
+                        }
+                    }
+                    check(sawClassic && storedLocal14,
+                        "onCaptureOpaqueDepthClassic updates local 14 RenderPass before onLodRenderTranslucent");
+                }
+            }
+            List<String> expected = List.of(
+                "onLodPrepare", "onBloodstreamMainPass", "getImprovedFogTextures",
+                "executeSolid", "onLodRenderOpaque", "blitSky",
+                "onCaptureOpaqueDepthClassic", "onLodRenderTranslucent",
+                "executeClassicTransparency", "onCaptureOpaqueDepthOit",
+                "onLodRenderTranslucentOit", "executeOit", "executeOutline"
+            );
+            check(expected.equals(seq),
+                "patched 26.4.1 LevelRenderer.lambda$addMainPass$0 LOD/opaque-depth hook order: " + seq);
+            check(Mc264Hooks.patchLevelRendererMainPass(patched, resolver) == null,
+                "patchLevelRendererMainPass is idempotent");
+        }
+        if (Mc264Hooks.CLS_CAMERA.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "update", "(Lnet/minecraft/client/DeltaTracker;)V");
+            check(inv.contains(Mc264Hooks.ADAPTER + ".onCameraDepthFar")
+                && !inv.contains("java/lang/Math.max"),
+                "patched 26.4.1 Camera.update redirects Math.max -> onCameraDepthFar: " + inv);
+            Set<String> cullInv = methodInvokes(patched, "createCullFrustum",
+                "()Lnet/minecraft/client/renderer/culling/Frustum;");
+            check(cullInv.contains(Mc264Hooks.ADAPTER + ".onCameraCullFov")
+                && !cullInv.contains("java/lang/Math.max"),
+                "patched 26.4.1 Camera.createCullFrustum redirects Math.max -> onCameraCullFov: " + cullInv);
+            Set<String> probeInv = methodInvokes(patched, "attributeProbe",
+                "()Lnet/minecraft/world/attribute/EnvironmentAttributeProbe;");
+            check(probeInv.contains(Mc264Hooks.WEATHER_CTRL + ".onCameraAttributeProbe"),
+                "patched 26.4.1 Camera.attributeProbe filters via onCameraAttributeProbe: " + probeInv);
+        }
+        if (Mc264Hooks.CLS_SKY_RENDERER.equals(internal)) {
+            Set<String> minYInv = methodInvokes(patched, "isBelowMinY",
+                "(FLnet/minecraft/client/multiplayer/ClientLevel;)Z");
+            check(minYInv.contains(Mc264Hooks.WEATHER_CTRL + ".filterSkyMinY")
+                    && !minYInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getMinY"),
+                "patched 26.4.1 SkyRenderer.isBelowMinY redirects getMinY: " + minYInv);
+            Set<String> inv = methodInvokes(patched, "extractRenderState",
+                "(Lnet/minecraft/client/multiplayer/ClientLevel;FLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/state/level/SkyRenderState;)V");
+            check(inv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
+                && !inv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),
+                "patched 26.4.1 SkyRenderer.extractRenderState redirects getRainLevel -> onRenderRainLevel: " + inv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SkyRenderer");
+        }
+        if (Mc264Hooks.CLS_WEATHER_EFFECT_RENDERER.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "extractRenderState",
+                "(Lnet/minecraft/client/multiplayer/ClientLevel;FLnet/minecraft/world/phys/Vec3;Lnet/minecraft/client/renderer/state/level/WeatherRenderState;)V");
+            check(inv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
+                && !inv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),
+                "patched 26.4.1 WeatherEffectRenderer.extractRenderState redirects getRainLevel -> onRenderRainLevel: " + inv);
+        }
+        if (Mc264Hooks.CLS_ATMOSPHERIC_FOG_ENV.equals(internal)) {
+            Set<String> baseInv = methodInvokes(patched, "getBaseColor",
+                "(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/client/Camera;IF)Lorg/joml/Vector3fc;");
+            check(baseInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
+                && baseInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderThunderLevel")
+                && !baseInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel")
+                && !baseInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getThunderLevel"),
+                "patched 26.4.1 AtmosphericFogEnvironment.getBaseColor redirects rain/thunder: " + baseInv);
+            Set<String> fogInv = methodInvokes(patched, "updateRainFogState",
+                "(Lnet/minecraft/client/Camera;Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/client/DeltaTracker;)V");
+            check(fogInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
+                && !fogInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),
+                "patched 26.4.1 AtmosphericFogEnvironment.updateRainFogState redirects getRainLevel: " + fogInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 AtmosphericFogEnvironment");
+        }
+        if (Mc264Hooks.CLS_TIME_ITEM_PROPERTY.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "calculate",
+                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/client/multiplayer/ClientLevel;ILnet/minecraft/world/entity/ItemOwner;)F");
+            check(inv.contains(Mc264Hooks.WEATHER_CTRL + ".onTimePropertySourceGet")
+                && !inv.contains("net/minecraft/client/renderer/item/properties/numeric/Time$TimeSource.get"),
+                "patched 26.4.1 Time.calculate redirects TimeSource.get -> onTimePropertySourceGet: " + inv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 Time item property");
+        }
+        if (Mc264Hooks.CLS_GAME_RENDERER.equals(internal)) {
+            Set<String> handInv = methodInvokes(patched, "renderItemInHand",
+                "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V");
+            check(handInv.contains(Mc264Hooks.ADAPTER + ".shouldHideFirstPersonHand"),
+                "patched 26.4.1 GameRenderer.renderItemInHand vetoes via shouldHideFirstPersonHand: " + handInv);
+            String hud3dDesc = "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V";
+            Set<String> hud3dInv = methodInvokes(patched, "render3dHud", hud3dDesc);
+            check(hud3dInv.contains(Mc264Hooks.ADAPTER + ".onAfterRenderItemInHand"),
+                "patched 26.4.1 GameRenderer.render3dHud invokes onAfterRenderItemInHand: " + hud3dInv);
+            check(invokesBefore(patched, "render", "()V",
+                    Mc264Hooks.ADAPTER + ".onBeforeGuiRender",
+                    Mc264Hooks.CLS_GUI_RENDERER + ".render"),
+                "i1818: patched 26.4.1 GameRenderer.render calls onBeforeGuiRender before GuiRenderer.render");
+            List<String> hud3dSeq = new ArrayList<>();
+            for (var mm : ClassFile.of().parse(patched).methods()) {
+                if ("render3dHud".equals(mm.methodName().stringValue())
+                    && hud3dDesc.equals(mm.methodType().stringValue())) {
+                    mm.code().ifPresent(code -> {
+                        for (var el : code) {
+                            if (el instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                                String mn = ii.name().stringValue();
+                                if ("renderItemInHand".equals(mn)
+                                    || "onAfterRenderItemInHand".equals(mn)
+                                    || ("submit".equals(mn) && "net/minecraft/client/renderer/ScreenEffectRenderer".equals(ii.owner().asInternalName()))) {
+                                    hud3dSeq.add(mn);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+            check(List.of("renderItemInHand", "onAfterRenderItemInHand", "submit").equals(hud3dSeq),
+                "patched 26.4.1 GameRenderer.render3dHud hook order: " + hud3dSeq);
+            Set<String> extInv = methodInvokes(patched, "extract",
+                "(Lnet/minecraft/client/DeltaTracker;Z)V");
+            check(extInv.contains(Mc264Hooks.ENTITY_CARRIER_CLIENT + ".onBeforeExtract"),
+                "patched 26.4.1 GameRenderer.extract invokes onBeforeExtract: " + extInv);
+            Set<String> grRenderInv = methodInvokes(patched, "render", "()V");
+            check(grRenderInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onGlobalSettingsUpdate")
+                    && !grRenderInv.contains("net/minecraft/client/renderer/GlobalSettingsUniform.update"),
+                "i1682: patched 26.4.1 GameRenderer.render redirects GlobalSettingsUniform.update");
+            Set<String> grBlurInv = methodInvokes(patched, "processBlurEffect", "()V");
+            check(grBlurInv.contains(Mc264Hooks.SCREEN_OFFSET + ".shouldSkipBlurEffect"),
+                "i1682: patched 26.4.1 GameRenderer.processBlurEffect checks shouldSkipBlurEffect");
+            Set<String> bhInv = methodInvokes(patched, "bobHurt",
+                "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V");
+            check(bhInv.contains(Mc264Hooks.CAMERA_OPS + ".rotateBobHurt")
+                    && !bhInv.contains("com/mojang/blaze3d/vertex/PoseStack.rotateDegrees"),
+                "patched 26.4.1 GameRenderer.bobHurt redirects all PoseStack.rotateDegrees calls: " + bhInv);
+            Set<String> rlBobInv = methodInvokes(patched, "renderLevel", "()V");
+            check(rlBobInv.contains(Mc264Hooks.CAMERA_OPS + ".onBobViewCamera")
+                    && !rlBobInv.contains(Mc264Hooks.CLS_GAME_RENDERER + ".bobView"),
+                "i1712: patched 26.4.1 GameRenderer.renderLevel redirects bobView to onBobViewCamera: " + rlBobInv);
+            check(handInv.contains(Mc264Hooks.CAMERA_OPS + ".onBobViewHand")
+                    && !handInv.contains(Mc264Hooks.CLS_GAME_RENDERER + ".bobView"),
+                "i1712: patched 26.4.1 GameRenderer.renderItemInHand redirects bobView to onBobViewHand: " + handInv);
+        }
+        if (Mc264Hooks.CLS_LOCAL_PLAYER.equals(internal)) {
+            Set<String> scInv = methodInvokes(patched, "sendChanges", "()V");
+            check(scInv.contains(Mc264Hooks.ENTITY_CARRIER_CLIENT + ".onBeforeSendChanges"),
+                "patched 26.4.1 LocalPlayer.sendChanges invokes onBeforeSendChanges: " + scInv);
+        }
+        if (Mc264Hooks.CLS_SERVER_GAME_NET.equals(internal)) {
+            Set<String> posInv = methodInvokes(patched, "handlePlayerPositionChange", "(DDDFFZZ)V");
+            check(posInv.contains(Mc264Hooks.ENTITY_CARRIER + ".onPlayerPositionChange"),
+                "patched 26.4.1 SGPLI.handlePlayerPositionChange invokes onPlayerPositionChange: " + posInv);
+            // #1482: SGPLI.broadcastChatMessage redirects PlayerList.broadcastChatMessage and keeps detectChatRateSpam.
+            Set<String> bcmInv = methodInvokes(patched, "broadcastChatMessage", "(Lnet/minecraft/network/chat/PlayerChatMessage;)V");
+            check(bcmInv.contains(Mc264Hooks.PLAYER_OPS + ".onBroadcastChatMessage")
+                    && !bcmInv.contains("net/minecraft/server/players/PlayerList.broadcastChatMessage")
+                    && bcmInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".detectChatRateSpam"),
+                "i1482: SGPLI.broadcastChatMessage redirects to onBroadcastChatMessage: " + bcmInv);
+            Set<String> nbInv = methodInvokes(patched, "noBlocksAround", "(Lnet/minecraft/world/entity/Entity;)Z");
+            check(nbInv.contains(Mc264Hooks.ENTITY_CARRIER + ".isCarriedServer"),
+                "patched 26.4.1 SGPLI.noBlocksAround invokes isCarriedServer: " + nbInv);
+            check(nbInv.contains(Mc264Hooks.BLOCK_COLLIDER + ".filterNoBlocksAround"),
+                "i1440: patched 26.4.1 SGPLI.noBlocksAround invokes filterNoBlocksAround: " + nbInv);
+            // #1373: all 4 movement checks gated on Mc264ServerPolicy.shouldSkipMovementCheck,
+            // while containsInvalidValues, clampHorizontal/clampVertical, and collision checks stay intact.
+            String skipTarget = Mc264Hooks.SERVER_POLICY + ".shouldSkipMovementCheck";
+            Set<String> scpmInv = methodInvokes(patched, "shouldCheckPlayerMovement", "(Z)Z");
+            check(scpmInv.contains(skipTarget),
+                "i1373: SGPLI.shouldCheckPlayerMovement calls shouldSkipMovementCheck: " + scpmInv);
+            check(posInv.contains(skipTarget)
+                    && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampHorizontal")
+                    && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampVertical")
+                    && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".isEntityCollidingWithAnythingNew"),
+                "i1373: SGPLI.handlePlayerPositionChange gates moved-wrongly and keeps clamps/collision");
+            Set<String> hmpInv = methodInvokes(patched, "handleMovePlayer",
+                "(Lnet/minecraft/network/protocol/game/ServerboundMovePlayerPacket;)V");
+            check(hmpInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".containsInvalidValues"),
+                "i1373: SGPLI.handleMovePlayer keeps containsInvalidValues");
+            Set<String> hmvInv = methodInvokes(patched, "handleMoveVehicle",
+                "(Lnet/minecraft/network/protocol/game/ServerboundMoveVehiclePacket;)V");
+            check(hmvInv.contains(skipTarget)
+                    && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".containsInvalidValues")
+                    && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampHorizontal")
+                    && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampVertical")
+                    && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".isEntityCollidingWithAnythingNew"),
+                "i1373: SGPLI.handleMoveVehicle gates checks and keeps safety guards");
+            int mvSkipCount = 0;
+            int mpSkipCount = 0;
+            for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                if (!"handleMoveVehicle".equals(mn) && !"handlePlayerPositionChange".equals(mn)) continue;
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && Mc264Hooks.SERVER_POLICY.equals(inv.owner().asInternalName())
+                        && "shouldSkipMovementCheck".equals(inv.name().stringValue())) {
+                        if ("handleMoveVehicle".equals(mn)) mvSkipCount++;
+                        else mpSkipCount++;
                     }
                 }
             }
-            try (JarFile jar = new JarFile(jarPath.toFile())) {
-                ClassHierarchyResolver primary = ClassFileHooker.resolverForJar(jar);
-                for (JarFile extraJar : extraCpJars) {
-                    primary = primary.orElse(ClassFileHooker.resolverForJar(extraJar));
-                }
-                ClassHierarchyResolver resolver = ClassFileHooker.offlineResolver(primary);
-                for (String internal : clientTargets) {
-                    JarEntry entry = jar.getJarEntry(internal + ".class");
-                    check(entry != null, "26.4.1 JAR contains " + internal);
-                    byte[] raw;
-                    try (InputStream in = jar.getInputStream(entry)) {
-                        raw = in.readAllBytes();
-                    }
-                    byte[] patched = Mc264Hooks.patchClass(internal, raw, false, resolver);
-                    check(patched != null && patched.length > 0, "patched " + internal);
-                    Set<String> baseline = new java.util.HashSet<>();
-                    for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
-                        baseline.add(String.valueOf(e.getMessage())
-                            .replaceAll(" @\\d+", " @*")
-                            .replaceAll("exception handler \\d+", "exception handler *"));
-                    }
-                    List<VerifyError> newErrs = ClassFileHooker.verify(patched, resolver).stream()
-                        .filter(e -> !baseline.contains(String.valueOf(e.getMessage())
-                            .replaceAll(" @\\d+", " @*")
-                            .replaceAll("exception handler \\d+", "exception handler *")))
-                        .toList();
-                    check(newErrs.isEmpty(), "ClassFile.verify introduced errors in " + internal + ": " + newErrs);
-                    if (Mc264Hooks.CLS_LEVEL_RENDERER.equals(internal)) {
-                        List<String> seq = new ArrayList<>();
-                        ClassModel lrm = ClassFile.of().parse(patched);
-                        for (java.lang.classfile.MethodModel mm : lrm.methods()) {
-                            if ("lambda$addMainPass$0".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement el : mm.code().get()) {
-                                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        String n = inv.name().stringValue();
-                                        if (Set.of(
-                                            "onLodPrepare", "onBloodstreamMainPass", "getImprovedFogTextures",
-                                            "executeSolid", "onLodRenderOpaque", "blitSky",
-                                            "onCaptureOpaqueDepthClassic", "onLodRenderTranslucent",
-                                            "executeClassicTransparency", "onCaptureOpaqueDepthOit",
-                                            "onLodRenderTranslucentOit", "executeOit", "executeOutline"
-                                        ).contains(n)) {
-                                            seq.add(n);
-                                        }
-                                    }
-                                }
-                                // Confirm onCaptureOpaqueDepthClassic stores the returned RenderPass back into local 14
-                                // before onLodRenderTranslucent / executeClassicTransparency and try-with-resources close.
-                                boolean sawClassic = false;
-                                boolean storedLocal14 = false;
-                                for (java.lang.classfile.CodeElement el : mm.code().get()) {
-                                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        String n = inv.name().stringValue();
-                                        if ("onCaptureOpaqueDepthClassic".equals(n)) {
-                                            sawClassic = true;
-                                        } else if (sawClassic && "onLodRenderTranslucent".equals(n)) {
-                                            break;
-                                        }
-                                    } else if (sawClassic
-                                        && el instanceof java.lang.classfile.instruction.StoreInstruction st
-                                        && st.slot() == 14) {
-                                        storedLocal14 = true;
-                                    }
-                                }
-                                check(sawClassic && storedLocal14,
-                                    "onCaptureOpaqueDepthClassic updates local 14 RenderPass before onLodRenderTranslucent");
-                            }
-                        }
-                        List<String> expected = List.of(
-                            "onLodPrepare", "onBloodstreamMainPass", "getImprovedFogTextures",
-                            "executeSolid", "onLodRenderOpaque", "blitSky",
-                            "onCaptureOpaqueDepthClassic", "onLodRenderTranslucent",
-                            "executeClassicTransparency", "onCaptureOpaqueDepthOit",
-                            "onLodRenderTranslucentOit", "executeOit", "executeOutline"
-                        );
-                        check(expected.equals(seq),
-                            "patched 26.4.1 LevelRenderer.lambda$addMainPass$0 LOD/opaque-depth hook order: " + seq);
-                        check(Mc264Hooks.patchLevelRendererMainPass(patched, resolver) == null,
-                            "patchLevelRendererMainPass is idempotent");
-                    }
-                    if (Mc264Hooks.CLS_CAMERA.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "update", "(Lnet/minecraft/client/DeltaTracker;)V");
-                        check(inv.contains(Mc264Hooks.ADAPTER + ".onCameraDepthFar")
-                            && !inv.contains("java/lang/Math.max"),
-                            "patched 26.4.1 Camera.update redirects Math.max -> onCameraDepthFar: " + inv);
-                        Set<String> cullInv = methodInvokes(patched, "createCullFrustum",
-                            "()Lnet/minecraft/client/renderer/culling/Frustum;");
-                        check(cullInv.contains(Mc264Hooks.ADAPTER + ".onCameraCullFov")
-                            && !cullInv.contains("java/lang/Math.max"),
-                            "patched 26.4.1 Camera.createCullFrustum redirects Math.max -> onCameraCullFov: " + cullInv);
-                        Set<String> probeInv = methodInvokes(patched, "attributeProbe",
-                            "()Lnet/minecraft/world/attribute/EnvironmentAttributeProbe;");
-                        check(probeInv.contains(Mc264Hooks.WEATHER_CTRL + ".onCameraAttributeProbe"),
-                            "patched 26.4.1 Camera.attributeProbe filters via onCameraAttributeProbe: " + probeInv);
-                    }
-                    if (Mc264Hooks.CLS_SKY_RENDERER.equals(internal)) {
-                        Set<String> minYInv = methodInvokes(patched, "isBelowMinY",
-                            "(FLnet/minecraft/client/multiplayer/ClientLevel;)Z");
-                        check(minYInv.contains(Mc264Hooks.WEATHER_CTRL + ".filterSkyMinY")
-                                && !minYInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getMinY"),
-                            "patched 26.4.1 SkyRenderer.isBelowMinY redirects getMinY: " + minYInv);
-                        Set<String> inv = methodInvokes(patched, "extractRenderState",
-                            "(Lnet/minecraft/client/multiplayer/ClientLevel;FLnet/minecraft/client/Camera;Lnet/minecraft/client/renderer/state/level/SkyRenderState;)V");
-                        check(inv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
-                            && !inv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),
-                            "patched 26.4.1 SkyRenderer.extractRenderState redirects getRainLevel -> onRenderRainLevel: " + inv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SkyRenderer");
-                    }
-                    if (Mc264Hooks.CLS_WEATHER_EFFECT_RENDERER.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "extractRenderState",
-                            "(Lnet/minecraft/client/multiplayer/ClientLevel;FLnet/minecraft/world/phys/Vec3;Lnet/minecraft/client/renderer/state/level/WeatherRenderState;)V");
-                        check(inv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
-                            && !inv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),
-                            "patched 26.4.1 WeatherEffectRenderer.extractRenderState redirects getRainLevel -> onRenderRainLevel: " + inv);
-                    }
-                    if (Mc264Hooks.CLS_ATMOSPHERIC_FOG_ENV.equals(internal)) {
-                        Set<String> baseInv = methodInvokes(patched, "getBaseColor",
-                            "(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/client/Camera;IF)Lorg/joml/Vector3fc;");
-                        check(baseInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
-                            && baseInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderThunderLevel")
-                            && !baseInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel")
-                            && !baseInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getThunderLevel"),
-                            "patched 26.4.1 AtmosphericFogEnvironment.getBaseColor redirects rain/thunder: " + baseInv);
-                        Set<String> fogInv = methodInvokes(patched, "updateRainFogState",
-                            "(Lnet/minecraft/client/Camera;Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/client/DeltaTracker;)V");
-                        check(fogInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
-                            && !fogInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),
-                            "patched 26.4.1 AtmosphericFogEnvironment.updateRainFogState redirects getRainLevel: " + fogInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 AtmosphericFogEnvironment");
-                    }
-                    if (Mc264Hooks.CLS_TIME_ITEM_PROPERTY.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "calculate",
-                            "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/client/multiplayer/ClientLevel;ILnet/minecraft/world/entity/ItemOwner;)F");
-                        check(inv.contains(Mc264Hooks.WEATHER_CTRL + ".onTimePropertySourceGet")
-                            && !inv.contains("net/minecraft/client/renderer/item/properties/numeric/Time$TimeSource.get"),
-                            "patched 26.4.1 Time.calculate redirects TimeSource.get -> onTimePropertySourceGet: " + inv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 Time item property");
-                    }
-                    if (Mc264Hooks.CLS_GAME_RENDERER.equals(internal)) {
-                        Set<String> handInv = methodInvokes(patched, "renderItemInHand",
-                            "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V");
-                        check(handInv.contains(Mc264Hooks.ADAPTER + ".shouldHideFirstPersonHand"),
-                            "patched 26.4.1 GameRenderer.renderItemInHand vetoes via shouldHideFirstPersonHand: " + handInv);
-                        String hud3dDesc = "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/OptionsRenderState;Z)V";
-                        Set<String> hud3dInv = methodInvokes(patched, "render3dHud", hud3dDesc);
-                        check(hud3dInv.contains(Mc264Hooks.ADAPTER + ".onAfterRenderItemInHand"),
-                            "patched 26.4.1 GameRenderer.render3dHud invokes onAfterRenderItemInHand: " + hud3dInv);
-                        check(invokesBefore(patched, "render", "()V",
-                                Mc264Hooks.ADAPTER + ".onBeforeGuiRender",
-                                Mc264Hooks.CLS_GUI_RENDERER + ".render"),
-                            "i1818: patched 26.4.1 GameRenderer.render calls onBeforeGuiRender before GuiRenderer.render");
-                        List<String> hud3dSeq = new ArrayList<>();
-                        for (var mm : ClassFile.of().parse(patched).methods()) {
-                            if ("render3dHud".equals(mm.methodName().stringValue())
-                                && hud3dDesc.equals(mm.methodType().stringValue())) {
-                                mm.code().ifPresent(code -> {
-                                    for (var el : code) {
-                                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
-                                            String mn = ii.name().stringValue();
-                                            if ("renderItemInHand".equals(mn)
-                                                || "onAfterRenderItemInHand".equals(mn)
-                                                || ("submit".equals(mn) && "net/minecraft/client/renderer/ScreenEffectRenderer".equals(ii.owner().asInternalName()))) {
-                                                hud3dSeq.add(mn);
-                                            }
-                                        }
-                                    }
-                                });
-                            }
-                        }
-                        check(List.of("renderItemInHand", "onAfterRenderItemInHand", "submit").equals(hud3dSeq),
-                            "patched 26.4.1 GameRenderer.render3dHud hook order: " + hud3dSeq);
-                        Set<String> extInv = methodInvokes(patched, "extract",
-                            "(Lnet/minecraft/client/DeltaTracker;Z)V");
-                        check(extInv.contains(Mc264Hooks.ENTITY_CARRIER_CLIENT + ".onBeforeExtract"),
-                            "patched 26.4.1 GameRenderer.extract invokes onBeforeExtract: " + extInv);
-                        Set<String> grRenderInv = methodInvokes(patched, "render", "()V");
-                        check(grRenderInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onGlobalSettingsUpdate")
-                                && !grRenderInv.contains("net/minecraft/client/renderer/GlobalSettingsUniform.update"),
-                            "i1682: patched 26.4.1 GameRenderer.render redirects GlobalSettingsUniform.update");
-                        Set<String> grBlurInv = methodInvokes(patched, "processBlurEffect", "()V");
-                        check(grBlurInv.contains(Mc264Hooks.SCREEN_OFFSET + ".shouldSkipBlurEffect"),
-                            "i1682: patched 26.4.1 GameRenderer.processBlurEffect checks shouldSkipBlurEffect");
-                        Set<String> bhInv = methodInvokes(patched, "bobHurt",
-                            "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;)V");
-                        check(bhInv.contains(Mc264Hooks.CAMERA_OPS + ".rotateBobHurt")
-                                && !bhInv.contains("com/mojang/blaze3d/vertex/PoseStack.rotateDegrees"),
-                            "patched 26.4.1 GameRenderer.bobHurt redirects all PoseStack.rotateDegrees calls: " + bhInv);
-                        Set<String> rlBobInv = methodInvokes(patched, "renderLevel", "()V");
-                        check(rlBobInv.contains(Mc264Hooks.CAMERA_OPS + ".onBobViewCamera")
-                                && !rlBobInv.contains(Mc264Hooks.CLS_GAME_RENDERER + ".bobView"),
-                            "i1712: patched 26.4.1 GameRenderer.renderLevel redirects bobView to onBobViewCamera: " + rlBobInv);
-                        check(handInv.contains(Mc264Hooks.CAMERA_OPS + ".onBobViewHand")
-                                && !handInv.contains(Mc264Hooks.CLS_GAME_RENDERER + ".bobView"),
-                            "i1712: patched 26.4.1 GameRenderer.renderItemInHand redirects bobView to onBobViewHand: " + handInv);
-                    }
-                    if (Mc264Hooks.CLS_LOCAL_PLAYER.equals(internal)) {
-                        Set<String> scInv = methodInvokes(patched, "sendChanges", "()V");
-                        check(scInv.contains(Mc264Hooks.ENTITY_CARRIER_CLIENT + ".onBeforeSendChanges"),
-                            "patched 26.4.1 LocalPlayer.sendChanges invokes onBeforeSendChanges: " + scInv);
-                    }
-                    if (Mc264Hooks.CLS_SERVER_GAME_NET.equals(internal)) {
-                        Set<String> posInv = methodInvokes(patched, "handlePlayerPositionChange", "(DDDFFZZ)V");
-                        check(posInv.contains(Mc264Hooks.ENTITY_CARRIER + ".onPlayerPositionChange"),
-                            "patched 26.4.1 SGPLI.handlePlayerPositionChange invokes onPlayerPositionChange: " + posInv);
-                        // #1482: SGPLI.broadcastChatMessage redirects PlayerList.broadcastChatMessage and keeps detectChatRateSpam.
-                        Set<String> bcmInv = methodInvokes(patched, "broadcastChatMessage", "(Lnet/minecraft/network/chat/PlayerChatMessage;)V");
-                        check(bcmInv.contains(Mc264Hooks.PLAYER_OPS + ".onBroadcastChatMessage")
-                                && !bcmInv.contains("net/minecraft/server/players/PlayerList.broadcastChatMessage")
-                                && bcmInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".detectChatRateSpam"),
-                            "i1482: SGPLI.broadcastChatMessage redirects to onBroadcastChatMessage: " + bcmInv);
-                        Set<String> nbInv = methodInvokes(patched, "noBlocksAround", "(Lnet/minecraft/world/entity/Entity;)Z");
-                        check(nbInv.contains(Mc264Hooks.ENTITY_CARRIER + ".isCarriedServer"),
-                            "patched 26.4.1 SGPLI.noBlocksAround invokes isCarriedServer: " + nbInv);
-                        check(nbInv.contains(Mc264Hooks.BLOCK_COLLIDER + ".filterNoBlocksAround"),
-                            "i1440: patched 26.4.1 SGPLI.noBlocksAround invokes filterNoBlocksAround: " + nbInv);
-                        // #1373: all 4 movement checks gated on Mc264ServerPolicy.shouldSkipMovementCheck,
-                        // while containsInvalidValues, clampHorizontal/clampVertical, and collision checks stay intact.
-                        String skipTarget = Mc264Hooks.SERVER_POLICY + ".shouldSkipMovementCheck";
-                        Set<String> scpmInv = methodInvokes(patched, "shouldCheckPlayerMovement", "(Z)Z");
-                        check(scpmInv.contains(skipTarget),
-                            "i1373: SGPLI.shouldCheckPlayerMovement calls shouldSkipMovementCheck: " + scpmInv);
-                        check(posInv.contains(skipTarget)
-                                && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampHorizontal")
-                                && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampVertical")
-                                && posInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".isEntityCollidingWithAnythingNew"),
-                            "i1373: SGPLI.handlePlayerPositionChange gates moved-wrongly and keeps clamps/collision");
-                        Set<String> hmpInv = methodInvokes(patched, "handleMovePlayer",
-                            "(Lnet/minecraft/network/protocol/game/ServerboundMovePlayerPacket;)V");
-                        check(hmpInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".containsInvalidValues"),
-                            "i1373: SGPLI.handleMovePlayer keeps containsInvalidValues");
-                        Set<String> hmvInv = methodInvokes(patched, "handleMoveVehicle",
-                            "(Lnet/minecraft/network/protocol/game/ServerboundMoveVehiclePacket;)V");
-                        check(hmvInv.contains(skipTarget)
-                                && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".containsInvalidValues")
-                                && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampHorizontal")
-                                && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".clampVertical")
-                                && hmvInv.contains(Mc264Hooks.CLS_SERVER_GAME_NET + ".isEntityCollidingWithAnythingNew"),
-                            "i1373: SGPLI.handleMoveVehicle gates checks and keeps safety guards");
-                        int mvSkipCount = 0;
-                        int mpSkipCount = 0;
-                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
-                            if (mm.code().isEmpty()) continue;
-                            String mn = mm.methodName().stringValue();
-                            if (!"handleMoveVehicle".equals(mn) && !"handlePlayerPositionChange".equals(mn)) continue;
-                            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                                    && Mc264Hooks.SERVER_POLICY.equals(inv.owner().asInternalName())
-                                    && "shouldSkipMovementCheck".equals(inv.name().stringValue())) {
-                                    if ("handleMoveVehicle".equals(mn)) mvSkipCount++;
-                                    else mpSkipCount++;
-                                }
-                            }
-                        }
-                        check(mvSkipCount == 2 && mpSkipCount == 1,
-                            "i1373: expected 2 vehicle + 1 player-wrongly skip sites, got mv=" + mvSkipCount + " mp=" + mpSkipCount);
-                        check(Mc264Hooks.patchServerGameNetMovementChecks(patched, resolver) == null,
-                            "i1373: patchServerGameNetMovementChecks is idempotent");
-                    }
-                    if (Mc264Hooks.CLS_LEVEL_RENDERER.equals(internal)) {
-                        Set<String> outInv = methodInvokes(patched, "submitBlockOutline",
-                            "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V");
-                        check(outInv.contains(Mc264Hooks.ADAPTER + ".shouldSuppressBlockOutline"),
-                            "patched 26.4.1 LevelRenderer.submitBlockOutline vetoes via shouldSuppressBlockOutline: " + outInv);
-                        Set<String> featInv = methodInvokes(patched, "submitFeatures",
-                            "(Lnet/minecraft/client/renderer/state/level/LevelRenderState;Lnet/minecraft/client/renderer/SubmitNodeCollector;Z)V");
-                        check(featInv.contains(Mc264Hooks.ADAPTER + ".onSubmitEntities"),
-                            "patched 26.4.1 LevelRenderer.submitFeatures invokes onSubmitEntities: " + featInv);
-                    }
-                    if (Mc264Hooks.CLS_FIRST_PERSON_HANDS.equals(internal)) {
-                        Set<String> fpInv = methodInvokes(patched, "submitArmWithItem",
-                            "(Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/level/FirstPersonHandsAndItemsRenderState;FFLnet/minecraft/world/InteractionHand;FLnet/minecraft/world/item/ItemStack;FLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V");
-                        check(fpInv.contains(Mc264Hooks.ADAPTER + ".onFirstPersonItemSubmit"),
-                            "patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitArmWithItem invokes onFirstPersonItemSubmit: " + fpInv);
-                        check(fpInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitFirstPersonItem"),
-                            "patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitArmWithItem invokes submitFirstPersonItem: " + fpInv);
-                        check(!fpInv.contains("net/minecraft/client/renderer/item/ItemStackRenderState.submit"),
-                            "patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitArmWithItem redirects all ItemStackRenderState.submit calls: " + fpInv);
-                        Set<String> fphInv = methodInvokes(patched, "submitPlayerHand",
-                            "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/world/entity/HumanoidArm;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;)V");
-                        check(fphInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitFirstPersonRightHand")
-                                && !fphInv.contains("net/minecraft/client/renderer/entity/player/AvatarRenderer.submitRightHand"),
-                            "i1817: patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitPlayerHand redirects submitRightHand: " + fphInv);
-                        check(fphInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitFirstPersonLeftHand")
-                                && !fphInv.contains("net/minecraft/client/renderer/entity/player/AvatarRenderer.submitLeftHand"),
-                            "i1817: patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitPlayerHand redirects submitLeftHand: " + fphInv);
-                    }
-                    if (Mc264Hooks.CLS_ITEM_IN_HAND_LAYER.equals(internal)) {
-                        Set<String> ihInv = methodInvokes(patched, "submitArmWithItem",
-                            "(Lnet/minecraft/client/renderer/entity/state/ArmedEntityRenderState;Lnet/minecraft/client/renderer/item/ItemStackRenderState;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/HumanoidArm;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V");
-                        check(ihInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitThirdPersonItem")
-                                && !ihInv.contains("net/minecraft/client/renderer/item/ItemStackRenderState.submit"),
-                            "patched 26.4.1 ItemInHandLayer.submitArmWithItem redirects ItemStackRenderState.submit: " + ihInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ItemInHandLayer");
-                    }
-                    if (Mc264Hooks.CLS_PLAYER_ITEM_IN_HAND_LAYER.equals(internal)) {
-                        Set<String> pihInv = methodInvokes(patched, "renderItemHeldToEye",
-                            "(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lnet/minecraft/world/entity/HumanoidArm;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V");
-                        check(pihInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitThirdPersonItem")
-                                && !pihInv.contains("net/minecraft/client/renderer/item/ItemStackRenderState.submit"),
-                            "patched 26.4.1 PlayerItemInHandLayer.renderItemHeldToEye redirects ItemStackRenderState.submit: " + pihInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 PlayerItemInHandLayer");
-                    }
-                    if (Mc264Hooks.CLS_FOG_RENDERER.equals(internal)) {
-                        Set<String> fcInv = methodInvokes(patched, "computeFogColor",
-                            "(Lnet/minecraft/client/Camera;FLnet/minecraft/client/multiplayer/ClientLevel;IFLorg/joml/Vector4f;)V");
-                        check(fcInv.contains(Mc264Hooks.WEATHER_CTRL + ".filterVoidDarkness")
-                                && !fcInv.contains("java/lang/Math.clamp"),
-                            "patched 26.4.1 FogRenderer.computeFogColor redirects Math.clamp: " + fcInv);
-                        Set<String> inv = methodInvokes(patched, "updateBuffer", Mc264Hooks.DESC_FOG_UPDATE_BUFFER);
-                        check(inv.contains(Mc264Hooks.ADAPTER + ".onFogUpdateBuffer"),
-                            "patched 26.4.1 FogRenderer.updateBuffer invokes onFogUpdateBuffer: " + inv);
-                    }
-                    if (Mc264Hooks.CLS_ITEM_ENTITY.equals(internal) || Mc264Hooks.CLS_EXPERIENCE_ORB.equals(internal)) {
-                        Set<String> tInv = methodInvokes(patched, "tick", "()V");
-                        check(tInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")
-                                && !tInv.contains("net/minecraft/world/level/block/Block.getFriction"),
-                            "patched 26.4.1 " + internal + ".tick redirects Block.getFriction: " + tInv);
-                        if (Mc264Hooks.CLS_ITEM_ENTITY.equals(internal)) {
-                            Set<String> imInv = methodInvokes(patched, "isMergable", "()Z");
-                            check(imInv.contains(Mc264Hooks.SERVER_POLICY + ".shouldBlockItemMerge"),
-                                "i1374: ItemEntity.isMergable calls shouldBlockItemMerge: " + imInv);
-                            Set<String> mwInv = methodInvokes(patched, "mergeWithNeighbours", "()V");
-                            check(mwInv.contains(Mc264Hooks.SERVER_POLICY + ".inflateItemMergeBox")
-                                    && !mwInv.contains("net/minecraft/world/phys/AABB.inflate"),
-                                "i1374: ItemEntity.mergeWithNeighbours redirects AABB.inflate: " + mwInv);
-                            // #1429: ItemEntity.tick keeps ordinal-0 empty-stack discard and redirects ordinal-1 age discard.
-                            check(invokesBefore(patched, "tick", "()V",
-                                    Mc264Hooks.CLS_ITEM_ENTITY + ".discard",
-                                    Mc264Hooks.PICKUP_ANVIL + ".onItemEntityAgeDiscard"),
-                                "i1429: ItemEntity.tick keeps empty discard before onItemEntityAgeDiscard");
-                            Set<String> hsInv = methodInvokes(patched, "hurtServer",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z");
-                            check(hsInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityBeforeDamageDestroy")
-                                    && hsInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityDamageDiscard")
-                                    && !hsInv.contains("net/minecraft/world/item/ItemStack.onDestroyed")
-                                    && !hsInv.contains(Mc264Hooks.CLS_ITEM_ENTITY + ".discard"),
-                                "i1429: ItemEntity.hurtServer redirects onDestroyed and discard: " + hsInv);
-                            Set<String> ptInv = methodInvokes(patched, "playerTouch", "(Lnet/minecraft/world/entity/player/Player;)V");
-                            check(!ptInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityAgeDiscard")
-                                    && !ptInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityDamageDiscard"),
-                                "i1429: ItemEntity.playerTouch untouched by .ItemLost");
-                            ClassModel ieCm = ClassFile.of().parse(patched);
-                            check(ieCm.interfaces().stream().anyMatch(ci -> Mc264Hooks.ITEM_ENTITY_ACCESS.equals(ci.asInternalName()))
-                                    && ieCm.methods().stream().anyMatch(mm -> "marrow$getThrower".equals(mm.methodName().stringValue())),
-                                "i1429: patched ItemEntity implements ItemEntityAccess.marrow$getThrower");
-                        }
-                    }
-                    if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
-                        Set<String> taInv = methodInvokes(patched, "travelInAir", "(Lnet/minecraft/world/phys/Vec3;)V");
-                        check(taInv.contains(Mc264Hooks.ENTITY_TRAITS + ".getBlockFriction")
-                                && !taInv.contains("net/minecraft/world/level/block/Block.getFriction"),
-                            "patched 26.4.1 LivingEntity.travelInAir redirects Block.getFriction: " + taInv);
-                        ClassModel leModel = ClassFile.of().parse(patched);
-                        check(leModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.LIVING_ENTITY_USE_ITEM_ACCESS.equals(ie.asInternalName())),
-                            "patched client 26.4.1 LivingEntity implements LivingEntityUseItemAccess");
-                        check(leModel.methods().stream().anyMatch(mm ->
-                                "marrow$setUseItem".equals(mm.methodName().stringValue())
-                                    && "(Lnet/minecraft/world/item/ItemStack;)V".equals(mm.methodType().stringValue())),
-                            "patched client 26.4.1 LivingEntity exposes marrow$setUseItem");
-                        check(leModel.methods().stream().anyMatch(mm ->
-                                "marrow$setUseItemRemaining".equals(mm.methodName().stringValue())
-                                    && "(I)V".equals(mm.methodType().stringValue())),
-                            "patched client 26.4.1 LivingEntity exposes marrow$setUseItemRemaining");
-                        byte[] leSrv = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(leSrv != null && ClassFile.of().parse(leSrv).interfaces().stream()
-                                .noneMatch(ie -> Mc264Hooks.LIVING_ENTITY_USE_ITEM_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 LivingEntity skips LivingEntityUseItemAccess");
-                    }
-                    if (Mc264Hooks.CLS_LEVEL_EXTRACTOR.equals(internal)) {
-                        Set<String> vbInv = methodInvokes(patched, "lambda$getViewBlockingState$1",
-                            "(Lnet/minecraft/client/player/LocalPlayer;Lnet/minecraft/world/phys/AABB;Lorg/apache/commons/lang3/mutable/MutableObject;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/util/Continuation;");
-                        check(vbInv.contains(Mc264Hooks.COLLISION_POLICY + ".isViewBlockingForEntity")
-                                && !vbInv.contains("net/minecraft/world/level/block/state/BlockState.isViewBlocking"),
-                            "patched 26.4.1 LevelExtractor.lambda$getViewBlockingState$1 redirects isViewBlocking: " + vbInv);
-                    }
-                    if (Mc264Hooks.CLS_ENTITY.equals(internal)) {
-                        Set<String> hpInv = methodInvokes(patched, "handlePortal", "()V");
-                        check(hpInv.contains(Mc264Hooks.SERVER_POLICY + ".onPortalGetDestination")
-                                && !hpInv.contains("net/minecraft/world/entity/PortalProcessor.getPortalDestination"),
-                            "i1915: patched 26.4.1 Entity.handlePortal redirects getPortalDestination: " + hpInv);
-                        Set<String> inv = methodInvokes(patched, "startRiding", "(Lnet/minecraft/world/entity/Entity;ZZ)Z");
-                        check(inv.contains(Mc264Hooks.ADAPTER + ".canEntityAcceptServerRider")
-                                && !inv.contains(Mc264Hooks.CLS_ENTITY_TYPE + ".canSerialize"),
-                            "patched 26.4.1 Entity.startRiding redirects EntityType.canSerialize");
-                        Set<String> colInv = methodInvokes(patched, "collide",
-                                "(Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;");
-                        check(colInv.contains(Mc264Hooks.ENTITY_MOVES + ".collide"),
-                            "patched 26.4.1 Entity.collide asks EntityMoves first");
-                        check(colInv.contains(Mc264Hooks.BLOCK_COLLIDER + ".filterCollide"),
-                            "i1440: patched 26.4.1 Entity.collide filters via Mc264BlockCollider.filterCollide");
-                        check(methodInvokes(patched, "move",
-                                "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V")
-                                .contains(Mc264Hooks.BLOCK_COLLIDER + ".onAfterMove"),
-                            "i1440: patched 26.4.1 Entity.move calls Mc264BlockCollider.onAfterMove");
-                        check(methodInvokes(patched, "getGravity", "()D")
-                                .contains(Mc264Hooks.ENTITY_CARRIER + ".isCarried"),
-                            "patched 26.4.1 Entity.getGravity vetoes via Mc264EntityCarrier.isCarried");
-                        Set<String> obwInv = methodInvokes(patched, "onBelowWorld", "()V");
-                        check(obwInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onEntityBelowWorldDiscard")
-                                && !obwInv.contains(Mc264Hooks.CLS_ENTITY + ".discard"),
-                            "i1429: Entity.onBelowWorld redirects discard to onEntityBelowWorldDiscard");
-                        Set<String> killInv = methodInvokes(patched, "kill", "(Lnet/minecraft/server/level/ServerLevel;)V");
-                        check(!killInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onEntityBelowWorldDiscard"),
-                            "i1429: Entity.kill untouched by .ItemLost");
-                        Set<String> spdInv = methodInvokes(patched, "getBlockSpeedFactor", "()F");
-                        check(spdInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockSpeedFactor")
-                                && !spdInv.contains("net/minecraft/world/level/block/Block.getSpeedFactor"),
-                            "patched 26.4.1 Entity.getBlockSpeedFactor redirects both Block.getSpeedFactor calls: " + spdInv);
-                        Set<String> jmpInv = methodInvokes(patched, "getBlockJumpFactor", "()F");
-                        check(jmpInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockJumpFactor")
-                                && !jmpInv.contains("net/minecraft/world/level/block/Block.getJumpFactor"),
-                            "patched 26.4.1 Entity.getBlockJumpFactor redirects both Block.getJumpFactor calls: " + jmpInv);
-                        Set<String> wallInv = methodInvokes(patched, "lambda$isInWall$0",
-                            "(Lnet/minecraft/world/phys/AABB;Lnet/minecraft/core/BlockPos;)Z");
-                        check(wallInv.contains(Mc264Hooks.COLLISION_POLICY + ".isSuffocatingForEntity")
-                                && !wallInv.contains("net/minecraft/world/level/block/state/BlockState.isSuffocating"),
-                            "patched 26.4.1 Entity.lambda$isInWall$0 redirects isSuffocating: " + wallInv);
-                    } else if (Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE.equals(internal)) {
-                        Set<String> emInv = methodInvokes(patched, "getEmission",
-                            "(JLnet/minecraft/world/level/block/state/BlockState;)I");
-                        check(emInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockLightEmission")
-                                && !emInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
-                            "patched 26.4.1 BlockLightEngine.getEmission redirects getLightEmission: " + emInv);
-                        Set<String> propInv = methodInvokes(patched, "propagateLightSources",
-                            "(Lnet/minecraft/world/level/ChunkPos;)V");
-                        check(propInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".findBlockLightSources")
-                                && !propInv.contains("net/minecraft/world/level/chunk/LightChunk.findBlockLightSources"),
-                            "patched 26.4.1 BlockLightEngine.propagateLightSources redirects findBlockLightSources: " + propInv);
-                        Set<String> lamInv = methodInvokes(patched, "lambda$propagateLightSources$0",
-                            "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V");
-                        check(lamInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockLightEmissionAt")
-                                && !lamInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
-                            "patched 26.4.1 BlockLightEngine.lambda$propagateLightSources$0 redirects getLightEmission: " + lamInv);
-                    } else if (Mc264Hooks.CLS_BLOCK_GETTER.equals(internal)) {
-                        Set<String> bgInv = methodInvokes(patched, "getLightEmission", "(Lnet/minecraft/core/BlockPos;)I");
-                        check(bgInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getLightEmission")
-                                && !bgInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
-                            "patched 26.4.1 BlockGetter.getLightEmission redirects getLightEmission: " + bgInv);
-                    } else if (Mc264Hooks.CLS_ABSTRACT_BOAT.equals(internal)) {
-                        Set<String> bInv = methodInvokes(patched, "getGroundFriction", "()F");
-                        check(bInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionAt")
-                                && !bInv.contains("net/minecraft/world/level/block/Block.getFriction"),
-                            "patched 26.4.1 AbstractBoat.getGroundFriction redirects Block.getFriction: " + bInv);
-                    } else if (Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA.equals(internal)) {
-                        Set<String> dInv = methodInvokes(patched, "playerDecorationTypeAndRotation",
-                            "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/LevelAccessor;DFF)Lcom/mojang/datafixers/util/Pair;");
-                        check(dInv.contains(Mc264Hooks.SERVER_POLICY + ".mapPlayerIsInside")
-                                && !dInv.contains(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA + ".isInsideMap"),
-                            "patched 26.4.1 MapItemSavedData.playerDecorationTypeAndRotation redirects isInsideMap: " + dInv);
-                    } else if (Mc264Hooks.CLS_MAP_ITEM.equals(internal)) {
-                        Set<String> mInv = methodInvokes(patched, "update",
-                            "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V");
-                        check(mInv.contains(Mc264Hooks.SERVER_POLICY + ".mapHasCeiling")
-                                && !mInv.contains("net/minecraft/world/level/dimension/DimensionType.hasCeiling"),
-                            "patched 26.4.1 MapItem.update redirects both DimensionType.hasCeiling calls: " + mInv);
-                        check(mInv.contains(Mc264Hooks.SERVER_POLICY + ".mapScanHeight")
-                                && !mInv.contains("net/minecraft/world/level/chunk/LevelChunk.getHeight"),
-                            "patched 26.4.1 MapItem.update redirects LevelChunk.getHeight: " + mInv);
-                        Set<String> itInv = methodInvokes(patched, "inventoryTick",
-                            "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/EquipmentSlot;)V");
-                        check(itInv.contains(Mc264Hooks.SERVER_POLICY + ".mapInventoryTickUpdate")
-                                && !itInv.contains(Mc264Hooks.CLS_MAP_ITEM + ".update"),
-                            "patched 26.4.1 MapItem.inventoryTick redirects MapItem.update: " + itInv);
-                    } else if (Mc264Hooks.CLS_LEASHABLE.equals(internal)) {
-                        Set<String> lInv = methodInvokes(patched, "angularFriction", "(Lnet/minecraft/world/entity/Entity;)F");
-                        check(lInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")
-                                && !lInv.contains("net/minecraft/world/level/block/Block.getFriction"),
-                            "patched 26.4.1 Leashable.angularFriction redirects Block.getFriction: " + lInv);
-                    } else if (Mc264Hooks.CLS_ENTITY_TYPE.equals(internal)) {
-                        String etCreateDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/EntitySpawnRequest;)Lnet/minecraft/world/entity/Entity;";
-                        int hookCalls = 0;
-                        int retCount = 0;
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("create".equals(mm.methodName().stringValue())
-                                && etCreateDesc.equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                                        && Mc264Hooks.ADAPTER.equals(inv.owner().asInternalName())
-                                        && "onEntityTypeCreate".equals(inv.name().stringValue())) {
-                                        hookCalls++;
-                                    } else if (ce instanceof java.lang.classfile.instruction.ReturnInstruction) {
-                                        retCount++;
-                                    }
-                                }
-                            }
-                        }
-                        check(retCount >= 1 && hookCalls == retCount,
-                            "patched 26.4.1 EntityType.create calls onEntityTypeCreate on every return (hooks="
-                                + hookCalls + ", returns=" + retCount + ")");
-                        check(methodInvokes(patched, "create", etCreateDesc)
-                                .contains(Mc264Hooks.SPAWN_HOOKS + ".onEntityTypeCreateReason"),
-                            "patched 26.4.1 EntityType.create calls onEntityTypeCreateReason");
-                        check(methodInvokes(patched, "spawn",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/PostSpawnProcessor;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/EntitySpawnReason;ZZ)Lnet/minecraft/world/entity/Entity;")
-                                .contains(Mc264Hooks.SPAWN_HOOKS + ".onCheckedAddFreshEntityWithPassengers"),
-                            "patched 26.4.1 EntityType.spawn calls onCheckedAddFreshEntityWithPassengers");
-                    } else if (Mc264Hooks.CLS_SERVER_ENTITY_CALLBACKS.equals(internal)) {
-                        for (String name : List.of("onTrackingStart", "onTrackingEnd")) {
-                            check(methodInvokes(patched, name, "(Lnet/minecraft/world/entity/Entity;)V")
-                                    .contains(Mc264Hooks.ENTITY_MOVES + "." + name),
-                                "patched 26.4.1 ServerLevel.EntityCallbacks." + name + " calls EntityMoves");
-                        }
-                        List<String> tsOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("onTrackingStart".equals(mm.methodName().stringValue())
-                                && "(Lnet/minecraft/world/entity/Entity;)V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        tsOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int addIdx = tsOrder.indexOf("net/minecraft/server/level/ServerChunkCache.addEntity");
-                        int tailIdx = tsOrder.lastIndexOf(Mc264Hooks.ADAPTER + ".onServerEntityTrackingStart");
-                        check(addIdx >= 0 && tailIdx > addIdx,
-                            "patched 26.4.1 ServerLevel.EntityCallbacks.onTrackingStart calls onServerEntityTrackingStart after ServerChunkCache.addEntity");
-                    } else if (Mc264Hooks.CLS_CHUNK_MAP.equals(internal)) {
-                        String cmDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Ljava/util/concurrent/Executor;Lnet/minecraft/util/thread/BlockableEventLoop;Lnet/minecraft/world/level/chunk/LightChunkGetter;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/entity/ChunkStatusUpdateListener;Lnet/minecraft/world/level/TicketStorage;IZ)V";
-                        java.util.List<String> cmOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("<init>".equals(mm.methodName().stringValue())
-                                && cmDesc.equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        cmOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int superIdx = cmOrder.indexOf("net/minecraft/world/level/chunk/storage/SimpleRegionStorage.<init>");
-                        int hookIdx = cmOrder.lastIndexOf(Mc264Hooks.WORLD_QUERY + ".onChunkMapInit");
-                        check(superIdx >= 0 && hookIdx > superIdx,
-                            "patched 26.4.1 ChunkMap.<init> calls Mc264WorldQuery.onChunkMapInit after super.<init>");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null
-                            && methodInvokes(srvPatched, "<init>", cmDesc).contains(Mc264Hooks.WORLD_QUERY + ".onChunkMapInit"),
-                            "dedicated server patches 26.4.1 ChunkMap.<init> with onChunkMapInit");
-                        String fcsDesc = "(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V";
-                        check(invokesBefore(patched, "onFullChunkStatusChange", fcsDesc,
-                                "net/minecraft/world/level/entity/ChunkStatusUpdateListener.onChunkStatusChange",
-                                Mc264Hooks.ADAPTER + ".onServerFullChunkStatusChange"),
-                            "patched 26.4.1 ChunkMap.onFullChunkStatusChange calls onServerFullChunkStatusChange at tail (#1392)");
-                        check(srvPatched != null && invokesBefore(srvPatched, "onFullChunkStatusChange", fcsDesc,
-                                "net/minecraft/world/level/entity/ChunkStatusUpdateListener.onChunkStatusChange",
-                                Mc264Hooks.ADAPTER + ".onServerFullChunkStatusChange"),
-                            "dedicated server patches 26.4.1 ChunkMap.onFullChunkStatusChange at tail (#1392)");
-                    } else if (Mc264Hooks.CLS_SERVER_LEVEL.equals(internal)) {
-                        List<String> eidOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("getNextEntityId".equals(mm.methodName().stringValue())
-                                && "()I".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        eidOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int vetoIdx = eidOrder.indexOf(Mc264Hooks.WORLD_QUERY + ".isInPreviewDecoration");
-                        int incIdx = eidOrder.indexOf("java/util/concurrent/atomic/AtomicInteger.incrementAndGet");
-                        int hasIdx = eidOrder.indexOf("net/minecraft/server/level/ServerChunkCache.hasEntityWithId");
-                        check(vetoIdx == 0 && (incIdx < 0 || vetoIdx < incIdx) && (hasIdx < 0 || vetoIdx < hasIdx),
-                            "patched 26.4.1 ServerLevel.getNextEntityId checks isInPreviewDecoration before ENTITY_COUNTER/hasEntityWithId");
-                        Set<String> slTickInv = methodInvokes(patched, "tick",
-                            "(Ljava/util/function/BooleanSupplier;)V");
-                        check(slTickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onSleepMoveToTimeMarker")
-                                && !slTickInv.contains("net/minecraft/world/clock/ServerClockManager.moveToTimeMarker"),
-                            "i1852: patched 26.4.1 ServerLevel.tick redirects moveToTimeMarker: " + slTickInv);
-                        Set<String> wakeAllInv = methodInvokes(patched, "wakeUpAllPlayers", "()V");
-                        check(wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeginWakeUpAllPlayers")
-                                && wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onEndWakeUpAllPlayers"),
-                            "i1852: patched 26.4.1 ServerLevel.wakeUpAllPlayers wraps begin/end: " + wakeAllInv);
-                        Set<String> precipInv = methodInvokes(patched, "tickPrecipitation",
-                            "(Lnet/minecraft/core/BlockPos;)V");
-                        check(precipInv.contains(Mc264Hooks.SERVER_POLICY + ".onPrecipPushEntitiesUp")
-                                && precipInv.contains(Mc264Hooks.SERVER_POLICY + ".onPrecipSetBlockAndUpdate")
-                                && !precipInv.contains("net/minecraft/world/level/block/Block.pushEntitiesUp")
-                                && !precipInv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".setBlockAndUpdate"),
-                            "i1873: patched 26.4.1 ServerLevel.tickPrecipitation redirects pushEntitiesUp and all setBlockAndUpdate: " + precipInv);
-                        Set<String> tcInv = methodInvokes(patched, "tickChunk",
-                            "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
-                        check(tcInv.contains(Mc264Hooks.SERVER_POLICY + ".onBlockRandomTick")
-                                && !tcInv.contains("net/minecraft/world/level/block/state/BlockState.randomTick")
-                                && tcInv.contains("net/minecraft/world/level/material/FluidState.randomTick"),
-                            "i1448: ServerLevel.tickChunk redirects BlockState.randomTick only, leaving FluidState.randomTick: " + tcInv);
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null
-                            && methodInvokes(srvPatched, "getNextEntityId", "()I")
-                                .contains(Mc264Hooks.WORLD_QUERY + ".isInPreviewDecoration"),
-                            "dedicated server patches 26.4.1 ServerLevel.getNextEntityId with isInPreviewDecoration");
-                    } else if (Mc264Hooks.CLS_BOOTSTRAP.equals(internal)) {
-                        List<String> bsOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("wrapStreams".equals(mm.methodName().stringValue())
-                                && "()V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        bsOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int lastSetOut = bsOrder.lastIndexOf("java/lang/System.setOut");
-                        int lastSetErr = bsOrder.lastIndexOf("java/lang/System.setErr");
-                        int hookIdx = bsOrder.lastIndexOf(Mc264Hooks.ADAPTER + ".onBootstrapStreamsWrapped");
-                        check(lastSetOut >= 0 && lastSetErr >= 0 && hookIdx > lastSetOut && hookIdx > lastSetErr,
-                            "patched 26.4.1 Bootstrap.wrapStreams calls onBootstrapStreamsWrapped after setErr/setOut");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null
-                            && methodInvokes(srvPatched, "wrapStreams", "()V")
-                                .contains(Mc264Hooks.ADAPTER + ".onBootstrapStreamsWrapped"),
-                            "dedicated server patches 26.4.1 Bootstrap.wrapStreams with onBootstrapStreamsWrapped");
-                    } else if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
-                        check(methodInvokes(patched, "completeUsingItem", "()V")
-                                .contains(Mc264Hooks.ITEM_COMPONENTS + ".onFinishUsingItem"),
-                            "patched 26.4.1 LivingEntity.completeUsingItem calls Mc264ItemComponents.onFinishUsingItem");
-                        check(methodInvokes(patched, "addEffect",
-                                "(Lnet/minecraft/world/effect/MobEffectInstance;Lnet/minecraft/world/entity/Entity;)Z")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".filterAddEffect"),
-                            "patched 26.4.1 LivingEntity.addEffect calls filterAddEffect");
-                        check(methodInvokes(patched, "knockback",
-                                "(DDDLnet/minecraft/world/damagesource/DamageSource;FZ)V")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".scaleKnockback"),
-                            "patched 26.4.1 LivingEntity.knockback calls scaleKnockback");
-                        check(methodInvokes(patched, "getDamageAfterMagicAbsorb",
-                                "(Lnet/minecraft/world/damagesource/DamageSource;F)F")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".applyMagicAbsorb"),
-                            "patched 26.4.1 LivingEntity.getDamageAfterMagicAbsorb calls applyMagicAbsorb");
-                        check(methodInvokes(patched, "getEntityBounciness", "()D")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".filterEntityBounciness"),
-                            "patched 26.4.1 LivingEntity.getEntityBounciness calls filterEntityBounciness");
-                        check(methodInvokes(patched, "causeFallDamage",
-                                "(DFLnet/minecraft/world/damagesource/DamageSource;)Z")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".shouldCancelBouncyFallDamage"),
-                            "patched 26.4.1 LivingEntity.causeFallDamage calls shouldCancelBouncyFallDamage");
-                        String effAddedDesc = "(Lnet/minecraft/world/effect/MobEffectInstance;Lnet/minecraft/world/entity/Entity;)V";
-                        String effUpdatedDesc = "(Lnet/minecraft/world/effect/MobEffectInstance;ZLnet/minecraft/world/entity/Entity;)V";
-                        check(methodInvokes(patched, "onEffectAdded", effAddedDesc)
-                                .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied"),
-                            "patched 26.4.1 LivingEntity.onEffectAdded calls onLivingEffectApplied");
-                        check(methodInvokes(patched, "onEffectUpdated", effUpdatedDesc)
-                                .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectUpdated"),
-                            "patched 26.4.1 LivingEntity.onEffectUpdated calls onLivingEffectUpdated");
-                        java.util.List<String> faOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
-                            if ("forceAddEffect".equals(mm.methodName().stringValue())
-                                && effAddedDesc.equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        faOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int faUpdIdx = faOrder.indexOf(Mc264Hooks.CLS_LIVING_ENTITY + ".onEffectUpdated");
-                        int faAppIdx = faOrder.indexOf(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied");
-                        check(faUpdIdx >= 0 && faAppIdx == faUpdIdx + 1,
-                            "patched 26.4.1 LivingEntity.forceAddEffect calls onLivingEffectApplied right after onEffectUpdated: " + faOrder);
-                        Set<String> readSaveInv = methodInvokes(patched, "readAdditionalSaveData",
-                            "(Lnet/minecraft/world/level/storage/ValueInput;)V");
-                        check(!readSaveInv.contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied")
-                                && !readSaveInv.contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectUpdated")
-                                && !readSaveInv.contains(Mc264Hooks.CLS_LIVING_ENTITY + ".onEffectAdded")
-                                && !readSaveInv.contains(Mc264Hooks.CLS_LIVING_ENTITY + ".onEffectUpdated"),
-                            "26.4.1 LivingEntity.readAdditionalSaveData leaves loaded effect timing unknown");
-                        check(Mc264Hooks.patchLivingEntityEffectsAndTraits(patched, resolver) == null,
-                            "patchLivingEntityEffectsAndTraits is idempotent");
-                        byte[] srvLe = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvLe != null
-                                && methodInvokes(srvLe, "onEffectAdded", effAddedDesc)
-                                    .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied")
-                                && methodInvokes(srvLe, "onEffectUpdated", effUpdatedDesc)
-                                    .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectUpdated")
-                                && methodInvokes(srvLe, "forceAddEffect", effAddedDesc)
-                                    .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied"),
-                            "dedicated-server 26.4.1 LivingEntity wires effect timing hooks");
-                        Set<String> leBaseline = new java.util.HashSet<>();
-                        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
-                            leBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
-                        }
-                        List<VerifyError> leErrs = ClassFileHooker.verify(srvLe, resolver).stream()
-                            .filter(e -> !leBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
-                            .toList();
-                        check(leErrs.isEmpty(),
-                            "dedicated-server patched 26.4.1 LivingEntity adds zero ClassFile.verify errors: " + leErrs);
-                    } else if (Mc264Hooks.CLS_PISTON_STRUCTURE_RESOLVER.equals(internal)) {
-                        check(methodInvokes(patched, "isSticky", "(Lnet/minecraft/world/level/block/state/BlockState;)Z")
-                                .contains(Mc264Hooks.BLOCK_EXTRAS + ".filterPistonIsSticky"),
-                            "patched 26.4.1 PistonStructureResolver.isSticky calls filterPistonIsSticky");
-                        check(methodInvokes(patched, "canStickToEachOther",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;)Z")
-                                .contains(Mc264Hooks.BLOCK_EXTRAS + ".filterPistonCanStick"),
-                            "patched 26.4.1 PistonStructureResolver.canStickToEachOther calls filterPistonCanStick");
-                    } else if (Mc264Hooks.CLS_FLOWER_POT_BLOCK.equals(internal)) {
-                        check(methodInvokes(patched, "<clinit>", "()V")
-                                .contains(Mc264Hooks.FLOWER_POTS + ".onFlowerPotClinit"),
-                            "patched 26.4.1 FlowerPotBlock.<clinit> calls onFlowerPotClinit");
-                    } else if (Mc264Hooks.CLS_ANVIL_MENU.equals(internal)) {
-                        check(methodInvokes(patched, "createResult", "()V")
-                                .contains(Mc264Hooks.ITEM_DISPLAY + ".shouldVetoAnvil"),
-                            "patched 26.4.1 AnvilMenu.createResult calls Mc264ItemDisplay.shouldVetoAnvil");
-                        check(methodInvokes(patched, "createResult", "()V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".clearAnvilBreakChance"),
-                            "i1751: patched AnvilMenu.createResult calls clearAnvilBreakChance");
-                        check(methodInvokes(patched, "createResult", "()V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".applyAnvilWearBeforeBroadcast"),
-                            "i1751: patched AnvilMenu.createResult calls applyAnvilWearBeforeBroadcast");
-                        check(methodInvokes(patched, "onTake", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeStart"),
-                            "i1751: patched AnvilMenu.onTake calls onAnvilTakeStart");
-                        check(methodInvokes(patched, "onTake", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeEnd"),
-                            "i1751: patched AnvilMenu.onTake calls onAnvilTakeEnd");
-                        Set<String> onTakeInv = methodInvokes(patched, "onTake",
-                            "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V");
-                        check(onTakeInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeShrinkRight")
-                                && onTakeInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeSetItem"),
-                            "i1916: patched AnvilMenu.onTake redirects shrink and setItem: " + onTakeInv);
-                        check(methodInvokes(patched, "lambda$onTake$0", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".rollAnvilBreak"),
-                            "i1751: patched AnvilMenu.lambda$onTake$0 calls rollAnvilBreak");
-                        check(methodInvokes(patched, "createResult", "()V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilCreateResult"),
-                            "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.onAnvilCreateResult");
-                        check(methodInvokes(patched, "createResult", "()V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".applyAnvilRenameCost"),
-                            "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.applyAnvilRenameCost");
-                        check(methodInvokes(patched, "createResult", "()V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".activeAnvilLimit"),
-                            "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.activeAnvilLimit");
-                        check(methodInvokes(patched, "createResult", "()V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".clearActiveAnvilAdjust"),
-                            "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.clearActiveAnvilAdjust");
-                        check(methodInvokes(patched, "setItemName", "(Ljava/lang/String;)Z")
-                                .contains(Mc264Hooks.ITEM_DISPLAY + ".validateAnvilName"),
-                            "patched 26.4.1 AnvilMenu.setItemName calls Mc264ItemDisplay.validateAnvilName");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "AnvilMenu patch is idempotent");
-                    } else if (Mc264Hooks.CLS_GRINDSTONE_MENU.equals(internal)) {
-                        check(methodInvokes(patched, "createResult", "()V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneCreateResult"),
-                            "patched 26.4.1 GrindstoneMenu.createResult calls Mc264PickupAnvil.onGrindstoneCreateResult");
-                        check(methodInvokes(patched, "removed", "(Lnet/minecraft/world/entity/player/Player;)V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneRemoved"),
-                            "patched 26.4.1 GrindstoneMenu.removed calls Mc264PickupAnvil.onGrindstoneRemoved");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "GrindstoneMenu patch is idempotent");
-                    } else if (Mc264Hooks.CLS_GRINDSTONE_RESULT_SLOT.equals(internal)) {
-                        check(methodInvokes(patched, "onTake",
-                                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneTake"),
-                            "patched 26.4.1 GrindstoneMenu$4.onTake calls Mc264PickupAnvil.onGrindstoneTake");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "GrindstoneMenu$4 patch is idempotent");
-                    } else if (Mc264Hooks.CLS_SERVER_GAME_NET.equals(internal)) {
-                        ClassModel sgpModel = ClassFile.of().parse(patched);
-                        check(sgpModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.SERVER_GAME_NET_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 ServerGamePacketListenerImpl implements ServerGameNetAccess");
-                        check(sgpModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getAwaitingPositionFromClient".equals(mm.methodName().stringValue())
-                                    && "()Lnet/minecraft/world/phys/Vec3;".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 ServerGamePacketListenerImpl exposes marrow$getAwaitingPositionFromClient");
-                        check(ClassFileHooker.implementFieldAccessors(
-                                patched,
-                                Mc264Hooks.SERVER_GAME_NET_ACCESS,
-                                List.of(new ClassFileHooker.FieldAccessor(
-                                    "awaitingPositionFromClient",
-                                    "Lnet/minecraft/world/phys/Vec3;",
-                                    "marrow$getAwaitingPositionFromClient",
-                                    null)),
-                                List.of(),
-                                resolver) == null,
-                            "ServerGameNetAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.SERVER_GAME_NET_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 ServerGamePacketListenerImpl implements ServerGameNetAccess");
-                    } else if (Mc264Hooks.CLS_LECTERN_BLOCK_ENTITY.equals(internal)) {
-                        check(methodInvokes(patched, "hasBook", "()Z")
-                                .contains(Mc264Hooks.LECTERN + ".filterHasBook"),
-                            "patched 26.4.1 LecternBlockEntity.hasBook calls Mc264Lectern.filterHasBook");
-                        check(methodInvokes(patched, "getPageCount", "(Lnet/minecraft/world/item/ItemStack;)I")
-                                .contains(Mc264Hooks.LECTERN + ".filterGetPageCount"),
-                            "patched 26.4.1 LecternBlockEntity.getPageCount calls Mc264Lectern.filterGetPageCount");
-                        check(ClassFile.of().parse(patched).interfaces().stream().anyMatch(ie -> Mc264Hooks.LECTERN_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 LecternBlockEntity implements LecternAccess");
-                    } else if (Mc264Hooks.CLS_BLOCK_STATE_BASE.equals(internal)) {
-                        ClassModel bsbModel = ClassFile.of().parse(patched);
-                        check(bsbModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_BLOCK_STATE_LIGHT_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 BlockStateBase implements MarrowBlockStateLightAccess");
-                        check(bsbModel.fields().stream().anyMatch(fm ->
-                                "lightEmission".equals(fm.fieldName().stringValue())
-                                    && "I".equals(fm.fieldType().stringValue())
-                                    && (fm.flags().flagsMask() & ClassFile.ACC_FINAL) == 0
-                                    && (fm.flags().flagsMask() & ClassFile.ACC_STATIC) == 0),
-                            "patched 26.4.1 BlockStateBase.lightEmission has ACC_FINAL cleared");
-                        check(bsbModel.methods().stream().anyMatch(mm ->
-                                "marrow$setLightEmission".equals(mm.methodName().stringValue())
-                                    && "(I)V".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 BlockStateBase exposes marrow$setLightEmission(I)V");
-                        check(methodInvokes(patched, "getSignal",
-                                "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)I")
-                                .contains(Mc264Hooks.VIRTUAL_REDSTONE + ".filterGetSignal"),
-                            "patched 26.4.1 BlockStateBase keeps getSignal hook");
-                        check(methodInvokes(patched, "getCloneItemStack",
-                                "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Lnet/minecraft/world/item/ItemStack;")
-                                .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".overrideBaseCloneItemStack"),
-                            "patched 26.4.1 BlockStateBase.getCloneItemStack calls overrideBaseCloneItemStack");
-                        String csDesc = "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;";
-                        check(methodInvokes(patched, "getCollisionShape", csDesc)
-                                .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaCollisionShape"),
-                            "patched 26.4.1 BlockStateBase.getCollisionShape calls overrideVanillaCollisionShape");
-                        check(methodInvokes(patched, "getVisualShape", csDesc)
-                                .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaVisualShape"),
-                            "patched 26.4.1 BlockStateBase.getVisualShape calls overrideVanillaVisualShape");
-                        String eiDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/InsideBlockEffectApplier;Z)V";
-                        check(methodInvokes(patched, "entityInside", eiDesc)
-                                .contains(Mc264Hooks.COLLISION_POLICY + ".onEntityInside"),
-                            "patched 26.4.1 BlockStateBase.entityInside calls onEntityInside");
-                        check(Mc264Hooks.patchBlockStateLightAccess(patched, resolver) == null,
-                            "BlockStateBase light-access patch is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_BLOCK_STATE_LIGHT_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 BlockStateBase implements MarrowBlockStateLightAccess");
-                        check(methodInvokes(srvPatched, "getCollisionShape", csDesc)
-                                .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaCollisionShape"),
-                            "dedicated-server 26.4.1 BlockStateBase.getCollisionShape calls overrideVanillaCollisionShape");
-                    } else if (Mc264Hooks.CLS_PALETTED_CONTAINER.equals(internal)) {
-                        check(ClassFile.of().parse(patched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_PALETTED_CONTAINER_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 PalettedContainer implements MarrowPalettedContainerAccess");
-                        check(countDataGetfields(patched) == 1,
-                            "patched 26.4.1 PalettedContainer.marrow$snapshotData reads data once");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "PalettedContainer patch is idempotent");
-                    } else if (Mc264Hooks.CLS_ANVIL_SCREEN.equals(internal)) {
-                        check(ClassFile.of().parse(patched).interfaces().stream().anyMatch(ie -> Mc264Hooks.ANVIL_SCREEN_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 AnvilScreen implements AnvilScreenAccess");
-                        check(methodInvokes(patched, "extractLabels", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V")
-                                .contains(Mc264Hooks.PICKUP_ANVIL + ".shouldShowAnvilCost"),
-                            "patched 26.4.1 AnvilScreen.extractLabels calls Mc264PickupAnvil.shouldShowAnvilCost");
-                        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANVIL_SCREEN, true),
-                            "dedicated server does not target AnvilScreen");
-                        check(Mc264Hooks.patchAnvilScreen(patched, resolver) == null,
-                            "AnvilScreen extractLabels patch is idempotent");
-                    } else if (Mc264Hooks.CLS_MERCHANT_SCREEN.equals(internal)) {
-                        var msModel = ClassFile.of().parse(patched);
-                        check(msModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.MERCHANT_SCREEN_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 MerchantScreen implements MerchantScreenAccess");
-                        check(msModel.methods().stream().anyMatch(mm ->
-                                "marrow$getSelectedOfferIndex".equals(mm.methodName().stringValue())
-                                    && "()I".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && "selectedOfferIndex".equals(fi.name().stringValue())
-                                            && "I".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 MerchantScreen exposes marrow$getSelectedOfferIndex()I");
-                        check(msModel.methods().stream().anyMatch(mm ->
-                                "marrow$setSelectedOfferIndex".equals(mm.methodName().stringValue())
-                                    && "(I)V".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
-                                            && "selectedOfferIndex".equals(fi.name().stringValue())
-                                            && "I".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 MerchantScreen exposes marrow$setSelectedOfferIndex(I)V");
-                        check(msModel.methods().stream().anyMatch(mm ->
-                                "marrow$getHasSelectedTrade".equals(mm.methodName().stringValue())
-                                    && "()Z".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && "hasSelectedTrade".equals(fi.name().stringValue())
-                                            && "Z".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 MerchantScreen exposes marrow$getHasSelectedTrade()Z");
-                        check(msModel.methods().stream().anyMatch(mm ->
-                                "marrow$setHasSelectedTrade".equals(mm.methodName().stringValue())
-                                    && "(Z)V".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
-                                            && "hasSelectedTrade".equals(fi.name().stringValue())
-                                            && "Z".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 MerchantScreen exposes marrow$setHasSelectedTrade(Z)V");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MerchantScreenAccess accessor injection is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips MerchantScreen");
-                        Set<String> msBaseline = new java.util.HashSet<>();
-                        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
-                            msBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
-                        }
-                        List<VerifyError> msErrs = ClassFileHooker.verify(patched, resolver).stream()
-                            .filter(e -> !msBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
-                            .toList();
-                        check(msErrs.isEmpty(),
-                            "patched 26.4.1 MerchantScreen introduces no ClassFile.verify errors: " + msErrs);
-                    } else if (Mc264Hooks.CLS_CHAT_SCREEN.equals(internal)) {
-                        var chatModel = ClassFile.of().parse(patched);
-                        check(chatModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.CHAT_SCREEN_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 ChatScreen implements ChatScreenAccess");
-                        check(chatModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getInput")
-                                && mm.methodType().stringValue().equals("()Lnet/minecraft/client/gui/components/EditBox;")),
-                            "patched 26.4.1 ChatScreen exposes marrow$getInput");
-                        check(chatModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getCommandSuggestions")
-                                && mm.methodType().stringValue().equals("()Lnet/minecraft/client/gui/components/CommandSuggestions;")),
-                            "patched 26.4.1 ChatScreen exposes marrow$getCommandSuggestions");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server does not patch ChatScreen");
-                    } else if (Mc264Hooks.CLS_EDIT_BOX.equals(internal)) {
-                        var ebModel = ClassFile.of().parse(patched);
-                        check(ebModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.EDIT_BOX_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 EditBox implements EditBoxAccess");
-                        check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getMaxLength")
-                                && mm.methodType().stringValue().equals("()I")),
-                            "patched 26.4.1 EditBox exposes marrow$getMaxLength");
-                        check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getHighlightPos")
-                                && mm.methodType().stringValue().equals("()I")),
-                            "patched 26.4.1 EditBox exposes marrow$getHighlightPos");
-                        check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$isEditable")
-                                && mm.methodType().stringValue().equals("()Z")),
-                            "patched 26.4.1 EditBox exposes marrow$isEditable");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server does not patch EditBox");
-                    } else if (Mc264Hooks.CLS_MULTI_LINE_EDIT_BOX.equals(internal)) {
-                        var mlModel = ClassFile.of().parse(patched);
-                        check(mlModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.MULTI_LINE_EDIT_BOX_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 MultiLineEditBox implements MultiLineEditBoxAccess");
-                        check(mlModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getTextField")
-                                && mm.methodType().stringValue().equals("()Lnet/minecraft/client/gui/components/MultilineTextField;")),
-                            "patched 26.4.1 MultiLineEditBox exposes marrow$getTextField");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server does not patch MultiLineEditBox");
-                    } else if (Mc264Hooks.CLS_POTION_CONTENTS.equals(internal)) {
-                        check(methodInvokes(patched, "getColorOr", "(I)I")
-                                .contains(Mc264Hooks.ITEM_DISPLAY + ".filterPotionColor"),
-                            "patched 26.4.1 PotionContents.getColorOr calls Mc264ItemDisplay.filterPotionColor");
-                    } else if (Mc264Hooks.CLS_SPAWNER_BLOCK_ENTITY.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "serverTick",
-                            "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/entity/SpawnerBlockEntity;)V");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onSpawnerBlockEntityServerTick"),
-                            "patched 26.4.1 SpawnerBlockEntity.serverTick calls onSpawnerBlockEntityServerTick");
-                        check(!inv.contains(Mc264Hooks.CLS_BASE_SPAWNER + ".serverTick"),
-                            "patched 26.4.1 SpawnerBlockEntity.serverTick redirects BaseSpawner.serverTick");
-                    } else if (Mc264Hooks.CLS_BASE_SPAWNER.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "serverTick",
-                            "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerCheckObstruction"),
-                            "patched 26.4.1 BaseSpawner.serverTick calls onBaseSpawnerCheckObstruction");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerTryAddEntity"),
-                            "patched 26.4.1 BaseSpawner.serverTick calls onBaseSpawnerTryAddEntity");
-                        check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".tryAddFreshEntityWithPassengers"),
-                            "patched 26.4.1 BaseSpawner.serverTick redirects tryAddFreshEntityWithPassengers");
-                        check(inv.contains("net/minecraft/world/entity/Mob.finalizeSpawn"),
-                            "patched 26.4.1 BaseSpawner.serverTick keeps vanilla Mob.finalizeSpawn direct");
-                        check(!inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerFinalizeSpawn")
-                                && !inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onMobFinalizeSpawn"),
-                            "patched 26.4.1 BaseSpawner.serverTick does not double-hook finalizeSpawn");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickHead")
-                                && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickBeginLoop")
-                                && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickReturn")
-                                && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickExit"),
-                            "i1918: patched 26.4.1 BaseSpawner.serverTick tracks cancelled spawn loops");
-                        check(methodInvokes(patched, "delay", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
-                                .contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerDelay"),
-                            "i1918: patched 26.4.1 BaseSpawner.delay notifies onBaseSpawnerDelay");
-                        var bsModel = ClassFile.of().parse(patched);
-                        check(bsModel.interfaces().stream().anyMatch(i -> Mc264Hooks.BASE_SPAWNER_ACCESS.equals(i.asInternalName())),
-                            "i1918: patched 26.4.1 BaseSpawner implements BaseSpawnerAccess");
-                        check(methodInvokes(patched, "marrow$delay", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
-                                .contains(Mc264Hooks.CLS_BASE_SPAWNER + ".delay"),
-                            "i1918: BaseSpawner.marrow$delay delegates to BaseSpawner.delay");
-                    } else if (Mc264Hooks.CLS_TRIAL_SPAWNER.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "spawnMob",
-                            "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)Ljava/util/Optional;");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerCheckRules"),
-                            "patched 26.4.1 TrialSpawner.spawnMob calls onTrialSpawnerCheckRules");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerTryAddEntity"),
-                            "patched 26.4.1 TrialSpawner.spawnMob calls onTrialSpawnerTryAddEntity");
-                        check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".tryAddFreshEntityWithPassengers"),
-                            "patched 26.4.1 TrialSpawner.spawnMob redirects tryAddFreshEntityWithPassengers");
-                        check(inv.contains("net/minecraft/world/entity/Mob.finalizeSpawn"),
-                            "patched 26.4.1 TrialSpawner.spawnMob keeps vanilla Mob.finalizeSpawn direct");
-                        check(!inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerFinalizeSpawn")
-                                && !inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onMobFinalizeSpawn"),
-                            "patched 26.4.1 TrialSpawner.spawnMob does not double-hook finalizeSpawn");
-                    } else if (Mc264Hooks.CLS_SUMMON_COMMAND.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "createEntity",
-                            "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/core/Holder$Reference;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/nbt/CompoundTag;Z)Lnet/minecraft/world/entity/Entity;");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onSummonCommandTryAddEntity"),
-                            "patched 26.4.1 SummonCommand.createEntity calls onSummonCommandTryAddEntity");
-                    } else if (Mc264Hooks.CLS_MOB.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "convertTo",
-                            "(Lnet/minecraft/world/entity/EntityType;Lnet/minecraft/world/entity/ConversionParams;Lnet/minecraft/world/entity/EntitySpawnReason;Lnet/minecraft/world/entity/ConversionParams$AfterConversion;)Lnet/minecraft/world/entity/Mob;");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".shouldVetoMobConvert"),
-                            "patched 26.4.1 Mob.convertTo calls shouldVetoMobConvert");
-                        check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onCheckedAddFreshEntity"),
-                            "patched 26.4.1 Mob.convertTo calls onCheckedAddFreshEntity");
-                        check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".addFreshEntity"),
-                            "patched 26.4.1 Mob.convertTo redirects ServerLevel.addFreshEntity");
-                    } else if (Mc264Hooks.CLS_VILLAGE_SIEGE.equals(internal)) {
-                        check(methodInvokes(patched, "tryToSetupSiege", "(Lnet/minecraft/server/level/ServerLevel;)Z")
-                                .contains(Mc264Hooks.SPAWN_HOOKS + ".filterVillageSiegePos"),
-                            "patched 26.4.1 VillageSiege.tryToSetupSiege calls Mc264SpawnHooks.filterVillageSiegePos");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "VillageSiege patch is idempotent");
-                    } else if (Mc264Hooks.CLS_CONNECTION.equals(internal)) {
-                        check(methodInvokes(patched, "channelActive", "(Lio/netty/channel/ChannelHandlerContext;)V")
-                                .contains(Mc264Hooks.BULK_NET + ".onChannelActive"),
-                            "patched 26.4.1 Connection.channelActive calls Mc264BulkNet.onChannelActive");
-                        check(methodInvokes(patched, "channelInactive", "(Lio/netty/channel/ChannelHandlerContext;)V")
-                                .contains(Mc264Hooks.BULK_NET + ".onChannelInactive"),
-                            "patched 26.4.1 Connection.channelInactive calls Mc264BulkNet.onChannelInactive");
-                    } else if (Mc264Hooks.CLS_PLAYER_LIST.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "placeNewPlayer",
-                            "(Lnet/minecraft/network/Connection;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/server/network/CommonListenerCookie;)V");
-                        check(inv.contains(Mc264Hooks.BULK_NET + ".onPlaceNewPlayer")
-                                && inv.contains(Mc264Hooks.ADAPTER + ".onPlayerJoin"),
-                            "patched 26.4.1 PlayerList.placeNewPlayer calls Mc264BulkNet.onPlaceNewPlayer and onPlayerJoin");
-                        Set<String> respInv = methodInvokes(patched, "respawn",
-                            "(Lnet/minecraft/server/level/ServerPlayer;ZLnet/minecraft/world/entity/Entity$RemovalReason;)Lnet/minecraft/server/level/ServerPlayer;");
-                        check(respInv.contains(Mc264Hooks.ADAPTER + ".onPlayerRespawn"),
-                            "patched 26.4.1 PlayerList.respawn calls onPlayerRespawn");
-                        ClassModel plModel = ClassFile.of().parse(patched);
-                        check(plModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.PLAYER_LIST_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 PlayerList implements PlayerListAccess");
-                        check(plModel.methods().stream().anyMatch(mm ->
-                                "marrow$save".equals(mm.methodName().stringValue())
-                                    && "(Lnet/minecraft/server/level/ServerPlayer;)V".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
-                                            && ii.opcode() == java.lang.classfile.Opcode.INVOKEVIRTUAL
-                                            && "save".equals(ii.name().stringValue())
-                                            && "(Lnet/minecraft/server/level/ServerPlayer;)V".equals(ii.typeSymbol().descriptorString()))),
-                            "patched 26.4.1 PlayerList exposes marrow$save calling invokevirtual save(ServerPlayer)V");
-                        check(ClassFileHooker.implementFieldAccessors(
-                                patched,
-                                Mc264Hooks.PLAYER_LIST_ACCESS,
-                                List.of(),
-                                List.of(new ClassFileHooker.MethodInvoker(
-                                    "save",
-                                    "(Lnet/minecraft/server/level/ServerPlayer;)V",
-                                    "marrow$save")),
-                                resolver) == null,
-                            "PlayerListAccess accessor injection is idempotent");
-                        byte[] srvPlPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPlPatched != null && ClassFile.of().parse(srvPlPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.PLAYER_LIST_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 PlayerList implements PlayerListAccess");
-                        check(srvPlPatched != null && methodInvokes(srvPlPatched, "remove",
-                                "(Lnet/minecraft/server/level/ServerPlayer;)V")
-                                .contains(Mc264Hooks.ADAPTER + ".onPlayerLeave"),
-                            "dedicated-server 26.4.1 PlayerList keeps onPlayerLeave hook");
-                    } else if (Mc264Hooks.CLS_PLAYER_ADVANCEMENTS.equals(internal)) {
-                        String awardDesc = "(Lnet/minecraft/advancements/AdvancementHolder;Ljava/lang/String;)Z";
-                        check(invokesBefore(patched, "award", awardDesc,
-                                "net/minecraft/advancements/AdvancementRewards.grant",
-                                Mc264Hooks.SERVER_POLICY + ".onAdvancementCompleted"),
-                            "i1788: PlayerAdvancements.award calls onAdvancementCompleted after rewards.grant");
-                        check(ClassFile.of().parse(patched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.PLAYER_ADVANCEMENTS_ACCESS.equals(ie.asInternalName())),
-                            "i1788: patched 26.4.1 PlayerAdvancements implements PlayerAdvancementsAccess");
-                        byte[] srvPa = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPa != null && ClassFile.of().parse(srvPa).methods().stream()
-                                .anyMatch(mm -> "marrow$getProgress".equals(mm.methodName().stringValue())
-                                    && "()Ljava/util/Map;".equals(mm.methodType().stringValue())),
-                            "i1788: dedicated-server PlayerAdvancements exposes marrow$getProgress()Ljava/util/Map;");
-                    } else if (Mc264Hooks.CLS_ORE_FEATURE.equals(internal)) {
-                        check(methodInvokes(patched, "place",
-                                "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z")
-                                .contains(Mc264Hooks.ENTITY_MOVES + ".onOrePlace"),
-                            "patched 26.4.1 OreFeature.place calls EntityMoves");
-                    } else if (Mc264Hooks.CLS_DISPENSER_BLOCK.equals(internal)) {
-                        check(methodInvokes(patched, "dispenseFrom",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V")
-                                .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".onDispenseBehavior"),
-                            "patched 26.4.1 DispenserBlock.dispenseFrom redirects to onDispenseBehavior");
-                    } else if (Mc264Hooks.CLS_BLOCK_ENTITY_TYPE.equals(internal)) {
-                        check(methodInvokes(patched, "isValid", "(Lnet/minecraft/world/level/block/state/BlockState;)Z")
-                                .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterBlockEntityValid"),
-                            "patched 26.4.1 BlockEntityType.isValid calls filterBlockEntityValid");
-                    } else if (Mc264Hooks.CLS_FIRE_BLOCK.equals(internal)) {
-                        check(methodInvokes(patched, "getIgniteOdds", "(Lnet/minecraft/world/level/block/state/BlockState;)I")
-                                .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireIgniteOdds")
-                            && methodInvokes(patched, "getBurnOdds", "(Lnet/minecraft/world/level/block/state/BlockState;)I")
-                                .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireBurnOdds"),
-                            "patched 26.4.1 FireBlock filters ignite and burn odds");
-                        ClassModel fbModel = ClassFile.of().parse(patched);
-                        check(fbModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.FIRE_BLOCK_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 FireBlock implements FireBlockAccess");
-                        String fbDesc = "(Lnet/minecraft/world/level/block/state/BlockState;)I";
-                        check(fbModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getIgniteOdds".equals(mm.methodName().stringValue())
-                                    && fbDesc.equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                                            && inv.opcode() == java.lang.classfile.Opcode.INVOKESPECIAL
-                                            && Mc264Hooks.CLS_FIRE_BLOCK.equals(inv.owner().asInternalName())
-                                            && "getIgniteOdds".equals(inv.name().stringValue())
-                                            && fbDesc.equals(inv.typeSymbol().descriptorString()))),
-                            "patched 26.4.1 FireBlock exposes marrow$getIgniteOdds via INVOKESPECIAL");
-                        check(fbModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getBurnOdds".equals(mm.methodName().stringValue())
-                                    && fbDesc.equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                                            && inv.opcode() == java.lang.classfile.Opcode.INVOKESPECIAL
-                                            && Mc264Hooks.CLS_FIRE_BLOCK.equals(inv.owner().asInternalName())
-                                            && "getBurnOdds".equals(inv.name().stringValue())
-                                            && fbDesc.equals(inv.typeSymbol().descriptorString()))),
-                            "patched 26.4.1 FireBlock exposes marrow$getBurnOdds via INVOKESPECIAL");
-                        check(ClassFileHooker.implementFieldAccessors(
-                                patched,
-                                Mc264Hooks.FIRE_BLOCK_ACCESS,
-                                List.of(),
-                                List.of(
-                                    new ClassFileHooker.MethodInvoker("getIgniteOdds", fbDesc, "marrow$getIgniteOdds"),
-                                    new ClassFileHooker.MethodInvoker("getBurnOdds", fbDesc, "marrow$getBurnOdds")
-                                ),
-                                resolver) == null,
-                            "FireBlockAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.FIRE_BLOCK_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 FireBlock implements FireBlockAccess");
-                        check(srvPatched != null
-                                && methodInvokes(srvPatched, "getIgniteOdds", fbDesc)
-                                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireIgniteOdds")
-                                && methodInvokes(srvPatched, "getBurnOdds", fbDesc)
-                                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireBurnOdds"),
-                            "dedicated-server 26.4.1 FireBlock keeps ignite and burn odds filters");
-                        Set<String> fbBaseline = new java.util.HashSet<>();
-                        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
-                            fbBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
-                        }
-                        List<VerifyError> fbErrs = ClassFileHooker.verify(srvPatched, resolver).stream()
-                            .filter(e -> !fbBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
-                            .toList();
-                        check(fbErrs.isEmpty(),
-                            "dedicated-server patched 26.4.1 FireBlock introduces no ClassFile.verify errors: " + fbErrs);
-                    } else if (Mc264Hooks.CLS_CAMPFIRE_BLOCK.equals(internal)) {
-                        check(methodInvokes(patched, "isSmokeSource", "(Lnet/minecraft/world/level/block/state/BlockState;)Z")
-                                .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterCampfireSmokeSource"),
-                            "patched 26.4.1 CampfireBlock.isSmokeSource calls filterCampfireSmokeSource");
-                    } else if (Mc264Hooks.CLS_STRUCTURE_TEMPLATE_POOL.equals(internal)) {
-                        check(methodInvokes(patched, "getTemplates", "()Ljava/util/List;")
-                                .contains(Mc264Hooks.WORLDGEN_ADDITIONS + ".filterRawTemplates"),
-                            "patched 26.4.1 StructureTemplatePool.getTemplates calls filterRawTemplates");
-                    } else if (Mc264Hooks.CLS_STRUCTURE_PROCESSOR_LIST.equals(internal)) {
-                        check(methodInvokes(patched, "list", "()Ljava/util/List;")
-                                .contains(Mc264Hooks.WORLDGEN_ADDITIONS + ".filterProcessorList"),
-                            "patched 26.4.1 StructureProcessorList.list calls filterProcessorList");
-                    } else if (Mc264Hooks.CLS_JIGSAW_PLACER.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "tryPlacingChildren", Mc264Hooks.DESC_JIGSAW_TRY_PLACING);
-                        check(inv.contains(Mc264Hooks.WORLDGEN_ADDITIONS + ".getShuffledTemplates")
-                                && !inv.contains(Mc264Hooks.CLS_STRUCTURE_TEMPLATE_POOL + ".getShuffledTemplates"),
-                            "patched 26.4.1 JigsawPlacement$Placer.tryPlacingChildren redirects getShuffledTemplates");
-                    } else if (Mc264Hooks.CLS_MULTI_NOISE_BIOME_SOURCE.equals(internal)) {
-                        check(methodInvokes(patched, "parameters", "()Lnet/minecraft/world/level/biome/Climate$ParameterList;")
-                                .contains(Mc264Hooks.BIOME_REGIONS + ".filterParameters"),
-                            "patched 26.4.1 MultiNoiseBiomeSource.parameters calls filterParameters");
-                        check(methodInvokes(patched, "createResolver",
-                                "(Lnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/world/level/biome/NoiseBiomeResolver;")
-                                .contains(Mc264Hooks.BIOME_REGIONS + ".wrapResolver"),
-                            "patched 26.4.1 MultiNoiseBiomeSource.createResolver calls wrapResolver");
-                        check(methodInvokes(patched, "createResolverForChunk",
-                                "(Lnet/minecraft/world/level/biome/Climate$Sampler;IIIIII)Lnet/minecraft/world/level/biome/NoiseBiomeResolver;")
-                                .contains(Mc264Hooks.BIOME_REGIONS + ".overrideResolverForChunk"),
-                            "patched 26.4.1 MultiNoiseBiomeSource.createResolverForChunk calls overrideResolverForChunk");
-                    } else if (Mc264Hooks.CLS_BIOME_SOURCE.equals(internal)) {
-                        check(methodInvokes(patched, "possibleBiomes", "()Ljava/util/Set;")
-                                .contains(Mc264Hooks.BIOME_REGIONS + ".filterPossibleBiomes"),
-                            "patched 26.4.1 BiomeSource.possibleBiomes calls filterPossibleBiomes");
-                    } else if (Mc264Hooks.CLS_CHUNK_GENERATOR.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "<init>",
-                            "(Lnet/minecraft/world/level/biome/BiomeSource;Ljava/util/function/Function;)V");
-                        check(inv.contains(Mc264Hooks.BIOME_REGIONS + ".wrapFeaturesPerStep")
-                                && !inv.contains("com/google/common/base/Suppliers.memoize"),
-                            "patched 26.4.1 ChunkGenerator.<init> redirects Suppliers.memoize to wrapFeaturesPerStep");
-                    } else if (Mc264Hooks.CLS_SEQUENCE_RULE.equals(internal)) {
-                        check(methodInvokes(patched, "compile",
-                                "(Lnet/minecraft/world/level/levelgen/material/MaterialRuleContext;)"
-                                    + "Lnet/minecraft/world/level/levelgen/material/rule/RuleEvaluator;")
-                                .contains(Mc264Hooks.MATERIAL_RULES + ".overrideSequenceCompile"),
-                            "patched 26.4.1 SequenceRule.compile calls overrideSequenceCompile");
-                        check(methodInvokes(patched, "sequence", "()Ljava/util/List;")
-                                .contains(Mc264Hooks.MATERIAL_RULES + ".filterSequence"),
-                            "patched 26.4.1 SequenceRule.sequence calls filterSequence");
-                    } else if (Mc264Hooks.CLS_MATERIAL_RULE_HOLDER.equals(internal)) {
-                        check(methodInvokes(patched, "compile",
-                                "(Lnet/minecraft/world/level/levelgen/material/MaterialRuleContext;)"
-                                    + "Lnet/minecraft/world/level/levelgen/material/rule/RuleEvaluator;")
-                                .contains(Mc264Hooks.MATERIAL_RULES + ".overrideHolderCompile"),
-                            "patched 26.4.1 MaterialRule$HolderHolder.compile calls overrideHolderCompile");
-                    } else if (Mc264Hooks.CLS_NOISE_GENERATOR_SETTINGS.equals(internal)) {
-                        check(methodInvokes(patched, "materialRule", "()Lnet/minecraft/core/Holder;")
-                                .contains(Mc264Hooks.MATERIAL_RULES + ".filterSettingsRule"),
-                            "patched 26.4.1 NoiseGeneratorSettings.materialRule calls filterSettingsRule");
-                        check(methodInvokes(patched, "aquifers", "()Ljava/util/Optional;")
-                                .contains(Mc264Hooks.BIOME_MODIFIERS + ".filterAquifers"),
-                            "patched 26.4.1 NoiseGeneratorSettings.aquifers calls filterAquifers");
-                    } else if (Mc264Hooks.CLS_BIOME_GENERATION_SETTINGS.equals(internal)) {
-                        check(methodInvokes(patched, "features", "()Ljava/util/List;")
-                                .contains(Mc264Hooks.BIOME_MODIFIERS + ".filterFeatures"),
-                            "patched 26.4.1 BiomeGenerationSettings.features calls filterFeatures");
-                        check(methodInvokes(patched, "hasFeature", "(Lnet/minecraft/world/level/levelgen/placement/PlacedFeature;)Z")
-                                .contains(Mc264Hooks.BIOME_MODIFIERS + ".filterHasFeature"),
-                            "patched 26.4.1 BiomeGenerationSettings.hasFeature calls filterHasFeature");
-                    } else if (Mc264Hooks.CLS_BIOME.equals(internal)) {
-                        check(methodInvokes(patched, "getGrassColor", "(DD)I")
-                                .contains(Mc264Hooks.BLOCK_POLISH + ".filterGrassColor"),
-                            "patched 26.4.1 Biome.getGrassColor calls filterGrassColor");
-                        check(methodInvokes(patched, "getAttributes",
-                                "()Lnet/minecraft/world/attribute/EnvironmentAttributeMap;")
-                                .contains(Mc264Hooks.BIOME_MODIFIERS + ".filterBiomeAttributes"),
-                            "patched 26.4.1 Biome.getAttributes calls filterBiomeAttributes");
-                    } else if (Mc264Hooks.CLS_TEMPLATE_STRUCTURE_PIECE.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "postProcess", Mc264Hooks.DESC_TEMPLATE_PIECE_POST_PROCESS);
-                        check(inv.contains(Mc264Hooks.BIOME_MODIFIERS + ".placeTemplateWithRepalettes"),
-                            "patched 26.4.1 TemplateStructurePiece.postProcess redirects placeInWorld");
-                    } else if (Mc264Hooks.CLS_PARTICLE_RESOURCES.equals(internal)) {
-                        Set<String> prInv = methodInvokes(patched, "bootstrap", "(Lnet/minecraft/core/WritableRegistry;)V");
-                        check(prInv.contains(Mc264Hooks.CLIENT_REGISTRY_SWAP + ".captureVanillaParticleProvidersOnce")
-                                && prInv.contains(Mc264Hooks.PARTICLES + ".onRegisterParticleProviders"),
-                            "patched 26.4.1 ParticleResources.bootstrap snapshots vanilla and calls onRegisterParticleProviders");
-                        Set<String> prInitInv = methodInvokes(patched, "<init>", "()V");
-                        check(prInitInv.contains(Mc264Hooks.CLIENT_REGISTRY_SWAP + ".onParticleResourcesInit"),
-                            "patched 26.4.1 ParticleResources.<init> calls onParticleResourcesInit");
-                    } else if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
-                        check(methodInvokes(patched, "hurtServer",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z")
-                                .contains(Mc264Hooks.ADAPTER + ".onLivingHurt"),
-                            "patched 26.4.1 LivingEntity.hurtServer calls onLivingHurt");
-                        Set<String> hurtInv = methodInvokes(patched, "hurtServer",
-                            "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z");
-                        check(hurtInv.contains(Mc264Hooks.ENTITY_TRAITS + ".onApplyItemBlocking"),
-                            "patched 26.4.1 LivingEntity.hurtServer calls onApplyItemBlocking");
-                        check(!hurtInv.contains(Mc264Hooks.CLS_LIVING_ENTITY + ".applyItemBlocking"),
-                            "patched 26.4.1 LivingEntity.hurtServer redirects applyItemBlocking");
-                        check(methodInvokes(patched, "checkTotemDeathProtection",
-                                "(Lnet/minecraft/world/damagesource/DamageSource;)Z")
-                                .contains(Mc264Hooks.ENTITY_INSPECT + ".onCheckTotemDeathProtection"),
-                            "patched 26.4.1 LivingEntity.checkTotemDeathProtection calls onCheckTotemDeathProtection");
-                        check(methodInvokes(patched, "getLiquidCollisionShape",
-                                "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".filterLiquidCollisionShape"),
-                            "patched 26.4.1 LivingEntity.getLiquidCollisionShape calls filterLiquidCollisionShape");
-                        check(methodInvokes(patched, "actuallyHurt",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)V")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".onLivingActuallyHurt"),
-                            "patched 26.4.1 LivingEntity.actuallyHurt calls onLivingActuallyHurt");
-                        check(methodInvokes(patched, "die",
-                                "(Lnet/minecraft/world/damagesource/DamageSource;)V")
-                                .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingDie"),
-                            "patched 26.4.1 LivingEntity.die calls onLivingDie");
-                        check(methodInvokes(patched, "dropAllDeathLoot",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;)V")
-                                .contains(Mc264Hooks.ADAPTER + ".shouldSuppressDeathLoot"),
-                            "patched 26.4.1 LivingEntity.dropAllDeathLoot calls shouldSuppressDeathLoot");
-                    } else if (Mc264Hooks.CLS_PLAYER.equals(internal)) {
-                        check(methodInvokes(patched, "canFallAtLeast", "(DDD)Z")
-                                .contains(Mc264Hooks.BLOCK_COLLIDER + ".filterCanFallAtLeast"),
-                            "i1440: patched 26.4.1 Player.canFallAtLeast filters via Mc264BlockCollider.filterCanFallAtLeast");
-                        Set<String> atkInv = methodInvokes(patched, "attack", "(Lnet/minecraft/world/entity/Entity;)V");
-                        check(atkInv.contains(Mc264Hooks.ADAPTER + ".onPlayerAttackBegin")
-                                && atkInv.contains(Mc264Hooks.ADAPTER + ".onPlayerAttackEnd"),
-                            "patched 26.4.1 Player.attack brackets attack strength capture");
-                        check(atkInv.contains(Mc264Hooks.ENTITY_TRAITS + ".onPlayerCrit"),
-                            "i1831: patched 26.4.1 Player.attack calls onPlayerCrit");
-                        check(atkInv.contains(Mc264Hooks.ENTITY_TRAITS + ".scaleCriticalFactor"),
-                            "patched 26.4.1 Player.attack calls scaleCriticalFactor");
-                        check(methodInvokes(patched, "getDestroySpeed",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;)F")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".filterDestroySpeedOnGround"),
-                            "patched 26.4.1 Player.getDestroySpeed calls filterDestroySpeedOnGround");
-                        check(methodInvokes(patched, "interactOn",
-                                "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/InteractionResult;")
-                                .contains(Mc264Hooks.ENTITY_INSPECT + ".onPlayerInteractOn"),
-                            "patched 26.4.1 Player.interactOn calls onPlayerInteractOn");
-                    } else if (Mc264Hooks.CLS_SERVER_PLAYER.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "saveParentVehicle",
-                            "(Lnet/minecraft/world/level/storage/ValueOutput;)V");
-                        check(inv.contains(Mc264Hooks.ADAPTER + ".shouldSkipSaveParentVehicle"),
-                            "patched 26.4.1 ServerPlayer.saveParentVehicle calls shouldSkipSaveParentVehicle");
-                        Set<String> dieInv = methodInvokes(patched, "die",
-                            "(Lnet/minecraft/world/damagesource/DamageSource;)V");
-                        check(dieInv.contains(Mc264Hooks.ADAPTER + ".onServerPlayerDie")
-                                && dieInv.contains(Mc264Hooks.ADAPTER + ".onPlayerDeath")
-                                && dieInv.contains(Mc264Hooks.ADAPTER + ".onAfterPlayerDeath"),
-                            "patched 26.4.1 ServerPlayer.die calls onServerPlayerDie, onPlayerDeath, and onAfterPlayerDeath");
-                        check(dieInv.contains(Mc264Hooks.WORLD_OPS + ".getShowDeathMessagesRule")
-                                && dieInv.contains(Mc264Hooks.WORLD_OPS + ".resolvePlayerDeathMessage")
-                                && !dieInv.contains("net/minecraft/world/damagesource/CombatTracker.getDeathMessage"),
-                            "i1809: patched 26.4.1 ServerPlayer.die redirects SHOW_DEATH_MESSAGES and getDeathMessage: " + dieInv);
-                        Set<String> stopSleepInv = methodInvokes(patched, "stopSleepInBed", "(ZZ)V");
-                        check(stopSleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeforeStopSleepInBed")
-                                && stopSleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onAfterStopSleepInBed"),
-                            "i1852: patched 26.4.1 ServerPlayer.stopSleepInBed calls before/after: " + stopSleepInv);
-                        check(methodInvokes(patched, "tickRegeneration", "()V")
-                                .contains(Mc264Hooks.SERVER_POLICY + ".isHungerPeacefulOff"),
-                            "i1862: patched 26.4.1 ServerPlayer.tickRegeneration calls isHungerPeacefulOff");
-                        check(methodInvokes(patched, "initMenu",
-                                "(Lnet/minecraft/world/inventory/AbstractContainerMenu;)V")
-                                .contains(Mc264Hooks.ADAPTER + ".onServerPlayerInitMenu"),
-                            "patched 26.4.1 ServerPlayer.initMenu calls onServerPlayerInitMenu");
-                        check(methodInvokes(patched, "doCloseContainer", "()V")
-                                .contains(Mc264Hooks.ADAPTER + ".onServerPlayerCloseContainer"),
-                            "patched 26.4.1 ServerPlayer.doCloseContainer calls onServerPlayerCloseContainer");
-                        check(methodInvokes(patched, "getTabListDisplayName",
-                                "()Lnet/minecraft/network/chat/Component;")
-                                .contains(Mc264Hooks.SERVER_POLICY + ".filterTabListDisplayName"),
-                            "i1821: patched 26.4.1 ServerPlayer.getTabListDisplayName calls filterTabListDisplayName");
-                        String sleepDesc = "(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;";
-                        Set<String> sleepInv = methodInvokes(patched, "startSleepInBed", sleepDesc);
-                        check(sleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onStartSleepInBed"),
-                            "patched 26.4.1 ServerPlayer.startSleepInBed calls onStartSleepInBed");
-                        check(sleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onAfterStartSleepInBed"),
-                            "patched 26.4.1 ServerPlayer.startSleepInBed calls onAfterStartSleepInBed");
-                        int afterSleepCalls = 0;
-                        for (java.lang.classfile.MethodModel sm : ClassFile.of().parse(patched).methods()) {
-                            if ("startSleepInBed".equals(sm.methodName().stringValue())
-                                && sleepDesc.equals(sm.methodType().stringValue())
-                                && sm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : sm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
-                                        && Mc264Hooks.BLOCK_LIFECYCLE.equals(ii.owner().asInternalName())
-                                        && "onAfterStartSleepInBed".equals(ii.name().stringValue())) {
-                                        afterSleepCalls++;
-                                    }
-                                }
-                            }
-                        }
-                        check(afterSleepCalls == 6,
-                            "patched 26.4.1 ServerPlayer.startSleepInBed wraps all 6 vanilla returns with onAfterStartSleepInBed (got " + afterSleepCalls + ")");
-                        Set<String> mrInv = methodInvokes(patched, "lambda$startSleepInBed$0",
-                            "(Lnet/minecraft/world/entity/monster/Monster;)Z");
-                        check(mrInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onMonsterPreventsRest"),
-                            "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 calls onMonsterPreventsRest");
-                        check(!mrInv.contains("net/minecraft/world/entity/monster/Monster.isPreventingPlayerRest"),
-                            "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 redirects isPreventingPlayerRest");
-                    } else if (Mc264Hooks.CLS_BLOCK.equals(internal)) {
-                        String dropTail = "Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BlockEntity;";
-                        String dropDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;"
-                            + dropTail + "Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)V";
-                        String veto = Mc264Hooks.ADAPTER + ".onBeforeDropResources";
-                        check(methodInvokes(patched, "dropResources", dropDesc).contains(veto),
-                            "patched 26.4.1 Block.dropResources asks onBeforeDropResources");
-                        for (String shorter : new String[] {
-                            "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
-                            "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelAccessor;" + dropTail + ")V"
-                        }) {
-                            Set<String> calls = methodInvokes(patched, "dropResources", shorter);
-                            check(calls.contains(Mc264Hooks.CLS_BLOCK + ".dropResources") && !calls.contains(veto),
-                                "26.4.1 Block.dropResources" + shorter + " forwards to the hooked overload");
-                        }
-                    } else if (Mc264Hooks.CLS_PROJECTILE.equals(internal)) {
-                        Set<String> pInv = methodInvokes(patched, "onHit", "(Lnet/minecraft/world/phys/HitResult;)V");
-                        check(pInv.contains(Mc264Hooks.PROJECTILES + ".onProjectileHit"),
-                            "patched 26.4.1 Projectile.onHit calls Mc264Projectiles.onProjectileHit");
-                    } else if (Mc264Hooks.CLS_ANIMAL.equals(internal)) {
-                        String breedDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;)V";
-                        Set<String> bInv = methodInvokes(patched, "spawnChildFromBreeding", breedDesc);
-                        check(bInv.contains(Mc264Hooks.EXPLOSION_ANIMAL_OPS + ".onFinalizeSpawnChildFromBreeding"),
-                            "patched 26.4.1 Animal.spawnChildFromBreeding calls onFinalizeSpawnChildFromBreeding");
-                        check(bInv.contains(Mc264Hooks.EXPLOSION_ANIMAL_OPS + ".onAddBredChild"),
-                            "patched 26.4.1 Animal.spawnChildFromBreeding calls onAddBredChild");
-                        check(!bInv.contains(Mc264Hooks.CLS_ANIMAL + ".finalizeSpawnChildFromBreeding"),
-                            "patched 26.4.1 Animal.spawnChildFromBreeding redirects finalizeSpawnChildFromBreeding");
-                        check(!bInv.contains("net/minecraft/server/level/ServerLevel.addFreshEntityWithPassengers"),
-                            "patched 26.4.1 Animal.spawnChildFromBreeding redirects addFreshEntityWithPassengers");
-                    } else if (Mc264Hooks.CLS_TAMABLE_ANIMAL.equals(internal)) {
-                        Set<String> tInv = methodInvokes(patched, "unableToMoveToOwner", "()Z");
-                        check(tInv.contains(Mc264Hooks.ENTITY_TRAITS + ".filterUnableToMoveToOwner"),
-                            "patched 26.4.1 TamableAnimal.unableToMoveToOwner calls Mc264EntityTraits.filterUnableToMoveToOwner");
-                    } else if (Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "tick", "()V");
-                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onEndermanCanTakeBlock")
-                                && !inv.contains("net/minecraft/world/level/block/state/BlockState.is"),
-                            "i1642: EndermanTakeBlockGoal.tick redirects BlockState.is");
-                    } else if (Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "canPlaceBlock",
-                            "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)Z");
-                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onEndermanCanPlaceBlock"),
-                            "i1642: EndermanLeaveBlockGoal.canPlaceBlock calls onEndermanCanPlaceBlock");
-                    } else if (Mc264Hooks.CLS_SNOW_GOLEM.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "aiStep", "()V");
-                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onSnowGolemCanPlaceSnow")
-                                && !inv.contains("net/minecraft/world/level/block/state/BlockState.canSurvive")
-                                && inv.contains("net/minecraft/world/level/Level.setBlockAndUpdate")
-                                && inv.contains("net/minecraft/world/level/Level.gameEvent"),
-                            "i1872: SnowGolem.aiStep redirects BlockState.canSurvive before setBlockAndUpdate/gameEvent");
-                        Set<String> mi = methodInvokes(patched, "mobInteract",
-                            "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;");
-                        check(mi.contains(Mc264Hooks.RANGED_ITEMS + ".isShearsOrItem"),
-                            "i1872: SnowGolem.mobInteract keeps isShearsOrItem");
-                    } else if (Mc264Hooks.CLS_BREAK_DOOR_GOAL.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "tick", "()V");
-                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onBreakDoorCanBreak")
-                                && !inv.contains(Mc264Hooks.CLS_BREAK_DOOR_GOAL + ".isValidDifficulty"),
-                            "i1642: BreakDoorGoal.tick redirects isValidDifficulty");
-                    } else if (Mc264Hooks.CLS_REMOVE_BLOCK_GOAL.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "tick", "()V");
-                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onRemoveBlockGoalRemove")
-                                && inv.contains(Mc264Hooks.SERVER_POLICY + ".onRemoveBlockGoalSkipEffects")
-                                && !inv.contains("net/minecraft/world/level/Level.removeBlock"),
-                            "i1642: RemoveBlockGoal.tick redirects removeBlock and isClientSide");
-                    } else if (Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)) {
-                        String fallDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V";
-                        String tickDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V";
-                        Set<String> fallInv = methodInvokes(patched, "fallOn", fallDesc);
-                        check(fallInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onFarmlandTrample"),
-                            "patched 26.4.1 FarmlandBlock.fallOn calls onFarmlandTrample");
-                        check(!fallInv.contains(Mc264Hooks.CLS_FARMLAND_BLOCK + ".turnToBaseBlock"),
-                            "patched 26.4.1 FarmlandBlock.fallOn redirects turnToBaseBlock");
-                        check(fallInv.contains("net/minecraft/world/level/block/Block.fallOn"),
-                            "patched 26.4.1 FarmlandBlock.fallOn still invokes super.fallOn");
-                        Set<String> tickInv = methodInvokes(patched, "tick", tickDesc);
-                        check(tickInv.contains(Mc264Hooks.CLS_FARMLAND_BLOCK + ".turnToBaseBlock")
-                            && !tickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onFarmlandTrample"),
-                            "patched 26.4.1 FarmlandBlock.tick keeps turnToBaseBlock untouched");
-                        Set<String> rtickInv = methodInvokes(patched, "randomTick", tickDesc);
-                        check(rtickInv.contains(Mc264Hooks.CLS_FARMLAND_BLOCK + ".turnToBaseBlock")
-                            && !rtickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onFarmlandTrample"),
-                            "patched 26.4.1 FarmlandBlock.randomTick keeps turnToBaseBlock untouched");
-                    } else if (Mc264Hooks.CLS_RELOADABLE_SERVER_RESOURCES.equals(internal)) {
-                        check(methodInvokes(patched, "updateComponentsAndStaticRegistryTags", "()V")
-                                .contains(Mc264Hooks.WORLD_OPS + ".onAfterServerComponentsReload"),
-                            "i1720: ReloadableServerResources.updateComponentsAndStaticRegistryTags calls onAfterServerComponentsReload");
-                    } else if (Mc264Hooks.CLS_VILLAGER_HOSTILES_SENSOR.equals(internal)) {
-                        check(methodInvokes(patched, "isHostile", "(Lnet/minecraft/world/entity/LivingEntity;)Z")
-                                .contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreat"),
-                            "i1647: VillagerHostilesSensor.isHostile calls isVillagerThreat");
-                        Set<String> ic = methodInvokes(patched, "isClose",
-                            "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z");
-                        check(ic.contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreatClose")
-                                && ic.contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreatFar"),
-                            "i1647: VillagerHostilesSensor.isClose calls isVillagerThreatClose/Far");
-                    } else if (Mc264Hooks.CLS_RAID.equals(internal)) {
-                        check(methodInvokes(patched, "spawnGroup",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V")
-                                .contains(Mc264Hooks.ENTITY_BASES + ".onRaidSpawnGroup"),
-                            "i1586: Raid.spawnGroup calls Mc264EntityBases.onRaidSpawnGroup");
-                        check(methodInvokes(patched, "getDefaultNumSpawns",
-                                "(Lnet/minecraft/world/entity/raid/Raid$RaiderType;IZ)I")
-                                .contains(Mc264Hooks.ENTITY_BASES + ".filterRaidDefaultSpawns"),
-                            "i1833: Raid.getDefaultNumSpawns calls Mc264EntityBases.filterRaidDefaultSpawns");
-                        check(methodInvokes(patched, "getPotentialBonusSpawns",
-                                "(Lnet/minecraft/world/entity/raid/Raid$RaiderType;Lnet/minecraft/util/RandomSource;ILnet/minecraft/world/DifficultyInstance;Z)I")
-                                .contains(Mc264Hooks.ENTITY_BASES + ".filterRaidBonusSpawns"),
-                            "i1833: Raid.getPotentialBonusSpawns calls Mc264EntityBases.filterRaidBonusSpawns");
-                    } else if (Mc264Hooks.CLS_WALK_NODE_EVALUATOR.equals(internal)) {
-                        check(methodInvokes(patched, "getPathTypeFromState",
-                                "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/pathfinder/PathType;")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".overridePathDoorType"),
-                            "i1587: WalkNodeEvaluator.getPathTypeFromState calls overridePathDoorType");
-                    } else if (Mc264Hooks.CLS_DOOR_INTERACT_GOAL.equals(internal)) {
-                        Set<String> cu = methodInvokes(patched, "canUse", "()Z");
-                        check(cu.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isWoodenOrPathDoor")
-                                && !cu.contains(Mc264Hooks.CLS_DOOR_BLOCK + ".isWoodenDoor"),
-                            "i1587: DoorInteractGoal.canUse redirects isWoodenDoor");
-                        Set<String> io = methodInvokes(patched, "isOpen", "()Z");
-                        check(io.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isPathDoorGoalOpen")
-                                && io.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isPathDoorGoalClosed"),
-                            "i1587: DoorInteractGoal.isOpen checks path door open/closed");
-                        check(methodInvokes(patched, "setOpen", "(Z)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onDoorGoalSetOpen"),
-                            "i1587: DoorInteractGoal.setOpen calls onDoorGoalSetOpen");
-                    } else if (Mc264Hooks.CLS_INTERACT_WITH_DOOR.equals(internal)) {
-                        check(methodInvokes(patched, "closeDoorsThatIHaveOpenedOrPassedThrough",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/pathfinder/Node;Lnet/minecraft/world/level/pathfinder/Node;Ljava/util/Set;Ljava/util/Optional;)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onInteractWithDoorClose"),
-                            "i1587: InteractWithDoor.closeDoorsThatIHaveOpenedOrPassedThrough calls onInteractWithDoorClose");
-                    } else if (Mc264Hooks.CLS_DOOR_BLOCK.equals(internal)) {
-                        check(methodInvokes(patched, "setOpen",
-                                "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Z)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onDoorSetOpen"),
-                            "patched 26.4.1 DoorBlock.setOpen calls onDoorSetOpen");
-                        check(methodInvokes(patched, "onExplosionHit",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Explosion;Ljava/util/function/BiConsumer;)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onDoorExplosionSetOpen"),
-                            "patched 26.4.1 DoorBlock.onExplosionHit calls onDoorExplosionSetOpen");
-                        check(methodInvokes(patched, "neighborChanged",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onRedstoneOpenSetBlock"),
-                            "patched 26.4.1 DoorBlock.neighborChanged calls onRedstoneOpenSetBlock");
-                    } else if (Mc264Hooks.CLS_TRAP_DOOR_BLOCK.equals(internal)) {
-                        check(methodInvokes(patched, "neighborChanged",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onRedstoneOpenSetBlock"),
-                            "patched 26.4.1 TrapDoorBlock.neighborChanged calls onRedstoneOpenSetBlock");
-                        check(methodInvokes(patched, "onExplosionHit",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Explosion;Ljava/util/function/BiConsumer;)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onExplosionOpenChanged"),
-                            "patched 26.4.1 TrapDoorBlock.onExplosionHit calls onExplosionOpenChanged");
-                        ClassModel tdModel = ClassFile.of().parse(patched);
-                        check(tdModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.TRAPDOOR_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 TrapDoorBlock implements TrapDoorAccess");
-                        check(tdModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getType".equals(mm.methodName().stringValue())
-                                    && "()Lnet/minecraft/world/level/block/state/properties/BlockSetType;"
-                                        .equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 TrapDoorBlock exposes marrow$getType");
-                        check(ClassFileHooker.implementFieldAccessors(
-                                patched,
-                                Mc264Hooks.TRAPDOOR_ACCESS,
-                                List.of(),
-                                List.of(new ClassFileHooker.MethodInvoker(
-                                    "getType",
-                                    "()Lnet/minecraft/world/level/block/state/properties/BlockSetType;",
-                                    "marrow$getType")),
-                                resolver) == null,
-                            "TrapDoorAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.TRAPDOOR_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 TrapDoorBlock implements TrapDoorAccess");
-                        check(srvPatched != null && methodInvokes(srvPatched, "neighborChanged",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onRedstoneOpenSetBlock"),
-                            "dedicated-server 26.4.1 TrapDoorBlock keeps onRedstoneOpenSetBlock hook");
-                    } else if (Mc264Hooks.CLS_TADPOLE.equals(internal)) {
-                        ClassModel tpModel = ClassFile.of().parse(patched);
-                        check(tpModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_TADPOLE_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 Tadpole implements MarrowTadpoleAccess");
-                        check(tpModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getTicksLeftUntilAdult".equals(mm.methodName().stringValue())
-                                    && "()I".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 Tadpole exposes marrow$getTicksLeftUntilAdult()I");
-                        check(methodInvokes(patched, "marrow$getTicksLeftUntilAdult", "()I")
-                                .contains(Mc264Hooks.CLS_TADPOLE + ".getTicksLeftUntilAdult"),
-                            "patched 26.4.1 Tadpole.marrow$getTicksLeftUntilAdult calls getTicksLeftUntilAdult");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MarrowTadpoleAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_TADPOLE_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 Tadpole implements MarrowTadpoleAccess");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 Tadpole passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_CAMPFIRE_BLOCK_ENTITY.equals(internal)) {
-                        ClassModel cfModel = ClassFile.of().parse(patched);
-                        check(cfModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_CAMPFIRE_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 CampfireBlockEntity implements MarrowCampfireAccess");
-                        check(cfModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getCookingProgress".equals(mm.methodName().stringValue())
-                                    && "()[I".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && Mc264Hooks.CLS_CAMPFIRE_BLOCK_ENTITY.equals(fi.owner().asInternalName())
-                                            && "cookingProgress".equals(fi.name().stringValue())
-                                            && "[I".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 CampfireBlockEntity exposes marrow$getCookingProgress()[I via GETFIELD");
-                        check(cfModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getCookingTime".equals(mm.methodName().stringValue())
-                                    && "()[I".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && Mc264Hooks.CLS_CAMPFIRE_BLOCK_ENTITY.equals(fi.owner().asInternalName())
-                                            && "cookingTime".equals(fi.name().stringValue())
-                                            && "[I".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 CampfireBlockEntity exposes marrow$getCookingTime()[I via GETFIELD");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MarrowCampfireAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_CAMPFIRE_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 CampfireBlockEntity implements MarrowCampfireAccess");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 CampfireBlockEntity passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_TRIAL_SPAWNER_STATE_DATA.equals(internal)) {
-                        ClassModel tsModel = ClassFile.of().parse(patched);
-                        check(tsModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_TRIAL_SPAWNER_STATE_DATA_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 TrialSpawnerStateData implements MarrowTrialSpawnerStateDataAccess");
-                        check(tsModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getCooldownEndsAt".equals(mm.methodName().stringValue())
-                                    && "()J".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && Mc264Hooks.CLS_TRIAL_SPAWNER_STATE_DATA.equals(fi.owner().asInternalName())
-                                            && "cooldownEndsAt".equals(fi.name().stringValue())
-                                            && "J".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 TrialSpawnerStateData exposes marrow$getCooldownEndsAt()J via GETFIELD");
-                        check(tsModel.methods().stream()
-                                .filter(mm -> mm.methodName().stringValue().startsWith("marrow$"))
-                                .noneMatch(mm -> mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && !"cooldownEndsAt".equals(fi.name().stringValue()))),
-                            "patched 26.4.1 TrialSpawnerStateData only reads cooldownEndsAt");
-                        check(methodInvokes(patched, "marrow$getCooldownEndsAt", "()J").isEmpty(),
-                            "patched 26.4.1 TrialSpawnerStateData.marrow$getCooldownEndsAt invokes no methods");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MarrowTrialSpawnerStateDataAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_TRIAL_SPAWNER_STATE_DATA_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 TrialSpawnerStateData implements MarrowTrialSpawnerStateDataAccess");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 TrialSpawnerStateData passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_ABSTRACT_VILLAGER.equals(internal)) {
-                        ClassModel avModel = ClassFile.of().parse(patched);
-                        check(avModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.ABSTRACT_VILLAGER_OFFERS_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 AbstractVillager implements AbstractVillagerOffersAccess");
-                        check(avModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getRawOffers".equals(mm.methodName().stringValue())
-                                    && "()Lnet/minecraft/world/item/trading/MerchantOffers;".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && Mc264Hooks.CLS_ABSTRACT_VILLAGER.equals(fi.owner().asInternalName())
-                                            && "offers".equals(fi.name().stringValue())
-                                            && "Lnet/minecraft/world/item/trading/MerchantOffers;".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 AbstractVillager exposes marrow$getRawOffers via GETFIELD");
-                        check(methodInvokes(patched, "marrow$getRawOffers",
-                                "()Lnet/minecraft/world/item/trading/MerchantOffers;").isEmpty(),
-                            "patched 26.4.1 AbstractVillager.marrow$getRawOffers invokes no methods (never getOffers)");
-                        check(avModel.methods().stream()
-                                .anyMatch(mm -> "marrow$setRawOffers".equals(mm.methodName().stringValue())
-                                    && "(Lnet/minecraft/world/item/trading/MerchantOffers;)V".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
-                                            && Mc264Hooks.CLS_ABSTRACT_VILLAGER.equals(fi.owner().asInternalName())
-                                            && "offers".equals(fi.name().stringValue())
-                                            && "Lnet/minecraft/world/item/trading/MerchantOffers;".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 AbstractVillager exposes marrow$setRawOffers via PUTFIELD");
-                        check(methodInvokes(patched, "marrow$setRawOffers",
-                                "(Lnet/minecraft/world/item/trading/MerchantOffers;)V").isEmpty(),
-                            "patched 26.4.1 AbstractVillager.marrow$setRawOffers invokes no methods (never getOffers)");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "AbstractVillagerOffersAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.ABSTRACT_VILLAGER_OFFERS_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 AbstractVillager implements AbstractVillagerOffersAccess");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 AbstractVillager passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_VILLAGER.equals(internal)) {
-                        ClassModel vModel = ClassFile.of().parse(patched);
-                        check(vModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_VILLAGER_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 Villager implements MarrowVillagerAccess");
-                        check(vModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getNumberOfRestocksToday".equals(mm.methodName().stringValue())
-                                    && "()I".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && Mc264Hooks.CLS_VILLAGER.equals(fi.owner().asInternalName())
-                                            && "numberOfRestocksToday".equals(fi.name().stringValue())
-                                            && "I".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 Villager exposes marrow$getNumberOfRestocksToday()I via GETFIELD");
-                        check(vModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getLastRestockGameTime".equals(mm.methodName().stringValue())
-                                    && "()J".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && Mc264Hooks.CLS_VILLAGER.equals(fi.owner().asInternalName())
-                                            && "lastRestockGameTime".equals(fi.name().stringValue())
-                                            && "J".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 Villager exposes marrow$getLastRestockGameTime()J via GETFIELD");
-                        check(methodInvokes(patched, "updateSpecialPrices",
-                                "(Lnet/minecraft/world/entity/player/Player;)V")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".getVillagerReputation"),
-                            "patched 26.4.1 Villager keeps getVillagerReputation redirect");
-                        check(methodInvokes(patched, "updateSpecialPrices",
-                                "(Lnet/minecraft/world/entity/player/Player;)V")
-                                .contains(Mc264Hooks.VILLAGER_POI + ".onUpdateSpecialPrices"),
-                            "patched 26.4.1 Villager.updateSpecialPrices calls onUpdateSpecialPrices");
-                        check(ClassFileHooker.implementFieldAccessors(
-                                patched,
-                                Mc264Hooks.IFACE_VILLAGER_ACCESS,
-                                List.of(
-                                    new ClassFileHooker.FieldAccessor(
-                                        "numberOfRestocksToday", "I", "marrow$getNumberOfRestocksToday", null),
-                                    new ClassFileHooker.FieldAccessor(
-                                        "lastRestockGameTime", "J", "marrow$getLastRestockGameTime", null)),
-                                List.of(),
-                                resolver) == null,
-                            "MarrowVillagerAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_VILLAGER_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 Villager implements MarrowVillagerAccess");
-                        check(methodInvokes(srvPatched, "updateSpecialPrices",
-                                "(Lnet/minecraft/world/entity/player/Player;)V")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".getVillagerReputation"),
-                            "dedicated-server 26.4.1 Villager keeps getVillagerReputation redirect");
-                        check(methodInvokes(srvPatched, "updateSpecialPrices",
-                                "(Lnet/minecraft/world/entity/player/Player;)V")
-                                .contains(Mc264Hooks.VILLAGER_POI + ".onUpdateSpecialPrices"),
-                            "dedicated-server 26.4.1 Villager.updateSpecialPrices calls onUpdateSpecialPrices");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 Villager passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_MOB_EFFECT_INSTANCE.equals(internal)) {
-                        ClassModel meiModel = ClassFile.of().parse(patched);
-                        check(meiModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_MOB_EFFECT_INSTANCE_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 MobEffectInstance implements MarrowMobEffectInstanceAccess");
-                        check(meiModel.fields().stream()
-                                .anyMatch(fm -> "marrow$appliedNanos".equals(fm.fieldName().stringValue())
-                                    && "J".equals(fm.fieldType().stringValue())),
-                            "patched 26.4.1 MobEffectInstance has marrow$appliedNanos:J");
-                        check(meiModel.fields().stream()
-                                .anyMatch(fm -> "marrow$updatedNanos".equals(fm.fieldName().stringValue())
-                                    && "J".equals(fm.fieldType().stringValue())),
-                            "patched 26.4.1 MobEffectInstance has marrow$updatedNanos:J");
-                        for (String[] sig : new String[][] {
-                            { "marrow$getAppliedNanos", "()J" },
-                            { "marrow$setAppliedNanos", "(J)V" },
-                            { "marrow$getUpdatedNanos", "()J" },
-                            { "marrow$setUpdatedNanos", "(J)V" },
-                        }) {
-                            check(meiModel.methods().stream()
-                                    .anyMatch(mm -> sig[0].equals(mm.methodName().stringValue())
-                                        && sig[1].equals(mm.methodType().stringValue())),
-                                "patched 26.4.1 MobEffectInstance exposes " + sig[0] + sig[1]);
-                        }
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MarrowMobEffectInstanceAccess injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_MOB_EFFECT_INSTANCE_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 MobEffectInstance implements MarrowMobEffectInstanceAccess");
-                        Set<String> meiBaseline = new java.util.HashSet<>();
-                        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
-                            meiBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
-                        }
-                        List<VerifyError> meiErrs = ClassFileHooker.verify(srvPatched, resolver).stream()
-                            .filter(e -> !meiBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
-                            .toList();
-                        check(meiErrs.isEmpty(),
-                            "dedicated-server patched 26.4.1 MobEffectInstance adds zero ClassFile.verify errors: " + meiErrs);
-                    } else if (Mc264Hooks.CLS_ZOMBIE_VILLAGER.equals(internal)) {
-                        ClassModel zvModel = ClassFile.of().parse(patched);
-                        check(zvModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_ZOMBIE_VILLAGER_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 ZombieVillager implements MarrowZombieVillagerAccess");
-                        check(zvModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getVillagerConversionTime".equals(mm.methodName().stringValue())
-                                    && "()I".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && Mc264Hooks.CLS_ZOMBIE_VILLAGER.equals(fi.owner().asInternalName())
-                                            && "villagerConversionTime".equals(fi.name().stringValue())
-                                            && "I".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 ZombieVillager exposes marrow$getVillagerConversionTime()I via GETFIELD");
-                        check(zvModel.methods().stream()
-                                .filter(mm -> mm.methodName().stringValue().startsWith("marrow$"))
-                                .noneMatch(mm -> mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && "conversionStarter".equals(fi.name().stringValue()))),
-                            "patched 26.4.1 ZombieVillager never exposes conversionStarter");
-                        check(methodInvokes(patched, "marrow$getVillagerConversionTime", "()I").isEmpty(),
-                            "patched 26.4.1 ZombieVillager.marrow$getVillagerConversionTime invokes no methods");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MarrowZombieVillagerAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_ZOMBIE_VILLAGER_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 ZombieVillager implements MarrowZombieVillagerAccess");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 ZombieVillager passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_ARMADILLO.equals(internal)) {
-                        ClassModel armModel = ClassFile.of().parse(patched);
-                        check(armModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_ARMADILLO_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 Armadillo implements MarrowArmadilloAccess");
-                        check(armModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getScuteTime".equals(mm.methodName().stringValue())
-                                    && "()I".equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()
-                                    && mm.code().get().elementStream().anyMatch(ce ->
-                                        ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                            && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                            && Mc264Hooks.CLS_ARMADILLO.equals(fi.owner().asInternalName())
-                                            && "scuteTime".equals(fi.name().stringValue())
-                                            && "I".equals(fi.type().stringValue()))),
-                            "patched 26.4.1 Armadillo exposes marrow$getScuteTime()I via GETFIELD");
-                        check(methodInvokes(patched, "marrow$getScuteTime", "()I").isEmpty(),
-                            "patched 26.4.1 Armadillo.marrow$getScuteTime invokes no methods");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MarrowArmadilloAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.IFACE_ARMADILLO_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 Armadillo implements MarrowArmadilloAccess");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 Armadillo passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_ITEM_DISPLAY.equals(internal)) {
-                        ClassModel idModel = ClassFile.of().parse(patched);
-                        check(idModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.ITEM_DISPLAY_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 Display$ItemDisplay implements ItemDisplayAccess");
-                        check(idModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getItemStack".equals(mm.methodName().stringValue())
-                                    && "()Lnet/minecraft/world/item/ItemStack;".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 Display$ItemDisplay exposes marrow$getItemStack");
-                        check(methodInvokes(patched, "marrow$getItemStack", "()Lnet/minecraft/world/item/ItemStack;")
-                                .contains(Mc264Hooks.CLS_ITEM_DISPLAY + ".getItemStack"),
-                            "patched 26.4.1 Display$ItemDisplay.marrow$getItemStack calls getItemStack");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "ItemDisplayAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.ITEM_DISPLAY_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 Display$ItemDisplay implements ItemDisplayAccess");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 Display$ItemDisplay passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_BLOCK_DISPLAY.equals(internal)) {
-                        ClassModel bdModel = ClassFile.of().parse(patched);
-                        check(bdModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.BLOCK_DISPLAY_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 Display$BlockDisplay implements BlockDisplayAccess");
-                        check(bdModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getBlockState".equals(mm.methodName().stringValue())
-                                    && "()Lnet/minecraft/world/level/block/state/BlockState;".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 Display$BlockDisplay exposes marrow$getBlockState");
-                        check(methodInvokes(patched, "marrow$getBlockState", "()Lnet/minecraft/world/level/block/state/BlockState;")
-                                .contains(Mc264Hooks.CLS_BLOCK_DISPLAY + ".getBlockState"),
-                            "patched 26.4.1 Display$BlockDisplay.marrow$getBlockState calls getBlockState");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "BlockDisplayAccess accessor injection is idempotent");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.BLOCK_DISPLAY_ACCESS.equals(ie.asInternalName())),
-                            "dedicated-server 26.4.1 Display$BlockDisplay implements BlockDisplayAccess");
-                        check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
-                            "dedicated-server patched 26.4.1 Display$BlockDisplay passes ClassFile.verify");
-                    } else if (Mc264Hooks.CLS_TEXT_DISPLAY.equals(internal)) {
-                        ClassModel tdModel = ClassFile.of().parse(patched);
-                        check(tdModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.TEXT_DISPLAY_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 Display$TextDisplay implements TextDisplayAccess");
-                        check(tdModel.methods().stream()
-                                .anyMatch(mm -> "marrow$getText".equals(mm.methodName().stringValue())
-                                    && "()Lnet/minecraft/network/chat/Component;".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 Display$TextDisplay exposes marrow$getText");
-                        check(methodInvokes(patched, "marrow$getText", "()Lnet/minecraft/network/chat/Component;")
-                                .contains(Mc264Hooks.CLS_TEXT_DISPLAY + ".getText"),
-                            "patched 26.4.1 Display$TextDisplay.marrow$getText calls getText");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "TextDisplayAccess accessor injection is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated-server 26.4.1 Display$TextDisplay is left unpatched");
-                    } else if (Mc264Hooks.CLS_FENCE_GATE_BLOCK.equals(internal)) {
-                        check(methodInvokes(patched, "neighborChanged",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onRedstoneOpenSetBlock"),
-                            "patched 26.4.1 FenceGateBlock.neighborChanged calls onRedstoneOpenSetBlock");
-                        check(methodInvokes(patched, "onExplosionHit",
-                                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Explosion;Ljava/util/function/BiConsumer;)V")
-                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onExplosionOpenChanged"),
-                            "patched 26.4.1 FenceGateBlock.onExplosionHit calls onExplosionOpenChanged");
-                    } else if (Mc264Hooks.CLS_WORLD_CREATION_UI_STATE.equals(internal)) {
-                        Set<String> wcInv = methodInvokes(patched, "<init>", "(Ljava/nio/file/Path;Lnet/minecraft/client/gui/screens/worldselection/WorldCreationContext;Ljava/util/Optional;Ljava/util/OptionalLong;)V");
-                        check(wcInv.contains(Mc264Hooks.GAME_RULES + ".applyDefaultsThenSetAll"),
-                            "patched 26.4.1 WorldCreationUiState.<init> calls applyDefaultsThenSetAll");
-                        check(!wcInv.contains("net/minecraft/world/level/gamerules/GameRules.setAll"),
-                            "patched 26.4.1 WorldCreationUiState.<init> redirects GameRules.setAll");
-                    } else if (Mc264Hooks.CLS_CREATE_WORLD_MORE_TAB.equals(internal)) {
-                        check(methodInvokes(patched, "<init>",
-                                "(Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V")
-                                .contains(Mc264Hooks.SCREEN_HOOKS + ".onCreateWorldMoreTabInit"),
-                            "patched 26.4.1 CreateWorldScreen$MoreTab.<init> calls onCreateWorldMoreTabInit");
-                    } else if (Mc264Hooks.CLS_GIVE_GIFT_TO_HERO.equals(internal)) {
-                        check(methodInvokes(patched, "getLootTableToThrow",
-                                "(Lnet/minecraft/world/entity/npc/villager/Villager;)Lnet/minecraft/resources/ResourceKey;")
-                                .contains(Mc264Hooks.VILLAGER_POI + ".filterHeroGiftLootTable"),
-                            "patched 26.4.1 GiveGiftToHero.getLootTableToThrow calls filterHeroGiftLootTable");
-                    } else if (Mc264Hooks.CLS_DEDICATED_SERVER.equals(internal)) {
-                        check(methodInvokes(patched, "isUnderSpawnProtection",
-                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/player/Player;)Z")
-                                .contains(Mc264Hooks.WORLD_OPS + ".shouldBypassSpawnProtection"),
-                            "patched 26.4.1 DedicatedServer.isUnderSpawnProtection calls shouldBypassSpawnProtection");
-                    } else if (Mc264Hooks.CLS_WORLD_DIMENSIONS.equals(internal)) {
-                        check(methodInvokes(patched, "bake", Mc264Hooks.DESC_WORLD_DIMENSIONS_BAKE)
-                                .contains(Mc264Hooks.ADAPTER + ".filterBakedDimensions"),
-                            "patched 26.4.1 WorldDimensions.bake calls Mc264Adapter.filterBakedDimensions");
-                    } else if (Mc264Hooks.CLS_TAG_LOADER.equals(internal)) {
-                        Set<String> tlLoadInv = methodInvokes(patched, "load",
-                            "(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;");
-                        check(tlLoadInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".parseTagFile"),
-                            "patched 26.4.1 TagLoader.load calls parseTagFile");
-                        check(!tlLoadInv.contains("com/mojang/serialization/Codec.parse"),
-                            "patched 26.4.1 TagLoader.load redirects Codec.parse");
-                        Set<String> tlInv = methodInvokes(patched, "loadPendingTags",
-                            "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/core/Registry;)Ljava/util/Optional;");
-                        check(tlInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".prepareTagReloadAndRecord"),
-                            "patched 26.4.1 TagLoader.loadPendingTags calls prepareTagReloadAndRecord");
-                        check(!tlInv.contains("net/minecraft/core/Registry.prepareTagReload"),
-                            "patched 26.4.1 TagLoader.loadPendingTags redirects Registry.prepareTagReload");
-                    } else if (Mc264Hooks.CLS_REGISTRY_PENDING_REGISTRATION.equals(internal)) {
-                        Set<String> prInv = methodInvokes(patched, "loadFromResource",
-                            "(Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;)Lcom/mojang/datafixers/util/Either;");
-                        check(prInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".parseRegistryElement"),
-                            "patched 26.4.1 PendingRegistration.loadFromResource calls parseRegistryElement");
-                        check(!prInv.contains("com/mojang/serialization/Decoder.parse"),
-                            "patched 26.4.1 PendingRegistration.loadFromResource redirects Decoder.parse");
-                    } else if (Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK.equals(internal)) {
-                        Set<String> rmInv = methodInvokes(patched, "lambda$load$2",
-                            "(Lnet/minecraft/resources/FileToIdConverter;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/Identifier;Lnet/minecraft/server/packs/resources/Resource;)Lnet/minecraft/resources/RegistryLoadTask$PendingRegistration;");
-                        check(rmInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".loadRegistryResource"),
-                            "patched 26.4.1 ResourceManagerRegistryLoadTask.lambda$load$2 calls loadRegistryResource");
-                        check(!rmInv.contains("net/minecraft/resources/RegistryLoadTask$PendingRegistration.loadFromResource"),
-                            "patched 26.4.1 ResourceManagerRegistryLoadTask.lambda$load$2 redirects loadFromResource");
-                    } else if (Mc264Hooks.CLS_RECIPE_MANAGER.equals(internal)) {
-                        Set<String> rmanInv = methodInvokes(patched, "<init>",
-                            "(Lnet/minecraft/core/HolderLookup$Provider;)V");
-                        check(rmanInv.contains(Mc264Hooks.RECIPE_FILTER + ".createFilteredRecipeMap"),
-                            "patched 26.4.1 RecipeManager.<init> calls createFilteredRecipeMap");
-                        check(!rmanInv.contains("net/minecraft/world/item/crafting/RecipeMap.create"),
-                            "patched 26.4.1 RecipeManager.<init> redirects RecipeMap.create");
-                    } else if (Mc264Hooks.CLS_END_PLATFORM_FEATURE.equals(internal)) {
-                        check(methodInvokes(patched, "createEndPlatform",
-                                "(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/core/BlockPos;Z)V")
-                                .contains(Mc264Hooks.WORLD_OPS + ".shouldSkipEndPlatformReplace"),
-                            "patched 26.4.1 EndPlatformFeature.createEndPlatform calls shouldSkipEndPlatformReplace");
-                    } else if (Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE.equals(internal)) {
-                        check(methodInvokes(patched, "startDestroyBlock", "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z")
-                                .contains(Mc264Hooks.BLOCK_OPS_CLIENT + ".filterCreativeInstabuild"),
-                            "patched 26.4.1 MultiPlayerGameMode.startDestroyBlock filters instabuild");
-                        check(methodInvokes(patched, "continueDestroyBlock", "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z")
-                                .contains(Mc264Hooks.BLOCK_OPS_CLIENT + ".filterCreativeInstabuild"),
-                            "patched 26.4.1 MultiPlayerGameMode.continueDestroyBlock filters instabuild");
-                        // #1340 / #1886: 26.4.1 unifies entity interaction into MultiPlayerGameMode.interact;
-                        // .ClientEntityInteract runs at HEAD (after detached-camera override) before
-                        // ensureHasSentCarriedItem, ServerboundInteractPacket, and Player.interactOn.
-                        java.util.List<String> interactOrder = new java.util.ArrayList<>();
-                        boolean hasInteractAt = false;
-                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
-                            String mn = mm.methodName().stringValue();
-                            if ("interactAt".equals(mn)) {
-                                hasInteractAt = true;
-                            } else if ("interact".equals(mn)
-                                && "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/EntityHitResult;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;"
-                                    .equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        interactOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        check(!hasInteractAt, "26.4.1 MultiPlayerGameMode has no separate interactAt method");
-                        int camIdx = interactOrder.indexOf(Mc264Hooks.DETACHED_CAM + ".overrideInteractEntity");
-                        int ceiIdx = interactOrder.indexOf(Mc264Hooks.ENTITY_INSPECT + ".onClientGameModeInteract");
-                        int ensureIdx = interactOrder.indexOf(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE + ".ensureHasSentCarriedItem");
-                        int pktIdx = interactOrder.indexOf("net/minecraft/network/protocol/game/ServerboundInteractPacket.<init>");
-                        int sendIdx = interactOrder.indexOf("net/minecraft/client/multiplayer/ClientPacketListener.send");
-                        int onIdx = interactOrder.indexOf("net/minecraft/world/entity/player/Player.interactOn");
-                        check(camIdx >= 0 && ceiIdx > camIdx && ensureIdx > ceiIdx && pktIdx > ensureIdx && sendIdx > pktIdx && onIdx > sendIdx,
-                            "i1886: MultiPlayerGameMode.interact runs onClientGameModeInteract before ensureHasSentCarriedItem/packet/interactOn: " + interactOrder);
-                        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE, false).stream().anyMatch(hook ->
-                            hook.methodName().equals("interact")
-                                && hook.point() == ClassFileHooker.Point.HEAD_OVERRIDE_REF
-                                && hook.targetOwner().equals(Mc264Hooks.ENTITY_INSPECT)
-                                && hook.targetName().equals("onClientGameModeInteract")),
-                            "i1886: client hooks MultiPlayerGameMode.interact with HEAD_OVERRIDE_REF onClientGameModeInteract");
-                        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE, true).isEmpty(),
-                            "i1886: dedicated server does not hook MultiPlayerGameMode");
-                        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, false).stream().anyMatch(hook ->
-                            hook.methodName().equals("interactOn")
-                                && hook.point() == ClassFileHooker.Point.HEAD_OVERRIDE_REF
-                                && hook.targetOwner().equals(Mc264Hooks.ENTITY_INSPECT)
-                                && hook.targetName().equals("onPlayerInteractOn")),
-                            "client hooks Player.interactOn with HEAD_OVERRIDE_REF onPlayerInteractOn");
-                    } else if (Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE.equals(internal)) {
-                        check(methodInvokes(patched, "handleBlockBreakAction",
-                                "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket$Action;Lnet/minecraft/core/Direction;II)V")
-                                .contains(Mc264Hooks.BLOCK_OPS + ".filterCreativeInstabuild"),
-                            "patched 26.4.1 ServerPlayerGameMode.handleBlockBreakAction filters instabuild");
-                        Set<String> inv = methodInvokes(patched, "destroyBlock", "(Lnet/minecraft/core/BlockPos;)Z");
-                        check(inv.contains(Mc264Hooks.ADAPTER + ".onBeforeDestroyBlock")
-                                && inv.contains(Mc264Hooks.ADAPTER + ".onDestroyBlockRemove")
-                                && !inv.contains("net/minecraft/server/level/ServerLevel.removeBlock")
-                                && inv.contains(Mc264Hooks.ADAPTER + ".onAfterDestroyBlock"),
-                            "patched 26.4.1 ServerPlayerGameMode.destroyBlock brackets with onBefore/onDestroyBlockRemove/onAfterDestroyBlock");
-                        boolean hasCatchAll = false;
-                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
-                            if ("destroyBlock".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {
-                                hasCatchAll = mm.code().get().exceptionHandlers().stream()
-                                    .anyMatch(eh -> eh.catchType().isEmpty());
-                            }
-                        }
-                        check(hasCatchAll, "patched 26.4.1 destroyBlock installs catch-all FINALLY handler");
-                        Set<String> uioInv = methodInvokes(patched, "useItemOn",
-                            "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;");
-                        check(uioInv.contains(Mc264Hooks.ADAPTER + ".onBeforeUseItemOn")
-                                && uioInv.contains(Mc264Hooks.ADAPTER + ".onBlockStateUseItemOn")
-                                && uioInv.contains(Mc264Hooks.ADAPTER + ".onBlockStateUseWithoutItem")
-                                && !uioInv.contains("net/minecraft/world/level/block/state/BlockState.useItemOn")
-                                && !uioInv.contains("net/minecraft/world/level/block/state/BlockState.useWithoutItem")
-                                && uioInv.contains(Mc264Hooks.ADAPTER + ".onAfterUseItemOn"),
-                            "patched 26.4.1 ServerPlayerGameMode.useItemOn brackets and redirects BlockState use calls");
-                        Set<String> uiInv = methodInvokes(patched, "useItem",
-                            "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;");
-                        check(uiInv.contains(Mc264Hooks.ADAPTER + ".onBeforeUseItem"),
-                            "patched 26.4.1 ServerPlayerGameMode.useItem calls onBeforeUseItem");
-                    } else if (Mc264Hooks.CLS_BLOCK_ITEM.equals(internal)) {
-                        String placeDesc = "(Lnet/minecraft/world/item/context/BlockPlaceContext;)Lnet/minecraft/world/InteractionResult;";
-                        Set<String> placeInv = methodInvokes(patched, "place", placeDesc);
-                        check(placeInv.contains(Mc264Hooks.ADAPTER + ".onBlockItemSetPlacedBy")
-                                && !placeInv.contains("net/minecraft/world/level/block/Block.setPlacedBy"),
-                            "patched 26.4.1 BlockItem.place redirects Block.setPlacedBy to onBlockItemSetPlacedBy");
-                        check(invokesBefore(patched, "place", placeDesc,
-                                Mc264Hooks.ADAPTER + ".onEnterBlockItemPlace",
-                                Mc264Hooks.ADAPTER + ".onBeforeBlockItemPlaceBlock")
-                                && invokesBefore(patched, "place", placeDesc,
-                                    Mc264Hooks.ADAPTER + ".onBeforeBlockItemPlaceBlock",
-                                    Mc264Hooks.CLS_BLOCK_ITEM + ".placeBlock")
-                                && invokesBefore(patched, "place", placeDesc,
-                                    Mc264Hooks.CLS_BLOCK_ITEM + ".placeBlock",
-                                    Mc264Hooks.ADAPTER + ".onBlockItemSetPlacedBy")
-                                && invokesBefore(patched, "place", placeDesc,
-                                    Mc264Hooks.ADAPTER + ".onBlockItemSetPlacedBy",
-                                    Mc264Hooks.ADAPTER + ".isCurrentBlockItemPlaceCancelled")
-                                && invokesBefore(patched, "place", placeDesc,
-                                    Mc264Hooks.ADAPTER + ".isCurrentBlockItemPlaceCancelled",
-                                    "net/minecraft/advancements/triggers/ItemUsedOnLocationTrigger.trigger")
-                                && invokesBefore(patched, "place", placeDesc,
-                                    Mc264Hooks.ADAPTER + ".isCurrentBlockItemPlaceCancelled",
-                                    "net/minecraft/world/item/ItemStack.consume"),
-                            "patched 26.4.1 BlockItem.place orders enter/before/placeBlock/setPlacedBy/cancel/consume (#954)");
-                        check(Mc264Hooks.patchBlockItemPlaceCancel(patched, resolver) == null,
-                            "patchBlockItemPlaceCancel is idempotent on already-patched 26.4.1 BlockItem");
-                        testRealBlockItemPlaceExecution(patched, "real-26.4.1(client)");
-                    } else if (Mc264Hooks.CLS_SERVER_MAIN.equals(internal) || Mc264Hooks.CLS_CLIENT_MAIN.equals(internal)) {
-                        Set<String> mainInv = methodInvokes(patched, "main", "([Ljava/lang/String;)V");
-                        check(mainInv.contains(Mc264Hooks.AGENT_BOOT + ".addGameShutdownHook")
-                                && !mainInv.contains("java/lang/Runtime.addShutdownHook"),
-                            "patched 26.4.1 " + internal + ".main registers its shutdown hook through HostCoreAgent.Boot");
-                    } else if (Mc264Hooks.CLS_SERVER.equals(internal)) {
-                        Set<String> srvInitInv = methodInvokes(patched, "<init>", "(Ljava/lang/Thread;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Ljava/net/Proxy;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/server/Services;Lnet/minecraft/server/level/progress/LevelLoadListener;ZLnet/minecraft/server/notifications/NotificationManager;J)V");
-                        check(srvInitInv.contains(Mc264Hooks.GAME_RULES + ".computeSavedDataWithDefaults"),
-                            "patched 26.4.1 MinecraftServer.<init> calls computeSavedDataWithDefaults");
-                        ClassModel sm = ClassFile.of().parse(patched);
-                        int iBefore = -1, iSave = -1, iStop = -1, stopCalls = 0;
-                        boolean sawTypedBeforeCatchAll = false;
-                        boolean hasCatchAll = false;
-                        for (java.lang.classfile.MethodModel mm : sm.methods()) {
-                            if (!"stopServer".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
-                            int k = 0;
-                            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
-                                    String n = ii.name().stringValue();
-                                    if ("onBeforeServerStop".equals(n) && iBefore < 0) iBefore = k;
-                                    if ("saveAllChunks".equals(n)) iSave = k;
-                                    if ("onServerStop".equals(n)) {
-                                        if (iStop < 0) iStop = k;
-                                        stopCalls++;
-                                    }
-                                    k++;
-                                }
-                            }
-                            int lastTyped = -1, firstCatchAll = -1, ei = 0;
-                            for (java.lang.classfile.instruction.ExceptionCatch eh : mm.code().get().exceptionHandlers()) {
-                                if (eh.catchType().isPresent()) {
-                                    lastTyped = ei;
-                                } else if (firstCatchAll < 0) {
-                                    firstCatchAll = ei;
-                                }
-                                ei++;
-                            }
-                            hasCatchAll = firstCatchAll >= 0;
-                            sawTypedBeforeCatchAll = hasCatchAll && (lastTyped < 0 || lastTyped < firstCatchAll);
-                        }
-                        check(iBefore >= 0 && iSave > iBefore && iStop > iSave && stopCalls >= 2,
-                            "patched 26.4.1 stopServer orders onBeforeServerStop < saveAllChunks < onServerStop (return + finally)");
-                        check(hasCatchAll && sawTypedBeforeCatchAll,
-                            "patched 26.4.1 stopServer places catch-all FINALLY after original typed handlers");
-                    } else if (Mc264Hooks.CLS_ENTITY_STORAGE.equals(internal)) {
-                        Set<String> inv = methodInvokes(patched, "storeEntities",
-                            "(Lnet/minecraft/world/level/entity/ChunkEntities;)V");
-                        check(inv.contains(Mc264Hooks.ADAPTER + ".onStoreChunkEntities")
-                                && !inv.contains("net/minecraft/nbt/CompoundTag.put"),
-                            "patched 26.4.1 EntityStorage.storeEntities redirects CompoundTag.put");
-                    } else if (Mc264Hooks.CLS_LEVEL_CHUNK.equals(internal)) {
-                        java.lang.classfile.ClassModel lcm = java.lang.classfile.ClassFile.of().parse(patched);
-                        int promotedCalls = 0;
-                        int unsavedCalls = 0;
-                        int otherInitPromotedCalls = 0;
-                        String promoDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;)V";
-                        for (java.lang.classfile.MethodModel mm : lcm.methods()) {
-                            if (mm.code().isEmpty()) {
-                                continue;
-                            }
-                            String mn = mm.methodName().stringValue();
-                            String md = mm.methodType().stringValue();
-                            for (java.lang.classfile.CodeElement el : mm.code().get()) {
-                                if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                                    && "com/marrow/mc264/Mc264Adapter".equals(inv.owner().asInternalName())) {
-                                    if ("onLevelChunkPromoted".equals(inv.name().stringValue())) {
-                                        if ("<init>".equals(mn) && promoDesc.equals(md)) {
-                                            promotedCalls++;
-                                        } else {
-                                            otherInitPromotedCalls++;
-                                        }
-                                    } else if ("onLevelChunkUnsavedListenerSet".equals(inv.name().stringValue())
-                                        && "setUnsavedListener".equals(mn)) {
-                                        unsavedCalls++;
-                                    }
-                                }
-                            }
-                        }
-                        check(promotedCalls == 1, "patched LevelChunk ProtoChunk <init> calls onLevelChunkPromoted once, got " + promotedCalls);
-                        check(otherInitPromotedCalls == 0, "other LevelChunk constructors skip onLevelChunkPromoted, got " + otherInitPromotedCalls);
-                        check(unsavedCalls == 1, "patched LevelChunk.setUnsavedListener calls onLevelChunkUnsavedListenerSet once, got " + unsavedCalls);
-                        String sbsDesc = "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Lnet/minecraft/world/level/block/state/BlockState;";
-                        check(invokesBefore(patched, "setBlockState", sbsDesc,
-                                Mc264Hooks.ADAPTER + ".onBeforeLevelChunkSetBlock",
-                                "net/minecraft/world/level/chunk/LevelChunkSection.setBlockState")
-                                && invokesBefore(patched, "setBlockState", sbsDesc,
-                                    "net/minecraft/world/level/chunk/LevelChunkSection.setBlockState",
-                                    "com/marrow/mc264/EntityMoves.onBlockSet"),
-                            "patched 26.4.1 LevelChunk.setBlockState orders onBeforeLevelChunkSetBlock < section.setBlockState < onBlockSet (#954)");
-                    } else if (Mc264Hooks.CLS_CREATIVE_SCREEN.equals(internal)) {
-                        ClassModel crModel = ClassFile.of().parse(patched);
-                        check(crModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.CREATIVE_SCREEN_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 CreativeModeInventoryScreen implements CreativeScreenAccess");
-                        check(crModel.methods().stream()
-                                .anyMatch(mm -> "marrow$destroyItemSlot".equals(mm.methodName().stringValue())),
-                            "patched 26.4.1 CreativeModeInventoryScreen defines marrow$destroyItemSlot");
-                        Set<String> initInv = methodInvokes(patched, "init", "()V");
-                        check(initInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".visibleTabs")
-                                && !initInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TABS + ".tabs"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.init redirects CreativeModeTabs.tabs");
-                        boolean sawSelectedTabIntoVisibleTabs = false;
-                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
-                            if ("init".equals(mm.methodName().stringValue())
-                                && "()V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                java.lang.classfile.CodeElement prev = null;
-                                for (java.lang.classfile.CodeElement el : mm.code().get()) {
-                                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction ii
-                                        && Mc264Hooks.CREATIVE_TAB_PAGES.equals(ii.owner().asInternalName())
-                                        && "visibleTabs".equals(ii.name().stringValue())
-                                        && "(Lnet/minecraft/world/item/CreativeModeTab;)Ljava/util/List;".equals(ii.type().stringValue())
-                                        && prev instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                        && fi.opcode() == java.lang.classfile.Opcode.GETSTATIC
-                                        && Mc264Hooks.CLS_CREATIVE_SCREEN.equals(fi.owner().asInternalName())
-                                        && "selectedTab".equals(fi.name().stringValue())) {
-                                        sawSelectedTabIntoVisibleTabs = true;
-                                    }
-                                    if (el instanceof java.lang.classfile.Instruction) {
-                                        prev = el;
-                                    }
-                                }
-                            }
-                        }
-                        check(sawSelectedTabIntoVisibleTabs,
-                            "patched 26.4.1 CreativeModeInventoryScreen.init passes getstatic selectedTab to visibleTabs");
-                        check(initInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".displayRow")
-                                && !initInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TAB + ".row"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.init redirects CreativeModeTab.row");
-                        check(initInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".displayColumn")
-                                && !initInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TAB + ".column"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.init redirects CreativeModeTab.column");
-                        check(initInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onAfterInit"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.init calls onAfterInit");
-                        Set<String> bgInv = methodInvokes(patched, "extractBackground",
-                            "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V");
-                        check(bgInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".displayRow")
-                                && !bgInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TAB + ".row"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.extractBackground redirects CreativeModeTab.row");
-                        check(methodInvokes(patched, "showTab", "(Lnet/minecraft/world/item/CreativeModeTab;)V")
-                                .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onShowTab"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.showTab calls onShowTab");
-                        check(methodInvokes(patched, "selectTab", "(Lnet/minecraft/world/item/CreativeModeTab;)V")
-                                .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onSelectTab"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.selectTab calls onSelectTab");
-                        check(methodInvokes(patched, "extractRenderState", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V")
-                                .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onExtractRenderState"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.extractRenderState calls onExtractRenderState");
-                        check(methodInvokes(patched, "mouseClicked", "(Lnet/minecraft/client/input/MouseButtonEvent;Z)Z")
-                                .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onMouseClicked"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.mouseClicked calls onMouseClicked");
-                        check(methodInvokes(patched, "hasClickedOutside", "(DD)Z")
-                                .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".isTabBarOrPageButtonOver"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.hasClickedOutside calls isTabBarOrPageButtonOver");
-                        check(methodInvokes(patched, "removed", "()V")
-                                .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onRemoved"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.removed calls onRemoved");
-                        Set<String> resetInv = methodInvokes(patched, "marrow$resetStaticState", "()V");
-                        check(resetInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TABS + ".getDefaultTab")
-                                && resetInv.contains("net/minecraft/world/SimpleContainer.clearContent"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.marrow$resetStaticState resets tab + CONTAINER");
-                        check(methodInvokes(patched, "<clinit>", "()V")
-                                .contains(Mc264Hooks.CREATIVE_RESET + ".registerScreenResetter"),
-                            "patched 26.4.1 CreativeModeInventoryScreen.<clinit> registers screen resetter");
-                        check(Mc264Hooks.patchCreativeModeInventoryScreen(patched, resolver) == null,
-                            "CreativeModeInventoryScreen static resetter patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips CreativeModeInventoryScreen");
-                    } else if (Mc264Hooks.CLS_MAPPED_REGISTRY.equals(internal)) {
-                        ClassModel cm = ClassFile.of().parse(patched);
-                        check(cm.interfaces().stream().anyMatch(
-                                ie -> Mc264Hooks.IFACE_REGISTRY_RESET.equals(ie.asInternalName())),
-                            "patched MappedRegistry implements MarrowRegistryReset");
-                        Set<String> mnames = new java.util.HashSet<>();
-                        for (java.lang.classfile.MethodModel mm : cm.methods()) {
-                            mnames.add(mm.methodName().stringValue() + mm.methodType().stringValue());
-                        }
-                        for (String sig : List.of(
-                            "marrow$isIntrusive()Z",
-                            "marrow$isFrozen()Z",
-                            "marrow$lifecycle()Ljava/lang/Object;",
-                            "marrow$byValue()Ljava/util/Map;",
-                            "marrow$frozenTagKeys()Ljava/util/Set;",
-                            "marrow$captureBoundTags()Ljava/lang/Object;",
-                            "marrow$restoreBoundTags(Ljava/lang/Object;)V",
-                            "marrow$bindUnboundFrozenTagsToEmpty()V",
-                            "marrow$rebuildComponentLookup()V",
-                            "marrow$revertAndUnfreeze(IZLjava/lang/Object;Ljava/util/Set;)V"
-                        )) {
-                            check(mnames.contains(sig), "patched MappedRegistry defines " + sig);
-                        }
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MappedRegistry patch is idempotent");
-                    } else if (Mc264Hooks.CLS_ID_MAPPER.equals(internal)) {
-                        ClassModel cm = ClassFile.of().parse(patched);
-                        check(cm.interfaces().stream().anyMatch(
-                                ie -> Mc264Hooks.IFACE_ID_MAPPER_RESET.equals(ie.asInternalName())),
-                            "patched IdMapper implements MarrowIdMapperReset");
-                        check(methodInvokes(patched, "marrow$truncate", "(I)V")
-                                .contains(Mc264Hooks.REGISTRY_SWAP + ".truncateIdMapperBacking"),
-                            "patched IdMapper.marrow$truncate delegates to truncateIdMapperBacking");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "IdMapper patch is idempotent");
-                    } else if (Mc264Hooks.CLS_DATA_COMPONENT_INITIALIZERS.equals(internal)) {
-                        ClassModel cm = ClassFile.of().parse(patched);
-                        check(cm.interfaces().stream().anyMatch(
-                                ie -> Mc264Hooks.IFACE_LIST_RESET.equals(ie.asInternalName())),
-                            "patched DataComponentInitializers implements MarrowListReset");
-                        check(methodInvokes(patched, "marrow$truncate", "(I)V")
-                                .contains(Mc264Hooks.REGISTRY_SWAP + ".truncateList"),
-                            "patched DataComponentInitializers.marrow$truncate delegates to truncateList");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "DataComponentInitializers patch is idempotent");
-                    } else if (Mc264Hooks.CLS_STAT_TYPE.equals(internal)) {
-                        ClassModel cm = ClassFile.of().parse(patched);
-                        check(cm.interfaces().stream().anyMatch(
-                                ie -> Mc264Hooks.IFACE_STAT_TYPE_RESET.equals(ie.asInternalName())),
-                            "patched StatType implements MarrowStatTypeReset");
-                        check(methodInvokes(patched, "marrow$pruneUnregistered", "()I")
-                                .contains(Mc264Hooks.REGISTRY_SWAP + ".pruneStatTypeMap"),
-                            "patched StatType.marrow$pruneUnregistered delegates to pruneStatTypeMap");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "StatType patch is idempotent");
-                    } else if (Mc264Hooks.CLS_CREATIVE_MODE_TAB.equals(internal)) {
-                        check(methodInvokes(patched, "getIconItem", "()Lnet/minecraft/world/item/ItemStack;")
-                                .contains(Mc264Hooks.CREATIVE_VARIANTS + ".overrideIconItem"),
-                            "patched CreativeModeTab.getIconItem hooks Mc264CreativeVariants.overrideIconItem");
-                        check(methodInvokes(patched, "buildContents",
-                                "(Lnet/minecraft/world/item/CreativeModeTab$ItemDisplayParameters;)V")
-                                .contains(Mc264Hooks.ADAPTER + ".onBuildCreativeTabContents"),
-                            "patched CreativeModeTab.buildContents hooks Mc264Adapter.onBuildCreativeTabContents");
-                    } else if (Mc264Hooks.CLS_CREATIVE_MODE_TABS.equals(internal)) {
-                        ClassModel cm = ClassFile.of().parse(patched);
-                        check(cm.methods().stream().anyMatch(mm ->
-                                "marrow$clearCachedParameters".equals(mm.methodName().stringValue())
-                                    && "()V".equals(mm.methodType().stringValue())),
-                            "patched CreativeModeTabs defines marrow$clearCachedParameters()V");
-                        check(methodInvokes(patched, "<clinit>", "()V")
-                                .contains(Mc264Hooks.CREATIVE_RESET + ".registerTabsResetter"),
-                            "patched CreativeModeTabs.<clinit> registers tabs resetter");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "CreativeModeTabs patch is idempotent");
-                    } else if (Mc264Hooks.CLS_CLIENT_PACKET_LISTENER.equals(internal)) {
-                        for (String[] spec : new String[][] {
-                            { "handleLogin", "(Lnet/minecraft/network/protocol/game/ClientboundLoginPacket;)V", "onClientLogin" },
-                            { "handleRespawn", "(Lnet/minecraft/network/protocol/game/ClientboundRespawnPacket;)V", "onClientRespawn" },
-                        }) {
-                            java.util.List<String> order = new java.util.ArrayList<>();
-                            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                                if (spec[0].equals(mm.methodName().stringValue())
-                                    && spec[1].equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()) {
-                                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                            order.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                        }
-                                    }
-                                }
-                            }
-                            int setLvlIdx = order.indexOf("net/minecraft/client/Minecraft.setLevel");
-                            int hookIdx = order.indexOf(Mc264Hooks.WORLD_IDENTITY_CLIENT + "." + spec[2]);
-                            check(setLvlIdx >= 0 && hookIdx > setLvlIdx,
-                                "patched 26.4.1 ClientPacketListener." + spec[0] + " calls " + spec[2]
-                                    + " after Minecraft.setLevel: " + order);
-                        }
-                        for (String[] spec : new String[][] {
-                            { "handleEntityEvent", "(Lnet/minecraft/network/protocol/game/ClientboundEntityEventPacket;)V", "onClientEntityEvent" },
-                            { "handleSoundEvent", "(Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;)V", "onClientSoundEvent" },
-                            { "handleSoundEntityEvent", "(Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V", "onClientSoundEntityEvent" },
-                            { "handleTakeItemEntity", "(Lnet/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket;)V", "onClientTakeItemEntity" },
-                            { "handleExplosion", "(Lnet/minecraft/network/protocol/game/ClientboundExplodePacket;)V", "onClientExplosion" },
-                        }) {
-                            java.util.List<String> order = new java.util.ArrayList<>();
-                            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                                if (spec[0].equals(mm.methodName().stringValue())
-                                    && spec[1].equals(mm.methodType().stringValue())
-                                    && mm.code().isPresent()) {
-                                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                            order.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                        }
-                                    }
-                                }
-                            }
-                            int ensureIdx = order.indexOf("net/minecraft/network/protocol/PacketUtils.ensureRunningOnSameThread");
-                            int hookIdx = order.indexOf(Mc264Hooks.CLIENT_PARTICLES + "." + spec[2]);
-                            int lastHookIdx = order.lastIndexOf(Mc264Hooks.CLIENT_PARTICLES + "." + spec[2]);
-                            check(ensureIdx >= 0 && hookIdx == ensureIdx + 1 && hookIdx == lastHookIdx,
-                                "patched 26.4.1 ClientPacketListener." + spec[0] + " calls " + spec[2]
-                                    + " once immediately after ensureRunningOnSameThread: " + order);
-                            if ("handleTakeItemEntity".equals(spec[0])) {
-                                int shrinkIdx = order.indexOf("net/minecraft/world/item/ItemStack.shrink");
-                                int rmIdx = order.indexOf("net/minecraft/client/multiplayer/ClientLevel.removeEntity");
-                                check(shrinkIdx > hookIdx && rmIdx > hookIdx,
-                                    "onClientTakeItemEntity runs before ItemStack.shrink and removeEntity: " + order);
-                            }
-                        }
-                        Set<String> hsInv = methodInvokes(patched, "handleSoundEvent",
-                            "(Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;)V");
-                        check(hsInv.contains(Mc264Hooks.CLIENT_VOICES + ".playServerSeededSound")
-                                && !hsInv.contains("net/minecraft/client/multiplayer/ClientLevel.playSeededSound"),
-                            "patched 26.4.1 ClientPacketListener.handleSoundEvent redirects playSeededSound");
-                        Set<String> hseInv = methodInvokes(patched, "handleSoundEntityEvent",
-                            "(Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V");
-                        check(hseInv.contains(Mc264Hooks.CLIENT_VOICES + ".playServerSeededEntitySound")
-                                && !hseInv.contains("net/minecraft/client/multiplayer/ClientLevel.playSeededSound"),
-                            "patched 26.4.1 ClientPacketListener.handleSoundEntityEvent redirects playSeededSound");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ClientPacketListener");
-                    } else if (Mc264Hooks.CLS_TEXTURE_ATLAS.equals(internal)) {
-                        var inv = methodInvokes(patched, "upload",
-                            "(Lnet/minecraft/client/renderer/texture/SpriteLoader$Preparations;)V");
-                        check(inv.contains(Mc264Hooks.BLOCK_APPEARANCE + ".onTextureAtlasUploadHead"),
-                            "patched 26.4.1 TextureAtlas.upload calls onTextureAtlasUploadHead");
-                        check(inv.contains(Mc264Hooks.ADAPTER + ".onTextureAtlasUpload"),
-                            "patched 26.4.1 TextureAtlas.upload keeps onTextureAtlasUpload tail");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 TextureAtlas");
-                    } else if (Mc264Hooks.CLS_SPRITE_CONTENTS.equals(internal)) {
-                        check(methodInvokes(patched, "uploadFirstFrame",
-                                "(Lcom/mojang/renderpearl/api/textures/GpuTexture;I)V")
-                                .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onSpriteUploadFirstFrame"),
-                            "patched 26.4.1 SpriteContents.uploadFirstFrame calls onSpriteUploadFirstFrame");
-                        check(methodInvokes(patched, "createAnimationState",
-                                "(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)Lnet/minecraft/client/renderer/texture/SpriteContents$AnimationState;")
-                                .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onSpriteCreateAnimationState"),
-                            "patched 26.4.1 SpriteContents.createAnimationState calls onSpriteCreateAnimationState");
-                        boolean readsOriginal = false;
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("uploadFirstFrame".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                        && "originalImage".equals(fi.name().stringValue())
-                                        && "Lcom/mojang/blaze3d/platform/NativeImage;".equals(fi.type().stringValue())) {
-                                        readsOriginal = true;
-                                    }
-                                }
-                            }
-                        }
-                        check(readsOriginal, "patched 26.4.1 SpriteContents.uploadFirstFrame reads originalImage");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SpriteContents");
-                    } else if (Mc264Hooks.CLS_CLIENT_ITEM_INFO_LOADER.equals(internal)) {
-                        check(methodInvokes(patched, "scheduleLoad",
-                                "(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;")
-                                .contains(Mc264Hooks.TRIM_MATERIAL_ICONS_CLIENT + ".filterScheduledLoad"),
-                            "i1861: ClientItemInfoLoader.scheduleLoad calls Mc264TrimMaterialIconsClient.filterScheduledLoad");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "i1861: dedicated server skips ClientItemInfoLoader");
-                    } else if (Mc264Hooks.CLS_MODEL_MANAGER.equals(internal)) {
-                        check(methodInvokes(patched, "apply",
-                                "(Lnet/minecraft/client/resources/model/ModelManager$ReloadState;)V")
-                                .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onModelManagerApply"),
-                            "patched 26.4.1 ModelManager.apply calls onModelManagerApply");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ModelManager");
-                    } else if (Mc264Hooks.CLS_SECTION_COMPILER.equals(internal)) {
-                        var scInv = methodInvokes(patched, "compile",
-                            "(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;");
-                        check(scInv.contains(Mc264Hooks.MIMIC_MODELS + ".onTesselateBlock"),
-                            "patched 26.4.1 SectionCompiler.compile redirects tesselateBlock -> onTesselateBlock: " + scInv);
-                        check(scInv.contains(Mc264Hooks.FLUIDS_CLIENT + ".onTesselateFluid"),
-                            "patched 26.4.1 SectionCompiler.compile redirects FluidRenderer.tesselate -> onTesselateFluid: " + scInv);
-                        check(scInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionCompileHead"),
-                            "patched 26.4.1 SectionCompiler.compile calls onSectionCompileHead: " + scInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SectionCompiler");
-                    } else if (Mc264Hooks.CLS_SECTION_COPY.equals(internal)) {
-                        var scInv = methodInvokes(patched, "<init>", "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
-                        check(scInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".copySectionStates"),
-                            "patched 26.4.1 SectionCopy.<init> redirects PalettedContainer.copy -> copySectionStates: " + scInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SectionCopy");
-                    } else if (Mc264Hooks.CLS_RENDER_SECTION.equals(internal)) {
-                        check(methodInvokes(patched, "createCompileTask",
-                                "(Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection$SectionTask;")
-                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCreateCompileTask"),
-                            "patched 26.4.1 RenderSection.createCompileTask calls onCreateCompileTask");
-                        check(methodInvokes(patched, "setSectionMesh",
-                                "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;")
-                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionMeshInstalled"),
-                            "patched 26.4.1 RenderSection.setSectionMesh calls onSectionMeshInstalled");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 RenderSection");
-                    } else if (Mc264Hooks.CLS_COMPILED_SECTION_MESH.equals(internal)) {
-                        check(methodInvokes(patched, "<init>",
-                                "(Lnet/minecraft/client/renderer/chunk/TranslucencyPointOfView;Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;J)V")
-                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCompiledSectionMeshInit"),
-                            "patched 26.4.1 CompiledSectionMesh.<init> calls onCompiledSectionMeshInit");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 CompiledSectionMesh");
-                    } else if (Mc264Hooks.CLS_LOCAL_PLAYER.equals(internal)) {
-                        check(methodInvokes(patched, "itemUseSpeedMultiplier", "()F")
-                                .contains(Mc264Hooks.ENTITY_TRAITS_CLIENT + ".filterItemUseSpeedMultiplier"),
-                            "patched 26.4.1 LocalPlayer.itemUseSpeedMultiplier calls filterItemUseSpeedMultiplier");
-                        check(methodInvokes(patched, "aiStep", "()V")
-                                .contains(Mc264Hooks.ENTITY_TRAITS_CLIENT + ".onLocalPlayerAiStep"),
-                            "patched 26.4.1 LocalPlayer.aiStep calls onLocalPlayerAiStep");
-                        check(methodInvokes(patched, "refreshChatAbilities", "()V")
-                                .contains(Mc264Hooks.ADAPTER + ".onChatAbilitiesRefreshed"),
-                            "patched 26.4.1 LocalPlayer.refreshChatAbilities calls onChatAbilitiesRefreshed");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 LocalPlayer");
-                    } else if (Mc264Hooks.CLS_CHAT_COMPONENT.equals(internal)) {
-                        check(methodInvokes(patched, "logChatMessage", "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V")
-                                .contains(Mc264Hooks.ADAPTER + ".onChatMessageDisplayed"),
-                            "patched 26.4.1 ChatComponent.logChatMessage calls onChatMessageDisplayed");
-                        check(methodInvokes(patched, "clearMessages", "(Z)V")
-                                .contains(Mc264Hooks.ADAPTER + ".onChatMessagesCleared"),
-                            "patched 26.4.1 ChatComponent.clearMessages calls onChatMessagesCleared");
-                        String chatExtDesc = "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;IILnet/minecraft/client/gui/components/ChatComponent$DisplayMode;)V";
-                        check(invokesBefore(patched, "extractRenderState", chatExtDesc,
-                                Mc264Hooks.HUD_PHASES + ".onChatBeforeUpdatePose",
-                                "net/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess.updatePose"),
-                            "patched 26.4.1 ChatComponent.extractRenderState calls onChatBeforeUpdatePose before updatePose");
-                        String msgDesc = "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V";
-                        for (String[] m : new String[][] {
-                            { "addMessageToDisplayQueue", msgDesc },
-                            { "addMessageToQueue", msgDesc },
-                            { "addRecentChat", "(Ljava/lang/String;)V" },
-                        }) {
-                            check(methodInvokes(patched, m[0], m[1]).contains(Mc264Hooks.CHAT_POLICY + ".historyLimit"),
-                                "patched 26.4.1 ChatComponent." + m[0] + " calls Mc264ChatPolicy.historyLimit");
-                            boolean has100 = ClassFile.of().parse(patched).methods().stream()
-                                .filter(mm -> m[0].equals(mm.methodName().stringValue()) && m[1].equals(mm.methodType().stringValue()))
-                                .flatMap(mm -> mm.code().stream().flatMap(c -> c.elementStream()))
-                                .anyMatch(ce -> ce instanceof java.lang.classfile.instruction.ConstantInstruction ci
-                                    && Integer.valueOf(100).equals(ci.constantValue()));
-                            check(!has100, "patched 26.4.1 ChatComponent." + m[0] + " has no hardcoded 100 left");
-                        }
-                        check(Mc264Hooks.patchChatComponentHistoryLimit(patched, resolver) == null,
-                            "patchChatComponentHistoryLimit is idempotent");
-                        check(methodInvokes(patched, "forEachLine",
-                                "(Lnet/minecraft/client/gui/components/ChatComponent$AlphaCalculator;Lnet/minecraft/client/gui/components/ChatComponent$LineConsumer;)I")
-                                .contains(Mc264Hooks.CHAT_POLICY + ".filterLineAlpha"),
-                            "i1678: patched 26.4.1 ChatComponent.forEachLine calls filterLineAlpha");
-                        check(Mc264Hooks.patchChatComponentLineAlpha(patched, resolver) == null,
-                            "i1678: patchChatComponentLineAlpha is idempotent");
-                        check(ClassFile.of().parse(patched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.CHAT_COMPONENT_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 ChatComponent implements ChatComponentAccess");
-                        check(ClassFile.of().parse(patched).methods().stream()
-                                .anyMatch(mm -> "marrow$getChatScrollbarPos".equals(mm.methodName().stringValue())
-                                    && "()I".equals(mm.methodType().stringValue())),
-                            "i1679: patched 26.4.1 ChatComponent exposes marrow$getChatScrollbarPos()I");
-                        check(ClassFile.of().parse(patched).methods().stream()
-                                .anyMatch(mm -> "marrow$setChatScrollbarPos".equals(mm.methodName().stringValue())
-                                    && "(I)V".equals(mm.methodType().stringValue())),
-                            "i1713: patched 26.4.1 ChatComponent exposes marrow$setChatScrollbarPos(I)V");
-                        check(ClassFile.of().parse(patched).methods().stream()
-                                .anyMatch(mm -> "marrow$refreshTrimmedMessages".equals(mm.methodName().stringValue())
-                                    && "()V".equals(mm.methodType().stringValue())),
-                            "i1713: patched 26.4.1 ChatComponent exposes marrow$refreshTrimmedMessages()V");
-                        Set<String> adqInv = methodInvokes(patched, "addMessageToDisplayQueue",
-                            "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V");
-                        check(adqInv.contains(Mc264Hooks.CHAT_POLICY + ".splitDisplayLines")
-                                && !adqInv.contains("net/minecraft/client/multiplayer/chat/GuiMessage.splitLines"),
-                            "i1713: addMessageToDisplayQueue redirects splitLines: " + adqInv);
-                        check(methodInvokes(patched, "extractRenderState",
-                                "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;IILnet/minecraft/client/gui/components/ChatComponent$DisplayMode;)V")
-                                .contains(Mc264Hooks.CHAT_POLICY + ".flushDisplayIfDirty"),
-                            "i1713: extractRenderState calls flushDisplayIfDirty");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ChatComponent");
-                    } else if (Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER.equals(internal)) {
-                        Set<String> accInv = methodInvokes(patched, "accept",
-                            "(Lnet/minecraft/client/multiplayer/chat/GuiMessage$Line;IF)V");
-                        check(accInv.contains(Mc264Hooks.CHAT_POLICY + ".filterLineTag")
-                                && !accInv.contains("net/minecraft/client/multiplayer/chat/GuiMessage$Line.tag"),
-                            "i1678: ChatComponent$1.accept redirects GuiMessage$Line.tag to filterLineTag: " + accInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "i1678: dedicated server skips patching ChatComponent$1");
-                    } else if (Mc264Hooks.CLS_EQUIPMENT_LAYER_RENDERER.equals(internal)) {
-                        String renderDesc = "(Lnet/minecraft/client/resources/model/EquipmentClientInfo$LayerType;"
-                            + "Lnet/minecraft/resources/ResourceKey;"
-                            + "Lnet/minecraft/client/model/Model;"
-                            + "Ljava/lang/Object;"
-                            + "Lnet/minecraft/world/item/ItemStack;"
-                            + "Lcom/mojang/blaze3d/vertex/PoseStack;"
-                            + "Lnet/minecraft/client/renderer/SubmitNodeCollector;"
-                            + "ILnet/minecraft/resources/Identifier;II)I";
-                        var elrInv = methodInvokes(patched, "renderLayers", renderDesc);
-                        check(elrInv.contains(Mc264Hooks.ARMOR_LAYERS + ".filterBaseLayers"),
-                            "patched 26.4.1 EquipmentLayerRenderer.renderLayers calls filterBaseLayers: " + elrInv);
-                        check(elrInv.contains(Mc264Hooks.ARMOR_LAYERS + ".isEmptyAfterCustom"),
-                            "patched 26.4.1 EquipmentLayerRenderer.renderLayers calls isEmptyAfterCustom: " + elrInv);
-                        check(elrInv.contains(Mc264Hooks.ARMOR_LAYERS + ".renderCustomLayers"),
-                            "patched 26.4.1 EquipmentLayerRenderer.renderLayers calls renderCustomLayers: " + elrInv);
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "EquipmentLayerRenderer patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 EquipmentLayerRenderer");
-                    } else if (Mc264Hooks.CLS_SOUND_ENGINE.equals(internal)) {
-                        java.util.List<String> order = new java.util.ArrayList<>();
-                        int hookCalls = 0;
-                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
-                            if ("play".equals(mm.methodName().stringValue())
-                                && "(Lnet/minecraft/client/resources/sounds/SoundInstance;)Lnet/minecraft/client/sounds/SoundEngine$PlayResult;"
-                                    .equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
-                                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        String sig = inv.owner().asInternalName() + "." + inv.name().stringValue();
-                                        order.add(sig);
-                                        if ((Mc264Hooks.CLIENT_VOICES + ".shouldCancelClientSound").equals(sig)) {
-                                            hookCalls++;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        int resIdx = order.indexOf("net/minecraft/client/resources/sounds/SoundInstance.resolveAndSelectSound");
-                        int volIdx = order.indexOf("net/minecraft/client/resources/sounds/SoundInstance.getVolume");
-                        int hookIdx = order.indexOf(Mc264Hooks.CLIENT_VOICES + ".shouldCancelClientSound");
-                        int notifIdx = order.indexOf(Mc264Hooks.CLS_SOUND_ENGINE + ".notifyListeners");
-                        check(hookCalls == 1 && resIdx >= 0 && volIdx > resIdx && hookIdx == volIdx + 1 && notifIdx > hookIdx,
-                            "patched 26.4.1 SoundEngine.play calls shouldCancelClientSound once right after getVolume and before notifyListeners: " + order);
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "patched 26.4.1 SoundEngine is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SoundEngine");
-                    } else if (Mc264Hooks.CLS_KEYBOARD_INPUT.equals(internal)) {
-                        String hookDesc = "(L" + Mc264Hooks.CLS_KEYBOARD_INPUT + ";)Lnet/minecraft/world/phys/Vec2;";
-                        ClassModel kiModel = ClassFile.of().parse(patched);
-                        int hookCalls = 0;
-                        int mvWrites = 0;
-                        int hookPos = -1;
-                        int lastMvPos = -1;
-                        int retPos = -1;
-                        int pos = 0;
-                        for (java.lang.classfile.MethodModel mm : kiModel.methods()) {
-                            if ("tick".equals(mm.methodName().stringValue())
-                                && "()V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
-                                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                                        && inv.opcode() == java.lang.classfile.Opcode.INVOKESTATIC
-                                        && Mc264Hooks.CLIENT_VOICES.equals(inv.owner().asInternalName())
-                                        && "onKeyboardInputTick".equals(inv.name().stringValue())
-                                        && hookDesc.equals(inv.type().stringValue())) {
-                                        hookCalls++;
-                                        hookPos = pos;
-                                    } else if (el instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                        && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
-                                        && "moveVector".equals(fi.name().stringValue())
-                                        && "Lnet/minecraft/world/phys/Vec2;".equals(fi.type().stringValue())) {
-                                        mvWrites++;
-                                        lastMvPos = pos;
-                                    } else if (el instanceof java.lang.classfile.instruction.ReturnInstruction ri
-                                        && ri.opcode() == java.lang.classfile.Opcode.RETURN) {
-                                        retPos = pos;
-                                    }
-                                    pos++;
-                                }
-                            }
-                        }
-                        check(hookCalls == 1 && mvWrites == 2 && hookPos > 0 && lastMvPos > hookPos && retPos > lastMvPos,
-                            "patched 26.4.1 KeyboardInput.tick invokes onKeyboardInputTick and writes moveVector before return");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "KeyboardInput patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 KeyboardInput");
-                    } else if (Mc264Hooks.CLS_LEVEL_EVENT_HANDLER.equals(internal)) {
-                        check(methodInvokes(patched, "playJukeboxSong", "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)V")
-                                .contains(Mc264Hooks.CLIENT_VOICES + ".onJukeboxSongPlayed"),
-                            "patched 26.4.1 LevelEventHandler.playJukeboxSong calls onJukeboxSongPlayed");
-                        check(methodInvokes(patched, "stopJukeboxSong", "(Lnet/minecraft/core/BlockPos;)V")
-                                .contains(Mc264Hooks.CLIENT_VOICES + ".onJukeboxSongStopped"),
-                            "patched 26.4.1 LevelEventHandler.stopJukeboxSong calls onJukeboxSongStopped");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 LevelEventHandler");
-                    } else if (Mc264Hooks.CLS_MUSIC_MANAGER.equals(internal)) {
-                        ClassModel mmModel = ClassFile.of().parse(patched);
-                        check(mmModel.interfaces().stream().anyMatch(
-                                ie -> Mc264Hooks.MUSIC_MANAGER_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 MusicManager implements MusicManagerAccess");
-                        check(mmModel.methods().stream().anyMatch(mm ->
-                                "marrow$getCurrentMusic".equals(mm.methodName().stringValue())
-                                    && "()Lnet/minecraft/client/resources/sounds/SoundInstance;".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 MusicManager exposes marrow$getCurrentMusic");
-                        check(mmModel.methods().stream().anyMatch(mm ->
-                                "marrow$getNextSongDelay".equals(mm.methodName().stringValue())
-                                    && "()I".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 MusicManager exposes marrow$getNextSongDelay");
-                        check(methodInvokes(patched, "tick", "()V").contains(Mc264Hooks.CLIENT_VOICES + ".isMusicHeld"),
-                            "patched 26.4.1 MusicManager.tick checks Mc264ClientVoices.isMusicHeld");
-                        int minCalls = 0;
-                        int maxCalls = 0;
-                        int ovCalls = 0;
-                        for (java.lang.classfile.MethodModel mm : mmModel.methods()) {
-                            if (mm.code().isEmpty()) continue;
-                            for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
-                                if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                                    && inv.opcode() == java.lang.classfile.Opcode.INVOKESTATIC
-                                    && Mc264Hooks.CLIENT_VOICES.equals(inv.owner().asInternalName())) {
-                                    String n = inv.name().stringValue();
-                                    if ("musicMinDelay".equals(n)) minCalls++;
-                                    else if ("musicMaxDelay".equals(n)) maxCalls++;
-                                    else if ("overrideNextSongDelay".equals(n)) ovCalls++;
-                                }
-                            }
-                        }
-                        check(minCalls == 1 && maxCalls == 1 && ovCalls == 3,
-                            "patched 26.4.1 MusicManager hook counts: min=" + minCalls
-                                + " max=" + maxCalls + " override=" + ovCalls);
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "MusicManager patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 MusicManager");
-                    } else if (Mc264Hooks.CLS_SHADER_MANAGER.equals(internal)) {
-                        String validDesc = "(Lnet/minecraft/resources/Identifier;Ljava/util/Set;)Z";
-                        String idDesc = "Lnet/minecraft/resources/Identifier;";
-                        check(!methodReadsStaticField(raw, "isPostEffectValid", validDesc,
-                                Mc264Hooks.CLS_GAME_RENDERER, "END_OF_FRAME_POST_EFFECT", idDesc),
-                            "raw 26.4.1 ShaderManager.isPostEffectValid lacks END_OF_FRAME_POST_EFFECT guard");
-                        check(methodReadsStaticField(patched, "isPostEffectValid", validDesc,
-                                Mc264Hooks.CLS_GAME_RENDERER, "END_OF_FRAME_POST_EFFECT", idDesc),
-                            "patched 26.4.1 ShaderManager.isPostEffectValid reads END_OF_FRAME_POST_EFFECT");
-                        int eofPos = -1;
-                        int eqPos = -1;
-                        int warn1Pos = -1;
-                        int warn2Pos = -1;
-                        int pos = 0;
-                        ClassModel smModel = ClassFile.of().parse(patched);
-                        for (java.lang.classfile.MethodModel mm : smModel.methods()) {
-                            if ("isPostEffectValid".equals(mm.methodName().stringValue())
-                                && validDesc.equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
-                                    if (el instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                        && fi.opcode() == java.lang.classfile.Opcode.GETSTATIC
-                                        && Mc264Hooks.CLS_GAME_RENDERER.equals(fi.owner().asInternalName())
-                                        && "END_OF_FRAME_POST_EFFECT".equals(fi.name().stringValue())) {
-                                        eofPos = pos;
-                                    } else if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        String owner = inv.owner().asInternalName();
-                                        String nm = inv.name().stringValue();
-                                        String tp = inv.type().stringValue();
-                                        if ("net/minecraft/resources/Identifier".equals(owner)
-                                            && "equals".equals(nm)
-                                            && "(Ljava/lang/Object;)Z".equals(tp)) {
-                                            eqPos = pos;
-                                        } else if ("org/slf4j/Logger".equals(owner) && "warn".equals(nm)) {
-                                            if ("(Ljava/lang/String;Ljava/lang/Object;)V".equals(tp)) {
-                                                warn1Pos = pos;
-                                            } else if ("(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V".equals(tp)) {
-                                                warn2Pos = pos;
-                                            }
-                                        }
-                                    }
-                                    pos++;
-                                }
-                            }
-                        }
-                        check(eofPos >= 0 && eqPos > eofPos && warn1Pos > eqPos && warn2Pos > warn1Pos,
-                            "patched 26.4.1 ShaderManager.isPostEffectValid checks END_OF_FRAME_POST_EFFECT before "
-                                + "missing-effect warn and keeps both warns (eof=" + eofPos + ", eq=" + eqPos
-                                + ", warn1=" + warn1Pos + ", warn2=" + warn2Pos + ")");
-                        JarEntry grEntry = jar.getJarEntry(Mc264Hooks.CLS_GAME_RENDERER + ".class");
-                        check(grEntry != null, "26.4.1 JAR contains GameRenderer for END_OF_FRAME_POST_EFFECT check");
-                        try (InputStream grIn = jar.getInputStream(grEntry)) {
-                            ClassModel grModel = ClassFile.of().parse(grIn.readAllBytes());
-                            boolean hasEofField = false;
-                            for (FieldModel fm : grModel.fields()) {
-                                if ("END_OF_FRAME_POST_EFFECT".equals(fm.fieldName().stringValue())
-                                    && idDesc.equals(fm.fieldType().stringValue())
-                                    && fm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
-                                    && fm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
-                                    hasEofField = true;
-                                }
-                            }
-                            check(hasEofField, "26.4.1 GameRenderer exposes public static Identifier END_OF_FRAME_POST_EFFECT");
-                        }
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "ShaderManager patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ShaderManager");
-                        byte[] chained = Mc264TerrainHooks.patchClass(internal, patched, false, resolver);
-                        List<VerifyError> smChainErrs = chained == null ? List.of()
-                            : ClassFileHooker.verify(chained, resolver).stream()
-                                .filter(ve -> !baseline.contains(String.valueOf(ve.getMessage())
-                                    .replaceAll(" @\\d+", " @*")
-                                    .replaceAll("exception handler \\d+", "exception handler *")))
-                                .toList();
-                        check(chained != null && smChainErrs.isEmpty(),
-                            "ShaderManager chains cleanly with Mc264TerrainHooks: " + smChainErrs);
-                        check(methodReadsStaticField(chained, "isPostEffectValid", validDesc,
-                                Mc264Hooks.CLS_GAME_RENDERER, "END_OF_FRAME_POST_EFFECT", idDesc),
-                            "chained ShaderManager retains END_OF_FRAME_POST_EFFECT guard");
-                        check(methodInvokes(chained, "loadConfigs",
-                                "(Lnet/minecraft/server/packs/resources/ResourceManager;)"
-                                    + "Lnet/minecraft/client/renderer/ShaderManager$Configs;")
-                                .contains(Mc264TerrainHooks.SHADER_HOOKS + ".beginReload"),
-                            "chained ShaderManager retains TerrainShaderHooks.beginReload");
-                        byte[] strippedSm = stripMethod(raw, "isPostEffectValid", validDesc, resolver);
-                        boolean smThrew = false;
-                        try {
-                            Mc264Hooks.patchClass(internal, strippedSm, false, resolver);
-                        } catch (IllegalStateException expected) {
-                            smThrew = true;
-                        }
-                        check(smThrew, "ShaderManager missing isPostEffectValid fails closed");
-                    } else if (Mc264Hooks.CLS_MODEL_BLOCK_RENDERER.equals(internal)) {
-                        String tessDesc = "(Lnet/minecraft/client/renderer/block/BlockQuadOutput;FFF"
-                            + "Lnet/minecraft/client/renderer/block/BlockAndTintGetter;"
-                            + "Lnet/minecraft/core/BlockPos;"
-                            + "Lnet/minecraft/world/level/block/state/BlockState;"
-                            + "Lnet/minecraft/client/renderer/block/dispatch/BlockStateModel;J)V";
-                        var mbrInv = methodInvokes(patched, "tesselateBlock", tessDesc);
-                        check(mbrInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".beginBlock"),
-                            "patched 26.4.1 ModelBlockRenderer.tesselateBlock calls beginBlock: " + mbrInv);
-                        check(mbrInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".endBlock"),
-                            "patched 26.4.1 ModelBlockRenderer.tesselateBlock calls endBlock: " + mbrInv);
-                        int rawCatches = countExceptionCatches(raw, "tesselateBlock", tessDesc);
-                        int patchedCatches = countExceptionCatches(patched, "tesselateBlock", tessDesc);
-                        check(patchedCatches == rawCatches + 1,
-                            "patched 26.4.1 ModelBlockRenderer.tesselateBlock appends outer catch-all ("
-                                + rawCatches + " -> " + patchedCatches + ")");
-                        check(lastExceptionCatchIsCatchAll(patched, "tesselateBlock", tessDesc),
-                            "patched 26.4.1 ModelBlockRenderer.tesselateBlock last exception handler is catch-all");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "ModelBlockRenderer material patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ModelBlockRenderer");
-                        byte[] strippedMbr = stripMethod(raw, "tesselateBlock", tessDesc, resolver);
-                        boolean mbrThrew = false;
-                        try {
-                            Mc264Hooks.patchClass(internal, strippedMbr, false, resolver);
-                        } catch (IllegalStateException expected) {
-                            mbrThrew = true;
-                        }
-                        check(mbrThrew, "ModelBlockRenderer missing tesselateBlock fails closed");
-                    } else if (Mc264Hooks.CLS_SECTION_BUFFER_BUILDER.equals(internal)) {
-                        String pubAddQuadDesc = "(FFFLnet/minecraft/client/resources/model/geometry/BakedQuad;"
-                            + "Lcom/mojang/blaze3d/vertex/QuadInstance;)V";
-                        String addQuadDesc = "(Lnet/minecraft/client/resources/model/geometry/BakedQuad;FFFIIJ)V";
-                        String addFluidDesc = "(FFFLnet/minecraft/client/resources/model/geometry/BakedQuad;III)V";
-                        var paqInv = methodInvokes(patched, "addQuad", pubAddQuadDesc);
-                        check(paqInv.contains(Mc264Hooks.TERRAIN_SUBDIV + ".tryAddSubdivided"),
-                            "patched 26.4.1 SectionBufferBuilder public addQuad calls tryAddSubdivided: " + paqInv);
-                        var aqInv = methodInvokes(patched, "addQuad", addQuadDesc);
-                        check(aqInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".stampFace"),
-                            "patched 26.4.1 SectionBufferBuilder.addQuad calls stampFace: " + aqInv);
-                        check(aqInv.contains(Mc264Hooks.TERRAIN_SUBDIV + ".stampAux"),
-                            "patched 26.4.1 SectionBufferBuilder.addQuad calls stampAux: " + aqInv);
-                        var afInv = methodInvokes(patched, "addFluidQuad", addFluidDesc);
-                        check(afInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".beginRigid")
-                                && afInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".endBlock"),
-                            "patched 26.4.1 SectionBufferBuilder.addFluidQuad scopes beginRigid/endBlock: " + afInv);
-                        check(lastExceptionCatchIsCatchAll(patched, "addFluidQuad", addFluidDesc),
-                            "patched 26.4.1 SectionBufferBuilder.addFluidQuad has catch-all cleanup");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "SectionBufferBuilder material patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SectionBufferBuilder");
-                        byte[] chained = Mc264TerrainHooks.patchClass(internal, patched, false, resolver);
-                        Set<String> sbbBaseline = new java.util.HashSet<>();
-                        for (VerifyError ve : ClassFileHooker.verify(raw, resolver)) {
-                            sbbBaseline.add(String.valueOf(ve.getMessage()).replaceAll(" @\\d+", " @*"));
-                        }
-                        List<VerifyError> sbbChainErrs = chained == null ? List.of()
-                            : ClassFileHooker.verify(chained, resolver).stream()
-                                .filter(ve -> !sbbBaseline.contains(String.valueOf(ve.getMessage()).replaceAll(" @\\d+", " @*")))
-                                .toList();
-                        check(chained != null && sbbChainErrs.isEmpty(),
-                            "SectionBufferBuilder chains cleanly with Mc264TerrainHooks: " + sbbChainErrs);
-                        check(methodInvokes(chained, "addQuad", addQuadDesc)
-                                .contains(Mc264Hooks.TERRAIN_MATERIAL + ".stampFace")
-                                && methodInvokes(chained, "addQuad", addQuadDesc)
-                                .contains(Mc264Hooks.TERRAIN_SUBDIV + ".stampAux")
-                                && methodInvokes(chained, "addQuad", pubAddQuadDesc)
-                                .contains(Mc264Hooks.TERRAIN_SUBDIV + ".tryAddSubdivided"),
-                            "chained SectionBufferBuilder retains stampFace, stampAux, and tryAddSubdivided");
-                        for (String[] missing : new String[][] {
-                            { "addQuad", pubAddQuadDesc },
-                            { "addQuad", addQuadDesc },
-                            { "addFluidQuad", addFluidDesc }
-                        }) {
-                            byte[] stripped = stripMethod(raw, missing[0], missing[1], resolver);
-                            boolean threw = false;
-                            try {
-                                Mc264Hooks.patchClass(internal, stripped, false, resolver);
-                            } catch (IllegalStateException expected) {
-                                threw = true;
-                            }
-                            check(threw, "SectionBufferBuilder missing " + missing[0] + " fails closed");
-                        }
-                    } else if (Mc264Hooks.CLS_ITEM_MODELS.equals(internal)) {
-                        var imInv = methodInvokes(patched, "bootstrap",
-                            "(Lnet/minecraft/core/WritableRegistry;)V");
-                        check(imInv.contains(Mc264Hooks.MIMIC_MODELS + ".onItemModelsBootstrap"),
-                            "patched 26.4.1 ItemModels.bootstrap calls onItemModelsBootstrap: " + imInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ItemModels");
-                    } else if (Mc264Hooks.CLS_SPECIAL_MODEL_RENDERERS.equals(internal)) {
-                        var smrInv = methodInvokes(patched, "bootstrap",
-                            "(Lnet/minecraft/core/WritableRegistry;)V");
-                        check(smrInv.contains(Mc264Hooks.ENTITY_ITEM_RENDERER + ".onSpecialModelRenderersBootstrap"),
-                            "patched 26.4.1 SpecialModelRenderers.bootstrap calls onSpecialModelRenderersBootstrap: " + smrInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SpecialModelRenderers");
-                    } else if (Mc264Hooks.CLS_SPECIAL_MODEL_WRAPPER_UNBAKED.equals(internal)) {
-                        var smwInv = methodInvokes(patched, "resolveDependencies",
-                            "(Lnet/minecraft/client/resources/model/ResolvableModel$Resolver;)V");
-                        check(smwInv.contains(Mc264Hooks.PATTERNED_RENDERER + ".onSpecialModelResolveDependencies"),
-                            "patched 26.4.1 SpecialModelWrapper$Unbaked.resolveDependencies calls onSpecialModelResolveDependencies: " + smwInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SpecialModelWrapper$Unbaked");
-                    } else if (Mc264Hooks.CLS_CONDITIONAL_ITEM_MODEL_PROPERTIES.equals(internal)) {
-                        var cimpInv = methodInvokes(patched, "bootstrap",
-                            "(Lnet/minecraft/core/WritableRegistry;)V");
-                        check(cimpInv.contains(Mc264Hooks.COMPONENT_NBT_PROPERTY + ".onConditionalItemModelPropertiesBootstrap"),
-                            "patched 26.4.1 ConditionalItemModelProperties.bootstrap calls onConditionalItemModelPropertiesBootstrap: " + cimpInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ConditionalItemModelProperties");
-                    } else if (Mc264Hooks.CLS_SERVER_COMMON_NET.equals(internal)) {
-                        check(methodInvokes(patched, "<init>",
-                                "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/network/Connection;Lnet/minecraft/server/network/CommonListenerCookie;)V")
-                                .contains(Mc264Hooks.ADAPTER + ".onServerListenerInit"),
-                            "patched 26.4.1 ServerCommonPacketListenerImpl.<init> calls onServerListenerInit");
-                        check(methodInvokes(patched, "handlePong",
-                                "(Lnet/minecraft/network/protocol/common/ServerboundPongPacket;)V")
-                                .contains(Mc264Hooks.ADAPTER + ".onServerPong"),
-                            "patched 26.4.1 ServerCommonPacketListenerImpl.handlePong calls onServerPong");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null
-                                && methodInvokes(srvPatched, "<init>",
-                                    "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/network/Connection;Lnet/minecraft/server/network/CommonListenerCookie;)V")
-                                    .contains(Mc264Hooks.ADAPTER + ".onServerListenerInit")
-                                && methodInvokes(srvPatched, "handlePong",
-                                    "(Lnet/minecraft/network/protocol/common/ServerboundPongPacket;)V")
-                                    .contains(Mc264Hooks.ADAPTER + ".onServerPong"),
-                            "dedicated server patches 26.4.1 ServerCommonPacketListenerImpl.<init> and handlePong");
-                    } else if (Mc264Hooks.CLS_SERVER_CONFIG_NET.equals(internal)) {
-                        java.util.List<String> startOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("startConfiguration".equals(mm.methodName().stringValue())
-                                && "()V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        startOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int hookIdx = startOrder.indexOf(Mc264Hooks.ADAPTER + ".onServerStartConfiguration");
-                        int syncIdx = startOrder.indexOf(
-                            "net/minecraft/server/network/config/SynchronizeRegistriesTask.<init>");
-                        check(hookIdx >= 0 && syncIdx >= 0 && hookIdx < syncIdx,
-                            "patched 26.4.1 startConfiguration invokes onServerStartConfiguration before SynchronizeRegistriesTask: "
-                                + startOrder);
-                        check(methodInvokes(patched, "onDisconnect",
-                                "(Lnet/minecraft/network/DisconnectionDetails;)V")
-                                .contains(Mc264Hooks.ADAPTER + ".onServerConfigDisconnect"),
-                            "patched 26.4.1 ServerConfigurationPacketListenerImpl.onDisconnect calls onServerConfigDisconnect");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && methodInvokes(srvPatched, "startConfiguration", "()V")
-                                .contains(Mc264Hooks.ADAPTER + ".onServerStartConfiguration"),
-                            "dedicated server patches 26.4.1 ServerConfigurationPacketListenerImpl");
-                    } else if (Mc264Hooks.CLS_CLIENT_COMMON_NET.equals(internal)) {
-                        check(methodInvokes(patched, "<init>",
-                                "(Lnet/minecraft/client/Minecraft;Lnet/minecraft/network/Connection;Lnet/minecraft/client/multiplayer/CommonListenerCookie;)V")
-                                .contains(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientListenerInit"),
-                            "patched 26.4.1 ClientCommonPacketListenerImpl.<init> calls onClientListenerInit");
-                        check(methodInvokes(patched, "onDisconnect",
-                                "(Lnet/minecraft/network/DisconnectionDetails;)V")
-                                .contains(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientListenerDisconnect"),
-                            "patched 26.4.1 ClientCommonPacketListenerImpl.onDisconnect calls onClientListenerDisconnect");
-                        java.util.List<String> xferOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("handleTransfer".equals(mm.methodName().stringValue())
-                                && "(Lnet/minecraft/network/protocol/common/ClientboundTransferPacket;)V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        xferOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int firstHook = xferOrder.indexOf(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientTransferConnecting");
-                        int lastHook = xferOrder.lastIndexOf(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientTransferConnecting");
-                        int startConn = xferOrder.indexOf("net/minecraft/client/gui/screens/ConnectScreen.startConnecting");
-                        check(firstHook >= 0 && startConn > firstHook && lastHook > startConn,
-                            "patched 26.4.1 handleTransfer brackets ConnectScreen.startConnecting: " + xferOrder);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ClientCommonPacketListenerImpl");
-                    } else if (Mc264Hooks.CLS_CLIENT_CONFIG_NET.equals(internal)) {
-                        check(methodInvokes(patched, "handleSelectKnownPacks",
-                                "(Lnet/minecraft/network/protocol/configuration/ClientboundSelectKnownPacks;)V")
-                                .contains(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientConfigSelectKnownPacks"),
-                            "patched 26.4.1 ClientConfigurationPacketListenerImpl.handleSelectKnownPacks calls onClientConfigSelectKnownPacks");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ClientConfigurationPacketListenerImpl");
-                    } else if (Mc264Hooks.CLS_MINECRAFT.equals(internal)) {
-                        check(methodInvokes(patched, "onResourceLoadFinished",
-                                "(Lnet/minecraft/client/GameLoadCookie;)V")
-                                .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onResourceLoadFinished"),
-                            "patched 26.4.1 Minecraft.onResourceLoadFinished calls onResourceLoadFinished");
-                        check(ClassFile.of().parse(patched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.LOCAL_SKIN_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 Minecraft implements LocalSkinAccess");
-                        Set<String> skinInv = methodInvokes(patched, "marrow$createOwnSkinLookup",
-                            "(Ljava/lang/Object;)Ljava/util/function/Supplier;");
-                        check(skinInv.contains("com/mojang/authlib/services/ProfileResult.profile")
-                                && skinInv.contains("com/mojang/authlib/GameProfile.id")
-                                && skinInv.contains(Mc264Hooks.CLS_MINECRAFT + ".isLocalPlayer")
-                                && skinInv.contains("net/minecraft/client/resources/SkinManager.createLookup"),
-                            "patched 26.4.1 Minecraft.marrow$createOwnSkinLookup guards local player and calls createLookup: " + skinInv);
-                        check(Mc264Hooks.patchLocalSkinAccess(patched, resolver) == null,
-                            "Minecraft LocalSkinAccess patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 Minecraft");
-                    } else if (Mc264Hooks.CLS_CLIENT_LEVEL.equals(internal)) {
-                        Set<String> clTickInv = methodInvokes(patched, "tick", "(Ljava/util/function/BooleanSupplier;)V");
-                        check(clTickInv.contains(Mc264Hooks.CLIENT_PARTICLES + ".tickExplosionTracker")
-                            && !clTickInv.contains("net/minecraft/client/multiplayer/ClientExplosionTracker.tick"),
-                            "patched 26.4.1 ClientLevel.tick redirects ClientExplosionTracker.tick: " + clTickInv);
-                        Set<String> twInv = methodInvokes(patched, "tickWeatherEffects", "()V");
-                        check(twInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
-                            && !twInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),
-                            "patched 26.4.1 ClientLevel.tickWeatherEffects redirects getRainLevel -> onRenderRainLevel: " + twInv);
-                        check(methodInvokes(patched, "getBlockStatePredictionHandler",
-                                "()Lnet/minecraft/client/multiplayer/prediction/BlockStatePredictionHandler;")
-                                .contains(Mc264Hooks.ADAPTER + ".onClientPredictionHandler"),
-                            "patched 26.4.1 ClientLevel.getBlockStatePredictionHandler calls onClientPredictionHandler");
-                        check(methodInvokes(patched, "removeEntity",
-                                "(ILnet/minecraft/world/entity/Entity$RemovalReason;)V")
-                                .contains(Mc264Hooks.HELD_ITEM_TINT + ".onEntityRemoved"),
-                            "patched 26.4.1 ClientLevel.removeEntity calls Mc264HeldItemTint.onEntityRemoved");
-                        java.util.List<String> ackOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("handleBlockChangedAck".equals(mm.methodName().stringValue())
-                                && "(I)V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        ackOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int endIdx = ackOrder.indexOf(
-                            "net/minecraft/client/multiplayer/prediction/BlockStatePredictionHandler.endPredictionsUpTo");
-                        int hookIdx = ackOrder.indexOf(Mc264Hooks.ADAPTER + ".onClientBlockChangedAck");
-                        check(endIdx >= 0 && hookIdx > endIdx,
-                            "patched 26.4.1 ClientLevel.handleBlockChangedAck calls onClientBlockChangedAck after endPredictionsUpTo: "
-                                + ackOrder);
-                        boolean sawDoAddParticleFlags = false;
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("doAddParticle".equals(mm.methodName().stringValue())
-                                && "(Lnet/minecraft/core/particles/ParticleOptions;ZZDDDDDD)V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                                        && Mc264Hooks.CLIENT_PARTICLES.equals(inv.owner().asInternalName())
-                                        && "onDoAddParticle".equals(inv.name().stringValue())
-                                        && "(Lnet/minecraft/core/particles/ParticleOptions;ZZDDDDDD)Z".equals(inv.type().stringValue())) {
-                                        sawDoAddParticleFlags = true;
-                                    }
-                                }
-                            }
-                        }
-                        check(sawDoAddParticleFlags,
-                            "patched 26.4.1 ClientLevel.doAddParticle forwards overrideLimiter and alwaysShow to onDoAddParticle");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ClientLevel");
-                    } else if (Mc264Hooks.CLS_CLIENT_CHUNK_CACHE.equals(internal)) {
-                        java.util.List<String> bioOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
-                            if ("replaceBiomes".equals(mm.methodName().stringValue())
-                                && "(IILnet/minecraft/network/FriendlyByteBuf;)V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        bioOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int lcIdx = bioOrder.indexOf("net/minecraft/world/level/chunk/LevelChunk.replaceBiomes");
-                        int hookIdx = bioOrder.lastIndexOf(Mc264Hooks.ADAPTER + ".onClientBiomesReplaced");
-                        check(lcIdx >= 0 && hookIdx > lcIdx,
-                            "patched 26.4.1 ClientChunkCache.replaceBiomes calls onClientBiomesReplaced after LevelChunk.replaceBiomes: "
-                                + bioOrder);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ClientChunkCache");
-                    } else if (Mc264Hooks.CLS_OPTIONS.equals(internal)) {
-                        Set<String> optInitInv = methodInvokes(patched, "<init>",
-                            "(Lnet/minecraft/client/Minecraft;Ljava/io/File;)V");
-                        check(!optInitInv.contains(Mc264Hooks.ADAPTER + ".appendModKeyMappings"),
-                            "patched 26.4.1 Options.<init> does not call appendModKeyMappings");
-                        check(optInitInv.contains(Mc264Hooks.CLS_OPTIONS + ".load"),
-                            "patched 26.4.1 Options.<init> calls Options.load");
-                        ClassModel optModel = ClassFile.of().parse(patched);
-                        boolean hasOptIface = optModel.interfaces().stream()
-                            .anyMatch(ie -> Mc264Hooks.OPTIONS_ACCESS.equals(ie.asInternalName()));
-                        check(hasOptIface, "patched 26.4.1 Options implements OptionsAccess");
-                        boolean kmNonFinal = optModel.fields().stream()
-                            .filter(fm -> "keyMappings".equals(fm.fieldName().stringValue()))
-                            .anyMatch(fm -> (fm.flags().flagsMask() & ClassFile.ACC_FINAL) == 0);
-                        check(kmNonFinal, "patched 26.4.1 Options.keyMappings clears ACC_FINAL");
-                        java.util.List<String> loadOrder = new java.util.ArrayList<>();
-                        for (java.lang.classfile.MethodModel mm : optModel.methods()) {
-                            if ("load".equals(mm.methodName().stringValue())
-                                && "()V".equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                        loadOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                    }
-                                }
-                            }
-                        }
-                        int headIdx = loadOrder.indexOf(Mc264Hooks.KEYBINDS + ".onOptionsLoadHead");
-                        int existsIdx = loadOrder.indexOf("java/io/File.exists");
-                        check(headIdx >= 0 && existsIdx > headIdx,
-                            "patched 26.4.1 Options.load calls onOptionsLoadHead before File.exists: " + loadOrder);
-                        check(loadOrder.contains(Mc264Hooks.KEYBINDS + ".onOptionsLoadTail"),
-                            "patched 26.4.1 Options.load calls onOptionsLoadTail");
-                        Set<String> loadRpInv = methodInvokes(patched, "loadSelectedResourcePacks",
-                            "(Lnet/minecraft/server/packs/repository/PackRepository;)V");
-                        check(loadRpInv.contains(Mc264Hooks.ADAPTER + ".onBeforeLoadSelectedResourcePacks"),
-                            "patched 26.4.1 Options.loadSelectedResourcePacks calls onBeforeLoadSelectedResourcePacks");
-                        try (java.io.InputStream kbIn = Mc264HooksTest.class.getClassLoader()
-                                .getResourceAsStream(Mc264Hooks.KEYBINDS + ".class")) {
-                            if (kbIn != null) {
-                                ClassModel kbModel = ClassFile.of().parse(kbIn.readAllBytes());
-                                Set<String> regInv = new java.util.HashSet<>();
-                                for (java.lang.classfile.MethodModel mm : kbModel.methods()) {
-                                    if ("registerIntoOptionsLocked".equals(mm.methodName().stringValue())
-                                        && mm.code().isPresent()) {
-                                        for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                                                regInv.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
-                                            }
-                                        }
-                                    }
-                                }
-                                check(regInv.contains(Mc264Hooks.KEYBINDS + "$MarrowKeyMapping.<init>"),
-                                    "Mc264Keybinds constructs MarrowKeyMapping: " + regInv);
-                                check(!regInv.contains(Mc264Hooks.CLS_KEY_MAPPING + ".<init>"),
-                                    "Mc264Keybinds never constructs plain KeyMapping: " + regInv);
-                                check(!regInv.contains("net/minecraft/resources/Identifier.tryParse"),
-                                    "Mc264Keybinds does not gate keybind IDs on Identifier.tryParse: " + regInv);
-                            }
-                        }
-                        try (java.io.InputStream adIn = Mc264HooksTest.class.getClassLoader()
-                                .getResourceAsStream(Mc264Hooks.ADAPTER + ".class")) {
-                            if (adIn != null) {
-                                ClassModel adModel = ClassFile.of().parse(adIn.readAllBytes());
-                                check(adModel.methods().stream()
-                                        .noneMatch(mm -> "appendModKeyMappings".equals(mm.methodName().stringValue())),
-                                    "Mc264Adapter removes appendModKeyMappings");
-                            }
-                        }
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 Options");
-                    } else if (Mc264Hooks.CLS_KEY_MAPPING.equals(internal)) {
-                        Set<String> initInv = methodInvokes(patched, "<init>",
-                            "(Ljava/lang/String;Lcom/mojang/blaze3d/platform/InputConstants$Type;ILnet/minecraft/client/KeyMapping$Category;I)V");
-                        check(initInv.contains(Mc264Hooks.KEYBINDS + ".onKeyMappingCreated"),
-                            "patched 26.4.1 KeyMapping.<init> calls onKeyMappingCreated");
-                        Set<String> setInv = methodInvokes(patched, "setKey",
-                            "(Lcom/mojang/blaze3d/platform/InputConstants$Key;)V");
-                        check(setInv.contains(Mc264Hooks.KEYBINDS + ".onKeyMappingSetKey"),
-                            "patched 26.4.1 KeyMapping.setKey calls onKeyMappingSetKey");
-                    } else if (Mc264Hooks.CLS_KEY_MAPPING_CATEGORY.equals(internal)) {
-                        Set<String> clInv = methodInvokes(patched, "<clinit>", "()V");
-                        check(clInv.contains(Mc264Hooks.KEYBINDS + ".onCategoryClinit"),
-                            "patched 26.4.1 KeyMapping$Category.<clinit> calls onCategoryClinit");
-                    } else if (Mc264Hooks.CLS_INPUT_CONSTANTS_KEY.equals(internal)) {
-                        Set<String> clInv = methodInvokes(patched, "<clinit>", "()V");
-                        check(clInv.contains(Mc264Hooks.KEYBINDS + ".onInputKeyClinit"),
-                            "patched 26.4.1 InputConstants$Key.<clinit> calls onInputKeyClinit");
-                    } else if (Mc264Hooks.CLS_ABSTRACT_CONTAINER_SCREEN.equals(internal)) {
-                        ClassModel acsModel = ClassFile.of().parse(patched);
-                        boolean hasAcsIface = acsModel.interfaces().stream()
-                            .anyMatch(ie -> Mc264Hooks.CONTAINER_SCREEN_ACCESS.equals(ie.asInternalName()));
-                        check(hasAcsIface, "patched 26.4.1 AbstractContainerScreen implements ContainerScreenAccess");
-                        for (String mName : List.of(
-                            "marrow$leftPos", "marrow$topPos", "marrow$imageWidth", "marrow$imageHeight",
-                            "marrow$slotGroups", "marrow$hoveredSlot", "marrow$focusedSlot",
-                            "marrow$isQuickCrafting", "marrow$quickCraftingButton", "marrow$quickCraftSlots",
-                            "marrow$setQuickCrafting", "marrow$setSkipNextRelease", "marrow$slotClicked", "marrow$playerInventoryTitle"
-                        )) {
-                            boolean hasM = acsModel.methods().stream()
-                                .anyMatch(mm -> mName.equals(mm.methodName().stringValue()));
-                            check(hasM, "patched 26.4.1 AbstractContainerScreen defines " + mName);
-                        }
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "AbstractContainerScreen ContainerScreenAccess patch is idempotent");
-                        check(methodInvokes(patched, "removed", "()V")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenRemoved"),
-                            "patched 26.4.1 AbstractContainerScreen.removed calls Mc264TooltipBridge.onScreenRemoved");
-                        check(methodInvokes(patched, "extractContents", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".onContainerContentsTail"),
-                            "patched 26.4.1 AbstractContainerScreen.extractContents calls Mc264HudPhases.onContainerContentsTail");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 AbstractContainerScreen");
-                    } else if (Mc264Hooks.CLS_CREATIVE_SLOT_WRAPPER.equals(internal)) {
-                        ClassModel sw = ClassFile.of().parse(patched);
-                        check(sw.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.SLOT_WRAPPER_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 SlotWrapper implements SlotWrapperAccess");
-                        check(sw.methods().stream().anyMatch(mm -> "marrow$targetSlot".equals(mm.methodName().stringValue())),
-                            "patched 26.4.1 SlotWrapper defines marrow$targetSlot");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "SlotWrapper patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SlotWrapper");
-                    } else if (Mc264Hooks.CLS_LIVING_ENTITY_RENDER_STATE.equals(internal)) {
-                        ClassModel lers = ClassFile.of().parse(patched);
-                        check(lers.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.ENTITY_RENDER_STATE_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 LivingEntityRenderState implements EntityRenderStateAccess");
-                        check(lers.fields().stream()
-                                .anyMatch(fm -> "marrow$entityId".equals(fm.fieldName().stringValue())
-                                    && "I".equals(fm.fieldType().stringValue())),
-                            "patched 26.4.1 LivingEntityRenderState defines synthetic int marrow$entityId");
-                        check(lers.methods().stream()
-                                .anyMatch(mm -> "marrow$entityId".equals(mm.methodName().stringValue())
-                                    && "()I".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 LivingEntityRenderState defines marrow$entityId()I");
-                        check(lers.methods().stream()
-                                .anyMatch(mm -> "marrow$setEntityId".equals(mm.methodName().stringValue())
-                                    && "(I)V".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 LivingEntityRenderState defines marrow$setEntityId(I)V");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "LivingEntityRenderState EntityRenderStateAccess patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 LivingEntityRenderState");
-                    } else if (Mc264Hooks.CLS_CLIENT_TEXT_TOOLTIP.equals(internal)) {
-                        check(ClassFile.of().parse(patched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.CLIENT_TEXT_TOOLTIP_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 ClientTextTooltip implements ClientTextTooltipAccess");
-                    } else if (Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_STATE.equals(internal)) {
-                        ClassModel bers = ClassFile.of().parse(patched);
-                        check(bers.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.BLOCK_ENTITY_RENDER_STATE_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 BlockEntityRenderState implements BlockEntityRenderStateAccess");
-                        check(bers.methods().stream()
-                                .anyMatch(mm -> "marrow$getBlockState".equals(mm.methodName().stringValue())
-                                    && "()Lnet/minecraft/world/level/block/state/BlockState;".equals(mm.methodType().stringValue())),
-                            "patched 26.4.1 BlockEntityRenderState defines marrow$getBlockState");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "BlockEntityRenderState accessor patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 BlockEntityRenderState");
-                    } else if (Mc264Hooks.CLS_CHEST_RENDERER.equals(internal)) {
-                        Set<String> subInv = methodInvokes(
-                            patched,
-                            "submit",
-                            "(Lnet/minecraft/client/renderer/blockentity/state/ChestRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
-                        check(subInv.contains(Mc264Hooks.CHESTS_CLIENT + ".chooseChestSprite"),
-                            "patched 26.4.1 ChestRenderer.submit calls Mc264ChestsClient.chooseChestSprite: " + subInv);
-                        check(!subInv.contains("net/minecraft/client/renderer/Sheets.chooseSprite"),
-                            "patched 26.4.1 ChestRenderer.submit redirects Sheets.chooseSprite");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ChestRenderer");
-                    } else if (Mc264Hooks.CLS_SHULKER_BOX_RENDERER.equals(internal)) {
-                        Set<String> subInv = methodInvokes(
-                            patched,
-                            "submit",
-                            "(Lnet/minecraft/client/renderer/blockentity/state/ShulkerBoxRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
-                        check(subInv.contains(Mc264Hooks.CHESTS_CLIENT + ".submitCustomShulkerBox"),
-                            "patched 26.4.1 ShulkerBoxRenderer.submit calls Mc264ChestsClient.submitCustomShulkerBox: " + subInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ShulkerBoxRenderer");
-                    } else if (Mc264Hooks.CLS_BLOCK_ENTITY_RENDERERS.equals(internal)) {
-                        Set<String> bsInv = methodInvokes(
-                            patched, "bootstrap", "(Lnet/minecraft/core/WritableRegistry;)V");
-                        check(bsInv.contains(Mc264Hooks.CHESTS_CLIENT + ".onRegisterBlockEntityRenderers"),
-                            "patched 26.4.1 BlockEntityRenderers.bootstrap calls onRegisterBlockEntityRenderers: " + bsInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 BlockEntityRenderers");
-                    } else if (Mc264Hooks.CLS_MENU_SCREENS.equals(internal)) {
-                        Set<String> crInv = methodInvokes(
-                            patched, "create",
-                            "(Lnet/minecraft/world/inventory/MenuType;Lnet/minecraft/client/Minecraft;ILnet/minecraft/network/chat/Component;)V");
-                        check(crInv.contains(Mc264Hooks.LARGE_CONTAINER_SCREEN + ".tryOpen"),
-                            "patched 26.4.1 MenuScreens.create calls MarrowLargeContainerScreen.tryOpen: " + crInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 MenuScreens");
-                    } else if (Mc264Hooks.CLS_ENTITY_RENDERER.equals(internal)) {
-                        Set<String> extInv = methodInvokes(
-                            patched,
-                            "extractRenderState",
-                            "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;F)V");
-                        check(extInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleForRender"),
-                            "patched 26.4.1 EntityRenderer.extractRenderState calls isEntityInvisibleForRender: " + extInv);
-                        check(!extInv.contains("net/minecraft/world/entity/Entity.isInvisible"),
-                            "patched 26.4.1 EntityRenderer.extractRenderState redirects Entity.isInvisible: " + extInv);
-                        Set<String> ntInv = methodInvokes(
-                            patched,
-                            "extractNameTags",
-                            "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;FDD)V");
-                        check(ntInv.contains(Mc264Hooks.ENTITY_GLOW + ".onAfterExtractNameTags"),
-                            "patched 26.4.1 EntityRenderer.extractNameTags calls onAfterExtractNameTags: " + ntInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 EntityRenderer");
-                    } else if (Mc264Hooks.CLS_LIVING_ENTITY_RENDERER.equals(internal)) {
-                        Set<String> ssnCamInv = methodInvokes(
-                            patched,
-                            "shouldShowName",
-                            "(Lnet/minecraft/world/entity/LivingEntity;D)Z");
-                        check(ssnCamInv.contains(Mc264Hooks.ENTITY_GLOW + ".filterCameraEntityForNameTag")
-                                && !ssnCamInv.contains("net/minecraft/client/Minecraft.getCameraEntity"),
-                            "i1714: patched 26.4.1 LivingEntityRenderer.shouldShowName redirects getCameraEntity: " + ssnCamInv);
-                        Set<String> extInv = methodInvokes(
-                            patched,
-                            "extractRenderState",
-                            "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V");
-                        check(extInv.contains(Mc264Hooks.ENTITY_POSE + ".onExtractRenderState"),
-                            "patched 26.4.1 LivingEntityRenderer.extractRenderState calls onExtractRenderState: " + extInv);
-                        check(extInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleToForRender"),
-                            "patched 26.4.1 LivingEntityRenderer.extractRenderState calls isEntityInvisibleToForRender: " + extInv);
-                        check(!extInv.contains("net/minecraft/world/entity/LivingEntity.isInvisibleTo"),
-                            "patched 26.4.1 LivingEntityRenderer.extractRenderState redirects LivingEntity.isInvisibleTo: " + extInv);
-                        Set<String> nameInv = methodInvokes(
-                            patched,
-                            "shouldShowName",
-                            "(Lnet/minecraft/world/entity/LivingEntity;D)Z");
-                        check(nameInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleToForRender"),
-                            "patched 26.4.1 LivingEntityRenderer.shouldShowName calls isEntityInvisibleToForRender: " + nameInv);
-                        check(!nameInv.contains("net/minecraft/world/entity/LivingEntity.isInvisibleTo"),
-                            "patched 26.4.1 LivingEntityRenderer.shouldShowName redirects LivingEntity.isInvisibleTo: " + nameInv);
-                        Set<String> subInv = methodInvokes(
-                            patched,
-                            "submit",
-                            "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
-                        check(subInv.contains(Mc264Hooks.ENTITY_POSE + ".onAfterSetupAnim"),
-                            "patched 26.4.1 LivingEntityRenderer.submit calls onAfterSetupAnim: " + subInv);
-                        check(subInv.contains("net/minecraft/client/model/EntityModel.setupAnim"),
-                            "patched 26.4.1 LivingEntityRenderer.submit preserves EntityModel.setupAnim");
-                        check(subInv.contains(Mc264Hooks.ENTITY_TEXTURES + ".onAfterSubmitBody"),
-                            "patched 26.4.1 LivingEntityRenderer.submit calls onAfterSubmitBody: " + subInv);
-                        Set<String> rtInv = methodInvokes(
-                            patched,
-                            "getRenderType",
-                            "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;ZZZ)Lnet/minecraft/client/renderer/rendertype/RenderType;");
-                        check(rtInv.contains(Mc264Hooks.ENTITY_TEXTURES + ".resolveBaseTexture"),
-                            "patched 26.4.1 LivingEntityRenderer.getRenderType calls resolveBaseTexture: " + rtInv);
-                        check(!rtInv.contains(Mc264Hooks.CLS_LIVING_ENTITY_RENDERER + ".getTextureLocation"),
-                            "patched 26.4.1 LivingEntityRenderer.getRenderType redirects getTextureLocation: " + rtInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 LivingEntityRenderer");
-                    } else if (Mc264Hooks.CLS_MODEL_FEATURE_RENDERER.equals(internal)) {
-                        Set<String> prepInv = methodInvokes(
-                            patched,
-                            "prepareModel",
-                            "(Lnet/minecraft/client/renderer/feature/ModelFeatureRenderer$Submit;)V");
-                        check(prepInv.contains(Mc264Hooks.ENTITY_POSE + ".onAfterPrepareModel"),
-                            "patched 26.4.1 ModelFeatureRenderer.prepareModel calls onAfterPrepareModel: " + prepInv);
-                        check(prepInv.contains("net/minecraft/client/model/Model.setupAnim"),
-                            "patched 26.4.1 ModelFeatureRenderer.prepareModel preserves Model.setupAnim");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ModelFeatureRenderer");
-                    } else if (Mc264Hooks.CLS_BANNER_RENDERER.equals(internal)) {
-                        Set<String> subInv = methodInvokes(
-                            patched,
-                            "submit",
-                            "(Lnet/minecraft/client/renderer/blockentity/state/BannerRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
-                        check(subInv.contains(Mc264Hooks.BANNER_CLOTH + ".selectFlagModel"),
-                            "patched 26.4.1 BannerRenderer.submit calls selectFlagModel: " + subInv);
-                        check(subInv.contains(Mc264Hooks.CLS_BANNER_RENDERER + ".flagModel"),
-                            "patched 26.4.1 BannerRenderer.submit preserves flagModel");
-                        Set<String> specInv = methodInvokes(
-                            patched,
-                            "submitSpecial",
-                            "(Lnet/minecraft/world/level/block/BannerBlock$AttachmentType;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;IILnet/minecraft/world/item/DyeColor;Lnet/minecraft/world/level/block/entity/BannerPatternLayers;I)V");
-                        check(!specInv.contains(Mc264Hooks.BANNER_CLOTH + ".selectFlagModel"),
-                            "patched 26.4.1 BannerRenderer.submitSpecial stays untouched: " + specInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 BannerRenderer");
-                    } else if (Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_DISPATCHER.equals(internal)) {
-                        Set<String> subInv = methodInvokes(
-                            patched,
-                            "submit",
-                            "(Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
-                        check(subInv.contains(Mc264Hooks.BLOCK_ENTITY_POSE + ".submitWithPose"),
-                            "patched 26.4.1 BlockEntityRenderDispatcher.submit calls submitWithPose: " + subInv);
-                        check(!subInv.contains("net/minecraft/client/renderer/blockentity/BlockEntityRenderer.submit"),
-                            "patched 26.4.1 BlockEntityRenderDispatcher.submit redirects BlockEntityRenderer.submit: " + subInv);
-                        check(subInv.contains("net/minecraft/CrashReport.forThrowable"),
-                            "patched 26.4.1 BlockEntityRenderDispatcher.submit preserves CrashReport handler");
-                        check(methodInvokes(patched, "tryExtractRenderState",
-                                "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;Z)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;")
-                                .contains(Mc264Hooks.HIDDEN_BLOCKS + ".shouldSkipBlockEntity"),
-                            "patched 26.4.1 BlockEntityRenderDispatcher.tryExtractRenderState calls shouldSkipBlockEntity");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 BlockEntityRenderDispatcher");
-                    } else if (Mc264Hooks.CLS_SLOT_WIDGET.equals(internal)) {
-                        Set<String> swInv = methodInvokes(patched, "extractTooltipForNextRenderPass", Mc264Hooks.DESC_TOAST_EXTRACT);
-                        check(swInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSlotWidgetTooltipHead"),
-                            "patched 26.4.1 SlotWidget calls onSlotWidgetTooltipHead");
-                        check(swInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSlotWidgetTooltipExit"),
-                            "patched 26.4.1 SlotWidget calls onSlotWidgetTooltipExit");
-                        Set<String> swDrawInv = methodInvokes(patched, "extractWidgetRenderState", Mc264Hooks.DESC_TOAST_EXTRACT);
-                        check(swDrawInv.contains(Mc264Hooks.SLOT_TINT + ".drawSlotWidgetItem")
-                                && !swDrawInv.contains("net/minecraft/client/gui/GuiGraphicsExtractor.item")
-                                && swDrawInv.contains("net/minecraft/client/gui/GuiGraphicsExtractor.itemDecorations"),
-                            "patched 26.4.1 SlotWidget.extractWidgetRenderState redirects item to Mc264SlotTint.drawSlotWidgetItem");
-                    } else if (Mc264Hooks.CLS_LOADING_OVERLAY.equals(internal)) {
-                        check(invokesBefore(patched, "extractRenderState", Mc264Hooks.DESC_TOAST_EXTRACT,
-                                Mc264Hooks.HUD_PHASES + ".shouldSuppressOverlay",
-                                "net/minecraft/client/gui/GuiGraphicsExtractor.guiWidth"),
-                            "patched 26.4.1 LoadingOverlay.extractRenderState checks shouldSuppressOverlay at HEAD");
-                        // Soft-lock guard: LoadingOverlay must still finish reloads in tick() and clear
-                        // itself in update(), never mutating fields or calling setOverlay/onFinish in draw.
-                        boolean drawMutatesOrFinishes = false;
-                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(raw).methods()) {
-                            if ("extractRenderState".equals(mm.methodName().stringValue())
-                                && Mc264Hooks.DESC_TOAST_EXTRACT.equals(mm.methodType().stringValue())
-                                && mm.code().isPresent()) {
-                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
-                                    if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                        && (fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
-                                            || fi.opcode() == java.lang.classfile.Opcode.PUTSTATIC)) {
-                                        drawMutatesOrFinishes = true;
-                                    } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
-                                        String mn = ii.name().stringValue();
-                                        if ("setOverlay".equals(mn) || "accept".equals(mn) || "checkExceptions".equals(mn)) {
-                                            drawMutatesOrFinishes = true;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        check(!drawMutatesOrFinishes,
-                            "raw 26.4.1 LoadingOverlay.extractRenderState has no field writes or finish/setOverlay calls");
-                        check(methodInvokes(raw, "update", "(Lnet/minecraft/client/DeltaTracker;)V")
-                                .contains("net/minecraft/client/gui/Gui.setOverlay"),
-                            "raw 26.4.1 LoadingOverlay.update clears overlay via Gui.setOverlay");
-                        check(methodInvokes(raw, "tick", "()V")
-                                .contains("java/util/function/Consumer.accept"),
-                            "raw 26.4.1 LoadingOverlay.tick runs onFinish.accept");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 LoadingOverlay");
-                    } else if (Mc264Hooks.CLS_SCREEN.equals(internal)) {
-                        Set<String> scInv = methodInvokes(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT);
-                        check(invokesBefore(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT,
-                                Mc264Hooks.HUD_PHASES + ".shouldSuppressScreen",
-                                Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractHead"),
-                            "patched 26.4.1 Screen checks shouldSuppressScreen before onScreenExtractHead");
-                        check(scInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractHead"),
-                            "patched 26.4.1 Screen calls onScreenExtractHead");
-                        check(scInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractExit"),
-                            "patched 26.4.1 Screen calls onScreenExtractExit");
-                        check(invokesBefore(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT,
-                                Mc264Hooks.HUD_PHASES + ".shouldSuppressScreen",
-                                Mc264Hooks.SCREEN_OFFSET + ".onScreenExtractHead"),
-                            "patched 26.4.1 Screen checks shouldSuppressScreen before Mc264ScreenOffset.onScreenExtractHead");
-                        check(scInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenExtractExit"),
-                            "patched 26.4.1 Screen calls Mc264ScreenOffset.onScreenExtractExit");
-                        for (String bgm : List.of("extractBackground", "extractTransparentBackground", "extractPanorama")) {
-                            Set<String> bgInv = methodInvokes(patched, bgm, Mc264Hooks.DESC_TOAST_EXTRACT);
-                            check(bgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundHead")
-                                    && bgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundExit"),
-                                "patched 26.4.1 Screen." + bgm + " wraps Mc264ScreenOffset background hooks");
-                        }
-                        Set<String> menuBgInv = methodInvokes(patched, "extractMenuBackground",
-                            "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIII)V");
-                        check(menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundHead")
-                                && menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundExit"),
-                            "patched 26.4.1 Screen.extractMenuBackground wraps Mc264ScreenOffset background hooks");
-                        check(menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onMenuBackgroundTexture")
-                                && !menuBgInv.contains(Mc264Hooks.CLS_SCREEN + ".extractMenuBackgroundTexture"),
-                            "i1682: patched 26.4.1 Screen.extractMenuBackground redirects extractMenuBackgroundTexture");
-                        Set<String> transBgInv = methodInvokes(patched, "extractTransparentBackground", Mc264Hooks.DESC_TOAST_EXTRACT);
-                        check(transBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onTransparentBackgroundFill")
-                                && !transBgInv.contains(Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".fillGradient"),
-                            "i1682: patched 26.4.1 Screen.extractTransparentBackground redirects fillGradient");
-                        Set<String> blurBgInv = methodInvokes(patched, "extractBlurredBackground", Mc264Hooks.DESC_TOAST_EXTRACT);
-                        check(blurBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenBlurriness")
-                                && !blurBgInv.contains(Mc264Hooks.CLS_OPTIONS + ".getMenuBackgroundBlurriness"),
-                            "i1682: patched 26.4.1 Screen.extractBlurredBackground redirects getMenuBackgroundBlurriness");
-                        check(methodInvokes(patched, "init", "(II)V")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenInit"),
-                            "patched 26.4.1 Screen.init calls onScreenInit");
-                        check(methodInvokes(patched, "removed", "()V")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenRemoved"),
-                            "patched 26.4.1 Screen.removed calls onScreenRemoved");
-                    } else if (Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR.equals(internal)) {
-                        check(ClassFile.of().parse(patched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.GUI_GRAPHICS_TOOLTIP_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 GuiGraphicsExtractor implements GuiGraphicsTooltipAccess");
-                        check(ClassFile.of().parse(patched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.GUI_GRAPHICS_BLIT_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 GuiGraphicsExtractor implements GuiGraphicsBlitAccess");
-                        check(methodInvokes(patched, "setTooltipForNextFrameInternal",
-                                "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;ZI)V")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSetTooltipForNextFrameInternal"),
-                            "patched 26.4.1 GuiGraphicsExtractor.setTooltipForNextFrameInternal hooked");
-                        check(methodInvokes(patched, "mouseX", "()I")
-                                .contains(Mc264Hooks.SCREEN_OFFSET + ".filterMouseX"),
-                            "patched 26.4.1 GuiGraphicsExtractor.mouseX filters screen offset");
-                        check(methodInvokes(patched, "mouseY", "()I")
-                                .contains(Mc264Hooks.SCREEN_OFFSET + ".filterMouseY"),
-                            "patched 26.4.1 GuiGraphicsExtractor.mouseY filters screen offset");
-                        Set<String> cpisInv = methodInvokes(patched, "containsPointInScissor", "(II)Z");
-                        check(cpisInv.contains(Mc264Hooks.SCREEN_OFFSET + ".filterScissorPointX")
-                                && cpisInv.contains(Mc264Hooks.SCREEN_OFFSET + ".filterScissorPointY"),
-                            "patched 26.4.1 GuiGraphicsExtractor.containsPointInScissor filters screen offset");
-                        Set<String> entInv = methodInvokes(patched, "entity",
-                            "(Lnet/minecraft/client/renderer/entity/state/EntityRenderState;FLorg/joml/Vector3fc;Lorg/joml/Quaternionfc;Lorg/joml/Quaternionfc;IIII)V");
-                        check(entInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onAddPipState")
-                                && !entInv.contains(Mc264Hooks.CLS_GUI_RENDER_STATE + ".addPicturesInPictureState"),
-                            "patched 26.4.1 GuiGraphicsExtractor.entity redirects addPicturesInPictureState");
-                        check(methodInvokes(patched, "tooltip",
-                                "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onExtractTooltipBackground"),
-                            "patched 26.4.1 GuiGraphicsExtractor.tooltip redirects extractTooltipBackground");
-                        Set<String> ttInv = methodInvokes(patched, "tooltip",
-                            "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V");
-                        check(ttInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onPositionTooltip")
-                                && !ttInv.contains("net/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner.positionTooltip"),
-                            "patched 26.4.1 GuiGraphicsExtractor.tooltip redirects positionTooltip: " + ttInv);
-                        check(invokesBefore(patched, "tooltip",
-                                "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V",
-                                Mc264Hooks.TOOLTIP_BRIDGE + ".onTooltipHead",
-                                Mc264Hooks.TOOLTIP_BRIDGE + ".onPositionTooltip"),
-                            "patched 26.4.1 GuiGraphicsExtractor.tooltip runs onTooltipHead before onPositionTooltip");
-                        check(methodInvokes(patched, "extractDeferredElements", "()V")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onBeforeExtractDeferredElements"),
-                            "patched 26.4.1 GuiGraphicsExtractor.extractDeferredElements hooked");
-                        String dDeco5 = "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V";
-                        String dDeco4 = "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/world/item/ItemStack;II)V";
-                        Set<String> deco4Inv = methodInvokes(patched, "itemDecorations", dDeco4);
-                        check(deco4Inv.contains(Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".itemDecorations")
-                                && !deco4Inv.contains(Mc264Hooks.ITEM_MARKS + ".onItemDecorationsTail"),
-                            "patched 26.4.1 4-arg itemDecorations delegates to 5-arg without double-hooking");
-                        var deco5Model = ClassFile.of().parse(patched).methods().stream()
-                            .filter(mm -> "itemDecorations".equals(mm.methodName().stringValue())
-                                && dDeco5.equals(mm.methodType().stringValue()))
-                            .findFirst().orElseThrow();
-                        int lastItemCount = -1;
-                        int lastPopMatrix = -1;
-                        int lastMarkTail = -1;
-                        int idx = 0;
-                        for (var ce : deco5Model.code().orElseThrow()) {
-                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
-                                String sig = ii.owner().asInternalName() + "." + ii.name().stringValue();
-                                if ((Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".itemCount").equals(sig)) {
-                                    lastItemCount = idx;
-                                } else if ("org/joml/Matrix3x2fStack.popMatrix".equals(sig)) {
-                                    lastPopMatrix = idx;
-                                } else if ((Mc264Hooks.ITEM_MARKS + ".onItemDecorationsTail").equals(sig)) {
-                                    lastMarkTail = idx;
-                                }
-                            }
-                            idx++;
-                        }
-                        check(lastItemCount >= 0 && lastPopMatrix > lastItemCount && lastMarkTail > lastPopMatrix,
-                            "patched 26.4.1 5-arg itemDecorations calls Mc264ItemMarks.onItemDecorationsTail after itemCount and popMatrix");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 GuiGraphicsExtractor");
-                    } else if (Mc264Hooks.CLS_GUI.equals(internal)) {
-                        String dGuiExt = "(Lnet/minecraft/client/DeltaTracker;ZZ)V";
-                        check(invokesBefore(patched, "extractRenderState", dGuiExt,
-                                Mc264Hooks.HUD_PHASES + ".onGuiExtractDeltaHead",
-                                Mc264Hooks.ADAPTER + ".onGuiExtract"),
-                            "patched 26.4.1 Gui.extractRenderState captures DeltaTracker before onGuiExtract");
-                        check(invokesBefore(patched, "extractRenderState", dGuiExt,
-                                Mc264Hooks.ADAPTER + ".onGuiExtract",
-                                Mc264Hooks.HUD_PHASES + ".onGuiExtractDeltaExit"),
-                            "patched 26.4.1 Gui.extractRenderState clears DeltaTracker after onGuiExtract");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 Gui");
-                    } else if (Mc264Hooks.CLS_HUD.equals(internal)) {
-                        verifyPatchedRealHud(raw, patched);
-                        Set<String> discInv = methodInvokes(patched, "onDisconnected", "()V");
-                        check(discInv.contains(Mc264Hooks.CHAT_POLICY + ".onDisconnectClearMessages")
-                                && !discInv.contains(Mc264Hooks.CLS_CHAT_COMPONENT + ".clearMessages"),
-                            "patched 26.4.1 Hud.onDisconnected redirects ChatComponent.clearMessages to Mc264ChatPolicy");
-                        var hudModel = ClassFile.of().parse(patched);
-                        check(hudModel.interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.HUD_TITLE_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 Hud implements HudTitleAccess");
-                        String[][] hudTitleGetters = {
-                            { "marrow$getTitle", "()Lnet/minecraft/network/chat/Component;", "title", "Lnet/minecraft/network/chat/Component;" },
-                            { "marrow$getTitleTime", "()I", "titleTime", "I" },
-                            { "marrow$getTitleFadeInTime", "()I", "titleFadeInTime", "I" },
-                            { "marrow$getTitleStayTime", "()I", "titleStayTime", "I" },
-                            { "marrow$getTitleFadeOutTime", "()I", "titleFadeOutTime", "I" },
-                        };
-                        for (String[] g : hudTitleGetters) {
-                            check(hudModel.methods().stream().anyMatch(mm ->
-                                    g[0].equals(mm.methodName().stringValue())
-                                        && g[1].equals(mm.methodType().stringValue())
-                                        && mm.code().isPresent()
-                                        && mm.code().get().elementStream().anyMatch(ce ->
-                                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
-                                                && g[2].equals(fi.name().stringValue())
-                                                && g[3].equals(fi.type().stringValue()))
-                                        && mm.code().get().elementStream().noneMatch(ce ->
-                                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
-                                                && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD)),
-                                "patched 26.4.1 Hud exposes read-only " + g[0] + g[1]);
-                        }
-                        check(ClassFileHooker.implementFieldAccessors(
-                                patched,
-                                Mc264Hooks.HUD_TITLE_ACCESS,
-                                List.of(
-                                    new ClassFileHooker.FieldAccessor("title", "Lnet/minecraft/network/chat/Component;", "marrow$getTitle", null),
-                                    new ClassFileHooker.FieldAccessor("titleTime", "I", "marrow$getTitleTime", null),
-                                    new ClassFileHooker.FieldAccessor("titleFadeInTime", "I", "marrow$getTitleFadeInTime", null),
-                                    new ClassFileHooker.FieldAccessor("titleStayTime", "I", "marrow$getTitleStayTime", null),
-                                    new ClassFileHooker.FieldAccessor("titleFadeOutTime", "I", "marrow$getTitleFadeOutTime", null)
-                                ),
-                                resolver) == null,
-                            "HudTitleAccess accessor injection is idempotent");
-                        Set<String> hudBaseline = new java.util.HashSet<>();
-                        for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
-                            hudBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
-                        }
-                        List<VerifyError> hudErrs = ClassFileHooker.verify(patched, resolver).stream()
-                            .filter(e -> !hudBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
-                            .toList();
-                        check(hudErrs.isEmpty(),
-                            "patched 26.4.1 Hud introduces no ClassFile.verify errors: " + hudErrs);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 Hud");
-                    } else if (Mc264Hooks.CLS_GUI_RENDER_STATE.equals(internal)) {
-                        check(methodInvokes(patched, "addItem",
-                                "(Lnet/minecraft/client/renderer/state/gui/GuiItemRenderState;)V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".onGuiRenderStateAddItem"),
-                            "patched 26.4.1 GuiRenderState.addItem calls onGuiRenderStateAddItem");
-                        check(methodInvokes(patched, "reset", "()V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".onGuiRenderStateReset"),
-                            "patched 26.4.1 GuiRenderState.reset calls onGuiRenderStateReset");
-                    } else if (Mc264Hooks.CLS_GUI_RENDERER.equals(internal)) {
-                        check(methodInvokes(patched, "submitBlitFromItemAtlas",
-                                "(Lnet/minecraft/client/renderer/state/gui/GuiItemRenderState;Lnet/minecraft/client/gui/render/GuiItemAtlas$SlotView;)V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".onItemAtlasAddBlit"),
-                            "patched 26.4.1 GuiRenderer.submitBlitFromItemAtlas redirects addBlitToCurrentLayer");
-                    } else if (Mc264Hooks.CLS_PICTURE_IN_PICTURE_RENDERER.equals(internal)) {
-                        Set<String> pipInv = methodInvokes(patched, "blitTexture",
-                            "(Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;Lnet/minecraft/client/renderer/state/gui/GuiRenderState;)V");
-                        check(pipInv.contains(Mc264Hooks.HUD_PHASES + ".onPipAddBlit")
-                                && !pipInv.contains(Mc264Hooks.CLS_GUI_RENDER_STATE + ".addBlitToCurrentLayer"),
-                            "patched 26.4.1 PictureInPictureRenderer.blitTexture redirects addBlitToCurrentLayer");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 PictureInPictureRenderer");
-                    } else if (Mc264Hooks.CLS_ITEM.equals(internal)) {
-                        check(methodInvokes(patched, "useOn", "(Lnet/minecraft/world/item/context/UseOnContext;)Lnet/minecraft/world/InteractionResult;")
-                                .contains(Mc264Hooks.TOOL_CHANGES + ".transformBlock"),
-                            "patched 26.4.1 Item.useOn redirects BlockTransformer.transformBlock");
-                    } else if (Mc264Hooks.CLS_TRANSFORM_BLOCK_DISPENSE.equals(internal)) {
-                        check(methodInvokes(patched, "execute", "(Lnet/minecraft/core/dispenser/BlockSource;Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/core/dispenser/DispenseBehavior$DispenseResult;")
-                                .contains(Mc264Hooks.TOOL_CHANGES + ".transformBlock"),
-                            "patched 26.4.1 TransformBlockDispenseBehavior.execute redirects BlockTransformer.transformBlock");
-                    } else if (Mc264Hooks.CLS_BEACON_BLOCK_ENTITY.equals(internal)) {
-                        check(methodInvokes(patched, "filterEffect", "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;")
-                                .contains(Mc264Hooks.BEACON_EFFECTS + ".isValidEffect"),
-                            "patched 26.4.1 BeaconBlockEntity.filterEffect redirects Set.contains");
-                        check(methodInvokes(patched, "loadEffect", "(Lnet/minecraft/world/level/storage/ValueInput;Ljava/lang/String;)Lnet/minecraft/core/Holder;")
-                                .contains(Mc264Hooks.BEACON_EFFECTS + ".filterLoadedEffect"),
-                            "patched 26.4.1 BeaconBlockEntity.loadEffect redirects Optional.filter");
-                        check(methodInvokes(patched, "getRequiredLevelsFor", "(Lnet/minecraft/core/Holder;)I")
-                                .contains(Mc264Hooks.BEACON_EFFECTS + ".filterRequiredLevels"),
-                            "patched 26.4.1 BeaconBlockEntity.getRequiredLevelsFor filters return");
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null
-                                && methodInvokes(srvPatched, "filterEffect", "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;")
-                                    .contains(Mc264Hooks.BEACON_EFFECTS + ".isValidEffect"),
-                            "dedicated server patches 26.4.1 BeaconBlockEntity.filterEffect");
-                    } else if (Mc264Hooks.CLS_SCREENSHOT.equals(internal)) {
-                        Set<String> ssInv = methodInvokes(patched, "lambda$grab$3",
-                            "(Lcom/mojang/blaze3d/platform/NativeImage;Ljava/io/File;Ljava/util/function/Consumer;)V");
-                        check(ssInv.contains(Mc264Hooks.SCREENSHOT_CLIPBOARD + ".onWriteScreenshot")
-                                && !ssInv.contains("com/mojang/blaze3d/platform/NativeImage.writeToFile"),
-                            "patched 26.4.1 Screenshot.lambda$grab$3 redirects NativeImage.writeToFile: " + ssInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 Screenshot");
-                    } else if (Mc264Hooks.CLS_BEACON_SCREEN.equals(internal)) {
-                        Set<String> bsInv = methodInvokes(patched, "init", "()V");
-                        check(bsInv.contains(Mc264Hooks.BEACON_EFFECTS + ".redirectBeaconListGet")
-                                && bsInv.contains(Mc264Hooks.BEACON_EFFECTS_CLIENT + ".layoutButtons"),
-                            "patched 26.4.1 BeaconScreen.init redirects List.get and lays out buttons: " + bsInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 BeaconScreen");
-                    } else if (Mc264Hooks.CLS_SUBMIT_NODE_COLLECTION.equals(internal)) {
-                        Set<String> sntInv = methodInvokes(
-                            patched,
-                            "submitNameTag",
-                            "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/world/phys/Vec3;ILnet/minecraft/network/chat/Component;ZILnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
-                        check(sntInv.contains(Mc264Hooks.ENTITY_GLOW + ".filterNameTagBackgroundOpacity")
-                                && !sntInv.contains("net/minecraft/client/renderer/state/OptionsRenderState.getBackgroundOpacity"),
-                            "i1752: patched 26.4.1 SubmitNodeCollection.submitNameTag redirects getBackgroundOpacity: " + sntInv);
-                        check(sntInv.contains(Mc264Hooks.ENTITY_GLOW + ".createNameTagSubmit")
-                                && !sntInv.contains(Mc264Hooks.CLS_SUBMIT_NODE_COLLECTION + ".nameTag"),
-                            "i1752: patched 26.4.1 SubmitNodeCollection.submitNameTag redirects all nameTag calls: " + sntInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 SubmitNodeCollection");
-                    } else if (Mc264Hooks.CLS_SCREEN_EFFECT_RENDERER.equals(internal)) {
-                        check(invokesBefore(patched, "submitFire",
-                                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;)V",
-                                Mc264Hooks.CAMERA_OPS + ".onSubmitFire",
-                                "net/minecraft/client/renderer/rendertype/RenderTypes.fireScreenEffect"),
-                            "patched 26.4.1 ScreenEffectRenderer.submitFire calls onSubmitFire at HEAD");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ScreenEffectRenderer");
-                    } else if (Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER.equals(internal)) {
-                        Set<String> hbInv = methodInvokes(patched, "emitGizmos",
-                            "(DDDLnet/minecraft/util/debug/DebugValueAccess;Lnet/minecraft/client/renderer/culling/Frustum;F)V");
-                        check(hbInv.contains(Mc264Hooks.ENTITY_GLOW + ".shouldSuppressEntityHitboxes"),
-                            "patched 26.4.1 EntityHitboxDebugRenderer.emitGizmos vetoes via shouldSuppressEntityHitboxes: " + hbInv);
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 EntityHitboxDebugRenderer");
-                    } else if (Mc264Hooks.CLS_ENCHANTMENT_MENU.equals(internal)) {
-                        Set<String> emInv = methodInvokes(patched, "getEnchantmentList",
-                            "(Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/item/ItemStack;II)Ljava/util/List;");
-                        check(emInv.contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".selectTableEnchantments")
-                                && !emInv.contains(Mc264Hooks.CLS_ENCHANTMENT_HELPER + ".selectEnchantment"),
-                            "i1783: patched 26.4.1 EnchantmentMenu.getEnchantmentList redirects selectEnchantment: " + emInv);
-                    } else if (Mc264Hooks.CLS_ENCHANTMENT.equals(internal)) {
-                        check(methodInvokes(patched, "isPrimaryItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
-                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenyPrimaryEnchant"),
-                            "patched 26.4.1 Enchantment.isPrimaryItem hooked");
-                        check(methodInvokes(patched, "isSupportedItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
-                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenySupportedEnchant"),
-                            "patched 26.4.1 Enchantment.isSupportedItem hooked");
-                        check(methodInvokes(patched, "canEnchant", "(Lnet/minecraft/world/item/ItemStack;)Z")
-                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenySupportedEnchant"),
-                            "patched 26.4.1 Enchantment.canEnchant hooked");
-                        check(methodInvokes(patched, "isPrimaryItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
-                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowPrimaryEnchant"),
-                            "patched 26.4.1 Enchantment.isPrimaryItem tail-filtered");
-                        check(methodInvokes(patched, "isSupportedItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
-                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowSupportedEnchant"),
-                            "patched 26.4.1 Enchantment.isSupportedItem tail-filtered");
-                        check(methodInvokes(patched, "canEnchant", "(Lnet/minecraft/world/item/ItemStack;)Z")
-                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowSupportedEnchant"),
-                            "patched 26.4.1 Enchantment.canEnchant tail-filtered");
-                        check(methodInvokes(patched, "areCompatible", "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/Holder;)Z")
-                                .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAreCompatible"),
-                            "patched 26.4.1 Enchantment.areCompatible tail-filtered");
-                    } else if (Mc264Hooks.CLS_SHULKER_BOX_SLOT.equals(internal)) {
-                        check(methodInvokes(patched, "mayPlace", "(Lnet/minecraft/world/item/ItemStack;)Z")
-                                .contains(Mc264Hooks.ITEM_COMPONENTS + ".isBlockedFromContainer"),
-                            "patched 26.4.1 ShulkerBoxSlot.mayPlace calls isBlockedFromContainer");
-                    } else if (Mc264Hooks.CLS_BUNDLE_CONTENTS.equals(internal)) {
-                        check(methodInvokes(patched, "canItemBeInBundle", "(Lnet/minecraft/world/item/ItemStack;)Z")
-                                .contains(Mc264Hooks.ITEM_COMPONENTS + ".isBlockedFromContainer"),
-                            "patched 26.4.1 BundleContents.canItemBeInBundle calls isBlockedFromContainer");
-                    } else if (Mc264Hooks.CLS_SHULKER_BOX_BLOCK_ENTITY.equals(internal)
-                            || Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER.equals(internal)) {
-                        checkContainerOpenHooks(internal, patched);
-                    } else if (Mc264Hooks.CLS_PLAYER_TAB_OVERLAY.equals(internal)) {
-                        check(ClassFile.of().parse(patched).interfaces().stream()
-                                .anyMatch(ie -> Mc264Hooks.PLAYER_TAB_ACCESS.equals(ie.asInternalName())),
-                            "patched 26.4.1 PlayerTabOverlay implements PlayerTabAccess");
-                        check(methodInvokes(patched, "marrow$playerInfos", "()Ljava/util/List;")
-                                .contains(Mc264Hooks.CLS_PLAYER_TAB_OVERLAY + ".getPlayerInfos"),
-                            "patched 26.4.1 PlayerTabOverlay.marrow$playerInfos returns getPlayerInfos");
-                        Set<String> uuidInv = methodInvokes(patched, "marrow$playerInfoUuid", "(Ljava/lang/Object;)Ljava/util/UUID;");
-                        check(uuidInv.contains("net/minecraft/client/multiplayer/PlayerInfo.getProfile")
-                                && uuidInv.contains("com/mojang/authlib/GameProfile.id"),
-                            "patched 26.4.1 PlayerTabOverlay.marrow$playerInfoUuid reads PlayerInfo.getProfile().id()");
-                        check(methodInvokes(patched, "extractContents",
-                                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;ILnet/minecraft/world/scores/Scoreboard;Lnet/minecraft/world/scores/Objective;)V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".tabPingExtraWidth"),
-                            "patched 26.4.1 PlayerTabOverlay.extractContents calls tabPingExtraWidth");
-                        check(methodInvokes(patched, "extractPingIcon",
-                                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIILnet/minecraft/client/multiplayer/PlayerInfo;)V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".onTabPingIcon"),
-                            "patched 26.4.1 PlayerTabOverlay.extractPingIcon calls onTabPingIcon");
-                        check(methodInvokes(patched, "extractTablistHearts",
-                                "(IIILjava/util/UUID;Lnet/minecraft/client/gui/GuiGraphicsExtractor;I)V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".onTablistHearts"),
-                            "patched 26.4.1 PlayerTabOverlay.extractTablistHearts calls onTablistHearts");
-                        Set<String> listInv = methodInvokes(raw, "getPlayerInfos", "()Ljava/util/List;");
-                        check(listInv.contains(Mc264Hooks.CLS_CLIENT_PACKET_LISTENER + ".getListedOnlinePlayers")
-                                && listInv.contains("java/util/stream/Stream.sorted")
-                                && listInv.contains("java/util/stream/Stream.limit"),
-                            "26.4.1 PlayerTabOverlay.getPlayerInfos returns listed players, sorted and limited");
-                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
-                            "PlayerTabOverlay PlayerTabAccess patch is idempotent");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 PlayerTabOverlay");
-                    } else if (Mc264Hooks.CLS_MOUSE.equals(internal)) {
-                        Set<String> btnInv = methodInvokes(patched, "onButton", "(JLnet/minecraft/client/input/MouseButtonInfo;I)V");
-                        check(btnInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseClicked"),
-                            "patched 26.4.1 MouseHandler.onButton redirects Screen.mouseClicked");
-                        check(btnInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseReleased"),
-                            "patched 26.4.1 MouseHandler.onButton redirects Screen.mouseReleased");
-                        check(!btnInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseClicked"),
-                            "patched 26.4.1 MouseHandler.onButton leaves no unredirected Screen.mouseClicked");
-                        check(!btnInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseReleased"),
-                            "patched 26.4.1 MouseHandler.onButton leaves no unredirected Screen.mouseReleased");
-                        Set<String> dragInv = methodInvokes(patched, "handleAccumulatedMovement", "()V");
-                        check(dragInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseDragged"),
-                            "patched 26.4.1 MouseHandler.handleAccumulatedMovement redirects Screen.mouseDragged");
-                        check(!dragInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseDragged"),
-                            "patched 26.4.1 MouseHandler.handleAccumulatedMovement leaves no unredirected Screen.mouseDragged");
-                        check(dragInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenMouseMoved"),
-                            "patched 26.4.1 MouseHandler.handleAccumulatedMovement redirects Screen.mouseMoved");
-                        check(!dragInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseMoved"),
-                            "patched 26.4.1 MouseHandler.handleAccumulatedMovement leaves no unredirected Screen.mouseMoved");
-                        Set<String> scrInv = methodInvokes(patched, "onScroll", "(JDD)V");
-                        check(scrInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseScrolled"),
-                            "patched 26.4.1 MouseHandler.onScroll redirects Screen.mouseScrolled");
-                        check(!scrInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseScrolled"),
-                            "patched 26.4.1 MouseHandler.onScroll leaves no unredirected Screen.mouseScrolled");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 MouseHandler");
-                    } else if (Mc264Hooks.CLS_ABSTRACT_SIGN_EDIT_SCREEN.equals(internal)) {
-                        check(methodInvokes(patched, "init", "()V")
-                                .contains(Mc264Hooks.SCREEN_TEXT + ".onSignEditInit"),
-                            "patched 26.4.1 AbstractSignEditScreen.init calls onSignEditInit");
-                        check(methodInvokes(patched, "removed", "()V")
-                                .contains(Mc264Hooks.SCREEN_TEXT + ".onSignEditRemoved"),
-                            "patched 26.4.1 AbstractSignEditScreen.removed calls onSignEditRemoved");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 AbstractSignEditScreen");
-                    } else if (Mc264Hooks.CLS_BOOK_EDIT_SCREEN.equals(internal)) {
-                        check(methodInvokes(patched, "updatePageContent", "()V")
-                                .contains(Mc264Hooks.SCREEN_TEXT + ".onBookPageUpdated"),
-                            "patched 26.4.1 BookEditScreen.updatePageContent calls onBookPageUpdated");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 BookEditScreen");
-                    } else if (Mc264Hooks.CLS_DYNAMIC_ATLAS_ALLOCATOR.equals(internal)) {
-                        check(methodInvokes(patched, "reclaimSpaceFor", "(Ljava/util/Set;)Z")
-                                .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".filterReclaimSpaceFor"),
-                            "patched 26.4.1 DynamicAtlasAllocator.reclaimSpaceFor calls filterReclaimSpaceFor");
-                    } else if (Mc264Hooks.CLS_DEFAULT_TOOLTIP_POSITIONER.equals(internal)
-                        || Mc264Hooks.CLS_MENU_TOOLTIP_POSITIONER.equals(internal)) {
-                        check(methodInvokes(patched, "positionTooltip", Mc264Hooks.DESC_POSITION_TOOLTIP)
-                                .contains(Mc264Hooks.BRIDGE + ".clampTooltipScreenWidth"),
-                            "patched 26.4.1 " + internal + ".positionTooltip calls clampTooltipScreenWidth");
-                        check(startsWithTooltipWidthClamp(patched),
-                            "patched 26.4.1 " + internal + ".positionTooltip filters slot 1 at HEAD");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 " + internal);
-                        if (Mc264Hooks.CLS_DEFAULT_TOOLTIP_POSITIONER.equals(internal)) {
-                            testRealDefaultTooltipPositionerClamp(jar, patched);
-                        }
-                    } else if (Mc264Hooks.CLS_TOAST_MANAGER.equals(internal)) {
-                        check(methodInvokes(patched, "extractRenderState", Mc264Hooks.DESC_TOAST_EXTRACT)
-                                .contains(Mc264Hooks.BRIDGE + ".clampToastRightX"),
-                            "patched 26.4.1 ToastManager.extractRenderState calls clampToastRightX");
-                        check(clampsToastGuiWidth(patched),
-                            "patched 26.4.1 ToastManager.extractRenderState filters guiWidth() immediately");
-                        check(methodInvokes(patched, "addToast", "(Lnet/minecraft/client/gui/components/toasts/Toast;)V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".shouldSuppressToast"),
-                            "i1757: patched 26.4.1 ToastManager.addToast calls shouldSuppressToast");
-                        check(methodInvokes(patched, "showNowPlayingToast", "()V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".shouldSuppressNowPlayingToast"),
-                            "i1757: patched 26.4.1 ToastManager.showNowPlayingToast calls shouldSuppressNowPlayingToast");
-                        check(methodInvokes(patched, "setMusicToastDisplayState", "(Lnet/minecraft/client/MusicToastDisplayState;)V")
-                                .contains(Mc264Hooks.HUD_PHASES + ".onNowPlayingShowToast"),
-                            "i1757: patched 26.4.1 ToastManager.setMusicToastDisplayState redirects showToast");
-                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
-                            "dedicated server skips patching 26.4.1 ToastManager");
-                    } else if (Mc264Hooks.CLS_ITEM_STACK.equals(internal)) {
-                        check(methodInvokes(patched, "getTooltipLines",
-                                "(Lnet/minecraft/world/item/Item$TooltipContext;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/TooltipFlag;)Ljava/util/List;")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onGetTooltipLines"),
-                            "patched 26.4.1 ItemStack.getTooltipLines calls onGetTooltipLines");
-                        check(methodInvokes(patched, "getTooltipImage", "()Ljava/util/Optional;")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onGetTooltipImage"),
-                            "patched 26.4.1 ItemStack.getTooltipImage calls onGetTooltipImage");
-                        var invs = methodInvokes(patched, "addDetailsToTooltip", Mc264Hooks.DESC_ADD_DETAILS_TO_TOOLTIP);
-                        check(invs.contains(Mc264Hooks.ITEM_TOOLTIPS + ".onAfterAppendHoverText"),
-                            "patched 26.4.1 ItemStack.addDetailsToTooltip calls onAfterAppendHoverText");
-                        check(invs.contains(Mc264Hooks.ITEM_TOOLTIPS + ".onBeforeAdvancedTooltip"),
-                            "patched 26.4.1 ItemStack.addDetailsToTooltip calls onBeforeAdvancedTooltip");
-                        byte[] srvStack = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvStack != null, "dedicated server patches 26.4.1 ItemStack common hooks");
-                        check(methodInvokes(srvStack, "getUseDuration", "(Lnet/minecraft/world/entity/LivingEntity;)I")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".filterUseDuration"),
-                            "server ItemStack.getUseDuration calls filterUseDuration");
-                        check(methodInvokes(srvStack, "processDurabilityChange",
-                                "(ILnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;)I")
-                                .contains(Mc264Hooks.ENTITY_TRAITS + ".filterDurabilityChange"),
-                            "server ItemStack.processDurabilityChange calls filterDurabilityChange");
-                        check(!methodInvokes(srvStack, "getTooltipLines",
-                                "(Lnet/minecraft/world/item/Item$TooltipContext;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/TooltipFlag;)Ljava/util/List;")
-                                .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onGetTooltipLines"),
-                            "server ItemStack omits client tooltip hook");
-                        for (byte[] bytes : new byte[][] { patched, srvStack }) {
-                            Set<String> osoInv = methodInvokes(bytes, "overrideStackedOnOther",
-                                "(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;)Z");
-                            check(osoInv.contains(Mc264Hooks.STACK_CLICKS + ".onOverrideStackedOnOther")
-                                    && !osoInv.contains(Mc264Hooks.CLS_ITEM + ".overrideStackedOnOther"),
-                                "i1484: ItemStack.overrideStackedOnOther redirects to Mc264StackClicks: " + osoInv);
-                            Set<String> oomInv = methodInvokes(bytes, "overrideOtherStackedOnMe",
-                                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z");
-                            check(oomInv.contains(Mc264Hooks.STACK_CLICKS + ".onOverrideOtherStackedOnMe")
-                                    && !oomInv.contains(Mc264Hooks.CLS_ITEM + ".overrideOtherStackedOnMe"),
-                                "i1484: ItemStack.overrideOtherStackedOnMe redirects to Mc264StackClicks: " + oomInv);
-                            var craftInvs = methodInvokes(bytes, "onCraftedBy",
-                                "(Lnet/minecraft/world/entity/player/Player;I)V");
-                            check(craftInvs.contains(Mc264Hooks.WORLD_OPS + ".onItemStackCraftedBy"),
-                                "patched 26.4.1 ItemStack.onCraftedBy calls onItemStackCraftedBy");
-                            check(!craftInvs.contains(Mc264Hooks.CLS_ITEM + ".onCraftedBy"),
-                                "patched 26.4.1 ItemStack.onCraftedBy redirects Item.onCraftedBy");
-                        }
-                    } else if (Mc264Hooks.CLS_BREWING_STAND_BLOCK_ENTITY.equals(internal)) {
-                        String doBrewDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BrewingStandBlockEntity;)V";
-                        String isBrewableDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/block/entity/BrewingStandBlockEntity;)Z";
-                        byte[] srvBrew = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvBrew != null, "dedicated server patches 26.4.1 BrewingStandBlockEntity");
-                        for (byte[] bytes : new byte[][] { patched, srvBrew }) {
-                            check(methodInvokes(bytes, "doBrew", doBrewDesc)
-                                    .contains(Mc264Hooks.CUSTOM_BREWING + ".onDoBrew"),
-                                "patched 26.4.1 BrewingStandBlockEntity.doBrew calls onDoBrew");
-                            check(!methodInvokes(bytes, "isBrewable", isBrewableDesc)
-                                    .contains(Mc264Hooks.CUSTOM_BREWING + ".onDoBrew"),
-                                "patched 26.4.1 BrewingStandBlockEntity.isBrewable stays unhooked");
-                        }
-                    } else if (Mc264Hooks.CLS_CRAFTING_MENU.equals(internal)) {
-                        String qmDesc = "(Lnet/minecraft/world/entity/player/Player;I)Lnet/minecraft/world/item/ItemStack;";
-                        byte[] srvMenu = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvMenu != null, "dedicated server patches 26.4.1 CraftingMenu");
-                        for (byte[] bytes : new byte[][] { patched, srvMenu }) {
-                            var qmInvs = methodInvokes(bytes, "quickMoveStack", qmDesc);
-                            check(qmInvs.contains(Mc264Hooks.WORLD_OPS + ".onCraftingMenuQuickCraft"),
-                                "patched 26.4.1 CraftingMenu.quickMoveStack calls onCraftingMenuQuickCraft");
-                            check(!qmInvs.contains("net/minecraft/world/inventory/Slot.onQuickCraft"),
-                                "patched 26.4.1 CraftingMenu.quickMoveStack redirects Slot.onQuickCraft");
-                            check(qmInvs.contains(Mc264Hooks.CLS_ITEM + ".onCraftedBy"),
-                                "patched 26.4.1 CraftingMenu.quickMoveStack keeps pre-move Item.onCraftedBy");
-                        }
-                    }
-                    List<String[]> containerSigs = CONTAINER_MIRROR_HOOKS.get(internal);
-                    if (containerSigs != null) {
-                        for (String[] sig : containerSigs) {
-                            verifyContainerDirtyTail(internal, raw, patched, sig[0], sig[1]);
-                        }
-                        if (Mc264Hooks.CLS_ABSTRACT_FURNACE_BLOCK_ENTITY.equals(internal)) {
-                            testRealFurnaceSetItemExecution(patched, "real-26.4.1(client)");
-                        }
-                    }
-                    if (Mc264Hooks.CLS_ENTITY.equals(internal)
-                        || Mc264Hooks.CLS_ENTITY_TYPE.equals(internal)
-                        || Mc264Hooks.CLS_SERVER_PLAYER.equals(internal)
-                        || Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE.equals(internal)
-                        || Mc264Hooks.CLS_BLOCK_ITEM.equals(internal)
-                        || Mc264Hooks.CLS_SERVER.equals(internal)
-                        || Mc264Hooks.CLS_ENTITY_STORAGE.equals(internal)
-                        || Mc264Hooks.CLS_LEVEL_CHUNK.equals(internal)
-                        || Mc264Hooks.CLS_BLOCK_ENTITY.equals(internal)
-                        || Mc264Hooks.CLS_BREWING_STAND_BLOCK_ENTITY.equals(internal)
-                        || containerSigs != null
-                        || Mc264Hooks.CLS_SERVER_ENTITY_CALLBACKS.equals(internal)
-                        || Mc264Hooks.CLS_PIGLIN_AI.equals(internal)
-                        || Mc264Hooks.CLS_POWDER_SNOW_BLOCK.equals(internal)
-                        || Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)
-                        || Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL.equals(internal)
-                        || Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL.equals(internal)
-                        || Mc264Hooks.CLS_BREAK_DOOR_GOAL.equals(internal)
-                        || Mc264Hooks.CLS_REMOVE_BLOCK_GOAL.equals(internal)
-                        || Mc264Hooks.CLS_BLOCK.equals(internal)
-                        || Mc264Hooks.CLS_ITEM_ENTITY.equals(internal)
-                        || Mc264Hooks.CLS_ABSTRACT_ARROW.equals(internal)
-                        || Mc264Hooks.CLS_INVENTORY.equals(internal)
-                        || Mc264Hooks.CLS_ENDERMAN.equals(internal)
-                        || Mc264Hooks.CLS_SHULKER.equals(internal)
-                        || Mc264Hooks.CLS_THROWN_ENDERPEARL.equals(internal)
-                        || Mc264Hooks.CLS_TELEPORT_RANDOMLY_EFFECT.equals(internal)
-                        || Mc264Hooks.CLS_BLOCK_COLLISIONS.equals(internal)
-                        || Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE.equals(internal)
-                        || Mc264Hooks.CLS_BLOCK_GETTER.equals(internal)
-                        || Mc264Hooks.CLS_ABSTRACT_BOAT.equals(internal)
-                        || Mc264Hooks.CLS_LEASHABLE.equals(internal)
-                        || Mc264Hooks.CLS_MAP_ITEM.equals(internal)
-                        || Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA.equals(internal)
-                        || Mc264Hooks.CLS_EXPERIENCE_ORB.equals(internal)
-                        || Mc264Hooks.CLS_NODE_EVALUATOR.equals(internal)
-                        || Mc264Hooks.CLS_ABSTRACT_THROWN_POTION.equals(internal)
-                        || Mc264Hooks.CLS_APPLY_BONUS_COUNT.equals(internal)
-                        || Mc264Hooks.CLS_ENCHANTED_COUNT_INCREASE.equals(internal)
-                        || Mc264Hooks.CLS_DISPENSER_BLOCK.equals(internal)
-                        || Mc264Hooks.CLS_SERVER_PLACE_RECIPE.equals(internal)
-                        || Mc264Hooks.CLS_TAG_LOADER.equals(internal)
-                        || Mc264Hooks.CLS_REGISTRY_PENDING_REGISTRATION.equals(internal)
-                        || Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK.equals(internal)
-                        || Mc264Hooks.CLS_RECIPE_MANAGER.equals(internal)
-                        || Mc264Hooks.CLS_ORE_FEATURE.equals(internal)
-                        || Mc264Hooks.CLS_WORLD_DIMENSIONS.equals(internal)
-                        || Mc264Hooks.CLS_MAPPED_REGISTRY.equals(internal)
-                        || Mc264Hooks.CLS_ID_MAPPER.equals(internal)
-                        || Mc264Hooks.CLS_DATA_COMPONENT_INITIALIZERS.equals(internal)
-                        || Mc264Hooks.CLS_STAT_TYPE.equals(internal)
-                        || Mc264Hooks.CLS_CREATIVE_MODE_TABS.equals(internal)
-                        || Mc264Hooks.CLS_PALETTED_CONTAINER.equals(internal)) {
-                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
-                        check(srvPatched != null && srvPatched.length > 0, "server-patched " + internal);
-                        List<VerifyError> srvErrs = ClassFileHooker.verify(srvPatched, resolver).stream()
-                            .filter(e -> !baseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
-                            .toList();
-                        check(srvErrs.isEmpty(), "server ClassFile.verify introduced errors in " + internal + ": " + srvErrs);
-                        if (containerSigs != null) {
-                            for (String[] sig : containerSigs) {
-                                verifyContainerDirtyTail(internal, raw, srvPatched, sig[0], sig[1]);
-                            }
-                            if (Mc264Hooks.CLS_ABSTRACT_FURNACE_BLOCK_ENTITY.equals(internal)) {
-                                testRealFurnaceSetItemExecution(srvPatched, "real-26.4.1(server)");
-                            }
-                        }
-                        if (Mc264Hooks.CLS_BLOCK_ITEM.equals(internal)) {
-                            testRealBlockItemPlaceExecution(srvPatched, "real-26.4.1(server)");
-                        }
-                    }
-                    verified++;
-                }
-            } finally {
-                for (JarFile extraJar : extraCpJars) {
-                    try { extraJar.close(); } catch (java.io.IOException ignored) {}
-                }
+            check(mvSkipCount == 2 && mpSkipCount == 1,
+                "i1373: expected 2 vehicle + 1 player-wrongly skip sites, got mv=" + mvSkipCount + " mp=" + mpSkipCount);
+            check(Mc264Hooks.patchServerGameNetMovementChecks(patched, resolver) == null,
+                "i1373: patchServerGameNetMovementChecks is idempotent");
+        }
+        if (Mc264Hooks.CLS_LEVEL_RENDERER.equals(internal)) {
+            Set<String> outInv = methodInvokes(patched, "submitBlockOutline",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/LevelRenderState;)V");
+            check(outInv.contains(Mc264Hooks.ADAPTER + ".shouldSuppressBlockOutline"),
+                "patched 26.4.1 LevelRenderer.submitBlockOutline vetoes via shouldSuppressBlockOutline: " + outInv);
+            Set<String> featInv = methodInvokes(patched, "submitFeatures",
+                "(Lnet/minecraft/client/renderer/state/level/LevelRenderState;Lnet/minecraft/client/renderer/SubmitNodeCollector;Z)V");
+            check(featInv.contains(Mc264Hooks.ADAPTER + ".onSubmitEntities"),
+                "patched 26.4.1 LevelRenderer.submitFeatures invokes onSubmitEntities: " + featInv);
+        }
+        if (Mc264Hooks.CLS_FIRST_PERSON_HANDS.equals(internal)) {
+            Set<String> fpInv = methodInvokes(patched, "submitArmWithItem",
+                "(Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lnet/minecraft/client/renderer/state/level/FirstPersonHandsAndItemsRenderState;FFLnet/minecraft/world/InteractionHand;FLnet/minecraft/world/item/ItemStack;FLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V");
+            check(fpInv.contains(Mc264Hooks.ADAPTER + ".onFirstPersonItemSubmit"),
+                "patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitArmWithItem invokes onFirstPersonItemSubmit: " + fpInv);
+            check(fpInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitFirstPersonItem"),
+                "patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitArmWithItem invokes submitFirstPersonItem: " + fpInv);
+            check(!fpInv.contains("net/minecraft/client/renderer/item/ItemStackRenderState.submit"),
+                "patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitArmWithItem redirects all ItemStackRenderState.submit calls: " + fpInv);
+            Set<String> fphInv = methodInvokes(patched, "submitPlayerHand",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/world/entity/HumanoidArm;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;)V");
+            check(fphInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitFirstPersonRightHand")
+                    && !fphInv.contains("net/minecraft/client/renderer/entity/player/AvatarRenderer.submitRightHand"),
+                "i1817: patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitPlayerHand redirects submitRightHand: " + fphInv);
+            check(fphInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitFirstPersonLeftHand")
+                    && !fphInv.contains("net/minecraft/client/renderer/entity/player/AvatarRenderer.submitLeftHand"),
+                "i1817: patched 26.4.1 FirstPersonHandsAndItemsRenderer.submitPlayerHand redirects submitLeftHand: " + fphInv);
+        }
+        if (Mc264Hooks.CLS_ITEM_IN_HAND_LAYER.equals(internal)) {
+            Set<String> ihInv = methodInvokes(patched, "submitArmWithItem",
+                "(Lnet/minecraft/client/renderer/entity/state/ArmedEntityRenderState;Lnet/minecraft/client/renderer/item/ItemStackRenderState;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/HumanoidArm;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V");
+            check(ihInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitThirdPersonItem")
+                    && !ihInv.contains("net/minecraft/client/renderer/item/ItemStackRenderState.submit"),
+                "patched 26.4.1 ItemInHandLayer.submitArmWithItem redirects ItemStackRenderState.submit: " + ihInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ItemInHandLayer");
+        }
+        if (Mc264Hooks.CLS_PLAYER_ITEM_IN_HAND_LAYER.equals(internal)) {
+            Set<String> pihInv = methodInvokes(patched, "renderItemHeldToEye",
+                "(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lnet/minecraft/world/entity/HumanoidArm;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V");
+            check(pihInv.contains(Mc264Hooks.HELD_ITEM_TINT + ".submitThirdPersonItem")
+                    && !pihInv.contains("net/minecraft/client/renderer/item/ItemStackRenderState.submit"),
+                "patched 26.4.1 PlayerItemInHandLayer.renderItemHeldToEye redirects ItemStackRenderState.submit: " + pihInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 PlayerItemInHandLayer");
+        }
+        if (Mc264Hooks.CLS_FOG_RENDERER.equals(internal)) {
+            Set<String> fcInv = methodInvokes(patched, "computeFogColor",
+                "(Lnet/minecraft/client/Camera;FLnet/minecraft/client/multiplayer/ClientLevel;IFLorg/joml/Vector4f;)V");
+            check(fcInv.contains(Mc264Hooks.WEATHER_CTRL + ".filterVoidDarkness")
+                    && !fcInv.contains("java/lang/Math.clamp"),
+                "patched 26.4.1 FogRenderer.computeFogColor redirects Math.clamp: " + fcInv);
+            Set<String> inv = methodInvokes(patched, "updateBuffer", Mc264Hooks.DESC_FOG_UPDATE_BUFFER);
+            check(inv.contains(Mc264Hooks.ADAPTER + ".onFogUpdateBuffer"),
+                "patched 26.4.1 FogRenderer.updateBuffer invokes onFogUpdateBuffer: " + inv);
+        }
+        if (Mc264Hooks.CLS_ITEM_ENTITY.equals(internal) || Mc264Hooks.CLS_EXPERIENCE_ORB.equals(internal)) {
+            Set<String> tInv = methodInvokes(patched, "tick", "()V");
+            check(tInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")
+                    && !tInv.contains("net/minecraft/world/level/block/Block.getFriction"),
+                "patched 26.4.1 " + internal + ".tick redirects Block.getFriction: " + tInv);
+            if (Mc264Hooks.CLS_ITEM_ENTITY.equals(internal)) {
+                Set<String> imInv = methodInvokes(patched, "isMergable", "()Z");
+                check(imInv.contains(Mc264Hooks.SERVER_POLICY + ".shouldBlockItemMerge"),
+                    "i1374: ItemEntity.isMergable calls shouldBlockItemMerge: " + imInv);
+                Set<String> mwInv = methodInvokes(patched, "mergeWithNeighbours", "()V");
+                check(mwInv.contains(Mc264Hooks.SERVER_POLICY + ".inflateItemMergeBox")
+                        && !mwInv.contains("net/minecraft/world/phys/AABB.inflate"),
+                    "i1374: ItemEntity.mergeWithNeighbours redirects AABB.inflate: " + mwInv);
+                // #1429: ItemEntity.tick keeps ordinal-0 empty-stack discard and redirects ordinal-1 age discard.
+                check(invokesBefore(patched, "tick", "()V",
+                        Mc264Hooks.CLS_ITEM_ENTITY + ".discard",
+                        Mc264Hooks.PICKUP_ANVIL + ".onItemEntityAgeDiscard"),
+                    "i1429: ItemEntity.tick keeps empty discard before onItemEntityAgeDiscard");
+                Set<String> hsInv = methodInvokes(patched, "hurtServer",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z");
+                check(hsInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityBeforeDamageDestroy")
+                        && hsInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityDamageDiscard")
+                        && !hsInv.contains("net/minecraft/world/item/ItemStack.onDestroyed")
+                        && !hsInv.contains(Mc264Hooks.CLS_ITEM_ENTITY + ".discard"),
+                    "i1429: ItemEntity.hurtServer redirects onDestroyed and discard: " + hsInv);
+                Set<String> ptInv = methodInvokes(patched, "playerTouch", "(Lnet/minecraft/world/entity/player/Player;)V");
+                check(!ptInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityAgeDiscard")
+                        && !ptInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityDamageDiscard"),
+                    "i1429: ItemEntity.playerTouch untouched by .ItemLost");
+                ClassModel ieCm = ClassFile.of().parse(patched);
+                check(ieCm.interfaces().stream().anyMatch(ci -> Mc264Hooks.ITEM_ENTITY_ACCESS.equals(ci.asInternalName()))
+                        && ieCm.methods().stream().anyMatch(mm -> "marrow$getThrower".equals(mm.methodName().stringValue())),
+                    "i1429: patched ItemEntity implements ItemEntityAccess.marrow$getThrower");
             }
         }
-        Path classesRoot = Path.of("host", "build", "core-classes-agent");
-        Path adapterClass = classesRoot.resolve("com/marrow/mc264/Mc264Adapter.class");
-        if (!Files.isRegularFile(adapterClass)) {
-            classesRoot = Path.of("host", "build", "core-classes-mc264");
-            adapterClass = classesRoot.resolve("com/marrow/mc264/Mc264Adapter.class");
+        if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
+            Set<String> taInv = methodInvokes(patched, "travelInAir", "(Lnet/minecraft/world/phys/Vec3;)V");
+            check(taInv.contains(Mc264Hooks.ENTITY_TRAITS + ".getBlockFriction")
+                    && !taInv.contains("net/minecraft/world/level/block/Block.getFriction"),
+                "patched 26.4.1 LivingEntity.travelInAir redirects Block.getFriction: " + taInv);
+            ClassModel leModel = ClassFile.of().parse(patched);
+            check(leModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.LIVING_ENTITY_USE_ITEM_ACCESS.equals(ie.asInternalName())),
+                "patched client 26.4.1 LivingEntity implements LivingEntityUseItemAccess");
+            check(leModel.methods().stream().anyMatch(mm ->
+                    "marrow$setUseItem".equals(mm.methodName().stringValue())
+                        && "(Lnet/minecraft/world/item/ItemStack;)V".equals(mm.methodType().stringValue())),
+                "patched client 26.4.1 LivingEntity exposes marrow$setUseItem");
+            check(leModel.methods().stream().anyMatch(mm ->
+                    "marrow$setUseItemRemaining".equals(mm.methodName().stringValue())
+                        && "(I)V".equals(mm.methodType().stringValue())),
+                "patched client 26.4.1 LivingEntity exposes marrow$setUseItemRemaining");
+            byte[] leSrv = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(leSrv != null && ClassFile.of().parse(leSrv).interfaces().stream()
+                    .noneMatch(ie -> Mc264Hooks.LIVING_ENTITY_USE_ITEM_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 LivingEntity skips LivingEntityUseItemAccess");
         }
-        if (Files.isRegularFile(adapterClass)) {
-            java.lang.classfile.ClassModel am = java.lang.classfile.ClassFile.of().parse(Files.readAllBytes(adapterClass));
-            Map<String, Set<String>> exportedByOwner = new HashMap<>();
-            for (String internal : clientTargets) {
-                for (ClassFileHooker.Hook h : Mc264Hooks.hooksFor(internal, false)) {
-                    String owner = h.targetOwner();
-                    Set<String> exported = exportedByOwner.get(owner);
-                    if (exported == null) {
-                        Path ownerClass = classesRoot.resolve(owner + ".class");
-                        if (!Files.isRegularFile(ownerClass) && Mc264Hooks.BRIDGE.equals(owner)) {
-                            ownerClass = Path.of("host", "build", "core-classes-bridge").resolve(owner + ".class");
+        if (Mc264Hooks.CLS_LEVEL_EXTRACTOR.equals(internal)) {
+            Set<String> vbInv = methodInvokes(patched, "lambda$getViewBlockingState$1",
+                "(Lnet/minecraft/client/player/LocalPlayer;Lnet/minecraft/world/phys/AABB;Lorg/apache/commons/lang3/mutable/MutableObject;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/util/Continuation;");
+            check(vbInv.contains(Mc264Hooks.COLLISION_POLICY + ".isViewBlockingForEntity")
+                    && !vbInv.contains("net/minecraft/world/level/block/state/BlockState.isViewBlocking"),
+                "patched 26.4.1 LevelExtractor.lambda$getViewBlockingState$1 redirects isViewBlocking: " + vbInv);
+        }
+        if (Mc264Hooks.CLS_ENTITY.equals(internal)) {
+            Set<String> hpInv = methodInvokes(patched, "handlePortal", "()V");
+            check(hpInv.contains(Mc264Hooks.SERVER_POLICY + ".onPortalGetDestination")
+                    && !hpInv.contains("net/minecraft/world/entity/PortalProcessor.getPortalDestination"),
+                "i1915: patched 26.4.1 Entity.handlePortal redirects getPortalDestination: " + hpInv);
+            Set<String> inv = methodInvokes(patched, "startRiding", "(Lnet/minecraft/world/entity/Entity;ZZ)Z");
+            check(inv.contains(Mc264Hooks.ADAPTER + ".canEntityAcceptServerRider")
+                    && !inv.contains(Mc264Hooks.CLS_ENTITY_TYPE + ".canSerialize"),
+                "patched 26.4.1 Entity.startRiding redirects EntityType.canSerialize");
+            Set<String> colInv = methodInvokes(patched, "collide",
+                    "(Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;");
+            check(colInv.contains(Mc264Hooks.ENTITY_MOVES + ".collide"),
+                "patched 26.4.1 Entity.collide asks EntityMoves first");
+            check(colInv.contains(Mc264Hooks.BLOCK_COLLIDER + ".filterCollide"),
+                "i1440: patched 26.4.1 Entity.collide filters via Mc264BlockCollider.filterCollide");
+            check(methodInvokes(patched, "move",
+                    "(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V")
+                    .contains(Mc264Hooks.BLOCK_COLLIDER + ".onAfterMove"),
+                "i1440: patched 26.4.1 Entity.move calls Mc264BlockCollider.onAfterMove");
+            check(methodInvokes(patched, "getGravity", "()D")
+                    .contains(Mc264Hooks.ENTITY_CARRIER + ".isCarried"),
+                "patched 26.4.1 Entity.getGravity vetoes via Mc264EntityCarrier.isCarried");
+            Set<String> obwInv = methodInvokes(patched, "onBelowWorld", "()V");
+            check(obwInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onEntityBelowWorldDiscard")
+                    && !obwInv.contains(Mc264Hooks.CLS_ENTITY + ".discard"),
+                "i1429: Entity.onBelowWorld redirects discard to onEntityBelowWorldDiscard");
+            Set<String> killInv = methodInvokes(patched, "kill", "(Lnet/minecraft/server/level/ServerLevel;)V");
+            check(!killInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onEntityBelowWorldDiscard"),
+                "i1429: Entity.kill untouched by .ItemLost");
+            Set<String> spdInv = methodInvokes(patched, "getBlockSpeedFactor", "()F");
+            check(spdInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockSpeedFactor")
+                    && !spdInv.contains("net/minecraft/world/level/block/Block.getSpeedFactor"),
+                "patched 26.4.1 Entity.getBlockSpeedFactor redirects both Block.getSpeedFactor calls: " + spdInv);
+            Set<String> jmpInv = methodInvokes(patched, "getBlockJumpFactor", "()F");
+            check(jmpInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockJumpFactor")
+                    && !jmpInv.contains("net/minecraft/world/level/block/Block.getJumpFactor"),
+                "patched 26.4.1 Entity.getBlockJumpFactor redirects both Block.getJumpFactor calls: " + jmpInv);
+            Set<String> wallInv = methodInvokes(patched, "lambda$isInWall$0",
+                "(Lnet/minecraft/world/phys/AABB;Lnet/minecraft/core/BlockPos;)Z");
+            check(wallInv.contains(Mc264Hooks.COLLISION_POLICY + ".isSuffocatingForEntity")
+                    && !wallInv.contains("net/minecraft/world/level/block/state/BlockState.isSuffocating"),
+                "patched 26.4.1 Entity.lambda$isInWall$0 redirects isSuffocating: " + wallInv);
+        } else if (Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE.equals(internal)) {
+            Set<String> emInv = methodInvokes(patched, "getEmission",
+                "(JLnet/minecraft/world/level/block/state/BlockState;)I");
+            check(emInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockLightEmission")
+                    && !emInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
+                "patched 26.4.1 BlockLightEngine.getEmission redirects getLightEmission: " + emInv);
+            Set<String> propInv = methodInvokes(patched, "propagateLightSources",
+                "(Lnet/minecraft/world/level/ChunkPos;)V");
+            check(propInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".findBlockLightSources")
+                    && !propInv.contains("net/minecraft/world/level/chunk/LightChunk.findBlockLightSources"),
+                "patched 26.4.1 BlockLightEngine.propagateLightSources redirects findBlockLightSources: " + propInv);
+            Set<String> lamInv = methodInvokes(patched, "lambda$propagateLightSources$0",
+                "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V");
+            check(lamInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockLightEmissionAt")
+                    && !lamInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
+                "patched 26.4.1 BlockLightEngine.lambda$propagateLightSources$0 redirects getLightEmission: " + lamInv);
+        } else if (Mc264Hooks.CLS_BLOCK_GETTER.equals(internal)) {
+            Set<String> bgInv = methodInvokes(patched, "getLightEmission", "(Lnet/minecraft/core/BlockPos;)I");
+            check(bgInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getLightEmission")
+                    && !bgInv.contains("net/minecraft/world/level/block/state/BlockState.getLightEmission"),
+                "patched 26.4.1 BlockGetter.getLightEmission redirects getLightEmission: " + bgInv);
+        } else if (Mc264Hooks.CLS_ABSTRACT_BOAT.equals(internal)) {
+            Set<String> bInv = methodInvokes(patched, "getGroundFriction", "()F");
+            check(bInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionAt")
+                    && !bInv.contains("net/minecraft/world/level/block/Block.getFriction"),
+                "patched 26.4.1 AbstractBoat.getGroundFriction redirects Block.getFriction: " + bInv);
+        } else if (Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA.equals(internal)) {
+            Set<String> dInv = methodInvokes(patched, "playerDecorationTypeAndRotation",
+                "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/level/LevelAccessor;DFF)Lcom/mojang/datafixers/util/Pair;");
+            check(dInv.contains(Mc264Hooks.SERVER_POLICY + ".mapPlayerIsInside")
+                    && !dInv.contains(Mc264Hooks.CLS_MAP_ITEM_SAVED_DATA + ".isInsideMap"),
+                "patched 26.4.1 MapItemSavedData.playerDecorationTypeAndRotation redirects isInsideMap: " + dInv);
+        } else if (Mc264Hooks.CLS_MAP_ITEM.equals(internal)) {
+            Set<String> mInv = methodInvokes(patched, "update",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/saveddata/maps/MapItemSavedData;)V");
+            check(mInv.contains(Mc264Hooks.SERVER_POLICY + ".mapHasCeiling")
+                    && !mInv.contains("net/minecraft/world/level/dimension/DimensionType.hasCeiling"),
+                "patched 26.4.1 MapItem.update redirects both DimensionType.hasCeiling calls: " + mInv);
+            check(mInv.contains(Mc264Hooks.SERVER_POLICY + ".mapScanHeight")
+                    && !mInv.contains("net/minecraft/world/level/chunk/LevelChunk.getHeight"),
+                "patched 26.4.1 MapItem.update redirects LevelChunk.getHeight: " + mInv);
+            Set<String> itInv = methodInvokes(patched, "inventoryTick",
+                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/EquipmentSlot;)V");
+            check(itInv.contains(Mc264Hooks.SERVER_POLICY + ".mapInventoryTickUpdate")
+                    && !itInv.contains(Mc264Hooks.CLS_MAP_ITEM + ".update"),
+                "patched 26.4.1 MapItem.inventoryTick redirects MapItem.update: " + itInv);
+        } else if (Mc264Hooks.CLS_LEASHABLE.equals(internal)) {
+            Set<String> lInv = methodInvokes(patched, "angularFriction", "(Lnet/minecraft/world/entity/Entity;)F");
+            check(lInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockFrictionBelow")
+                    && !lInv.contains("net/minecraft/world/level/block/Block.getFriction"),
+                "patched 26.4.1 Leashable.angularFriction redirects Block.getFriction: " + lInv);
+        } else if (Mc264Hooks.CLS_ENTITY_TYPE.equals(internal)) {
+            String etCreateDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/entity/EntitySpawnRequest;)Lnet/minecraft/world/entity/Entity;";
+            int hookCalls = 0;
+            int retCount = 0;
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("create".equals(mm.methodName().stringValue())
+                    && etCreateDesc.equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && Mc264Hooks.ADAPTER.equals(inv.owner().asInternalName())
+                            && "onEntityTypeCreate".equals(inv.name().stringValue())) {
+                            hookCalls++;
+                        } else if (ce instanceof java.lang.classfile.instruction.ReturnInstruction) {
+                            retCount++;
                         }
-                        check(Files.isRegularFile(ownerClass), "compiled hook target class exists: " + owner);
-                        java.lang.classfile.ClassModel om = java.lang.classfile.ClassFile.of()
-                            .parse(Files.readAllBytes(ownerClass));
-                        check(om.flags().has(java.lang.reflect.AccessFlag.PUBLIC),
-                            "hook target class is public: " + owner);
-                        exported = new java.util.HashSet<>();
-                        for (java.lang.classfile.MethodModel mm : om.methods()) {
-                            if (mm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
-                                && mm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
-                                exported.add(mm.methodName().stringValue() + mm.methodType().stringValue());
-                            }
-                        }
-                        exportedByOwner.put(owner, exported);
                     }
-                    String sig = h.targetName() + h.targetDesc();
-                    check(exported.contains(sig), owner + " exports public static " + sig);
                 }
             }
-            Set<String> adapterExported = exportedByOwner.getOrDefault("com/marrow/mc264/Mc264Adapter", Set.of());
-            check(adapterExported.contains("onBloodstreamMainPass" + Mc264Hooks.DESC_BS_MAIN_PASS),
-                "Mc264Adapter exports public static onBloodstreamMainPass" + Mc264Hooks.DESC_BS_MAIN_PASS);
-            check(adapterExported.contains("onBloodstreamRedirectPipeline" + Mc264Hooks.DESC_BS_REDIRECT_PIPELINE),
-                "Mc264Adapter exports public static onBloodstreamRedirectPipeline" + Mc264Hooks.DESC_BS_REDIRECT_PIPELINE);
-            check(adapterExported.contains("onLodPrepare" + Mc264Hooks.DESC_LOD_PREPARE),
-                "Mc264Adapter exports public static onLodPrepare" + Mc264Hooks.DESC_LOD_PREPARE);
-            check(adapterExported.contains("onLodRenderOpaque" + Mc264Hooks.DESC_LOD_RENDER_PASS),
-                "Mc264Adapter exports public static onLodRenderOpaque" + Mc264Hooks.DESC_LOD_RENDER_PASS);
-            check(adapterExported.contains("onLodRenderTranslucent" + Mc264Hooks.DESC_LOD_RENDER_PASS),
-                "Mc264Adapter exports public static onLodRenderTranslucent" + Mc264Hooks.DESC_LOD_RENDER_PASS);
-            check(adapterExported.contains("onLodRenderTranslucentOit" + Mc264Hooks.DESC_LOD_RENDER_OIT),
-                "Mc264Adapter exports public static onLodRenderTranslucentOit" + Mc264Hooks.DESC_LOD_RENDER_OIT);
-            check(adapterExported.contains("onCaptureOpaqueDepthClassic" + Mc264Hooks.DESC_OPAQUE_DEPTH_CLASSIC),
-                "Mc264Adapter exports public static onCaptureOpaqueDepthClassic" + Mc264Hooks.DESC_OPAQUE_DEPTH_CLASSIC);
-            check(adapterExported.contains("onCaptureOpaqueDepthOit" + Mc264Hooks.DESC_OPAQUE_DEPTH_OIT),
-                "Mc264Adapter exports public static onCaptureOpaqueDepthOit" + Mc264Hooks.DESC_OPAQUE_DEPTH_OIT);
-            check(adapterExported.contains("onCameraDepthFar(FF)F"),
-                "Mc264Adapter exports public static onCameraDepthFar(FF)F");
-            check(adapterExported.contains("onCameraCullFov(FF)F"),
-                "Mc264Adapter exports public static onCameraCullFov(FF)F");
-            check(adapterExported.contains("shouldHideFirstPersonHand()Z"),
-                "Mc264Adapter exports public static shouldHideFirstPersonHand()Z");
-            check(adapterExported.contains("onAfterRenderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"),
-                "Mc264Adapter exports public static onAfterRenderItemInHand");
-            check(adapterExported.contains("shouldSuppressBlockOutline()Z"),
-                "Mc264Adapter exports public static shouldSuppressBlockOutline()Z");
-            check(adapterExported.contains("onFirstPersonItemSubmit(Lnet/minecraft/world/InteractionHand;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;I)V"),
-                "Mc264Adapter exports public static onFirstPersonItemSubmit");
-            check(adapterExported.contains("onFogUpdateBuffer" + Mc264Hooks.DESC_FOG_UPDATE_BUFFER),
-                "Mc264Adapter exports public static onFogUpdateBuffer" + Mc264Hooks.DESC_FOG_UPDATE_BUFFER);
-            // Verify Mc264RegistrySwap exports every static trampoline invoked by injected reset methods,
-            // and that neither Mc264RegistrySwap nor Mc264ClientRegistrySwap uses reflection or Unsafe.
-            Path swapClass = classesRoot.resolve(Mc264Hooks.REGISTRY_SWAP + ".class");
-            check(Files.isRegularFile(swapClass), "compiled Mc264RegistrySwap.class exists");
-            ClassModel sm = ClassFile.of().parse(Files.readAllBytes(swapClass));
-            Set<String> swapExported = new java.util.HashSet<>();
+            check(retCount >= 1 && hookCalls == retCount,
+                "patched 26.4.1 EntityType.create calls onEntityTypeCreate on every return (hooks="
+                    + hookCalls + ", returns=" + retCount + ")");
+            check(methodInvokes(patched, "create", etCreateDesc)
+                    .contains(Mc264Hooks.SPAWN_HOOKS + ".onEntityTypeCreateReason"),
+                "patched 26.4.1 EntityType.create calls onEntityTypeCreateReason");
+            check(methodInvokes(patched, "spawn",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/PostSpawnProcessor;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/EntitySpawnReason;ZZ)Lnet/minecraft/world/entity/Entity;")
+                    .contains(Mc264Hooks.SPAWN_HOOKS + ".onCheckedAddFreshEntityWithPassengers"),
+                "patched 26.4.1 EntityType.spawn calls onCheckedAddFreshEntityWithPassengers");
+        } else if (Mc264Hooks.CLS_SERVER_ENTITY_CALLBACKS.equals(internal)) {
+            for (String name : List.of("onTrackingStart", "onTrackingEnd")) {
+                check(methodInvokes(patched, name, "(Lnet/minecraft/world/entity/Entity;)V")
+                        .contains(Mc264Hooks.ENTITY_MOVES + "." + name),
+                    "patched 26.4.1 ServerLevel.EntityCallbacks." + name + " calls EntityMoves");
+            }
+            List<String> tsOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("onTrackingStart".equals(mm.methodName().stringValue())
+                    && "(Lnet/minecraft/world/entity/Entity;)V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            tsOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int addIdx = tsOrder.indexOf("net/minecraft/server/level/ServerChunkCache.addEntity");
+            int tailIdx = tsOrder.lastIndexOf(Mc264Hooks.ADAPTER + ".onServerEntityTrackingStart");
+            check(addIdx >= 0 && tailIdx > addIdx,
+                "patched 26.4.1 ServerLevel.EntityCallbacks.onTrackingStart calls onServerEntityTrackingStart after ServerChunkCache.addEntity");
+        } else if (Mc264Hooks.CLS_CHUNK_MAP.equals(internal)) {
+            String cmDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/world/level/levelgen/structure/templatesystem/StructureTemplateManager;Ljava/util/concurrent/Executor;Lnet/minecraft/util/thread/BlockableEventLoop;Lnet/minecraft/world/level/chunk/LightChunkGetter;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/world/level/entity/ChunkStatusUpdateListener;Lnet/minecraft/world/level/TicketStorage;IZ)V";
+            java.util.List<String> cmOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("<init>".equals(mm.methodName().stringValue())
+                    && cmDesc.equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            cmOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int superIdx = cmOrder.indexOf("net/minecraft/world/level/chunk/storage/SimpleRegionStorage.<init>");
+            int hookIdx = cmOrder.lastIndexOf(Mc264Hooks.WORLD_QUERY + ".onChunkMapInit");
+            check(superIdx >= 0 && hookIdx > superIdx,
+                "patched 26.4.1 ChunkMap.<init> calls Mc264WorldQuery.onChunkMapInit after super.<init>");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null
+                && methodInvokes(srvPatched, "<init>", cmDesc).contains(Mc264Hooks.WORLD_QUERY + ".onChunkMapInit"),
+                "dedicated server patches 26.4.1 ChunkMap.<init> with onChunkMapInit");
+            String fcsDesc = "(Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V";
+            check(invokesBefore(patched, "onFullChunkStatusChange", fcsDesc,
+                    "net/minecraft/world/level/entity/ChunkStatusUpdateListener.onChunkStatusChange",
+                    Mc264Hooks.ADAPTER + ".onServerFullChunkStatusChange"),
+                "patched 26.4.1 ChunkMap.onFullChunkStatusChange calls onServerFullChunkStatusChange at tail (#1392)");
+            check(srvPatched != null && invokesBefore(srvPatched, "onFullChunkStatusChange", fcsDesc,
+                    "net/minecraft/world/level/entity/ChunkStatusUpdateListener.onChunkStatusChange",
+                    Mc264Hooks.ADAPTER + ".onServerFullChunkStatusChange"),
+                "dedicated server patches 26.4.1 ChunkMap.onFullChunkStatusChange at tail (#1392)");
+        } else if (Mc264Hooks.CLS_SERVER_LEVEL.equals(internal)) {
+            List<String> eidOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("getNextEntityId".equals(mm.methodName().stringValue())
+                    && "()I".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            eidOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int vetoIdx = eidOrder.indexOf(Mc264Hooks.WORLD_QUERY + ".isInPreviewDecoration");
+            int incIdx = eidOrder.indexOf("java/util/concurrent/atomic/AtomicInteger.incrementAndGet");
+            int hasIdx = eidOrder.indexOf("net/minecraft/server/level/ServerChunkCache.hasEntityWithId");
+            check(vetoIdx == 0 && (incIdx < 0 || vetoIdx < incIdx) && (hasIdx < 0 || vetoIdx < hasIdx),
+                "patched 26.4.1 ServerLevel.getNextEntityId checks isInPreviewDecoration before ENTITY_COUNTER/hasEntityWithId");
+            Set<String> slTickInv = methodInvokes(patched, "tick",
+                "(Ljava/util/function/BooleanSupplier;)V");
+            check(slTickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onSleepMoveToTimeMarker")
+                    && !slTickInv.contains("net/minecraft/world/clock/ServerClockManager.moveToTimeMarker"),
+                "i1852: patched 26.4.1 ServerLevel.tick redirects moveToTimeMarker: " + slTickInv);
+            Set<String> wakeAllInv = methodInvokes(patched, "wakeUpAllPlayers", "()V");
+            check(wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeginWakeUpAllPlayers")
+                    && wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onEndWakeUpAllPlayers"),
+                "i1852: patched 26.4.1 ServerLevel.wakeUpAllPlayers wraps begin/end: " + wakeAllInv);
+            Set<String> precipInv = methodInvokes(patched, "tickPrecipitation",
+                "(Lnet/minecraft/core/BlockPos;)V");
+            check(precipInv.contains(Mc264Hooks.SERVER_POLICY + ".onPrecipPushEntitiesUp")
+                    && precipInv.contains(Mc264Hooks.SERVER_POLICY + ".onPrecipSetBlockAndUpdate")
+                    && !precipInv.contains("net/minecraft/world/level/block/Block.pushEntitiesUp")
+                    && !precipInv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".setBlockAndUpdate"),
+                "i1873: patched 26.4.1 ServerLevel.tickPrecipitation redirects pushEntitiesUp and all setBlockAndUpdate: " + precipInv);
+            Set<String> tcInv = methodInvokes(patched, "tickChunk",
+                "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
+            check(tcInv.contains(Mc264Hooks.SERVER_POLICY + ".onBlockRandomTick")
+                    && !tcInv.contains("net/minecraft/world/level/block/state/BlockState.randomTick")
+                    && tcInv.contains("net/minecraft/world/level/material/FluidState.randomTick"),
+                "i1448: ServerLevel.tickChunk redirects BlockState.randomTick only, leaving FluidState.randomTick: " + tcInv);
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null
+                && methodInvokes(srvPatched, "getNextEntityId", "()I")
+                    .contains(Mc264Hooks.WORLD_QUERY + ".isInPreviewDecoration"),
+                "dedicated server patches 26.4.1 ServerLevel.getNextEntityId with isInPreviewDecoration");
+        } else if (Mc264Hooks.CLS_BOOTSTRAP.equals(internal)) {
+            List<String> bsOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("wrapStreams".equals(mm.methodName().stringValue())
+                    && "()V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            bsOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int lastSetOut = bsOrder.lastIndexOf("java/lang/System.setOut");
+            int lastSetErr = bsOrder.lastIndexOf("java/lang/System.setErr");
+            int hookIdx = bsOrder.lastIndexOf(Mc264Hooks.ADAPTER + ".onBootstrapStreamsWrapped");
+            check(lastSetOut >= 0 && lastSetErr >= 0 && hookIdx > lastSetOut && hookIdx > lastSetErr,
+                "patched 26.4.1 Bootstrap.wrapStreams calls onBootstrapStreamsWrapped after setErr/setOut");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null
+                && methodInvokes(srvPatched, "wrapStreams", "()V")
+                    .contains(Mc264Hooks.ADAPTER + ".onBootstrapStreamsWrapped"),
+                "dedicated server patches 26.4.1 Bootstrap.wrapStreams with onBootstrapStreamsWrapped");
+        } else if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
+            check(methodInvokes(patched, "completeUsingItem", "()V")
+                    .contains(Mc264Hooks.ITEM_COMPONENTS + ".onFinishUsingItem"),
+                "patched 26.4.1 LivingEntity.completeUsingItem calls Mc264ItemComponents.onFinishUsingItem");
+            check(methodInvokes(patched, "addEffect",
+                    "(Lnet/minecraft/world/effect/MobEffectInstance;Lnet/minecraft/world/entity/Entity;)Z")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".filterAddEffect"),
+                "patched 26.4.1 LivingEntity.addEffect calls filterAddEffect");
+            check(methodInvokes(patched, "knockback",
+                    "(DDDLnet/minecraft/world/damagesource/DamageSource;FZ)V")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".scaleKnockback"),
+                "patched 26.4.1 LivingEntity.knockback calls scaleKnockback");
+            check(methodInvokes(patched, "getDamageAfterMagicAbsorb",
+                    "(Lnet/minecraft/world/damagesource/DamageSource;F)F")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".applyMagicAbsorb"),
+                "patched 26.4.1 LivingEntity.getDamageAfterMagicAbsorb calls applyMagicAbsorb");
+            check(methodInvokes(patched, "getEntityBounciness", "()D")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".filterEntityBounciness"),
+                "patched 26.4.1 LivingEntity.getEntityBounciness calls filterEntityBounciness");
+            check(methodInvokes(patched, "causeFallDamage",
+                    "(DFLnet/minecraft/world/damagesource/DamageSource;)Z")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".shouldCancelBouncyFallDamage"),
+                "patched 26.4.1 LivingEntity.causeFallDamage calls shouldCancelBouncyFallDamage");
+            String effAddedDesc = "(Lnet/minecraft/world/effect/MobEffectInstance;Lnet/minecraft/world/entity/Entity;)V";
+            String effUpdatedDesc = "(Lnet/minecraft/world/effect/MobEffectInstance;ZLnet/minecraft/world/entity/Entity;)V";
+            check(methodInvokes(patched, "onEffectAdded", effAddedDesc)
+                    .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied"),
+                "patched 26.4.1 LivingEntity.onEffectAdded calls onLivingEffectApplied");
+            check(methodInvokes(patched, "onEffectUpdated", effUpdatedDesc)
+                    .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectUpdated"),
+                "patched 26.4.1 LivingEntity.onEffectUpdated calls onLivingEffectUpdated");
+            java.util.List<String> faOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                if ("forceAddEffect".equals(mm.methodName().stringValue())
+                    && effAddedDesc.equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            faOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int faUpdIdx = faOrder.indexOf(Mc264Hooks.CLS_LIVING_ENTITY + ".onEffectUpdated");
+            int faAppIdx = faOrder.indexOf(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied");
+            check(faUpdIdx >= 0 && faAppIdx == faUpdIdx + 1,
+                "patched 26.4.1 LivingEntity.forceAddEffect calls onLivingEffectApplied right after onEffectUpdated: " + faOrder);
+            Set<String> readSaveInv = methodInvokes(patched, "readAdditionalSaveData",
+                "(Lnet/minecraft/world/level/storage/ValueInput;)V");
+            check(!readSaveInv.contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied")
+                    && !readSaveInv.contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectUpdated")
+                    && !readSaveInv.contains(Mc264Hooks.CLS_LIVING_ENTITY + ".onEffectAdded")
+                    && !readSaveInv.contains(Mc264Hooks.CLS_LIVING_ENTITY + ".onEffectUpdated"),
+                "26.4.1 LivingEntity.readAdditionalSaveData leaves loaded effect timing unknown");
+            check(Mc264Hooks.patchLivingEntityEffectsAndTraits(patched, resolver) == null,
+                "patchLivingEntityEffectsAndTraits is idempotent");
+            byte[] srvLe = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvLe != null
+                    && methodInvokes(srvLe, "onEffectAdded", effAddedDesc)
+                        .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied")
+                    && methodInvokes(srvLe, "onEffectUpdated", effUpdatedDesc)
+                        .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectUpdated")
+                    && methodInvokes(srvLe, "forceAddEffect", effAddedDesc)
+                        .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingEffectApplied"),
+                "dedicated-server 26.4.1 LivingEntity wires effect timing hooks");
+            Set<String> leBaseline = new java.util.HashSet<>();
+            for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                leBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+            }
+            List<VerifyError> leErrs = ClassFileHooker.verify(srvLe, resolver).stream()
+                .filter(e -> !leBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                .toList();
+            check(leErrs.isEmpty(),
+                "dedicated-server patched 26.4.1 LivingEntity adds zero ClassFile.verify errors: " + leErrs);
+        } else if (Mc264Hooks.CLS_PISTON_STRUCTURE_RESOLVER.equals(internal)) {
+            check(methodInvokes(patched, "isSticky", "(Lnet/minecraft/world/level/block/state/BlockState;)Z")
+                    .contains(Mc264Hooks.BLOCK_EXTRAS + ".filterPistonIsSticky"),
+                "patched 26.4.1 PistonStructureResolver.isSticky calls filterPistonIsSticky");
+            check(methodInvokes(patched, "canStickToEachOther",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;)Z")
+                    .contains(Mc264Hooks.BLOCK_EXTRAS + ".filterPistonCanStick"),
+                "patched 26.4.1 PistonStructureResolver.canStickToEachOther calls filterPistonCanStick");
+        } else if (Mc264Hooks.CLS_FLOWER_POT_BLOCK.equals(internal)) {
+            check(methodInvokes(patched, "<clinit>", "()V")
+                    .contains(Mc264Hooks.FLOWER_POTS + ".onFlowerPotClinit"),
+                "patched 26.4.1 FlowerPotBlock.<clinit> calls onFlowerPotClinit");
+        } else if (Mc264Hooks.CLS_ANVIL_MENU.equals(internal)) {
+            check(methodInvokes(patched, "createResult", "()V")
+                    .contains(Mc264Hooks.ITEM_DISPLAY + ".shouldVetoAnvil"),
+                "patched 26.4.1 AnvilMenu.createResult calls Mc264ItemDisplay.shouldVetoAnvil");
+            check(methodInvokes(patched, "createResult", "()V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".clearAnvilBreakChance"),
+                "i1751: patched AnvilMenu.createResult calls clearAnvilBreakChance");
+            check(methodInvokes(patched, "createResult", "()V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".applyAnvilWearBeforeBroadcast"),
+                "i1751: patched AnvilMenu.createResult calls applyAnvilWearBeforeBroadcast");
+            check(methodInvokes(patched, "onTake", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeStart"),
+                "i1751: patched AnvilMenu.onTake calls onAnvilTakeStart");
+            check(methodInvokes(patched, "onTake", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeEnd"),
+                "i1751: patched AnvilMenu.onTake calls onAnvilTakeEnd");
+            Set<String> onTakeInv = methodInvokes(patched, "onTake",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V");
+            check(onTakeInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeShrinkRight")
+                    && onTakeInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilTakeSetItem"),
+                "i1916: patched AnvilMenu.onTake redirects shrink and setItem: " + onTakeInv);
+            check(methodInvokes(patched, "lambda$onTake$0", "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".rollAnvilBreak"),
+                "i1751: patched AnvilMenu.lambda$onTake$0 calls rollAnvilBreak");
+            check(methodInvokes(patched, "createResult", "()V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".onAnvilCreateResult"),
+                "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.onAnvilCreateResult");
+            check(methodInvokes(patched, "createResult", "()V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".applyAnvilRenameCost"),
+                "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.applyAnvilRenameCost");
+            check(methodInvokes(patched, "createResult", "()V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".activeAnvilLimit"),
+                "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.activeAnvilLimit");
+            check(methodInvokes(patched, "createResult", "()V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".clearActiveAnvilAdjust"),
+                "patched 26.4.1 AnvilMenu.createResult calls Mc264PickupAnvil.clearActiveAnvilAdjust");
+            check(methodInvokes(patched, "setItemName", "(Ljava/lang/String;)Z")
+                    .contains(Mc264Hooks.ITEM_DISPLAY + ".validateAnvilName"),
+                "patched 26.4.1 AnvilMenu.setItemName calls Mc264ItemDisplay.validateAnvilName");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "AnvilMenu patch is idempotent");
+        } else if (Mc264Hooks.CLS_GRINDSTONE_MENU.equals(internal)) {
+            check(methodInvokes(patched, "createResult", "()V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneCreateResult"),
+                "patched 26.4.1 GrindstoneMenu.createResult calls Mc264PickupAnvil.onGrindstoneCreateResult");
+            check(methodInvokes(patched, "removed", "(Lnet/minecraft/world/entity/player/Player;)V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneRemoved"),
+                "patched 26.4.1 GrindstoneMenu.removed calls Mc264PickupAnvil.onGrindstoneRemoved");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "GrindstoneMenu patch is idempotent");
+        } else if (Mc264Hooks.CLS_GRINDSTONE_RESULT_SLOT.equals(internal)) {
+            check(methodInvokes(patched, "onTake",
+                    "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneTake"),
+                "patched 26.4.1 GrindstoneMenu$4.onTake calls Mc264PickupAnvil.onGrindstoneTake");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "GrindstoneMenu$4 patch is idempotent");
+        } else if (Mc264Hooks.CLS_SERVER_GAME_NET.equals(internal)) {
+            ClassModel sgpModel = ClassFile.of().parse(patched);
+            check(sgpModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.SERVER_GAME_NET_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 ServerGamePacketListenerImpl implements ServerGameNetAccess");
+            check(sgpModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getAwaitingPositionFromClient".equals(mm.methodName().stringValue())
+                        && "()Lnet/minecraft/world/phys/Vec3;".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 ServerGamePacketListenerImpl exposes marrow$getAwaitingPositionFromClient");
+            check(ClassFileHooker.implementFieldAccessors(
+                    patched,
+                    Mc264Hooks.SERVER_GAME_NET_ACCESS,
+                    List.of(new ClassFileHooker.FieldAccessor(
+                        "awaitingPositionFromClient",
+                        "Lnet/minecraft/world/phys/Vec3;",
+                        "marrow$getAwaitingPositionFromClient",
+                        null)),
+                    List.of(),
+                    resolver) == null,
+                "ServerGameNetAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.SERVER_GAME_NET_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 ServerGamePacketListenerImpl implements ServerGameNetAccess");
+        } else if (Mc264Hooks.CLS_LECTERN_BLOCK_ENTITY.equals(internal)) {
+            check(methodInvokes(patched, "hasBook", "()Z")
+                    .contains(Mc264Hooks.LECTERN + ".filterHasBook"),
+                "patched 26.4.1 LecternBlockEntity.hasBook calls Mc264Lectern.filterHasBook");
+            check(methodInvokes(patched, "getPageCount", "(Lnet/minecraft/world/item/ItemStack;)I")
+                    .contains(Mc264Hooks.LECTERN + ".filterGetPageCount"),
+                "patched 26.4.1 LecternBlockEntity.getPageCount calls Mc264Lectern.filterGetPageCount");
+            check(ClassFile.of().parse(patched).interfaces().stream().anyMatch(ie -> Mc264Hooks.LECTERN_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 LecternBlockEntity implements LecternAccess");
+        } else if (Mc264Hooks.CLS_BLOCK_STATE_BASE.equals(internal)) {
+            ClassModel bsbModel = ClassFile.of().parse(patched);
+            check(bsbModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_BLOCK_STATE_LIGHT_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 BlockStateBase implements MarrowBlockStateLightAccess");
+            check(bsbModel.fields().stream().anyMatch(fm ->
+                    "lightEmission".equals(fm.fieldName().stringValue())
+                        && "I".equals(fm.fieldType().stringValue())
+                        && (fm.flags().flagsMask() & ClassFile.ACC_FINAL) == 0
+                        && (fm.flags().flagsMask() & ClassFile.ACC_STATIC) == 0),
+                "patched 26.4.1 BlockStateBase.lightEmission has ACC_FINAL cleared");
+            check(bsbModel.methods().stream().anyMatch(mm ->
+                    "marrow$setLightEmission".equals(mm.methodName().stringValue())
+                        && "(I)V".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 BlockStateBase exposes marrow$setLightEmission(I)V");
+            check(methodInvokes(patched, "getSignal",
+                    "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)I")
+                    .contains(Mc264Hooks.VIRTUAL_REDSTONE + ".filterGetSignal"),
+                "patched 26.4.1 BlockStateBase keeps getSignal hook");
+            check(methodInvokes(patched, "getCloneItemStack",
+                    "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Lnet/minecraft/world/item/ItemStack;")
+                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".overrideBaseCloneItemStack"),
+                "patched 26.4.1 BlockStateBase.getCloneItemStack calls overrideBaseCloneItemStack");
+            String csDesc = "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;";
+            check(methodInvokes(patched, "getCollisionShape", csDesc)
+                    .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaCollisionShape"),
+                "patched 26.4.1 BlockStateBase.getCollisionShape calls overrideVanillaCollisionShape");
+            check(methodInvokes(patched, "getVisualShape", csDesc)
+                    .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaVisualShape"),
+                "patched 26.4.1 BlockStateBase.getVisualShape calls overrideVanillaVisualShape");
+            String eiDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/InsideBlockEffectApplier;Z)V";
+            check(methodInvokes(patched, "entityInside", eiDesc)
+                    .contains(Mc264Hooks.COLLISION_POLICY + ".onEntityInside"),
+                "patched 26.4.1 BlockStateBase.entityInside calls onEntityInside");
+            check(Mc264Hooks.patchBlockStateLightAccess(patched, resolver) == null,
+                "BlockStateBase light-access patch is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_BLOCK_STATE_LIGHT_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 BlockStateBase implements MarrowBlockStateLightAccess");
+            check(methodInvokes(srvPatched, "getCollisionShape", csDesc)
+                    .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaCollisionShape"),
+                "dedicated-server 26.4.1 BlockStateBase.getCollisionShape calls overrideVanillaCollisionShape");
+        } else if (Mc264Hooks.CLS_PALETTED_CONTAINER.equals(internal)) {
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_PALETTED_CONTAINER_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 PalettedContainer implements MarrowPalettedContainerAccess");
+            check(countDataGetfields(patched) == 1,
+                "patched 26.4.1 PalettedContainer.marrow$snapshotData reads data once");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "PalettedContainer patch is idempotent");
+        } else if (Mc264Hooks.CLS_ANVIL_SCREEN.equals(internal)) {
+            check(ClassFile.of().parse(patched).interfaces().stream().anyMatch(ie -> Mc264Hooks.ANVIL_SCREEN_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 AnvilScreen implements AnvilScreenAccess");
+            check(methodInvokes(patched, "extractLabels", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V")
+                    .contains(Mc264Hooks.PICKUP_ANVIL + ".shouldShowAnvilCost"),
+                "patched 26.4.1 AnvilScreen.extractLabels calls Mc264PickupAnvil.shouldShowAnvilCost");
+            check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANVIL_SCREEN, true),
+                "dedicated server does not target AnvilScreen");
+            check(Mc264Hooks.patchAnvilScreen(patched, resolver) == null,
+                "AnvilScreen extractLabels patch is idempotent");
+        } else if (Mc264Hooks.CLS_MERCHANT_SCREEN.equals(internal)) {
+            var msModel = ClassFile.of().parse(patched);
+            check(msModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.MERCHANT_SCREEN_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 MerchantScreen implements MerchantScreenAccess");
+            check(msModel.methods().stream().anyMatch(mm ->
+                    "marrow$getSelectedOfferIndex".equals(mm.methodName().stringValue())
+                        && "()I".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && "selectedOfferIndex".equals(fi.name().stringValue())
+                                && "I".equals(fi.type().stringValue()))),
+                "patched 26.4.1 MerchantScreen exposes marrow$getSelectedOfferIndex()I");
+            check(msModel.methods().stream().anyMatch(mm ->
+                    "marrow$setSelectedOfferIndex".equals(mm.methodName().stringValue())
+                        && "(I)V".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                && "selectedOfferIndex".equals(fi.name().stringValue())
+                                && "I".equals(fi.type().stringValue()))),
+                "patched 26.4.1 MerchantScreen exposes marrow$setSelectedOfferIndex(I)V");
+            check(msModel.methods().stream().anyMatch(mm ->
+                    "marrow$getHasSelectedTrade".equals(mm.methodName().stringValue())
+                        && "()Z".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && "hasSelectedTrade".equals(fi.name().stringValue())
+                                && "Z".equals(fi.type().stringValue()))),
+                "patched 26.4.1 MerchantScreen exposes marrow$getHasSelectedTrade()Z");
+            check(msModel.methods().stream().anyMatch(mm ->
+                    "marrow$setHasSelectedTrade".equals(mm.methodName().stringValue())
+                        && "(Z)V".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                && "hasSelectedTrade".equals(fi.name().stringValue())
+                                && "Z".equals(fi.type().stringValue()))),
+                "patched 26.4.1 MerchantScreen exposes marrow$setHasSelectedTrade(Z)V");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MerchantScreenAccess accessor injection is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips MerchantScreen");
+            Set<String> msBaseline = new java.util.HashSet<>();
+            for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                msBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+            }
+            List<VerifyError> msErrs = ClassFileHooker.verify(patched, resolver).stream()
+                .filter(e -> !msBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                .toList();
+            check(msErrs.isEmpty(),
+                "patched 26.4.1 MerchantScreen introduces no ClassFile.verify errors: " + msErrs);
+        } else if (Mc264Hooks.CLS_CHAT_SCREEN.equals(internal)) {
+            var chatModel = ClassFile.of().parse(patched);
+            check(chatModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.CHAT_SCREEN_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 ChatScreen implements ChatScreenAccess");
+            check(chatModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getInput")
+                    && mm.methodType().stringValue().equals("()Lnet/minecraft/client/gui/components/EditBox;")),
+                "patched 26.4.1 ChatScreen exposes marrow$getInput");
+            check(chatModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getCommandSuggestions")
+                    && mm.methodType().stringValue().equals("()Lnet/minecraft/client/gui/components/CommandSuggestions;")),
+                "patched 26.4.1 ChatScreen exposes marrow$getCommandSuggestions");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server does not patch ChatScreen");
+        } else if (Mc264Hooks.CLS_EDIT_BOX.equals(internal)) {
+            var ebModel = ClassFile.of().parse(patched);
+            check(ebModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.EDIT_BOX_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 EditBox implements EditBoxAccess");
+            check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getMaxLength")
+                    && mm.methodType().stringValue().equals("()I")),
+                "patched 26.4.1 EditBox exposes marrow$getMaxLength");
+            check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getHighlightPos")
+                    && mm.methodType().stringValue().equals("()I")),
+                "patched 26.4.1 EditBox exposes marrow$getHighlightPos");
+            check(ebModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$isEditable")
+                    && mm.methodType().stringValue().equals("()Z")),
+                "patched 26.4.1 EditBox exposes marrow$isEditable");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server does not patch EditBox");
+        } else if (Mc264Hooks.CLS_MULTI_LINE_EDIT_BOX.equals(internal)) {
+            var mlModel = ClassFile.of().parse(patched);
+            check(mlModel.interfaces().stream().anyMatch(ie -> Mc264Hooks.MULTI_LINE_EDIT_BOX_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 MultiLineEditBox implements MultiLineEditBoxAccess");
+            check(mlModel.methods().stream().anyMatch(mm -> mm.methodName().stringValue().equals("marrow$getTextField")
+                    && mm.methodType().stringValue().equals("()Lnet/minecraft/client/gui/components/MultilineTextField;")),
+                "patched 26.4.1 MultiLineEditBox exposes marrow$getTextField");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server does not patch MultiLineEditBox");
+        } else if (Mc264Hooks.CLS_POTION_CONTENTS.equals(internal)) {
+            check(methodInvokes(patched, "getColorOr", "(I)I")
+                    .contains(Mc264Hooks.ITEM_DISPLAY + ".filterPotionColor"),
+                "patched 26.4.1 PotionContents.getColorOr calls Mc264ItemDisplay.filterPotionColor");
+        } else if (Mc264Hooks.CLS_SPAWNER_BLOCK_ENTITY.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "serverTick",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/entity/SpawnerBlockEntity;)V");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onSpawnerBlockEntityServerTick"),
+                "patched 26.4.1 SpawnerBlockEntity.serverTick calls onSpawnerBlockEntityServerTick");
+            check(!inv.contains(Mc264Hooks.CLS_BASE_SPAWNER + ".serverTick"),
+                "patched 26.4.1 SpawnerBlockEntity.serverTick redirects BaseSpawner.serverTick");
+        } else if (Mc264Hooks.CLS_BASE_SPAWNER.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "serverTick",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerCheckObstruction"),
+                "patched 26.4.1 BaseSpawner.serverTick calls onBaseSpawnerCheckObstruction");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerTryAddEntity"),
+                "patched 26.4.1 BaseSpawner.serverTick calls onBaseSpawnerTryAddEntity");
+            check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".tryAddFreshEntityWithPassengers"),
+                "patched 26.4.1 BaseSpawner.serverTick redirects tryAddFreshEntityWithPassengers");
+            check(inv.contains("net/minecraft/world/entity/Mob.finalizeSpawn"),
+                "patched 26.4.1 BaseSpawner.serverTick keeps vanilla Mob.finalizeSpawn direct");
+            check(!inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerFinalizeSpawn")
+                    && !inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onMobFinalizeSpawn"),
+                "patched 26.4.1 BaseSpawner.serverTick does not double-hook finalizeSpawn");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickHead")
+                    && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickBeginLoop")
+                    && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickReturn")
+                    && inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerServerTickExit"),
+                "i1918: patched 26.4.1 BaseSpawner.serverTick tracks cancelled spawn loops");
+            check(methodInvokes(patched, "delay", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
+                    .contains(Mc264Hooks.SPAWN_HOOKS + ".onBaseSpawnerDelay"),
+                "i1918: patched 26.4.1 BaseSpawner.delay notifies onBaseSpawnerDelay");
+            var bsModel = ClassFile.of().parse(patched);
+            check(bsModel.interfaces().stream().anyMatch(i -> Mc264Hooks.BASE_SPAWNER_ACCESS.equals(i.asInternalName())),
+                "i1918: patched 26.4.1 BaseSpawner implements BaseSpawnerAccess");
+            check(methodInvokes(patched, "marrow$delay", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V")
+                    .contains(Mc264Hooks.CLS_BASE_SPAWNER + ".delay"),
+                "i1918: BaseSpawner.marrow$delay delegates to BaseSpawner.delay");
+        } else if (Mc264Hooks.CLS_TRIAL_SPAWNER.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "spawnMob",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)Ljava/util/Optional;");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerCheckRules"),
+                "patched 26.4.1 TrialSpawner.spawnMob calls onTrialSpawnerCheckRules");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerTryAddEntity"),
+                "patched 26.4.1 TrialSpawner.spawnMob calls onTrialSpawnerTryAddEntity");
+            check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".tryAddFreshEntityWithPassengers"),
+                "patched 26.4.1 TrialSpawner.spawnMob redirects tryAddFreshEntityWithPassengers");
+            check(inv.contains("net/minecraft/world/entity/Mob.finalizeSpawn"),
+                "patched 26.4.1 TrialSpawner.spawnMob keeps vanilla Mob.finalizeSpawn direct");
+            check(!inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onTrialSpawnerFinalizeSpawn")
+                    && !inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onMobFinalizeSpawn"),
+                "patched 26.4.1 TrialSpawner.spawnMob does not double-hook finalizeSpawn");
+        } else if (Mc264Hooks.CLS_SUMMON_COMMAND.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "createEntity",
+                "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/core/Holder$Reference;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/nbt/CompoundTag;Z)Lnet/minecraft/world/entity/Entity;");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onSummonCommandTryAddEntity"),
+                "patched 26.4.1 SummonCommand.createEntity calls onSummonCommandTryAddEntity");
+        } else if (Mc264Hooks.CLS_MOB.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "convertTo",
+                "(Lnet/minecraft/world/entity/EntityType;Lnet/minecraft/world/entity/ConversionParams;Lnet/minecraft/world/entity/EntitySpawnReason;Lnet/minecraft/world/entity/ConversionParams$AfterConversion;)Lnet/minecraft/world/entity/Mob;");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".shouldVetoMobConvert"),
+                "patched 26.4.1 Mob.convertTo calls shouldVetoMobConvert");
+            check(inv.contains(Mc264Hooks.SPAWN_HOOKS + ".onCheckedAddFreshEntity"),
+                "patched 26.4.1 Mob.convertTo calls onCheckedAddFreshEntity");
+            check(!inv.contains(Mc264Hooks.CLS_SERVER_LEVEL + ".addFreshEntity"),
+                "patched 26.4.1 Mob.convertTo redirects ServerLevel.addFreshEntity");
+        } else if (Mc264Hooks.CLS_VILLAGE_SIEGE.equals(internal)) {
+            check(methodInvokes(patched, "tryToSetupSiege", "(Lnet/minecraft/server/level/ServerLevel;)Z")
+                    .contains(Mc264Hooks.SPAWN_HOOKS + ".filterVillageSiegePos"),
+                "patched 26.4.1 VillageSiege.tryToSetupSiege calls Mc264SpawnHooks.filterVillageSiegePos");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "VillageSiege patch is idempotent");
+        } else if (Mc264Hooks.CLS_CONNECTION.equals(internal)) {
+            check(methodInvokes(patched, "channelActive", "(Lio/netty/channel/ChannelHandlerContext;)V")
+                    .contains(Mc264Hooks.BULK_NET + ".onChannelActive"),
+                "patched 26.4.1 Connection.channelActive calls Mc264BulkNet.onChannelActive");
+            check(methodInvokes(patched, "channelInactive", "(Lio/netty/channel/ChannelHandlerContext;)V")
+                    .contains(Mc264Hooks.BULK_NET + ".onChannelInactive"),
+                "patched 26.4.1 Connection.channelInactive calls Mc264BulkNet.onChannelInactive");
+        } else if (Mc264Hooks.CLS_PLAYER_LIST.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "placeNewPlayer",
+                "(Lnet/minecraft/network/Connection;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/server/network/CommonListenerCookie;)V");
+            check(inv.contains(Mc264Hooks.BULK_NET + ".onPlaceNewPlayer")
+                    && inv.contains(Mc264Hooks.ADAPTER + ".onPlayerJoin"),
+                "patched 26.4.1 PlayerList.placeNewPlayer calls Mc264BulkNet.onPlaceNewPlayer and onPlayerJoin");
+            Set<String> respInv = methodInvokes(patched, "respawn",
+                "(Lnet/minecraft/server/level/ServerPlayer;ZLnet/minecraft/world/entity/Entity$RemovalReason;)Lnet/minecraft/server/level/ServerPlayer;");
+            check(respInv.contains(Mc264Hooks.ADAPTER + ".onPlayerRespawn"),
+                "patched 26.4.1 PlayerList.respawn calls onPlayerRespawn");
+            ClassModel plModel = ClassFile.of().parse(patched);
+            check(plModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.PLAYER_LIST_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 PlayerList implements PlayerListAccess");
+            check(plModel.methods().stream().anyMatch(mm ->
+                    "marrow$save".equals(mm.methodName().stringValue())
+                        && "(Lnet/minecraft/server/level/ServerPlayer;)V".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                                && ii.opcode() == java.lang.classfile.Opcode.INVOKEVIRTUAL
+                                && "save".equals(ii.name().stringValue())
+                                && "(Lnet/minecraft/server/level/ServerPlayer;)V".equals(ii.typeSymbol().descriptorString()))),
+                "patched 26.4.1 PlayerList exposes marrow$save calling invokevirtual save(ServerPlayer)V");
+            check(ClassFileHooker.implementFieldAccessors(
+                    patched,
+                    Mc264Hooks.PLAYER_LIST_ACCESS,
+                    List.of(),
+                    List.of(new ClassFileHooker.MethodInvoker(
+                        "save",
+                        "(Lnet/minecraft/server/level/ServerPlayer;)V",
+                        "marrow$save")),
+                    resolver) == null,
+                "PlayerListAccess accessor injection is idempotent");
+            byte[] srvPlPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPlPatched != null && ClassFile.of().parse(srvPlPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.PLAYER_LIST_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 PlayerList implements PlayerListAccess");
+            check(srvPlPatched != null && methodInvokes(srvPlPatched, "remove",
+                    "(Lnet/minecraft/server/level/ServerPlayer;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onPlayerLeave"),
+                "dedicated-server 26.4.1 PlayerList keeps onPlayerLeave hook");
+        } else if (Mc264Hooks.CLS_PLAYER_ADVANCEMENTS.equals(internal)) {
+            String awardDesc = "(Lnet/minecraft/advancements/AdvancementHolder;Ljava/lang/String;)Z";
+            check(invokesBefore(patched, "award", awardDesc,
+                    "net/minecraft/advancements/AdvancementRewards.grant",
+                    Mc264Hooks.SERVER_POLICY + ".onAdvancementCompleted"),
+                "i1788: PlayerAdvancements.award calls onAdvancementCompleted after rewards.grant");
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.PLAYER_ADVANCEMENTS_ACCESS.equals(ie.asInternalName())),
+                "i1788: patched 26.4.1 PlayerAdvancements implements PlayerAdvancementsAccess");
+            byte[] srvPa = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPa != null && ClassFile.of().parse(srvPa).methods().stream()
+                    .anyMatch(mm -> "marrow$getProgress".equals(mm.methodName().stringValue())
+                        && "()Ljava/util/Map;".equals(mm.methodType().stringValue())),
+                "i1788: dedicated-server PlayerAdvancements exposes marrow$getProgress()Ljava/util/Map;");
+        } else if (Mc264Hooks.CLS_ORE_FEATURE.equals(internal)) {
+            check(methodInvokes(patched, "place",
+                    "(Lnet/minecraft/world/level/WorldGenLevel;Lnet/minecraft/world/level/chunk/ChunkGenerator;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)Z")
+                    .contains(Mc264Hooks.ENTITY_MOVES + ".onOrePlace"),
+                "patched 26.4.1 OreFeature.place calls EntityMoves");
+        } else if (Mc264Hooks.CLS_DISPENSER_BLOCK.equals(internal)) {
+            check(methodInvokes(patched, "dispenseFrom",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V")
+                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".onDispenseBehavior"),
+                "patched 26.4.1 DispenserBlock.dispenseFrom redirects to onDispenseBehavior");
+        } else if (Mc264Hooks.CLS_BLOCK_ENTITY_TYPE.equals(internal)) {
+            check(methodInvokes(patched, "isValid", "(Lnet/minecraft/world/level/block/state/BlockState;)Z")
+                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterBlockEntityValid"),
+                "patched 26.4.1 BlockEntityType.isValid calls filterBlockEntityValid");
+        } else if (Mc264Hooks.CLS_FIRE_BLOCK.equals(internal)) {
+            check(methodInvokes(patched, "getIgniteOdds", "(Lnet/minecraft/world/level/block/state/BlockState;)I")
+                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireIgniteOdds")
+                && methodInvokes(patched, "getBurnOdds", "(Lnet/minecraft/world/level/block/state/BlockState;)I")
+                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireBurnOdds"),
+                "patched 26.4.1 FireBlock filters ignite and burn odds");
+            ClassModel fbModel = ClassFile.of().parse(patched);
+            check(fbModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.FIRE_BLOCK_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 FireBlock implements FireBlockAccess");
+            String fbDesc = "(Lnet/minecraft/world/level/block/state/BlockState;)I";
+            check(fbModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getIgniteOdds".equals(mm.methodName().stringValue())
+                        && fbDesc.equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                && inv.opcode() == java.lang.classfile.Opcode.INVOKESPECIAL
+                                && Mc264Hooks.CLS_FIRE_BLOCK.equals(inv.owner().asInternalName())
+                                && "getIgniteOdds".equals(inv.name().stringValue())
+                                && fbDesc.equals(inv.typeSymbol().descriptorString()))),
+                "patched 26.4.1 FireBlock exposes marrow$getIgniteOdds via INVOKESPECIAL");
+            check(fbModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getBurnOdds".equals(mm.methodName().stringValue())
+                        && fbDesc.equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                                && inv.opcode() == java.lang.classfile.Opcode.INVOKESPECIAL
+                                && Mc264Hooks.CLS_FIRE_BLOCK.equals(inv.owner().asInternalName())
+                                && "getBurnOdds".equals(inv.name().stringValue())
+                                && fbDesc.equals(inv.typeSymbol().descriptorString()))),
+                "patched 26.4.1 FireBlock exposes marrow$getBurnOdds via INVOKESPECIAL");
+            check(ClassFileHooker.implementFieldAccessors(
+                    patched,
+                    Mc264Hooks.FIRE_BLOCK_ACCESS,
+                    List.of(),
+                    List.of(
+                        new ClassFileHooker.MethodInvoker("getIgniteOdds", fbDesc, "marrow$getIgniteOdds"),
+                        new ClassFileHooker.MethodInvoker("getBurnOdds", fbDesc, "marrow$getBurnOdds")
+                    ),
+                    resolver) == null,
+                "FireBlockAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.FIRE_BLOCK_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 FireBlock implements FireBlockAccess");
+            check(srvPatched != null
+                    && methodInvokes(srvPatched, "getIgniteOdds", fbDesc)
+                        .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireIgniteOdds")
+                    && methodInvokes(srvPatched, "getBurnOdds", fbDesc)
+                        .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterFireBurnOdds"),
+                "dedicated-server 26.4.1 FireBlock keeps ignite and burn odds filters");
+            Set<String> fbBaseline = new java.util.HashSet<>();
+            for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                fbBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+            }
+            List<VerifyError> fbErrs = ClassFileHooker.verify(srvPatched, resolver).stream()
+                .filter(e -> !fbBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                .toList();
+            check(fbErrs.isEmpty(),
+                "dedicated-server patched 26.4.1 FireBlock introduces no ClassFile.verify errors: " + fbErrs);
+        } else if (Mc264Hooks.CLS_CAMPFIRE_BLOCK.equals(internal)) {
+            check(methodInvokes(patched, "isSmokeSource", "(Lnet/minecraft/world/level/block/state/BlockState;)Z")
+                    .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".filterCampfireSmokeSource"),
+                "patched 26.4.1 CampfireBlock.isSmokeSource calls filterCampfireSmokeSource");
+        } else if (Mc264Hooks.CLS_STRUCTURE_TEMPLATE_POOL.equals(internal)) {
+            check(methodInvokes(patched, "getTemplates", "()Ljava/util/List;")
+                    .contains(Mc264Hooks.WORLDGEN_ADDITIONS + ".filterRawTemplates"),
+                "patched 26.4.1 StructureTemplatePool.getTemplates calls filterRawTemplates");
+        } else if (Mc264Hooks.CLS_STRUCTURE_PROCESSOR_LIST.equals(internal)) {
+            check(methodInvokes(patched, "list", "()Ljava/util/List;")
+                    .contains(Mc264Hooks.WORLDGEN_ADDITIONS + ".filterProcessorList"),
+                "patched 26.4.1 StructureProcessorList.list calls filterProcessorList");
+        } else if (Mc264Hooks.CLS_JIGSAW_PLACER.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "tryPlacingChildren", Mc264Hooks.DESC_JIGSAW_TRY_PLACING);
+            check(inv.contains(Mc264Hooks.WORLDGEN_ADDITIONS + ".getShuffledTemplates")
+                    && !inv.contains(Mc264Hooks.CLS_STRUCTURE_TEMPLATE_POOL + ".getShuffledTemplates"),
+                "patched 26.4.1 JigsawPlacement$Placer.tryPlacingChildren redirects getShuffledTemplates");
+        } else if (Mc264Hooks.CLS_MULTI_NOISE_BIOME_SOURCE.equals(internal)) {
+            check(methodInvokes(patched, "parameters", "()Lnet/minecraft/world/level/biome/Climate$ParameterList;")
+                    .contains(Mc264Hooks.BIOME_REGIONS + ".filterParameters"),
+                "patched 26.4.1 MultiNoiseBiomeSource.parameters calls filterParameters");
+            check(methodInvokes(patched, "createResolver",
+                    "(Lnet/minecraft/world/level/biome/Climate$Sampler;)Lnet/minecraft/world/level/biome/NoiseBiomeResolver;")
+                    .contains(Mc264Hooks.BIOME_REGIONS + ".wrapResolver"),
+                "patched 26.4.1 MultiNoiseBiomeSource.createResolver calls wrapResolver");
+            check(methodInvokes(patched, "createResolverForChunk",
+                    "(Lnet/minecraft/world/level/biome/Climate$Sampler;IIIIII)Lnet/minecraft/world/level/biome/NoiseBiomeResolver;")
+                    .contains(Mc264Hooks.BIOME_REGIONS + ".overrideResolverForChunk"),
+                "patched 26.4.1 MultiNoiseBiomeSource.createResolverForChunk calls overrideResolverForChunk");
+        } else if (Mc264Hooks.CLS_BIOME_SOURCE.equals(internal)) {
+            check(methodInvokes(patched, "possibleBiomes", "()Ljava/util/Set;")
+                    .contains(Mc264Hooks.BIOME_REGIONS + ".filterPossibleBiomes"),
+                "patched 26.4.1 BiomeSource.possibleBiomes calls filterPossibleBiomes");
+        } else if (Mc264Hooks.CLS_CHUNK_GENERATOR.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "<init>",
+                "(Lnet/minecraft/world/level/biome/BiomeSource;Ljava/util/function/Function;)V");
+            check(inv.contains(Mc264Hooks.BIOME_REGIONS + ".wrapFeaturesPerStep")
+                    && !inv.contains("com/google/common/base/Suppliers.memoize"),
+                "patched 26.4.1 ChunkGenerator.<init> redirects Suppliers.memoize to wrapFeaturesPerStep");
+        } else if (Mc264Hooks.CLS_SEQUENCE_RULE.equals(internal)) {
+            check(methodInvokes(patched, "compile",
+                    "(Lnet/minecraft/world/level/levelgen/material/MaterialRuleContext;)"
+                        + "Lnet/minecraft/world/level/levelgen/material/rule/RuleEvaluator;")
+                    .contains(Mc264Hooks.MATERIAL_RULES + ".overrideSequenceCompile"),
+                "patched 26.4.1 SequenceRule.compile calls overrideSequenceCompile");
+            check(methodInvokes(patched, "sequence", "()Ljava/util/List;")
+                    .contains(Mc264Hooks.MATERIAL_RULES + ".filterSequence"),
+                "patched 26.4.1 SequenceRule.sequence calls filterSequence");
+        } else if (Mc264Hooks.CLS_MATERIAL_RULE_HOLDER.equals(internal)) {
+            check(methodInvokes(patched, "compile",
+                    "(Lnet/minecraft/world/level/levelgen/material/MaterialRuleContext;)"
+                        + "Lnet/minecraft/world/level/levelgen/material/rule/RuleEvaluator;")
+                    .contains(Mc264Hooks.MATERIAL_RULES + ".overrideHolderCompile"),
+                "patched 26.4.1 MaterialRule$HolderHolder.compile calls overrideHolderCompile");
+        } else if (Mc264Hooks.CLS_NOISE_GENERATOR_SETTINGS.equals(internal)) {
+            check(methodInvokes(patched, "materialRule", "()Lnet/minecraft/core/Holder;")
+                    .contains(Mc264Hooks.MATERIAL_RULES + ".filterSettingsRule"),
+                "patched 26.4.1 NoiseGeneratorSettings.materialRule calls filterSettingsRule");
+            check(methodInvokes(patched, "aquifers", "()Ljava/util/Optional;")
+                    .contains(Mc264Hooks.BIOME_MODIFIERS + ".filterAquifers"),
+                "patched 26.4.1 NoiseGeneratorSettings.aquifers calls filterAquifers");
+        } else if (Mc264Hooks.CLS_BIOME_GENERATION_SETTINGS.equals(internal)) {
+            check(methodInvokes(patched, "features", "()Ljava/util/List;")
+                    .contains(Mc264Hooks.BIOME_MODIFIERS + ".filterFeatures"),
+                "patched 26.4.1 BiomeGenerationSettings.features calls filterFeatures");
+            check(methodInvokes(patched, "hasFeature", "(Lnet/minecraft/world/level/levelgen/placement/PlacedFeature;)Z")
+                    .contains(Mc264Hooks.BIOME_MODIFIERS + ".filterHasFeature"),
+                "patched 26.4.1 BiomeGenerationSettings.hasFeature calls filterHasFeature");
+        } else if (Mc264Hooks.CLS_BIOME.equals(internal)) {
+            check(methodInvokes(patched, "getGrassColor", "(DD)I")
+                    .contains(Mc264Hooks.BLOCK_POLISH + ".filterGrassColor"),
+                "patched 26.4.1 Biome.getGrassColor calls filterGrassColor");
+            check(methodInvokes(patched, "getAttributes",
+                    "()Lnet/minecraft/world/attribute/EnvironmentAttributeMap;")
+                    .contains(Mc264Hooks.BIOME_MODIFIERS + ".filterBiomeAttributes"),
+                "patched 26.4.1 Biome.getAttributes calls filterBiomeAttributes");
+        } else if (Mc264Hooks.CLS_TEMPLATE_STRUCTURE_PIECE.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "postProcess", Mc264Hooks.DESC_TEMPLATE_PIECE_POST_PROCESS);
+            check(inv.contains(Mc264Hooks.BIOME_MODIFIERS + ".placeTemplateWithRepalettes"),
+                "patched 26.4.1 TemplateStructurePiece.postProcess redirects placeInWorld");
+        } else if (Mc264Hooks.CLS_PARTICLE_RESOURCES.equals(internal)) {
+            Set<String> prInv = methodInvokes(patched, "bootstrap", "(Lnet/minecraft/core/WritableRegistry;)V");
+            check(prInv.contains(Mc264Hooks.CLIENT_REGISTRY_SWAP + ".captureVanillaParticleProvidersOnce")
+                    && prInv.contains(Mc264Hooks.PARTICLES + ".onRegisterParticleProviders"),
+                "patched 26.4.1 ParticleResources.bootstrap snapshots vanilla and calls onRegisterParticleProviders");
+            Set<String> prInitInv = methodInvokes(patched, "<init>", "()V");
+            check(prInitInv.contains(Mc264Hooks.CLIENT_REGISTRY_SWAP + ".onParticleResourcesInit"),
+                "patched 26.4.1 ParticleResources.<init> calls onParticleResourcesInit");
+        } else if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
+            check(methodInvokes(patched, "hurtServer",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z")
+                    .contains(Mc264Hooks.ADAPTER + ".onLivingHurt"),
+                "patched 26.4.1 LivingEntity.hurtServer calls onLivingHurt");
+            Set<String> hurtInv = methodInvokes(patched, "hurtServer",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z");
+            check(hurtInv.contains(Mc264Hooks.ENTITY_TRAITS + ".onApplyItemBlocking"),
+                "patched 26.4.1 LivingEntity.hurtServer calls onApplyItemBlocking");
+            check(!hurtInv.contains(Mc264Hooks.CLS_LIVING_ENTITY + ".applyItemBlocking"),
+                "patched 26.4.1 LivingEntity.hurtServer redirects applyItemBlocking");
+            check(methodInvokes(patched, "checkTotemDeathProtection",
+                    "(Lnet/minecraft/world/damagesource/DamageSource;)Z")
+                    .contains(Mc264Hooks.ENTITY_INSPECT + ".onCheckTotemDeathProtection"),
+                "patched 26.4.1 LivingEntity.checkTotemDeathProtection calls onCheckTotemDeathProtection");
+            check(methodInvokes(patched, "getLiquidCollisionShape",
+                    "()Lnet/minecraft/world/phys/shapes/VoxelShape;")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".filterLiquidCollisionShape"),
+                "patched 26.4.1 LivingEntity.getLiquidCollisionShape calls filterLiquidCollisionShape");
+            check(methodInvokes(patched, "actuallyHurt",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)V")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".onLivingActuallyHurt"),
+                "patched 26.4.1 LivingEntity.actuallyHurt calls onLivingActuallyHurt");
+            check(methodInvokes(patched, "die",
+                    "(Lnet/minecraft/world/damagesource/DamageSource;)V")
+                    .contains(Mc264Hooks.ENTITY_INSPECT + ".onLivingDie"),
+                "patched 26.4.1 LivingEntity.die calls onLivingDie");
+            check(methodInvokes(patched, "dropAllDeathLoot",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".shouldSuppressDeathLoot"),
+                "patched 26.4.1 LivingEntity.dropAllDeathLoot calls shouldSuppressDeathLoot");
+        } else if (Mc264Hooks.CLS_PLAYER.equals(internal)) {
+            check(methodInvokes(patched, "canFallAtLeast", "(DDD)Z")
+                    .contains(Mc264Hooks.BLOCK_COLLIDER + ".filterCanFallAtLeast"),
+                "i1440: patched 26.4.1 Player.canFallAtLeast filters via Mc264BlockCollider.filterCanFallAtLeast");
+            Set<String> atkInv = methodInvokes(patched, "attack", "(Lnet/minecraft/world/entity/Entity;)V");
+            check(atkInv.contains(Mc264Hooks.ADAPTER + ".onPlayerAttackBegin")
+                    && atkInv.contains(Mc264Hooks.ADAPTER + ".onPlayerAttackEnd"),
+                "patched 26.4.1 Player.attack brackets attack strength capture");
+            check(atkInv.contains(Mc264Hooks.ENTITY_TRAITS + ".onPlayerCrit"),
+                "i1831: patched 26.4.1 Player.attack calls onPlayerCrit");
+            check(atkInv.contains(Mc264Hooks.ENTITY_TRAITS + ".scaleCriticalFactor"),
+                "patched 26.4.1 Player.attack calls scaleCriticalFactor");
+            check(methodInvokes(patched, "getDestroySpeed",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;)F")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".filterDestroySpeedOnGround"),
+                "patched 26.4.1 Player.getDestroySpeed calls filterDestroySpeedOnGround");
+            check(methodInvokes(patched, "interactOn",
+                    "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/InteractionResult;")
+                    .contains(Mc264Hooks.ENTITY_INSPECT + ".onPlayerInteractOn"),
+                "patched 26.4.1 Player.interactOn calls onPlayerInteractOn");
+        } else if (Mc264Hooks.CLS_SERVER_PLAYER.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "saveParentVehicle",
+                "(Lnet/minecraft/world/level/storage/ValueOutput;)V");
+            check(inv.contains(Mc264Hooks.ADAPTER + ".shouldSkipSaveParentVehicle"),
+                "patched 26.4.1 ServerPlayer.saveParentVehicle calls shouldSkipSaveParentVehicle");
+            Set<String> dieInv = methodInvokes(patched, "die",
+                "(Lnet/minecraft/world/damagesource/DamageSource;)V");
+            check(dieInv.contains(Mc264Hooks.ADAPTER + ".onServerPlayerDie")
+                    && dieInv.contains(Mc264Hooks.ADAPTER + ".onPlayerDeath")
+                    && dieInv.contains(Mc264Hooks.ADAPTER + ".onAfterPlayerDeath"),
+                "patched 26.4.1 ServerPlayer.die calls onServerPlayerDie, onPlayerDeath, and onAfterPlayerDeath");
+            check(dieInv.contains(Mc264Hooks.WORLD_OPS + ".getShowDeathMessagesRule")
+                    && dieInv.contains(Mc264Hooks.WORLD_OPS + ".resolvePlayerDeathMessage")
+                    && !dieInv.contains("net/minecraft/world/damagesource/CombatTracker.getDeathMessage"),
+                "i1809: patched 26.4.1 ServerPlayer.die redirects SHOW_DEATH_MESSAGES and getDeathMessage: " + dieInv);
+            Set<String> stopSleepInv = methodInvokes(patched, "stopSleepInBed", "(ZZ)V");
+            check(stopSleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeforeStopSleepInBed")
+                    && stopSleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onAfterStopSleepInBed"),
+                "i1852: patched 26.4.1 ServerPlayer.stopSleepInBed calls before/after: " + stopSleepInv);
+            check(methodInvokes(patched, "tickRegeneration", "()V")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".isHungerPeacefulOff"),
+                "i1862: patched 26.4.1 ServerPlayer.tickRegeneration calls isHungerPeacefulOff");
+            check(methodInvokes(patched, "initMenu",
+                    "(Lnet/minecraft/world/inventory/AbstractContainerMenu;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onServerPlayerInitMenu"),
+                "patched 26.4.1 ServerPlayer.initMenu calls onServerPlayerInitMenu");
+            check(methodInvokes(patched, "doCloseContainer", "()V")
+                    .contains(Mc264Hooks.ADAPTER + ".onServerPlayerCloseContainer"),
+                "patched 26.4.1 ServerPlayer.doCloseContainer calls onServerPlayerCloseContainer");
+            check(methodInvokes(patched, "getTabListDisplayName",
+                    "()Lnet/minecraft/network/chat/Component;")
+                    .contains(Mc264Hooks.SERVER_POLICY + ".filterTabListDisplayName"),
+                "i1821: patched 26.4.1 ServerPlayer.getTabListDisplayName calls filterTabListDisplayName");
+            String sleepDesc = "(Lnet/minecraft/world/level/block/AbstractBedBlock;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/attribute/BedRule;Lnet/minecraft/core/BlockPos;)Lcom/mojang/datafixers/util/Either;";
+            Set<String> sleepInv = methodInvokes(patched, "startSleepInBed", sleepDesc);
+            check(sleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onStartSleepInBed"),
+                "patched 26.4.1 ServerPlayer.startSleepInBed calls onStartSleepInBed");
+            check(sleepInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onAfterStartSleepInBed"),
+                "patched 26.4.1 ServerPlayer.startSleepInBed calls onAfterStartSleepInBed");
+            int afterSleepCalls = 0;
+            for (java.lang.classfile.MethodModel sm : ClassFile.of().parse(patched).methods()) {
+                if ("startSleepInBed".equals(sm.methodName().stringValue())
+                    && sleepDesc.equals(sm.methodType().stringValue())
+                    && sm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : sm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                            && Mc264Hooks.BLOCK_LIFECYCLE.equals(ii.owner().asInternalName())
+                            && "onAfterStartSleepInBed".equals(ii.name().stringValue())) {
+                            afterSleepCalls++;
+                        }
+                    }
+                }
+            }
+            check(afterSleepCalls == 6,
+                "patched 26.4.1 ServerPlayer.startSleepInBed wraps all 6 vanilla returns with onAfterStartSleepInBed (got " + afterSleepCalls + ")");
+            Set<String> mrInv = methodInvokes(patched, "lambda$startSleepInBed$0",
+                "(Lnet/minecraft/world/entity/monster/Monster;)Z");
+            check(mrInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onMonsterPreventsRest"),
+                "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 calls onMonsterPreventsRest");
+            check(!mrInv.contains("net/minecraft/world/entity/monster/Monster.isPreventingPlayerRest"),
+                "patched 26.4.1 ServerPlayer.lambda$startSleepInBed$0 redirects isPreventingPlayerRest");
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean verifyRealPatchedClassPart2(
+        String internal, byte[] raw, byte[] patched, ClassHierarchyResolver resolver, JarFile jar, Set<String> baseline
+    ) throws Exception {
+        if (Mc264Hooks.CLS_BLOCK.equals(internal)) {
+            String dropTail = "Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BlockEntity;";
+            String dropDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;"
+                + dropTail + "Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/item/ItemStack;)V";
+            String veto = Mc264Hooks.ADAPTER + ".onBeforeDropResources";
+            check(methodInvokes(patched, "dropResources", dropDesc).contains(veto),
+                "patched 26.4.1 Block.dropResources asks onBeforeDropResources");
+            for (String shorter : new String[] {
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/LevelAccessor;" + dropTail + ")V"
+            }) {
+                Set<String> calls = methodInvokes(patched, "dropResources", shorter);
+                check(calls.contains(Mc264Hooks.CLS_BLOCK + ".dropResources") && !calls.contains(veto),
+                    "26.4.1 Block.dropResources" + shorter + " forwards to the hooked overload");
+            }
+        } else if (Mc264Hooks.CLS_PROJECTILE.equals(internal)) {
+            Set<String> pInv = methodInvokes(patched, "onHit", "(Lnet/minecraft/world/phys/HitResult;)V");
+            check(pInv.contains(Mc264Hooks.PROJECTILES + ".onProjectileHit"),
+                "patched 26.4.1 Projectile.onHit calls Mc264Projectiles.onProjectileHit");
+        } else if (Mc264Hooks.CLS_ANIMAL.equals(internal)) {
+            String breedDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/animal/Animal;)V";
+            Set<String> bInv = methodInvokes(patched, "spawnChildFromBreeding", breedDesc);
+            check(bInv.contains(Mc264Hooks.EXPLOSION_ANIMAL_OPS + ".onFinalizeSpawnChildFromBreeding"),
+                "patched 26.4.1 Animal.spawnChildFromBreeding calls onFinalizeSpawnChildFromBreeding");
+            check(bInv.contains(Mc264Hooks.EXPLOSION_ANIMAL_OPS + ".onAddBredChild"),
+                "patched 26.4.1 Animal.spawnChildFromBreeding calls onAddBredChild");
+            check(!bInv.contains(Mc264Hooks.CLS_ANIMAL + ".finalizeSpawnChildFromBreeding"),
+                "patched 26.4.1 Animal.spawnChildFromBreeding redirects finalizeSpawnChildFromBreeding");
+            check(!bInv.contains("net/minecraft/server/level/ServerLevel.addFreshEntityWithPassengers"),
+                "patched 26.4.1 Animal.spawnChildFromBreeding redirects addFreshEntityWithPassengers");
+        } else if (Mc264Hooks.CLS_TAMABLE_ANIMAL.equals(internal)) {
+            Set<String> tInv = methodInvokes(patched, "unableToMoveToOwner", "()Z");
+            check(tInv.contains(Mc264Hooks.ENTITY_TRAITS + ".filterUnableToMoveToOwner"),
+                "patched 26.4.1 TamableAnimal.unableToMoveToOwner calls Mc264EntityTraits.filterUnableToMoveToOwner");
+        } else if (Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "tick", "()V");
+            check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onEndermanCanTakeBlock")
+                    && !inv.contains("net/minecraft/world/level/block/state/BlockState.is"),
+                "i1642: EndermanTakeBlockGoal.tick redirects BlockState.is");
+        } else if (Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "canPlaceBlock",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)Z");
+            check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onEndermanCanPlaceBlock"),
+                "i1642: EndermanLeaveBlockGoal.canPlaceBlock calls onEndermanCanPlaceBlock");
+        } else if (Mc264Hooks.CLS_SNOW_GOLEM.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "aiStep", "()V");
+            check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onSnowGolemCanPlaceSnow")
+                    && !inv.contains("net/minecraft/world/level/block/state/BlockState.canSurvive")
+                    && inv.contains("net/minecraft/world/level/Level.setBlockAndUpdate")
+                    && inv.contains("net/minecraft/world/level/Level.gameEvent"),
+                "i1872: SnowGolem.aiStep redirects BlockState.canSurvive before setBlockAndUpdate/gameEvent");
+            Set<String> mi = methodInvokes(patched, "mobInteract",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;");
+            check(mi.contains(Mc264Hooks.RANGED_ITEMS + ".isShearsOrItem"),
+                "i1872: SnowGolem.mobInteract keeps isShearsOrItem");
+        } else if (Mc264Hooks.CLS_BREAK_DOOR_GOAL.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "tick", "()V");
+            check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onBreakDoorCanBreak")
+                    && !inv.contains(Mc264Hooks.CLS_BREAK_DOOR_GOAL + ".isValidDifficulty"),
+                "i1642: BreakDoorGoal.tick redirects isValidDifficulty");
+        } else if (Mc264Hooks.CLS_REMOVE_BLOCK_GOAL.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "tick", "()V");
+            check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onRemoveBlockGoalRemove")
+                    && inv.contains(Mc264Hooks.SERVER_POLICY + ".onRemoveBlockGoalSkipEffects")
+                    && !inv.contains("net/minecraft/world/level/Level.removeBlock"),
+                "i1642: RemoveBlockGoal.tick redirects removeBlock and isClientSide");
+        } else if (Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)) {
+            String fallDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V";
+            String tickDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V";
+            Set<String> fallInv = methodInvokes(patched, "fallOn", fallDesc);
+            check(fallInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onFarmlandTrample"),
+                "patched 26.4.1 FarmlandBlock.fallOn calls onFarmlandTrample");
+            check(!fallInv.contains(Mc264Hooks.CLS_FARMLAND_BLOCK + ".turnToBaseBlock"),
+                "patched 26.4.1 FarmlandBlock.fallOn redirects turnToBaseBlock");
+            check(fallInv.contains("net/minecraft/world/level/block/Block.fallOn"),
+                "patched 26.4.1 FarmlandBlock.fallOn still invokes super.fallOn");
+            Set<String> tickInv = methodInvokes(patched, "tick", tickDesc);
+            check(tickInv.contains(Mc264Hooks.CLS_FARMLAND_BLOCK + ".turnToBaseBlock")
+                && !tickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onFarmlandTrample"),
+                "patched 26.4.1 FarmlandBlock.tick keeps turnToBaseBlock untouched");
+            Set<String> rtickInv = methodInvokes(patched, "randomTick", tickDesc);
+            check(rtickInv.contains(Mc264Hooks.CLS_FARMLAND_BLOCK + ".turnToBaseBlock")
+                && !rtickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onFarmlandTrample"),
+                "patched 26.4.1 FarmlandBlock.randomTick keeps turnToBaseBlock untouched");
+        } else if (Mc264Hooks.CLS_RELOADABLE_SERVER_RESOURCES.equals(internal)) {
+            check(methodInvokes(patched, "updateComponentsAndStaticRegistryTags", "()V")
+                    .contains(Mc264Hooks.WORLD_OPS + ".onAfterServerComponentsReload"),
+                "i1720: ReloadableServerResources.updateComponentsAndStaticRegistryTags calls onAfterServerComponentsReload");
+        } else if (Mc264Hooks.CLS_VILLAGER_HOSTILES_SENSOR.equals(internal)) {
+            check(methodInvokes(patched, "isHostile", "(Lnet/minecraft/world/entity/LivingEntity;)Z")
+                    .contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreat"),
+                "i1647: VillagerHostilesSensor.isHostile calls isVillagerThreat");
+            Set<String> ic = methodInvokes(patched, "isClose",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/entity/LivingEntity;)Z");
+            check(ic.contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreatClose")
+                    && ic.contains(Mc264Hooks.ENTITY_BASES + ".isVillagerThreatFar"),
+                "i1647: VillagerHostilesSensor.isClose calls isVillagerThreatClose/Far");
+        } else if (Mc264Hooks.CLS_RAID.equals(internal)) {
+            check(methodInvokes(patched, "spawnGroup",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V")
+                    .contains(Mc264Hooks.ENTITY_BASES + ".onRaidSpawnGroup"),
+                "i1586: Raid.spawnGroup calls Mc264EntityBases.onRaidSpawnGroup");
+            check(methodInvokes(patched, "getDefaultNumSpawns",
+                    "(Lnet/minecraft/world/entity/raid/Raid$RaiderType;IZ)I")
+                    .contains(Mc264Hooks.ENTITY_BASES + ".filterRaidDefaultSpawns"),
+                "i1833: Raid.getDefaultNumSpawns calls Mc264EntityBases.filterRaidDefaultSpawns");
+            check(methodInvokes(patched, "getPotentialBonusSpawns",
+                    "(Lnet/minecraft/world/entity/raid/Raid$RaiderType;Lnet/minecraft/util/RandomSource;ILnet/minecraft/world/DifficultyInstance;Z)I")
+                    .contains(Mc264Hooks.ENTITY_BASES + ".filterRaidBonusSpawns"),
+                "i1833: Raid.getPotentialBonusSpawns calls Mc264EntityBases.filterRaidBonusSpawns");
+        } else if (Mc264Hooks.CLS_WALK_NODE_EVALUATOR.equals(internal)) {
+            check(methodInvokes(patched, "getPathTypeFromState",
+                    "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/pathfinder/PathType;")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".overridePathDoorType"),
+                "i1587: WalkNodeEvaluator.getPathTypeFromState calls overridePathDoorType");
+        } else if (Mc264Hooks.CLS_DOOR_INTERACT_GOAL.equals(internal)) {
+            Set<String> cu = methodInvokes(patched, "canUse", "()Z");
+            check(cu.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isWoodenOrPathDoor")
+                    && !cu.contains(Mc264Hooks.CLS_DOOR_BLOCK + ".isWoodenDoor"),
+                "i1587: DoorInteractGoal.canUse redirects isWoodenDoor");
+            Set<String> io = methodInvokes(patched, "isOpen", "()Z");
+            check(io.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isPathDoorGoalOpen")
+                    && io.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isPathDoorGoalClosed"),
+                "i1587: DoorInteractGoal.isOpen checks path door open/closed");
+            check(methodInvokes(patched, "setOpen", "(Z)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onDoorGoalSetOpen"),
+                "i1587: DoorInteractGoal.setOpen calls onDoorGoalSetOpen");
+        } else if (Mc264Hooks.CLS_INTERACT_WITH_DOOR.equals(internal)) {
+            check(methodInvokes(patched, "closeDoorsThatIHaveOpenedOrPassedThrough",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/pathfinder/Node;Lnet/minecraft/world/level/pathfinder/Node;Ljava/util/Set;Ljava/util/Optional;)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onInteractWithDoorClose"),
+                "i1587: InteractWithDoor.closeDoorsThatIHaveOpenedOrPassedThrough calls onInteractWithDoorClose");
+        } else if (Mc264Hooks.CLS_DOOR_BLOCK.equals(internal)) {
+            check(methodInvokes(patched, "setOpen",
+                    "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Z)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onDoorSetOpen"),
+                "patched 26.4.1 DoorBlock.setOpen calls onDoorSetOpen");
+            check(methodInvokes(patched, "onExplosionHit",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Explosion;Ljava/util/function/BiConsumer;)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onDoorExplosionSetOpen"),
+                "patched 26.4.1 DoorBlock.onExplosionHit calls onDoorExplosionSetOpen");
+            check(methodInvokes(patched, "neighborChanged",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onRedstoneOpenSetBlock"),
+                "patched 26.4.1 DoorBlock.neighborChanged calls onRedstoneOpenSetBlock");
+        } else if (Mc264Hooks.CLS_TRAP_DOOR_BLOCK.equals(internal)) {
+            check(methodInvokes(patched, "neighborChanged",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onRedstoneOpenSetBlock"),
+                "patched 26.4.1 TrapDoorBlock.neighborChanged calls onRedstoneOpenSetBlock");
+            check(methodInvokes(patched, "onExplosionHit",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Explosion;Ljava/util/function/BiConsumer;)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onExplosionOpenChanged"),
+                "patched 26.4.1 TrapDoorBlock.onExplosionHit calls onExplosionOpenChanged");
+            ClassModel tdModel = ClassFile.of().parse(patched);
+            check(tdModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.TRAPDOOR_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 TrapDoorBlock implements TrapDoorAccess");
+            check(tdModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getType".equals(mm.methodName().stringValue())
+                        && "()Lnet/minecraft/world/level/block/state/properties/BlockSetType;"
+                            .equals(mm.methodType().stringValue())),
+                "patched 26.4.1 TrapDoorBlock exposes marrow$getType");
+            check(ClassFileHooker.implementFieldAccessors(
+                    patched,
+                    Mc264Hooks.TRAPDOOR_ACCESS,
+                    List.of(),
+                    List.of(new ClassFileHooker.MethodInvoker(
+                        "getType",
+                        "()Lnet/minecraft/world/level/block/state/properties/BlockSetType;",
+                        "marrow$getType")),
+                    resolver) == null,
+                "TrapDoorAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.TRAPDOOR_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 TrapDoorBlock implements TrapDoorAccess");
+            check(srvPatched != null && methodInvokes(srvPatched, "neighborChanged",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onRedstoneOpenSetBlock"),
+                "dedicated-server 26.4.1 TrapDoorBlock keeps onRedstoneOpenSetBlock hook");
+        } else if (Mc264Hooks.CLS_TADPOLE.equals(internal)) {
+            ClassModel tpModel = ClassFile.of().parse(patched);
+            check(tpModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_TADPOLE_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 Tadpole implements MarrowTadpoleAccess");
+            check(tpModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getTicksLeftUntilAdult".equals(mm.methodName().stringValue())
+                        && "()I".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 Tadpole exposes marrow$getTicksLeftUntilAdult()I");
+            check(methodInvokes(patched, "marrow$getTicksLeftUntilAdult", "()I")
+                    .contains(Mc264Hooks.CLS_TADPOLE + ".getTicksLeftUntilAdult"),
+                "patched 26.4.1 Tadpole.marrow$getTicksLeftUntilAdult calls getTicksLeftUntilAdult");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MarrowTadpoleAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_TADPOLE_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 Tadpole implements MarrowTadpoleAccess");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 Tadpole passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_CAMPFIRE_BLOCK_ENTITY.equals(internal)) {
+            ClassModel cfModel = ClassFile.of().parse(patched);
+            check(cfModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_CAMPFIRE_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 CampfireBlockEntity implements MarrowCampfireAccess");
+            check(cfModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getCookingProgress".equals(mm.methodName().stringValue())
+                        && "()[I".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && Mc264Hooks.CLS_CAMPFIRE_BLOCK_ENTITY.equals(fi.owner().asInternalName())
+                                && "cookingProgress".equals(fi.name().stringValue())
+                                && "[I".equals(fi.type().stringValue()))),
+                "patched 26.4.1 CampfireBlockEntity exposes marrow$getCookingProgress()[I via GETFIELD");
+            check(cfModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getCookingTime".equals(mm.methodName().stringValue())
+                        && "()[I".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && Mc264Hooks.CLS_CAMPFIRE_BLOCK_ENTITY.equals(fi.owner().asInternalName())
+                                && "cookingTime".equals(fi.name().stringValue())
+                                && "[I".equals(fi.type().stringValue()))),
+                "patched 26.4.1 CampfireBlockEntity exposes marrow$getCookingTime()[I via GETFIELD");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MarrowCampfireAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_CAMPFIRE_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 CampfireBlockEntity implements MarrowCampfireAccess");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 CampfireBlockEntity passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_TRIAL_SPAWNER_STATE_DATA.equals(internal)) {
+            ClassModel tsModel = ClassFile.of().parse(patched);
+            check(tsModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_TRIAL_SPAWNER_STATE_DATA_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 TrialSpawnerStateData implements MarrowTrialSpawnerStateDataAccess");
+            check(tsModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getCooldownEndsAt".equals(mm.methodName().stringValue())
+                        && "()J".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && Mc264Hooks.CLS_TRIAL_SPAWNER_STATE_DATA.equals(fi.owner().asInternalName())
+                                && "cooldownEndsAt".equals(fi.name().stringValue())
+                                && "J".equals(fi.type().stringValue()))),
+                "patched 26.4.1 TrialSpawnerStateData exposes marrow$getCooldownEndsAt()J via GETFIELD");
+            check(tsModel.methods().stream()
+                    .filter(mm -> mm.methodName().stringValue().startsWith("marrow$"))
+                    .noneMatch(mm -> mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && !"cooldownEndsAt".equals(fi.name().stringValue()))),
+                "patched 26.4.1 TrialSpawnerStateData only reads cooldownEndsAt");
+            check(methodInvokes(patched, "marrow$getCooldownEndsAt", "()J").isEmpty(),
+                "patched 26.4.1 TrialSpawnerStateData.marrow$getCooldownEndsAt invokes no methods");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MarrowTrialSpawnerStateDataAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_TRIAL_SPAWNER_STATE_DATA_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 TrialSpawnerStateData implements MarrowTrialSpawnerStateDataAccess");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 TrialSpawnerStateData passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_ABSTRACT_VILLAGER.equals(internal)) {
+            ClassModel avModel = ClassFile.of().parse(patched);
+            check(avModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.ABSTRACT_VILLAGER_OFFERS_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 AbstractVillager implements AbstractVillagerOffersAccess");
+            check(avModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getRawOffers".equals(mm.methodName().stringValue())
+                        && "()Lnet/minecraft/world/item/trading/MerchantOffers;".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && Mc264Hooks.CLS_ABSTRACT_VILLAGER.equals(fi.owner().asInternalName())
+                                && "offers".equals(fi.name().stringValue())
+                                && "Lnet/minecraft/world/item/trading/MerchantOffers;".equals(fi.type().stringValue()))),
+                "patched 26.4.1 AbstractVillager exposes marrow$getRawOffers via GETFIELD");
+            check(methodInvokes(patched, "marrow$getRawOffers",
+                    "()Lnet/minecraft/world/item/trading/MerchantOffers;").isEmpty(),
+                "patched 26.4.1 AbstractVillager.marrow$getRawOffers invokes no methods (never getOffers)");
+            check(avModel.methods().stream()
+                    .anyMatch(mm -> "marrow$setRawOffers".equals(mm.methodName().stringValue())
+                        && "(Lnet/minecraft/world/item/trading/MerchantOffers;)V".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                && Mc264Hooks.CLS_ABSTRACT_VILLAGER.equals(fi.owner().asInternalName())
+                                && "offers".equals(fi.name().stringValue())
+                                && "Lnet/minecraft/world/item/trading/MerchantOffers;".equals(fi.type().stringValue()))),
+                "patched 26.4.1 AbstractVillager exposes marrow$setRawOffers via PUTFIELD");
+            check(methodInvokes(patched, "marrow$setRawOffers",
+                    "(Lnet/minecraft/world/item/trading/MerchantOffers;)V").isEmpty(),
+                "patched 26.4.1 AbstractVillager.marrow$setRawOffers invokes no methods (never getOffers)");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "AbstractVillagerOffersAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.ABSTRACT_VILLAGER_OFFERS_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 AbstractVillager implements AbstractVillagerOffersAccess");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 AbstractVillager passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_VILLAGER.equals(internal)) {
+            ClassModel vModel = ClassFile.of().parse(patched);
+            check(vModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_VILLAGER_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 Villager implements MarrowVillagerAccess");
+            check(vModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getNumberOfRestocksToday".equals(mm.methodName().stringValue())
+                        && "()I".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && Mc264Hooks.CLS_VILLAGER.equals(fi.owner().asInternalName())
+                                && "numberOfRestocksToday".equals(fi.name().stringValue())
+                                && "I".equals(fi.type().stringValue()))),
+                "patched 26.4.1 Villager exposes marrow$getNumberOfRestocksToday()I via GETFIELD");
+            check(vModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getLastRestockGameTime".equals(mm.methodName().stringValue())
+                        && "()J".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && Mc264Hooks.CLS_VILLAGER.equals(fi.owner().asInternalName())
+                                && "lastRestockGameTime".equals(fi.name().stringValue())
+                                && "J".equals(fi.type().stringValue()))),
+                "patched 26.4.1 Villager exposes marrow$getLastRestockGameTime()J via GETFIELD");
+            check(methodInvokes(patched, "updateSpecialPrices",
+                    "(Lnet/minecraft/world/entity/player/Player;)V")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".getVillagerReputation"),
+                "patched 26.4.1 Villager keeps getVillagerReputation redirect");
+            check(methodInvokes(patched, "updateSpecialPrices",
+                    "(Lnet/minecraft/world/entity/player/Player;)V")
+                    .contains(Mc264Hooks.VILLAGER_POI + ".onUpdateSpecialPrices"),
+                "patched 26.4.1 Villager.updateSpecialPrices calls onUpdateSpecialPrices");
+            check(ClassFileHooker.implementFieldAccessors(
+                    patched,
+                    Mc264Hooks.IFACE_VILLAGER_ACCESS,
+                    List.of(
+                        new ClassFileHooker.FieldAccessor(
+                            "numberOfRestocksToday", "I", "marrow$getNumberOfRestocksToday", null),
+                        new ClassFileHooker.FieldAccessor(
+                            "lastRestockGameTime", "J", "marrow$getLastRestockGameTime", null)),
+                    List.of(),
+                    resolver) == null,
+                "MarrowVillagerAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_VILLAGER_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 Villager implements MarrowVillagerAccess");
+            check(methodInvokes(srvPatched, "updateSpecialPrices",
+                    "(Lnet/minecraft/world/entity/player/Player;)V")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".getVillagerReputation"),
+                "dedicated-server 26.4.1 Villager keeps getVillagerReputation redirect");
+            check(methodInvokes(srvPatched, "updateSpecialPrices",
+                    "(Lnet/minecraft/world/entity/player/Player;)V")
+                    .contains(Mc264Hooks.VILLAGER_POI + ".onUpdateSpecialPrices"),
+                "dedicated-server 26.4.1 Villager.updateSpecialPrices calls onUpdateSpecialPrices");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 Villager passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_MOB_EFFECT_INSTANCE.equals(internal)) {
+            ClassModel meiModel = ClassFile.of().parse(patched);
+            check(meiModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_MOB_EFFECT_INSTANCE_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 MobEffectInstance implements MarrowMobEffectInstanceAccess");
+            check(meiModel.fields().stream()
+                    .anyMatch(fm -> "marrow$appliedNanos".equals(fm.fieldName().stringValue())
+                        && "J".equals(fm.fieldType().stringValue())),
+                "patched 26.4.1 MobEffectInstance has marrow$appliedNanos:J");
+            check(meiModel.fields().stream()
+                    .anyMatch(fm -> "marrow$updatedNanos".equals(fm.fieldName().stringValue())
+                        && "J".equals(fm.fieldType().stringValue())),
+                "patched 26.4.1 MobEffectInstance has marrow$updatedNanos:J");
+            for (String[] sig : new String[][] {
+                { "marrow$getAppliedNanos", "()J" },
+                { "marrow$setAppliedNanos", "(J)V" },
+                { "marrow$getUpdatedNanos", "()J" },
+                { "marrow$setUpdatedNanos", "(J)V" },
+            }) {
+                check(meiModel.methods().stream()
+                        .anyMatch(mm -> sig[0].equals(mm.methodName().stringValue())
+                            && sig[1].equals(mm.methodType().stringValue())),
+                    "patched 26.4.1 MobEffectInstance exposes " + sig[0] + sig[1]);
+            }
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MarrowMobEffectInstanceAccess injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_MOB_EFFECT_INSTANCE_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 MobEffectInstance implements MarrowMobEffectInstanceAccess");
+            Set<String> meiBaseline = new java.util.HashSet<>();
+            for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                meiBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+            }
+            List<VerifyError> meiErrs = ClassFileHooker.verify(srvPatched, resolver).stream()
+                .filter(e -> !meiBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                .toList();
+            check(meiErrs.isEmpty(),
+                "dedicated-server patched 26.4.1 MobEffectInstance adds zero ClassFile.verify errors: " + meiErrs);
+        } else if (Mc264Hooks.CLS_ZOMBIE_VILLAGER.equals(internal)) {
+            ClassModel zvModel = ClassFile.of().parse(patched);
+            check(zvModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_ZOMBIE_VILLAGER_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 ZombieVillager implements MarrowZombieVillagerAccess");
+            check(zvModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getVillagerConversionTime".equals(mm.methodName().stringValue())
+                        && "()I".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && Mc264Hooks.CLS_ZOMBIE_VILLAGER.equals(fi.owner().asInternalName())
+                                && "villagerConversionTime".equals(fi.name().stringValue())
+                                && "I".equals(fi.type().stringValue()))),
+                "patched 26.4.1 ZombieVillager exposes marrow$getVillagerConversionTime()I via GETFIELD");
+            check(zvModel.methods().stream()
+                    .filter(mm -> mm.methodName().stringValue().startsWith("marrow$"))
+                    .noneMatch(mm -> mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && "conversionStarter".equals(fi.name().stringValue()))),
+                "patched 26.4.1 ZombieVillager never exposes conversionStarter");
+            check(methodInvokes(patched, "marrow$getVillagerConversionTime", "()I").isEmpty(),
+                "patched 26.4.1 ZombieVillager.marrow$getVillagerConversionTime invokes no methods");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MarrowZombieVillagerAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_ZOMBIE_VILLAGER_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 ZombieVillager implements MarrowZombieVillagerAccess");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 ZombieVillager passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_ARMADILLO.equals(internal)) {
+            ClassModel armModel = ClassFile.of().parse(patched);
+            check(armModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_ARMADILLO_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 Armadillo implements MarrowArmadilloAccess");
+            check(armModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getScuteTime".equals(mm.methodName().stringValue())
+                        && "()I".equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()
+                        && mm.code().get().elementStream().anyMatch(ce ->
+                            ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                && Mc264Hooks.CLS_ARMADILLO.equals(fi.owner().asInternalName())
+                                && "scuteTime".equals(fi.name().stringValue())
+                                && "I".equals(fi.type().stringValue()))),
+                "patched 26.4.1 Armadillo exposes marrow$getScuteTime()I via GETFIELD");
+            check(methodInvokes(patched, "marrow$getScuteTime", "()I").isEmpty(),
+                "patched 26.4.1 Armadillo.marrow$getScuteTime invokes no methods");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MarrowArmadilloAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.IFACE_ARMADILLO_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 Armadillo implements MarrowArmadilloAccess");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 Armadillo passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_ITEM_DISPLAY.equals(internal)) {
+            ClassModel idModel = ClassFile.of().parse(patched);
+            check(idModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.ITEM_DISPLAY_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 Display$ItemDisplay implements ItemDisplayAccess");
+            check(idModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getItemStack".equals(mm.methodName().stringValue())
+                        && "()Lnet/minecraft/world/item/ItemStack;".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 Display$ItemDisplay exposes marrow$getItemStack");
+            check(methodInvokes(patched, "marrow$getItemStack", "()Lnet/minecraft/world/item/ItemStack;")
+                    .contains(Mc264Hooks.CLS_ITEM_DISPLAY + ".getItemStack"),
+                "patched 26.4.1 Display$ItemDisplay.marrow$getItemStack calls getItemStack");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "ItemDisplayAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.ITEM_DISPLAY_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 Display$ItemDisplay implements ItemDisplayAccess");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 Display$ItemDisplay passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_BLOCK_DISPLAY.equals(internal)) {
+            ClassModel bdModel = ClassFile.of().parse(patched);
+            check(bdModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.BLOCK_DISPLAY_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 Display$BlockDisplay implements BlockDisplayAccess");
+            check(bdModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getBlockState".equals(mm.methodName().stringValue())
+                        && "()Lnet/minecraft/world/level/block/state/BlockState;".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 Display$BlockDisplay exposes marrow$getBlockState");
+            check(methodInvokes(patched, "marrow$getBlockState", "()Lnet/minecraft/world/level/block/state/BlockState;")
+                    .contains(Mc264Hooks.CLS_BLOCK_DISPLAY + ".getBlockState"),
+                "patched 26.4.1 Display$BlockDisplay.marrow$getBlockState calls getBlockState");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "BlockDisplayAccess accessor injection is idempotent");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.BLOCK_DISPLAY_ACCESS.equals(ie.asInternalName())),
+                "dedicated-server 26.4.1 Display$BlockDisplay implements BlockDisplayAccess");
+            check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
+                "dedicated-server patched 26.4.1 Display$BlockDisplay passes ClassFile.verify");
+        } else if (Mc264Hooks.CLS_TEXT_DISPLAY.equals(internal)) {
+            ClassModel tdModel = ClassFile.of().parse(patched);
+            check(tdModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.TEXT_DISPLAY_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 Display$TextDisplay implements TextDisplayAccess");
+            check(tdModel.methods().stream()
+                    .anyMatch(mm -> "marrow$getText".equals(mm.methodName().stringValue())
+                        && "()Lnet/minecraft/network/chat/Component;".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 Display$TextDisplay exposes marrow$getText");
+            check(methodInvokes(patched, "marrow$getText", "()Lnet/minecraft/network/chat/Component;")
+                    .contains(Mc264Hooks.CLS_TEXT_DISPLAY + ".getText"),
+                "patched 26.4.1 Display$TextDisplay.marrow$getText calls getText");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "TextDisplayAccess accessor injection is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated-server 26.4.1 Display$TextDisplay is left unpatched");
+        } else if (Mc264Hooks.CLS_FENCE_GATE_BLOCK.equals(internal)) {
+            check(methodInvokes(patched, "neighborChanged",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onRedstoneOpenSetBlock"),
+                "patched 26.4.1 FenceGateBlock.neighborChanged calls onRedstoneOpenSetBlock");
+            check(methodInvokes(patched, "onExplosionHit",
+                    "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/Explosion;Ljava/util/function/BiConsumer;)V")
+                    .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onExplosionOpenChanged"),
+                "patched 26.4.1 FenceGateBlock.onExplosionHit calls onExplosionOpenChanged");
+        } else if (Mc264Hooks.CLS_WORLD_CREATION_UI_STATE.equals(internal)) {
+            Set<String> wcInv = methodInvokes(patched, "<init>", "(Ljava/nio/file/Path;Lnet/minecraft/client/gui/screens/worldselection/WorldCreationContext;Ljava/util/Optional;Ljava/util/OptionalLong;)V");
+            check(wcInv.contains(Mc264Hooks.GAME_RULES + ".applyDefaultsThenSetAll"),
+                "patched 26.4.1 WorldCreationUiState.<init> calls applyDefaultsThenSetAll");
+            check(!wcInv.contains("net/minecraft/world/level/gamerules/GameRules.setAll"),
+                "patched 26.4.1 WorldCreationUiState.<init> redirects GameRules.setAll");
+        } else if (Mc264Hooks.CLS_CREATE_WORLD_MORE_TAB.equals(internal)) {
+            check(methodInvokes(patched, "<init>",
+                    "(Lnet/minecraft/client/gui/screens/worldselection/CreateWorldScreen;)V")
+                    .contains(Mc264Hooks.SCREEN_HOOKS + ".onCreateWorldMoreTabInit"),
+                "patched 26.4.1 CreateWorldScreen$MoreTab.<init> calls onCreateWorldMoreTabInit");
+        } else if (Mc264Hooks.CLS_GIVE_GIFT_TO_HERO.equals(internal)) {
+            check(methodInvokes(patched, "getLootTableToThrow",
+                    "(Lnet/minecraft/world/entity/npc/villager/Villager;)Lnet/minecraft/resources/ResourceKey;")
+                    .contains(Mc264Hooks.VILLAGER_POI + ".filterHeroGiftLootTable"),
+                "patched 26.4.1 GiveGiftToHero.getLootTableToThrow calls filterHeroGiftLootTable");
+        } else if (Mc264Hooks.CLS_DEDICATED_SERVER.equals(internal)) {
+            check(methodInvokes(patched, "isUnderSpawnProtection",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/player/Player;)Z")
+                    .contains(Mc264Hooks.WORLD_OPS + ".shouldBypassSpawnProtection"),
+                "patched 26.4.1 DedicatedServer.isUnderSpawnProtection calls shouldBypassSpawnProtection");
+        } else if (Mc264Hooks.CLS_WORLD_DIMENSIONS.equals(internal)) {
+            check(methodInvokes(patched, "bake", Mc264Hooks.DESC_WORLD_DIMENSIONS_BAKE)
+                    .contains(Mc264Hooks.ADAPTER + ".filterBakedDimensions"),
+                "patched 26.4.1 WorldDimensions.bake calls Mc264Adapter.filterBakedDimensions");
+        } else if (Mc264Hooks.CLS_TAG_LOADER.equals(internal)) {
+            Set<String> tlLoadInv = methodInvokes(patched, "load",
+                "(Lnet/minecraft/server/packs/resources/ResourceManager;)Ljava/util/Map;");
+            check(tlLoadInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".parseTagFile"),
+                "patched 26.4.1 TagLoader.load calls parseTagFile");
+            check(!tlLoadInv.contains("com/mojang/serialization/Codec.parse"),
+                "patched 26.4.1 TagLoader.load redirects Codec.parse");
+            Set<String> tlInv = methodInvokes(patched, "loadPendingTags",
+                "(Lnet/minecraft/server/packs/resources/ResourceManager;Lnet/minecraft/core/Registry;)Ljava/util/Optional;");
+            check(tlInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".prepareTagReloadAndRecord"),
+                "patched 26.4.1 TagLoader.loadPendingTags calls prepareTagReloadAndRecord");
+            check(!tlInv.contains("net/minecraft/core/Registry.prepareTagReload"),
+                "patched 26.4.1 TagLoader.loadPendingTags redirects Registry.prepareTagReload");
+        } else if (Mc264Hooks.CLS_REGISTRY_PENDING_REGISTRATION.equals(internal)) {
+            Set<String> prInv = methodInvokes(patched, "loadFromResource",
+                "(Lcom/mojang/serialization/Decoder;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/server/packs/resources/Resource;)Lcom/mojang/datafixers/util/Either;");
+            check(prInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".parseRegistryElement"),
+                "patched 26.4.1 PendingRegistration.loadFromResource calls parseRegistryElement");
+            check(!prInv.contains("com/mojang/serialization/Decoder.parse"),
+                "patched 26.4.1 PendingRegistration.loadFromResource redirects Decoder.parse");
+        } else if (Mc264Hooks.CLS_RESOURCE_MANAGER_REGISTRY_LOAD_TASK.equals(internal)) {
+            Set<String> rmInv = methodInvokes(patched, "lambda$load$2",
+                "(Lnet/minecraft/resources/FileToIdConverter;Lnet/minecraft/resources/RegistryOps;Lnet/minecraft/resources/Identifier;Lnet/minecraft/server/packs/resources/Resource;)Lnet/minecraft/resources/RegistryLoadTask$PendingRegistration;");
+            check(rmInv.contains(Mc264Hooks.RECIPE_CONDITIONS + ".loadRegistryResource"),
+                "patched 26.4.1 ResourceManagerRegistryLoadTask.lambda$load$2 calls loadRegistryResource");
+            check(!rmInv.contains("net/minecraft/resources/RegistryLoadTask$PendingRegistration.loadFromResource"),
+                "patched 26.4.1 ResourceManagerRegistryLoadTask.lambda$load$2 redirects loadFromResource");
+        } else if (Mc264Hooks.CLS_RECIPE_MANAGER.equals(internal)) {
+            Set<String> rmanInv = methodInvokes(patched, "<init>",
+                "(Lnet/minecraft/core/HolderLookup$Provider;)V");
+            check(rmanInv.contains(Mc264Hooks.RECIPE_FILTER + ".createFilteredRecipeMap"),
+                "patched 26.4.1 RecipeManager.<init> calls createFilteredRecipeMap");
+            check(!rmanInv.contains("net/minecraft/world/item/crafting/RecipeMap.create"),
+                "patched 26.4.1 RecipeManager.<init> redirects RecipeMap.create");
+        } else if (Mc264Hooks.CLS_END_PLATFORM_FEATURE.equals(internal)) {
+            check(methodInvokes(patched, "createEndPlatform",
+                    "(Lnet/minecraft/world/level/ServerLevelAccessor;Lnet/minecraft/core/BlockPos;Z)V")
+                    .contains(Mc264Hooks.WORLD_OPS + ".shouldSkipEndPlatformReplace"),
+                "patched 26.4.1 EndPlatformFeature.createEndPlatform calls shouldSkipEndPlatformReplace");
+        } else if (Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE.equals(internal)) {
+            check(methodInvokes(patched, "startDestroyBlock", "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z")
+                    .contains(Mc264Hooks.BLOCK_OPS_CLIENT + ".filterCreativeInstabuild"),
+                "patched 26.4.1 MultiPlayerGameMode.startDestroyBlock filters instabuild");
+            check(methodInvokes(patched, "continueDestroyBlock", "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/core/Direction;)Z")
+                    .contains(Mc264Hooks.BLOCK_OPS_CLIENT + ".filterCreativeInstabuild"),
+                "patched 26.4.1 MultiPlayerGameMode.continueDestroyBlock filters instabuild");
+            // #1340 / #1886: 26.4.1 unifies entity interaction into MultiPlayerGameMode.interact;
+            // .ClientEntityInteract runs at HEAD (after detached-camera override) before
+            // ensureHasSentCarriedItem, ServerboundInteractPacket, and Player.interactOn.
+            java.util.List<String> interactOrder = new java.util.ArrayList<>();
+            boolean hasInteractAt = false;
+            for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                String mn = mm.methodName().stringValue();
+                if ("interactAt".equals(mn)) {
+                    hasInteractAt = true;
+                } else if ("interact".equals(mn)
+                    && "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/phys/EntityHitResult;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;"
+                        .equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            interactOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            check(!hasInteractAt, "26.4.1 MultiPlayerGameMode has no separate interactAt method");
+            int camIdx = interactOrder.indexOf(Mc264Hooks.DETACHED_CAM + ".overrideInteractEntity");
+            int ceiIdx = interactOrder.indexOf(Mc264Hooks.ENTITY_INSPECT + ".onClientGameModeInteract");
+            int ensureIdx = interactOrder.indexOf(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE + ".ensureHasSentCarriedItem");
+            int pktIdx = interactOrder.indexOf("net/minecraft/network/protocol/game/ServerboundInteractPacket.<init>");
+            int sendIdx = interactOrder.indexOf("net/minecraft/client/multiplayer/ClientPacketListener.send");
+            int onIdx = interactOrder.indexOf("net/minecraft/world/entity/player/Player.interactOn");
+            check(camIdx >= 0 && ceiIdx > camIdx && ensureIdx > ceiIdx && pktIdx > ensureIdx && sendIdx > pktIdx && onIdx > sendIdx,
+                "i1886: MultiPlayerGameMode.interact runs onClientGameModeInteract before ensureHasSentCarriedItem/packet/interactOn: " + interactOrder);
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE, false).stream().anyMatch(hook ->
+                hook.methodName().equals("interact")
+                    && hook.point() == ClassFileHooker.Point.HEAD_OVERRIDE_REF
+                    && hook.targetOwner().equals(Mc264Hooks.ENTITY_INSPECT)
+                    && hook.targetName().equals("onClientGameModeInteract")),
+                "i1886: client hooks MultiPlayerGameMode.interact with HEAD_OVERRIDE_REF onClientGameModeInteract");
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MULTI_PLAYER_GAME_MODE, true).isEmpty(),
+                "i1886: dedicated server does not hook MultiPlayerGameMode");
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, false).stream().anyMatch(hook ->
+                hook.methodName().equals("interactOn")
+                    && hook.point() == ClassFileHooker.Point.HEAD_OVERRIDE_REF
+                    && hook.targetOwner().equals(Mc264Hooks.ENTITY_INSPECT)
+                    && hook.targetName().equals("onPlayerInteractOn")),
+                "client hooks Player.interactOn with HEAD_OVERRIDE_REF onPlayerInteractOn");
+        } else if (Mc264Hooks.CLS_SERVER_PLAYER_GAME_MODE.equals(internal)) {
+            check(methodInvokes(patched, "handleBlockBreakAction",
+                    "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket$Action;Lnet/minecraft/core/Direction;II)V")
+                    .contains(Mc264Hooks.BLOCK_OPS + ".filterCreativeInstabuild"),
+                "patched 26.4.1 ServerPlayerGameMode.handleBlockBreakAction filters instabuild");
+            Set<String> inv = methodInvokes(patched, "destroyBlock", "(Lnet/minecraft/core/BlockPos;)Z");
+            check(inv.contains(Mc264Hooks.ADAPTER + ".onBeforeDestroyBlock")
+                    && inv.contains(Mc264Hooks.ADAPTER + ".onDestroyBlockRemove")
+                    && !inv.contains("net/minecraft/server/level/ServerLevel.removeBlock")
+                    && inv.contains(Mc264Hooks.ADAPTER + ".onAfterDestroyBlock"),
+                "patched 26.4.1 ServerPlayerGameMode.destroyBlock brackets with onBefore/onDestroyBlockRemove/onAfterDestroyBlock");
+            boolean hasCatchAll = false;
+            for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                if ("destroyBlock".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {
+                    hasCatchAll = mm.code().get().exceptionHandlers().stream()
+                        .anyMatch(eh -> eh.catchType().isEmpty());
+                }
+            }
+            check(hasCatchAll, "patched 26.4.1 destroyBlock installs catch-all FINALLY handler");
+            Set<String> uioInv = methodInvokes(patched, "useItemOn",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;Lnet/minecraft/world/phys/BlockHitResult;)Lnet/minecraft/world/InteractionResult;");
+            check(uioInv.contains(Mc264Hooks.ADAPTER + ".onBeforeUseItemOn")
+                    && uioInv.contains(Mc264Hooks.ADAPTER + ".onBlockStateUseItemOn")
+                    && uioInv.contains(Mc264Hooks.ADAPTER + ".onBlockStateUseWithoutItem")
+                    && !uioInv.contains("net/minecraft/world/level/block/state/BlockState.useItemOn")
+                    && !uioInv.contains("net/minecraft/world/level/block/state/BlockState.useWithoutItem")
+                    && uioInv.contains(Mc264Hooks.ADAPTER + ".onAfterUseItemOn"),
+                "patched 26.4.1 ServerPlayerGameMode.useItemOn brackets and redirects BlockState use calls");
+            Set<String> uiInv = methodInvokes(patched, "useItem",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/InteractionHand;)Lnet/minecraft/world/InteractionResult;");
+            check(uiInv.contains(Mc264Hooks.ADAPTER + ".onBeforeUseItem"),
+                "patched 26.4.1 ServerPlayerGameMode.useItem calls onBeforeUseItem");
+        } else if (Mc264Hooks.CLS_BLOCK_ITEM.equals(internal)) {
+            String placeDesc = "(Lnet/minecraft/world/item/context/BlockPlaceContext;)Lnet/minecraft/world/InteractionResult;";
+            Set<String> placeInv = methodInvokes(patched, "place", placeDesc);
+            check(placeInv.contains(Mc264Hooks.ADAPTER + ".onBlockItemSetPlacedBy")
+                    && !placeInv.contains("net/minecraft/world/level/block/Block.setPlacedBy"),
+                "patched 26.4.1 BlockItem.place redirects Block.setPlacedBy to onBlockItemSetPlacedBy");
+            check(invokesBefore(patched, "place", placeDesc,
+                    Mc264Hooks.ADAPTER + ".onEnterBlockItemPlace",
+                    Mc264Hooks.ADAPTER + ".onBeforeBlockItemPlaceBlock")
+                    && invokesBefore(patched, "place", placeDesc,
+                        Mc264Hooks.ADAPTER + ".onBeforeBlockItemPlaceBlock",
+                        Mc264Hooks.CLS_BLOCK_ITEM + ".placeBlock")
+                    && invokesBefore(patched, "place", placeDesc,
+                        Mc264Hooks.CLS_BLOCK_ITEM + ".placeBlock",
+                        Mc264Hooks.ADAPTER + ".onBlockItemSetPlacedBy")
+                    && invokesBefore(patched, "place", placeDesc,
+                        Mc264Hooks.ADAPTER + ".onBlockItemSetPlacedBy",
+                        Mc264Hooks.ADAPTER + ".isCurrentBlockItemPlaceCancelled")
+                    && invokesBefore(patched, "place", placeDesc,
+                        Mc264Hooks.ADAPTER + ".isCurrentBlockItemPlaceCancelled",
+                        "net/minecraft/advancements/triggers/ItemUsedOnLocationTrigger.trigger")
+                    && invokesBefore(patched, "place", placeDesc,
+                        Mc264Hooks.ADAPTER + ".isCurrentBlockItemPlaceCancelled",
+                        "net/minecraft/world/item/ItemStack.consume"),
+                "patched 26.4.1 BlockItem.place orders enter/before/placeBlock/setPlacedBy/cancel/consume (#954)");
+            check(Mc264Hooks.patchBlockItemPlaceCancel(patched, resolver) == null,
+                "patchBlockItemPlaceCancel is idempotent on already-patched 26.4.1 BlockItem");
+            testRealBlockItemPlaceExecution(patched, "real-26.4.1(client)");
+        } else if (Mc264Hooks.CLS_SERVER_MAIN.equals(internal) || Mc264Hooks.CLS_CLIENT_MAIN.equals(internal)) {
+            Set<String> mainInv = methodInvokes(patched, "main", "([Ljava/lang/String;)V");
+            check(mainInv.contains(Mc264Hooks.AGENT_BOOT + ".addGameShutdownHook")
+                    && !mainInv.contains("java/lang/Runtime.addShutdownHook"),
+                "patched 26.4.1 " + internal + ".main registers its shutdown hook through HostCoreAgent.Boot");
+        } else if (Mc264Hooks.CLS_SERVER.equals(internal)) {
+            Set<String> srvInitInv = methodInvokes(patched, "<init>", "(Ljava/lang/Thread;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Ljava/net/Proxy;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/server/Services;Lnet/minecraft/server/level/progress/LevelLoadListener;ZLnet/minecraft/server/notifications/NotificationManager;J)V");
+            check(srvInitInv.contains(Mc264Hooks.GAME_RULES + ".computeSavedDataWithDefaults"),
+                "patched 26.4.1 MinecraftServer.<init> calls computeSavedDataWithDefaults");
+            ClassModel sm = ClassFile.of().parse(patched);
+            int iBefore = -1, iSave = -1, iStop = -1, stopCalls = 0;
+            boolean sawTypedBeforeCatchAll = false;
+            boolean hasCatchAll = false;
             for (java.lang.classfile.MethodModel mm : sm.methods()) {
-                if (mm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
-                    && mm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
-                    swapExported.add(mm.methodName().stringValue() + mm.methodType().stringValue());
+                if (!"stopServer".equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+                int k = 0;
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String n = ii.name().stringValue();
+                        if ("onBeforeServerStop".equals(n) && iBefore < 0) iBefore = k;
+                        if ("saveAllChunks".equals(n)) iSave = k;
+                        if ("onServerStop".equals(n)) {
+                            if (iStop < 0) iStop = k;
+                            stopCalls++;
+                        }
+                        k++;
+                    }
                 }
+                int lastTyped = -1, firstCatchAll = -1, ei = 0;
+                for (java.lang.classfile.instruction.ExceptionCatch eh : mm.code().get().exceptionHandlers()) {
+                    if (eh.catchType().isPresent()) {
+                        lastTyped = ei;
+                    } else if (firstCatchAll < 0) {
+                        firstCatchAll = ei;
+                    }
+                    ei++;
+                }
+                hasCatchAll = firstCatchAll >= 0;
+                sawTypedBeforeCatchAll = hasCatchAll && (lastTyped < 0 || lastTyped < firstCatchAll);
+            }
+            check(iBefore >= 0 && iSave > iBefore && iStop > iSave && stopCalls >= 2,
+                "patched 26.4.1 stopServer orders onBeforeServerStop < saveAllChunks < onServerStop (return + finally)");
+            check(hasCatchAll && sawTypedBeforeCatchAll,
+                "patched 26.4.1 stopServer places catch-all FINALLY after original typed handlers");
+        } else if (Mc264Hooks.CLS_ENTITY_STORAGE.equals(internal)) {
+            Set<String> inv = methodInvokes(patched, "storeEntities",
+                "(Lnet/minecraft/world/level/entity/ChunkEntities;)V");
+            check(inv.contains(Mc264Hooks.ADAPTER + ".onStoreChunkEntities")
+                    && !inv.contains("net/minecraft/nbt/CompoundTag.put"),
+                "patched 26.4.1 EntityStorage.storeEntities redirects CompoundTag.put");
+        } else if (Mc264Hooks.CLS_LEVEL_CHUNK.equals(internal)) {
+            java.lang.classfile.ClassModel lcm = java.lang.classfile.ClassFile.of().parse(patched);
+            int promotedCalls = 0;
+            int unsavedCalls = 0;
+            int otherInitPromotedCalls = 0;
+            String promoDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/chunk/ProtoChunk;Lnet/minecraft/world/level/chunk/LevelChunk$PostLoadProcessor;)V";
+            for (java.lang.classfile.MethodModel mm : lcm.methods()) {
+                if (mm.code().isEmpty()) {
+                    continue;
+                }
+                String mn = mm.methodName().stringValue();
+                String md = mm.methodType().stringValue();
+                for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && "com/marrow/mc264/Mc264Adapter".equals(inv.owner().asInternalName())) {
+                        if ("onLevelChunkPromoted".equals(inv.name().stringValue())) {
+                            if ("<init>".equals(mn) && promoDesc.equals(md)) {
+                                promotedCalls++;
+                            } else {
+                                otherInitPromotedCalls++;
+                            }
+                        } else if ("onLevelChunkUnsavedListenerSet".equals(inv.name().stringValue())
+                            && "setUnsavedListener".equals(mn)) {
+                            unsavedCalls++;
+                        }
+                    }
+                }
+            }
+            check(promotedCalls == 1, "patched LevelChunk ProtoChunk <init> calls onLevelChunkPromoted once, got " + promotedCalls);
+            check(otherInitPromotedCalls == 0, "other LevelChunk constructors skip onLevelChunkPromoted, got " + otherInitPromotedCalls);
+            check(unsavedCalls == 1, "patched LevelChunk.setUnsavedListener calls onLevelChunkUnsavedListenerSet once, got " + unsavedCalls);
+            String sbsDesc = "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)Lnet/minecraft/world/level/block/state/BlockState;";
+            check(invokesBefore(patched, "setBlockState", sbsDesc,
+                    Mc264Hooks.ADAPTER + ".onBeforeLevelChunkSetBlock",
+                    "net/minecraft/world/level/chunk/LevelChunkSection.setBlockState")
+                    && invokesBefore(patched, "setBlockState", sbsDesc,
+                        "net/minecraft/world/level/chunk/LevelChunkSection.setBlockState",
+                        "com/marrow/mc264/EntityMoves.onBlockSet"),
+                "patched 26.4.1 LevelChunk.setBlockState orders onBeforeLevelChunkSetBlock < section.setBlockState < onBlockSet (#954)");
+        } else if (Mc264Hooks.CLS_CREATIVE_SCREEN.equals(internal)) {
+            ClassModel crModel = ClassFile.of().parse(patched);
+            check(crModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.CREATIVE_SCREEN_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 CreativeModeInventoryScreen implements CreativeScreenAccess");
+            check(crModel.methods().stream()
+                    .anyMatch(mm -> "marrow$destroyItemSlot".equals(mm.methodName().stringValue())),
+                "patched 26.4.1 CreativeModeInventoryScreen defines marrow$destroyItemSlot");
+            Set<String> initInv = methodInvokes(patched, "init", "()V");
+            check(initInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".visibleTabs")
+                    && !initInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TABS + ".tabs"),
+                "patched 26.4.1 CreativeModeInventoryScreen.init redirects CreativeModeTabs.tabs");
+            boolean sawSelectedTabIntoVisibleTabs = false;
+            for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                if ("init".equals(mm.methodName().stringValue())
+                    && "()V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    java.lang.classfile.CodeElement prev = null;
+                    for (java.lang.classfile.CodeElement el : mm.code().get()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction ii
+                            && Mc264Hooks.CREATIVE_TAB_PAGES.equals(ii.owner().asInternalName())
+                            && "visibleTabs".equals(ii.name().stringValue())
+                            && "(Lnet/minecraft/world/item/CreativeModeTab;)Ljava/util/List;".equals(ii.type().stringValue())
+                            && prev instanceof java.lang.classfile.instruction.FieldInstruction fi
+                            && fi.opcode() == java.lang.classfile.Opcode.GETSTATIC
+                            && Mc264Hooks.CLS_CREATIVE_SCREEN.equals(fi.owner().asInternalName())
+                            && "selectedTab".equals(fi.name().stringValue())) {
+                            sawSelectedTabIntoVisibleTabs = true;
+                        }
+                        if (el instanceof java.lang.classfile.Instruction) {
+                            prev = el;
+                        }
+                    }
+                }
+            }
+            check(sawSelectedTabIntoVisibleTabs,
+                "patched 26.4.1 CreativeModeInventoryScreen.init passes getstatic selectedTab to visibleTabs");
+            check(initInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".displayRow")
+                    && !initInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TAB + ".row"),
+                "patched 26.4.1 CreativeModeInventoryScreen.init redirects CreativeModeTab.row");
+            check(initInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".displayColumn")
+                    && !initInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TAB + ".column"),
+                "patched 26.4.1 CreativeModeInventoryScreen.init redirects CreativeModeTab.column");
+            check(initInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onAfterInit"),
+                "patched 26.4.1 CreativeModeInventoryScreen.init calls onAfterInit");
+            Set<String> bgInv = methodInvokes(patched, "extractBackground",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V");
+            check(bgInv.contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".displayRow")
+                    && !bgInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TAB + ".row"),
+                "patched 26.4.1 CreativeModeInventoryScreen.extractBackground redirects CreativeModeTab.row");
+            check(methodInvokes(patched, "showTab", "(Lnet/minecraft/world/item/CreativeModeTab;)V")
+                    .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onShowTab"),
+                "patched 26.4.1 CreativeModeInventoryScreen.showTab calls onShowTab");
+            check(methodInvokes(patched, "selectTab", "(Lnet/minecraft/world/item/CreativeModeTab;)V")
+                    .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onSelectTab"),
+                "patched 26.4.1 CreativeModeInventoryScreen.selectTab calls onSelectTab");
+            check(methodInvokes(patched, "extractRenderState", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V")
+                    .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onExtractRenderState"),
+                "patched 26.4.1 CreativeModeInventoryScreen.extractRenderState calls onExtractRenderState");
+            check(methodInvokes(patched, "mouseClicked", "(Lnet/minecraft/client/input/MouseButtonEvent;Z)Z")
+                    .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onMouseClicked"),
+                "patched 26.4.1 CreativeModeInventoryScreen.mouseClicked calls onMouseClicked");
+            check(methodInvokes(patched, "hasClickedOutside", "(DD)Z")
+                    .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".isTabBarOrPageButtonOver"),
+                "patched 26.4.1 CreativeModeInventoryScreen.hasClickedOutside calls isTabBarOrPageButtonOver");
+            check(methodInvokes(patched, "removed", "()V")
+                    .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".onRemoved"),
+                "patched 26.4.1 CreativeModeInventoryScreen.removed calls onRemoved");
+            Set<String> resetInv = methodInvokes(patched, "marrow$resetStaticState", "()V");
+            check(resetInv.contains(Mc264Hooks.CLS_CREATIVE_MODE_TABS + ".getDefaultTab")
+                    && resetInv.contains("net/minecraft/world/SimpleContainer.clearContent"),
+                "patched 26.4.1 CreativeModeInventoryScreen.marrow$resetStaticState resets tab + CONTAINER");
+            check(methodInvokes(patched, "<clinit>", "()V")
+                    .contains(Mc264Hooks.CREATIVE_RESET + ".registerScreenResetter"),
+                "patched 26.4.1 CreativeModeInventoryScreen.<clinit> registers screen resetter");
+            check(Mc264Hooks.patchCreativeModeInventoryScreen(patched, resolver) == null,
+                "CreativeModeInventoryScreen static resetter patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips CreativeModeInventoryScreen");
+        } else if (Mc264Hooks.CLS_MAPPED_REGISTRY.equals(internal)) {
+            ClassModel cm = ClassFile.of().parse(patched);
+            check(cm.interfaces().stream().anyMatch(
+                    ie -> Mc264Hooks.IFACE_REGISTRY_RESET.equals(ie.asInternalName())),
+                "patched MappedRegistry implements MarrowRegistryReset");
+            Set<String> mnames = new java.util.HashSet<>();
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                mnames.add(mm.methodName().stringValue() + mm.methodType().stringValue());
             }
             for (String sig : List.of(
-                "truncateRegistryBacking" + Mc264Hooks.DESC_TRUNCATE_REGISTRY_BACKING,
-                "truncateIdMapperBacking" + Mc264Hooks.DESC_TRUNCATE_ID_MAPPER_BACKING,
-                "truncateList" + Mc264Hooks.DESC_TRUNCATE_LIST,
-                "copyIdentityKeySet" + Mc264Hooks.DESC_COPY_IDENTITY_KEY_SET,
-                "pruneStatTypeMap" + Mc264Hooks.DESC_PRUNE_STAT_TYPE_MAP
+                "marrow$isIntrusive()Z",
+                "marrow$isFrozen()Z",
+                "marrow$lifecycle()Ljava/lang/Object;",
+                "marrow$byValue()Ljava/util/Map;",
+                "marrow$frozenTagKeys()Ljava/util/Set;",
+                "marrow$captureBoundTags()Ljava/lang/Object;",
+                "marrow$restoreBoundTags(Ljava/lang/Object;)V",
+                "marrow$bindUnboundFrozenTagsToEmpty()V",
+                "marrow$rebuildComponentLookup()V",
+                "marrow$revertAndUnfreeze(IZLjava/lang/Object;Ljava/util/Set;)V"
             )) {
-                check(swapExported.contains(sig), "Mc264RegistrySwap exports public static " + sig);
+                check(mnames.contains(sig), "patched MappedRegistry defines " + sig);
             }
-            Path clientSwapClass = classesRoot.resolve(Mc264Hooks.CLIENT_REGISTRY_SWAP + ".class");
-            check(Files.isRegularFile(clientSwapClass), "compiled Mc264ClientRegistrySwap.class exists");
-            ClassModel csm = ClassFile.of().parse(Files.readAllBytes(clientSwapClass));
-            Set<String> clientSwapExported = new java.util.HashSet<>();
-            for (java.lang.classfile.MethodModel mm : csm.methods()) {
-                if (mm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
-                    && mm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
-                    clientSwapExported.add(mm.methodName().stringValue() + mm.methodType().stringValue());
-                }
-            }
-            check(clientSwapExported.contains("captureVanillaParticleProvidersOnce(Lnet/minecraft/core/WritableRegistry;Ljava/util/Map;)V"),
-                "Mc264ClientRegistrySwap exports captureVanillaParticleProvidersOnce");
-            check(clientSwapExported.contains("onParticleResourcesInit(Ljava/util/Map;)V"),
-                "Mc264ClientRegistrySwap exports onParticleResourcesInit");
-            for (Path p : List.of(swapClass, clientSwapClass)) {
-                check(Files.isRegularFile(p), "compiled swap class exists: " + p.getFileName());
-                ClassModel pm = ClassFile.of().parse(Files.readAllBytes(p));
-                for (java.lang.classfile.constantpool.PoolEntry pe : pm.constantPool()) {
-                    if (pe instanceof java.lang.classfile.constantpool.ClassEntry ce) {
-                        String cn = ce.asInternalName();
-                        check(!cn.startsWith("java/lang/reflect/") && !cn.equals("sun/misc/Unsafe")
-                                && !cn.equals("jdk/internal/misc/Unsafe"),
-                            p.getFileName() + " must not reference " + cn);
-                        if (p.equals(swapClass)) {
-                            check(!cn.startsWith("net/minecraft/client/"),
-                                "Mc264RegistrySwap must not reference client class " + cn);
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MappedRegistry patch is idempotent");
+        } else if (Mc264Hooks.CLS_ID_MAPPER.equals(internal)) {
+            ClassModel cm = ClassFile.of().parse(patched);
+            check(cm.interfaces().stream().anyMatch(
+                    ie -> Mc264Hooks.IFACE_ID_MAPPER_RESET.equals(ie.asInternalName())),
+                "patched IdMapper implements MarrowIdMapperReset");
+            check(methodInvokes(patched, "marrow$truncate", "(I)V")
+                    .contains(Mc264Hooks.REGISTRY_SWAP + ".truncateIdMapperBacking"),
+                "patched IdMapper.marrow$truncate delegates to truncateIdMapperBacking");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "IdMapper patch is idempotent");
+        } else if (Mc264Hooks.CLS_DATA_COMPONENT_INITIALIZERS.equals(internal)) {
+            ClassModel cm = ClassFile.of().parse(patched);
+            check(cm.interfaces().stream().anyMatch(
+                    ie -> Mc264Hooks.IFACE_LIST_RESET.equals(ie.asInternalName())),
+                "patched DataComponentInitializers implements MarrowListReset");
+            check(methodInvokes(patched, "marrow$truncate", "(I)V")
+                    .contains(Mc264Hooks.REGISTRY_SWAP + ".truncateList"),
+                "patched DataComponentInitializers.marrow$truncate delegates to truncateList");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "DataComponentInitializers patch is idempotent");
+        } else if (Mc264Hooks.CLS_STAT_TYPE.equals(internal)) {
+            ClassModel cm = ClassFile.of().parse(patched);
+            check(cm.interfaces().stream().anyMatch(
+                    ie -> Mc264Hooks.IFACE_STAT_TYPE_RESET.equals(ie.asInternalName())),
+                "patched StatType implements MarrowStatTypeReset");
+            check(methodInvokes(patched, "marrow$pruneUnregistered", "()I")
+                    .contains(Mc264Hooks.REGISTRY_SWAP + ".pruneStatTypeMap"),
+                "patched StatType.marrow$pruneUnregistered delegates to pruneStatTypeMap");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "StatType patch is idempotent");
+        } else if (Mc264Hooks.CLS_CREATIVE_MODE_TAB.equals(internal)) {
+            check(methodInvokes(patched, "getIconItem", "()Lnet/minecraft/world/item/ItemStack;")
+                    .contains(Mc264Hooks.CREATIVE_VARIANTS + ".overrideIconItem"),
+                "patched CreativeModeTab.getIconItem hooks Mc264CreativeVariants.overrideIconItem");
+            check(methodInvokes(patched, "buildContents",
+                    "(Lnet/minecraft/world/item/CreativeModeTab$ItemDisplayParameters;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onBuildCreativeTabContents"),
+                "patched CreativeModeTab.buildContents hooks Mc264Adapter.onBuildCreativeTabContents");
+        } else if (Mc264Hooks.CLS_CREATIVE_MODE_TABS.equals(internal)) {
+            ClassModel cm = ClassFile.of().parse(patched);
+            check(cm.methods().stream().anyMatch(mm ->
+                    "marrow$clearCachedParameters".equals(mm.methodName().stringValue())
+                        && "()V".equals(mm.methodType().stringValue())),
+                "patched CreativeModeTabs defines marrow$clearCachedParameters()V");
+            check(methodInvokes(patched, "<clinit>", "()V")
+                    .contains(Mc264Hooks.CREATIVE_RESET + ".registerTabsResetter"),
+                "patched CreativeModeTabs.<clinit> registers tabs resetter");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "CreativeModeTabs patch is idempotent");
+        } else if (Mc264Hooks.CLS_CLIENT_PACKET_LISTENER.equals(internal)) {
+            for (String[] spec : new String[][] {
+                { "handleLogin", "(Lnet/minecraft/network/protocol/game/ClientboundLoginPacket;)V", "onClientLogin" },
+                { "handleRespawn", "(Lnet/minecraft/network/protocol/game/ClientboundRespawnPacket;)V", "onClientRespawn" },
+            }) {
+                java.util.List<String> order = new java.util.ArrayList<>();
+                for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                    if (spec[0].equals(mm.methodName().stringValue())
+                        && spec[1].equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()) {
+                        for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                order.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                            }
                         }
-                    } else if (pe instanceof java.lang.classfile.constantpool.MemberRefEntry mre) {
-                        String mn = mre.name().stringValue();
-                        check(!"setAccessible".equals(mn) && !"privateLookupIn".equals(mn),
-                            p.getFileName() + " must not call " + mn);
+                    }
+                }
+                int setLvlIdx = order.indexOf("net/minecraft/client/Minecraft.setLevel");
+                int hookIdx = order.indexOf(Mc264Hooks.WORLD_IDENTITY_CLIENT + "." + spec[2]);
+                check(setLvlIdx >= 0 && hookIdx > setLvlIdx,
+                    "patched 26.4.1 ClientPacketListener." + spec[0] + " calls " + spec[2]
+                        + " after Minecraft.setLevel: " + order);
+            }
+            for (String[] spec : new String[][] {
+                { "handleEntityEvent", "(Lnet/minecraft/network/protocol/game/ClientboundEntityEventPacket;)V", "onClientEntityEvent" },
+                { "handleSoundEvent", "(Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;)V", "onClientSoundEvent" },
+                { "handleSoundEntityEvent", "(Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V", "onClientSoundEntityEvent" },
+                { "handleTakeItemEntity", "(Lnet/minecraft/network/protocol/game/ClientboundTakeItemEntityPacket;)V", "onClientTakeItemEntity" },
+                { "handleExplosion", "(Lnet/minecraft/network/protocol/game/ClientboundExplodePacket;)V", "onClientExplosion" },
+            }) {
+                java.util.List<String> order = new java.util.ArrayList<>();
+                for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                    if (spec[0].equals(mm.methodName().stringValue())
+                        && spec[1].equals(mm.methodType().stringValue())
+                        && mm.code().isPresent()) {
+                        for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                order.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                            }
+                        }
+                    }
+                }
+                int ensureIdx = order.indexOf("net/minecraft/network/protocol/PacketUtils.ensureRunningOnSameThread");
+                int hookIdx = order.indexOf(Mc264Hooks.CLIENT_PARTICLES + "." + spec[2]);
+                int lastHookIdx = order.lastIndexOf(Mc264Hooks.CLIENT_PARTICLES + "." + spec[2]);
+                check(ensureIdx >= 0 && hookIdx == ensureIdx + 1 && hookIdx == lastHookIdx,
+                    "patched 26.4.1 ClientPacketListener." + spec[0] + " calls " + spec[2]
+                        + " once immediately after ensureRunningOnSameThread: " + order);
+                if ("handleTakeItemEntity".equals(spec[0])) {
+                    int shrinkIdx = order.indexOf("net/minecraft/world/item/ItemStack.shrink");
+                    int rmIdx = order.indexOf("net/minecraft/client/multiplayer/ClientLevel.removeEntity");
+                    check(shrinkIdx > hookIdx && rmIdx > hookIdx,
+                        "onClientTakeItemEntity runs before ItemStack.shrink and removeEntity: " + order);
+                }
+            }
+            Set<String> hsInv = methodInvokes(patched, "handleSoundEvent",
+                "(Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;)V");
+            check(hsInv.contains(Mc264Hooks.CLIENT_VOICES + ".playServerSeededSound")
+                    && !hsInv.contains("net/minecraft/client/multiplayer/ClientLevel.playSeededSound"),
+                "patched 26.4.1 ClientPacketListener.handleSoundEvent redirects playSeededSound");
+            Set<String> hseInv = methodInvokes(patched, "handleSoundEntityEvent",
+                "(Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V");
+            check(hseInv.contains(Mc264Hooks.CLIENT_VOICES + ".playServerSeededEntitySound")
+                    && !hseInv.contains("net/minecraft/client/multiplayer/ClientLevel.playSeededSound"),
+                "patched 26.4.1 ClientPacketListener.handleSoundEntityEvent redirects playSeededSound");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ClientPacketListener");
+        } else if (Mc264Hooks.CLS_TEXTURE_ATLAS.equals(internal)) {
+            var inv = methodInvokes(patched, "upload",
+                "(Lnet/minecraft/client/renderer/texture/SpriteLoader$Preparations;)V");
+            check(inv.contains(Mc264Hooks.BLOCK_APPEARANCE + ".onTextureAtlasUploadHead"),
+                "patched 26.4.1 TextureAtlas.upload calls onTextureAtlasUploadHead");
+            check(inv.contains(Mc264Hooks.ADAPTER + ".onTextureAtlasUpload"),
+                "patched 26.4.1 TextureAtlas.upload keeps onTextureAtlasUpload tail");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 TextureAtlas");
+        } else if (Mc264Hooks.CLS_SPRITE_CONTENTS.equals(internal)) {
+            check(methodInvokes(patched, "uploadFirstFrame",
+                    "(Lcom/mojang/renderpearl/api/textures/GpuTexture;I)V")
+                    .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onSpriteUploadFirstFrame"),
+                "patched 26.4.1 SpriteContents.uploadFirstFrame calls onSpriteUploadFirstFrame");
+            check(methodInvokes(patched, "createAnimationState",
+                    "(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)Lnet/minecraft/client/renderer/texture/SpriteContents$AnimationState;")
+                    .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onSpriteCreateAnimationState"),
+                "patched 26.4.1 SpriteContents.createAnimationState calls onSpriteCreateAnimationState");
+            boolean readsOriginal = false;
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("uploadFirstFrame".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                            && "originalImage".equals(fi.name().stringValue())
+                            && "Lcom/mojang/blaze3d/platform/NativeImage;".equals(fi.type().stringValue())) {
+                            readsOriginal = true;
+                        }
                     }
                 }
             }
-            Path bridgeRoot = Path.of("host", "build", "core-classes-bridge");
-            for (String bName : List.of(
-                Mc264Hooks.IFACE_REGISTRY_RESET,
-                Mc264Hooks.IFACE_ID_MAPPER_RESET,
-                Mc264Hooks.IFACE_LIST_RESET,
-                Mc264Hooks.IFACE_STAT_TYPE_RESET,
-                Mc264Hooks.CREATIVE_RESET
-            )) {
-                Path bp = bridgeRoot.resolve(bName + ".class");
-                check(Files.isRegularFile(bp), "bridge class exists: " + bName);
-                ClassModel bm = ClassFile.of().parse(Files.readAllBytes(bp));
-                for (java.lang.classfile.constantpool.PoolEntry pe : bm.constantPool()) {
-                    if (pe instanceof java.lang.classfile.constantpool.ClassEntry ce) {
-                        check(!ce.asInternalName().startsWith("net/minecraft/"),
-                            bName + " must not reference net.minecraft.*: " + ce.asInternalName());
+            check(readsOriginal, "patched 26.4.1 SpriteContents.uploadFirstFrame reads originalImage");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SpriteContents");
+        } else if (Mc264Hooks.CLS_CLIENT_ITEM_INFO_LOADER.equals(internal)) {
+            check(methodInvokes(patched, "scheduleLoad",
+                    "(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;")
+                    .contains(Mc264Hooks.TRIM_MATERIAL_ICONS_CLIENT + ".filterScheduledLoad"),
+                "i1861: ClientItemInfoLoader.scheduleLoad calls Mc264TrimMaterialIconsClient.filterScheduledLoad");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "i1861: dedicated server skips ClientItemInfoLoader");
+        } else if (Mc264Hooks.CLS_MODEL_MANAGER.equals(internal)) {
+            check(methodInvokes(patched, "apply",
+                    "(Lnet/minecraft/client/resources/model/ModelManager$ReloadState;)V")
+                    .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onModelManagerApply"),
+                "patched 26.4.1 ModelManager.apply calls onModelManagerApply");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ModelManager");
+        } else if (Mc264Hooks.CLS_SECTION_COMPILER.equals(internal)) {
+            var scInv = methodInvokes(patched, "compile",
+                "(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;");
+            check(scInv.contains(Mc264Hooks.MIMIC_MODELS + ".onTesselateBlock"),
+                "patched 26.4.1 SectionCompiler.compile redirects tesselateBlock -> onTesselateBlock: " + scInv);
+            check(scInv.contains(Mc264Hooks.FLUIDS_CLIENT + ".onTesselateFluid"),
+                "patched 26.4.1 SectionCompiler.compile redirects FluidRenderer.tesselate -> onTesselateFluid: " + scInv);
+            check(scInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionCompileHead"),
+                "patched 26.4.1 SectionCompiler.compile calls onSectionCompileHead: " + scInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SectionCompiler");
+        } else if (Mc264Hooks.CLS_SECTION_COPY.equals(internal)) {
+            var scInv = methodInvokes(patched, "<init>", "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
+            check(scInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".copySectionStates"),
+                "patched 26.4.1 SectionCopy.<init> redirects PalettedContainer.copy -> copySectionStates: " + scInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SectionCopy");
+        } else if (Mc264Hooks.CLS_RENDER_SECTION.equals(internal)) {
+            check(methodInvokes(patched, "createCompileTask",
+                    "(Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection$SectionTask;")
+                    .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCreateCompileTask"),
+                "patched 26.4.1 RenderSection.createCompileTask calls onCreateCompileTask");
+            check(methodInvokes(patched, "setSectionMesh",
+                    "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;")
+                    .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionMeshInstalled"),
+                "patched 26.4.1 RenderSection.setSectionMesh calls onSectionMeshInstalled");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 RenderSection");
+        } else if (Mc264Hooks.CLS_COMPILED_SECTION_MESH.equals(internal)) {
+            check(methodInvokes(patched, "<init>",
+                    "(Lnet/minecraft/client/renderer/chunk/TranslucencyPointOfView;Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;J)V")
+                    .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCompiledSectionMeshInit"),
+                "patched 26.4.1 CompiledSectionMesh.<init> calls onCompiledSectionMeshInit");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 CompiledSectionMesh");
+        } else if (Mc264Hooks.CLS_LOCAL_PLAYER.equals(internal)) {
+            check(methodInvokes(patched, "itemUseSpeedMultiplier", "()F")
+                    .contains(Mc264Hooks.ENTITY_TRAITS_CLIENT + ".filterItemUseSpeedMultiplier"),
+                "patched 26.4.1 LocalPlayer.itemUseSpeedMultiplier calls filterItemUseSpeedMultiplier");
+            check(methodInvokes(patched, "aiStep", "()V")
+                    .contains(Mc264Hooks.ENTITY_TRAITS_CLIENT + ".onLocalPlayerAiStep"),
+                "patched 26.4.1 LocalPlayer.aiStep calls onLocalPlayerAiStep");
+            check(methodInvokes(patched, "refreshChatAbilities", "()V")
+                    .contains(Mc264Hooks.ADAPTER + ".onChatAbilitiesRefreshed"),
+                "patched 26.4.1 LocalPlayer.refreshChatAbilities calls onChatAbilitiesRefreshed");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 LocalPlayer");
+        } else if (Mc264Hooks.CLS_CHAT_COMPONENT.equals(internal)) {
+            check(methodInvokes(patched, "logChatMessage", "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onChatMessageDisplayed"),
+                "patched 26.4.1 ChatComponent.logChatMessage calls onChatMessageDisplayed");
+            check(methodInvokes(patched, "clearMessages", "(Z)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onChatMessagesCleared"),
+                "patched 26.4.1 ChatComponent.clearMessages calls onChatMessagesCleared");
+            String chatExtDesc = "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;IILnet/minecraft/client/gui/components/ChatComponent$DisplayMode;)V";
+            check(invokesBefore(patched, "extractRenderState", chatExtDesc,
+                    Mc264Hooks.HUD_PHASES + ".onChatBeforeUpdatePose",
+                    "net/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess.updatePose"),
+                "patched 26.4.1 ChatComponent.extractRenderState calls onChatBeforeUpdatePose before updatePose");
+            String msgDesc = "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V";
+            for (String[] m : new String[][] {
+                { "addMessageToDisplayQueue", msgDesc },
+                { "addMessageToQueue", msgDesc },
+                { "addRecentChat", "(Ljava/lang/String;)V" },
+            }) {
+                check(methodInvokes(patched, m[0], m[1]).contains(Mc264Hooks.CHAT_POLICY + ".historyLimit"),
+                    "patched 26.4.1 ChatComponent." + m[0] + " calls Mc264ChatPolicy.historyLimit");
+                boolean has100 = ClassFile.of().parse(patched).methods().stream()
+                    .filter(mm -> m[0].equals(mm.methodName().stringValue()) && m[1].equals(mm.methodType().stringValue()))
+                    .flatMap(mm -> mm.code().stream().flatMap(c -> c.elementStream()))
+                    .anyMatch(ce -> ce instanceof java.lang.classfile.instruction.ConstantInstruction ci
+                        && Integer.valueOf(100).equals(ci.constantValue()));
+                check(!has100, "patched 26.4.1 ChatComponent." + m[0] + " has no hardcoded 100 left");
+            }
+            check(Mc264Hooks.patchChatComponentHistoryLimit(patched, resolver) == null,
+                "patchChatComponentHistoryLimit is idempotent");
+            check(methodInvokes(patched, "forEachLine",
+                    "(Lnet/minecraft/client/gui/components/ChatComponent$AlphaCalculator;Lnet/minecraft/client/gui/components/ChatComponent$LineConsumer;)I")
+                    .contains(Mc264Hooks.CHAT_POLICY + ".filterLineAlpha"),
+                "i1678: patched 26.4.1 ChatComponent.forEachLine calls filterLineAlpha");
+            check(Mc264Hooks.patchChatComponentLineAlpha(patched, resolver) == null,
+                "i1678: patchChatComponentLineAlpha is idempotent");
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.CHAT_COMPONENT_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 ChatComponent implements ChatComponentAccess");
+            check(ClassFile.of().parse(patched).methods().stream()
+                    .anyMatch(mm -> "marrow$getChatScrollbarPos".equals(mm.methodName().stringValue())
+                        && "()I".equals(mm.methodType().stringValue())),
+                "i1679: patched 26.4.1 ChatComponent exposes marrow$getChatScrollbarPos()I");
+            check(ClassFile.of().parse(patched).methods().stream()
+                    .anyMatch(mm -> "marrow$setChatScrollbarPos".equals(mm.methodName().stringValue())
+                        && "(I)V".equals(mm.methodType().stringValue())),
+                "i1713: patched 26.4.1 ChatComponent exposes marrow$setChatScrollbarPos(I)V");
+            check(ClassFile.of().parse(patched).methods().stream()
+                    .anyMatch(mm -> "marrow$refreshTrimmedMessages".equals(mm.methodName().stringValue())
+                        && "()V".equals(mm.methodType().stringValue())),
+                "i1713: patched 26.4.1 ChatComponent exposes marrow$refreshTrimmedMessages()V");
+            Set<String> adqInv = methodInvokes(patched, "addMessageToDisplayQueue",
+                "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V");
+            check(adqInv.contains(Mc264Hooks.CHAT_POLICY + ".splitDisplayLines")
+                    && !adqInv.contains("net/minecraft/client/multiplayer/chat/GuiMessage.splitLines"),
+                "i1713: addMessageToDisplayQueue redirects splitLines: " + adqInv);
+            check(methodInvokes(patched, "extractRenderState",
+                    "(Lnet/minecraft/client/gui/components/ChatComponent$ChatGraphicsAccess;IILnet/minecraft/client/gui/components/ChatComponent$DisplayMode;)V")
+                    .contains(Mc264Hooks.CHAT_POLICY + ".flushDisplayIfDirty"),
+                "i1713: extractRenderState calls flushDisplayIfDirty");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ChatComponent");
+        } else if (Mc264Hooks.CLS_CHAT_COMPONENT_LINE_CONSUMER.equals(internal)) {
+            Set<String> accInv = methodInvokes(patched, "accept",
+                "(Lnet/minecraft/client/multiplayer/chat/GuiMessage$Line;IF)V");
+            check(accInv.contains(Mc264Hooks.CHAT_POLICY + ".filterLineTag")
+                    && !accInv.contains("net/minecraft/client/multiplayer/chat/GuiMessage$Line.tag"),
+                "i1678: ChatComponent$1.accept redirects GuiMessage$Line.tag to filterLineTag: " + accInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "i1678: dedicated server skips patching ChatComponent$1");
+        } else if (Mc264Hooks.CLS_EQUIPMENT_LAYER_RENDERER.equals(internal)) {
+            String renderDesc = "(Lnet/minecraft/client/resources/model/EquipmentClientInfo$LayerType;"
+                + "Lnet/minecraft/resources/ResourceKey;"
+                + "Lnet/minecraft/client/model/Model;"
+                + "Ljava/lang/Object;"
+                + "Lnet/minecraft/world/item/ItemStack;"
+                + "Lcom/mojang/blaze3d/vertex/PoseStack;"
+                + "Lnet/minecraft/client/renderer/SubmitNodeCollector;"
+                + "ILnet/minecraft/resources/Identifier;II)I";
+            var elrInv = methodInvokes(patched, "renderLayers", renderDesc);
+            check(elrInv.contains(Mc264Hooks.ARMOR_LAYERS + ".filterBaseLayers"),
+                "patched 26.4.1 EquipmentLayerRenderer.renderLayers calls filterBaseLayers: " + elrInv);
+            check(elrInv.contains(Mc264Hooks.ARMOR_LAYERS + ".isEmptyAfterCustom"),
+                "patched 26.4.1 EquipmentLayerRenderer.renderLayers calls isEmptyAfterCustom: " + elrInv);
+            check(elrInv.contains(Mc264Hooks.ARMOR_LAYERS + ".renderCustomLayers"),
+                "patched 26.4.1 EquipmentLayerRenderer.renderLayers calls renderCustomLayers: " + elrInv);
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "EquipmentLayerRenderer patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 EquipmentLayerRenderer");
+        } else if (Mc264Hooks.CLS_SOUND_ENGINE.equals(internal)) {
+            java.util.List<String> order = new java.util.ArrayList<>();
+            int hookCalls = 0;
+            for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                if ("play".equals(mm.methodName().stringValue())
+                    && "(Lnet/minecraft/client/resources/sounds/SoundInstance;)Lnet/minecraft/client/sounds/SoundEngine$PlayResult;"
+                        .equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            String sig = inv.owner().asInternalName() + "." + inv.name().stringValue();
+                            order.add(sig);
+                            if ((Mc264Hooks.CLIENT_VOICES + ".shouldCancelClientSound").equals(sig)) {
+                                hookCalls++;
+                            }
+                        }
                     }
                 }
             }
-            testMc264AdapterRegistrationContract(adapterClass, am);
-            // Deferred HOOK_CHUNK_GEN writes must never invoke Level/ServerLevel.setBlock (cascading worldgen).
-            boolean sawDeferredApply = false;
-            boolean sawDeferredSetBlockState = false;
-            boolean sawDeferredBoundsCheck = false;
-            boolean sawApplyBoundsCheck = false;
-            for (java.lang.classfile.MethodModel mm : am.methods()) {
-                if (mm.code().isEmpty()) {
-                    continue;
+            int resIdx = order.indexOf("net/minecraft/client/resources/sounds/SoundInstance.resolveAndSelectSound");
+            int volIdx = order.indexOf("net/minecraft/client/resources/sounds/SoundInstance.getVolume");
+            int hookIdx = order.indexOf(Mc264Hooks.CLIENT_VOICES + ".shouldCancelClientSound");
+            int notifIdx = order.indexOf(Mc264Hooks.CLS_SOUND_ENGINE + ".notifyListeners");
+            check(hookCalls == 1 && resIdx >= 0 && volIdx > resIdx && hookIdx == volIdx + 1 && notifIdx > hookIdx,
+                "patched 26.4.1 SoundEngine.play calls shouldCancelClientSound once right after getVolume and before notifyListeners: " + order);
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "patched 26.4.1 SoundEngine is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SoundEngine");
+        } else if (Mc264Hooks.CLS_KEYBOARD_INPUT.equals(internal)) {
+            String hookDesc = "(L" + Mc264Hooks.CLS_KEYBOARD_INPUT + ";)Lnet/minecraft/world/phys/Vec2;";
+            ClassModel kiModel = ClassFile.of().parse(patched);
+            int hookCalls = 0;
+            int mvWrites = 0;
+            int hookPos = -1;
+            int lastMvPos = -1;
+            int retPos = -1;
+            int pos = 0;
+            for (java.lang.classfile.MethodModel mm : kiModel.methods()) {
+                if ("tick".equals(mm.methodName().stringValue())
+                    && "()V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && inv.opcode() == java.lang.classfile.Opcode.INVOKESTATIC
+                            && Mc264Hooks.CLIENT_VOICES.equals(inv.owner().asInternalName())
+                            && "onKeyboardInputTick".equals(inv.name().stringValue())
+                            && hookDesc.equals(inv.type().stringValue())) {
+                            hookCalls++;
+                            hookPos = pos;
+                        } else if (el instanceof java.lang.classfile.instruction.FieldInstruction fi
+                            && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                            && "moveVector".equals(fi.name().stringValue())
+                            && "Lnet/minecraft/world/phys/Vec2;".equals(fi.type().stringValue())) {
+                            mvWrites++;
+                            lastMvPos = pos;
+                        } else if (el instanceof java.lang.classfile.instruction.ReturnInstruction ri
+                            && ri.opcode() == java.lang.classfile.Opcode.RETURN) {
+                            retPos = pos;
+                        }
+                        pos++;
+                    }
                 }
-                String mn = mm.methodName().stringValue();
-                boolean isDeferred = "drainDeferredChunkGenWrites".equals(mn)
-                    || "flushDeferredChunkGenWritesForChunk".equals(mn)
-                    || "applyDeferredWritesToChunk".equals(mn);
-                if (!isDeferred && !"applyServerBlockWrite".equals(mn)) {
-                    continue;
+            }
+            check(hookCalls == 1 && mvWrites == 2 && hookPos > 0 && lastMvPos > hookPos && retPos > lastMvPos,
+                "patched 26.4.1 KeyboardInput.tick invokes onKeyboardInputTick and writes moveVector before return");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "KeyboardInput patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 KeyboardInput");
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    private static void verifyRealPatchedClassPart3(
+        String internal, byte[] raw, byte[] patched, ClassHierarchyResolver resolver, JarFile jar, Set<String> baseline
+    ) throws Exception {
+        if (Mc264Hooks.CLS_LEVEL_EVENT_HANDLER.equals(internal)) {
+            check(methodInvokes(patched, "playJukeboxSong", "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)V")
+                    .contains(Mc264Hooks.CLIENT_VOICES + ".onJukeboxSongPlayed"),
+                "patched 26.4.1 LevelEventHandler.playJukeboxSong calls onJukeboxSongPlayed");
+            check(methodInvokes(patched, "stopJukeboxSong", "(Lnet/minecraft/core/BlockPos;)V")
+                    .contains(Mc264Hooks.CLIENT_VOICES + ".onJukeboxSongStopped"),
+                "patched 26.4.1 LevelEventHandler.stopJukeboxSong calls onJukeboxSongStopped");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 LevelEventHandler");
+        } else if (Mc264Hooks.CLS_MUSIC_MANAGER.equals(internal)) {
+            ClassModel mmModel = ClassFile.of().parse(patched);
+            check(mmModel.interfaces().stream().anyMatch(
+                    ie -> Mc264Hooks.MUSIC_MANAGER_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 MusicManager implements MusicManagerAccess");
+            check(mmModel.methods().stream().anyMatch(mm ->
+                    "marrow$getCurrentMusic".equals(mm.methodName().stringValue())
+                        && "()Lnet/minecraft/client/resources/sounds/SoundInstance;".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 MusicManager exposes marrow$getCurrentMusic");
+            check(mmModel.methods().stream().anyMatch(mm ->
+                    "marrow$getNextSongDelay".equals(mm.methodName().stringValue())
+                        && "()I".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 MusicManager exposes marrow$getNextSongDelay");
+            check(methodInvokes(patched, "tick", "()V").contains(Mc264Hooks.CLIENT_VOICES + ".isMusicHeld"),
+                "patched 26.4.1 MusicManager.tick checks Mc264ClientVoices.isMusicHeld");
+            int minCalls = 0;
+            int maxCalls = 0;
+            int ovCalls = 0;
+            for (java.lang.classfile.MethodModel mm : mmModel.methods()) {
+                if (mm.code().isEmpty()) continue;
+                for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
+                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && inv.opcode() == java.lang.classfile.Opcode.INVOKESTATIC
+                        && Mc264Hooks.CLIENT_VOICES.equals(inv.owner().asInternalName())) {
+                        String n = inv.name().stringValue();
+                        if ("musicMinDelay".equals(n)) minCalls++;
+                        else if ("musicMaxDelay".equals(n)) maxCalls++;
+                        else if ("overrideNextSongDelay".equals(n)) ovCalls++;
+                    }
                 }
-                if ("applyDeferredWritesToChunk".equals(mn)) {
-                    sawDeferredApply = true;
-                }
-                for (java.lang.classfile.CodeElement el : mm.code().get()) {
-                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
-                        String owner = inv.owner().asInternalName();
-                        String name = inv.name().stringValue();
-                        if (isDeferred) {
-                            check(!"setBlock".equals(name),
-                                "Mc264Adapter." + mn + " must not call " + owner + ".setBlock");
-                            if ("applyDeferredWritesToChunk".equals(mn)) {
-                                if (Mc264Hooks.CLS_LEVEL_CHUNK.equals(owner) && "setBlockState".equals(name)) {
-                                    sawDeferredSetBlockState = true;
-                                }
-                                if ("isInValidBounds".equals(name)) {
-                                    sawDeferredBoundsCheck = true;
+            }
+            check(minCalls == 1 && maxCalls == 1 && ovCalls == 3,
+                "patched 26.4.1 MusicManager hook counts: min=" + minCalls
+                    + " max=" + maxCalls + " override=" + ovCalls);
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "MusicManager patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 MusicManager");
+        } else if (Mc264Hooks.CLS_SHADER_MANAGER.equals(internal)) {
+            String validDesc = "(Lnet/minecraft/resources/Identifier;Ljava/util/Set;)Z";
+            String idDesc = "Lnet/minecraft/resources/Identifier;";
+            check(!methodReadsStaticField(raw, "isPostEffectValid", validDesc,
+                    Mc264Hooks.CLS_GAME_RENDERER, "END_OF_FRAME_POST_EFFECT", idDesc),
+                "raw 26.4.1 ShaderManager.isPostEffectValid lacks END_OF_FRAME_POST_EFFECT guard");
+            check(methodReadsStaticField(patched, "isPostEffectValid", validDesc,
+                    Mc264Hooks.CLS_GAME_RENDERER, "END_OF_FRAME_POST_EFFECT", idDesc),
+                "patched 26.4.1 ShaderManager.isPostEffectValid reads END_OF_FRAME_POST_EFFECT");
+            int eofPos = -1;
+            int eqPos = -1;
+            int warn1Pos = -1;
+            int warn2Pos = -1;
+            int pos = 0;
+            ClassModel smModel = ClassFile.of().parse(patched);
+            for (java.lang.classfile.MethodModel mm : smModel.methods()) {
+                if ("isPostEffectValid".equals(mm.methodName().stringValue())
+                    && validDesc.equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
+                        if (el instanceof java.lang.classfile.instruction.FieldInstruction fi
+                            && fi.opcode() == java.lang.classfile.Opcode.GETSTATIC
+                            && Mc264Hooks.CLS_GAME_RENDERER.equals(fi.owner().asInternalName())
+                            && "END_OF_FRAME_POST_EFFECT".equals(fi.name().stringValue())) {
+                            eofPos = pos;
+                        } else if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            String owner = inv.owner().asInternalName();
+                            String nm = inv.name().stringValue();
+                            String tp = inv.type().stringValue();
+                            if ("net/minecraft/resources/Identifier".equals(owner)
+                                && "equals".equals(nm)
+                                && "(Ljava/lang/Object;)Z".equals(tp)) {
+                                eqPos = pos;
+                            } else if ("org/slf4j/Logger".equals(owner) && "warn".equals(nm)) {
+                                if ("(Ljava/lang/String;Ljava/lang/Object;)V".equals(tp)) {
+                                    warn1Pos = pos;
+                                } else if ("(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V".equals(tp)) {
+                                    warn2Pos = pos;
                                 }
                             }
-                        } else if ("isInValidBounds".equals(name)) {
-                            sawApplyBoundsCheck = true;
+                        }
+                        pos++;
+                    }
+                }
+            }
+            check(eofPos >= 0 && eqPos > eofPos && warn1Pos > eqPos && warn2Pos > warn1Pos,
+                "patched 26.4.1 ShaderManager.isPostEffectValid checks END_OF_FRAME_POST_EFFECT before "
+                    + "missing-effect warn and keeps both warns (eof=" + eofPos + ", eq=" + eqPos
+                    + ", warn1=" + warn1Pos + ", warn2=" + warn2Pos + ")");
+            JarEntry grEntry = jar.getJarEntry(Mc264Hooks.CLS_GAME_RENDERER + ".class");
+            check(grEntry != null, "26.4.1 JAR contains GameRenderer for END_OF_FRAME_POST_EFFECT check");
+            try (InputStream grIn = jar.getInputStream(grEntry)) {
+                ClassModel grModel = ClassFile.of().parse(grIn.readAllBytes());
+                boolean hasEofField = false;
+                for (FieldModel fm : grModel.fields()) {
+                    if ("END_OF_FRAME_POST_EFFECT".equals(fm.fieldName().stringValue())
+                        && idDesc.equals(fm.fieldType().stringValue())
+                        && fm.flags().has(java.lang.reflect.AccessFlag.PUBLIC)
+                        && fm.flags().has(java.lang.reflect.AccessFlag.STATIC)) {
+                        hasEofField = true;
+                    }
+                }
+                check(hasEofField, "26.4.1 GameRenderer exposes public static Identifier END_OF_FRAME_POST_EFFECT");
+            }
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "ShaderManager patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ShaderManager");
+            byte[] chained = Mc264TerrainHooks.patchClass(internal, patched, false, resolver);
+            List<VerifyError> smChainErrs = chained == null ? List.of()
+                : ClassFileHooker.verify(chained, resolver).stream()
+                    .filter(ve -> !baseline.contains(String.valueOf(ve.getMessage())
+                        .replaceAll(" @\\d+", " @*")
+                        .replaceAll("exception handler \\d+", "exception handler *")))
+                    .toList();
+            check(chained != null && smChainErrs.isEmpty(),
+                "ShaderManager chains cleanly with Mc264TerrainHooks: " + smChainErrs);
+            check(methodReadsStaticField(chained, "isPostEffectValid", validDesc,
+                    Mc264Hooks.CLS_GAME_RENDERER, "END_OF_FRAME_POST_EFFECT", idDesc),
+                "chained ShaderManager retains END_OF_FRAME_POST_EFFECT guard");
+            check(methodInvokes(chained, "loadConfigs",
+                    "(Lnet/minecraft/server/packs/resources/ResourceManager;)"
+                        + "Lnet/minecraft/client/renderer/ShaderManager$Configs;")
+                    .contains(Mc264TerrainHooks.SHADER_HOOKS + ".beginReload"),
+                "chained ShaderManager retains TerrainShaderHooks.beginReload");
+            byte[] strippedSm = stripMethod(raw, "isPostEffectValid", validDesc, resolver);
+            boolean smThrew = false;
+            try {
+                Mc264Hooks.patchClass(internal, strippedSm, false, resolver);
+            } catch (IllegalStateException expected) {
+                smThrew = true;
+            }
+            check(smThrew, "ShaderManager missing isPostEffectValid fails closed");
+        } else if (Mc264Hooks.CLS_MODEL_BLOCK_RENDERER.equals(internal)) {
+            String tessDesc = "(Lnet/minecraft/client/renderer/block/BlockQuadOutput;FFF"
+                + "Lnet/minecraft/client/renderer/block/BlockAndTintGetter;"
+                + "Lnet/minecraft/core/BlockPos;"
+                + "Lnet/minecraft/world/level/block/state/BlockState;"
+                + "Lnet/minecraft/client/renderer/block/dispatch/BlockStateModel;J)V";
+            var mbrInv = methodInvokes(patched, "tesselateBlock", tessDesc);
+            check(mbrInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".beginBlock"),
+                "patched 26.4.1 ModelBlockRenderer.tesselateBlock calls beginBlock: " + mbrInv);
+            check(mbrInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".endBlock"),
+                "patched 26.4.1 ModelBlockRenderer.tesselateBlock calls endBlock: " + mbrInv);
+            int rawCatches = countExceptionCatches(raw, "tesselateBlock", tessDesc);
+            int patchedCatches = countExceptionCatches(patched, "tesselateBlock", tessDesc);
+            check(patchedCatches == rawCatches + 1,
+                "patched 26.4.1 ModelBlockRenderer.tesselateBlock appends outer catch-all ("
+                    + rawCatches + " -> " + patchedCatches + ")");
+            check(lastExceptionCatchIsCatchAll(patched, "tesselateBlock", tessDesc),
+                "patched 26.4.1 ModelBlockRenderer.tesselateBlock last exception handler is catch-all");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "ModelBlockRenderer material patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ModelBlockRenderer");
+            byte[] strippedMbr = stripMethod(raw, "tesselateBlock", tessDesc, resolver);
+            boolean mbrThrew = false;
+            try {
+                Mc264Hooks.patchClass(internal, strippedMbr, false, resolver);
+            } catch (IllegalStateException expected) {
+                mbrThrew = true;
+            }
+            check(mbrThrew, "ModelBlockRenderer missing tesselateBlock fails closed");
+        } else if (Mc264Hooks.CLS_SECTION_BUFFER_BUILDER.equals(internal)) {
+            String pubAddQuadDesc = "(FFFLnet/minecraft/client/resources/model/geometry/BakedQuad;"
+                + "Lcom/mojang/blaze3d/vertex/QuadInstance;)V";
+            String addQuadDesc = "(Lnet/minecraft/client/resources/model/geometry/BakedQuad;FFFIIJ)V";
+            String addFluidDesc = "(FFFLnet/minecraft/client/resources/model/geometry/BakedQuad;III)V";
+            var paqInv = methodInvokes(patched, "addQuad", pubAddQuadDesc);
+            check(paqInv.contains(Mc264Hooks.TERRAIN_SUBDIV + ".tryAddSubdivided"),
+                "patched 26.4.1 SectionBufferBuilder public addQuad calls tryAddSubdivided: " + paqInv);
+            var aqInv = methodInvokes(patched, "addQuad", addQuadDesc);
+            check(aqInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".stampFace"),
+                "patched 26.4.1 SectionBufferBuilder.addQuad calls stampFace: " + aqInv);
+            check(aqInv.contains(Mc264Hooks.TERRAIN_SUBDIV + ".stampAux"),
+                "patched 26.4.1 SectionBufferBuilder.addQuad calls stampAux: " + aqInv);
+            var afInv = methodInvokes(patched, "addFluidQuad", addFluidDesc);
+            check(afInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".beginRigid")
+                    && afInv.contains(Mc264Hooks.TERRAIN_MATERIAL + ".endBlock"),
+                "patched 26.4.1 SectionBufferBuilder.addFluidQuad scopes beginRigid/endBlock: " + afInv);
+            check(lastExceptionCatchIsCatchAll(patched, "addFluidQuad", addFluidDesc),
+                "patched 26.4.1 SectionBufferBuilder.addFluidQuad has catch-all cleanup");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "SectionBufferBuilder material patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SectionBufferBuilder");
+            byte[] chained = Mc264TerrainHooks.patchClass(internal, patched, false, resolver);
+            Set<String> sbbBaseline = new java.util.HashSet<>();
+            for (VerifyError ve : ClassFileHooker.verify(raw, resolver)) {
+                sbbBaseline.add(String.valueOf(ve.getMessage()).replaceAll(" @\\d+", " @*"));
+            }
+            List<VerifyError> sbbChainErrs = chained == null ? List.of()
+                : ClassFileHooker.verify(chained, resolver).stream()
+                    .filter(ve -> !sbbBaseline.contains(String.valueOf(ve.getMessage()).replaceAll(" @\\d+", " @*")))
+                    .toList();
+            check(chained != null && sbbChainErrs.isEmpty(),
+                "SectionBufferBuilder chains cleanly with Mc264TerrainHooks: " + sbbChainErrs);
+            check(methodInvokes(chained, "addQuad", addQuadDesc)
+                    .contains(Mc264Hooks.TERRAIN_MATERIAL + ".stampFace")
+                    && methodInvokes(chained, "addQuad", addQuadDesc)
+                    .contains(Mc264Hooks.TERRAIN_SUBDIV + ".stampAux")
+                    && methodInvokes(chained, "addQuad", pubAddQuadDesc)
+                    .contains(Mc264Hooks.TERRAIN_SUBDIV + ".tryAddSubdivided"),
+                "chained SectionBufferBuilder retains stampFace, stampAux, and tryAddSubdivided");
+            for (String[] missing : new String[][] {
+                { "addQuad", pubAddQuadDesc },
+                { "addQuad", addQuadDesc },
+                { "addFluidQuad", addFluidDesc }
+            }) {
+                byte[] stripped = stripMethod(raw, missing[0], missing[1], resolver);
+                boolean threw = false;
+                try {
+                    Mc264Hooks.patchClass(internal, stripped, false, resolver);
+                } catch (IllegalStateException expected) {
+                    threw = true;
+                }
+                check(threw, "SectionBufferBuilder missing " + missing[0] + " fails closed");
+            }
+        } else if (Mc264Hooks.CLS_ITEM_MODELS.equals(internal)) {
+            var imInv = methodInvokes(patched, "bootstrap",
+                "(Lnet/minecraft/core/WritableRegistry;)V");
+            check(imInv.contains(Mc264Hooks.MIMIC_MODELS + ".onItemModelsBootstrap"),
+                "patched 26.4.1 ItemModels.bootstrap calls onItemModelsBootstrap: " + imInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ItemModels");
+        } else if (Mc264Hooks.CLS_SPECIAL_MODEL_RENDERERS.equals(internal)) {
+            var smrInv = methodInvokes(patched, "bootstrap",
+                "(Lnet/minecraft/core/WritableRegistry;)V");
+            check(smrInv.contains(Mc264Hooks.ENTITY_ITEM_RENDERER + ".onSpecialModelRenderersBootstrap"),
+                "patched 26.4.1 SpecialModelRenderers.bootstrap calls onSpecialModelRenderersBootstrap: " + smrInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SpecialModelRenderers");
+        } else if (Mc264Hooks.CLS_SPECIAL_MODEL_WRAPPER_UNBAKED.equals(internal)) {
+            var smwInv = methodInvokes(patched, "resolveDependencies",
+                "(Lnet/minecraft/client/resources/model/ResolvableModel$Resolver;)V");
+            check(smwInv.contains(Mc264Hooks.PATTERNED_RENDERER + ".onSpecialModelResolveDependencies"),
+                "patched 26.4.1 SpecialModelWrapper$Unbaked.resolveDependencies calls onSpecialModelResolveDependencies: " + smwInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SpecialModelWrapper$Unbaked");
+        } else if (Mc264Hooks.CLS_CONDITIONAL_ITEM_MODEL_PROPERTIES.equals(internal)) {
+            var cimpInv = methodInvokes(patched, "bootstrap",
+                "(Lnet/minecraft/core/WritableRegistry;)V");
+            check(cimpInv.contains(Mc264Hooks.COMPONENT_NBT_PROPERTY + ".onConditionalItemModelPropertiesBootstrap"),
+                "patched 26.4.1 ConditionalItemModelProperties.bootstrap calls onConditionalItemModelPropertiesBootstrap: " + cimpInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ConditionalItemModelProperties");
+        } else if (Mc264Hooks.CLS_SERVER_COMMON_NET.equals(internal)) {
+            check(methodInvokes(patched, "<init>",
+                    "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/network/Connection;Lnet/minecraft/server/network/CommonListenerCookie;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onServerListenerInit"),
+                "patched 26.4.1 ServerCommonPacketListenerImpl.<init> calls onServerListenerInit");
+            check(methodInvokes(patched, "handlePong",
+                    "(Lnet/minecraft/network/protocol/common/ServerboundPongPacket;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onServerPong"),
+                "patched 26.4.1 ServerCommonPacketListenerImpl.handlePong calls onServerPong");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null
+                    && methodInvokes(srvPatched, "<init>",
+                        "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/network/Connection;Lnet/minecraft/server/network/CommonListenerCookie;)V")
+                        .contains(Mc264Hooks.ADAPTER + ".onServerListenerInit")
+                    && methodInvokes(srvPatched, "handlePong",
+                        "(Lnet/minecraft/network/protocol/common/ServerboundPongPacket;)V")
+                        .contains(Mc264Hooks.ADAPTER + ".onServerPong"),
+                "dedicated server patches 26.4.1 ServerCommonPacketListenerImpl.<init> and handlePong");
+        } else if (Mc264Hooks.CLS_SERVER_CONFIG_NET.equals(internal)) {
+            java.util.List<String> startOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("startConfiguration".equals(mm.methodName().stringValue())
+                    && "()V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            startOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
                         }
                     }
                 }
             }
-            check(sawDeferredApply && sawDeferredSetBlockState && sawDeferredBoundsCheck,
-                "applyDeferredWritesToChunk checks isInValidBounds and writes via LevelChunk.setBlockState");
-            check(sawApplyBoundsCheck, "applyServerBlockWrite checks isInValidBounds during HOOK_CHUNK_GEN");
-            // Startup lifecycle checkpoints must invoke verifyMc264Hooks -> Boot.requireMc264HooksHealthy.
-            Set<String> hookCheckpoints = Set.of(
-                "onBootstrapStreamsWrapped",
-                "onBeforeRegistryFreeze",
-                "onBeforeWindowCreate",
-                "onClientInit",
-                "onBeforeServerLoadLevel",
-                "onServerLoadLevel"
-            );
-            Set<String> wiredCheckpoints = new java.util.HashSet<>();
-            boolean helperCallsBoot = false;
-            for (java.lang.classfile.MethodModel mm : am.methods()) {
-                if (mm.code().isEmpty()) {
-                    continue;
-                }
-                String mn = mm.methodName().stringValue();
-                if (hookCheckpoints.contains(mn)) {
-                    for (java.lang.classfile.CodeElement el : mm.code().get()) {
-                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                            && Mc264Hooks.ADAPTER.equals(inv.owner().asInternalName())
-                            && "verifyMc264Hooks".equals(inv.name().stringValue())) {
-                            wiredCheckpoints.add(mn);
-                        }
-                    }
-                } else if ("verifyMc264Hooks".equals(mn)) {
-                    for (java.lang.classfile.CodeElement el : mm.code().get()) {
-                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
-                            && "com/marrow/hostcore/HostCoreAgent$Boot".equals(inv.owner().asInternalName())
-                            && "requireMc264HooksHealthy".equals(inv.name().stringValue())) {
-                            helperCallsBoot = true;
+            int hookIdx = startOrder.indexOf(Mc264Hooks.ADAPTER + ".onServerStartConfiguration");
+            int syncIdx = startOrder.indexOf(
+                "net/minecraft/server/network/config/SynchronizeRegistriesTask.<init>");
+            check(hookIdx >= 0 && syncIdx >= 0 && hookIdx < syncIdx,
+                "patched 26.4.1 startConfiguration invokes onServerStartConfiguration before SynchronizeRegistriesTask: "
+                    + startOrder);
+            check(methodInvokes(patched, "onDisconnect",
+                    "(Lnet/minecraft/network/DisconnectionDetails;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onServerConfigDisconnect"),
+                "patched 26.4.1 ServerConfigurationPacketListenerImpl.onDisconnect calls onServerConfigDisconnect");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null && methodInvokes(srvPatched, "startConfiguration", "()V")
+                    .contains(Mc264Hooks.ADAPTER + ".onServerStartConfiguration"),
+                "dedicated server patches 26.4.1 ServerConfigurationPacketListenerImpl");
+        } else if (Mc264Hooks.CLS_CLIENT_COMMON_NET.equals(internal)) {
+            check(methodInvokes(patched, "<init>",
+                    "(Lnet/minecraft/client/Minecraft;Lnet/minecraft/network/Connection;Lnet/minecraft/client/multiplayer/CommonListenerCookie;)V")
+                    .contains(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientListenerInit"),
+                "patched 26.4.1 ClientCommonPacketListenerImpl.<init> calls onClientListenerInit");
+            check(methodInvokes(patched, "onDisconnect",
+                    "(Lnet/minecraft/network/DisconnectionDetails;)V")
+                    .contains(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientListenerDisconnect"),
+                "patched 26.4.1 ClientCommonPacketListenerImpl.onDisconnect calls onClientListenerDisconnect");
+            java.util.List<String> xferOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("handleTransfer".equals(mm.methodName().stringValue())
+                    && "(Lnet/minecraft/network/protocol/common/ClientboundTransferPacket;)V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            xferOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
                         }
                     }
                 }
             }
-            check(wiredCheckpoints.equals(hookCheckpoints),
-                "Mc264Adapter startup checkpoints call verifyMc264Hooks: " + wiredCheckpoints);
-            check(helperCallsBoot, "Mc264Adapter.verifyMc264Hooks delegates to Boot.requireMc264HooksHealthy");
-            byte[] adapterBytes = Files.readAllBytes(adapterClass);
-            Set<String> guiExtInv = methodInvokes(adapterBytes, "onGuiExtract", "(Lnet/minecraft/client/gui/Gui;ZZ)V");
-            check(guiExtInv.contains(Mc264Hooks.HUD_PHASES + ".blocksHud2dForProtectedScreen")
-                    && guiExtInv.contains(Mc264Hooks.HUD_PHASES + ".replacesOpenScreen"),
-                "Mc264Adapter.onGuiExtract gates HOOK_HUD_2D on blocksHud2dForProtectedScreen and replacesOpenScreen");
-            verifyMc264HudPhasesClass(adapterClass.resolveSibling("Mc264HudPhases.class"));
-            testRenderpearlWorldBridgeSamplers(adapterClass.resolveSibling("RenderpearlWorldBridge.class"));
-            testTerrainMaterialClassifierClass(adapterClass.resolveSibling("TerrainMaterialClassifier.class"));
-            testTerrainStrandSubdividerClass(adapterClass.resolveSibling("TerrainStrandSubdivider.class"));
-            testMetalPrimitiveTopology(
-                adapterClass.resolveSibling("metal").resolve("MetalBackend$MetalDeviceBackend.class"));
+            int firstHook = xferOrder.indexOf(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientTransferConnecting");
+            int lastHook = xferOrder.lastIndexOf(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientTransferConnecting");
+            int startConn = xferOrder.indexOf("net/minecraft/client/gui/screens/ConnectScreen.startConnecting");
+            check(firstHook >= 0 && startConn > firstHook && lastHook > startConn,
+                "patched 26.4.1 handleTransfer brackets ConnectScreen.startConnecting: " + xferOrder);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ClientCommonPacketListenerImpl");
+        } else if (Mc264Hooks.CLS_CLIENT_CONFIG_NET.equals(internal)) {
+            check(methodInvokes(patched, "handleSelectKnownPacks",
+                    "(Lnet/minecraft/network/protocol/configuration/ClientboundSelectKnownPacks;)V")
+                    .contains(Mc264Hooks.PACK_SYNC_CLIENT + ".onClientConfigSelectKnownPacks"),
+                "patched 26.4.1 ClientConfigurationPacketListenerImpl.handleSelectKnownPacks calls onClientConfigSelectKnownPacks");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ClientConfigurationPacketListenerImpl");
+        } else if (Mc264Hooks.CLS_MINECRAFT.equals(internal)) {
+            check(methodInvokes(patched, "onResourceLoadFinished",
+                    "(Lnet/minecraft/client/GameLoadCookie;)V")
+                    .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onResourceLoadFinished"),
+                "patched 26.4.1 Minecraft.onResourceLoadFinished calls onResourceLoadFinished");
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.LOCAL_SKIN_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 Minecraft implements LocalSkinAccess");
+            Set<String> skinInv = methodInvokes(patched, "marrow$createOwnSkinLookup",
+                "(Ljava/lang/Object;)Ljava/util/function/Supplier;");
+            check(skinInv.contains("com/mojang/authlib/services/ProfileResult.profile")
+                    && skinInv.contains("com/mojang/authlib/GameProfile.id")
+                    && skinInv.contains(Mc264Hooks.CLS_MINECRAFT + ".isLocalPlayer")
+                    && skinInv.contains("net/minecraft/client/resources/SkinManager.createLookup"),
+                "patched 26.4.1 Minecraft.marrow$createOwnSkinLookup guards local player and calls createLookup: " + skinInv);
+            check(Mc264Hooks.patchLocalSkinAccess(patched, resolver) == null,
+                "Minecraft LocalSkinAccess patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 Minecraft");
+        } else if (Mc264Hooks.CLS_CLIENT_LEVEL.equals(internal)) {
+            Set<String> clTickInv = methodInvokes(patched, "tick", "(Ljava/util/function/BooleanSupplier;)V");
+            check(clTickInv.contains(Mc264Hooks.CLIENT_PARTICLES + ".tickExplosionTracker")
+                && !clTickInv.contains("net/minecraft/client/multiplayer/ClientExplosionTracker.tick"),
+                "patched 26.4.1 ClientLevel.tick redirects ClientExplosionTracker.tick: " + clTickInv);
+            Set<String> twInv = methodInvokes(patched, "tickWeatherEffects", "()V");
+            check(twInv.contains(Mc264Hooks.WEATHER_CTRL + ".onRenderRainLevel")
+                && !twInv.contains(Mc264Hooks.CLS_CLIENT_LEVEL + ".getRainLevel"),
+                "patched 26.4.1 ClientLevel.tickWeatherEffects redirects getRainLevel -> onRenderRainLevel: " + twInv);
+            check(methodInvokes(patched, "getBlockStatePredictionHandler",
+                    "()Lnet/minecraft/client/multiplayer/prediction/BlockStatePredictionHandler;")
+                    .contains(Mc264Hooks.ADAPTER + ".onClientPredictionHandler"),
+                "patched 26.4.1 ClientLevel.getBlockStatePredictionHandler calls onClientPredictionHandler");
+            check(methodInvokes(patched, "removeEntity",
+                    "(ILnet/minecraft/world/entity/Entity$RemovalReason;)V")
+                    .contains(Mc264Hooks.HELD_ITEM_TINT + ".onEntityRemoved"),
+                "patched 26.4.1 ClientLevel.removeEntity calls Mc264HeldItemTint.onEntityRemoved");
+            java.util.List<String> ackOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("handleBlockChangedAck".equals(mm.methodName().stringValue())
+                    && "(I)V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            ackOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int endIdx = ackOrder.indexOf(
+                "net/minecraft/client/multiplayer/prediction/BlockStatePredictionHandler.endPredictionsUpTo");
+            int hookIdx = ackOrder.indexOf(Mc264Hooks.ADAPTER + ".onClientBlockChangedAck");
+            check(endIdx >= 0 && hookIdx > endIdx,
+                "patched 26.4.1 ClientLevel.handleBlockChangedAck calls onClientBlockChangedAck after endPredictionsUpTo: "
+                    + ackOrder);
+            boolean sawDoAddParticleFlags = false;
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("doAddParticle".equals(mm.methodName().stringValue())
+                    && "(Lnet/minecraft/core/particles/ParticleOptions;ZZDDDDDD)V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && Mc264Hooks.CLIENT_PARTICLES.equals(inv.owner().asInternalName())
+                            && "onDoAddParticle".equals(inv.name().stringValue())
+                            && "(Lnet/minecraft/core/particles/ParticleOptions;ZZDDDDDD)Z".equals(inv.type().stringValue())) {
+                            sawDoAddParticleFlags = true;
+                        }
+                    }
+                }
+            }
+            check(sawDoAddParticleFlags,
+                "patched 26.4.1 ClientLevel.doAddParticle forwards overrideLimiter and alwaysShow to onDoAddParticle");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ClientLevel");
+        } else if (Mc264Hooks.CLS_CLIENT_CHUNK_CACHE.equals(internal)) {
+            java.util.List<String> bioOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("replaceBiomes".equals(mm.methodName().stringValue())
+                    && "(IILnet/minecraft/network/FriendlyByteBuf;)V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            bioOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int lcIdx = bioOrder.indexOf("net/minecraft/world/level/chunk/LevelChunk.replaceBiomes");
+            int hookIdx = bioOrder.lastIndexOf(Mc264Hooks.ADAPTER + ".onClientBiomesReplaced");
+            check(lcIdx >= 0 && hookIdx > lcIdx,
+                "patched 26.4.1 ClientChunkCache.replaceBiomes calls onClientBiomesReplaced after LevelChunk.replaceBiomes: "
+                    + bioOrder);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ClientChunkCache");
+        } else if (Mc264Hooks.CLS_OPTIONS.equals(internal)) {
+            Set<String> optInitInv = methodInvokes(patched, "<init>",
+                "(Lnet/minecraft/client/Minecraft;Ljava/io/File;)V");
+            check(!optInitInv.contains(Mc264Hooks.ADAPTER + ".appendModKeyMappings"),
+                "patched 26.4.1 Options.<init> does not call appendModKeyMappings");
+            check(optInitInv.contains(Mc264Hooks.CLS_OPTIONS + ".load"),
+                "patched 26.4.1 Options.<init> calls Options.load");
+            ClassModel optModel = ClassFile.of().parse(patched);
+            boolean hasOptIface = optModel.interfaces().stream()
+                .anyMatch(ie -> Mc264Hooks.OPTIONS_ACCESS.equals(ie.asInternalName()));
+            check(hasOptIface, "patched 26.4.1 Options implements OptionsAccess");
+            boolean kmNonFinal = optModel.fields().stream()
+                .filter(fm -> "keyMappings".equals(fm.fieldName().stringValue()))
+                .anyMatch(fm -> (fm.flags().flagsMask() & ClassFile.ACC_FINAL) == 0);
+            check(kmNonFinal, "patched 26.4.1 Options.keyMappings clears ACC_FINAL");
+            java.util.List<String> loadOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : optModel.methods()) {
+                if ("load".equals(mm.methodName().stringValue())
+                    && "()V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            loadOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int headIdx = loadOrder.indexOf(Mc264Hooks.KEYBINDS + ".onOptionsLoadHead");
+            int existsIdx = loadOrder.indexOf("java/io/File.exists");
+            check(headIdx >= 0 && existsIdx > headIdx,
+                "patched 26.4.1 Options.load calls onOptionsLoadHead before File.exists: " + loadOrder);
+            check(loadOrder.contains(Mc264Hooks.KEYBINDS + ".onOptionsLoadTail"),
+                "patched 26.4.1 Options.load calls onOptionsLoadTail");
+            Set<String> loadRpInv = methodInvokes(patched, "loadSelectedResourcePacks",
+                "(Lnet/minecraft/server/packs/repository/PackRepository;)V");
+            check(loadRpInv.contains(Mc264Hooks.ADAPTER + ".onBeforeLoadSelectedResourcePacks"),
+                "patched 26.4.1 Options.loadSelectedResourcePacks calls onBeforeLoadSelectedResourcePacks");
+            try (java.io.InputStream kbIn = Mc264HooksTest.class.getClassLoader()
+                    .getResourceAsStream(Mc264Hooks.KEYBINDS + ".class")) {
+                if (kbIn != null) {
+                    ClassModel kbModel = ClassFile.of().parse(kbIn.readAllBytes());
+                    Set<String> regInv = new java.util.HashSet<>();
+                    for (java.lang.classfile.MethodModel mm : kbModel.methods()) {
+                        if ("registerIntoOptionsLocked".equals(mm.methodName().stringValue())
+                            && mm.code().isPresent()) {
+                            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                    regInv.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                                }
+                            }
+                        }
+                    }
+                    check(regInv.contains(Mc264Hooks.KEYBINDS + "$MarrowKeyMapping.<init>"),
+                        "Mc264Keybinds constructs MarrowKeyMapping: " + regInv);
+                    check(!regInv.contains(Mc264Hooks.CLS_KEY_MAPPING + ".<init>"),
+                        "Mc264Keybinds never constructs plain KeyMapping: " + regInv);
+                    check(!regInv.contains("net/minecraft/resources/Identifier.tryParse"),
+                        "Mc264Keybinds does not gate keybind IDs on Identifier.tryParse: " + regInv);
+                }
+            }
+            try (java.io.InputStream adIn = Mc264HooksTest.class.getClassLoader()
+                    .getResourceAsStream(Mc264Hooks.ADAPTER + ".class")) {
+                if (adIn != null) {
+                    ClassModel adModel = ClassFile.of().parse(adIn.readAllBytes());
+                    check(adModel.methods().stream()
+                            .noneMatch(mm -> "appendModKeyMappings".equals(mm.methodName().stringValue())),
+                        "Mc264Adapter removes appendModKeyMappings");
+                }
+            }
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 Options");
+        } else if (Mc264Hooks.CLS_KEY_MAPPING.equals(internal)) {
+            Set<String> initInv = methodInvokes(patched, "<init>",
+                "(Ljava/lang/String;Lcom/mojang/blaze3d/platform/InputConstants$Type;ILnet/minecraft/client/KeyMapping$Category;I)V");
+            check(initInv.contains(Mc264Hooks.KEYBINDS + ".onKeyMappingCreated"),
+                "patched 26.4.1 KeyMapping.<init> calls onKeyMappingCreated");
+            Set<String> setInv = methodInvokes(patched, "setKey",
+                "(Lcom/mojang/blaze3d/platform/InputConstants$Key;)V");
+            check(setInv.contains(Mc264Hooks.KEYBINDS + ".onKeyMappingSetKey"),
+                "patched 26.4.1 KeyMapping.setKey calls onKeyMappingSetKey");
+        } else if (Mc264Hooks.CLS_KEY_MAPPING_CATEGORY.equals(internal)) {
+            Set<String> clInv = methodInvokes(patched, "<clinit>", "()V");
+            check(clInv.contains(Mc264Hooks.KEYBINDS + ".onCategoryClinit"),
+                "patched 26.4.1 KeyMapping$Category.<clinit> calls onCategoryClinit");
+        } else if (Mc264Hooks.CLS_INPUT_CONSTANTS_KEY.equals(internal)) {
+            Set<String> clInv = methodInvokes(patched, "<clinit>", "()V");
+            check(clInv.contains(Mc264Hooks.KEYBINDS + ".onInputKeyClinit"),
+                "patched 26.4.1 InputConstants$Key.<clinit> calls onInputKeyClinit");
+        } else if (Mc264Hooks.CLS_ABSTRACT_CONTAINER_SCREEN.equals(internal)) {
+            ClassModel acsModel = ClassFile.of().parse(patched);
+            boolean hasAcsIface = acsModel.interfaces().stream()
+                .anyMatch(ie -> Mc264Hooks.CONTAINER_SCREEN_ACCESS.equals(ie.asInternalName()));
+            check(hasAcsIface, "patched 26.4.1 AbstractContainerScreen implements ContainerScreenAccess");
+            for (String mName : List.of(
+                "marrow$leftPos", "marrow$topPos", "marrow$imageWidth", "marrow$imageHeight",
+                "marrow$slotGroups", "marrow$hoveredSlot", "marrow$focusedSlot",
+                "marrow$isQuickCrafting", "marrow$quickCraftingButton", "marrow$quickCraftSlots",
+                "marrow$setQuickCrafting", "marrow$setSkipNextRelease", "marrow$slotClicked", "marrow$playerInventoryTitle"
+            )) {
+                boolean hasM = acsModel.methods().stream()
+                    .anyMatch(mm -> mName.equals(mm.methodName().stringValue()));
+                check(hasM, "patched 26.4.1 AbstractContainerScreen defines " + mName);
+            }
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "AbstractContainerScreen ContainerScreenAccess patch is idempotent");
+            check(methodInvokes(patched, "removed", "()V")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenRemoved"),
+                "patched 26.4.1 AbstractContainerScreen.removed calls Mc264TooltipBridge.onScreenRemoved");
+            check(methodInvokes(patched, "extractContents", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".onContainerContentsTail"),
+                "patched 26.4.1 AbstractContainerScreen.extractContents calls Mc264HudPhases.onContainerContentsTail");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 AbstractContainerScreen");
+        } else if (Mc264Hooks.CLS_CREATIVE_SLOT_WRAPPER.equals(internal)) {
+            ClassModel sw = ClassFile.of().parse(patched);
+            check(sw.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.SLOT_WRAPPER_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 SlotWrapper implements SlotWrapperAccess");
+            check(sw.methods().stream().anyMatch(mm -> "marrow$targetSlot".equals(mm.methodName().stringValue())),
+                "patched 26.4.1 SlotWrapper defines marrow$targetSlot");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "SlotWrapper patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SlotWrapper");
+        } else if (Mc264Hooks.CLS_LIVING_ENTITY_RENDER_STATE.equals(internal)) {
+            ClassModel lers = ClassFile.of().parse(patched);
+            check(lers.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.ENTITY_RENDER_STATE_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 LivingEntityRenderState implements EntityRenderStateAccess");
+            check(lers.fields().stream()
+                    .anyMatch(fm -> "marrow$entityId".equals(fm.fieldName().stringValue())
+                        && "I".equals(fm.fieldType().stringValue())),
+                "patched 26.4.1 LivingEntityRenderState defines synthetic int marrow$entityId");
+            check(lers.methods().stream()
+                    .anyMatch(mm -> "marrow$entityId".equals(mm.methodName().stringValue())
+                        && "()I".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 LivingEntityRenderState defines marrow$entityId()I");
+            check(lers.methods().stream()
+                    .anyMatch(mm -> "marrow$setEntityId".equals(mm.methodName().stringValue())
+                        && "(I)V".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 LivingEntityRenderState defines marrow$setEntityId(I)V");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "LivingEntityRenderState EntityRenderStateAccess patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 LivingEntityRenderState");
+        } else if (Mc264Hooks.CLS_CLIENT_TEXT_TOOLTIP.equals(internal)) {
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.CLIENT_TEXT_TOOLTIP_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 ClientTextTooltip implements ClientTextTooltipAccess");
+        } else if (Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_STATE.equals(internal)) {
+            ClassModel bers = ClassFile.of().parse(patched);
+            check(bers.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.BLOCK_ENTITY_RENDER_STATE_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 BlockEntityRenderState implements BlockEntityRenderStateAccess");
+            check(bers.methods().stream()
+                    .anyMatch(mm -> "marrow$getBlockState".equals(mm.methodName().stringValue())
+                        && "()Lnet/minecraft/world/level/block/state/BlockState;".equals(mm.methodType().stringValue())),
+                "patched 26.4.1 BlockEntityRenderState defines marrow$getBlockState");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "BlockEntityRenderState accessor patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 BlockEntityRenderState");
+        } else if (Mc264Hooks.CLS_CHEST_RENDERER.equals(internal)) {
+            Set<String> subInv = methodInvokes(
+                patched,
+                "submit",
+                "(Lnet/minecraft/client/renderer/blockentity/state/ChestRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
+            check(subInv.contains(Mc264Hooks.CHESTS_CLIENT + ".chooseChestSprite"),
+                "patched 26.4.1 ChestRenderer.submit calls Mc264ChestsClient.chooseChestSprite: " + subInv);
+            check(!subInv.contains("net/minecraft/client/renderer/Sheets.chooseSprite"),
+                "patched 26.4.1 ChestRenderer.submit redirects Sheets.chooseSprite");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ChestRenderer");
+        } else if (Mc264Hooks.CLS_SHULKER_BOX_RENDERER.equals(internal)) {
+            Set<String> subInv = methodInvokes(
+                patched,
+                "submit",
+                "(Lnet/minecraft/client/renderer/blockentity/state/ShulkerBoxRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
+            check(subInv.contains(Mc264Hooks.CHESTS_CLIENT + ".submitCustomShulkerBox"),
+                "patched 26.4.1 ShulkerBoxRenderer.submit calls Mc264ChestsClient.submitCustomShulkerBox: " + subInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ShulkerBoxRenderer");
+        } else if (Mc264Hooks.CLS_BLOCK_ENTITY_RENDERERS.equals(internal)) {
+            Set<String> bsInv = methodInvokes(
+                patched, "bootstrap", "(Lnet/minecraft/core/WritableRegistry;)V");
+            check(bsInv.contains(Mc264Hooks.CHESTS_CLIENT + ".onRegisterBlockEntityRenderers"),
+                "patched 26.4.1 BlockEntityRenderers.bootstrap calls onRegisterBlockEntityRenderers: " + bsInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 BlockEntityRenderers");
+        } else if (Mc264Hooks.CLS_MENU_SCREENS.equals(internal)) {
+            Set<String> crInv = methodInvokes(
+                patched, "create",
+                "(Lnet/minecraft/world/inventory/MenuType;Lnet/minecraft/client/Minecraft;ILnet/minecraft/network/chat/Component;)V");
+            check(crInv.contains(Mc264Hooks.LARGE_CONTAINER_SCREEN + ".tryOpen"),
+                "patched 26.4.1 MenuScreens.create calls MarrowLargeContainerScreen.tryOpen: " + crInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 MenuScreens");
+        } else if (Mc264Hooks.CLS_ENTITY_RENDERER.equals(internal)) {
+            Set<String> extInv = methodInvokes(
+                patched,
+                "extractRenderState",
+                "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;F)V");
+            check(extInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleForRender"),
+                "patched 26.4.1 EntityRenderer.extractRenderState calls isEntityInvisibleForRender: " + extInv);
+            check(!extInv.contains("net/minecraft/world/entity/Entity.isInvisible"),
+                "patched 26.4.1 EntityRenderer.extractRenderState redirects Entity.isInvisible: " + extInv);
+            Set<String> ntInv = methodInvokes(
+                patched,
+                "extractNameTags",
+                "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/entity/state/EntityRenderState;FDD)V");
+            check(ntInv.contains(Mc264Hooks.ENTITY_GLOW + ".onAfterExtractNameTags"),
+                "patched 26.4.1 EntityRenderer.extractNameTags calls onAfterExtractNameTags: " + ntInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 EntityRenderer");
+        } else if (Mc264Hooks.CLS_LIVING_ENTITY_RENDERER.equals(internal)) {
+            Set<String> ssnCamInv = methodInvokes(
+                patched,
+                "shouldShowName",
+                "(Lnet/minecraft/world/entity/LivingEntity;D)Z");
+            check(ssnCamInv.contains(Mc264Hooks.ENTITY_GLOW + ".filterCameraEntityForNameTag")
+                    && !ssnCamInv.contains("net/minecraft/client/Minecraft.getCameraEntity"),
+                "i1714: patched 26.4.1 LivingEntityRenderer.shouldShowName redirects getCameraEntity: " + ssnCamInv);
+            Set<String> extInv = methodInvokes(
+                patched,
+                "extractRenderState",
+                "(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V");
+            check(extInv.contains(Mc264Hooks.ENTITY_POSE + ".onExtractRenderState"),
+                "patched 26.4.1 LivingEntityRenderer.extractRenderState calls onExtractRenderState: " + extInv);
+            check(extInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleToForRender"),
+                "patched 26.4.1 LivingEntityRenderer.extractRenderState calls isEntityInvisibleToForRender: " + extInv);
+            check(!extInv.contains("net/minecraft/world/entity/LivingEntity.isInvisibleTo"),
+                "patched 26.4.1 LivingEntityRenderer.extractRenderState redirects LivingEntity.isInvisibleTo: " + extInv);
+            Set<String> nameInv = methodInvokes(
+                patched,
+                "shouldShowName",
+                "(Lnet/minecraft/world/entity/LivingEntity;D)Z");
+            check(nameInv.contains(Mc264Hooks.ENTITY_GLOW + ".isEntityInvisibleToForRender"),
+                "patched 26.4.1 LivingEntityRenderer.shouldShowName calls isEntityInvisibleToForRender: " + nameInv);
+            check(!nameInv.contains("net/minecraft/world/entity/LivingEntity.isInvisibleTo"),
+                "patched 26.4.1 LivingEntityRenderer.shouldShowName redirects LivingEntity.isInvisibleTo: " + nameInv);
+            Set<String> subInv = methodInvokes(
+                patched,
+                "submit",
+                "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
+            check(subInv.contains(Mc264Hooks.ENTITY_POSE + ".onAfterSetupAnim"),
+                "patched 26.4.1 LivingEntityRenderer.submit calls onAfterSetupAnim: " + subInv);
+            check(subInv.contains("net/minecraft/client/model/EntityModel.setupAnim"),
+                "patched 26.4.1 LivingEntityRenderer.submit preserves EntityModel.setupAnim");
+            check(subInv.contains(Mc264Hooks.ENTITY_TEXTURES + ".onAfterSubmitBody"),
+                "patched 26.4.1 LivingEntityRenderer.submit calls onAfterSubmitBody: " + subInv);
+            Set<String> rtInv = methodInvokes(
+                patched,
+                "getRenderType",
+                "(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;ZZZ)Lnet/minecraft/client/renderer/rendertype/RenderType;");
+            check(rtInv.contains(Mc264Hooks.ENTITY_TEXTURES + ".resolveBaseTexture"),
+                "patched 26.4.1 LivingEntityRenderer.getRenderType calls resolveBaseTexture: " + rtInv);
+            check(!rtInv.contains(Mc264Hooks.CLS_LIVING_ENTITY_RENDERER + ".getTextureLocation"),
+                "patched 26.4.1 LivingEntityRenderer.getRenderType redirects getTextureLocation: " + rtInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 LivingEntityRenderer");
+        } else if (Mc264Hooks.CLS_MODEL_FEATURE_RENDERER.equals(internal)) {
+            Set<String> prepInv = methodInvokes(
+                patched,
+                "prepareModel",
+                "(Lnet/minecraft/client/renderer/feature/ModelFeatureRenderer$Submit;)V");
+            check(prepInv.contains(Mc264Hooks.ENTITY_POSE + ".onAfterPrepareModel"),
+                "patched 26.4.1 ModelFeatureRenderer.prepareModel calls onAfterPrepareModel: " + prepInv);
+            check(prepInv.contains("net/minecraft/client/model/Model.setupAnim"),
+                "patched 26.4.1 ModelFeatureRenderer.prepareModel preserves Model.setupAnim");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ModelFeatureRenderer");
+        } else if (Mc264Hooks.CLS_BANNER_RENDERER.equals(internal)) {
+            Set<String> subInv = methodInvokes(
+                patched,
+                "submit",
+                "(Lnet/minecraft/client/renderer/blockentity/state/BannerRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
+            check(subInv.contains(Mc264Hooks.BANNER_CLOTH + ".selectFlagModel"),
+                "patched 26.4.1 BannerRenderer.submit calls selectFlagModel: " + subInv);
+            check(subInv.contains(Mc264Hooks.CLS_BANNER_RENDERER + ".flagModel"),
+                "patched 26.4.1 BannerRenderer.submit preserves flagModel");
+            Set<String> specInv = methodInvokes(
+                patched,
+                "submitSpecial",
+                "(Lnet/minecraft/world/level/block/BannerBlock$AttachmentType;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;IILnet/minecraft/world/item/DyeColor;Lnet/minecraft/world/level/block/entity/BannerPatternLayers;I)V");
+            check(!specInv.contains(Mc264Hooks.BANNER_CLOTH + ".selectFlagModel"),
+                "patched 26.4.1 BannerRenderer.submitSpecial stays untouched: " + specInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 BannerRenderer");
+        } else if (Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_DISPATCHER.equals(internal)) {
+            Set<String> subInv = methodInvokes(
+                patched,
+                "submit",
+                "(Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
+            check(subInv.contains(Mc264Hooks.BLOCK_ENTITY_POSE + ".submitWithPose"),
+                "patched 26.4.1 BlockEntityRenderDispatcher.submit calls submitWithPose: " + subInv);
+            check(!subInv.contains("net/minecraft/client/renderer/blockentity/BlockEntityRenderer.submit"),
+                "patched 26.4.1 BlockEntityRenderDispatcher.submit redirects BlockEntityRenderer.submit: " + subInv);
+            check(subInv.contains("net/minecraft/CrashReport.forThrowable"),
+                "patched 26.4.1 BlockEntityRenderDispatcher.submit preserves CrashReport handler");
+            check(methodInvokes(patched, "tryExtractRenderState",
+                    "(Lnet/minecraft/world/level/block/entity/BlockEntity;FLnet/minecraft/client/renderer/feature/ModelFeatureRenderer$CrumblingOverlay;Z)Lnet/minecraft/client/renderer/blockentity/state/BlockEntityRenderState;")
+                    .contains(Mc264Hooks.HIDDEN_BLOCKS + ".shouldSkipBlockEntity"),
+                "patched 26.4.1 BlockEntityRenderDispatcher.tryExtractRenderState calls shouldSkipBlockEntity");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 BlockEntityRenderDispatcher");
+        } else if (Mc264Hooks.CLS_SLOT_WIDGET.equals(internal)) {
+            Set<String> swInv = methodInvokes(patched, "extractTooltipForNextRenderPass", Mc264Hooks.DESC_TOAST_EXTRACT);
+            check(swInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSlotWidgetTooltipHead"),
+                "patched 26.4.1 SlotWidget calls onSlotWidgetTooltipHead");
+            check(swInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSlotWidgetTooltipExit"),
+                "patched 26.4.1 SlotWidget calls onSlotWidgetTooltipExit");
+            Set<String> swDrawInv = methodInvokes(patched, "extractWidgetRenderState", Mc264Hooks.DESC_TOAST_EXTRACT);
+            check(swDrawInv.contains(Mc264Hooks.SLOT_TINT + ".drawSlotWidgetItem")
+                    && !swDrawInv.contains("net/minecraft/client/gui/GuiGraphicsExtractor.item")
+                    && swDrawInv.contains("net/minecraft/client/gui/GuiGraphicsExtractor.itemDecorations"),
+                "patched 26.4.1 SlotWidget.extractWidgetRenderState redirects item to Mc264SlotTint.drawSlotWidgetItem");
+        } else if (Mc264Hooks.CLS_LOADING_OVERLAY.equals(internal)) {
+            check(invokesBefore(patched, "extractRenderState", Mc264Hooks.DESC_TOAST_EXTRACT,
+                    Mc264Hooks.HUD_PHASES + ".shouldSuppressOverlay",
+                    "net/minecraft/client/gui/GuiGraphicsExtractor.guiWidth"),
+                "patched 26.4.1 LoadingOverlay.extractRenderState checks shouldSuppressOverlay at HEAD");
+            // Soft-lock guard: LoadingOverlay must still finish reloads in tick() and clear
+            // itself in update(), never mutating fields or calling setOverlay/onFinish in draw.
+            boolean drawMutatesOrFinishes = false;
+            for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(raw).methods()) {
+                if ("extractRenderState".equals(mm.methodName().stringValue())
+                    && Mc264Hooks.DESC_TOAST_EXTRACT.equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                            && (fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                || fi.opcode() == java.lang.classfile.Opcode.PUTSTATIC)) {
+                            drawMutatesOrFinishes = true;
+                        } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                            String mn = ii.name().stringValue();
+                            if ("setOverlay".equals(mn) || "accept".equals(mn) || "checkExceptions".equals(mn)) {
+                                drawMutatesOrFinishes = true;
+                            }
+                        }
+                    }
+                }
+            }
+            check(!drawMutatesOrFinishes,
+                "raw 26.4.1 LoadingOverlay.extractRenderState has no field writes or finish/setOverlay calls");
+            check(methodInvokes(raw, "update", "(Lnet/minecraft/client/DeltaTracker;)V")
+                    .contains("net/minecraft/client/gui/Gui.setOverlay"),
+                "raw 26.4.1 LoadingOverlay.update clears overlay via Gui.setOverlay");
+            check(methodInvokes(raw, "tick", "()V")
+                    .contains("java/util/function/Consumer.accept"),
+                "raw 26.4.1 LoadingOverlay.tick runs onFinish.accept");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 LoadingOverlay");
+        } else if (Mc264Hooks.CLS_SCREEN.equals(internal)) {
+            Set<String> scInv = methodInvokes(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT);
+            check(invokesBefore(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT,
+                    Mc264Hooks.HUD_PHASES + ".shouldSuppressScreen",
+                    Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractHead"),
+                "patched 26.4.1 Screen checks shouldSuppressScreen before onScreenExtractHead");
+            check(scInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractHead"),
+                "patched 26.4.1 Screen calls onScreenExtractHead");
+            check(scInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractExit"),
+                "patched 26.4.1 Screen calls onScreenExtractExit");
+            check(invokesBefore(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT,
+                    Mc264Hooks.HUD_PHASES + ".shouldSuppressScreen",
+                    Mc264Hooks.SCREEN_OFFSET + ".onScreenExtractHead"),
+                "patched 26.4.1 Screen checks shouldSuppressScreen before Mc264ScreenOffset.onScreenExtractHead");
+            check(scInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenExtractExit"),
+                "patched 26.4.1 Screen calls Mc264ScreenOffset.onScreenExtractExit");
+            for (String bgm : List.of("extractBackground", "extractTransparentBackground", "extractPanorama")) {
+                Set<String> bgInv = methodInvokes(patched, bgm, Mc264Hooks.DESC_TOAST_EXTRACT);
+                check(bgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundHead")
+                        && bgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundExit"),
+                    "patched 26.4.1 Screen." + bgm + " wraps Mc264ScreenOffset background hooks");
+            }
+            Set<String> menuBgInv = methodInvokes(patched, "extractMenuBackground",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIII)V");
+            check(menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundHead")
+                    && menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onBackgroundExit"),
+                "patched 26.4.1 Screen.extractMenuBackground wraps Mc264ScreenOffset background hooks");
+            check(menuBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onMenuBackgroundTexture")
+                    && !menuBgInv.contains(Mc264Hooks.CLS_SCREEN + ".extractMenuBackgroundTexture"),
+                "i1682: patched 26.4.1 Screen.extractMenuBackground redirects extractMenuBackgroundTexture");
+            Set<String> transBgInv = methodInvokes(patched, "extractTransparentBackground", Mc264Hooks.DESC_TOAST_EXTRACT);
+            check(transBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onTransparentBackgroundFill")
+                    && !transBgInv.contains(Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".fillGradient"),
+                "i1682: patched 26.4.1 Screen.extractTransparentBackground redirects fillGradient");
+            Set<String> blurBgInv = methodInvokes(patched, "extractBlurredBackground", Mc264Hooks.DESC_TOAST_EXTRACT);
+            check(blurBgInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenBlurriness")
+                    && !blurBgInv.contains(Mc264Hooks.CLS_OPTIONS + ".getMenuBackgroundBlurriness"),
+                "i1682: patched 26.4.1 Screen.extractBlurredBackground redirects getMenuBackgroundBlurriness");
+            check(methodInvokes(patched, "init", "(II)V")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenInit"),
+                "patched 26.4.1 Screen.init calls onScreenInit");
+            check(methodInvokes(patched, "removed", "()V")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenRemoved"),
+                "patched 26.4.1 Screen.removed calls onScreenRemoved");
+        } else if (Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR.equals(internal)) {
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.GUI_GRAPHICS_TOOLTIP_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 GuiGraphicsExtractor implements GuiGraphicsTooltipAccess");
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.GUI_GRAPHICS_BLIT_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 GuiGraphicsExtractor implements GuiGraphicsBlitAccess");
+            check(methodInvokes(patched, "setTooltipForNextFrameInternal",
+                    "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;ZI)V")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSetTooltipForNextFrameInternal"),
+                "patched 26.4.1 GuiGraphicsExtractor.setTooltipForNextFrameInternal hooked");
+            check(methodInvokes(patched, "mouseX", "()I")
+                    .contains(Mc264Hooks.SCREEN_OFFSET + ".filterMouseX"),
+                "patched 26.4.1 GuiGraphicsExtractor.mouseX filters screen offset");
+            check(methodInvokes(patched, "mouseY", "()I")
+                    .contains(Mc264Hooks.SCREEN_OFFSET + ".filterMouseY"),
+                "patched 26.4.1 GuiGraphicsExtractor.mouseY filters screen offset");
+            Set<String> cpisInv = methodInvokes(patched, "containsPointInScissor", "(II)Z");
+            check(cpisInv.contains(Mc264Hooks.SCREEN_OFFSET + ".filterScissorPointX")
+                    && cpisInv.contains(Mc264Hooks.SCREEN_OFFSET + ".filterScissorPointY"),
+                "patched 26.4.1 GuiGraphicsExtractor.containsPointInScissor filters screen offset");
+            Set<String> entInv = methodInvokes(patched, "entity",
+                "(Lnet/minecraft/client/renderer/entity/state/EntityRenderState;FLorg/joml/Vector3fc;Lorg/joml/Quaternionfc;Lorg/joml/Quaternionfc;IIII)V");
+            check(entInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onAddPipState")
+                    && !entInv.contains(Mc264Hooks.CLS_GUI_RENDER_STATE + ".addPicturesInPictureState"),
+                "patched 26.4.1 GuiGraphicsExtractor.entity redirects addPicturesInPictureState");
+            check(methodInvokes(patched, "tooltip",
+                    "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onExtractTooltipBackground"),
+                "patched 26.4.1 GuiGraphicsExtractor.tooltip redirects extractTooltipBackground");
+            Set<String> ttInv = methodInvokes(patched, "tooltip",
+                "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V");
+            check(ttInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onPositionTooltip")
+                    && !ttInv.contains("net/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner.positionTooltip"),
+                "patched 26.4.1 GuiGraphicsExtractor.tooltip redirects positionTooltip: " + ttInv);
+            check(invokesBefore(patched, "tooltip",
+                    "(Lnet/minecraft/client/gui/Font;Ljava/util/List;IILnet/minecraft/client/gui/screens/inventory/tooltip/ClientTooltipPositioner;Lnet/minecraft/resources/Identifier;I)V",
+                    Mc264Hooks.TOOLTIP_BRIDGE + ".onTooltipHead",
+                    Mc264Hooks.TOOLTIP_BRIDGE + ".onPositionTooltip"),
+                "patched 26.4.1 GuiGraphicsExtractor.tooltip runs onTooltipHead before onPositionTooltip");
+            check(methodInvokes(patched, "extractDeferredElements", "()V")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onBeforeExtractDeferredElements"),
+                "patched 26.4.1 GuiGraphicsExtractor.extractDeferredElements hooked");
+            String dDeco5 = "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/world/item/ItemStack;IILjava/lang/String;)V";
+            String dDeco4 = "(Lnet/minecraft/client/gui/Font;Lnet/minecraft/world/item/ItemStack;II)V";
+            Set<String> deco4Inv = methodInvokes(patched, "itemDecorations", dDeco4);
+            check(deco4Inv.contains(Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".itemDecorations")
+                    && !deco4Inv.contains(Mc264Hooks.ITEM_MARKS + ".onItemDecorationsTail"),
+                "patched 26.4.1 4-arg itemDecorations delegates to 5-arg without double-hooking");
+            var deco5Model = ClassFile.of().parse(patched).methods().stream()
+                .filter(mm -> "itemDecorations".equals(mm.methodName().stringValue())
+                    && dDeco5.equals(mm.methodType().stringValue()))
+                .findFirst().orElseThrow();
+            int lastItemCount = -1;
+            int lastPopMatrix = -1;
+            int lastMarkTail = -1;
+            int idx = 0;
+            for (var ce : deco5Model.code().orElseThrow()) {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                    String sig = ii.owner().asInternalName() + "." + ii.name().stringValue();
+                    if ((Mc264Hooks.CLS_GUI_GRAPHICS_EXTRACTOR + ".itemCount").equals(sig)) {
+                        lastItemCount = idx;
+                    } else if ("org/joml/Matrix3x2fStack.popMatrix".equals(sig)) {
+                        lastPopMatrix = idx;
+                    } else if ((Mc264Hooks.ITEM_MARKS + ".onItemDecorationsTail").equals(sig)) {
+                        lastMarkTail = idx;
+                    }
+                }
+                idx++;
+            }
+            check(lastItemCount >= 0 && lastPopMatrix > lastItemCount && lastMarkTail > lastPopMatrix,
+                "patched 26.4.1 5-arg itemDecorations calls Mc264ItemMarks.onItemDecorationsTail after itemCount and popMatrix");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 GuiGraphicsExtractor");
+        } else if (Mc264Hooks.CLS_GUI.equals(internal)) {
+            String dGuiExt = "(Lnet/minecraft/client/DeltaTracker;ZZ)V";
+            check(invokesBefore(patched, "extractRenderState", dGuiExt,
+                    Mc264Hooks.HUD_PHASES + ".onGuiExtractDeltaHead",
+                    Mc264Hooks.ADAPTER + ".onGuiExtract"),
+                "patched 26.4.1 Gui.extractRenderState captures DeltaTracker before onGuiExtract");
+            check(invokesBefore(patched, "extractRenderState", dGuiExt,
+                    Mc264Hooks.ADAPTER + ".onGuiExtract",
+                    Mc264Hooks.HUD_PHASES + ".onGuiExtractDeltaExit"),
+                "patched 26.4.1 Gui.extractRenderState clears DeltaTracker after onGuiExtract");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 Gui");
+        } else if (Mc264Hooks.CLS_HUD.equals(internal)) {
+            verifyPatchedRealHud(raw, patched);
+            Set<String> discInv = methodInvokes(patched, "onDisconnected", "()V");
+            check(discInv.contains(Mc264Hooks.CHAT_POLICY + ".onDisconnectClearMessages")
+                    && !discInv.contains(Mc264Hooks.CLS_CHAT_COMPONENT + ".clearMessages"),
+                "patched 26.4.1 Hud.onDisconnected redirects ChatComponent.clearMessages to Mc264ChatPolicy");
+            var hudModel = ClassFile.of().parse(patched);
+            check(hudModel.interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.HUD_TITLE_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 Hud implements HudTitleAccess");
+            String[][] hudTitleGetters = {
+                { "marrow$getTitle", "()Lnet/minecraft/network/chat/Component;", "title", "Lnet/minecraft/network/chat/Component;" },
+                { "marrow$getTitleTime", "()I", "titleTime", "I" },
+                { "marrow$getTitleFadeInTime", "()I", "titleFadeInTime", "I" },
+                { "marrow$getTitleStayTime", "()I", "titleStayTime", "I" },
+                { "marrow$getTitleFadeOutTime", "()I", "titleFadeOutTime", "I" },
+            };
+            for (String[] g : hudTitleGetters) {
+                check(hudModel.methods().stream().anyMatch(mm ->
+                        g[0].equals(mm.methodName().stringValue())
+                            && g[1].equals(mm.methodType().stringValue())
+                            && mm.code().isPresent()
+                            && mm.code().get().elementStream().anyMatch(ce ->
+                                ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                    && fi.opcode() == java.lang.classfile.Opcode.GETFIELD
+                                    && g[2].equals(fi.name().stringValue())
+                                    && g[3].equals(fi.type().stringValue()))
+                            && mm.code().get().elementStream().noneMatch(ce ->
+                                ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                    && fi.opcode() == java.lang.classfile.Opcode.PUTFIELD)),
+                    "patched 26.4.1 Hud exposes read-only " + g[0] + g[1]);
+            }
+            check(ClassFileHooker.implementFieldAccessors(
+                    patched,
+                    Mc264Hooks.HUD_TITLE_ACCESS,
+                    List.of(
+                        new ClassFileHooker.FieldAccessor("title", "Lnet/minecraft/network/chat/Component;", "marrow$getTitle", null),
+                        new ClassFileHooker.FieldAccessor("titleTime", "I", "marrow$getTitleTime", null),
+                        new ClassFileHooker.FieldAccessor("titleFadeInTime", "I", "marrow$getTitleFadeInTime", null),
+                        new ClassFileHooker.FieldAccessor("titleStayTime", "I", "marrow$getTitleStayTime", null),
+                        new ClassFileHooker.FieldAccessor("titleFadeOutTime", "I", "marrow$getTitleFadeOutTime", null)
+                    ),
+                    resolver) == null,
+                "HudTitleAccess accessor injection is idempotent");
+            Set<String> hudBaseline = new java.util.HashSet<>();
+            for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                hudBaseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+            }
+            List<VerifyError> hudErrs = ClassFileHooker.verify(patched, resolver).stream()
+                .filter(e -> !hudBaseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                .toList();
+            check(hudErrs.isEmpty(),
+                "patched 26.4.1 Hud introduces no ClassFile.verify errors: " + hudErrs);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 Hud");
+        } else if (Mc264Hooks.CLS_GUI_RENDER_STATE.equals(internal)) {
+            check(methodInvokes(patched, "addItem",
+                    "(Lnet/minecraft/client/renderer/state/gui/GuiItemRenderState;)V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".onGuiRenderStateAddItem"),
+                "patched 26.4.1 GuiRenderState.addItem calls onGuiRenderStateAddItem");
+            check(methodInvokes(patched, "reset", "()V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".onGuiRenderStateReset"),
+                "patched 26.4.1 GuiRenderState.reset calls onGuiRenderStateReset");
+        } else if (Mc264Hooks.CLS_GUI_RENDERER.equals(internal)) {
+            check(methodInvokes(patched, "submitBlitFromItemAtlas",
+                    "(Lnet/minecraft/client/renderer/state/gui/GuiItemRenderState;Lnet/minecraft/client/gui/render/GuiItemAtlas$SlotView;)V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".onItemAtlasAddBlit"),
+                "patched 26.4.1 GuiRenderer.submitBlitFromItemAtlas redirects addBlitToCurrentLayer");
+        } else if (Mc264Hooks.CLS_PICTURE_IN_PICTURE_RENDERER.equals(internal)) {
+            Set<String> pipInv = methodInvokes(patched, "blitTexture",
+                "(Lnet/minecraft/client/renderer/state/gui/pip/PictureInPictureRenderState;Lnet/minecraft/client/renderer/state/gui/GuiRenderState;)V");
+            check(pipInv.contains(Mc264Hooks.HUD_PHASES + ".onPipAddBlit")
+                    && !pipInv.contains(Mc264Hooks.CLS_GUI_RENDER_STATE + ".addBlitToCurrentLayer"),
+                "patched 26.4.1 PictureInPictureRenderer.blitTexture redirects addBlitToCurrentLayer");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 PictureInPictureRenderer");
+        } else if (Mc264Hooks.CLS_ITEM.equals(internal)) {
+            check(methodInvokes(patched, "useOn", "(Lnet/minecraft/world/item/context/UseOnContext;)Lnet/minecraft/world/InteractionResult;")
+                    .contains(Mc264Hooks.TOOL_CHANGES + ".transformBlock"),
+                "patched 26.4.1 Item.useOn redirects BlockTransformer.transformBlock");
+        } else if (Mc264Hooks.CLS_TRANSFORM_BLOCK_DISPENSE.equals(internal)) {
+            check(methodInvokes(patched, "execute", "(Lnet/minecraft/core/dispenser/BlockSource;Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/core/dispenser/DispenseBehavior$DispenseResult;")
+                    .contains(Mc264Hooks.TOOL_CHANGES + ".transformBlock"),
+                "patched 26.4.1 TransformBlockDispenseBehavior.execute redirects BlockTransformer.transformBlock");
+        } else if (Mc264Hooks.CLS_BEACON_BLOCK_ENTITY.equals(internal)) {
+            check(methodInvokes(patched, "filterEffect", "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;")
+                    .contains(Mc264Hooks.BEACON_EFFECTS + ".isValidEffect"),
+                "patched 26.4.1 BeaconBlockEntity.filterEffect redirects Set.contains");
+            check(methodInvokes(patched, "loadEffect", "(Lnet/minecraft/world/level/storage/ValueInput;Ljava/lang/String;)Lnet/minecraft/core/Holder;")
+                    .contains(Mc264Hooks.BEACON_EFFECTS + ".filterLoadedEffect"),
+                "patched 26.4.1 BeaconBlockEntity.loadEffect redirects Optional.filter");
+            check(methodInvokes(patched, "getRequiredLevelsFor", "(Lnet/minecraft/core/Holder;)I")
+                    .contains(Mc264Hooks.BEACON_EFFECTS + ".filterRequiredLevels"),
+                "patched 26.4.1 BeaconBlockEntity.getRequiredLevelsFor filters return");
+            byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvPatched != null
+                    && methodInvokes(srvPatched, "filterEffect", "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;")
+                        .contains(Mc264Hooks.BEACON_EFFECTS + ".isValidEffect"),
+                "dedicated server patches 26.4.1 BeaconBlockEntity.filterEffect");
+        } else if (Mc264Hooks.CLS_SCREENSHOT.equals(internal)) {
+            Set<String> ssInv = methodInvokes(patched, "lambda$grab$3",
+                "(Lcom/mojang/blaze3d/platform/NativeImage;Ljava/io/File;Ljava/util/function/Consumer;)V");
+            check(ssInv.contains(Mc264Hooks.SCREENSHOT_CLIPBOARD + ".onWriteScreenshot")
+                    && !ssInv.contains("com/mojang/blaze3d/platform/NativeImage.writeToFile"),
+                "patched 26.4.1 Screenshot.lambda$grab$3 redirects NativeImage.writeToFile: " + ssInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 Screenshot");
+        } else if (Mc264Hooks.CLS_BEACON_SCREEN.equals(internal)) {
+            Set<String> bsInv = methodInvokes(patched, "init", "()V");
+            check(bsInv.contains(Mc264Hooks.BEACON_EFFECTS + ".redirectBeaconListGet")
+                    && bsInv.contains(Mc264Hooks.BEACON_EFFECTS_CLIENT + ".layoutButtons"),
+                "patched 26.4.1 BeaconScreen.init redirects List.get and lays out buttons: " + bsInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 BeaconScreen");
+        } else if (Mc264Hooks.CLS_SUBMIT_NODE_COLLECTION.equals(internal)) {
+            Set<String> sntInv = methodInvokes(
+                patched,
+                "submitNameTag",
+                "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/world/phys/Vec3;ILnet/minecraft/network/chat/Component;ZILnet/minecraft/client/renderer/state/level/CameraRenderState;)V");
+            check(sntInv.contains(Mc264Hooks.ENTITY_GLOW + ".filterNameTagBackgroundOpacity")
+                    && !sntInv.contains("net/minecraft/client/renderer/state/OptionsRenderState.getBackgroundOpacity"),
+                "i1752: patched 26.4.1 SubmitNodeCollection.submitNameTag redirects getBackgroundOpacity: " + sntInv);
+            check(sntInv.contains(Mc264Hooks.ENTITY_GLOW + ".createNameTagSubmit")
+                    && !sntInv.contains(Mc264Hooks.CLS_SUBMIT_NODE_COLLECTION + ".nameTag"),
+                "i1752: patched 26.4.1 SubmitNodeCollection.submitNameTag redirects all nameTag calls: " + sntInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 SubmitNodeCollection");
+        } else if (Mc264Hooks.CLS_SCREEN_EFFECT_RENDERER.equals(internal)) {
+            check(invokesBefore(patched, "submitFire",
+                    "(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;)V",
+                    Mc264Hooks.CAMERA_OPS + ".onSubmitFire",
+                    "net/minecraft/client/renderer/rendertype/RenderTypes.fireScreenEffect"),
+                "patched 26.4.1 ScreenEffectRenderer.submitFire calls onSubmitFire at HEAD");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ScreenEffectRenderer");
+        } else if (Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER.equals(internal)) {
+            Set<String> hbInv = methodInvokes(patched, "emitGizmos",
+                "(DDDLnet/minecraft/util/debug/DebugValueAccess;Lnet/minecraft/client/renderer/culling/Frustum;F)V");
+            check(hbInv.contains(Mc264Hooks.ENTITY_GLOW + ".shouldSuppressEntityHitboxes"),
+                "patched 26.4.1 EntityHitboxDebugRenderer.emitGizmos vetoes via shouldSuppressEntityHitboxes: " + hbInv);
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 EntityHitboxDebugRenderer");
+        } else if (Mc264Hooks.CLS_ENCHANTMENT_MENU.equals(internal)) {
+            Set<String> emInv = methodInvokes(patched, "getEnchantmentList",
+                "(Lnet/minecraft/core/HolderGetter$Provider;Lnet/minecraft/world/item/ItemStack;II)Ljava/util/List;");
+            check(emInv.contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".selectTableEnchantments")
+                    && !emInv.contains(Mc264Hooks.CLS_ENCHANTMENT_HELPER + ".selectEnchantment"),
+                "i1783: patched 26.4.1 EnchantmentMenu.getEnchantmentList redirects selectEnchantment: " + emInv);
+        } else if (Mc264Hooks.CLS_ENCHANTMENT.equals(internal)) {
+            check(methodInvokes(patched, "isPrimaryItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                    .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenyPrimaryEnchant"),
+                "patched 26.4.1 Enchantment.isPrimaryItem hooked");
+            check(methodInvokes(patched, "isSupportedItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                    .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenySupportedEnchant"),
+                "patched 26.4.1 Enchantment.isSupportedItem hooked");
+            check(methodInvokes(patched, "canEnchant", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                    .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".shouldDenySupportedEnchant"),
+                "patched 26.4.1 Enchantment.canEnchant hooked");
+            check(methodInvokes(patched, "isPrimaryItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                    .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowPrimaryEnchant"),
+                "patched 26.4.1 Enchantment.isPrimaryItem tail-filtered");
+            check(methodInvokes(patched, "isSupportedItem", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                    .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowSupportedEnchant"),
+                "patched 26.4.1 Enchantment.isSupportedItem tail-filtered");
+            check(methodInvokes(patched, "canEnchant", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                    .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAllowSupportedEnchant"),
+                "patched 26.4.1 Enchantment.canEnchant tail-filtered");
+            check(methodInvokes(patched, "areCompatible", "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/Holder;)Z")
+                    .contains(Mc264Hooks.BLOCK_ENTITY_NBT + ".filterAreCompatible"),
+                "patched 26.4.1 Enchantment.areCompatible tail-filtered");
+        } else if (Mc264Hooks.CLS_SHULKER_BOX_SLOT.equals(internal)) {
+            check(methodInvokes(patched, "mayPlace", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                    .contains(Mc264Hooks.ITEM_COMPONENTS + ".isBlockedFromContainer"),
+                "patched 26.4.1 ShulkerBoxSlot.mayPlace calls isBlockedFromContainer");
+        } else if (Mc264Hooks.CLS_BUNDLE_CONTENTS.equals(internal)) {
+            check(methodInvokes(patched, "canItemBeInBundle", "(Lnet/minecraft/world/item/ItemStack;)Z")
+                    .contains(Mc264Hooks.ITEM_COMPONENTS + ".isBlockedFromContainer"),
+                "patched 26.4.1 BundleContents.canItemBeInBundle calls isBlockedFromContainer");
+        } else if (Mc264Hooks.CLS_SHULKER_BOX_BLOCK_ENTITY.equals(internal)
+                || Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER.equals(internal)) {
+            checkContainerOpenHooks(internal, patched);
+        } else if (Mc264Hooks.CLS_PLAYER_TAB_OVERLAY.equals(internal)) {
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.PLAYER_TAB_ACCESS.equals(ie.asInternalName())),
+                "patched 26.4.1 PlayerTabOverlay implements PlayerTabAccess");
+            check(methodInvokes(patched, "marrow$playerInfos", "()Ljava/util/List;")
+                    .contains(Mc264Hooks.CLS_PLAYER_TAB_OVERLAY + ".getPlayerInfos"),
+                "patched 26.4.1 PlayerTabOverlay.marrow$playerInfos returns getPlayerInfos");
+            Set<String> uuidInv = methodInvokes(patched, "marrow$playerInfoUuid", "(Ljava/lang/Object;)Ljava/util/UUID;");
+            check(uuidInv.contains("net/minecraft/client/multiplayer/PlayerInfo.getProfile")
+                    && uuidInv.contains("com/mojang/authlib/GameProfile.id"),
+                "patched 26.4.1 PlayerTabOverlay.marrow$playerInfoUuid reads PlayerInfo.getProfile().id()");
+            check(methodInvokes(patched, "extractContents",
+                    "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;ILnet/minecraft/world/scores/Scoreboard;Lnet/minecraft/world/scores/Objective;)V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".tabPingExtraWidth"),
+                "patched 26.4.1 PlayerTabOverlay.extractContents calls tabPingExtraWidth");
+            check(methodInvokes(patched, "extractPingIcon",
+                    "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;IIILnet/minecraft/client/multiplayer/PlayerInfo;)V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".onTabPingIcon"),
+                "patched 26.4.1 PlayerTabOverlay.extractPingIcon calls onTabPingIcon");
+            check(methodInvokes(patched, "extractTablistHearts",
+                    "(IIILjava/util/UUID;Lnet/minecraft/client/gui/GuiGraphicsExtractor;I)V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".onTablistHearts"),
+                "patched 26.4.1 PlayerTabOverlay.extractTablistHearts calls onTablistHearts");
+            Set<String> listInv = methodInvokes(raw, "getPlayerInfos", "()Ljava/util/List;");
+            check(listInv.contains(Mc264Hooks.CLS_CLIENT_PACKET_LISTENER + ".getListedOnlinePlayers")
+                    && listInv.contains("java/util/stream/Stream.sorted")
+                    && listInv.contains("java/util/stream/Stream.limit"),
+                "26.4.1 PlayerTabOverlay.getPlayerInfos returns listed players, sorted and limited");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "PlayerTabOverlay PlayerTabAccess patch is idempotent");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 PlayerTabOverlay");
+        } else if (Mc264Hooks.CLS_MOUSE.equals(internal)) {
+            Set<String> btnInv = methodInvokes(patched, "onButton", "(JLnet/minecraft/client/input/MouseButtonInfo;I)V");
+            check(btnInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseClicked"),
+                "patched 26.4.1 MouseHandler.onButton redirects Screen.mouseClicked");
+            check(btnInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseReleased"),
+                "patched 26.4.1 MouseHandler.onButton redirects Screen.mouseReleased");
+            check(!btnInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseClicked"),
+                "patched 26.4.1 MouseHandler.onButton leaves no unredirected Screen.mouseClicked");
+            check(!btnInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseReleased"),
+                "patched 26.4.1 MouseHandler.onButton leaves no unredirected Screen.mouseReleased");
+            Set<String> dragInv = methodInvokes(patched, "handleAccumulatedMovement", "()V");
+            check(dragInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseDragged"),
+                "patched 26.4.1 MouseHandler.handleAccumulatedMovement redirects Screen.mouseDragged");
+            check(!dragInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseDragged"),
+                "patched 26.4.1 MouseHandler.handleAccumulatedMovement leaves no unredirected Screen.mouseDragged");
+            check(dragInv.contains(Mc264Hooks.SCREEN_OFFSET + ".onScreenMouseMoved"),
+                "patched 26.4.1 MouseHandler.handleAccumulatedMovement redirects Screen.mouseMoved");
+            check(!dragInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseMoved"),
+                "patched 26.4.1 MouseHandler.handleAccumulatedMovement leaves no unredirected Screen.mouseMoved");
+            Set<String> scrInv = methodInvokes(patched, "onScroll", "(JDD)V");
+            check(scrInv.contains(Mc264Hooks.CONTAINER_SCREEN + ".onScreenMouseScrolled"),
+                "patched 26.4.1 MouseHandler.onScroll redirects Screen.mouseScrolled");
+            check(!scrInv.contains(Mc264Hooks.CLS_SCREEN + ".mouseScrolled"),
+                "patched 26.4.1 MouseHandler.onScroll leaves no unredirected Screen.mouseScrolled");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 MouseHandler");
+        } else if (Mc264Hooks.CLS_ABSTRACT_SIGN_EDIT_SCREEN.equals(internal)) {
+            check(methodInvokes(patched, "init", "()V")
+                    .contains(Mc264Hooks.SCREEN_TEXT + ".onSignEditInit"),
+                "patched 26.4.1 AbstractSignEditScreen.init calls onSignEditInit");
+            check(methodInvokes(patched, "removed", "()V")
+                    .contains(Mc264Hooks.SCREEN_TEXT + ".onSignEditRemoved"),
+                "patched 26.4.1 AbstractSignEditScreen.removed calls onSignEditRemoved");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 AbstractSignEditScreen");
+        } else if (Mc264Hooks.CLS_BOOK_EDIT_SCREEN.equals(internal)) {
+            check(methodInvokes(patched, "updatePageContent", "()V")
+                    .contains(Mc264Hooks.SCREEN_TEXT + ".onBookPageUpdated"),
+                "patched 26.4.1 BookEditScreen.updatePageContent calls onBookPageUpdated");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 BookEditScreen");
+        } else if (Mc264Hooks.CLS_DYNAMIC_ATLAS_ALLOCATOR.equals(internal)) {
+            check(methodInvokes(patched, "reclaimSpaceFor", "(Ljava/util/Set;)Z")
+                    .contains(Mc264Hooks.CREATIVE_TAB_PAGES + ".filterReclaimSpaceFor"),
+                "patched 26.4.1 DynamicAtlasAllocator.reclaimSpaceFor calls filterReclaimSpaceFor");
+        } else if (Mc264Hooks.CLS_DEFAULT_TOOLTIP_POSITIONER.equals(internal)
+            || Mc264Hooks.CLS_MENU_TOOLTIP_POSITIONER.equals(internal)) {
+            check(methodInvokes(patched, "positionTooltip", Mc264Hooks.DESC_POSITION_TOOLTIP)
+                    .contains(Mc264Hooks.BRIDGE + ".clampTooltipScreenWidth"),
+                "patched 26.4.1 " + internal + ".positionTooltip calls clampTooltipScreenWidth");
+            check(startsWithTooltipWidthClamp(patched),
+                "patched 26.4.1 " + internal + ".positionTooltip filters slot 1 at HEAD");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 " + internal);
+            if (Mc264Hooks.CLS_DEFAULT_TOOLTIP_POSITIONER.equals(internal)) {
+                testRealDefaultTooltipPositionerClamp(jar, patched);
+            }
+        } else if (Mc264Hooks.CLS_TOAST_MANAGER.equals(internal)) {
+            check(methodInvokes(patched, "extractRenderState", Mc264Hooks.DESC_TOAST_EXTRACT)
+                    .contains(Mc264Hooks.BRIDGE + ".clampToastRightX"),
+                "patched 26.4.1 ToastManager.extractRenderState calls clampToastRightX");
+            check(clampsToastGuiWidth(patched),
+                "patched 26.4.1 ToastManager.extractRenderState filters guiWidth() immediately");
+            check(methodInvokes(patched, "addToast", "(Lnet/minecraft/client/gui/components/toasts/Toast;)V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".shouldSuppressToast"),
+                "i1757: patched 26.4.1 ToastManager.addToast calls shouldSuppressToast");
+            check(methodInvokes(patched, "showNowPlayingToast", "()V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".shouldSuppressNowPlayingToast"),
+                "i1757: patched 26.4.1 ToastManager.showNowPlayingToast calls shouldSuppressNowPlayingToast");
+            check(methodInvokes(patched, "setMusicToastDisplayState", "(Lnet/minecraft/client/MusicToastDisplayState;)V")
+                    .contains(Mc264Hooks.HUD_PHASES + ".onNowPlayingShowToast"),
+                "i1757: patched 26.4.1 ToastManager.setMusicToastDisplayState redirects showToast");
+            check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                "dedicated server skips patching 26.4.1 ToastManager");
+        } else if (Mc264Hooks.CLS_ITEM_STACK.equals(internal)) {
+            check(methodInvokes(patched, "getTooltipLines",
+                    "(Lnet/minecraft/world/item/Item$TooltipContext;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/TooltipFlag;)Ljava/util/List;")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onGetTooltipLines"),
+                "patched 26.4.1 ItemStack.getTooltipLines calls onGetTooltipLines");
+            check(methodInvokes(patched, "getTooltipImage", "()Ljava/util/Optional;")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onGetTooltipImage"),
+                "patched 26.4.1 ItemStack.getTooltipImage calls onGetTooltipImage");
+            var invs = methodInvokes(patched, "addDetailsToTooltip", Mc264Hooks.DESC_ADD_DETAILS_TO_TOOLTIP);
+            check(invs.contains(Mc264Hooks.ITEM_TOOLTIPS + ".onAfterAppendHoverText"),
+                "patched 26.4.1 ItemStack.addDetailsToTooltip calls onAfterAppendHoverText");
+            check(invs.contains(Mc264Hooks.ITEM_TOOLTIPS + ".onBeforeAdvancedTooltip"),
+                "patched 26.4.1 ItemStack.addDetailsToTooltip calls onBeforeAdvancedTooltip");
+            byte[] srvStack = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvStack != null, "dedicated server patches 26.4.1 ItemStack common hooks");
+            check(methodInvokes(srvStack, "getUseDuration", "(Lnet/minecraft/world/entity/LivingEntity;)I")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".filterUseDuration"),
+                "server ItemStack.getUseDuration calls filterUseDuration");
+            check(methodInvokes(srvStack, "processDurabilityChange",
+                    "(ILnet/minecraft/server/level/ServerLevel;Lnet/minecraft/server/level/ServerPlayer;)I")
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".filterDurabilityChange"),
+                "server ItemStack.processDurabilityChange calls filterDurabilityChange");
+            check(!methodInvokes(srvStack, "getTooltipLines",
+                    "(Lnet/minecraft/world/item/Item$TooltipContext;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/TooltipFlag;)Ljava/util/List;")
+                    .contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onGetTooltipLines"),
+                "server ItemStack omits client tooltip hook");
+            for (byte[] bytes : new byte[][] { patched, srvStack }) {
+                Set<String> osoInv = methodInvokes(bytes, "overrideStackedOnOther",
+                    "(Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;)Z");
+                check(osoInv.contains(Mc264Hooks.STACK_CLICKS + ".onOverrideStackedOnOther")
+                        && !osoInv.contains(Mc264Hooks.CLS_ITEM + ".overrideStackedOnOther"),
+                    "i1484: ItemStack.overrideStackedOnOther redirects to Mc264StackClicks: " + osoInv);
+                Set<String> oomInv = methodInvokes(bytes, "overrideOtherStackedOnMe",
+                    "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/inventory/Slot;Lnet/minecraft/world/inventory/ClickAction;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/SlotAccess;)Z");
+                check(oomInv.contains(Mc264Hooks.STACK_CLICKS + ".onOverrideOtherStackedOnMe")
+                        && !oomInv.contains(Mc264Hooks.CLS_ITEM + ".overrideOtherStackedOnMe"),
+                    "i1484: ItemStack.overrideOtherStackedOnMe redirects to Mc264StackClicks: " + oomInv);
+                var craftInvs = methodInvokes(bytes, "onCraftedBy",
+                    "(Lnet/minecraft/world/entity/player/Player;I)V");
+                check(craftInvs.contains(Mc264Hooks.WORLD_OPS + ".onItemStackCraftedBy"),
+                    "patched 26.4.1 ItemStack.onCraftedBy calls onItemStackCraftedBy");
+                check(!craftInvs.contains(Mc264Hooks.CLS_ITEM + ".onCraftedBy"),
+                    "patched 26.4.1 ItemStack.onCraftedBy redirects Item.onCraftedBy");
+            }
+        } else if (Mc264Hooks.CLS_BREWING_STAND_BLOCK_ENTITY.equals(internal)) {
+            String doBrewDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/BrewingStandBlockEntity;)V";
+            String isBrewableDesc = "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/block/entity/BrewingStandBlockEntity;)Z";
+            byte[] srvBrew = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvBrew != null, "dedicated server patches 26.4.1 BrewingStandBlockEntity");
+            for (byte[] bytes : new byte[][] { patched, srvBrew }) {
+                check(methodInvokes(bytes, "doBrew", doBrewDesc)
+                        .contains(Mc264Hooks.CUSTOM_BREWING + ".onDoBrew"),
+                    "patched 26.4.1 BrewingStandBlockEntity.doBrew calls onDoBrew");
+                check(!methodInvokes(bytes, "isBrewable", isBrewableDesc)
+                        .contains(Mc264Hooks.CUSTOM_BREWING + ".onDoBrew"),
+                    "patched 26.4.1 BrewingStandBlockEntity.isBrewable stays unhooked");
+            }
+        } else if (Mc264Hooks.CLS_CRAFTING_MENU.equals(internal)) {
+            String qmDesc = "(Lnet/minecraft/world/entity/player/Player;I)Lnet/minecraft/world/item/ItemStack;";
+            byte[] srvMenu = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvMenu != null, "dedicated server patches 26.4.1 CraftingMenu");
+            for (byte[] bytes : new byte[][] { patched, srvMenu }) {
+                var qmInvs = methodInvokes(bytes, "quickMoveStack", qmDesc);
+                check(qmInvs.contains(Mc264Hooks.WORLD_OPS + ".onCraftingMenuQuickCraft"),
+                    "patched 26.4.1 CraftingMenu.quickMoveStack calls onCraftingMenuQuickCraft");
+                check(!qmInvs.contains("net/minecraft/world/inventory/Slot.onQuickCraft"),
+                    "patched 26.4.1 CraftingMenu.quickMoveStack redirects Slot.onQuickCraft");
+                check(qmInvs.contains(Mc264Hooks.CLS_ITEM + ".onCraftedBy"),
+                    "patched 26.4.1 CraftingMenu.quickMoveStack keeps pre-move Item.onCraftedBy");
+            }
         }
-        testPendingBakeQueue();
-        testHostWiringMatchesSchema(adapterClass);
-        testMc264ClassTransformerRealJar(jarPath);
-        int sdlVerified = testHeadlessSdl3RealJar(jarPath);
-        System.out.println("[Mc264HooksTest] PASS (" + checks + " checks, real264ClassesVerified=" + verified + ", realSdlClassesVerified=" + sdlVerified + ")");
     }
 }
