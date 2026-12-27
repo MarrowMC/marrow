@@ -621,6 +621,293 @@ pub fn sim_clear_anvil_result(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
+/// `EventContext.hook_id` exposed while `on_grindstone_eval` (`.GrindstoneEval`) runs (`1036`).
+pub const HOOK_ID_GRINDSTONE_EVAL: u16 = 1036u16
+/// Sentinel `xp` value for `WorldWrite.grindstone_set_result` that keeps vanilla's XP roll on take.
+pub const GRINDSTONE_XP_KEEP: i32 = -1i32
+/// Maximum inclusive `xp` override accepted by `WorldWrite.grindstone_set_result`.
+pub const GRINDSTONE_XP_MAX: i32 = 1_000_000i32
+/// Exact wire byte length of a `WorldWrite.grindstone_set_result` request (`52` bytes).
+pub const GRINDSTONE_SET_RESULT_REQ_WIRE_BYTES: u64 = 52u64
+
+/// Typed server-side event passed to `pub fn on_grindstone_eval(ev: marrow.GrindstoneEvalEvent)`.
+///
+/// Fires at the end of `GrindstoneMenu.createResult` on the server (before `broadcastChanges`)
+/// whenever at least one input slot is non-empty. Call
+/// `WorldWrite.grindstone_set_result(result, xp, rem_top, rem_bottom)` to replace the output,
+/// optionally override the XP awarded on take (`-1` keeps vanilla's roll, `0` awards no XP orb),
+/// and choose what stays in input slots `0` and `1` when the player takes the result. Call
+/// `Core.cancel_event()` (or pass `(stack_handle_empty(), 0, stack_handle_empty(), stack_handle_empty())`)
+/// to veto and leave the result slot empty; a veto is sticky and beats any non-empty override.
+///
+/// Note on vanilla `26.4.1` slot placement: `GrindstoneMenu` input slots `0` and `1` only accept
+/// damageable items or items with enchantments (`isDamageableItem() || hasAnyEnchantments()`).
+/// Plain unenchanted items such as `minecraft:book` cannot be placed into either slot by vanilla.
+@derive(Copy)
+pub struct GrindstoneEvalEvent {
+    /// Player using the grindstone.
+    pub player_id: u32
+    /// Dimension ID.
+    pub dim: i32
+    /// Top input slot stack (slot `0`; `stack_handle_empty()` when empty).
+    pub top: StackHandle
+    /// Bottom input slot stack (slot `1`; `stack_handle_empty()` when empty).
+    pub bottom: StackHandle
+    /// Vanilla's computed output stack (`stack_handle_empty()` when vanilla gives nothing).
+    pub result: StackHandle
+    /// Deterministic vanilla minimum XP (`ceil(non_curse_min_cost_sum / 2.0)`, `0` when none).
+    /// When `xp > 0` and no override replaces it, vanilla awards `xp + random.nextInt(xp)` on take.
+    pub xp: i32
+}
+
+/// Encodes a `GrindstoneEvalEvent` into a 72-byte little-endian `MGS1` v1 payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_grindstone_eval_event(mut dst: [u8], ev: GrindstoneEvalEvent) -> bool {
+    if dst.len() < wire.GRINDSTONE_EVAL_BYTES || ev.xp < 0i32 { return false }
+    let i: u64 = 0u64
+    while i < wire.GRINDSTONE_EVAL_BYTES { dst[i] = 0u8; i += 1u64 }
+    wire.put_u32_le(mut dst, 0u64, wire.GRINDSTONE_EVAL_MAGIC)
+    wire.put_u16_le(mut dst, 4u64, wire.GRINDSTONE_EVAL_VERSION)
+    wire.put_u16_le(mut dst, 6u64, 0u16)
+    wire.put_u32_le(mut dst, 8u64, ev.player_id)
+    wire.put_i32_le(mut dst, 12u64, ev.dim)
+    wire.put_u64_le(mut dst, 16u64, ev.top.key.bits)
+    wire.put_u32_le(mut dst, 24u64, (ev.top.aux_val & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u32_le(mut dst, 28u64, if ev.top.amount > 0i64 { ev.top.amount.to_u32() } else { 0u32 })
+    wire.put_u64_le(mut dst, 32u64, ev.bottom.key.bits)
+    wire.put_u32_le(mut dst, 40u64, (ev.bottom.aux_val & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u32_le(mut dst, 44u64, if ev.bottom.amount > 0i64 { ev.bottom.amount.to_u32() } else { 0u32 })
+    wire.put_u64_le(mut dst, 48u64, ev.result.key.bits)
+    wire.put_u32_le(mut dst, 56u64, (ev.result.aux_val & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u32_le(mut dst, 60u64, if ev.result.amount > 0i64 { ev.result.amount.to_u32() } else { 0u32 })
+    wire.put_i32_le(mut dst, 64u64, ev.xp)
+    wire.put_u32_le(mut dst, 68u64, 0u32)
+    true
+}
+
+/// Decodes and validates a 72-byte little-endian `MGS1` v1 `GrindstoneEvalEvent`.
+@budget(max_heap_allocs: 0)
+pub fn decode_grindstone_eval_event(src: [u8]) -> Option<GrindstoneEvalEvent> {
+    if src.len() < wire.GRINDSTONE_EVAL_BYTES
+        || wire.get_u32_le(src, 0u64) != wire.GRINDSTONE_EVAL_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.GRINDSTONE_EVAL_VERSION
+        || wire.get_u16_le(src, 6u64) != 0u16
+        || wire.get_u32_le(src, 68u64) != 0u32
+    {
+        return .None
+    }
+    let xp: i32 = wire.get_i32_le(src, 64u64)
+    if xp < 0i32 { return .None }
+    let top: StackHandle = stack_handle_empty()
+    top.key.bits = wire.get_u64_le(src, 16u64)
+    top.aux_val = wire.get_u32_le(src, 24u64).to_u64()
+    top.amount = wire.get_u32_le(src, 28u64).to_i64()
+    let bottom: StackHandle = stack_handle_empty()
+    bottom.key.bits = wire.get_u64_le(src, 32u64)
+    bottom.aux_val = wire.get_u32_le(src, 40u64).to_u64()
+    bottom.amount = wire.get_u32_le(src, 44u64).to_i64()
+    let result: StackHandle = stack_handle_empty()
+    result.key.bits = wire.get_u64_le(src, 48u64)
+    result.aux_val = wire.get_u32_le(src, 56u64).to_u64()
+    result.amount = wire.get_u32_le(src, 60u64).to_i64()
+    .Some(GrindstoneEvalEvent {
+        player_id: wire.get_u32_le(src, 8u64)
+        dim: wire.get_i32_le(src, 12u64)
+        top: top
+        bottom: bottom
+        result: result
+        xp: xp
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_grindstone_eval` runs.
+@budget(max_heap_allocs: 0)
+pub fn grindstone_eval_event_context(ev: GrindstoneEvalEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_GRINDSTONE_EVAL.to_u16()
+    ctx.dim = ev.dim
+    ctx.player_id = ev.player_id
+    ctx.item_hash = ev.top.key.bits
+    ctx.block_hash = ev.bottom.key.bits
+    ctx
+}
+
+/// Simulated `WorldWrite.grindstone_set_result` record (all-empty stacks with `xp == 0` is a veto).
+@derive(Copy)
+pub struct SimGrindstoneResult {
+    /// Output stack (`stack_handle_empty()` when vetoed).
+    pub result: StackHandle
+    /// XP override (`-1` keeps vanilla's roll, `0..=1_000_000` sets exact XP, `0` when vetoed).
+    pub xp: i32
+    /// Remainder placed into top input slot `0` on take (`stack_handle_empty()` consumes it).
+    pub rem_top: StackHandle
+    /// Remainder placed into bottom input slot `1` on take (`stack_handle_empty()` consumes it).
+    pub rem_bottom: StackHandle
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gs_stack_is_empty(sh: StackHandle) -> bool {
+    let meta: u32 = (sh.aux_val & 0xFFFF_FFFFu64).to_u32()
+    sh.key.bits == 0u64 && meta == META_ID_EMPTY && sh.amount == 0i64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gs_stack_is_nonempty(sh: StackHandle) -> bool {
+    let meta: u32 = (sh.aux_val & 0xFFFF_FFFFu64).to_u32()
+    sh.key.bits != 0u64 && meta != META_ID_INVALID && sh.amount > 0i64 && sh.amount <= 99i64
+}
+
+/// Returns `true` when `(result, xp, rem_top, rem_bottom)` is the canonical explicit veto sentinel
+/// for `WorldWrite.grindstone_set_result` (all stacks empty and `xp == 0`).
+@budget(max_heap_allocs: 0)
+pub fn grindstone_result_is_veto(
+    result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle,
+) -> bool {
+    gs_stack_is_empty(result) && xp == 0i32 && gs_stack_is_empty(rem_top) && gs_stack_is_empty(rem_bottom)
+}
+
+/// Returns `true` when `(result, xp, rem_top, rem_bottom)` is valid for
+/// `WorldWrite.grindstone_set_result`.
+@budget(max_heap_allocs: 0)
+pub fn grindstone_result_args_valid(
+    result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle,
+) -> bool {
+    if grindstone_result_is_veto(result, xp, rem_top, rem_bottom) {
+        return true
+    }
+    if !gs_stack_is_nonempty(result) || xp < GRINDSTONE_XP_KEEP || xp > GRINDSTONE_XP_MAX {
+        return false
+    }
+    (gs_stack_is_empty(rem_top) || gs_stack_is_nonempty(rem_top))
+        && (gs_stack_is_empty(rem_bottom) || gs_stack_is_nonempty(rem_bottom))
+}
+
+/// Encodes a 52-byte little-endian `WorldWrite.grindstone_set_result` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_grindstone_set_result_req(
+    mut dst: [u8], result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle,
+) -> bool {
+    if dst.len() < GRINDSTONE_SET_RESULT_REQ_WIRE_BYTES
+        || !grindstone_result_args_valid(result, xp, rem_top, rem_bottom)
+    {
+        return false
+    }
+    wire.put_u64_le(mut dst, 0u64, result.key.bits)
+    wire.put_u32_le(mut dst, 8u64, (result.aux_val & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u32_le(mut dst, 12u64, result.amount.to_u32())
+    wire.put_i32_le(mut dst, 16u64, xp)
+    wire.put_u64_le(mut dst, 20u64, rem_top.key.bits)
+    wire.put_u32_le(mut dst, 28u64, (rem_top.aux_val & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u32_le(mut dst, 32u64, rem_top.amount.to_u32())
+    wire.put_u64_le(mut dst, 36u64, rem_bottom.key.bits)
+    wire.put_u32_le(mut dst, 44u64, (rem_bottom.aux_val & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u32_le(mut dst, 48u64, rem_bottom.amount.to_u32())
+    true
+}
+
+/// Decodes and validates an exact 52-byte `WorldWrite.grindstone_set_result` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_grindstone_set_result_req(src: [u8]) -> Option<SimGrindstoneResult> {
+    if src.len() != GRINDSTONE_SET_RESULT_REQ_WIRE_BYTES {
+        return .None
+    }
+    let result: StackHandle = stack_handle_empty()
+    result.key.bits = wire.get_u64_le(src, 0u64)
+    result.aux_val = wire.get_u32_le(src, 8u64).to_u64()
+    result.amount = wire.get_u32_le(src, 12u64).to_i64()
+    let xp: i32 = wire.get_i32_le(src, 16u64)
+    let rem_top: StackHandle = stack_handle_empty()
+    rem_top.key.bits = wire.get_u64_le(src, 20u64)
+    rem_top.aux_val = wire.get_u32_le(src, 28u64).to_u64()
+    rem_top.amount = wire.get_u32_le(src, 32u64).to_i64()
+    let rem_bottom: StackHandle = stack_handle_empty()
+    rem_bottom.key.bits = wire.get_u64_le(src, 36u64)
+    rem_bottom.aux_val = wire.get_u32_le(src, 44u64).to_u64()
+    rem_bottom.amount = wire.get_u32_le(src, 48u64).to_i64()
+    if !grindstone_result_args_valid(result, xp, rem_top, rem_bottom) {
+        return .None
+    }
+    .Some(SimGrindstoneResult { result, xp, rem_top, rem_bottom })
+}
+
+/// Returns `true` when a `SimGrindstoneResult` represents an explicit veto that clears output.
+@budget(max_heap_allocs: 0)
+pub fn sim_grindstone_result_is_veto(r: SimGrindstoneResult) -> bool {
+    grindstone_result_is_veto(r.result, r.xp, r.rem_top, r.rem_bottom)
+}
+
+/// Locked `SimHost` handler for `WorldWrite.grindstone_set_result`.
+///
+/// Matches live host precedence: an explicit veto stays sticky until `sim_clear_grindstone_result`
+/// and cannot be replaced by a later non-veto override.
+@budget(max_heap_allocs: 0)
+pub fn sim_grindstone_set_result_locked(
+    mut st: SimState, result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle,
+) -> bool {
+    if !grindstone_result_args_valid(result, xp, rem_top, rem_bottom) {
+        return false
+    }
+    if grindstone_result_is_veto(result, xp, rem_top, rem_bottom) {
+        st.entity_combat.last_grindstone_result = .Some(SimGrindstoneResult {
+            result: stack_handle_empty(),
+            xp: 0i32,
+            rem_top: stack_handle_empty(),
+            rem_bottom: stack_handle_empty(),
+        })
+        st.entity_combat.grindstone_result_seq = std.u32.wrapping_add(st.entity_combat.grindstone_result_seq, 1u32)
+        return true
+    }
+    let already_vetoed: bool = match st.entity_combat.last_grindstone_result {
+        .Some(prev) => sim_grindstone_result_is_veto(prev),
+        .None => false,
+    }
+    if !already_vetoed {
+        st.entity_combat.last_grindstone_result = .Some(SimGrindstoneResult { result, xp, rem_top, rem_bottom })
+        st.entity_combat.grindstone_result_seq = std.u32.wrapping_add(st.entity_combat.grindstone_result_seq, 1u32)
+    }
+    true
+}
+
+/// Installs a simulated `.GrindstoneEval` `EventContext` on `SimHost` and clears any prior
+/// `last_grindstone_result` and `event_cancelled` flag.
+pub fn sim_raise_grindstone_eval(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: GrindstoneEvalEvent,
+) {
+    let ctx: EventContext = grindstone_eval_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = ctx
+        st.event_cancelled = false
+        st.entity_combat.last_grindstone_result = .None
+    })
+}
+
+/// Returns the effective simulated `.GrindstoneEval` outcome in `SimHost`, honoring
+/// `Core.cancel_event()` (as an empty veto record) ahead of `last_grindstone_result`.
+/// Returns `.None` when the dispatch passed through to vanilla.
+pub fn sim_last_grindstone_result(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Option<SimGrindstoneResult> {
+    std.sync.Shared.with_mutex<SimState, Option<SimGrindstoneResult>>(s, |mut st: SimState| -> Option<SimGrindstoneResult> {
+        if st.event_cancelled {
+            return .Some(SimGrindstoneResult {
+                result: stack_handle_empty(),
+                xp: 0i32,
+                rem_top: stack_handle_empty(),
+                rem_bottom: stack_handle_empty(),
+            })
+        }
+        st.entity_combat.last_grindstone_result
+    })
+}
+
+/// Clears the simulated `.GrindstoneEval` result and resets `SimState.event_cancelled`
+/// between simulated dispatches.
+pub fn sim_clear_grindstone_result(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.entity_combat.last_grindstone_result = .None
+        st.event_cancelled = false
+    })
+}
+
 /// Sentinel for `WorldWrite.anvil_adjust` keeping the vanilla (or earlier-mod) value (`-1`).
 pub const ANVIL_ADJUST_KEEP: i32 = -1i32
 /// `limit` value for `WorldWrite.anvil_adjust` removing the "Too Expensive!" cap (`0` -> `Integer.MAX_VALUE`).

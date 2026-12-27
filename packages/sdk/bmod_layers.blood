@@ -12576,6 +12576,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_anvil_adjust_req(mut req, limit, rename_cost) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ANVIL_ADJUST, req)
     }
+    fn grindstone_set_result(result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !grindstone_result_args_valid(result, xp, rem_top, rem_bottom) {
+            return false
+        }
+        let req: [u8; 52] = [0u8; 52]
+        if !encode_grindstone_set_result_req(mut req, result, xp, rem_top, rem_bottom) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_GRINDSTONE_SET_RESULT, req)
+    }
     fn trade_set_price_diff(index: u32, diff: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 8] = [0u8; 8]

@@ -463,6 +463,8 @@ public final class Mc264Hooks {
     public static final String CLS_EXPERIENCE_ORB = "net/minecraft/world/entity/ExperienceOrb";
     public static final String CLS_SIMPLE_CONTAINER = "net/minecraft/world/SimpleContainer";
     public static final String CLS_ANVIL_MENU = "net/minecraft/world/inventory/AnvilMenu";
+    public static final String CLS_GRINDSTONE_MENU = "net/minecraft/world/inventory/GrindstoneMenu";
+    public static final String CLS_GRINDSTONE_RESULT_SLOT = "net/minecraft/world/inventory/GrindstoneMenu$4";
     public static final String CLS_LECTERN_BLOCK = "net/minecraft/world/level/block/LecternBlock";
     public static final String CLS_LECTERN_BLOCK_ENTITY = "net/minecraft/world/level/block/entity/LecternBlockEntity";
     public static final String CLS_POTION_CONTENTS = "net/minecraft/world/item/alchemy/PotionContents";
@@ -5791,6 +5793,8 @@ public final class Mc264Hooks {
         srv.add(CLS_BLOCK_DISPLAY);
         srv.add(CLS_PALETTED_CONTAINER);
         srv.add(CLS_ANVIL_MENU);
+        srv.add(CLS_GRINDSTONE_MENU);
+        srv.add(CLS_GRINDSTONE_RESULT_SLOT);
         srv.add(CLS_VILLAGE_SIEGE);
         SERVER_TARGETS = Set.copyOf(srv);
 
@@ -6100,6 +6104,12 @@ public final class Mc264Hooks {
         }
         if (CLS_ANVIL_MENU.equals(internalName)) {
             return patchAnvilMenu(classBytes, resolver);
+        }
+        if (CLS_GRINDSTONE_MENU.equals(internalName)) {
+            return patchGrindstoneMenu(classBytes, resolver);
+        }
+        if (CLS_GRINDSTONE_RESULT_SLOT.equals(internalName)) {
+            return patchGrindstoneResultSlot(classBytes, resolver);
         }
         if (CLS_VILLAGE_SIEGE.equals(internalName)) {
             return patchVillageSiege(classBytes, resolver);
@@ -7373,6 +7383,129 @@ public final class Mc264Hooks {
         }
         byte[] step2 = cf.transformClass(cf.parse(step1), setItemNameXform);
         return cf.transformClass(cf.parse(step2), mayPickupXform);
+    }
+
+    /**
+     * Hooks {@code GrindstoneMenu.createResult()V} right before {@code broadcastChanges()V} to
+     * dispatch {@code .GrindstoneEval}, and {@code GrindstoneMenu.removed(Player)V} at entry to
+     * clear any staged override for the closing menu (zero reflection).
+     */
+    static byte[] patchGrindstoneMenu(byte[] classBytes, ClassHierarchyResolver resolver) {
+        java.lang.classfile.ClassModel model = parseAndRequireFields(
+            classBytes, resolver,
+            "repairSlots", "Lnet/minecraft/world/Container;",
+            "resultSlots", "Lnet/minecraft/world/Container;"
+        );
+        requireMethod(model, "createResult", "()V");
+        requireMethod(model, "removed", "(Lnet/minecraft/world/entity/player/Player;)V");
+        if (methodCalls(classBytes, "createResult", "()V", PICKUP_ANVIL, "onGrindstoneCreateResult")) {
+            return null;
+        }
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        var cdSelf = java.lang.constant.ClassDesc.ofInternalName(CLS_GRINDSTONE_MENU);
+        var cdContainer = java.lang.constant.ClassDesc.ofInternalName("net/minecraft/world/Container");
+        var cdPickupAnvil = java.lang.constant.ClassDesc.ofInternalName(PICKUP_ANVIL);
+        var mtdCreate = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/world/inventory/GrindstoneMenu;"
+                + "Lnet/minecraft/world/Container;Lnet/minecraft/world/Container;)V");
+        var mtdRemoved = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/world/inventory/GrindstoneMenu;)V");
+        int[] hits = { 0 };
+        var createXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "createResult".equals(mm.methodName().stringValue())
+                && "()V".equals(mm.methodType().stringValue()),
+            (cb, ce) -> {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                    && CLS_GRINDSTONE_MENU.equals(inv.owner().asInternalName())
+                    && "broadcastChanges".equals(inv.name().stringValue())
+                    && "()V".equals(inv.typeSymbol().descriptorString())) {
+                    cb.aload(0)
+                        .aload(0).getfield(cdSelf, "repairSlots", cdContainer)
+                        .aload(0).getfield(cdSelf, "resultSlots", cdContainer)
+                        .invokestatic(cdPickupAnvil, "onGrindstoneCreateResult", mtdCreate);
+                    hits[0]++;
+                }
+                cb.with(ce);
+            }
+        );
+        var removedXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "removed".equals(mm.methodName().stringValue())
+                && "(Lnet/minecraft/world/entity/player/Player;)V".equals(mm.methodType().stringValue()),
+            new java.lang.classfile.CodeTransform() {
+                @Override
+                public void atStart(java.lang.classfile.CodeBuilder cb) {
+                    cb.aload(0).invokestatic(cdPickupAnvil, "onGrindstoneRemoved", mtdRemoved);
+                }
+                @Override
+                public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    cb.with(ce);
+                }
+            }
+        );
+        byte[] step1 = cf.transformClass(model, createXform);
+        if (hits[0] != 1) {
+            throw new IllegalStateException(
+                "GrindstoneMenu.createResult broadcastChanges hook mismatch: hits=" + hits[0]);
+        }
+        return cf.transformClass(cf.parse(step1), removedXform);
+    }
+
+    /**
+     * Hooks {@code GrindstoneMenu$4.onTake(Player, ItemStack)V} at entry so an active
+     * {@code .GrindstoneEval} override applies its XP award and input-slot remainders instead of
+     * vanilla's default XP and slot clearing (zero reflection).
+     */
+    static byte[] patchGrindstoneResultSlot(byte[] classBytes, ClassHierarchyResolver resolver) {
+        java.lang.classfile.ClassModel model = parseAndRequireFields(
+            classBytes, resolver,
+            "this$0", "Lnet/minecraft/world/inventory/GrindstoneMenu;",
+            "val$access", "Lnet/minecraft/world/inventory/ContainerLevelAccess;"
+        );
+        String desc = "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V";
+        requireMethod(model, "onTake", desc);
+        if (methodCalls(classBytes, "onTake", desc, PICKUP_ANVIL, "onGrindstoneTake")) {
+            return null;
+        }
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        var cdSelf = java.lang.constant.ClassDesc.ofInternalName(CLS_GRINDSTONE_RESULT_SLOT);
+        var cdMenu = java.lang.constant.ClassDesc.ofInternalName(CLS_GRINDSTONE_MENU);
+        var cdAccess = java.lang.constant.ClassDesc.ofInternalName("net/minecraft/world/inventory/ContainerLevelAccess");
+        var cdContainer = java.lang.constant.ClassDesc.ofInternalName("net/minecraft/world/Container");
+        var cdPickupAnvil = java.lang.constant.ClassDesc.ofInternalName(PICKUP_ANVIL);
+        var mtdOnTake = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/world/inventory/GrindstoneMenu;"
+                + "Lnet/minecraft/world/inventory/ContainerLevelAccess;"
+                + "Lnet/minecraft/world/Container;"
+                + "Lnet/minecraft/world/entity/player/Player;"
+                + "Lnet/minecraft/world/item/ItemStack;)Z");
+        var onTakeXform = java.lang.classfile.ClassTransform.transformingMethodBodies(
+            mm -> "onTake".equals(mm.methodName().stringValue())
+                && desc.equals(mm.methodType().stringValue()),
+            new java.lang.classfile.CodeTransform() {
+                @Override
+                public void atStart(java.lang.classfile.CodeBuilder cb) {
+                    java.lang.classfile.Label proceed = cb.newLabel();
+                    cb.aload(0).getfield(cdSelf, "this$0", cdMenu)
+                        .aload(0).getfield(cdSelf, "val$access", cdAccess)
+                        .aload(0).getfield(cdSelf, "this$0", cdMenu).getfield(cdMenu, "repairSlots", cdContainer)
+                        .aload(1)
+                        .aload(2)
+                        .invokestatic(cdPickupAnvil, "onGrindstoneTake", mtdOnTake)
+                        .ifeq(proceed)
+                        .return_()
+                        .labelBinding(proceed);
+                }
+                @Override
+                public void accept(java.lang.classfile.CodeBuilder cb, java.lang.classfile.CodeElement ce) {
+                    cb.with(ce);
+                }
+            }
+        );
+        return cf.transformClass(model, onTakeXform);
     }
 
     /**

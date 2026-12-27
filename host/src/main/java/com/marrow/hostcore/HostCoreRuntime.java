@@ -831,6 +831,14 @@ public final class HostCoreRuntime {
     public static final int HIT_BLOCKED_MAGIC = 0x314B_484D;
     /** Wire format version for {@code MHK1} {@code .HitBlocked} mailbox payloads. */
     public static final int HIT_BLOCKED_VERSION = 1;
+    /** 1-based extended hook ID for server-side cancellable {@code .GrindstoneEval} ({@code on_grindstone_eval}). */
+    public static final int EXT_HOOK_ID_GRINDSTONE_EVAL = 36;
+    /** Little-endian {@code "MGS1"} magic for {@code .GrindstoneEval} mailbox payloads (72 B). */
+    public static final int GRINDSTONE_EVAL_MAGIC = 0x3153_474D;
+    /** Wire format version for {@code MGS1} {@code .GrindstoneEval} mailbox payloads. */
+    public static final int GRINDSTONE_EVAL_VERSION = 1;
+    /** Fixed byte size of one {@code MGS1} {@code .GrindstoneEval} mailbox payload. */
+    public static final int GRINDSTONE_EVAL_BYTES = 72;
     /** Fixed byte size of one {@code MHK1} {@code .HitBlocked} mailbox payload ({@code 56} bytes). */
     public static final int HIT_BLOCKED_BYTES = 56;
     /** {@code MHK1} flag bit 0: blocking item absorbed the full incoming hit ({@code blocked >= original}). */
@@ -944,6 +952,25 @@ public final class HostCoreRuntime {
     public record AnvilEvalOutcome(AnvilEvalResult result, AnvilAdjust adjust) {}
     private static final ThreadLocal<AnvilEvalResult[]> ACTIVE_ANVIL_RESULT = new ThreadLocal<>();
     private static final ThreadLocal<AnvilAdjust[]> ACTIVE_ANVIL_ADJUST = new ThreadLocal<>();
+    /** Custom output, XP override, and input-slot remainders recorded during {@link #dispatchGrindstoneEval}. */
+    public record GrindstoneEvalResult(
+        long itemHash, int metaId, int count, int xp,
+        long remTopHash, int remTopMeta, int remTopCount,
+        long remBottomHash, int remBottomMeta, int remBottomCount
+    ) {
+        /** Canonical veto sentinel that leaves the grindstone output slot empty. */
+        public static final GrindstoneEvalResult VETO =
+            new GrindstoneEvalResult(0L, 0, 0, 0, 0L, 0, 0, 0L, 0, 0);
+
+        /** Returns {@code true} when this result explicitly vetoes and clears the grindstone output. */
+        public boolean isVeto() {
+            return itemHash == 0L && metaId == 0 && count == 0 && xp == 0
+                && remTopHash == 0L && remTopMeta == 0 && remTopCount == 0
+                && remBottomHash == 0L && remBottomMeta == 0 && remBottomCount == 0;
+        }
+    }
+    /** Slot {@code [0]} is the last committed override; slot {@code [1]} is the current (possibly uncommitted) override. */
+    private static final ThreadLocal<GrindstoneEvalResult[]> ACTIVE_GRINDSTONE_RESULT = new ThreadLocal<>();
     /** 1-based extended hook ID for server-side {@code .ExplosionDetonate} ({@code on_explosion_detonate}). */
     public static final int EXT_HOOK_ID_EXPLOSION_DETONATE = 16;
     /** Little-endian {@code "MEX1"} magic for {@code .ExplosionDetonate} mailbox payloads (56 B). */
@@ -8350,7 +8377,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_BLOCK_RANDOM_TICK
             || id == EXT_HOOK_ID_ANIMAL_BREED
             || id == EXT_HOOK_ID_CHAT_MESSAGE
-            || id == EXT_HOOK_ID_HIT_BLOCKED;
+            || id == EXT_HOOK_ID_HIT_BLOCKED
+            || id == EXT_HOOK_ID_GRINDSTONE_EVAL;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11880,6 +11908,106 @@ public final class HostCoreRuntime {
         if (box[0] == null || !box[0].isVeto()) {
             box[0] = res;
         }
+        return true;
+    }
+
+    /**
+     * Dispatches the server-side cancellable {@code .GrindstoneEval} extended hook
+     * ({@link #EXT_HOOK_ID_GRINDSTONE_EVAL}, {@code MGS1}, 72 B). Returns {@code null} to keep
+     * vanilla's computed result, {@link GrindstoneEvalResult#VETO} to clear the result slot, or a
+     * custom replacement with optional XP override and input-slot remainders.
+     */
+    public GrindstoneEvalResult dispatchGrindstoneEval(
+        int playerId, long playerActorId, int dim,
+        long topHash, int topMeta, int topCount,
+        long bottomHash, int bottomMeta, int bottomCount,
+        long resultHash, int resultMeta, int resultCount,
+        int vanillaMinXp
+    ) {
+        boolean topEmpty = topHash == 0L || topCount <= 0;
+        boolean bottomEmpty = bottomHash == 0L || bottomCount <= 0;
+        if ((topEmpty && bottomEmpty) || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_GRINDSTONE_EVAL)) {
+            return null;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_GRINDSTONE_EVAL", EXT_HOOK_ACTIVE_BIT)) {
+            return null;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        GrindstoneEvalResult[] box = new GrindstoneEvalResult[2];
+        GrindstoneEvalResult[] prevBox = ACTIVE_GRINDSTONE_RESULT.get();
+        int out;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_GRINDSTONE_EVAL)) {
+                return null;
+            }
+            long[] saved = new long[9];
+            for (int i = 0; i < 9; i++) saved[i] = frame.getLong(base + (long) i * 8L);
+            ACTIVE_GRINDSTONE_RESULT.set(box);
+            try {
+                for (int i = 0; i < 9; i++) frame.putLong(base + (long) i * 8L, 0L);
+                frame.putInt(base, GRINDSTONE_EVAL_MAGIC);
+                frame.putShort(base + 4L, (short) GRINDSTONE_EVAL_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, dim);
+                frame.putLong(base + 16L, topEmpty ? 0L : topHash);
+                frame.putInt(base + 24L, topEmpty ? 0 : topMeta);
+                frame.putInt(base + 28L, topEmpty ? 0 : topCount);
+                frame.putLong(base + 32L, bottomEmpty ? 0L : bottomHash);
+                frame.putInt(base + 40L, bottomEmpty ? 0 : bottomMeta);
+                frame.putInt(base + 44L, bottomEmpty ? 0 : bottomCount);
+                boolean resEmpty = resultHash == 0L || resultCount <= 0;
+                frame.putLong(base + 48L, resEmpty ? 0L : resultHash);
+                frame.putInt(base + 56L, resEmpty ? 0 : resultMeta);
+                frame.putInt(base + 60L, resEmpty ? 0 : resultCount);
+                frame.putInt(base + 64L, Math.max(0, vanillaMinXp));
+                frame.putInt(base + 68L, 0);
+                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_GRINDSTONE_EVAL));
+            } finally {
+                if (prevBox != null) ACTIVE_GRINDSTONE_RESULT.set(prevBox);
+                else ACTIVE_GRINDSTONE_RESULT.remove();
+                for (int i = 0; i < 9; i++) frame.putLong(base + (long) i * 8L, saved[i]);
+            }
+        }
+        drainServerCommandsForActor(playerActorId);
+        if (out < 0) {
+            return null;
+        }
+        if ((out & HostAbi.OUT_CANCEL_EVENT) != 0) {
+            return GrindstoneEvalResult.VETO;
+        }
+        return box[1];
+    }
+
+    /** Records a {@code WorldWrite.grindstone_set_result} override for the active {@code .GrindstoneEval} dispatch. */
+    public static boolean setActiveGrindstoneResult(GrindstoneEvalResult res) {
+        GrindstoneEvalResult[] box = ACTIVE_GRINDSTONE_RESULT.get();
+        if (box == null || res == null) return false;
+        if (res.isVeto()) {
+            box[1] = GrindstoneEvalResult.VETO;
+            return true;
+        }
+        if (box[1] == null || !box[1].isVeto()) {
+            box[1] = res;
+        }
+        return true;
+    }
+
+    /** Commits the current mod slot's staged {@code .GrindstoneEval} override. */
+    public static boolean commitActiveGrindstoneResult() {
+        GrindstoneEvalResult[] box = ACTIVE_GRINDSTONE_RESULT.get();
+        if (box == null) return false;
+        box[0] = box[1];
+        return true;
+    }
+
+    /** Rolls back a trapped mod slot's staged {@code .GrindstoneEval} override to the last committed one. */
+    public static boolean rollbackActiveGrindstoneResult() {
+        GrindstoneEvalResult[] box = ACTIVE_GRINDSTONE_RESULT.get();
+        if (box == null) return false;
+        box[1] = box[0];
         return true;
     }
 

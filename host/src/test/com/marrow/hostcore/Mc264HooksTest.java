@@ -10060,7 +10060,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 181, "expected 181 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 183, "expected 183 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, true), "server targets Animal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, false, false, false), "base client targets Animal");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ANIMAL, true).size() == 2, "Animal has exactly 2 hooks");
@@ -10112,13 +10112,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 304,
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 306,
             "expected 304 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 305,
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 307,
             "expected 305 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 306, "expected 306 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 308, "expected 308 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -10492,6 +10492,10 @@ public final class Mc264HooksTest {
             "EntityCallbacks hooks onTrackingEnd for XP_ORB_BRIDGE");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANVIL_MENU, true), "server targets AnvilMenu");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANVIL_MENU, false, false, false), "base client targets AnvilMenu");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_GRINDSTONE_MENU, true), "server targets GrindstoneMenu");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_GRINDSTONE_MENU, false, false, false), "base client targets GrindstoneMenu");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_GRINDSTONE_RESULT_SLOT, true), "server targets GrindstoneMenu$4");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_GRINDSTONE_RESULT_SLOT, false, false, false), "base client targets GrindstoneMenu$4");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SIMPLE_CONTAINER, true), "server targets SimpleContainer");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PLAYER, true).stream().anyMatch(h ->
             h.methodName().equals("canEat") && h.targetOwner().equals(Mc264Hooks.PLAYER_OPS)),
@@ -11981,6 +11985,22 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 AnvilMenu.setItemName calls Mc264ItemDisplay.validateAnvilName");
                         check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
                             "AnvilMenu patch is idempotent");
+                    } else if (Mc264Hooks.CLS_GRINDSTONE_MENU.equals(internal)) {
+                        check(methodInvokes(patched, "createResult", "()V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneCreateResult"),
+                            "patched 26.4.1 GrindstoneMenu.createResult calls Mc264PickupAnvil.onGrindstoneCreateResult");
+                        check(methodInvokes(patched, "removed", "(Lnet/minecraft/world/entity/player/Player;)V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneRemoved"),
+                            "patched 26.4.1 GrindstoneMenu.removed calls Mc264PickupAnvil.onGrindstoneRemoved");
+                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                            "GrindstoneMenu patch is idempotent");
+                    } else if (Mc264Hooks.CLS_GRINDSTONE_RESULT_SLOT.equals(internal)) {
+                        check(methodInvokes(patched, "onTake",
+                                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V")
+                                .contains(Mc264Hooks.PICKUP_ANVIL + ".onGrindstoneTake"),
+                            "patched 26.4.1 GrindstoneMenu$4.onTake calls Mc264PickupAnvil.onGrindstoneTake");
+                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                            "GrindstoneMenu$4 patch is idempotent");
                     } else if (Mc264Hooks.CLS_SERVER_GAME_NET.equals(internal)) {
                         ClassModel sgpModel = ClassFile.of().parse(patched);
                         check(sgpModel.interfaces().stream()

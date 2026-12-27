@@ -8048,6 +8048,25 @@ pub shareable service WorldWrite {
     /// as a signed 16-bit `short`, so displayed costs above `32767` wrap on the wire while the
     /// server enforces the full `i32` cost.
     fn anvil_adjust(limit: i32, rename_cost: i32) -> bool
+    /// Replaces the output stack, optional XP award, and input-slot remainders for the active
+    /// server-side `.GrindstoneEval` (`on_grindstone_eval`) dispatch.
+    ///
+    /// - `result`: non-empty replacement stack (`1..=99`, valid `meta_id`), or pass
+    ///   `(stack_handle_empty(), 0, stack_handle_empty(), stack_handle_empty())` (or call
+    ///   `Core.cancel_event()`) to veto and leave the result slot empty. A veto is sticky and
+    ///   beats any non-empty override in the same dispatch.
+    /// - `xp`: `-1` (`GRINDSTONE_XP_KEEP`) keeps vanilla's XP roll on take; `0..=1_000_000`
+    ///   (`GRINDSTONE_XP_MAX`) overrides the exact XP awarded (`0` spawns no XP orb).
+    /// - `rem_top`, `rem_bottom`: stacks left in input slots `0` and `1` when the player takes the
+    ///   result (`stack_handle_empty()` consumes the slot as vanilla does; non-empty counts must be
+    ///   `1..=99`).
+    ///
+    /// Note: vanilla `26.4.1` `GrindstoneMenu` input slots `0` and `1` only accept damageable or
+    /// enchanted items (`isDamageableItem() || hasAnyEnchantments()`), so plain unenchanted items
+    /// such as `minecraft:book` cannot be placed into either slot. Returns `false` outside
+    /// `.GrindstoneEval`, on invalid arguments, or when timeline simulation is non-live; denied
+    /// with `SVC_ERR_DENIED` on client hooks and remote sessions.
+    fn grindstone_set_result(result: StackHandle, xp: i32, rem_top: StackHandle, rem_bottom: StackHandle) -> bool
     /// Sets `MerchantOffer.specialPriceDiff` for offer `index` during the active `.TradePrices`
     /// (`on_trade_prices`) dispatch, clamped via `clamp_trade_price_diff` so the modified cost
     /// stays within `1..=max_stack_size` without 32-bit overflow.

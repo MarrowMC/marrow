@@ -719,7 +719,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, cross_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 899u32
+        assert total_ops == 900u32
 
         // Contiguous Core opcodes through OP_CORE_UTC_OFFSET_MINUTES (0x002C) and bounds check at 0x002D.
         let core_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_CORE)
@@ -1377,7 +1377,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_BOSS_BAR_REMOVE) == ww_bit
         assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_OPEN_VANILLA_MENU_AT) == ww_bit
         assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_VILLAGER_RELEASE_POIS) == ww_bit
-        assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, 0x08E1u32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_GRINDSTONE_SET_RESULT) == ww_bit
+        assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, 0x08E2u32) == 0u64
 
         // Contiguous Save opcodes through OP_SAVE_CFG_FLUSH (0x0906) and bounds check at 0x0907.
         let save_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_SAVE)

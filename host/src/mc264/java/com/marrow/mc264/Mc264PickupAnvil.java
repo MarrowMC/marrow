@@ -31,13 +31,24 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import it.unimi.dsi.fastutil.objects.Object2IntMap;
+import java.util.WeakHashMap;
+import net.minecraft.core.Holder;
+import net.minecraft.tags.EnchantmentTags;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ContainerLevelAccess;
 import net.minecraft.world.inventory.DataSlot;
+import net.minecraft.world.inventory.GrindstoneMenu;
 import net.minecraft.world.inventory.ResultContainer;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.alchemy.Potion;
 import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * Dedicated-server-safe Minecraft {@code 26.4.1} hooks and sync-op handlers for
@@ -536,6 +547,324 @@ public final class Mc264PickupAnvil {
             isVeto
                 ? HostCoreRuntime.AnvilEvalResult.VETO
                 : new HostCoreRuntime.AnvilEvalResult(ih, meta, count, xpCost, matCost));
+        out[0] = ok ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /** Staged server-side {@code .GrindstoneEval} override consumed once in {@link #onGrindstoneTake}. */
+    record GrindstoneOverride(int xp, ItemStack remTop, ItemStack remBottom) {}
+
+    private static final WeakHashMap<GrindstoneMenu, GrindstoneOverride> GRINDSTONE_OVERRIDES = new WeakHashMap<>();
+    private static volatile boolean hasGrindstoneOverrides;
+    private static final ThreadLocal<GrindstoneMenu> SUPPRESS_GRINDSTONE_EVAL = new ThreadLocal<>();
+
+    /** Clears all staged server-side {@code .GrindstoneEval} overrides (world load, server stop, pack swap, uninstall). */
+    public static void reset() {
+        if (!hasGrindstoneOverrides) {
+            return;
+        }
+        synchronized (GRINDSTONE_OVERRIDES) {
+            GRINDSTONE_OVERRIDES.clear();
+            hasGrindstoneOverrides = false;
+        }
+    }
+
+    private static void putGrindstoneOverride(GrindstoneMenu menu, GrindstoneOverride ov) {
+        if (menu == null || ov == null) return;
+        synchronized (GRINDSTONE_OVERRIDES) {
+            GRINDSTONE_OVERRIDES.put(menu, ov);
+            hasGrindstoneOverrides = true;
+        }
+    }
+
+    private static GrindstoneOverride removeGrindstoneOverride(GrindstoneMenu menu) {
+        if (!hasGrindstoneOverrides || menu == null) return null;
+        synchronized (GRINDSTONE_OVERRIDES) {
+            GrindstoneOverride prev = GRINDSTONE_OVERRIDES.remove(menu);
+            if (GRINDSTONE_OVERRIDES.isEmpty()) {
+                hasGrindstoneOverrides = false;
+            }
+            return prev;
+        }
+    }
+
+    static boolean hasGrindstoneOverrideForTest(GrindstoneMenu menu) {
+        if (!hasGrindstoneOverrides || menu == null) return false;
+        synchronized (GRINDSTONE_OVERRIDES) {
+            return GRINDSTONE_OVERRIDES.containsKey(menu);
+        }
+    }
+
+    static void putGrindstoneOverrideForTest(GrindstoneMenu menu, GrindstoneOverride ov) {
+        putGrindstoneOverride(menu, ov);
+    }
+
+    /** {@code HEAD} hook on {@code GrindstoneMenu.removed(Player)} clearing any staged override. */
+    public static void onGrindstoneRemoved(GrindstoneMenu menu) {
+        removeGrindstoneOverride(menu);
+    }
+
+    private static ServerPlayer resolveGrindstoneServerPlayer(GrindstoneMenu menu) {
+        if (menu == null || menu.slots.size() <= 3) return null;
+        Container c = menu.slots.get(3).container;
+        if (c instanceof Inventory inv && inv.player instanceof ServerPlayer sp) {
+            return sp;
+        }
+        return null;
+    }
+
+    private static int vanillaGrindstoneXpFromItem(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return 0;
+        int sum = 0;
+        ItemEnchantments enchants = EnchantmentHelper.getEnchantmentsForCrafting(stack);
+        for (Object2IntMap.Entry<Holder<Enchantment>> e : enchants.entrySet()) {
+            Holder<Enchantment> holder = e.getKey();
+            if (!holder.is(EnchantmentTags.CURSE)) {
+                sum += holder.value().getMinCost(e.getIntValue());
+            }
+        }
+        return sum;
+    }
+
+    /**
+     * Returns vanilla's deterministic minimum grindstone XP ({@code ceil(sum / 2.0)}, or {@code 0}
+     * when no non-curse enchantments are present). On take, vanilla awards
+     * {@code min + random.nextInt(min)} when {@code min > 0}.
+     */
+    static int computeVanillaGrindstoneXpMin(ItemStack top, ItemStack bottom) {
+        int sum = vanillaGrindstoneXpFromItem(top) + vanillaGrindstoneXpFromItem(bottom);
+        return sum > 0 ? (int) Math.ceil(sum / 2.0d) : 0;
+    }
+
+    /**
+     * Dispatches {@code .GrindstoneEval} at the end of {@code GrindstoneMenu.createResult()}
+     * (right before {@code broadcastChanges()}) on the server whenever at least one input slot is
+     * non-empty.
+     */
+    public static void onGrindstoneCreateResult(
+        GrindstoneMenu menu, Container repairSlots, Container resultSlots
+    ) {
+        if (menu == null || repairSlots == null || resultSlots == null) {
+            return;
+        }
+        removeGrindstoneOverride(menu);
+        if (SUPPRESS_GRINDSTONE_EVAL.get() == menu) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) return;
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_GRINDSTONE_EVAL)
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
+            return;
+        }
+        ServerPlayer sp = resolveGrindstoneServerPlayer(menu);
+        if (sp == null) return;
+        ItemStack top = repairSlots.getContainerSize() > 0 ? repairSlots.getItem(0) : ItemStack.EMPTY;
+        ItemStack bottom = repairSlots.getContainerSize() > 1 ? repairSlots.getItem(1) : ItemStack.EMPTY;
+        boolean topEmpty = top == null || top.isEmpty();
+        boolean bottomEmpty = bottom == null || bottom.isEmpty();
+        if (topEmpty && bottomEmpty) {
+            return;
+        }
+        long th = 0L; int tm = 0; int tc = 0;
+        if (!topEmpty) {
+            th = Mc264PortBeOps.itemHashOf(top.getItem());
+            tm = top.getComponentsPatch().isEmpty()
+                ? ComponentInternBridge.META_ID_EMPTY
+                : ad.internItemStackMeta(top);
+            if (th == 0L || tm == ComponentInternBridge.META_ID_INVALID) return;
+            tc = top.getCount();
+        }
+        long bh = 0L; int bm = 0; int bc = 0;
+        if (!bottomEmpty) {
+            bh = Mc264PortBeOps.itemHashOf(bottom.getItem());
+            bm = bottom.getComponentsPatch().isEmpty()
+                ? ComponentInternBridge.META_ID_EMPTY
+                : ad.internItemStackMeta(bottom);
+            if (bh == 0L || bm == ComponentInternBridge.META_ID_INVALID) return;
+            bc = bottom.getCount();
+        }
+        ItemStack vanillaRes = resultSlots.getContainerSize() > 0 ? resultSlots.getItem(0) : ItemStack.EMPTY;
+        long rh = 0L; int rm = 0; int rc = 0;
+        if (vanillaRes != null && !vanillaRes.isEmpty()) {
+            rh = Mc264PortBeOps.itemHashOf(vanillaRes.getItem());
+            rm = vanillaRes.getComponentsPatch().isEmpty()
+                ? ComponentInternBridge.META_ID_EMPTY
+                : ad.internItemStackMeta(vanillaRes);
+            if (rh == 0L || rm == ComponentInternBridge.META_ID_INVALID) return;
+            rc = vanillaRes.getCount();
+        }
+        int minXp = computeVanillaGrindstoneXpMin(top, bottom);
+        HostCoreRuntime.GrindstoneEvalResult res = rt.dispatchGrindstoneEval(
+            sp.getId(), Mc264Adapter.liveEntityId(sp.getId()),
+            Mc264Adapter.dimensionId(sp.level()),
+            th, tm, tc,
+            bh, bm, bc,
+            rh, rm, rc,
+            minXp
+        );
+        if (res != null) {
+            applyGrindstoneEvalResult(ad, menu, res, resultSlots);
+        }
+    }
+
+    /**
+     * Applies a {@link HostCoreRuntime.GrindstoneEvalResult} to {@code resultSlots} and stages any
+     * non-veto override for {@code menu}. Builds all non-empty stacks before mutating
+     * {@code resultSlots} so unresolvable metadata fails closed without losing remainders.
+     */
+    static boolean applyGrindstoneEvalResult(
+        Mc264Adapter ad, GrindstoneMenu menu, HostCoreRuntime.GrindstoneEvalResult res, Container resultSlots
+    ) {
+        removeGrindstoneOverride(menu);
+        if (res == null || resultSlots == null) {
+            return false;
+        }
+        if (res.isVeto()) {
+            resultSlots.setItem(0, ItemStack.EMPTY);
+            return true;
+        }
+        if (ad == null || res.itemHash() == 0L || res.count() <= 0 || res.count() > 99
+            || res.xp() < CombatEntityCodec.GRINDSTONE_XP_KEEP || res.xp() > CombatEntityCodec.GRINDSTONE_XP_MAX) {
+            return false;
+        }
+        ItemStack built = MarrowCustomRecipe.buildCraftStack(
+            ad, new HostCallCodec.CraftStack(res.itemHash(), res.count(), res.metaId()), "GRINDSTONE_EVAL_OUT_META");
+        if (built == null || built.isEmpty()) {
+            return false;
+        }
+        ItemStack remTop = ItemStack.EMPTY;
+        if (res.remTopHash() != 0L || res.remTopCount() != 0 || res.remTopMeta() != 0) {
+            if (res.remTopHash() == 0L || res.remTopCount() <= 0 || res.remTopCount() > 99) return false;
+            remTop = MarrowCustomRecipe.buildCraftStack(
+                ad, new HostCallCodec.CraftStack(res.remTopHash(), res.remTopCount(), res.remTopMeta()),
+                "GRINDSTONE_EVAL_REM_TOP_META");
+            if (remTop == null || remTop.isEmpty()) return false;
+        }
+        ItemStack remBottom = ItemStack.EMPTY;
+        if (res.remBottomHash() != 0L || res.remBottomCount() != 0 || res.remBottomMeta() != 0) {
+            if (res.remBottomHash() == 0L || res.remBottomCount() <= 0 || res.remBottomCount() > 99) return false;
+            remBottom = MarrowCustomRecipe.buildCraftStack(
+                ad, new HostCallCodec.CraftStack(res.remBottomHash(), res.remBottomCount(), res.remBottomMeta()),
+                "GRINDSTONE_EVAL_REM_BOTTOM_META");
+            if (remBottom == null || remBottom.isEmpty()) return false;
+        }
+        resultSlots.setItem(0, built);
+        if (menu != null) {
+            putGrindstoneOverride(menu, new GrindstoneOverride(res.xp(), remTop, remBottom));
+        }
+        return true;
+    }
+
+    /**
+     * {@code HEAD} hook on {@code GrindstoneMenu$4.onTake(Player, ItemStack)}. Returns {@code true}
+     * when a staged {@code .GrindstoneEval} override handled XP, level event {@code 1042}, and
+     * input-slot remainders (replacing vanilla's {@code onTake}).
+     */
+    public static boolean onGrindstoneTake(
+        GrindstoneMenu menu, ContainerLevelAccess access, Container repairSlots, Player player, ItemStack taken
+    ) {
+        if (!hasGrindstoneOverrides || !(player instanceof ServerPlayer) || menu == null || repairSlots == null) {
+            return false;
+        }
+        GrindstoneOverride ov = removeGrindstoneOverride(menu);
+        if (ov == null) {
+            return false;
+        }
+        applyGrindstoneTake(menu, access, repairSlots, ov);
+        return true;
+    }
+
+    static void applyGrindstoneTake(
+        GrindstoneMenu menu, ContainerLevelAccess access, Container repairSlots, GrindstoneOverride ov
+    ) {
+        final int vanillaMin = ov.xp() == CombatEntityCodec.GRINDSTONE_XP_KEEP
+            ? computeVanillaGrindstoneXpMin(
+                repairSlots.getContainerSize() > 0 ? repairSlots.getItem(0) : ItemStack.EMPTY,
+                repairSlots.getContainerSize() > 1 ? repairSlots.getItem(1) : ItemStack.EMPTY)
+            : 0;
+        if (access != null) {
+            access.execute((level, pos) -> {
+                if (level instanceof ServerLevel sl) {
+                    int xp = ov.xp() >= 0
+                        ? ov.xp()
+                        : (vanillaMin > 0 ? vanillaMin + sl.getRandom().nextInt(vanillaMin) : 0);
+                    if (xp > 0) {
+                        ExperienceOrb.award(sl, Vec3.atCenterOf(pos), xp);
+                    }
+                }
+                level.levelEvent(1042, pos, 0);
+            });
+        }
+        ItemStack rt = ov.remTop() == null || ov.remTop().isEmpty() ? ItemStack.EMPTY : ov.remTop().copy();
+        ItemStack rb = ov.remBottom() == null || ov.remBottom().isEmpty() ? ItemStack.EMPTY : ov.remBottom().copy();
+        // Suppress the intermediate createResult() triggered by setItem(0, rt) while slot 1 still
+        // holds the previous input; setItem(1, rb) then triggers a single clean re-evaluation.
+        GrindstoneMenu prevSuppressed = SUPPRESS_GRINDSTONE_EVAL.get();
+        SUPPRESS_GRINDSTONE_EVAL.set(menu);
+        try {
+            repairSlots.setItem(0, rt);
+        } finally {
+            if (prevSuppressed != null) SUPPRESS_GRINDSTONE_EVAL.set(prevSuppressed);
+            else SUPPRESS_GRINDSTONE_EVAL.remove();
+        }
+        repairSlots.setItem(1, rb);
+    }
+
+    private static boolean isValidGrindstoneStack(long hash, int meta, int count, boolean allowEmpty) {
+        if (hash == 0L && meta == ComponentInternBridge.META_ID_EMPTY && count == 0) {
+            return allowEmpty;
+        }
+        return hash != 0L && meta != ComponentInternBridge.META_ID_INVALID && count > 0 && count <= 99;
+    }
+
+    /** Handles {@link CombatEntityCodec#SYNC_OP_GRINDSTONE_SET_RESULT} (52 B set or 1 B commit/rollback -> 1 B bool). */
+    static int syncGrindstoneSetResult(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        if (inLen == 1) {
+            if (in.length < 1) return -1;
+            byte cmd = in[0];
+            if (cmd == CombatEntityCodec.GRINDSTONE_SET_COMMIT) {
+                out[0] = HostCoreRuntime.commitActiveGrindstoneResult() ? (byte) 1 : (byte) 0;
+                return 1;
+            }
+            if (cmd == CombatEntityCodec.GRINDSTONE_SET_ROLLBACK) {
+                out[0] = HostCoreRuntime.rollbackActiveGrindstoneResult() ? (byte) 1 : (byte) 0;
+                return 1;
+            }
+            return -1;
+        }
+        if (inLen != CombatEntityCodec.GRINDSTONE_SET_RESULT_REQ_BYTES
+            || in.length < CombatEntityCodec.GRINDSTONE_SET_RESULT_REQ_BYTES) {
+            return -1;
+        }
+        long rh = le64(in, 0);
+        int rm = le32(in, 8);
+        int rc = le32(in, 12);
+        int xp = le32(in, 16);
+        long th = le64(in, 20);
+        int tm = le32(in, 28);
+        int tc = le32(in, 32);
+        long bh = le64(in, 36);
+        int bm = le32(in, 44);
+        int bc = le32(in, 48);
+        boolean isVeto = rh == 0L && rm == ComponentInternBridge.META_ID_EMPTY && rc == 0 && xp == 0
+            && th == 0L && tm == ComponentInternBridge.META_ID_EMPTY && tc == 0
+            && bh == 0L && bm == ComponentInternBridge.META_ID_EMPTY && bc == 0;
+        if (!isVeto && (!isValidGrindstoneStack(rh, rm, rc, false)
+            || xp < CombatEntityCodec.GRINDSTONE_XP_KEEP || xp > CombatEntityCodec.GRINDSTONE_XP_MAX
+            || !isValidGrindstoneStack(th, tm, tc, true)
+            || !isValidGrindstoneStack(bh, bm, bc, true))) {
+            out[0] = 0;
+            return 1;
+        }
+        boolean ok = HostCoreRuntime.setActiveGrindstoneResult(
+            isVeto
+                ? HostCoreRuntime.GrindstoneEvalResult.VETO
+                : new HostCoreRuntime.GrindstoneEvalResult(rh, rm, rc, xp, th, tm, tc, bh, bm, bc));
         out[0] = ok ? (byte) 1 : (byte) 0;
         return 1;
     }

@@ -196,12 +196,69 @@ public final class Mc264PillarMPr4Test {
         // 13. Issue #1382: SYNC_OP_ANVIL_ADJUST bounds, merge, precedence, and AnvilMenu/AnvilScreen helpers.
         testIssue1382AnvilAdjust();
 
+        // 14. Issue #1597: SYNC_OP_GRINDSTONE_SET_RESULT wire validation and lifecycle guards.
+        testIssue1597GrindstoneSyncOp();
+
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarMPr4Test] PASS (" + checks + " checks, including bootstrap)");
         } else {
             System.out.println("[Mc264PillarMPr4Test] PASS (" + checks + " checks; bootstrap skipped on compile-only CP)");
         }
+    }
+
+    private static byte[] grindstoneReq(
+        long rh, int rm, int rc, int xp,
+        long th, int tm, int tc,
+        long bh, int bm, int bc
+    ) {
+        byte[] b = new byte[CombatEntityCodec.GRINDSTONE_SET_RESULT_REQ_BYTES];
+        Mc264PickupAnvil.putLe64(b, 0, rh);
+        Mc264PickupAnvil.putLe32(b, 8, rm);
+        Mc264PickupAnvil.putLe32(b, 12, rc);
+        Mc264PickupAnvil.putLe32(b, 16, xp);
+        Mc264PickupAnvil.putLe64(b, 20, th);
+        Mc264PickupAnvil.putLe32(b, 28, tm);
+        Mc264PickupAnvil.putLe32(b, 32, tc);
+        Mc264PickupAnvil.putLe64(b, 36, bh);
+        Mc264PickupAnvil.putLe32(b, 44, bm);
+        Mc264PickupAnvil.putLe32(b, 48, bc);
+        return b;
+    }
+
+    private static void testIssue1597GrindstoneSyncOp() {
+        check(HostCoreRuntime.EXT_HOOK_ID_GRINDSTONE_EVAL == 36, "i1597: ext hook id 36");
+        check(CombatEntityCodec.SYNC_OP_GRINDSTONE_SET_RESULT == 548, "i1597: sync 548");
+        byte[] out = new byte[1];
+        byte[] valid = grindstoneReq(0x1111L, 0, 1, -1, 0x2222L, 0, 1, 0L, 0, 0);
+        // Outside active dispatch -> 0; bad lengths/control byte -> -1.
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(valid, 52, out, 1) == 1 && out[0] == 0,
+            "i1597: rejected outside dispatch");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(valid, 51, out, 1) == -1, "i1597: short req");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(valid, 53, out, 1) == -1, "i1597: long req");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(valid, 52, out, 0) == -1, "i1597: small out");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(new byte[] { 9 }, 1, out, 1) == -1, "i1597: bad ctrl");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(new byte[] { 1 }, 1, out, 1) == 1 && out[0] == 0,
+            "i1597: commit outside dispatch returns 0");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(new byte[] { 2 }, 1, out, 1) == 1 && out[0] == 0,
+            "i1597: rollback outside dispatch returns 0");
+        // Out-of-range xp and malformed stacks return 0.
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(grindstoneReq(0x11L, 0, 1, -2, 0L, 0, 0, 0L, 0, 0), 52, out, 1) == 1 && out[0] == 0,
+            "i1597: xp -2 rejected");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(grindstoneReq(0x11L, 0, 1, 1_000_001, 0L, 0, 0, 0L, 0, 0), 52, out, 1) == 1 && out[0] == 0,
+            "i1597: xp > max rejected");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(grindstoneReq(0x11L, 0, 100, 0, 0L, 0, 0, 0L, 0, 0), 52, out, 1) == 1 && out[0] == 0,
+            "i1597: count 100 rejected");
+        check(Mc264PickupAnvil.syncGrindstoneSetResult(grindstoneReq(0L, 0, 0, -1, 0L, 0, 0, 0L, 0, 0), 52, out, 1) == 1 && out[0] == 0,
+            "i1597: non-canonical empty veto rejected");
+        // Routed via Mc264EntityCombat (null server -> outside dispatch returns 0).
+        check(Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_GRINDSTONE_SET_RESULT, valid, 52, out, 1) == 1 && out[0] == 0,
+            "i1597: routed through Mc264EntityCombat");
+        // Null guards.
+        check(!Mc264PickupAnvil.applyGrindstoneEvalResult(null, null, null, null), "i1597: apply null");
+        check(!Mc264PickupAnvil.onGrindstoneTake(null, null, null, null, null), "i1597: take null");
+        Mc264PickupAnvil.onGrindstoneRemoved(null);
+        Mc264PickupAnvil.reset();
     }
 
     private static void testAnvilEvalVetoSyncOp() throws Exception {
@@ -1961,6 +2018,60 @@ public final class Mc264PillarMPr4Test {
                     sc3.setItem(2, new ItemStack(Items.DIAMOND_SWORD));
                     check(Mc264PickupAnvil.shouldShowAnvilCost(false, stubMenu),
                         "i1382/bs: populated slot 2 shows actual cost in survival");
+
+                    // 7. Issue #1597: applyGrindstoneEvalResult, fail-closed remainder, applyGrindstoneTake, reset.
+                    net.minecraft.world.entity.player.Inventory fakeInv =
+                        new net.minecraft.world.entity.player.Inventory(null, new net.minecraft.world.entity.EntityEquipment());
+                    net.minecraft.world.inventory.GrindstoneMenu gsMenu =
+                        new net.minecraft.world.inventory.GrindstoneMenu(101, fakeInv);
+                    // Confirm vanilla 26.4.1 mayPlace rejects plain BOOK and accepts damageable IRON_SWORD.
+                    check(!gsMenu.getSlot(0).mayPlace(new ItemStack(Items.BOOK)), "i1597/bs: slot 0 rejects plain book");
+                    check(!gsMenu.getSlot(1).mayPlace(new ItemStack(Items.BOOK)), "i1597/bs: slot 1 rejects plain book");
+                    check(gsMenu.getSlot(0).mayPlace(new ItemStack(Items.IRON_SWORD)), "i1597/bs: slot 0 accepts sword");
+                    long elytraHash = Mc264PortBeOps.itemHashOf(Items.ELYTRA);
+                    long chestHash = Mc264PortBeOps.itemHashOf(Items.IRON_CHESTPLATE);
+                    net.minecraft.world.Container gsRes = gsMenu.getSlot(2).container;
+                    net.minecraft.world.Container gsRepair = gsMenu.getSlot(0).container;
+                    gsRepair.setItem(0, new ItemStack(Items.ELYTRA));
+                    gsRepair.setItem(1, new ItemStack(Items.IRON_SWORD));
+                    // Bad remainder hash fails closed without overwriting resultSlots or staging override.
+                    gsRes.setItem(0, new ItemStack(Items.IRON_SWORD));
+                    check(!Mc264PickupAnvil.applyGrindstoneEvalResult(
+                        ad, gsMenu,
+                        new HostCoreRuntime.GrindstoneEvalResult(elytraHash, 0, 1, 0, 0xDEAD_BEEF_CAFE_0001L, 0, 1, 0L, 0, 0),
+                        gsRes), "i1597/bs: unknown rem_top fails closed");
+                    check(gsRes.getItem(0).is(Items.IRON_SWORD) && !Mc264PickupAnvil.hasGrindstoneOverrideForTest(gsMenu),
+                        "i1597/bs: failed apply leaves result unchanged and no override");
+                    // Valid split: result = ELYTRA, rem_top = IRON_CHESTPLATE, rem_bottom = EMPTY, xp = 0.
+                    check(Mc264PickupAnvil.applyGrindstoneEvalResult(
+                        ad, gsMenu,
+                        new HostCoreRuntime.GrindstoneEvalResult(elytraHash, 0, 1, 0, chestHash, 0, 1, 0L, 0, 0),
+                        gsRes), "i1597/bs: valid split applied");
+                    check(gsRes.getItem(0).is(Items.ELYTRA) && Mc264PickupAnvil.hasGrindstoneOverrideForTest(gsMenu),
+                        "i1597/bs: result set and override staged");
+                    // Veto clears result slot and staged override.
+                    check(Mc264PickupAnvil.applyGrindstoneEvalResult(
+                        ad, gsMenu, HostCoreRuntime.GrindstoneEvalResult.VETO, gsRes), "i1597/bs: veto applied");
+                    check(gsRes.getItem(0).isEmpty() && !Mc264PickupAnvil.hasGrindstoneOverrideForTest(gsMenu),
+                        "i1597/bs: veto clears result and override");
+                    // applyGrindstoneTake writes rem_top and rem_bottom into repairSlots 0 and 1.
+                    Mc264PickupAnvil.applyGrindstoneTake(
+                        gsMenu, net.minecraft.world.inventory.ContainerLevelAccess.NULL, gsRepair,
+                        new Mc264PickupAnvil.GrindstoneOverride(0, new ItemStack(Items.IRON_CHESTPLATE), ItemStack.EMPTY));
+                    check(gsRepair.getItem(0).is(Items.IRON_CHESTPLATE) && gsRepair.getItem(1).isEmpty(),
+                        "i1597/bs: take writes rem_top and clears slot 1");
+                    // onGrindstoneRemoved and reset clear staged overrides.
+                    Mc264PickupAnvil.putGrindstoneOverrideForTest(gsMenu,
+                        new Mc264PickupAnvil.GrindstoneOverride(-1, ItemStack.EMPTY, ItemStack.EMPTY));
+                    check(Mc264PickupAnvil.hasGrindstoneOverrideForTest(gsMenu), "i1597/bs: staged before removed");
+                    Mc264PickupAnvil.onGrindstoneRemoved(gsMenu);
+                    check(!Mc264PickupAnvil.hasGrindstoneOverrideForTest(gsMenu), "i1597/bs: cleared on removed");
+                    Mc264PickupAnvil.putGrindstoneOverrideForTest(gsMenu,
+                        new Mc264PickupAnvil.GrindstoneOverride(5, ItemStack.EMPTY, ItemStack.EMPTY));
+                    Mc264PickupAnvil.reset();
+                    check(!Mc264PickupAnvil.hasGrindstoneOverrideForTest(gsMenu), "i1597/bs: cleared on reset");
+                    check(Mc264PickupAnvil.computeVanillaGrindstoneXpMin(
+                        new ItemStack(Items.IRON_SWORD), ItemStack.EMPTY) == 0, "i1597/bs: unenchanted xp min 0");
                 } finally {
                     rt.shutdown();
                 }

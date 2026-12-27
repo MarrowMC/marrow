@@ -1576,6 +1576,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
         Mc264DetachedContainers.reset();
+        Mc264PickupAnvil.reset();
         Mc264ExplosionAnimalOps.resetPanics();
         Mc264WorldOps.resetAll();
         warnedNonMarrowRedstoneSet = false;
@@ -12355,6 +12356,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264ChunkTickets.reset();
         Mc264ServerPolicy.reset();
         Mc264DetachedContainers.reset();
+        Mc264PickupAnvil.reset();
         Mc264ExplosionAnimalOps.resetPanics();
         ad.commandResults.resetAndOpen();
         ad.runtime.commandSuggestions().clearSide(CommandTreeCodec.SIDE_SERVER);
@@ -15663,6 +15665,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264ChunkTickets.reset();
             Mc264ServerPolicy.reset();
             Mc264DetachedContainers.reset();
+            Mc264PickupAnvil.reset();
             Mc264ExplosionAnimalOps.resetPanics();
             Mc264WorldOps.resetAll();
             ad.warnedNonMarrowRedstoneSet = false;

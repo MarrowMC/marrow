@@ -209,6 +209,7 @@ public final class Mc264CollisionPolicy {
         Mc264ChunkTickets.reset();
         Mc264EnchantRules.reset();
         Mc264ServerPolicy.reset();
+        Mc264PickupAnvil.reset();
         resetRemoteClient();
     }
 

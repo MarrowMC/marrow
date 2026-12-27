@@ -316,6 +316,10 @@ pub struct SimEntityCombatState {
     pub last_anvil_result: Option<SimAnvilResult>
     /// Last simulated `anvil_adjust`.
     pub last_anvil_adjust: Option<SimAnvilAdjust>
+    /// Last simulated `grindstone_set_result`.
+    pub last_grindstone_result: Option<SimGrindstoneResult>
+    /// Monotonic counter bumped on each accepted `grindstone_set_result` (used for per-slot trap rollback).
+    pub grindstone_result_seq: u32
     /// Last simulated `entity_set_size`.
     pub last_entity_size: Option<SimEntitySize>
     /// Last simulated `effect_apply_set_result`.
@@ -351,6 +355,8 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         last_pickup_consumed: 0u32
         last_anvil_result: .None
         last_anvil_adjust: .None
+        last_grindstone_result: .None
+        grindstone_result_seq: 0u32
         last_entity_size: .None
         last_effect_apply_result: .None
         trade_price_offers: Vec.new<TradePriceOffer>()

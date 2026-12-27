@@ -1106,3 +1106,86 @@ test "issue_1382_sim_anvil_adjust_bounds_merge_and_precedence" {
     sim_clear_anvil_result(s)
     assert sim_last_anvil_adjust(s) is .None
 }
+
+test "issue_1597_grindstone_eval_codec_and_simhost" {
+    let top: StackHandle = stack_handle_empty()
+    top.key.bits = 0x1111u64; top.aux_val = 7u64; top.amount = 1i64
+    let bot: StackHandle = stack_handle_empty()
+    bot.key.bits = 0x2222u64; bot.aux_val = 0u64; bot.amount = 1i64
+    let res: StackHandle = stack_handle_empty()
+    res.key.bits = 0x3333u64; res.aux_val = 9u64; res.amount = 1i64
+    let rem_t: StackHandle = stack_handle_empty()
+    rem_t.key.bits = 0x4444u64; rem_t.aux_val = 2u64; rem_t.amount = 1i64
+    let empty: StackHandle = stack_handle_empty()
+
+    let ev: GrindstoneEvalEvent = GrindstoneEvalEvent {
+        player_id: 42u32, dim: -1i32, top, bottom: bot, result: res, xp: 12i32,
+    }
+    let buf: [u8; 72] = [0u8; 72]
+    assert encode_grindstone_eval_event(mut buf, ev)
+    let .Some(dec) = decode_grindstone_eval_event(buf) else { assert false; return }
+    assert dec.player_id == 42u32 && dec.dim == -1i32 && dec.xp == 12i32
+    assert dec.top.key.bits == 0x1111u64 && dec.top.aux_val == 7u64 && dec.top.amount == 1i64
+    assert dec.bottom.key.bits == 0x2222u64 && dec.result.key.bits == 0x3333u64 && dec.result.aux_val == 9u64
+    let ctx: EventContext = grindstone_eval_event_context(dec)
+    assert ctx.hook_id == HOOK_ID_GRINDSTONE_EVAL && ctx.player_id == 42u32 && ctx.dim == -1i32
+    assert ctx.item_hash == 0x1111u64 && ctx.block_hash == 0x2222u64
+
+    // Reject short, bad magic/version/reserved, and negative xp.
+    assert decode_grindstone_eval_event(buf[0u64..71u64]) is .None
+    let bad: [u8; 72] = buf
+    bad[6u64] = 1u8
+    assert decode_grindstone_eval_event(bad) is .None
+    bad = buf; bad[68u64] = 1u8
+    assert decode_grindstone_eval_event(bad) is .None
+    bad = buf; wire.put_i32_le(mut bad, 64u64, -1i32)
+    assert decode_grindstone_eval_event(bad) is .None
+    assert !encode_grindstone_eval_event(mut bad, GrindstoneEvalEvent { xp: -1i32, ..ev })
+
+    // Request codec (52 B) and bounds.
+    let req: [u8; 52] = [0u8; 52]
+    assert encode_grindstone_set_result_req(mut req, res, GRINDSTONE_XP_KEEP, rem_t, empty)
+    let .Some(dr) = decode_grindstone_set_result_req(req) else { assert false; return }
+    assert dr.result.key.bits == 0x3333u64 && dr.xp == -1i32 && dr.rem_top.key.bits == 0x4444u64 && dr.rem_bottom.key.bits == 0u64
+    assert decode_grindstone_set_result_req(req[0u64..51u64]) is .None
+    assert !grindstone_result_args_valid(res, -2i32, empty, empty)
+    assert !grindstone_result_args_valid(res, GRINDSTONE_XP_MAX + 1i32, empty, empty)
+    assert grindstone_result_args_valid(res, 0i32, empty, empty)
+    assert grindstone_result_args_valid(res, GRINDSTONE_XP_MAX, empty, empty)
+    assert grindstone_result_args_valid(empty, 0i32, empty, empty)
+    assert !grindstone_result_args_valid(empty, -1i32, empty, empty)
+    assert !grindstone_result_args_valid(empty, 0i32, rem_t, empty)
+    let too_many: StackHandle = StackHandle { amount: 100i64, ..res }
+    assert !grindstone_result_args_valid(too_many, 0i32, empty, empty)
+    assert !grindstone_result_args_valid(res, 0i32, too_many, empty)
+    let bad_meta: StackHandle = StackHandle { aux_val: META_ID_INVALID.to_u64(), ..res }
+    assert !grindstone_result_args_valid(bad_meta, 0i32, empty, empty)
+    assert !grindstone_result_args_valid(res, 0i32, empty, bad_meta)
+
+    // SimHost parity: raise, override, sticky veto, and Core.cancel_event() precedence.
+    let s = sim_new()
+    sim_raise_grindstone_eval(s, ev)
+    assert sim_last_grindstone_result(s) is .None
+    provide { SimHost(s) } {
+        assert Core.event_context().hook_id == HOOK_ID_GRINDSTONE_EVAL
+        assert WorldWrite.grindstone_set_result(res, 0i32, rem_t, empty)
+        assert !WorldWrite.grindstone_set_result(res, -2i32, empty, empty)
+    }
+    let .Some(r1) = sim_last_grindstone_result(s) else { assert false; return }
+    assert !sim_grindstone_result_is_veto(r1) && r1.xp == 0i32 && r1.rem_top.key.bits == 0x4444u64
+    provide { SimHost(s) } {
+        assert WorldWrite.grindstone_set_result(empty, 0i32, empty, empty)
+        assert WorldWrite.grindstone_set_result(res, 5i32, empty, empty)
+    }
+    let .Some(r2) = sim_last_grindstone_result(s) else { assert false; return }
+    assert sim_grindstone_result_is_veto(r2)
+    sim_clear_grindstone_result(s)
+    assert sim_last_grindstone_result(s) is .None
+    provide { SimHost(s) } {
+        assert WorldWrite.grindstone_set_result(res, 5i32, empty, empty)
+        Core.cancel_event()
+    }
+    let .Some(r3) = sim_last_grindstone_result(s) else { assert false; return }
+    assert sim_grindstone_result_is_veto(r3)
+    sim_close(move s)
+}

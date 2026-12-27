@@ -249,6 +249,10 @@ pub const SYNC_OP_ENTITY_SET_MELEE: u32 = 540u32
 pub const SYNC_OP_CHAT_MESSAGE_TEXT: u32 = 543u32
 /// Synchronous host upcall opcode: stage, commit, or roll back a `.ChatMessage` JSON component override (mutating, server-only).
 pub const SYNC_OP_CHAT_MESSAGE_SET: u32 = 544u32
+/// Synchronous host upcall opcode: set the custom output/XP/remainders (or empty veto) for the active `.GrindstoneEval` dispatch (mutating, server-only).
+pub const SYNC_OP_GRINDSTONE_SET_RESULT: u32 = 548u32
+priv const GRINDSTONE_SET_COMMIT: u8 = 1u8
+priv const GRINDSTONE_SET_ROLLBACK: u8 = 2u8
 priv const CHAT_MSG_SET_STAGE: u8 = 0u8
 priv const CHAT_MSG_SET_COMMIT: u8 = 1u8
 priv const CHAT_MSG_SET_ROLLBACK: u8 = 2u8
@@ -260,6 +264,45 @@ priv fn rt_bridge_in_chat_message(bh: u64) -> bool {
     let active: bool = b_sl[0u64].current_event.hook_id == marrow.HOOK_ID_CHAT_MESSAGE
     rt_box_put<HostBridge>(bh, move b_bx)
     active
+}
+
+priv fn rt_grindstone_begin_slot() -> (u32, u32, Option<marrow.SimGrindstoneResult>) needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 { return (0u32, 0u32, .None) }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let prev_cancel: u32 = b_sl[0u64].out_flags & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)
+    let prev_seq: u32 = b_sl[0u64].sim.entity_combat.grindstone_result_seq
+    let prev_ov: Option<marrow.SimGrindstoneResult> = b_sl[0u64].sim.entity_combat.last_grindstone_result
+    rt_box_put<HostBridge>(bh, move b_bx)
+    (prev_cancel, prev_seq, prev_ov)
+}
+
+priv fn rt_grindstone_finish_slot(
+    trapped: bool,
+    prev_cancel: u32,
+    prev_seq: u32,
+    prev_ov: Option<marrow.SimGrindstoneResult>,
+) needs { sys.SysC, RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 { return }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if trapped {
+        let mask: u32 = wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT
+        b_sl[0u64].out_flags = (b_sl[0u64].out_flags & (~mask)) | prev_cancel
+    }
+    let changed: bool = b_sl[0u64].sim.entity_combat.grindstone_result_seq != prev_seq
+    if changed {
+        if b_sl[0u64].host_sync_call_fn != 0u64 {
+            let cmd: [u8; 1] = [if trapped { GRINDSTONE_SET_ROLLBACK } else { GRINDSTONE_SET_COMMIT }]
+            let out: [u8; 1] = [0u8; 1]
+            let _rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_GRINDSTONE_SET_RESULT, cmd, mut out)
+        } else if trapped {
+            b_sl[0u64].sim.entity_combat.last_grindstone_result = prev_ov
+        }
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
 }
 
 priv fn rt_chat_msg_begin_slot() -> (u32, u32, Option<str>) needs { RtC } {
@@ -1289,6 +1332,41 @@ pub fn rtw_anvil_set_result(
     marrow.sim_anvil_set_result_locked(mut b.sim, result, xp_cost, material_cost)
 }
 
+/// Runtime implementation of `WorldWrite.grindstone_set_result` (server-only, active `.GrindstoneEval`).
+@budget(max_heap_allocs: 0)
+pub fn rtw_grindstone_set_result(
+    mut b: HostBridge,
+    result: marrow.StackHandle,
+    xp: i32,
+    rem_top: marrow.StackHandle,
+    rem_bottom: marrow.StackHandle,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || !marrow.grindstone_result_args_valid(result, xp, rem_top, rem_bottom) {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 || b.sim_cmd_mode != SIM_CMD_LIVE {
+            return false
+        }
+        let req: [u8; 52] = [0u8; 52]
+        if !marrow.encode_grindstone_set_result_req(mut req, result, xp, rem_top, rem_bottom) {
+            return false
+        }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_GRINDSTONE_SET_RESULT, req, mut resp)
+        let ok: bool = rc == 1i32 && resp[0u64] == 1u8
+        if ok {
+            b.sim.entity_combat.grindstone_result_seq =
+                std.u32.wrapping_add(b.sim.entity_combat.grindstone_result_seq, 1u32)
+        }
+        return ok
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        return false
+    }
+    marrow.sim_grindstone_set_result_locked(mut b.sim, result, xp, rem_top, rem_bottom)
+}
+
 /// Runtime implementation of `WorldWrite.anvil_adjust` (server-only, active `.AnvilEval`).
 @budget(max_heap_allocs: 0)
 pub fn rtw_anvil_adjust(mut b: HostBridge, limit: i32, rename_cost: i32) -> bool needs { sys.SysC } {
@@ -1634,6 +1712,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WW_FIREWORK_BURST
         || op == marrow.OP_WW_LOOT_ENTITIES
         || op == marrow.OP_WW_ANVIL_ADJUST
+        || op == marrow.OP_WW_GRINDSTONE_SET_RESULT
         || op == marrow.OP_WW_ENTITY_SET_MELEE
         || op == marrow.OP_WW_CHAT_MESSAGE_SET
 }
@@ -2338,6 +2417,31 @@ priv fn rt_dispatch_ww_entity_combat(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_anvil_adjust(mut b_sl[0u64], limit, rename_cost)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
+    }
+    if op == marrow.OP_WW_GRINDSTONE_SET_RESULT {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let .Some(parsed) = marrow.decode_grindstone_set_result_req(in_bytes) else {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_grindstone_set_result(
+            mut b_sl[0u64], parsed.result, parsed.xp, parsed.rem_top, parsed.rem_bottom,
+        )
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }

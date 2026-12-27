@@ -205,6 +205,19 @@ public final class CombatEntityCodec {
     /** Vanilla {@code AnvilMenu} "Too Expensive!" threshold ({@code cost >= 40}). */
     public static final int ANVIL_ADJUST_VANILLA_LIMIT = 40;
 
+    /** Server-only, mutating: set custom output/XP/remainders (or veto) during {@code .GrindstoneEval} (52 B -> 1 B bool; 1 B internal commit/rollback). */
+    public static final int SYNC_OP_GRINDSTONE_SET_RESULT = 548;
+    /** Exact mod-facing request byte length for {@link #SYNC_OP_GRINDSTONE_SET_RESULT}. */
+    public static final int GRINDSTONE_SET_RESULT_REQ_BYTES = 52;
+    /** Internal 1-byte control command committing the current slot's staged grindstone override. */
+    public static final byte GRINDSTONE_SET_COMMIT = 1;
+    /** Internal 1-byte control command rolling back a trapped slot's staged grindstone override. */
+    public static final byte GRINDSTONE_SET_ROLLBACK = 2;
+    /** Sentinel {@code xp} keeping vanilla's grindstone XP roll on take. */
+    public static final int GRINDSTONE_XP_KEEP = -1;
+    /** Maximum inclusive {@code xp} override accepted by {@link #SYNC_OP_GRINDSTONE_SET_RESULT}. */
+    public static final int GRINDSTONE_XP_MAX = 1_000_000;
+
     /** Returns {@code true} when {@code (limit, renameCost)} lie in {@code [-1, 1_000_000]}. */
     public static boolean isValidAnvilAdjust(int limit, int renameCost) {
         return limit >= ANVIL_ADJUST_KEEP && limit <= ANVIL_ADJUST_MAX

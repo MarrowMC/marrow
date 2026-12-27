@@ -2745,7 +2745,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_WORLD_SPAWN,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 216] = [
+        let mut_ops: [u32; 217] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2950,6 +2950,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_BOSS_BAR_SET,
             SYNC_OP_BOSS_BAR_SET_PLAYER,
             SYNC_OP_BOSS_BAR_REMOVE,
+            SYNC_OP_GRINDSTONE_SET_RESULT,
             SYNC_OP_GAME_EVENT_LISTEN,
             SYNC_OP_RECIPE_FILTER,
             SYNC_OP_SET_GAME_RULE,

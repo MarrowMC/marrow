@@ -20075,6 +20075,106 @@ public final class HostCoreRuntimeTest {
         }
     }
 
+    private static void testIssue1597GrindstoneEvalDispatch(Path tmp) throws Exception {
+        check(!HostCoreRuntime.setActiveGrindstoneResult(HostCoreRuntime.GrindstoneEvalResult.VETO),
+            "i1597: setActiveGrindstoneResult rejected outside dispatch");
+        check(!HostCoreRuntime.commitActiveGrindstoneResult(), "i1597: commit rejected outside dispatch");
+        check(!HostCoreRuntime.rollbackActiveGrindstoneResult(), "i1597: rollback rejected outside dispatch");
+        final long gsBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_GRINDSTONE_EVAL);
+        final long wantWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_GRINDSTONE_EVAL;
+        final HostCoreRuntime.GrindstoneEvalResult r1 =
+            new HostCoreRuntime.GrindstoneEvalResult(0x1111L, 0, 1, -1, 0x2222L, 3, 1, 0L, 0, 0);
+        final HostCoreRuntime.GrindstoneEvalResult r2 =
+            new HostCoreRuntime.GrindstoneEvalResult(0x3333L, 0, 1, 0, 0L, 0, 0, 0x4444L, 0, 1);
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("i1597-gs")), HostAbi.MC_26_4_1, true, false, true);
+        try {
+            check(rt.init(0L), "i1597: init");
+            OffHeapRegion frame = rt.hostFrame();
+            final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            // Unsubscribed fast path skips.
+            check(rt.dispatchGrindstoneEval(7, 7L, 0, 0xAAL, 0, 1, 0L, 0, 0, 0L, 0, 0, 0) == null,
+                "i1597: unsub skips");
+            checkEq(0, be.dispatchedHooks.size(), "i1597: no dispatch when unsub");
+
+            // Unrelated ext hook skips.
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, be.hooksMask);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L);
+            rt.syncHooksMask();
+            check(rt.dispatchGrindstoneEval(7, 7L, 0, 0xAAL, 0, 1, 0L, 0, 0, 0L, 0, 0, 0) == null,
+                "i1597: unrelated ext hook skips");
+            checkEq(0, be.dispatchedHooks.size(), "i1597: no dispatch on unrelated ext hook");
+
+            // Subscribe to .GrindstoneEval (bit 35, BMH1 word 1).
+            rt.extHooksMaskRegion().storeLongRelease(0L, gsBit);
+            rt.syncHooksMask();
+            check(rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_GRINDSTONE_EVAL), "i1597: subscribed");
+
+            // Both inputs empty skips.
+            check(rt.dispatchGrindstoneEval(7, 7L, 0, 0L, 0, 0, 0L, 0, 0, 0L, 0, 0, 0) == null,
+                "i1597: both empty skips");
+            checkEq(0, be.dispatchedHooks.size(), "i1597: no dispatch when both empty");
+
+            // MGS1 mailbox layout + restore + commit + rollback on trapped second slot.
+            for (int i = 0; i < 9; i++) frame.putLong(base + i * 8L, 0x5500_0000_0000_0000L | i);
+            be.onDispatchHook = (fa, hb) -> {
+                checkEq(wantWord, hb, "i1597: dispatch word");
+                checkEq(HostCoreRuntime.GRINDSTONE_EVAL_MAGIC, frame.getInt(base), "i1597: MGS1 magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1597: MGS1 ver");
+                checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1597: MGS1 rsv");
+                checkEq(7, frame.getInt(base + 8L), "i1597: player_id");
+                checkEq(-1, frame.getInt(base + 12L), "i1597: dim");
+                checkEq(0L, frame.getLong(base + 16L), "i1597: empty top");
+                checkEq(0xBBL, frame.getLong(base + 32L), "i1597: bottom hash");
+                checkEq(5, frame.getInt(base + 40L), "i1597: bottom meta");
+                checkEq(1, frame.getInt(base + 44L), "i1597: bottom count");
+                checkEq(0xCCL, frame.getLong(base + 48L), "i1597: result hash");
+                checkEq(14, frame.getInt(base + 64L), "i1597: xp");
+                checkEq(0, frame.getInt(base + 68L), "i1597: rsv2");
+                // Slot 1 sets r1 and commits; slot 2 sets r2 and traps (rollback -> r1!).
+                check(HostCoreRuntime.setActiveGrindstoneResult(r1), "i1597: set r1");
+                check(HostCoreRuntime.commitActiveGrindstoneResult(), "i1597: commit r1");
+                check(HostCoreRuntime.setActiveGrindstoneResult(r2), "i1597: set r2");
+                check(HostCoreRuntime.rollbackActiveGrindstoneResult(), "i1597: rollback r2");
+                return 0;
+            };
+            checkEq(r1, rt.dispatchGrindstoneEval(7, 7L, -1, 0L, 0, 0, 0xBBL, 5, 1, 0xCCL, 0, 1, 14),
+                "i1597: rollback restores committed r1");
+            for (int i = 0; i < 9; i++) {
+                checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1597: mailbox restored " + i);
+            }
+
+            // Sticky VETO and Core.cancel_event() precedence over grindstone_set_result.
+            be.onDispatchHook = (fa, hb) -> {
+                check(HostCoreRuntime.setActiveGrindstoneResult(HostCoreRuntime.GrindstoneEvalResult.VETO), "i1597: veto");
+                check(HostCoreRuntime.setActiveGrindstoneResult(r1), "i1597: set after veto");
+                return 0;
+            };
+            checkEq(HostCoreRuntime.GrindstoneEvalResult.VETO,
+                rt.dispatchGrindstoneEval(7, 7L, 0, 0xAAL, 0, 1, 0L, 0, 0, 0L, 0, 0, 0),
+                "i1597: sticky veto beats later override");
+
+            be.onDispatchHook = (fa, hb) -> {
+                check(HostCoreRuntime.setActiveGrindstoneResult(r1), "i1597: set before cancel");
+                return HostAbi.OUT_CANCEL_EVENT;
+            };
+            checkEq(HostCoreRuntime.GrindstoneEvalResult.VETO,
+                rt.dispatchGrindstoneEval(7, 7L, 0, 0xAAL, 0, 1, 0L, 0, 0, 0L, 0, 0, 0),
+                "i1597: OUT_CANCEL_EVENT beats override");
+
+            // Negative dispatch return rolls back to null (vanilla).
+            be.onDispatchHook = (fa, hb) -> {
+                check(HostCoreRuntime.setActiveGrindstoneResult(r1), "i1597: set before err");
+                return -1;
+            };
+            check(rt.dispatchGrindstoneEval(7, 7L, 0, 0xAAL, 0, 1, 0L, 0, 0, 0L, 0, 0, 0) == null,
+                "i1597: negative rc returns null");
+        } finally {
+            rt.shutdown();
+        }
+    }
+
     private static void testIssue1420BlockBreakCommittedDispatch(Path tmp) throws Exception {
         checkEq(35, HostCoreRuntime.EXT_HOOK_ID_HIT_BLOCKED, "i1543: ext hook id 35");
         checkEq(0x314B_484D, HostCoreRuntime.HIT_BLOCKED_MAGIC, "i1543: MHK1 magic");
@@ -20083,6 +20183,12 @@ public final class HostCoreRuntimeTest {
         checkEq(1, HostCoreRuntime.HIT_BLOCKED_FULL, "i1543: HIT_BLOCKED_FULL");
         checkEq(1, HostCoreRuntime.HIT_BLOCKED_FLAGS_MASK, "i1543: flags mask");
         checkEq(1L << 34, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_HIT_BLOCKED), "i1543: bit 34");
+        checkEq(36, HostCoreRuntime.EXT_HOOK_ID_GRINDSTONE_EVAL, "i1597: ext hook id 36");
+        checkEq(0x3153_474D, HostCoreRuntime.GRINDSTONE_EVAL_MAGIC, "i1597: MGS1 magic");
+        checkEq(1, HostCoreRuntime.GRINDSTONE_EVAL_VERSION, "i1597: MGS1 version");
+        checkEq(72, HostCoreRuntime.GRINDSTONE_EVAL_BYTES, "i1597: MGS1 bytes");
+        checkEq(1L << 35, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_GRINDSTONE_EVAL), "i1597: bit 35");
+        testIssue1597GrindstoneEvalDispatch(tmp);
         checkEq(28, HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED, "i1420: ext hook id 28");
         checkEq(0x3142_424D, HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, "i1420: MBB1 magic");
         checkEq(1, HostCoreRuntime.BLOCK_BREAK_COMMITTED_VERSION, "i1420: MBB1 version");
@@ -20257,6 +20363,15 @@ public final class HostCoreRuntimeTest {
         checkEq(923, ServerPolicyCodec.SYNC_OP_GAME_EVENTS, "i1588: poll");
         checkEq(546, CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH, "i1602: SYNC_OP_ENTITY_MAX_HEALTH == 546");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH), "i1602: 546 in range");
+        check(VersionPolicy.checkClotCompat("prev-895.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5124F10C1FE61A83L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1597: prior 895-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 251, "i1597: at least 251 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-898.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA66DE2AAA79562FDL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1597: prior 898-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(548, CombatEntityCodec.SYNC_OP_GRINDSTONE_SET_RESULT, "i1597: sync 548");
+        checkEq(52, CombatEntityCodec.GRINDSTONE_SET_RESULT_REQ_BYTES, "i1597: req 52");
         checkEq(918, ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET, "i1585: set");
         checkEq(919, ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET_PLAYER, "i1585: set_player");
         checkEq(920, ServerPolicyCodec.SYNC_OP_BOSS_BAR_REMOVE, "i1585: remove");

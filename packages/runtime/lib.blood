@@ -8381,6 +8381,12 @@ priv fn dispatch_dynamic_ext_mods_with(
             } else {
                 (0u32, 0u32, .None)
             }
+            let is_gs: bool = ext_id == wire.EXT_HOOK_ID_GRINDSTONE_EVAL
+            let (gs_prev_cancel, gs_prev_seq, gs_prev_ov): (u32, u32, Option<marrow.SimGrindstoneResult>) = if is_gs {
+                rt_grindstone_begin_slot()
+            } else {
+                (0u32, 0u32, .None)
+            }
             trap_buf[0u64] = 0u8
             let t0: u64 = if has_t_prev { t_prev } else { std.sys.Clock.now() }
             let rc: i64 = LoaderDyn.call(
@@ -8413,6 +8419,9 @@ priv fn dispatch_dynamic_ext_mods_with(
             }
             if is_cm {
                 rt_chat_msg_finish_slot(trapped, cm_prev_cancel, cm_prev_seq, cm_prev_ov)
+            }
+            if is_gs {
+                rt_grindstone_finish_slot(trapped, gs_prev_cancel, gs_prev_seq, gs_prev_ov)
             }
             rt_leave_dynamic_mod_context_cached_ex(mut core, ai, slot_u, swapped, hook_tag, clip_scope, trapped, false, 0u64, 0u64)
             let dur: u64 = elapsed_us(t0, t1)
@@ -8699,6 +8708,11 @@ priv fn rt_dispatch_ext_hook_with_core(
     } else if ext_id == wire.EXT_HOOK_ID_HIT_BLOCKED {
         match marrow.decode_hit_blocked_event(mbox) {
             .Some(ev) => .Some(marrow.hit_blocked_event_context(ev)),
+            .None => .None,
+        }
+    } else if ext_id == wire.EXT_HOOK_ID_GRINDSTONE_EVAL {
+        match marrow.decode_grindstone_eval_event(mbox) {
+            .Some(ev) => .Some(marrow.grindstone_eval_event_context(ev)),
             .None => .None,
         }
     } else if ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED {

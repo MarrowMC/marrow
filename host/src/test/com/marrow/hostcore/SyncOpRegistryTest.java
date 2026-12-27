@@ -385,6 +385,7 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ARROW_COLOR), "arrow_color routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH), "entity_max_health routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ANVIL_ADJUST), "anvil_adjust routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_GRINDSTONE_SET_RESULT), "grindstone_set_result routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_PLAYER_ADD_XP_EX), "player_add_xp_ex routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY), "open_player_inventory routed to combatEntity");
@@ -593,6 +594,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_PLAYER_ADD_XP_EX"), "player_add_xp_ex must be mutating");
         check(mutatingOps.contains("SYNC_OP_OPEN_PLAYER_INVENTORY"), "open_player_inventory must be mutating");
         check(mutatingOps.contains("SYNC_OP_ANVIL_ADJUST"), "anvil_adjust must be mutating");
+        check(mutatingOps.contains("SYNC_OP_GRINDSTONE_SET_RESULT"), "grindstone_set_result must be mutating");
         check(mutatingOps.contains("SYNC_OP_ENTITY_SET_MELEE"), "entity_set_melee must be mutating");
         check(mutatingOps.contains("SYNC_OP_CHAT_MESSAGE_SET"), "chat_message_set must be mutating");
         check(mutatingOps.contains("SYNC_OP_EXEC_CMD_RESERVE"), "exec_cmd_reserve must be mutating");
