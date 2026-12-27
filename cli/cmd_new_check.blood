@@ -437,7 +437,7 @@ priv fn cmd_new(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
 }
 
 // ---------------------------------------------------------------------------
-// 2. `marrow check [root] [--blood] [--strict-wiring] [--json]`
+// 2. `marrow check [root] [--blood | --names] [--strict-wiring] [--json]`
 // ---------------------------------------------------------------------------
 
 /// Parsed subset of a `package.blood` manifest used by DAG verification.
@@ -1597,11 +1597,30 @@ priv fn check_load_from_workspace(
     1i32
 }
 
-priv const CHECK_USAGE: str = "usage: marrow check [root] [--blood] [--db <dir>] [--clean] [--strict-wiring] [--assets-dir <dir>]... [--sandbox] [--allow-input-write] [--allow-files] [--json]"
+priv const CHECK_USAGE: str = "usage: marrow check [root] [--blood | --names] [--db <dir>] [--clean] [--strict-wiring] [--assets-dir <dir>]... [--sandbox] [--allow-input-write] [--allow-files] [--json]"
+
+/// Arguments for a `blood` run that parses every file and resolves every name, and stops there.
+priv fn check_names_args(db: str) -> Vec<str> {
+    ["--no-color", "--db", db.clone(), "load", "--stage-only", "."]
+}
+
+/// Runs `marrow check --names` in `load_root` (a package or workspace root). The store is new each
+/// time: `blood load` leaves out what a store already knows.
+priv fn check_names(blood: str, load_root: str, salt: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let db: str = temp_stage_dir("names", salt)
+    fs_remove_tree_quiet(db)
+    defer { fs_remove_tree_quiet(db) }
+    let rc: u8 = run_cmd_inherit(blood, check_names_args(db), load_root)
+    if rc == 0u8 {
+        out_line("names ok: every file parses and every name resolves (types, ownership, and effects need 'marrow check --blood')")
+    }
+    rc
+}
 
 priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
     let root: str = "."
     let run_blood: bool = false
+    let names_only: bool = false
     let db_arg: str = ""
     let clean_db: bool = false
     let strict_wiring: bool = false
@@ -1618,6 +1637,8 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             return 0u8
         } else if a == "--blood" {
             run_blood = true
+        } else if a == "--names" {
+            names_only = true
         } else if a == "--db" {
             match fuse_take_flag_val(args, mut i, "--db") {
                 .Ok { value } => db_arg = move value,
@@ -1674,6 +1695,10 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
     }
     if allow_files && !sandbox {
         cli_err_out(as_json, "--allow-files requires --sandbox")
+        return 2u8
+    }
+    if names_only && (run_blood || sandbox) {
+        cli_err_out(as_json, "--names cannot be combined with --blood or --sandbox")
         return 2u8
     }
     if clean_db && !run_blood {
@@ -2027,12 +2052,13 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
         return 1u8
     }
 
-    if run_blood {
+    if run_blood || names_only {
         let raw_blood: str = find_blood_exe()
         let blood: str = if fs_exists(raw_blood) { resolve_abs_path(raw_blood) } else { raw_blood }
         let salt: u64 = std.hash.xxh64(root, sys.SysC.msys_pid() ^ std.sys.Clock.now())
         let store_sdk_root: str = ""
         let run_cwd: str = root.clone()
+        let load_root: str = root.clone()
         let run_target: str = ""
         let stage_cleanup: str = ""
         defer {
@@ -2045,6 +2071,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             let in_sdk_ws: bool = match ws_anc {
                 .Some(ws_root) => {
                     store_sdk_root = ws_root.clone()
+                    load_root = ws_root.clone()
                     is_listed_workspace_member(ws_root, root)
                 },
                 .None => false,
@@ -2091,10 +2118,14 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
                     }
                 }
                 run_cwd = resolve_abs_path(staged.mods[0u64].staged_dir)
+                load_root = resolve_abs_path(stage_dir)
                 if staged.mods[0u64].pkg_name.len() > 0u64 {
                     run_target = staged.mods[0u64].pkg_name.clone()
                 }
             }
+        }
+        if names_only {
+            return check_names(blood, load_root, salt)
         }
         if store_sdk_root.len() == 0u64 && is_sdk_root(root) {
             store_sdk_root = resolve_abs_path(root)
@@ -3582,6 +3613,13 @@ test "cli_new_and_check_help_and_unknown_flag_exit_codes" {
 
         assert cmd_check(["check", "--bogus"]) == 2u8
         assert e2e_test_take(cap).len() == 0u64
+
+        // `--names` stands alone: it has a store of its own and no sandbox.
+        for other in ["--blood", "--sandbox", "--clean", "--db=x"] {
+            assert cmd_check(["check", "--names", other.clone()]) == 2u8
+            assert e2e_test_take(cap).len() == 0u64
+        }
+        assert check_names_args("d") == ["--no-color", "--db", "d", "load", "--stage-only", "."]
 
         assert cmd_new(["new", "--help"]) == 0u8
         assert e2e_test_take(cap).contains("usage: marrow new")
