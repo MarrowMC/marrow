@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 import net.minecraft.SharedConstants;
+import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.SuggestionBox;
 import net.minecraft.commands.arguments.SerializableArgument;
 import net.minecraft.commands.suggestions.SuggestionContext;
@@ -1139,6 +1140,8 @@ public final class Mc264CommandsTest {
         boolean sawPerformCmd = false;
         boolean sawUnpack = false;
         boolean sawRunTracked = false;
+        boolean sawTrackedSource = false;
+        boolean sawPlainSource = false;
         for (MethodModel mm : cm.methods()) {
             if (mm.code().isEmpty()) {
                 continue;
@@ -1153,6 +1156,10 @@ public final class Mc264CommandsTest {
                 }
                 String owner = inv.owner().asInternalName();
                 String name = inv.name().stringValue();
+                if (name.equals("modCommandSource")) {
+                    if (mname.equals("runTrackedCommand")) sawTrackedSource = true;
+                    if (mname.equals("onServerCommand")) sawPlainSource = true;
+                }
                 if (owner.equals("com/marrow/hostcore/CommandResults")) {
                     if (name.equals("isCommandSyncOp")) sawSyncPred = true;
                     if (name.equals("handleSyncCall")) sawHandleSync = true;
@@ -1183,6 +1190,10 @@ public final class Mc264CommandsTest {
             "i1020: server stop and uninstall call CommandResults.closeAndClear");
         check(sawRunTracked && sawPerformCmd && sawUnpack,
             "i1020: runTrackedCommand uses Commands.performCommand and ParseBox$Result.unpack");
+        check(sawTrackedSource && sawPlainSource, "exec_cmd and exec_cmd_req run with modCommandSource");
+        CommandSource src = Mc264Adapter.modCommandSource(null);
+        check(!src.shouldInformAdmins() && !src.acceptsSuccess() && src.acceptsFailure(),
+            "mod commands log failures and tell operators nothing");
     }
 
     private static void putMcmdStr(ByteBuffer bb, String s) {

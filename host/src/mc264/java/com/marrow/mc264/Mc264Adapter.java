@@ -98,6 +98,7 @@ import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.SoundManager;
+import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.ParseBox;
@@ -3594,6 +3595,16 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return false;
     }
 
+    /** Console output of mod commands: failures go to the log, nothing goes to the chat of operators. */
+    static CommandSource modCommandSource(MinecraftServer srv) {
+        return new CommandSource() {
+            @Override public void sendSystemMessage(Component message) { srv.sendSystemMessage(message); }
+            @Override public boolean acceptsSuccess() { return false; }
+            @Override public boolean acceptsFailure() { return true; }
+            @Override public boolean shouldInformAdmins() { return false; }
+        };
+    }
+
     /**
      * Executes one {@code Admin.exec_cmd_req} command on the server thread.
      * Failures are delivered to the owning mod instead of logging {@code CMD_EXEC_FAIL}, and
@@ -3601,6 +3612,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      */
     private void runTrackedCommand(MinecraftServer srv, long requestId, String cmd) {
         CommandSourceStack src = srv.createCommandSourceStack()
+            .withSource(modCommandSource(srv))
             .withCallback((ok, result) -> commandResults.report(requestId, ok, result));
         String bare = Commands.trimOptionalPrefix(cmd);
         ParseBox.Result parsed;
@@ -3713,7 +3725,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     || Mc264WorldOps.tryHandleIdempotentDifficulty(srv, cmd)) {
                     yield true;
                 }
-                CommandSourceStack src = srv.createCommandSourceStack().withCallback((ok, result) -> {
+                CommandSourceStack src = srv.createCommandSourceStack().withSource(modCommandSource(srv)).withCallback((ok, result) -> {
                     if (!ok) {
                         runtime.diagnostics().warn("CMD_EXEC_FAIL", "Command failed (result=" + result + "): " + cmd);
                     }
