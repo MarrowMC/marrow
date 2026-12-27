@@ -42,6 +42,8 @@ pub const SYNC_OP_SET_BLOCK_TINT_BATCH: u32 = 421u32
 pub const SYNC_OP_PLAYER_SET_MOVEMENT_CHECK: u32 = 900u32
 /// Host sync opcode: set or clear a per-dimension `MapItem.update` column-scan start Y (per-slot owned).
 pub const SYNC_OP_SET_MAP_SCAN: u32 = 903u32
+/// Host sync opcode: acquire, extend, or release a per-slot non-persistent ticking chunk ticket.
+pub const SYNC_OP_CHUNK_TICKET_TICKING: u32 = 904u32
 /// Host sync opcode: set or remove a per-slot dropped-item merge radius rule.
 pub const SYNC_OP_SET_ITEM_MERGE_RULE: u32 = 901u32
 
@@ -284,6 +286,47 @@ pub fn rtw_chunk_ticket(
     ok
 }
 
+/// Applies `WorldWrite.chunk_ticket_ticking` for `mod_slot` against `b`.
+pub fn rtw_chunk_ticket_ticking(
+    mut b: HostBridge,
+    mod_slot: u32,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    radius: u8,
+    ticks: u32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+        return false
+    }
+    if !marrow.chunk_ticket_ticking_args_valid(cx, cz, radius, ticks) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let now: u64 = b.sim.frame
+        let ok: bool = marrow.sim_chunk_ticket_ticking_locked(mut b.sim.block_policy, now, mod_slot, dim, cx, cz, radius, ticks)
+        if ok && ticks > 0u32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 24] = [0u8; 24]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_chunk_ticket_req(mut raw[4u64..24u64], dim, cx, cz, radius, ticks) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_CHUNK_TICKET_TICKING, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && ticks > 0u32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
 /// Applies `WorldWrite.enchantment_allow_items` for `mod_slot` against `b`.
 pub fn rtw_enchantment_allow_items(
     mut b: HostBridge,
@@ -367,6 +410,7 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     b.sim.block_policy.movement_check_disables.clear()
     b.sim.block_policy.map_scans.clear()
     b.sim.block_policy.item_merge_rules.clear()
+    b.sim.block_policy.ticking_chunk_tickets.clear()
 }
 
 /// Applies `WorldWrite.player_set_movement_check` for `mod_slot` against `b`.
@@ -500,6 +544,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_ENTITY_BIND_HOME
         || op == marrow.OP_WW_SET_BLOCK_TYPE_COLLISION_POLICY
         || op == marrow.OP_WW_CHUNK_TICKET
+        || op == marrow.OP_WW_CHUNK_TICKET_TICKING
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_ITEMS
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_PAIR
         || op == marrow.OP_WW_PLAYER_SET_MOVEMENT_CHECK
@@ -1090,6 +1135,22 @@ pub fn rt_dispatch_ww_block_policy_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_chunk_ticket(mut b_sl[0u64], mod_slot, dec.0, dec.1, dec.2, dec.3, dec.4)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_CHUNK_TICKET_TICKING {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.CHUNK_TICKET_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some(dec) = marrow.decode_chunk_ticket_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_chunk_ticket_ticking(mut b_sl[0u64], mod_slot, dec.0, dec.1, dec.2, dec.3, dec.4)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_ENCHANTMENT_ALLOW_ITEMS {

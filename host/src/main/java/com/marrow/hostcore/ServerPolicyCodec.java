@@ -73,6 +73,46 @@ public final class ServerPolicyCodec {
     /** Maximum total active {@code (owner_slot, dim)} map-scan overrides across all mod slots. */
     public static final int MAP_SCAN_MAX_ENTRIES = 256;
 
+    /**
+     * {@code WorldWrite.chunk_ticket_ticking(dim, cx, cz, radius, ticks) -> bool}.
+     * Host-call request: {@code slot:u32@0, dim:i32@4, cx:i32@8, cz:i32@12, radius:u8@16, pad:[u8;3]@17, ticks:u32@20} (24 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_CHUNK_TICKET_TICKING = 904;
+
+    /** SDK vtable request byte size for {@code OP_WW_CHUNK_TICKET_TICKING} (matches {@code chunk_ticket}). */
+    public static final int CHUNK_TICKET_TICKING_SDK_REQ_BYTES = 20;
+    /** Host-call request byte size for {@link #SYNC_OP_CHUNK_TICKET_TICKING} ({@code slot:u32} + 20 B SDK payload). */
+    public static final int CHUNK_TICKET_TICKING_HC_REQ_BYTES = 24;
+    /** Response byte size for {@link #SYNC_OP_CHUNK_TICKET_TICKING}. */
+    public static final int CHUNK_TICKET_TICKING_RESP_BYTES = 1;
+    /** Maximum Chebyshev chunk radius accepted by {@link #SYNC_OP_CHUNK_TICKET_TICKING} ({@code 0..=16}). */
+    public static final int CHUNK_TICKET_TICKING_MAX_RADIUS = 16;
+    /** Maximum lifetime in server ticks accepted by {@link #SYNC_OP_CHUNK_TICKET_TICKING} ({@code 0} releases, {@code 1..=72_000} holds, 1 hour at 20 TPS). */
+    public static final int CHUNK_TICKET_TICKING_MAX_TICKS = 72_000;
+    /** Maximum concurrent active ticking chunk-ticket leases owned by one mod slot. */
+    public static final int CHUNK_TICKET_TICKING_MAX_PER_SLOT = 4_096;
+    /** Maximum concurrent active ticking chunk-ticket leases across all mod slots. */
+    public static final int CHUNK_TICKET_TICKING_MAX_GLOBAL = 8_192;
+    /** Maximum sum of {@code (2 * radius + 1)^2} entity-ticking chunks across one mod slot's active ticking leases. */
+    public static final int CHUNK_TICKET_TICKING_MAX_CHUNKS_PER_SLOT = 4_096;
+    /** Maximum sum of {@code (2 * radius + 1)^2} entity-ticking chunks across all mod slots' active ticking leases. */
+    public static final int CHUNK_TICKET_TICKING_MAX_CHUNKS_GLOBAL = 8_192;
+
+    /** Returns {@code true} when {@code (cx, cz, radius, ticks)} satisfies {@link #SYNC_OP_CHUNK_TICKET_TICKING} bounds. */
+    public static boolean isValidChunkTicketTickingArgs(int cx, int cz, int radius, long ticks) {
+        return cx >= -HostCallCodec.CHUNK_TICKET_MAX_COORD && cx <= HostCallCodec.CHUNK_TICKET_MAX_COORD
+            && cz >= -HostCallCodec.CHUNK_TICKET_MAX_COORD && cz <= HostCallCodec.CHUNK_TICKET_MAX_COORD
+            && radius >= 0 && radius <= CHUNK_TICKET_TICKING_MAX_RADIUS
+            && ticks >= 0L && ticks <= CHUNK_TICKET_TICKING_MAX_TICKS;
+    }
+
+    /** Returns the {@code (2 * radius + 1)^2} chunk-budget cost of a ticking ticket with {@code radius}. */
+    public static int chunkTicketSquareChunks(int radius) {
+        int side = 2 * radius + 1;
+        return side * side;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

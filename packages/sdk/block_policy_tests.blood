@@ -499,3 +499,55 @@ test "issue_1401_set_map_scan_codec_and_simhost" {
     }
     assert sim_map_scan(s, -1i32) is .None
 }
+
+test "issue_1479_chunk_ticket_ticking_bounds_and_simhost" {
+    assert CHUNK_TICKET_TICKING_MAX_RADIUS == 16u8
+    assert CHUNK_TICKET_TICKING_MAX_TICKS == 72_000u32
+    assert CHUNK_TICKET_TICKING_MAX_PER_SLOT == 4_096u64
+    assert CHUNK_TICKET_TICKING_MAX_GLOBAL == 8_192u64
+    assert CHUNK_TICKET_TICKING_MAX_CHUNKS_PER_SLOT == 4_096u64
+    assert CHUNK_TICKET_TICKING_MAX_CHUNKS_GLOBAL == 8_192u64
+    assert chunk_ticket_square_chunks(0u8) == 1u64
+    assert chunk_ticket_square_chunks(16u8) == 1089u64
+    assert chunk_ticket_ticking_args_valid(1_875_000i32, -1_875_000i32, 16u8, 72_000u32)
+    assert !chunk_ticket_ticking_args_valid(1_875_001i32, 0i32, 0u8, 1u32)
+    assert !chunk_ticket_ticking_args_valid(0i32, 0i32, 17u8, 1u32)
+    assert !chunk_ticket_ticking_args_valid(0i32, 0i32, 0u8, 72_001u32)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.chunk_ticket_ticking(0i32, 0i32, 0i32, 17u8, 10u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 5i32, 6i32, 1u8, 10u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket_ticking(0i32, 5i32, 6i32, 3u8, 20u32)
+    }
+    assert !sim_is_chunk_ticketed(s, 0i32, 5i32, 6i32)
+    assert sim_is_chunk_ticketed_ticking(s, 0i32, 8i32, 9i32)
+    assert sim_ticking_chunk_ticket_count(s) == 2u64
+    assert sim_ticking_chunk_ticket_chunks(s) == 58u64
+
+    // Slot 2 releases; slot 1's r=1 stays active.
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket_ticking(0i32, 5i32, 6i32, 0u8, 0u32)
+    }
+    assert !sim_is_chunk_ticketed_ticking(s, 0i32, 8i32, 9i32)
+    assert sim_is_chunk_ticketed_ticking(s, 0i32, 6i32, 7i32)
+
+    // Budget: 3x r=16 (3267) fits in 4096, 4th rejected; clear_slot removes slot 1.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket_ticking(0i32, 100i32, 0i32, 16u8, 100u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 200i32, 0i32, 16u8, 100u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 300i32, 0i32, 16u8, 100u32)
+        assert !WorldWrite.chunk_ticket_ticking(0i32, 400i32, 0i32, 16u8, 100u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_block_policy_clear_slot_locked(mut st.block_policy, 1u32) == 4u32
+    })
+    assert sim_ticking_chunk_ticket_count(s) == 0u64
+    assert sim_ticking_chunk_ticket_chunks(s) == 0u64
+}

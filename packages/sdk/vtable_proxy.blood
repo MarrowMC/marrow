@@ -10573,6 +10573,19 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_chunk_ticket_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, ticks)
         })
     }
+    fn chunk_ticket_ticking(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool {
+        if !chunk_ticket_ticking_args_valid(cx, cz, radius, ticks) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            let now: u64 = st.frame
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_chunk_ticket_ticking_locked(mut st.block_policy, now, slot, dim, cx, cz, radius, ticks)
+        })
+    }
     fn component_intern(meta_id: u32, payload: [u8]) -> bool {
         let n: u64 = payload.len()
         if !component_intern_args_valid(meta_id, n) {

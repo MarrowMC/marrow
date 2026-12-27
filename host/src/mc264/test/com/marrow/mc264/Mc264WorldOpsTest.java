@@ -4387,13 +4387,120 @@ public final class Mc264WorldOpsTest {
             Mc264ChunkTickets.reset();
         }
 
+        // #1479: WorldWrite.chunk_ticket_ticking (SYNC_OP_CHUNK_TICKET_TICKING = 904) pure state machine.
+        {
+            final int tOp = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING;
+            checkEq(904, tOp, "i1479: SYNC_OP_CHUNK_TICKET_TICKING == 904");
+            check(com.marrow.hostcore.ServerPolicyCodec.isServerPolicySyncOp(tOp), "i1479: in ServerPolicyCodec range");
+            checkEq(14, Mc264ChunkTickets.TICKING_TICKET_FLAGS, "i1479: LOADING | SIMULATION | KEEP_DIMENSION_ACTIVE");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 1) == 0, "i1479: omits FLAG_PERSIST");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 2) != 0, "i1479: sets FLAG_LOADING");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 4) != 0, "i1479: sets FLAG_SIMULATION");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 8) != 0, "i1479: sets FLAG_KEEP_DIMENSION_ACTIVE");
+            check((Mc264ChunkTickets.TICKING_TICKET_FLAGS & 16) == 0, "i1479: omits FLAG_CAN_EXPIRE_IF_UNLOADED");
+            checkEq(2, Mc264ChunkTickets.ENTITY_TICKING_RADIUS_OFFSET, "i1479: FULL - ENTITY_TICKING == 2");
+
+            byte[] tReq = new byte[24];
+            byte[] tOut = new byte[1];
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, tOp, tReq, 24, tOut, 0), "i1479: small out");
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, tOp, tReq, 23, tOut, 1), "i1479: short in");
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, tOp, new byte[25], 25, tOut, 1), "i1479: long in");
+            tReq[17] = 1;
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, tOp, tReq, 24, tOut, 1), "i1479: non-zero pad");
+            tReq[17] = 0;
+            com.marrow.hostcore.HostCallCodec.putLe32(tReq, 20, 20);
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, tOp, tReq, 24, tOut, 1), "i1479: null ad rc");
+            checkEq(0, tOut[0], "i1479: null ad false");
+
+            Mc264ChunkTickets.reset();
+            java.util.List<String> tOps = new java.util.ArrayList<>();
+            Mc264ChunkTickets.TicketSink tSink = new Mc264ChunkTickets.TicketSink() {
+                @Override public boolean add(int dim, int cx, int cz, int r) {
+                    tOps.add("+" + dim + ":" + cx + "," + cz + "@" + r);
+                    return true;
+                }
+                @Override public boolean remove(int dim, int cx, int cz, int r) {
+                    tOps.add("-" + dim + ":" + cx + "," + cz + "@" + r);
+                    return true;
+                }
+            };
+            try {
+                check(!Mc264ChunkTickets.applyTicking(-1, 0, 0, 0, 0, 10, tSink), "i1479: slot -1");
+                check(!Mc264ChunkTickets.applyTicking(1024, 0, 0, 0, 0, 10, tSink), "i1479: slot 1024");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 1_875_001, 0, 0, 10, tSink), "i1479: cx > max");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 0, -1_875_001, 0, 10, tSink), "i1479: cz < -max");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 0, 0, 17, 10, tSink), "i1479: radius 17");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 0, 0, 0, 72_001, tSink), "i1479: ticks 72001");
+                check(!Mc264ChunkTickets.applyTicking(0, 0, 0, 0, 0, -1, tSink), "i1479: ticks u32 max");
+                check(tOps.isEmpty() && !Mc264ChunkTickets.hasAny(), "i1479: rejected emit nothing");
+
+                // Two slots sharing (0, 5, 6) coalesce and never cancel each other; independent of loading-only pool.
+                check(Mc264ChunkTickets.applyTicking(1, 0, 5, 6, 1, 10, tSink), "i1479: s1 r=1");
+                check(Mc264ChunkTickets.applyTicking(2, 0, 5, 6, 3, 20, tSink), "i1479: s2 r=3");
+                checkEq(3, Mc264ChunkTickets.installedTickingRadius(0, 5, 6), "i1479: coalesced r=3");
+                checkEq(0, Mc264ChunkTickets.activeLeaseCount(), "i1479: loading pool untouched");
+                checkEq(9, Mc264ChunkTickets.activeTickingChunkCountForSlot(1), "i1479: s1 3x3=9");
+                checkEq(49, Mc264ChunkTickets.activeTickingChunkCountForSlot(2), "i1479: s2 7x7=49");
+                checkEq(58, Mc264ChunkTickets.activeTickingChunkCount(), "i1479: total 58");
+                var pred = Mc264ChunkTickets.snapshotCoveredPredicate();
+                check(pred != null && pred.isForced(0, 8, 9) && !pred.isForced(0, 9, 9), "i1479: snapshot covers ticking");
+                // Slot 2 releases -> drops to slot 1's r=1 (add new before remove old).
+                tOps.clear();
+                check(Mc264ChunkTickets.applyTicking(2, 0, 5, 6, 0, 0, tSink), "i1479: s2 release");
+                checkEq(1, Mc264ChunkTickets.installedTickingRadius(0, 5, 6), "i1479: s1 still holds r=1");
+                check(tOps.equals(java.util.List.of("+0:5,6@1", "-0:5,6@3")), "i1479: add-before-remove " + tOps);
+                // Slot 1 expires after 10 ticks.
+                for (int i = 0; i < 9; i++) checkEq(0, Mc264ChunkTickets.tickTicking(tSink), "i1479: tick " + i);
+                checkEq(1, Mc264ChunkTickets.tickTicking(tSink), "i1479: expires at tick 10");
+                check(!Mc264ChunkTickets.hasAny() && Mc264ChunkTickets.activeTickingChunkCount() == 0, "i1479: idle after expiry");
+
+                // Chunk-count budget: r=16 is 33x33=1089; 3 fit in 4096 (3267), 4th (4356) rejected.
+                check(Mc264ChunkTickets.applyTicking(1, 0, 0, 0, 16, 72_000, tSink), "i1479: r16 #1");
+                check(Mc264ChunkTickets.applyTicking(1, 0, 100, 0, 16, 72_000, tSink), "i1479: r16 #2");
+                check(Mc264ChunkTickets.applyTicking(1, 0, 200, 0, 16, 72_000, tSink), "i1479: r16 #3");
+                check(!Mc264ChunkTickets.applyTicking(1, 0, 300, 0, 16, 72_000, tSink), "i1479: r16 #4 over 4096");
+                // Expanding an existing r=0 ticket to r=16 also checks budget and leaves r=0 intact on reject.
+                check(Mc264ChunkTickets.applyTicking(1, 0, 300, 0, 0, 100, tSink), "i1479: r0 #4 fits");
+                check(!Mc264ChunkTickets.applyTicking(1, 0, 300, 0, 16, 100, tSink), "i1479: expand over budget rejected");
+                checkEq(0, Mc264ChunkTickets.installedTickingRadius(0, 300, 0), "i1479: r0 kept after reject");
+                // Global 8192 chunk budget across slots: slot 2 adds 3x1089=3267 (total 6535), slot 3 adds 1x1089 (7624), 2nd rejected.
+                check(Mc264ChunkTickets.applyTicking(2, 0, 0, 100, 16, 100, tSink), "i1479: s2 #1");
+                check(Mc264ChunkTickets.applyTicking(2, 0, 100, 100, 16, 100, tSink), "i1479: s2 #2");
+                check(Mc264ChunkTickets.applyTicking(2, 0, 200, 100, 16, 100, tSink), "i1479: s2 #3");
+                check(Mc264ChunkTickets.applyTicking(3, 0, 0, 200, 16, 100, tSink), "i1479: s3 #1");
+                check(!Mc264ChunkTickets.applyTicking(3, 0, 100, 200, 16, 100, tSink), "i1479: s3 #2 over 8192 global");
+                // clearSlotTicking frees slot 1's budget without touching slot 2/3.
+                checkEq(4, Mc264ChunkTickets.clearSlotTicking(1, tSink), "i1479: clearSlot 1");
+                checkEq(0, Mc264ChunkTickets.activeTickingChunkCountForSlot(1), "i1479: s1 chunks 0");
+                check(Mc264ChunkTickets.applyTicking(3, 0, 100, 200, 16, 100, tSink), "i1479: s3 #2 fits after clear");
+                // releaseAllTicking clears remaining.
+                checkEq(5, Mc264ChunkTickets.releaseAllTicking(tSink), "i1479: releaseAllTicking");
+                check(!Mc264ChunkTickets.hasAny() && Mc264ChunkTickets.activeTickingChunkCount() == 0, "i1479: idle after releaseAll");
+
+                // Deferred clearSlot via Mc264CollisionPolicy.clearSlot(null, slot) removes ticking leases too.
+                check(Mc264ChunkTickets.applyTicking(7, 0, 1, 1, 0, 50, tSink), "i1479: s7 add");
+                Mc264CollisionPolicy.clearSlot(null, 7);
+                checkEq(0, Mc264ChunkTickets.activeTickingLeaseCount(), "i1479: s7 cleared via CollisionPolicy");
+                checkEq(1, Mc264ChunkTickets.pendingTickingDirtyCount(), "i1479: deferred removal queued");
+                Mc264ChunkTickets.tickTicking(tSink);
+                check(!Mc264ChunkTickets.hasAny(), "i1479: deferred removal flushed");
+            } finally {
+                Mc264ChunkTickets.reset();
+            }
+        }
+
         // Bytecode audit: Mc264ChunkTickets (and its liveSink inner class) never blocks, reflects, or touches client classes.
         try {
             boolean sawAdd = false;
             boolean sawRemove = false;
             for (String res : new String[] {
                 "com/marrow/mc264/Mc264ChunkTickets.class",
-                "com/marrow/mc264/Mc264ChunkTickets$1.class"
+                "com/marrow/mc264/Mc264ChunkTickets$1.class",
+                "com/marrow/mc264/Mc264ChunkTickets$Pool.class"
             }) {
                 try (java.io.InputStream is = Mc264ChunkTickets.class.getClassLoader().getResourceAsStream(res)) {
                     check(is != null, "class resource present: " + res);
@@ -4496,6 +4603,79 @@ public final class Mc264WorldOpsTest {
             decodedClosed.activateAllDeactivatedTickets();
             check(decodedClosed.getTickets(pos.pack()).isEmpty(), "temp ticket never persisted after deactivate");
             check(decodedClosed.getForceLoadedChunks().contains(forcedPos.pack()), "FORCED persisted after deactivate");
+
+            // #1479: marrow:chunk_ticket_ticking flags, distinctness, registration, ENTITY_TICKING level, and /forceload isolation.
+            int fullLvl = net.minecraft.server.level.ChunkLevel.byStatus(net.minecraft.server.level.FullChunkStatus.FULL);
+            int entLvl = net.minecraft.server.level.ChunkLevel.byStatus(net.minecraft.server.level.FullChunkStatus.ENTITY_TICKING);
+            checkEq(31, entLvl, "i1479: ENTITY_TICKING level == 31");
+            checkEq(Mc264ChunkTickets.ENTITY_TICKING_RADIUS_OFFSET, fullLvl - entLvl, "i1479: offset == FULL - ENTITY_TICKING");
+
+            net.minecraft.server.level.TicketType ttt = Mc264ChunkTickets.tickingTicketType();
+            check(ttt.doesLoad(), "i1479: doesLoad");
+            check(ttt.doesSimulate(), "i1479: doesSimulate");
+            check(ttt.shouldKeepDimensionActive(), "i1479: keeps dimension active");
+            check(!ttt.persist(), "i1479: never persists");
+            check(!ttt.canExpireIfUnloaded(), "i1479: does not expire while unloaded");
+            check(!ttt.hasTimeout(), "i1479: NO_TIMEOUT");
+            check(!ttt.equals(tt), "i1479: distinct from marrow:chunk_ticket");
+            for (net.minecraft.server.level.TicketType vt : new net.minecraft.server.level.TicketType[] {
+                net.minecraft.server.level.TicketType.PLAYER_SPAWN,
+                net.minecraft.server.level.TicketType.SPAWN_SEARCH,
+                net.minecraft.server.level.TicketType.DRAGON,
+                net.minecraft.server.level.TicketType.PLAYER_LOADING,
+                net.minecraft.server.level.TicketType.PLAYER_SIMULATION,
+                net.minecraft.server.level.TicketType.FORCED,
+                net.minecraft.server.level.TicketType.PORTAL,
+                net.minecraft.server.level.TicketType.ENDER_PEARL,
+                net.minecraft.server.level.TicketType.UNKNOWN,
+            }) {
+                check(!ttt.equals(vt), "i1479: distinct from vanilla " + vt);
+            }
+
+            MappedRegistry<net.minecraft.server.level.TicketType> treg =
+                new MappedRegistry<>(Registries.TICKET_TYPE, Lifecycle.stable());
+            net.minecraft.server.level.TicketType tr1 = Mc264ChunkTickets.registerTickingTypeInto(treg);
+            net.minecraft.server.level.TicketType tr2 = Mc264ChunkTickets.registerTickingTypeInto(treg);
+            check(tr1 == tr2, "i1479: registerTickingTypeInto idempotent before freeze");
+            treg.freeze();
+            check(Mc264ChunkTickets.registerTickingTypeInto(treg) == tr1, "i1479: idempotent after freeze");
+            Identifier tttId = Identifier.fromNamespaceAndPath("marrow", "chunk_ticket_ticking");
+            check(tttId.equals(treg.getKey(tr1)) && treg.getValue(tttId) == tr1, "i1479: registered under marrow:chunk_ticket_ticking");
+
+            net.minecraft.world.level.TicketStorage ts = new net.minecraft.world.level.TicketStorage();
+            net.minecraft.world.level.ChunkPos p0 = new net.minecraft.world.level.ChunkPos(0, 0);
+            net.minecraft.world.level.ChunkPos p3 = new net.minecraft.world.level.ChunkPos(50, -50);
+            net.minecraft.world.level.ChunkPos p16 = new net.minecraft.world.level.ChunkPos(200, 200);
+            int off = Mc264ChunkTickets.ENTITY_TICKING_RADIUS_OFFSET;
+            ts.addTicketWithRadius(ttt, p0, 0 + off);
+            ts.addTicketWithRadius(ttt, p3, 3 + off);
+            ts.addTicketWithRadius(ttt, p16, 16 + off);
+            checkEq(31, ts.getTicketLevelAt(p0.pack(), false), "i1479: r=0 loading == 31");
+            checkEq(31, ts.getTicketLevelAt(p0.pack(), true), "i1479: r=0 simulation == 31 (ENTITY_TICKING)");
+            checkEq(28, ts.getTicketLevelAt(p3.pack(), true), "i1479: r=3 simulation == 28");
+            checkEq(15, ts.getTicketLevelAt(p16.pack(), true), "i1479: r=16 simulation == 15");
+            check(ts.shouldKeepDimensionActive(), "i1479: keeps dim active");
+            check(ts.getForceLoadedChunks().isEmpty(), "i1479: never added to /forceload");
+
+            // Same chunk (0, 0) also /forceloaded: removing ticking ticket leaves FORCED intact; CODEC never saves ticking ticket.
+            check(ts.updateChunkForced(p0, true), "i1479: FORCED added at (0,0)");
+            var tEnc = net.minecraft.world.level.TicketStorage.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, ts).getOrThrow();
+            var tDec = net.minecraft.world.level.TicketStorage.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, tEnc).getOrThrow();
+            tDec.activateAllDeactivatedTickets();
+            check(tDec.getTickets(p3.pack()).isEmpty() && tDec.getTickets(p16.pack()).isEmpty(), "i1479: ticking tickets never persisted");
+            checkEq(1, tDec.getTickets(p0.pack()).size(), "i1479: only FORCED persisted at (0,0)");
+            check(tDec.getForceLoadedChunks().contains(p0.pack()), "i1479: FORCED persisted at (0,0)");
+
+            ts.removeTicketWithRadius(ttt, p0, 0 + off);
+            check(ts.getForceLoadedChunks().contains(p0.pack()), "i1479: removing ticking ticket leaves /forceload intact");
+            checkEq(1, ts.getTickets(p0.pack()).size(), "i1479: FORCED ticket still present at (0,0)");
+
+            ts.deactivateTicketsOnClosing();
+            var tEncClosed = net.minecraft.world.level.TicketStorage.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, ts).getOrThrow();
+            var tDecClosed = net.minecraft.world.level.TicketStorage.CODEC.parse(net.minecraft.nbt.NbtOps.INSTANCE, tEncClosed).getOrThrow();
+            tDecClosed.activateAllDeactivatedTickets();
+            check(tDecClosed.getTickets(p3.pack()).isEmpty(), "i1479: ticking ticket omitted after deactivate");
+            check(tDecClosed.getForceLoadedChunks().contains(p0.pack()), "i1479: FORCED kept after deactivate");
         }
     }
 

@@ -6517,6 +6517,18 @@ pub const CHUNK_TICKET_MAX_COORD: i32 = 1_875_000i32
 pub const CHUNK_TICKET_MAX_PER_SLOT: u64 = 64u64
 /// Maximum concurrent active temporary chunk tickets across all mod slots (`256`).
 pub const CHUNK_TICKET_MAX_GLOBAL: u64 = 256u64
+/// Maximum Chebyshev chunk radius accepted by `WorldWrite.chunk_ticket_ticking` (`16`, a `33x33` square of entity-ticking chunks).
+pub const CHUNK_TICKET_TICKING_MAX_RADIUS: u8 = 16u8
+/// Maximum lifetime in server ticks accepted by `WorldWrite.chunk_ticket_ticking` (`72_000`, or `1` hour at `20` TPS; `0` releases).
+pub const CHUNK_TICKET_TICKING_MAX_TICKS: u32 = 72_000u32
+/// Maximum concurrent active ticking chunk-ticket leases owned by one mod slot (`4096`).
+pub const CHUNK_TICKET_TICKING_MAX_PER_SLOT: u64 = 4_096u64
+/// Maximum concurrent active ticking chunk-ticket leases across all mod slots (`8192`).
+pub const CHUNK_TICKET_TICKING_MAX_GLOBAL: u64 = 8_192u64
+/// Maximum sum of `(2 * radius + 1)^2` entity-ticking chunks across one mod slot's active ticking leases (`4096`).
+pub const CHUNK_TICKET_TICKING_MAX_CHUNKS_PER_SLOT: u64 = 4_096u64
+/// Maximum sum of `(2 * radius + 1)^2` entity-ticking chunks across all mod slots' active ticking leases (`8192`).
+pub const CHUNK_TICKET_TICKING_MAX_CHUNKS_GLOBAL: u64 = 8_192u64
 /// Fixed payload header length of `wire.CMD_COMPONENT_INTERN` (`16` bytes: `meta_id: u32`, `codec_flags: u32`, `blob_hash: u64`).
 pub const CMD_COMPONENT_INTERN_HEADER_BYTES: u64 = 16u64
 /// Maximum raw canonical `MCP1` payload byte length accepted by `WorldWrite.component_intern`
@@ -6772,6 +6784,22 @@ pub shareable service WorldWrite {
     /// `CHUNK_TICKET_MAX_GLOBAL` (`256`) is full, `dim` is unknown, the call runs during a
     /// `ChunkGen` hook, off the server thread, or while stopping, or `.WorldWrite` is denied.
     fn chunk_ticket(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool
+    /// Acquires, extends, or releases (`ticks == 0`) a non-persistent, per-slot ticking chunk ticket
+    /// centered at `(dim, cx, cz)` so both blocks and entities tick across the `(2 * radius + 1)`
+    /// Chebyshev square without touching `/forceload` (`TicketType.FORCED`).
+    ///
+    /// Uses a dedicated `marrow:chunk_ticket_ticking` `TicketType` (`FLAG_LOADING | FLAG_SIMULATION |
+    /// FLAG_KEEP_DIMENSION_ACTIVE`, no `FLAG_PERSIST`) installed at ticket level `31 - radius`
+    /// (`ENTITY_TICKING`). Never saved to disk. Two mod slots holding the same chunk track
+    /// independent leases coalesced at the max active radius; releasing one never cancels another
+    /// mod's ticket or an admin `/forceload`. Re-issuing an active lease extends `radius` and expiry
+    /// to the max (pass `ticks == 0` first to shrink). Bounded by `CHUNK_TICKET_MAX_COORD`
+    /// (`1_875_000`), `CHUNK_TICKET_TICKING_MAX_RADIUS` (`16`), `CHUNK_TICKET_TICKING_MAX_TICKS`
+    /// (`72_000`), `4096` leases and `4096` `sum((2r+1)^2)` chunks per slot, and `8192` global.
+    /// Cleared on expiry, slot disable/quarantine/unload, pack swap, world load, server stop, and
+    /// uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`); returns
+    /// `false` off the server thread, during `ChunkGen`, while stopping, or on unknown `dim`.
+    fn chunk_ticket_ticking(dim: i32, cx: i32, cz: i32, radius: u8, ticks: u32) -> bool
     /// Interns opaque canonical `MCP1` item component bytes under `meta_id` for delivery via
     /// `wire.CMD_COMPONENT_INTERN` (`opcode = 34`, 16-byte LE header `meta_id: u32`,
     /// `codec_flags: u32 = 0`, `blob_hash: u64 = xxh64(payload, 0)` followed by `payload`).

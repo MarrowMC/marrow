@@ -205,7 +205,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 276] = [
+    let ops: [u32; 277] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -500,6 +500,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_SET_MAP_SCAN,
         SYNC_OP_SET_ITEM_MERGE_RULE,
         SYNC_OP_RECIPE_FILTER,
+        SYNC_OP_CHUNK_TICKET_TICKING,
     ]
     for i in 0u64..ops.len() {
         assert ops[i] > 0u32
@@ -588,6 +589,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_SET_MAP_SCAN == 903u32
     assert SYNC_OP_SET_ITEM_MERGE_RULE == 901u32
     assert SYNC_OP_RECIPE_FILTER == 902u32
+    assert SYNC_OP_CHUNK_TICKET_TICKING == 904u32
 }
 
 priv fn pot_make_snbt(total_len: u64, closed: bool) -> str {

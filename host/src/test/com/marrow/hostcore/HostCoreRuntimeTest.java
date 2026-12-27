@@ -18576,7 +18576,18 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-854.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xED12912531D6278FL, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1406: prior 854-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 224, "i1480: at least 224 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-858.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD94F67DA81939FD8L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1479: prior 858-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 225, "i1479: at least 225 compatible ABI v4 hashes");
+        checkEq(904, ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING, "i1479: SYNC_OP_CHUNK_TICKET_TICKING == 904");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING), "i1479: 904 in range");
+        checkEq(20, ServerPolicyCodec.CHUNK_TICKET_TICKING_SDK_REQ_BYTES, "i1479: sdk req == 20");
+        checkEq(24, ServerPolicyCodec.CHUNK_TICKET_TICKING_HC_REQ_BYTES, "i1479: hc req == 24");
+        checkEq(16, ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_RADIUS, "i1479: max radius == 16");
+        checkEq(72_000, ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_TICKS, "i1479: max ticks == 72000");
+        checkEq(4_096, ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_CHUNKS_PER_SLOT, "i1479: max chunks/slot == 4096");
+        checkEq(8_192, ServerPolicyCodec.CHUNK_TICKET_TICKING_MAX_CHUNKS_GLOBAL, "i1479: max chunks global == 8192");
         checkEq(541, CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY, "i1406: SYNC_OP_OPEN_PLAYER_INVENTORY == 541");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY), "i1406: 541 in range");
         checkEq(12, CombatEntityCodec.OPEN_PLAYER_INV_REQ_BYTES, "i1406: req == 12");
