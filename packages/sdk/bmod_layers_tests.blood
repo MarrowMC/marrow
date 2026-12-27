@@ -1839,6 +1839,14 @@ priv fn mock_dispatch(
             }
             mock_finish(lm, 20u64)
         },
+        0x07DDu32 => {
+            if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let a: u64 = wire.get_u64_le(in_bytes, 0u64)
+            let b: u64 = wire.get_u64_le(in_bytes, 8u64)
+            let _ = encode_bool_resp(mut out, a != 0u64 && b != 0u64 && a == b)
+            mock_finish(lm, 1u64)
+        },
         0x07D0u32 => {
             let .Some((pid, cid, want)) = decode_player_menu_data_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }

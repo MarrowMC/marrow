@@ -306,6 +306,8 @@ pub struct SimEntityCombatState {
     pub local_use_state: PlayerUseState
     /// Simulated per-player server-side `WorldRead.player_use_state` entries.
     pub server_use_states: Vec<(u32, PlayerUseState)>
+    /// Simulated symmetric allied entity pairs for `WorldRead.entity_allied`.
+    pub allied_pairs: Vec<(u64, u64)>
     /// Simulated `potion_list` entries.
     pub potions: Vec<PotionInfo>
     /// Parallel ID strings for `potions`.
@@ -350,6 +352,7 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         last_use_hand: 255u8
         local_use_state: player_use_state_empty()
         server_use_states: Vec.new<(u32, PlayerUseState)>()
+        allied_pairs: Vec.new<(u64, u64)>()
         potions: Vec.new<PotionInfo>()
         potion_ids: Vec.new<str>()
         last_pickup_consumed: 0u32
@@ -1095,4 +1098,58 @@ pub fn sim_explosions(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimEx
         }
         out
     })
+}
+
+/// Sets or clears a simulated symmetric alliance between `a` and `b` for `WorldRead.entity_allied`.
+pub fn sim_set_entity_allied(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    a: ai.EntityId,
+    b: ai.EntityId,
+    allied: bool,
+) {
+    if a.bits == 0u64 || b.bits == 0u64 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let ra: u64 = sim_resolve_entity_locked(st, a).bits
+        let rb: u64 = sim_resolve_entity_locked(st, b).bits
+        if ra == 0u64 || rb == 0u64 { return }
+        let lo: u64 = if ra <= rb { ra } else { rb }
+        let hi: u64 = if ra <= rb { rb } else { ra }
+        let old: Vec<(u64, u64)> = std.mem.replace<Vec<(u64, u64)>>(
+            mut st.entity_combat.allied_pairs, Vec.new<(u64, u64)>()
+        )
+        let keep: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+        let i: u64 = 0u64
+        while i < old.len() {
+            let (x, y) = old[i]
+            if !(x == lo && y == hi) {
+                keep.push((x, y))
+            }
+            i += 1u64
+        }
+        if allied {
+            keep.push((lo, hi))
+        }
+        st.entity_combat.allied_pairs = move keep
+    })
+}
+
+/// Locked `SimHost` implementation of `WorldRead.entity_allied`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_allied_locked(st: SimState, a: ai.EntityId, b: ai.EntityId) -> bool {
+    if a.bits == 0u64 || b.bits == 0u64 { return false }
+    let ra: ai.EntityId = sim_resolve_entity_locked(st, a)
+    let rb: ai.EntityId = sim_resolve_entity_locked(st, b)
+    if ra.bits == 0u64 || rb.bits == 0u64 { return false }
+    if ai.EntityWorld.index_of(st.entities, ra) is .None { return false }
+    if ai.EntityWorld.index_of(st.entities, rb) is .None { return false }
+    if ra.bits == rb.bits { return true }
+    let lo: u64 = if ra.bits <= rb.bits { ra.bits } else { rb.bits }
+    let hi: u64 = if ra.bits <= rb.bits { rb.bits } else { ra.bits }
+    let i: u64 = 0u64
+    while i < st.entity_combat.allied_pairs.len() {
+        let (x, y) = st.entity_combat.allied_pairs[i]
+        if x == lo && y == hi { return true }
+        i += 1u64
+    }
+    false
 }

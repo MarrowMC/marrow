@@ -20367,7 +20367,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-899.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x65F9326597E28800L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1599: prior 899-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 254, "i1599: at least 254 compatible ABI v4 hashes");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 256, "i1632: at least 256 compatible ABI v4 hashes");
         checkEq(443, ClientVfxCodec.SYNC_OP_CLIENT_DAMAGE_SOURCE_POS, "i1603: SYNC_OP_CLIENT_DAMAGE_SOURCE_POS");
         check(ClientVfxCodec.isClientSyncOp(443) && !ClientVfxCodec.isCommonSyncOp(443), "i1603: client-only");
         checkEq(922, ServerPolicyCodec.SYNC_OP_GAME_EVENT_LISTEN, "i1588: listen");

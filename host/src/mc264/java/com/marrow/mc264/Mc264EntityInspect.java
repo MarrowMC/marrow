@@ -1315,6 +1315,49 @@ public final class Mc264EntityInspect {
         return CombatEntityCodec.ENTITY_MAX_HEALTH_RESP_BYTES;
     }
 
+        /**
+     * Server-only, read-only handler for {@link CombatEntityCodec#SYNC_OP_ENTITY_ALLIED}
+     * ({@code WorldRead.entity_allied}, 16 B -> 1 B bool).
+     */
+    static int syncEntityAllied(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_ALLIED_REQ_BYTES || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (srv == null || adapter == null || adapter.isServerStoppingOrStopped()
+            || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        long aBits = PlayerOpsCodec.le64(in, 0);
+        long bBits = PlayerOpsCodec.le64(in, 8);
+        if (aBits == 0L || bBits == 0L) {
+            return 1;
+        }
+        Entity ea = adapter.resolveTargetEntity(srv, aBits, (int) aBits);
+        Entity eb = adapter.resolveTargetEntity(srv, bBits, (int) bBits);
+        if (ea == null || eb == null || ea.isRemoved() || eb.isRemoved()
+            || !(ea.level() instanceof ServerLevel sla)
+            || !(eb.level() instanceof ServerLevel slb)) {
+            return 1;
+        }
+        if (!sla.hasChunk(ea.getBlockX() >> 4, ea.getBlockZ() >> 4)
+            || !slb.hasChunk(eb.getBlockX() >> 4, eb.getBlockZ() >> 4)) {
+            return 1;
+        }
+        out[0] = ea.isAlliedTo(eb) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
     /**
      * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_OWNER} ({@code WorldRead.entity_owner}) on
      * either the server thread or the client thread (never loading client classes on a dedicated

@@ -74,6 +74,10 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_ENTITY_NAVIGATION = 529;
     /** Common, read-only: resolve an entity's live owner ID (8 B -> 1 B absent or 9 B present + u64). */
     public static final int SYNC_OP_ENTITY_OWNER = 531;
+    /** Server-only, read-only: query {@code Entity.isAlliedTo(Entity)} (16 B -> 1 B bool). */
+    public static final int SYNC_OP_ENTITY_ALLIED = 549;
+    /** Request byte size for {@link #SYNC_OP_ENTITY_ALLIED} ({@code a:u64, b:u64}). */
+    public static final int ENTITY_ALLIED_REQ_BYTES = 16;
     /** Read a client-tracked {@code Arrow}'s synced potion color ({@code WorldRead.arrow_color}, client-only, read-only). */
     public static final int SYNC_OP_ARROW_COLOR = 542;
     /** Exact request byte length for {@link #SYNC_OP_ARROW_COLOR} ({@code entity: u64} LE). */

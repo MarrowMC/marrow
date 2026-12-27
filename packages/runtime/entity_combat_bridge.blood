@@ -235,6 +235,8 @@ pub fn rtw_villager_release_pois(mut b: HostBridge, entity: ai.EntityId) -> bool
 }
 /// Synchronous host upcall opcode: read an entity's live owner ID (read-only, server and client).
 pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
+/// Synchronous host upcall opcode: query `Entity.isAlliedTo(Entity)` (read-only, server-only).
+pub const SYNC_OP_ENTITY_ALLIED: u32 = 549u32
 /// Host sync opcode: read a client-tracked `Arrow`'s synced potion color (client-only, read-only).
 pub const SYNC_OP_ARROW_COLOR: u32 = 542u32
 /// Host sync opcode: read a loaded `LivingEntity`'s `getMaxHealth()` on the calling side (read-only).
@@ -1177,6 +1179,25 @@ pub fn rtw_player_use_state(b: HostBridge, player_id: u32) -> marrow.PlayerUseSt
     marrow.sim_player_use_state_locked(b.sim, player_id)
 }
 
+/// Runtime implementation of server-only, read-only `WorldRead.entity_allied` (`SYNC_OP_ENTITY_ALLIED = 549`).
+pub fn rtw_entity_allied(b: HostBridge, a: ai.EntityId, other: ai.EntityId) -> bool needs { sys.SysC } {
+    if a.bits == 0u64 || other.bits == 0u64 || b.mod_cfg.remote_session {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_u64_le(mut req, 0u64, a.bits)
+        wire.put_u64_le(mut req, 8u64, other.bits)
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_ALLIED, req, mut resp)
+        return rc == 1i32 && resp[0u64] == 1u8
+    }
+    marrow.sim_entity_allied_locked(b.sim, a, other)
+}
+
 /// Runtime implementation of `WorldRead.potion_list`.
 pub fn rtw_potion_list(b: HostBridge, offset: u32, mut out: [marrow.PotionInfo]) -> u32 needs { sys.SysC } {
     if out.is_empty() { return 0u32 }
@@ -1393,6 +1414,7 @@ priv fn rt_is_wr_entity_combat_op(op: u32) -> bool {
         || (op >= marrow.OP_WR_ENTITY_XP_REWARD && op <= marrow.OP_WR_ITEM_FIREWORKS_INFO)
         || op == marrow.OP_WR_ENTITY_NAVIGATION
         || op == marrow.OP_WR_PLAYER_USE_STATE
+        || op == marrow.OP_WR_ENTITY_ALLIED
         || op == marrow.OP_WR_TRADE_PRICE_OFFERS
         || op == marrow.OP_WR_PLAYER_SCORE
         || op == marrow.OP_WR_CHAT_MESSAGE_TEXT
@@ -1464,6 +1486,31 @@ priv fn rt_dispatch_wr_entity_combat(
         let buf: [u8; 4] = [0u8; 4]
         wire.put_u32_le(mut buf, 0u64, v.to_bits())
         return svc_reply_bytes(out_ptr, out_cap, buf)
+    }
+    if op == marrow.OP_WR_ENTITY_ALLIED {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if in_bytes.len() != 16u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let ea: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let eb: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 8u64) }
+        let ok: bool = rtw_entity_allied(b_sl[0u64], ea, eb)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }
     if op == marrow.OP_WR_PLAYER_USE_STATE {
         if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }

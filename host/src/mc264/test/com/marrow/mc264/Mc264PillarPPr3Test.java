@@ -595,6 +595,19 @@ public final class Mc264PillarPPr3Test {
         checkEq(1, Mc264EntityControl.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT, mnOk, 14, out, 1),
             "entity_merge_nbt null srv replies 1B");
         checkEq(0, out[0], "entity_merge_nbt null srv -> false");
+
+        // --- #1632: WorldRead.entity_allied framing & null-server guards ---
+        checkEq(549, CombatEntityCodec.SYNC_OP_ENTITY_ALLIED, "entity_allied op id");
+        checkEq(16, CombatEntityCodec.ENTITY_ALLIED_REQ_BYTES, "entity_allied req bytes");
+        byte[] eaReq = new byte[16];
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityInspect.syncEntityAllied(null, null, null, 16, out, 1), "entity_allied null in");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityInspect.syncEntityAllied(null, null, eaReq, 15, out, 1), "entity_allied short in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityInspect.syncEntityAllied(null, null, eaReq, 16, out, 0), "entity_allied outCap 0");
+        checkEq(1, Mc264EntityInspect.syncEntityAllied(null, null, eaReq, 16, out, 1), "entity_allied null srv 1B");
+        checkEq(0, out[0], "entity_allied null srv -> false");
         out[0] = 1;
         checkEq(1, Mc264EntityCombat.handleSyncCall(
             null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, cnClear, 16, out, 1),

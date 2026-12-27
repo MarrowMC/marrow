@@ -5208,6 +5208,12 @@ pub shareable service WorldRead {
     /// Returns `.None` for null, invalid, unknown, removed, or unowned entities, when the owner is
     /// unloaded or removed, on off-thread calls, or on a stopping/stopped server.
     fn entity_owner(entity: ai.EntityId) -> Option<ai.EntityId>
+    /// Returns `true` when loaded server entity `a` considers loaded server entity `b` an ally via
+    /// vanilla `Entity.isAlliedTo(Entity)` (covering scoreboard teams, tamed pets and their owners,
+    /// and illagers). Returns `false` if either entity is null, missing, removed, or in an unloaded
+    /// chunk, or on an off-thread/stopping server. Server-only, read-only (`SVC_ERR_DENIED` on
+    /// client hooks and `remote_session`).
+    fn entity_allied(a: ai.EntityId, b: ai.EntityId) -> bool
     /// Returns where `entity` is on the calling side, interpolated at `partial_tick`, or `.None`
     /// when that side does not have it. Server hooks read the server entity on the server thread;
     /// client hooks read `Minecraft.getInstance().level`'s client copy on the client thread, even

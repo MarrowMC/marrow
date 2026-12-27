@@ -830,3 +830,30 @@ test "issue_1598_villager_release_pois_simhost" {
         assert !WorldWrite.villager_release_pois(vill)
     }
 }
+test "issue_1632_entity_allied_sim" {
+    assert OP_WR_ENTITY_ALLIED == 0x07DDu32
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let p1: ai.EntityId = sim_add_entity(s, "minecraft:player", 0i32, pos, 0.3f32, 1.8f32, 20.0f32)
+    let wolf: ai.EntityId = sim_add_entity(s, "minecraft:wolf", 0i32, pos, 0.3f32, 0.85f32, 20.0f32)
+    let zombie: ai.EntityId = sim_add_entity(s, "minecraft:zombie", 0i32, pos, 0.3f32, 1.95f32, 20.0f32)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_allied(p1, p1)
+        assert !WorldRead.entity_allied(p1, wolf)
+        assert !WorldRead.entity_allied(ai.ENTITY_NULL, wolf)
+        assert !WorldRead.entity_allied(p1, ai.ENTITY_NULL)
+    }
+    sim_set_entity_allied(s, p1, wolf, true)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_allied(p1, wolf)
+        assert WorldRead.entity_allied(wolf, p1)
+        assert !WorldRead.entity_allied(p1, zombie)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let _ = ai.EntityWorld.despawn(mut st.entities, wolf)
+    })
+    provide { SimHost(s) } {
+        assert !WorldRead.entity_allied(p1, wolf)
+    }
+}
