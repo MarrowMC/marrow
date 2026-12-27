@@ -1430,3 +1430,31 @@ test "issue_1654_set_map_scan_for_and_dimension_flags_simhost" {
     })
     assert sim_map_scan_for(s, 5i32) is .None
 }
+
+test "issue_1660_set_block_type_inside_effect_simhost" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let leaves: u64 = std.hash.xxh64("minecraft:oak_leaves", 0u64)
+    let air: u64 = std.hash.xxh64("minecraft:air", 0u64)
+    let nan: f32 = 0.0f32 / 0.0f32
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_block_type_inside_effect(0u64, 0.5f32, 0.5f32, 0.5f32)
+        assert !WorldWrite.set_block_type_inside_effect(air, 0.5f32, 0.5f32, 0.5f32)
+        assert !WorldWrite.set_block_type_inside_effect(leaves, nan, 1.0f32, 1.0f32)
+        assert !WorldWrite.set_block_type_inside_effect(leaves, -0.1f32, 1.0f32, 1.0f32)
+        assert !WorldWrite.set_block_type_inside_effect(leaves, 1.0f32, 1.0f32, 1.1f32)
+        assert WorldWrite.set_block_type_inside_effect(leaves, 0.6f32, 0.8f32, 0.5f32)
+    }
+    let .Some(e) = sim_block_type_inside_effect(s, leaves) else { assert false; return }
+    assert e.speed_xz == 0.6f32 && e.speed_y == 0.8f32 && e.fall_scale == 0.5f32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 7u16 })
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_block_type_inside_effect(leaves, 0.2f32, 0.2f32, 0.2f32)
+        assert !WorldWrite.set_block_type_inside_effect(leaves, 1.0f32, 1.0f32, 1.0f32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    provide { SimHost(s) } {
+        assert WorldWrite.set_block_type_inside_effect(leaves, 1.0f32, 1.0f32, 1.0f32)
+    }
+    assert sim_block_type_inside_effect(s, leaves) is .None
+}

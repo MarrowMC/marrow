@@ -426,6 +426,8 @@ public final class SyncOpRegistryTest {
             "map_create_image routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER),
             "set_map_off_map_marker routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT),
+            "set_block_type_inside_effect routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING),
             "chunk_ticket_ticking routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_FOOD_MAX),
@@ -639,6 +641,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_FLAGS"), "dimension_flags must be read-only");
         check(mutatingOps.contains("SYNC_OP_MAP_CREATE_IMAGE"), "map_create_image must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_OFF_MAP_MARKER"), "set_map_off_map_marker must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT"), "set_block_type_inside_effect must be mutating");
         check(mutatingOps.contains("SYNC_OP_CHUNK_TICKET_TICKING"), "chunk_ticket_ticking must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_FOOD_MAX"), "player_set_food_max must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_HUNGER_RULES_OFF"), "player_set_hunger_rules_off must be mutating");

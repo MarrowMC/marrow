@@ -20485,7 +20485,12 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-925.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD8C4734000376529L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1681: prior 925-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 276, "i1681: at least 276 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-926.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x7D75EE00C375C025L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1660: prior 926-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 277, "i1660: at least 277 compatible ABI v4 hashes");
+        checkEq(932, ServerPolicyCodec.SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT, "i1660: SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT == 932");
+        checkEq(17, HostCallCodec.MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET, "i1660: MBS1 17");
         checkEq(450, ClientVfxCodec.SYNC_OP_TOOLTIP_SET_POSITION, "i1681: SYNC_OP_TOOLTIP_SET_POSITION");
         check(ClientVfxCodec.isClientSyncOp(450) && !ClientVfxCodec.isCommonSyncOp(450), "i1681: client-only");
         checkEq(930, ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN_FOR, "i1654: SYNC_OP_SET_MAP_SCAN_FOR == 930");

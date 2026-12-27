@@ -578,6 +578,30 @@ public final class ServerPolicyCodec {
     /** {@link #SYNC_OP_DIMENSION_FLAGS} bit 2: {@code DimensionType.hasSkyLight()}. */
     public static final int DIM_FLAG_HAS_SKY_LIGHT = 1 << 2;
 
+    /**
+     * {@code WorldWrite.set_block_type_inside_effect(block_hash, speed_xz, speed_y, fall_scale) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, block_hash:u64@4, speed_xz:f32@12, speed_y:f32@16, fall_scale:f32@20} (24 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT = 932;
+    /** SDK vtable request byte size for {@code OP_WW_SET_BLOCK_TYPE_INSIDE_EFFECT}. */
+    public static final int INSIDE_EFFECT_SDK_REQ_BYTES = 20;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT}. */
+    public static final int INSIDE_EFFECT_HC_REQ_BYTES = 24;
+    /** Response byte size for {@link #SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT}. */
+    public static final int INSIDE_EFFECT_RESP_BYTES = 1;
+    /** Maximum active {@code set_block_type_inside_effect} bindings per mod slot. */
+    public static final int INSIDE_EFFECT_MAX_PER_SLOT = 256;
+    /** Maximum active {@code set_block_type_inside_effect} bindings across all mod slots. */
+    public static final int INSIDE_EFFECT_MAX_GLOBAL = 1024;
+
+    /** Returns {@code true} when all three inside-effect multipliers are finite and in {@code [0.0, 1.0]}. */
+    public static boolean isValidInsideEffect(float speedXz, float speedY, float fallScale) {
+        return Float.isFinite(speedXz) && speedXz >= 0.0f && speedXz <= 1.0f
+            && Float.isFinite(speedY) && speedY >= 0.0f && speedY <= 1.0f
+            && Float.isFinite(fallScale) && fallScale >= 0.0f && fallScale <= 1.0f;
+    }
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

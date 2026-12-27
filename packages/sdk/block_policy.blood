@@ -278,6 +278,8 @@ pub struct SimBlockPolicyState {
     pub bindings: Vec<SimBlockCollisionBinding>
     /// Active per-block-type default collision-policy bindings.
     pub type_bindings: Vec<SimBlockTypeCollisionBinding>
+    /// Active per-block-type inside-block slowdown and fall-distance scaling rules.
+    pub inside_effects: Vec<SimBlockTypeInsideEffect>
     /// Active per-position blast-resistance overrides.
     pub blast_overrides: Vec<SimBlockBlastOverride>
     /// Active client-side per-position block tints.
@@ -632,6 +634,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         policies: Vec.new<SimCollisionPolicy>(),
         bindings: Vec.new<SimBlockCollisionBinding>(),
         type_bindings: Vec.new<SimBlockTypeCollisionBinding>(),
+        inside_effects: Vec.new<SimBlockTypeInsideEffect>(),
         blast_overrides: Vec.new<SimBlockBlastOverride>(),
         tints: Vec.new<SimBlockTint>(),
         flag_overrides: Vec.new<SimBlockFlagOverride>(),
@@ -1023,6 +1026,17 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.type_bindings.len() {
         if st.type_bindings[i].owner_slot == slot {
             let _rm = st.type_bindings.swap_remove(i) ?? SimBlockTypeCollisionBinding { owner_slot: 0u32, block_hash: 0u64, policy_id: 0u32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.inside_effects.len() {
+        if st.inside_effects[i].owner_slot == slot {
+            let _rm = st.inside_effects.swap_remove(i) ?? SimBlockTypeInsideEffect {
+                owner_slot: 0u32, block_hash: 0u64, speed_xz: 1.0f32, speed_y: 1.0f32, fall_scale: 1.0f32,
+            }
             removed += 1u32
         } else {
             i += 1u64
@@ -5118,4 +5132,114 @@ pub fn sim_dimension_flags_locked(st: SimState, dim: i32) -> u32 {
     } else {
         0u32
     }
+}
+
+/// Maximum active `WorldWrite.set_block_type_inside_effect` bindings per mod slot.
+pub const INSIDE_EFFECT_MAX_PER_SLOT: u64 = 256u64
+/// Maximum active `WorldWrite.set_block_type_inside_effect` bindings across all mod slots.
+pub const INSIDE_EFFECT_MAX_GLOBAL: u64 = 1024u64
+
+/// Recorded per-block-type inside-block effect in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimBlockTypeInsideEffect {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Canonical `xxh64("ns:path", 0)` block hash.
+    pub block_hash: u64
+    /// Horizontal movement multiplier in `0.0..=1.0`.
+    pub speed_xz: f32
+    /// Vertical movement multiplier in `0.0..=1.0`.
+    pub speed_y: f32
+    /// Fall-distance multiplier in `0.0..=1.0` applied once per block entered.
+    pub fall_scale: f32
+}
+
+/// Returns `true` when `speed_xz`, `speed_y`, and `fall_scale` are all finite and in `0.0..=1.0`.
+@budget(max_heap_allocs: 0)
+pub fn inside_effect_params_valid(speed_xz: f32, speed_y: f32, fall_scale: f32) -> bool {
+    speed_xz.is_finite() && speed_xz >= 0.0f32 && speed_xz <= 1.0f32
+        && speed_y.is_finite() && speed_y >= 0.0f32 && speed_y <= 1.0f32
+        && fall_scale.is_finite() && fall_scale >= 0.0f32 && fall_scale <= 1.0f32
+}
+
+/// Sets, replaces, or clears (`1.0, 1.0, 1.0`) a simulated per-block-type inside effect on `st`.
+pub fn sim_set_block_type_inside_effect_locked(
+    mut st: SimBlockPolicyState,
+    slot: u32,
+    block_hash: u64,
+    speed_xz: f32,
+    speed_y: f32,
+    fall_scale: f32,
+) -> bool {
+    if block_hash == 0u64
+        || block_hash == std.hash.xxh64("minecraft:air", 0u64)
+        || block_hash == std.hash.xxh64("minecraft:cave_air", 0u64)
+        || block_hash == std.hash.xxh64("minecraft:void_air", 0u64)
+        || !inside_effect_params_valid(speed_xz, speed_y, fall_scale)
+    {
+        return false
+    }
+    let sxz: f32 = if speed_xz == 0.0f32 { 0.0f32 } else { speed_xz }
+    let sy: f32 = if speed_y == 0.0f32 { 0.0f32 } else { speed_y }
+    let fs: f32 = if fall_scale == 0.0f32 { 0.0f32 } else { fall_scale }
+    let is_clear: bool = sxz == 1.0f32 && sy == 1.0f32 && fs == 1.0f32
+    let found: Option<u64> = .None
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.inside_effects.len() {
+        if st.inside_effects[i].owner_slot == slot {
+            slot_count += 1u64
+        }
+        if st.inside_effects[i].block_hash == block_hash {
+            found = .Some(i)
+        }
+        i += 1u64
+    }
+    if is_clear {
+        match found {
+            .None => return true,
+            .Some(idx) => {
+                if st.inside_effects[idx].owner_slot != slot { return false }
+                let _rm = st.inside_effects.swap_remove(idx) ?? SimBlockTypeInsideEffect {
+                    owner_slot: 0u32, block_hash: 0u64, speed_xz: 1.0f32, speed_y: 1.0f32, fall_scale: 1.0f32,
+                }
+                return true
+            },
+        }
+    }
+    match found {
+        .Some(idx) => {
+            if st.inside_effects[idx].owner_slot != slot { return false }
+            st.inside_effects[idx] = SimBlockTypeInsideEffect {
+                owner_slot: slot, block_hash: block_hash, speed_xz: sxz, speed_y: sy, fall_scale: fs,
+            }
+            true
+        },
+        .None => {
+            if slot_count >= INSIDE_EFFECT_MAX_PER_SLOT || st.inside_effects.len() >= INSIDE_EFFECT_MAX_GLOBAL {
+                return false
+            }
+            st.inside_effects.push(SimBlockTypeInsideEffect {
+                owner_slot: slot, block_hash: block_hash, speed_xz: sxz, speed_y: sy, fall_scale: fs,
+            })
+            true
+        },
+    }
+}
+
+/// Returns the active simulated `SimBlockTypeInsideEffect` for `block_hash`, or `.None`.
+pub fn sim_block_type_inside_effect(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    block_hash: u64,
+) -> Option<SimBlockTypeInsideEffect> {
+    std.sync.Shared.with_mutex<SimState, Option<SimBlockTypeInsideEffect>>(s, |mut st: SimState| -> Option<SimBlockTypeInsideEffect> {
+        let i: u64 = 0u64
+        while i < st.block_policy.inside_effects.len() {
+            if st.block_policy.inside_effects[i].block_hash == block_hash {
+                return .Some(st.block_policy.inside_effects[i])
+            }
+            i += 1u64
+        }
+        .None
+    })
 }

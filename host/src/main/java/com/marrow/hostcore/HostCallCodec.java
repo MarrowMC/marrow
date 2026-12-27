@@ -1321,6 +1321,10 @@ public final class HostCallCodec {
     public static final int MBS1_BOAT_FRICTION_HDR_BYTES = 12;
     /** Per-entry byte size for {@link #MBS1_BOAT_FRICTION} ({@code block_hash:u64, friction:f32}). */
     public static final int MBS1_BOAT_FRICTION_REC_BYTES = 12;
+    /** S2C {@code MBS1} frame setting or clearing a per-block-type inside-block effect. */
+    public static final int MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET = 17;
+    /** Exact wire byte size of {@link #MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET} ({@code 8} B header + {@code slot:u32, block_hash:u64, speed_xz:f32, speed_y:f32, fall_scale:f32}). */
+    public static final int MBS1_BLOCK_TYPE_INSIDE_EFFECT_BYTES = 32;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

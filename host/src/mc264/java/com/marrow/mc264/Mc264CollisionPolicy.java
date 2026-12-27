@@ -39,7 +39,12 @@ import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.FluidState;
+import com.marrow.hostcore.ServerPolicyCodec;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.EntityCollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
@@ -115,6 +120,64 @@ public final class Mc264CollisionPolicy {
     private static final ConcurrentHashMap<DimPos, PolicyKey> REMOTE_BLOCK_POLICIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, PolicyKey> REMOTE_BLOCK_TYPE_POLICIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Block, PolicyKey> REMOTE_VANILLA_TYPE_POLICIES = new ConcurrentHashMap<>();
+
+    /** One per-block-type inside-block slowdown and fall-distance scaling rule. */
+    public record InsideEffect(int ownerSlot, float speedXz, float speedY, float fallScale, Vec3 stuckVec) {}
+
+    private static final class FallTracker {
+        private static final int CAP = 8;
+        final long[] pos = new long[CAP];
+        final int[] tick = new int[CAP];
+        final boolean[] used = new boolean[CAP];
+        int cursor;
+
+        boolean markEntered(long posLong, int nowTick) {
+            for (int i = 0; i < CAP; i++) {
+                if (used[i] && pos[i] == posLong) {
+                    int dt = nowTick - tick[i];
+                    tick[i] = nowTick;
+                    return dt < 0 || dt > 1;
+                }
+            }
+            int idx = cursor;
+            cursor = (idx + 1) & (CAP - 1);
+            used[idx] = true;
+            pos[idx] = posLong;
+            tick[idx] = nowTick;
+            return true;
+        }
+    }
+
+    private static final Object INSIDE_EFFECT_LOCK = new Object();
+    private static final Object REMOTE_INSIDE_EFFECT_LOCK = new Object();
+    private static final Object FALL_TRACK_LOCK = new Object();
+    private static final ConcurrentHashMap<Long, InsideEffect> INSIDE_EFFECTS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, InsideEffect> INSIDE_EFFECTS_BY_BLOCK = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Integer, Integer> INSIDE_EFFECT_COUNT_BY_SLOT = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, InsideEffect> REMOTE_INSIDE_EFFECTS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, InsideEffect> REMOTE_INSIDE_EFFECTS_BY_BLOCK = new ConcurrentHashMap<>();
+    /** Identity-keyed weak reference so we never invoke {@code Entity.hashCode()} (which calls {@code getId()}) and never collide client/server copies in singleplayer. */
+    private static final class WeakEntityKey extends WeakReference<Entity> {
+        private final int hash;
+
+        WeakEntityKey(Entity entity, ReferenceQueue<Entity> queue) {
+            super(entity, queue);
+            this.hash = System.identityHashCode(entity);
+        }
+
+        @Override public int hashCode() { return hash; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof WeakEntityKey other) || this.hash != other.hash) return false;
+            Entity a = this.get();
+            return a != null && a == other.get();
+        }
+    }
+
+    private static final ReferenceQueue<Entity> FALL_TRACK_QUEUE = new ReferenceQueue<>();
+    private static final HashMap<WeakEntityKey, FallTracker> FALL_TRACK = new HashMap<>();
+    private static volatile boolean hasInsideEffects;
 
     /** Immutable-after-publish {@code xxh64("minecraft:path", 0) -> Block} index for non-air vanilla blocks. */
     private static volatile Long2ObjectOpenHashMap<Block> vanillaBlocksByHash;
@@ -197,6 +260,14 @@ public final class Mc264CollisionPolicy {
             blockTypePolicyCount = 0;
             vanillaTypePolicyCount = 0;
         }
+        synchronized (INSIDE_EFFECT_LOCK) {
+            INSIDE_EFFECTS.clear();
+            INSIDE_EFFECTS_BY_BLOCK.clear();
+            INSIDE_EFFECT_COUNT_BY_SLOT.clear();
+        }
+        synchronized (FALL_TRACK_LOCK) {
+            FALL_TRACK.clear();
+        }
         vanillaBlocksByHash = null;
         BASE_BLOCK_HASHES.clear();
         BLAST_OVERRIDES.clear();
@@ -224,6 +295,14 @@ public final class Mc264CollisionPolicy {
             remoteBlockTypePolicyCount = 0;
             remoteVanillaTypePolicyCount = 0;
         }
+        synchronized (REMOTE_INSIDE_EFFECT_LOCK) {
+            REMOTE_INSIDE_EFFECTS.clear();
+            REMOTE_INSIDE_EFFECTS_BY_BLOCK.clear();
+        }
+        synchronized (FALL_TRACK_LOCK) {
+            FALL_TRACK.clear();
+        }
+        refreshInsideEffectsFlag();
         remoteBlockPolicyCount = 0;
         refreshActiveFlag();
         Mc264BlockExtras.resetRemoteClient();
@@ -711,6 +790,15 @@ public final class Mc264CollisionPolicy {
             }
             BLOCK_TYPE_COUNT_BY_SLOT.remove(slot);
         }
+        synchronized (INSIDE_EFFECT_LOCK) {
+            if (!INSIDE_EFFECTS.isEmpty()
+                && INSIDE_EFFECTS.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot)) {
+                INSIDE_EFFECTS_BY_BLOCK.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+                refreshInsideEffectsFlag();
+                changed = true;
+            }
+            INSIDE_EFFECT_COUNT_BY_SLOT.remove(slot);
+        }
         if (blastCount > 0 && BLAST_OVERRIDES.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot)) {
             recountBlast();
         }
@@ -940,6 +1028,246 @@ public final class Mc264CollisionPolicy {
         Policy policy = lookupVanillaTypePolicy(lvl, block);
         if (policy == null) return null;
         return evaluatePolicy(policy, entity) == Verdict.PASS ? Shapes.empty() : null;
+    }
+
+    private static void refreshInsideEffectsFlag() {
+        hasInsideEffects = !INSIDE_EFFECTS_BY_BLOCK.isEmpty() || !REMOTE_INSIDE_EFFECTS_BY_BLOCK.isEmpty();
+    }
+
+    /** Returns {@code true} when any server or remote-client block-type inside effect is active. */
+    public static boolean hasInsideEffects() {
+        return hasInsideEffects;
+    }
+
+    static int serverInsideEffectCount() { return INSIDE_EFFECTS.size(); }
+    static int remoteInsideEffectCount() { return REMOTE_INSIDE_EFFECTS.size(); }
+
+    /** Handles {@link ServerPolicyCodec#SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT} on the server thread. */
+    static int hcSetBlockTypeInsideEffect(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.INSIDE_EFFECT_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.INSIDE_EFFECT_RESP_BYTES || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        long blockHash = HostCallCodec.getLe64(in, 4);
+        float speedXz = Float.intBitsToFloat(HostCallCodec.getLe32(in, 12));
+        float speedY = Float.intBitsToFloat(HostCallCodec.getLe32(in, 16));
+        float fallScale = Float.intBitsToFloat(HostCallCodec.getLe32(in, 20));
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || blockHash == 0L
+            || !ServerPolicyCodec.isValidInsideEffect(speedXz, speedY, fallScale)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        MinecraftServer srv = ad != null ? ad.server() : null;
+        if (srv == null || !srv.isSameThread()) {
+            return replyBool(out, outCap, false);
+        }
+        boolean isClear = speedXz == 1.0f && speedY == 1.0f && fallScale == 1.0f;
+        InsideEffect before = INSIDE_EFFECTS.get(Long.valueOf(blockHash));
+        boolean ok = applyBlockTypeInsideEffectServer(ad, slot, blockHash, speedXz, speedY, fallScale);
+        if (ok && (!isClear || before != null) && hasRemotePlayers(ad, srv)) {
+            broadcastToRemote(ad, srv, encodeBlockTypeInsideEffectSet(slot, blockHash, speedXz, speedY, fallScale));
+        }
+        return replyBool(out, outCap, ok);
+    }
+
+    /**
+     * Resolves {@code blockHash} against registered {@link MarrowBlockBases.MarrowBlockRef} and
+     * non-air vanilla {@code minecraft:*} blocks and applies the server-side inside-effect rule.
+     */
+    static boolean applyBlockTypeInsideEffectServer(
+        Mc264Adapter ad, int slot, long blockHash, float speedXz, float speedY, float fallScale
+    ) {
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || blockHash == 0L
+            || isVanillaAirHash(blockHash)
+            || !ServerPolicyCodec.isValidInsideEffect(speedXz, speedY, fallScale)) {
+            return false;
+        }
+        boolean isClear = speedXz == 1.0f && speedY == 1.0f && fallScale == 1.0f;
+        Block target = resolvePolicyTargetBlock(ad, blockHash);
+        InsideEffect before = INSIDE_EFFECTS.get(Long.valueOf(blockHash));
+        if (target == null) {
+            if (!isClear || before == null || before.ownerSlot() != slot) {
+                return false;
+            }
+        }
+        return setBlockTypeInsideEffectServer(slot, blockHash, speedXz, speedY, fallScale, target);
+    }
+
+    /**
+     * Sets, replaces, or clears ({@code 1.0, 1.0, 1.0}) the per-slot-owned server-side inside effect
+     * for {@code blockHash}. Another slot cannot overwrite or clear an active binding (matches
+     * {@link #setBlockTypePolicyServer}).
+     */
+    static boolean setBlockTypeInsideEffectServer(
+        int slot, long blockHash, float speedXz, float speedY, float fallScale, Block resolvedTarget
+    ) {
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || blockHash == 0L
+            || isVanillaAirHash(blockHash)
+            || !ServerPolicyCodec.isValidInsideEffect(speedXz, speedY, fallScale)) {
+            return false;
+        }
+        if (resolvedTarget != null && !(resolvedTarget instanceof MarrowBlockBases.MarrowBlockRef)
+            && isAirBlock(resolvedTarget)) {
+            return false;
+        }
+        float sxz = speedXz == 0.0f ? 0.0f : speedXz;
+        float sy = speedY == 0.0f ? 0.0f : speedY;
+        float fs = fallScale == 0.0f ? 0.0f : fallScale;
+        boolean isClear = sxz == 1.0f && sy == 1.0f && fs == 1.0f;
+        Long key = Long.valueOf(blockHash);
+        synchronized (INSIDE_EFFECT_LOCK) {
+            InsideEffect cur = INSIDE_EFFECTS.get(key);
+            if (isClear) {
+                if (cur == null) return true;
+                if (cur.ownerSlot() != slot) return false;
+                if (INSIDE_EFFECTS.remove(key, cur)) {
+                    if (resolvedTarget != null) {
+                        INSIDE_EFFECTS_BY_BLOCK.remove(resolvedTarget, cur);
+                    } else {
+                        INSIDE_EFFECTS_BY_BLOCK.entrySet().removeIf(e -> e.getValue() == cur);
+                    }
+                    INSIDE_EFFECT_COUNT_BY_SLOT.computeIfPresent(slot, (_, c) -> c <= 1 ? null : c - 1);
+                    refreshInsideEffectsFlag();
+                }
+                return true;
+            }
+            if (cur != null && cur.ownerSlot() != slot) {
+                return false;
+            }
+            if (cur == null) {
+                int slotCount = INSIDE_EFFECT_COUNT_BY_SLOT.getOrDefault(slot, 0);
+                if (slotCount >= ServerPolicyCodec.INSIDE_EFFECT_MAX_PER_SLOT
+                    || INSIDE_EFFECTS.size() >= ServerPolicyCodec.INSIDE_EFFECT_MAX_GLOBAL) {
+                    return false;
+                }
+                INSIDE_EFFECT_COUNT_BY_SLOT.put(slot, slotCount + 1);
+            }
+            Vec3 stuck = (resolvedTarget != null && (sxz != 1.0f || sy != 1.0f))
+                ? new Vec3(sxz, sy, sxz) : null;
+            InsideEffect next = new InsideEffect(slot, sxz, sy, fs, stuck);
+            INSIDE_EFFECTS.put(key, next);
+            if (resolvedTarget != null) {
+                INSIDE_EFFECTS_BY_BLOCK.put(resolvedTarget, next);
+                refreshInsideEffectsFlag();
+            }
+            return true;
+        }
+    }
+
+    /** Encodes a 32-byte {@link HostCallCodec#MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET} S2C frame. */
+    static byte[] encodeBlockTypeInsideEffectSet(
+        int slot, long blockHash, float speedXz, float speedY, float fallScale
+    ) {
+        byte[] b = new byte[HostCallCodec.MBS1_BLOCK_TYPE_INSIDE_EFFECT_BYTES];
+        writeHeader(b, HostCallCodec.MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET);
+        HostCallCodec.putLe32(b, 8, slot);
+        HostCallCodec.putLe64(b, 12, blockHash);
+        HostCallCodec.putLe32(b, 20, Float.floatToRawIntBits(speedXz == 0.0f ? 0.0f : speedXz));
+        HostCallCodec.putLe32(b, 24, Float.floatToRawIntBits(speedY == 0.0f ? 0.0f : speedY));
+        HostCallCodec.putLe32(b, 28, Float.floatToRawIntBits(fallScale == 0.0f ? 0.0f : fallScale));
+        return b;
+    }
+
+    private static boolean applyRemoteInsideEffectFrame(Mc264Adapter ad, byte[] data) {
+        if (data.length != HostCallCodec.MBS1_BLOCK_TYPE_INSIDE_EFFECT_BYTES) return false;
+        int slot = HostCallCodec.getLe32(data, 8);
+        long blockHash = HostCallCodec.getLe64(data, 12);
+        float sxz = Float.intBitsToFloat(HostCallCodec.getLe32(data, 20));
+        float sy = Float.intBitsToFloat(HostCallCodec.getLe32(data, 24));
+        float fs = Float.intBitsToFloat(HostCallCodec.getLe32(data, 28));
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || blockHash == 0L
+            || isVanillaAirHash(blockHash)
+            || !ServerPolicyCodec.isValidInsideEffect(sxz, sy, fs)) {
+            return false;
+        }
+        boolean isClear = sxz == 1.0f && sy == 1.0f && fs == 1.0f;
+        Block target = null;
+        if (ad != null) {
+            target = resolvePolicyTargetBlock(ad, blockHash);
+            if (!isClear && target == null) return false;
+        }
+        Long key = Long.valueOf(blockHash);
+        synchronized (REMOTE_INSIDE_EFFECT_LOCK) {
+            if (isClear) {
+                InsideEffect cur = REMOTE_INSIDE_EFFECTS.get(key);
+                if (cur != null && cur.ownerSlot() == slot && REMOTE_INSIDE_EFFECTS.remove(key, cur)) {
+                    if (target != null) {
+                        REMOTE_INSIDE_EFFECTS_BY_BLOCK.remove(target, cur);
+                    } else {
+                        REMOTE_INSIDE_EFFECTS_BY_BLOCK.entrySet().removeIf(e -> e.getValue() == cur);
+                    }
+                }
+            } else {
+                if (!REMOTE_INSIDE_EFFECTS.containsKey(key)
+                    && REMOTE_INSIDE_EFFECTS.size() >= ServerPolicyCodec.INSIDE_EFFECT_MAX_GLOBAL) {
+                    return false;
+                }
+                Vec3 stuck = (target != null && (sxz != 1.0f || sy != 1.0f))
+                    ? new Vec3(sxz, sy, sxz) : null;
+                InsideEffect next = new InsideEffect(slot, sxz, sy, fs, stuck);
+                REMOTE_INSIDE_EFFECTS.put(key, next);
+                if (target != null) {
+                    REMOTE_INSIDE_EFFECTS_BY_BLOCK.put(target, next);
+                }
+            }
+            refreshInsideEffectsFlag();
+        }
+        return true;
+    }
+
+    private static boolean markFallBlockEntered(Entity entity, long posLong, int tick) {
+        synchronized (FALL_TRACK_LOCK) {
+            Reference<? extends Entity> dead;
+            while ((dead = FALL_TRACK_QUEUE.poll()) != null) {
+                FALL_TRACK.remove(dead);
+            }
+            WeakEntityKey probe = new WeakEntityKey(entity, null);
+            FallTracker t = FALL_TRACK.get(probe);
+            if (t == null) {
+                t = new FallTracker();
+                FALL_TRACK.put(new WeakEntityKey(entity, FALL_TRACK_QUEUE), t);
+            }
+            return t.markEntered(posLong, tick);
+        }
+    }
+
+    /**
+     * Tail hook on {@code BlockBehaviour$BlockStateBase.entityInside}. Applies per-block-type
+     * slowdown via {@link Entity#makeStuckInBlock} (skipped when both speeds are {@code 1.0}) and
+     * scales {@link Entity#fallDistance} once per block entered. Because vanilla
+     * {@code makeStuckInBlock} calls {@code resetFallDistance()}, {@code fallDistance} is saved
+     * beforehand and restored before applying {@code fallScale}.
+     */
+    public static void onEntityInside(
+        BlockBehaviour.BlockStateBase self, Level level, BlockPos pos, Entity entity
+    ) {
+        if (!hasInsideEffects || self == null || level == null || pos == null || entity == null) {
+            return;
+        }
+        Block block = self.getBlock();
+        boolean useRemote = level.isClientSide() && (!REMOTE_INSIDE_EFFECTS.isEmpty() || isRemoteLevel(level));
+        InsideEffect eff = useRemote
+            ? REMOTE_INSIDE_EFFECTS_BY_BLOCK.get(block)
+            : INSIDE_EFFECTS_BY_BLOCK.get(block);
+        if (eff == null) {
+            return;
+        }
+        double prevFall = entity.fallDistance;
+        Vec3 stuck = eff.stuckVec();
+        if (stuck != null && self instanceof BlockState state) {
+            entity.makeStuckInBlock(state, stuck);
+            entity.fallDistance = prevFall;
+        }
+        float fs = eff.fallScale();
+        if (fs == 0.0f) {
+            entity.fallDistance = 0.0d;
+        } else if (fs < 1.0f && prevFall > 0.0d) {
+            if (markFallBlockEntered(entity, pos.asLong(), entity.tickCount)) {
+                entity.fallDistance = prevFall * (double) fs;
+            }
+        }
     }
 
     static boolean isPassableForEntity(BlockState state, BlockGetter getter, BlockPos pos, Entity entity) {
@@ -1272,6 +1600,13 @@ public final class Mc264CollisionPolicy {
                 sendOne(player, encodeBlockTypePolicySet(pk.ownerSlot(), e.getKey().longValue(), pk.policyId()));
             }
         }
+        if (!INSIDE_EFFECTS.isEmpty()) {
+            for (Map.Entry<Long, InsideEffect> e : INSIDE_EFFECTS.entrySet()) {
+                InsideEffect eff = e.getValue();
+                sendOne(player, encodeBlockTypeInsideEffectSet(
+                    eff.ownerSlot(), e.getKey().longValue(), eff.speedXz(), eff.speedY(), eff.fallScale()));
+            }
+        }
         List<Mc264BlockExtras.ImitateSnapshot> ims = Mc264BlockExtras.snapshotImitates();
         for (int off = 0; off < ims.size(); off += MBS1_SYNC_CHUNK) {
             int n = Math.min(MBS1_SYNC_CHUNK, ims.size() - off);
@@ -1425,6 +1760,13 @@ public final class Mc264CollisionPolicy {
                     remoteBlockTypePolicyCount = REMOTE_BLOCK_TYPE_POLICIES.size();
                     remoteVanillaTypePolicyCount = REMOTE_VANILLA_TYPE_POLICIES.size();
                 }
+                synchronized (REMOTE_INSIDE_EFFECT_LOCK) {
+                    if (!REMOTE_INSIDE_EFFECTS.isEmpty()) {
+                        REMOTE_INSIDE_EFFECTS.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+                        REMOTE_INSIDE_EFFECTS_BY_BLOCK.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+                    }
+                }
+                refreshInsideEffectsFlag();
                 remoteBlockPolicyCount = REMOTE_BLOCK_POLICIES.size();
                 refreshActiveFlag();
                 Mc264BlockExtras.clearRemoteImitatesBySlot(slot);
@@ -1581,6 +1923,9 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_BOAT_FRICTION -> {
                 return Mc264ServerPolicy.onClientBoatFrictionFrame(data);
+            }
+            case HostCallCodec.MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET -> {
+                return applyRemoteInsideEffectFrame(ad, data);
             }
             default -> {
                 return false;

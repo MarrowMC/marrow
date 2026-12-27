@@ -680,6 +680,8 @@ public final class Mc264ServerPolicy {
                 hcMapCreateImage(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->
                 hcSetMapOffMapMarker(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT ->
+                Mc264CollisionPolicy.hcSetBlockTypeInsideEffect(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE ->
                 hcSetItemMergeRule(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RECIPE_FILTER ->

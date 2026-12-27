@@ -58,6 +58,8 @@ pub const SYNC_OP_DIMENSION_FLAGS: u32 = 931u32
 pub const SYNC_OP_MAP_CREATE_IMAGE: u32 = 926u32
 /// Host sync opcode: keep the directional player marker on the edge of maps when outside bounds (per-slot OR).
 pub const SYNC_OP_SET_MAP_OFF_MAP_MARKER: u32 = 925u32
+/// `CFG_HOST_SYNC_CALL` opcode: set or clear a per-block-type inside-block effect (`ServerPolicyCodec`).
+pub const SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT: u32 = 932u32
 /// Host sync opcode: acquire, extend, or release a per-slot non-persistent ticking chunk ticket.
 pub const SYNC_OP_CHUNK_TICKET_TICKING: u32 = 904u32
 /// Host sync opcode: set or clear a per-slot player maximum food level override.
@@ -1427,6 +1429,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_ENTITY_SET_CARRIER
         || op == marrow.OP_WW_ENTITY_BIND_HOME
         || op == marrow.OP_WW_SET_BLOCK_TYPE_COLLISION_POLICY
+        || op == marrow.OP_WW_SET_BLOCK_TYPE_INSIDE_EFFECT
         || op == marrow.OP_WW_CHUNK_TICKET
         || op == marrow.OP_WW_CHUNK_TICKET_TICKING
         || op == marrow.OP_WW_ENCHANTMENT_ALLOW_ITEMS
@@ -1785,6 +1788,47 @@ priv fn rtw_set_block_collision_policy(
     n
 }
 
+priv fn rtw_set_block_type_inside_effect(
+    mut b: HostBridge,
+    slot: u32,
+    block_hash: u64,
+    speed_xz: f32,
+    speed_y: f32,
+    fall_scale: f32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || slot >= MAX_MOD_SLOTS || slot >= BP_MAX_SLOTS
+        || block_hash == 0u64 || !marrow.inside_effect_params_valid(speed_xz, speed_y, fall_scale)
+    {
+        return false
+    }
+    let is_clear: bool = speed_xz == 1.0f32 && speed_y == 1.0f32 && fall_scale == 1.0f32
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_set_block_type_inside_effect_locked(
+            mut b.sim.block_policy, slot, block_hash, speed_xz, speed_y, fall_scale,
+        )
+        if ok && !is_clear { rt_block_policy_mark_slot(mut b, slot) }
+        return ok
+    }
+    if !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let hc: [u8; 24] = [0u8; 24]
+    wire.put_u32_le(mut hc, 0u64, slot)
+    wire.put_u64_le(mut hc, 4u64, block_hash)
+    wire.put_u32_le(mut hc, 12u64, speed_xz.to_bits())
+    wire.put_u32_le(mut hc, 16u64, speed_y.to_bits())
+    wire.put_u32_le(mut hc, 20u64, fall_scale.to_bits())
+    let out1: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT, hc, mut out1)
+    let ok: bool = rc == 1i32 && out1[0u64] == 1u8
+    if ok && !is_clear { rt_block_policy_mark_slot(mut b, slot) }
+    ok
+}
+
 priv fn rtw_set_block_type_collision_policy(
     mut b: HostBridge,
     slot: u32,
@@ -2052,6 +2096,49 @@ pub fn rt_dispatch_ww_block_policy_raw(
         let n: u32 = if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
         if n > 0u32 && policy_id != 0u32 { rt_block_policy_mark_slot(mut b_sl[0u64], mod_slot) }
         return bp_reply_u32(out_ptr, out_cap, n)
+    }
+    if op == marrow.OP_WW_SET_BLOCK_TYPE_INSIDE_EFFECT {
+        if b_sl[0u64].mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != 20u64 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let block_hash: u64 = wire.get_u64_le(req, 0u64)
+        let sxz: f32 = std.f32.from_bits(wire.get_u32_le(req, 8u64))
+        let sy: f32 = std.f32.from_bits(wire.get_u32_le(req, 12u64))
+        let fs: f32 = std.f32.from_bits(wire.get_u32_le(req, 16u64))
+        if block_hash == 0u64 || !marrow.inside_effect_params_valid(sxz, sy, fs) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let is_clear: bool = sxz == 1.0f32 && sy == 1.0f32 && fs == 1.0f32
+        if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) { return bp_reply_bool(out_ptr, out_cap, false) }
+            if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+                rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+                return bp_reply_bool(out_ptr, out_cap, false)
+            }
+            let ok: bool = marrow.sim_set_block_type_inside_effect_locked(
+                mut b_sl[0u64].sim.block_policy, mod_slot, block_hash, sxz, sy, fs,
+            )
+            if ok && !is_clear { rt_block_policy_mark_slot(mut b_sl[0u64], mod_slot) }
+            return bp_reply_bool(out_ptr, out_cap, ok)
+        }
+        if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_bool(out_ptr, out_cap, false) }
+        rt_block_policy_flush_pending(mut b_sl[0u64])
+        let hc: [u8; 24] = [0u8; 24]
+        wire.put_u32_le(mut hc, 0u64, mod_slot)
+        let ci: u64 = 0u64
+        while ci < 20u64 {
+            hc[4u64 + ci] = req[ci]
+            ci += 1u64
+        }
+        let out1: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT, hc, mut out1)
+        let ok: bool = rc == 1i32 && out1[0u64] == 1u8
+        if ok && !is_clear { rt_block_policy_mark_slot(mut b_sl[0u64], mod_slot) }
+        return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_SET_BLOCK_TYPE_COLLISION_POLICY {
         if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }

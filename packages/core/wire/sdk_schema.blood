@@ -51,10 +51,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 926 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 927 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(926u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(927u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 44u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -669,7 +669,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 222u32, name: "OP_WR_ENTITY_RIDING_POSITION", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 223u32, name: "OP_WR_ENTITY_PARTS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 224u32, name: "OP_WR_DIMENSION_FLAGS", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 235u32 })
+    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 236u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 1u32, name: "OP_WW_SET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 2u32, name: "OP_WW_FILL_BOX", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 3u32, name: "OP_WW_SPAWN_ENTITY", wire_rev: 1u32 })
@@ -905,6 +905,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 233u32, name: "OP_WW_SET_STRUCTURE_ENABLED", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 234u32, name: "OP_WW_SET_STRUCTURE_SALT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 235u32, name: "OP_WW_SET_MAP_SCAN_FOR", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 236u32, name: "OP_WW_SET_BLOCK_TYPE_INSIDE_EFFECT", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 9u32, name: "Save", side: .Common, cap_bit: 1u64 << 9u64, op_count: 6u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 1u32, name: "OP_SAVE_SAVE_BLOB", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 2u32, name: "OP_SAVE_LOAD_BLOB", wire_rev: 1u32 })
@@ -1195,6 +1196,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 926-opcode ABI v4 snapshot (17 services, prior main 85319da57).
+    let p926_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 166u32, 112u32, 224u32, 235u32, 6u32, 20u32, 22u32, 9u32, 9u32, 5u32, 6u32, 8u32]
+    if sdk_schema_hash_prefix(schema, p926_counts) is .Some(h926) {
+        if !out.contains(h926) {
+            out.push(h926)
+        }
     }
     // 925-opcode ABI v4 snapshot (17 services, prior main 534b00ff5).
     let p925_counts: [u32; 17] = [44u32, 28u32, 4u32, 22u32, 6u32, 165u32, 112u32, 224u32, 235u32, 6u32, 20u32, 22u32, 9u32, 9u32, 5u32, 6u32, 8u32]
@@ -3234,7 +3242,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(926u32)
+    assert validate_sdk_schema(schema) == .Ok(927u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -3907,7 +3915,9 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_WR_DIMENSION_FLAGS: u32 = 0x07E0u32")
     assert emitted.contains("pub const OP_WW_SET_MAP_SCAN_FOR: u32 = 0x08EBu32")
     assert emitted.contains("pub const OP_UI_TOOLTIP_SET_POSITION: u32 = 0x05A6u32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 926u32")
+    assert emitted.contains("pub const OP_WW_SET_BLOCK_TYPE_INSIDE_EFFECT: u32 = 0x08ECu32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 927u32")
+    assert emitted.contains("0x7D75EE00C375C025u64 => true,")
     assert emitted.contains("0xD8C4734000376529u64 => true,")
     assert emitted.contains("0x0682198F9030688Cu64 => true,")
     assert emitted.contains("0x919F37080AE2AB33u64 => true,")

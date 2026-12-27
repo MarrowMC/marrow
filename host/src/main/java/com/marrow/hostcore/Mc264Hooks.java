@@ -3603,6 +3603,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;",
                 COLLISION_POLICY, "overrideVanillaVisualShape",
                 "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3)),
+            // Per-block-type inside-block slowdown and fall-distance scaling (single volatile boolean fast path).
+            Hook.tail(
+                "entityInside",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/InsideBlockEffectApplier;Z)V",
+                COLLISION_POLICY, "onEntityInside",
+                "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)V",
                 Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3))
         )),
         Map.entry(CLS_VEGETATION_BLOCK, List.of(

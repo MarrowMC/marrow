@@ -3625,3 +3625,40 @@ test "issue_1654_set_map_scan_for_and_dimension_flags_dispatch" {
         assert tlt_spy_read(spy_mem) == (2u64, SYNC_OP_SET_MAP_SCAN_FOR)
     }
 }
+
+test "issue_1660_set_block_type_inside_effect_dispatch_and_gates" {
+    assert SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT == 932u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT)
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(32u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(8u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        let b0: HostBridge = HostBridge.new()
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+        let leaves: u64 = std.hash.xxh64("minecraft:oak_leaves", 0u64)
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_u64_le(mut req, 0u64, leaves)
+        wire.put_u32_le(mut req, 8u64, 0.5f32.to_bits())
+        wire.put_u32_le(mut req, 12u64, 0.75f32.to_bits())
+        wire.put_u32_le(mut req, 16u64, 0.5f32.to_bits())
+        sys.SysC.msys_mem_write(p_in, req)
+        let ob: [u8; 1] = [0u8; 1]
+        let op: u32 = marrow.OP_WW_SET_BLOCK_TYPE_INSIDE_EFFECT
+        { let bx: HostBridge = rt_slot_take<HostBridge>(bh); bx.mod_cfg.remote_session = true; rt_slot_put<HostBridge>(bh, move bx) }
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, op, p_in, 20u32, p_out, 1u32) == abi_vtable.SVC_ERR_DENIED
+        { let bx: HostBridge = rt_slot_take<HostBridge>(bh); bx.mod_cfg.remote_session = false; bx.sim_cmd_mode = SIM_CMD_COALESCE; rt_slot_put<HostBridge>(bh, move bx) }
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, op, p_in, 20u32, p_out, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob); assert ob[0u64] == 0u8
+        { let bx: HostBridge = rt_slot_take<HostBridge>(bh); bx.sim_cmd_mode = SIM_CMD_LIVE; rt_slot_put<HostBridge>(bh, move bx) }
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, op, p_in, 19u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let bad: [u8; 20] = req; wire.put_u32_le(mut bad, 8u64, 1.5f32.to_bits()); sys.SysC.msys_mem_write(p_in, bad)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, op, p_in, 20u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        sys.SysC.msys_mem_write(p_in, req)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, op, p_in, 20u32, p_out, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut ob); assert ob[0u64] == 1u8
+    }
+}
+

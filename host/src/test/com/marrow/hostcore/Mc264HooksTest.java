@@ -12120,6 +12120,10 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "getVisualShape", csDesc)
                                 .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaVisualShape"),
                             "patched 26.4.1 BlockStateBase.getVisualShape calls overrideVanillaVisualShape");
+                        String eiDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/InsideBlockEffectApplier;Z)V";
+                        check(methodInvokes(patched, "entityInside", eiDesc)
+                                .contains(Mc264Hooks.COLLISION_POLICY + ".onEntityInside"),
+                            "patched 26.4.1 BlockStateBase.entityInside calls onEntityInside");
                         check(Mc264Hooks.patchBlockStateLightAccess(patched, resolver) == null,
                             "BlockStateBase light-access patch is idempotent");
                         byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);

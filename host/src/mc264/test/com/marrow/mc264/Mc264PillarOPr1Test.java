@@ -3260,6 +3260,52 @@ public final class Mc264PillarOPr1Test {
                 "i1659 mount itself does not match COLL_MATCH_CONTROLLING_RIDER");
             rider.controlledVehicle = null;
             check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, oakLeavesH, 3), "i1659 restore vehicle-only");
+
+            // 5c. #1660: set_block_type_inside_effect, makeStuckInBlock fallDistance preservation, once-per-block, MBS1 sync.
+            check(!Mc264CollisionPolicy.hasInsideEffects(), "i1660 initially empty");
+            check(!Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, 0L, 0.5f, 0.5f, 0.5f), "i1660 reject 0");
+            check(!Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, airH, 0.5f, 0.5f, 0.5f), "i1660 reject air");
+            check(!Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, unknownH, 0.5f, 0.5f, 0.5f), "i1660 reject unknown");
+            check(!Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, oakLeavesH, Float.NaN, 1.0f, 1.0f), "i1660 reject NaN");
+            check(!Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, oakLeavesH, -0.1f, 1.0f, 1.0f), "i1660 reject <0");
+            check(!Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, oakLeavesH, 1.0f, 1.1f, 1.0f), "i1660 reject >1");
+            check(Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, oakLeavesH, 0.5f, 0.75f, 0.5f), "i1660 bind oak_leaves");
+            check(Mc264CollisionPolicy.hasInsideEffects(), "i1660 active");
+            check(!Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 2, oakLeavesH, 0.2f, 0.2f, 0.2f), "i1660 slot 2 cannot overwrite");
+            check(!Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 2, oakLeavesH, 1.0f, 1.0f, 1.0f), "i1660 slot 2 cannot clear");
+            rider.fallDistance = 10.0d;
+            rider.tickCount = 100;
+            Mc264CollisionPolicy.onEntityInside(leaves, srvLvl, pos, rider);
+            check(Math.abs(rider.fallDistance - 5.0d) < 1e-6, "i1660 fall_scale=0.5 halves instead of zeroing");
+            // Same block on next tick does not re-scale fallDistance.
+            rider.tickCount = 101;
+            Mc264CollisionPolicy.onEntityInside(leaves, srvLvl, pos, rider);
+            check(Math.abs(rider.fallDistance - 5.0d) < 1e-6, "i1660 same block next tick not re-scaled");
+            // New block below scales again once.
+            Mc264CollisionPolicy.onEntityInside(leaves, srvLvl, pos.below(), rider);
+            check(Math.abs(rider.fallDistance - 2.5d) < 1e-6, "i1660 next block scales once");
+            // fall_scale=1.0 preserves fallDistance even while makeStuckInBlock runs.
+            check(Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, oakLeavesH, 0.5f, 0.5f, 1.0f), "i1660 update fall_scale=1");
+            rider.fallDistance = 8.0d;
+            rider.tickCount = 110;
+            Mc264CollisionPolicy.onEntityInside(leaves, srvLvl, pos, rider);
+            check(Math.abs(rider.fallDistance - 8.0d) < 1e-6, "i1660 fall_scale=1 preserves fallDistance");
+            // fall_scale=0.0 with speed=1.0 zeroes fallDistance without makeStuckInBlock.
+            check(Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, oakLeavesH, 1.0f, 1.0f, 0.0f), "i1660 update fall_scale=0");
+            Mc264CollisionPolicy.onEntityInside(leaves, srvLvl, pos, rider);
+            check(rider.fallDistance == 0.0d, "i1660 fall_scale=0 zeroes fallDistance");
+            // Clear via (1, 1, 1).
+            check(Mc264CollisionPolicy.applyBlockTypeInsideEffectServer(adapter, 1, oakLeavesH, 1.0f, 1.0f, 1.0f), "i1660 clear");
+            check(!Mc264CollisionPolicy.hasInsideEffects(), "i1660 cleared");
+            // MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET (17) round-trip + resetRemoteClient.
+            byte[] ieFrame = Mc264CollisionPolicy.encodeBlockTypeInsideEffectSet(1, oakLeavesH, 0.6f, 0.8f, 0.5f);
+            checkEq(32, ieFrame.length, "i1660 MBS1 frame is 32 B");
+            check(Mc264CollisionPolicy.onClientPayload(adapter, ieFrame), "i1660 apply remote MBS1");
+            checkEq(1, Mc264CollisionPolicy.remoteInsideEffectCount(), "i1660 remote count 1");
+            check(!Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodeBlockTypeInsideEffectSet(1, airH, 0.5f, 0.5f, 0.5f)), "i1660 remote rejects air");
+            Mc264CollisionPolicy.resetRemoteClient();
+            checkEq(0, Mc264CollisionPolicy.remoteInsideEffectCount(), "i1660 remote reset");
             // SOLID_INSET and non-full slab (SOLID keeps vanilla shape).
             check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, slabH, 3), "i1372 bind slab");
             check(Mc264CollisionPolicy.overrideVanillaCollisionShape(slab, srvLvl, pos, riderCtx) == null,

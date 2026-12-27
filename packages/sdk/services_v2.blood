@@ -8402,6 +8402,19 @@ pub shareable service WorldWrite {
     /// clients and auto-cleared on policy delete, mod disable/quarantine/unload, disconnect, and
     /// server stop. Server-only.
     fn set_block_type_collision_policy(block_hash: u64, policy_id: u32) -> bool
+    /// Sets, replaces, or clears (when all three values equal `1.0`) a per-block-type inside-block
+    /// slowdown and fall-distance scaling rule for a Marrow block or non-air vanilla `minecraft:*`
+    /// block (`block_hash = xxh64("ns:path", 0)`). Rejects `0`, air variants, unknown blocks,
+    /// non-finite values, and values outside `0.0..=1.0`.
+    ///
+    /// When `speed_xz != 1.0 || speed_y != 1.0`, calls `Entity.makeStuckInBlock` while preserving
+    /// `Entity.fallDistance` across vanilla's implicit `resetFallDistance()`. `fall_scale` then
+    /// multiplies `fallDistance` once per block entered (`1.0` leaves it unchanged, `0.0` zeroes it).
+    /// Per-slot owned (another slot cannot overwrite or clear an active rule; capped at
+    /// `INSIDE_EFFECT_MAX_PER_SLOT = 256` and `INSIDE_EFFECT_MAX_GLOBAL = 1024`), synced to remote
+    /// clients via `MBS1`, and auto-cleared on slot disable/quarantine/unload, disconnect, and
+    /// server stop. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn set_block_type_inside_effect(block_hash: u64, speed_xz: f32, speed_y: f32, fall_scale: f32) -> bool
     /// Sets or clears (`resistance < 0.0`) a per-position explosion-resistance override (clamped to
     /// `BLAST_RESISTANCE_MAX = 3_600_000.0`) with optional `BLAST_FLAG_NO_ENTITY_DESTROY` (blocks
     /// Wither, Ender Dragon, and dangerous Wither skull destruction). Auto-cleared on block removal,

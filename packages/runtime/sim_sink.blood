@@ -1708,6 +1708,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_MAP_SCAN_FOR
         || op == SYNC_OP_MAP_CREATE_IMAGE
         || op == SYNC_OP_SET_MAP_OFF_MAP_MARKER
+        || op == SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT
         || op == SYNC_OP_SET_ITEM_MERGE_RULE
         || op == SYNC_OP_BOSS_BAR_SET
         || op == SYNC_OP_BOSS_BAR_SET_PLAYER
