@@ -2090,6 +2090,7 @@ public final class Mc264PackSyncClient {
         this.activeRemoteServerKey = null;
         Mc264HostAssets.clearRemoteRequiredSprites();
         Mc264ItemMarks.clearRemote();
+        Mc264ClientVoices.clearRemoteSoundWatches();
         runtime.invalidatePublishedSessionCaches();
         runtime.publishSessionState(false, false);
         runtime.publishHostServiceCapsMask(HostCoreRuntime.computeHostServiceCapsMask(false, true));

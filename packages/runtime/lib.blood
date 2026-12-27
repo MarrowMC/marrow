@@ -8253,6 +8253,12 @@ priv fn dispatch_dynamic_ext_mods_with(
     let an: u64 = core.active_dyn_slots.len()
     let ext_order: [u16; 1024] = [0u16; 1024]
     let ext_ranks: [u32; 1024] = [0u32; 1024]
+    let is_cli_sound: bool = ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND
+    let cli_sound_hash: u64 = if is_cli_sound {
+        wire.get_u64_le(core.frame.bytes, wire.HF_COMBAT_LOOT_MAILBOX + 8u64)
+    } else {
+        0u64
+    }
     let ext_n: u64 = 0u64
     let ci: u64 = 0u64
     while ci < an && ext_n < MAX_MOD_SLOTS.to_u64() {
@@ -8264,6 +8270,7 @@ priv fn dispatch_dynamic_ext_mods_with(
             && core.loader.slots[cl].enabled
             && !core.loader.slots[cl].quarantined
             && (core.loader.slots[cl].ext_hooks_mask & ext_bit) != 0u64
+            && (!is_cli_sound || rt_sound_watch_slot_matches_boxed(cs, cli_sound_hash))
         {
             let rk: u32 = sb_norm_rank(cs, core.loader.slots[cl].topo_rank)
             let ins: u64 = ext_n
@@ -8410,7 +8417,9 @@ priv fn rt_dispatch_ext_hook_with_core(
     if (core.loader.active_ext_hooks_mask & ext_bit) == 0u64 {
         return 0u32
     }
-    if (ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP || ext_id == wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT)
+    if (ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP
+        || ext_id == wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT
+        || ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND)
         && (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32
     {
         return 0u32
@@ -8552,6 +8561,11 @@ priv fn rt_dispatch_ext_hook_with_core(
     } else if ext_id == wire.EXT_HOOK_ID_FARMLAND_TRAMPLE {
         match marrow.decode_farmland_trample_event(mbox) {
             .Some(ev) => .Some(marrow.farmland_trample_event_context(ev)),
+            .None => .None,
+        }
+    } else if ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND {
+        match marrow.decode_client_sound_play_event(mbox) {
+            .Some(ev) => .Some(marrow.client_sound_event_context(ev)),
             .None => .None,
         }
     } else {
@@ -11639,6 +11653,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     rt_pending_chats_clear(mut b_sl62[0u64])
     rt_menu_close_local(mut b_sl62[0u64])
     rt_hud_clear_local(mut b_sl62[0u64])
+    b_sl62[0u64].sound_watches.clear()
     rt_hud_phase_reset_shutdown(mut b_sl62[0u64])
     rt_debug_reset_shutdown(mut b_sl62[0u64])
     rt_screen_meta_reset_shutdown(mut b_sl62[0u64])

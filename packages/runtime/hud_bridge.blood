@@ -298,6 +298,7 @@ pub fn rt_hud_clear_local(mut b: HostBridge) {
     rt_hud_clear_chat_insets(mut b)
     b.sim.toasts.clear()
     rt_host_assets_clear_remote_pending(mut b.host_assets)
+    rt_sound_watch_clear_remote(mut b.sound_watches)
     let i: u64 = 0u64
     while i < b.sim.client_texts.len() {
         if b.sim.client_texts[i].source >= marrow.SIM_TEXT_SCOREBOARD { b.sim.client_texts[i].runs.clear() }

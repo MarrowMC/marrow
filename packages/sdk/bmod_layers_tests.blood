@@ -1311,6 +1311,23 @@ priv fn mock_dispatch(
             })
             mock_finish(lm, 41u64)
         },
+        0x0599u32 => {
+            if (in_bytes.len() & 7u64) != 0u64 || in_bytes.len() > UI_SOUND_WATCH_MAX_REQ_WIRE_BYTES {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let n: u64 = in_bytes.len() / 8u64
+            let i: u64 = 0u64
+            while i < n {
+                let h: u64 = wire.get_u64_le(in_bytes, i * 8u64)
+                if h == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+                if h == 0xDEAD_DEAD_DEAD_DEADu64 { return abi_vtable.SVC_ERR_DENIED }
+                i += 1u64
+            }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let full: bool = n == 1u64 && wire.get_u64_le(in_bytes, 0u64) == 0xF001_F001_F001_F001u64
+            let _ = encode_bool_resp(mut out, !full)
+            mock_finish(lm, 1u64)
+        },
         0x0590u32 => {
             if in_bytes.len() != UI_CROSSHAIR_OFFSET_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -9842,6 +9859,62 @@ test "issue_1292_bmod_ui_sprite_require_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.sprite_require(orb) }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.sprite_require(orb) }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1362_bmod_ui_sound_watch_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let thunder: u64 = std.hash.xxh64("minecraft:entity.lightning_bolt.thunder", 0u64)
+    let impact: u64 = std.hash.xxh64("minecraft:entity.lightning_bolt.impact", 0u64)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.sound_watch([thunder, impact])
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SOUND_WATCH)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 16u64
+            assert wire.get_u64_le(req.view_of(), 0u64) == thunder
+            assert wire.get_u64_le(req.view_of(), 8u64) == impact
+
+            // Empty slice clears the watch set (0-byte request).
+            let empty: [u64; 0] = []
+            assert Ui.sound_watch(empty)
+            assert mock_last_req(s).len() == 0u64
+
+            // Host union-cap rejection returns false without error.
+            assert !Ui.sound_watch([0xF001_F001_F001_F001u64])
+
+            // Client-side validation rejects 0 hash and > 256 entries without crossing the vtable.
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.sound_watch([0u64])
+            assert !Ui.sound_watch([thunder, 0u64])
+            let too_many: [u64; 257] = [1u64; 257]
+            assert !Ui.sound_watch(too_many)
+            assert mock_call_count(s) == before_bad
+
+            // Exact 256-entry limit is allowed.
+            let exact_max: [u64; 256] = [thunder; 256]
+            assert Ui.sound_watch(exact_max)
+            assert mock_last_req(s).len() == 2048u64
+
+            // SVC_ERR_DENIED propagates to error log and returns false.
+            assert !Ui.sound_watch([0xDEAD_DEAD_DEAD_DEADu64])
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_UI_SOUND_WATCH && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.sound_watch([thunder]) }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.sound_watch([thunder]) }
         assert mock_call_count(s) == before_no
     }
 }

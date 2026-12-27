@@ -1480,6 +1480,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264MimicModels.reset();
             Mc264Clipboard.reset();
             Mc264ClientVoices.reset();
+            Mc264ClientVoices.clearAllSoundWatches();
         }
         clientHadSession = false;
         Mc264CreativeVariants.reset();
@@ -7017,7 +7018,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             );
         }
         SoundInstance inst = (SoundInstance) voice;
-        sm.play(inst);
+        Mc264ClientVoices.enterModSoundPlay();
+        try {
+            sm.play(inst);
+        } finally {
+            Mc264ClientVoices.exitModSoundPlay();
+        }
         if (voiceId != 0L) {
             activeSoundVoices.put(voiceId, inst);
         }
@@ -10182,6 +10188,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264DebugScreen.onDisconnect();
         Mc264HostAssets.clearRemoteRequiredSprites();
         Mc264ItemMarks.clearRemote();
+        Mc264ClientVoices.clearRemoteSoundWatches();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
@@ -10804,6 +10811,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264DebugScreen.onDisconnect();
         Mc264HostAssets.clearRemoteRequiredSprites();
         Mc264ItemMarks.clearRemote();
+        Mc264ClientVoices.clearRemoteSoundWatches();
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
@@ -11014,6 +11022,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264Wearables.reset();
         Mc264ClientParticles.reset();
         Mc264ClientVoices.reset();
+        Mc264ClientVoices.clearAllSoundWatches();
         ad.clientHadSession = false;
         Mc264CreativeVariants.reset();
         Mc264VanillaBlockLight.reset();

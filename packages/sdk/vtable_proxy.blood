@@ -10001,6 +10001,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_play_client_sound_voice_locked(mut st.client_media, mut st.sounds, slot, sound_hash, voice_id, source, volume, pitch, flags, pos)
         })
     }
+    fn sound_watch(hashes: [u64]) -> bool {
+        if !sound_watch_hashes_valid(hashes) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_sound_watch_locked(mut st.client_media, slot, hashes)
+        })
+    }
     fn draw_gpu_tex(tex_id: u32, dst: Rect, u0: f32, v0: f32, u1: f32, v1: f32, tint_rgba: u32, flags: u32) -> bool {
         if tex_id == 0u32 || tex_id > GPU_STREAM_MAX_HANDLE
             || (flags & (~UI_GPU_TEX_FLAG_MASK)) != 0u32

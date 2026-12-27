@@ -165,10 +165,12 @@ public final class Mc264PillarNPr1Test {
         testCustomRecipeUnboundTagGuardBytecode();
         testSyncComponentInternBlood();
         testMcatNamespaceOwnersCodec();
+        testSoundWatchSetAndCodec();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             testShrinkPattern();
             testClientVoicesPool();
+            testClientSoundDispatchAndLifecycle();
         } else {
             System.out.println("[Mc264PillarNPr1Test] NOTE: skipped Bootstrap-dependent checks (compile-only CP)");
         }
@@ -274,7 +276,8 @@ public final class Mc264PillarNPr1Test {
         check(ClientMediaCodec.isClientSyncOp(614), "614 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(615), "615 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(616), "616 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(617), "617 unassigned");
+        check(ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
+        check(!ClientMediaCodec.isClientSyncOp(618), "618 unassigned");
 
         check(ClientMediaCodec.isValidStackFlags(0), "stack flags 0");
         check(ClientMediaCodec.isValidStackFlags(ClientMediaCodec.CREATIVE_TAB_STACK_PARENT_ONLY), "parent only");
@@ -1020,6 +1023,286 @@ public final class Mc264PillarNPr1Test {
         String[] shrunk = MarrowCustomRecipe.shrinkPattern(List.of("   ", " AB", "  C", "   "));
         check(Arrays.equals(new String[] { "AB", " C" }, shrunk), "shrinkPattern trims blank rows and cols");
         checkEq(0, MarrowCustomRecipe.shrinkPattern(List.of("  ", "  ")).length, "shrinkPattern all blank");
+    }
+
+    private static byte[] encodeSoundWatchReq(int slot, int flags, int pad, int countOverride, long[] hashes) {
+        int count = countOverride >= 0 ? countOverride : hashes.length;
+        byte[] buf = new byte[ClientMediaCodec.SOUND_WATCH_REQ_HDR_BYTES + hashes.length * 8];
+        ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, slot);
+        buf[4] = (byte) flags;
+        buf[5] = (byte) pad;
+        bb.putShort(6, (short) count);
+        for (int i = 0; i < hashes.length; i++) {
+            bb.putLong(8 + i * 8, hashes[i]);
+        }
+        return buf;
+    }
+
+    private static void testSoundWatchSetAndCodec() {
+        Mc264ClientVoices.clearAllSoundWatches();
+        try {
+            checkEq(617, ClientMediaCodec.SYNC_OP_SOUND_WATCH, "i1362: SYNC_OP_SOUND_WATCH == 617");
+            check(!Mc264ClientVoices.hasWatchedSounds(), "i1362: initially empty");
+            checkEq(0, Mc264ClientVoices.watchedSoundCount(), "i1362: initially 0");
+
+            long thunder = Xxh64.hash("minecraft:entity.lightning_bolt.thunder");
+            checkEq(0L, Mc264ClientVoices.hashIdentifierClientThread(null), "i1362: null id hash 0");
+
+            byte[] out = new byte[1];
+            // Validation failures return -1.
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(null, 8, out, 1, true), "i1362: null in");
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(new byte[7], 7, out, 1, true), "i1362: short in");
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(encodeSoundWatchReq(-1, 0, 0, -1, new long[0]), 8, out, 1, true), "i1362: neg slot");
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(encodeSoundWatchReq(1024, 0, 0, -1, new long[0]), 8, out, 1, true), "i1362: slot 1024");
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(encodeSoundWatchReq(0, 2, 0, -1, new long[0]), 8, out, 1, true), "i1362: bad flags");
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(encodeSoundWatchReq(0, 0, 1, -1, new long[0]), 8, out, 1, true), "i1362: bad pad");
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(encodeSoundWatchReq(0, 0, 0, 2, new long[] { thunder }), 16, out, 1, true), "i1362: count mismatch");
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(encodeSoundWatchReq(0, 0, 0, -1, new long[] { 0L }), 16, out, 1, true), "i1362: zero hash");
+            long[] over = new long[257];
+            Arrays.fill(over, 1L);
+            byte[] overReq = encodeSoundWatchReq(0, 0, 0, -1, over);
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(overReq, overReq.length, out, 1, true), "i1362: >256 rejected");
+            checkEq(-1, Mc264ClientVoices.applySyncSoundWatch(encodeSoundWatchReq(0, 0, 0, -1, new long[0]), 8, out, 0, true), "i1362: outCap 0");
+
+            // Off client thread returns rc=1, out[0]=0 without mutating.
+            long rain = Xxh64.hash("minecraft:weather.rain");
+            byte[] req = encodeSoundWatchReq(2, 0, 0, -1, new long[] { thunder, rain, thunder });
+            checkEq(1, Mc264ClientVoices.applySyncSoundWatch(req, req.length, out, 1, false), "i1362: off-thread rc=1");
+            checkEq((byte) 0, out[0], "i1362: off-thread out=0");
+            check(!Mc264ClientVoices.hasWatchedSounds(), "i1362: off-thread no mutation");
+
+            // Dedup, replace, remote vs local clear, reset() preserves local, SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT clears slot.
+            checkEq(1, Mc264ClientVoices.applySyncSoundWatch(req, req.length, out, 1, true), "i1362: set rc=1");
+            checkEq((byte) 1, out[0], "i1362: set out=1");
+            check(Mc264ClientVoices.hasWatchedSounds(), "i1362: hasWatchedSounds");
+            checkEq(2, Mc264ClientVoices.watchedSoundCount(), "i1362: deduped to 2");
+            long cow = Xxh64.hash("minecraft:entity.cow.ambient");
+            byte[] remReq = encodeSoundWatchReq(5, ClientMediaCodec.SOUND_WATCH_FLAG_REMOTE, 0, -1, new long[] { cow, thunder });
+            checkEq(1, Mc264ClientVoices.applySyncSoundWatch(remReq, remReq.length, out, 1, true), "i1362: remote set");
+            checkEq(3, Mc264ClientVoices.watchedSoundCount(), "i1362: union 3");
+            Mc264ClientVoices.clearRemoteSoundWatches();
+            checkEq(2, Mc264ClientVoices.watchedSoundCount(), "i1362: remote cleared, shared thunder kept");
+            check(Mc264ClientVoices.isSoundWatched(thunder) && !Mc264ClientVoices.isSoundWatched(cow), "i1362: local kept, remote gone");
+
+            // Replace slot 2 with [thunder], then clear via op 603.
+            byte[] repReq = encodeSoundWatchReq(2, 0, 0, -1, new long[] { thunder });
+            checkEq(1, Mc264ClientVoices.applySyncSoundWatch(repReq, repReq.length, out, 1, true), "i1362: replace");
+            checkEq(1, Mc264ClientVoices.watchedSoundCount(), "i1362: replaced to 1");
+            byte[] clrSlot = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(2).array();
+            checkEq(1, Mc264ClientVoices.handleSyncCall(null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, clrSlot, 4, out, 1),
+                "i1362: op 603 clears slot");
+            check(!Mc264ClientVoices.hasWatchedSounds(), "i1362: empty after op 603");
+
+            // 2048 distinct union cap across 8 slots, atomic rollback on overflow.
+            for (int sl = 0; sl < 8; sl++) {
+                long[] chunk = new long[256];
+                for (int k = 0; k < 256; k++) chunk[k] = 1L + sl * 256L + k;
+                check(Mc264ClientVoices.setSoundWatchForSlot(sl, chunk, false), "i1362: fill slot " + sl);
+            }
+            checkEq(2048, Mc264ClientVoices.watchedSoundCount(), "i1362: at 2048 cap");
+            check(Mc264ClientVoices.setSoundWatchForSlot(8, new long[] { 1L }, false), "i1362: shared hash at cap ok");
+            check(!Mc264ClientVoices.setSoundWatchForSlot(8, new long[] { 999_999L }, false), "i1362: overflow rejected");
+            checkEq(2048, Mc264ClientVoices.watchedSoundCount(), "i1362: count unchanged after overflow");
+            Mc264ClientVoices.clearSoundWatchForSlot(0);
+            checkEq(1793, Mc264ClientVoices.watchedSoundCount(), "i1362: slot 8 kept shared hash 1 after rollback");
+            check(Mc264ClientVoices.isSoundWatched(1L), "i1362: hash 1 still watched");
+            check(Mc264ClientVoices.setSoundWatchForSlot(8, new long[0], false), "i1362: empty clears slot 8");
+            check(!Mc264ClientVoices.isSoundWatched(1L), "i1362: hash 1 cleared");
+
+            // Null-safe playServerSeededSound / playServerSeededEntitySound & shouldCancelClientSound fast path.
+            Mc264ClientVoices.playServerSeededSound(null, null, 0, 0, 0, null, SoundSource.WEATHER, 1f, 1f, 0L);
+            Mc264ClientVoices.playServerSeededEntitySound(null, null, null, null, SoundSource.WEATHER, 1f, 1f, 0L);
+            checkEq(0, Mc264ClientVoices.serverSoundDepth(), "i1362: serverSoundDepth 0");
+            check(!Mc264ClientVoices.shouldCancelClientSound(null, 1f), "i1362: null instance false");
+        } finally {
+            Mc264ClientVoices.clearAllSoundWatches();
+        }
+    }
+
+    private static final class SoundWatchTestClientLevel extends net.minecraft.client.multiplayer.ClientLevel {
+        Runnable onPlay;
+        SoundWatchTestClientLevel() { super(null, null, null, null, 0, 0, null, 0); }
+        @Override
+        public void playSeededSound(net.minecraft.world.entity.Entity except, double x, double y, double z,
+            Holder<SoundEvent> sound, SoundSource source, float volume, float pitch, long seed) {
+            if (onPlay != null) onPlay.run();
+        }
+        @Override
+        public void playSeededSound(net.minecraft.world.entity.Entity except, net.minecraft.world.entity.Entity target,
+            Holder<SoundEvent> sound, SoundSource source, float volume, float pitch, long seed) {
+            if (onPlay != null) onPlay.run();
+        }
+    }
+
+    private static net.minecraft.client.resources.sounds.SoundInstance stubSound(
+        Identifier id, SoundSource src, double x, double y, double z, float pitch, boolean relative, AtomicInteger pitchCalls
+    ) {
+        return new net.minecraft.client.resources.sounds.SoundInstance() {
+            @Override public Identifier getIdentifier() { return id; }
+            @Override public boolean resolveAndSelectSound(net.minecraft.client.sounds.SoundManager sm) { return true; }
+            @Override public net.minecraft.client.resources.sounds.Sound getSound() { return null; }
+            @Override public net.minecraft.client.sounds.WeighedSoundEvents getSoundEvent() { return null; }
+            @Override public SoundSource getSource() { return src; }
+            @Override public boolean isLooping() { return false; }
+            @Override public boolean isRelative() { return relative; }
+            @Override public int getDelay() { return 0; }
+            @Override public float getVolume() { throw new AssertionError("evaluateClientSound must reuse resolvedVolume"); }
+            @Override public float getPitch() { pitchCalls.incrementAndGet(); return pitch; }
+            @Override public double getX() { return x; }
+            @Override public double getY() { return y; }
+            @Override public double getZ() { return z; }
+            @Override public Attenuation getAttenuation() { return Attenuation.LINEAR; }
+        };
+    }
+
+    private static void testClientSoundDispatchAndLifecycle() throws Exception {
+        Mc264ClientVoices.clearAllSoundWatches();
+        Path tmp = Files.createTempDirectory("mc264-i1362-sound");
+        NativeBackend real = NativeBackend.create();
+        final long cliWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND;
+        final long csBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND);
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicBoolean cancel = new AtomicBoolean(true);
+        final AtomicReference<Runnable> reenter = new AtomicReference<>();
+        final byte[] lastMsd = new byte[HostCoreRuntime.CLIENT_SOUND_BYTES];
+        final HostCoreRuntime[] rtRef = new HostCoreRuntime[1];
+
+        NativeBackend be = (NativeBackend) java.lang.reflect.Proxy.newProxyInstance(
+            Mc264PillarNPr1Test.class.getClassLoader(),
+            new Class<?>[] { NativeBackend.class },
+            (p, m, a) -> {
+                String mn = m.getName();
+                if ("isBound".equals(mn) || "bind".equals(mn)) return true;
+                if ("abiVersion".equals(mn)) return HostAbi.ABI_VERSION;
+                if ("init".equals(mn) || "setConfig".equals(mn) || "pollControl".equals(mn)
+                    || "reloadMod".equals(mn) || "threadEnter".equals(mn) || "lastTrap".equals(mn)) return 0;
+                if ("shutdown".equals(mn) || "onResize".equals(mn) || "threadLeave".equals(mn)) return null;
+                if ("mmapClot".equals(mn)) return 0L;
+                if ("query".equals(mn)) {
+                    long kind = (Long) a[0];
+                    long outAddr = (Long) a[2];
+                    long outCap = (Long) a[3];
+                    if (kind == HostCoreRuntime.QUERY_ABI_SCHEMA_HASH && outAddr != 0L && outCap >= 8L) {
+                        real.storeLongRelease(outAddr, HostAbi.ABI_SCHEMA_HASH);
+                        return 8L;
+                    }
+                    return -1L;
+                }
+                if ("dispatch".equals(mn)) {
+                    if ((Long) a[1] == cliWord) {
+                        calls.incrementAndGet();
+                        rtRef[0].hostFrame().getBytes(HostAbi.HF_COMBAT_LOOT_MAILBOX, lastMsd, 0, lastMsd.length);
+                        Runnable r = reenter.get();
+                        if (r != null) r.run();
+                        return cancel.get() ? HostAbi.OUT_CANCEL_EVENT : 0;
+                    }
+                    return 0;
+                }
+                try {
+                    return m.invoke(real, a);
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    throw e.getCause();
+                }
+            }
+        );
+
+        HostCoreRuntime rt = new HostCoreRuntime(be, tmp.resolve("cli"), HostAbi.MC_26_4_1, true, false, false);
+        rtRef[0] = rt;
+        Mc264Adapter ad = new Mc264Adapter(rt);
+        try {
+            check(rt.init(0L), "i1362/bs: init");
+            ad.install();
+            Identifier thunderId = Identifier.parse("minecraft:entity.lightning_bolt.thunder");
+            Identifier cowId = Identifier.parse("minecraft:entity.cow.ambient");
+            long thunder = Xxh64.hash(thunderId.toString());
+            checkEq(thunder, Mc264ClientVoices.hashIdentifierClientThread(thunderId), "i1362/bs: thunder hash parity");
+            Identifier longId = Identifier.fromNamespaceAndPath("my_mod", "a".repeat(300));
+            checkEq(Xxh64.hash(longId.toString()), Mc264ClientVoices.hashIdentifierClientThread(longId), "i1362/bs: long id hash parity");
+            long cow = Xxh64.hash(cowId.toString());
+            AtomicInteger pitchCalls = new AtomicInteger();
+            var thunderInst = stubSound(thunderId, SoundSource.WEATHER, 100.0, 70.0, -50.0, 0.9f, false, pitchCalls);
+            var cowInst = stubSound(cowId, SoundSource.NEUTRAL, 1.0, 2.0, 3.0, 1.0f, false, pitchCalls);
+            var relInst = stubSound(thunderId, SoundSource.UI, 0.0, 0.0, 0.0, 1.25f, true, pitchCalls);
+
+            // Watched, but hook not subscribed -> skipped.
+            check(Mc264ClientVoices.setSoundWatchForSlot(1, new long[] { thunder }, false), "i1362/bs: watch thunder");
+            check(!Mc264ClientVoices.evaluateClientSound(rt, thunderInst, 10000f), "i1362/bs: unsubscribed skip");
+            checkEq(0, calls.get(), "i1362/bs: 0 calls unsubscribed");
+            checkEq(0, pitchCalls.get(), "i1362/bs: getPitch not called when unsubscribed");
+
+            // Subscribe .ClientSound; unwatched sound does NOT call getPitch or dispatch.
+            rt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, csBit);
+            rt.syncHooksMask();
+            check(!Mc264ClientVoices.evaluateClientSound(rt, cowInst, 1.0f), "i1362/bs: unwatched skip");
+            checkEq(0, calls.get(), "i1362/bs: 0 calls unwatched");
+            checkEq(0, pitchCalls.get(), "i1362/bs: getPitch not called for unwatched");
+
+            // Watched local sound cancelled; re-entrant replacement sound skipped.
+            reenter.set(() -> check(!Mc264ClientVoices.evaluateClientSound(rt, thunderInst, 5.0f), "i1362/bs: re-entry skipped"));
+            check(Mc264ClientVoices.evaluateClientSound(rt, thunderInst, 10000f), "i1362/bs: cancel returns true");
+            reenter.set(null);
+            checkEq(1, calls.get(), "i1362/bs: 1 call");
+            checkEq(1, pitchCalls.get(), "i1362/bs: getPitch called once");
+            checkEq(HostCoreRuntime.CLIENT_SOUND_MAGIC, HostCallCodec.getLe32(lastMsd, 0), "i1362/bs: magic");
+            checkEq(SoundSource.WEATHER.ordinal(), lastMsd[6] & 0xFF, "i1362/bs: WEATHER");
+            checkEq(0, lastMsd[7] & 0xFF, "i1362/bs: local non-relative flags 0");
+            checkEq(thunder, HostCallCodec.getLe64(lastMsd, 8), "i1362/bs: hash");
+            checkEq(Float.floatToRawIntBits(10000f), HostCallCodec.getLe32(lastMsd, 40), "i1362/bs: resolvedVolume");
+            checkEq(Float.floatToRawIntBits(0.9f), HostCallCodec.getLe32(lastMsd, 44), "i1362/bs: pitch");
+
+            // Mod-played client sound suppression (prevents CMD_SOUND / voice self-loop).
+            Mc264ClientVoices.enterModSoundPlay();
+            try {
+                check(!Mc264ClientVoices.evaluateClientSound(rt, thunderInst, 1.0f), "i1362/bs: mod sound suppressed");
+            } finally {
+                Mc264ClientVoices.exitModSoundPlay();
+            }
+            checkEq(1, calls.get(), "i1362/bs: still 1 call");
+
+            // FROM_SERVER flag via playServerSeededSound & playServerSeededEntitySound, plus exception unwinding.
+            java.lang.reflect.Field uf = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            SoundWatchTestClientLevel lvl = (SoundWatchTestClientLevel) Class.forName("sun.misc.Unsafe")
+                .getMethod("allocateInstance", Class.class).invoke(unsafe, SoundWatchTestClientLevel.class);
+            cancel.set(false);
+            lvl.onPlay = () -> check(!Mc264ClientVoices.evaluateClientSound(rt, relInst, 0.5f), "i1362/bs: allow returns false");
+            Mc264ClientVoices.playServerSeededSound(lvl, null, 0, 0, 0, null, SoundSource.UI, 0.5f, 1.25f, 0L);
+            checkEq(0, Mc264ClientVoices.serverSoundDepth(), "i1362/bs: depth restored after positioned");
+            checkEq(2, calls.get(), "i1362/bs: 2 calls");
+            checkEq(HostCoreRuntime.CLIENT_SOUND_FLAG_FROM_SERVER | HostCoreRuntime.CLIENT_SOUND_FLAG_RELATIVE,
+                lastMsd[7] & 0xFF, "i1362/bs: FROM_SERVER | RELATIVE");
+            checkEq(SoundSource.UI.ordinal(), lastMsd[6] & 0xFF, "i1362/bs: UI category");
+
+            lvl.onPlay = () -> {
+                checkEq(1, Mc264ClientVoices.serverSoundDepth(), "i1362/bs: entity depth 1");
+                throw new IllegalStateException("boom");
+            };
+            boolean threw = false;
+            try {
+                Mc264ClientVoices.playServerSeededEntitySound(lvl, null, null, null, SoundSource.WEATHER, 1f, 1f, 0L);
+            } catch (IllegalStateException expected) {
+                threw = true;
+            }
+            check(threw && Mc264ClientVoices.serverSoundDepth() == 0, "i1362/bs: depth restored on exception");
+
+            // Lifecycle: reset() and onClientDisconnect keep local .Init watch, clear remote watch; uninstall clears all.
+            check(Mc264ClientVoices.setSoundWatchForSlot(9, new long[] { cow }, true), "i1362/bs: watch remote cow");
+            Mc264ClientVoices.reset();
+            check(Mc264ClientVoices.isSoundWatched(thunder), "i1362/bs: reset keeps local watch");
+            Mc264Adapter.onClientDisconnect(null);
+            check(Mc264ClientVoices.isSoundWatched(thunder), "i1362/bs: disconnect keeps local watch");
+            check(!Mc264ClientVoices.isSoundWatched(cow), "i1362/bs: disconnect clears remote watch");
+            ad.uninstall();
+            check(!Mc264ClientVoices.hasWatchedSounds(), "i1362/bs: uninstall clears all watches");
+        } finally {
+            ad.uninstall();
+            rt.shutdown();
+            Mc264ClientVoices.clearAllSoundWatches();
+            deleteTree(tmp);
+        }
     }
 
     private static void testClientVoicesPool() {

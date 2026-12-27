@@ -1443,6 +1443,8 @@ pub struct HostBridge {
     pub client_vfx: ClientVfxBridgeState
     /// Per-slot ownership/cleanup bitmasks for creative-tab variant overrides and client sound voices.
     pub client_media: ClientMediaBridgeState
+    /// Per-slot watched sound-ID hash sets mirrored from `Ui.sound_watch` for `.ClientSound` filtering.
+    pub sound_watches: Vec<RtSoundWatchEntry>
     /// Exclusive owner slot and active dispatch state for `RWE1` batched redstone wire evaluation.
     pub redstone_wire: RedstoneWireRuntimeState
     /// Per-slot ownership/cleanup bitmasks for collision policies, blast overrides, and block imitates.
@@ -2425,6 +2427,7 @@ pub fn HostBridge.new() -> HostBridge {
         wearables: wearables_bridge_state_new(),
         client_vfx: client_vfx_bridge_state_new(),
         client_media: client_media_bridge_state_new(),
+        sound_watches: Vec.new<RtSoundWatchEntry>(),
         redstone_wire: redstone_wire_runtime_state_new(),
         block_policy: block_policy_bridge_state_new(),
         server_tick: 0u64,

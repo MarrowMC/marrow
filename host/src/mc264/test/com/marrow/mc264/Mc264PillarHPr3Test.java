@@ -326,7 +326,8 @@ public final class Mc264PillarHPr3Test {
         check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(614), "614 is client sync op");
         check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(615), "615 is client sync op");
         check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(616), "616 is client sync op");
-        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(617), "617 unassigned");
+        check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
+        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(618), "618 unassigned");
         check(Mc264ClientVoices.handleSyncCall(null, 613, new byte[24], 24, new byte[48], 48) == -1,
             "null adapter rejected for 613");
         check(Mc264HostAssets.handleSyncSpriteRequire(null, null, new byte[24], 24, new byte[48], 48) == -1,
@@ -389,7 +390,8 @@ public final class Mc264PillarHPr3Test {
         check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(615), "615 is client sync op");
         check(!com.marrow.hostcore.ClientMediaCodec.isCommonSyncOp(615), "615 is not common sync op");
         check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(616), "616 is client sync op");
-        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(617), "617 unassigned");
+        check(com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(617), "617 is client sync op");
+        check(!com.marrow.hostcore.ClientMediaCodec.isClientSyncOp(618), "618 unassigned");
         check(Mc264ClientVoices.handleSyncCall(null, 615, new byte[8], 8, new byte[1], 1) == -1,
             "null adapter rejected for 615");
 

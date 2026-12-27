@@ -496,6 +496,8 @@ pub struct SimClientMediaState {
     pub use_block_used_this_tick: bool
     /// Active per-slot declarative item marks installed via `Ui.set_item_marks` (ascending `owner_slot`, then rule order).
     pub item_marks: Vec<SimItemMarkEntry>
+    /// Per-slot watched sound-ID hash sets installed via `Ui.sound_watch`.
+    pub sound_watches: Vec<SimSoundWatchEntry>
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -515,6 +517,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         use_block_calls: Vec.new<SimClientUseBlock>(),
         use_block_used_this_tick: false,
         item_marks: Vec.new<SimItemMarkEntry>(),
+        sound_watches: Vec.new<SimSoundWatchEntry>(),
     }
 }
 
@@ -994,6 +997,19 @@ pub fn sim_set_item_marks_locked(mut cm: SimClientMediaState, slot: u32, marks: 
 
 /// Clears all simulated creative-tab overrides, active client voices, and item marks owned by `slot`.
 pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32) {
+    if cm.sound_watches.len() > 0u64 {
+        let old_w: Vec<SimSoundWatchEntry> = std.mem.replace<Vec<SimSoundWatchEntry>>(mut cm.sound_watches, Vec.new<SimSoundWatchEntry>())
+        let keep_w: Vec<SimSoundWatchEntry> = Vec.with_capacity<SimSoundWatchEntry>(old_w.len())
+        let wi: u64 = 0u64
+        while wi < old_w.len() {
+            if old_w[wi].owner_slot != slot {
+                let hs: Vec<u64> = std.mem.replace<Vec<u64>>(mut old_w[wi].hashes, Vec.new<u64>())
+                keep_w.push(SimSoundWatchEntry { owner_slot: old_w[wi].owner_slot, hashes: move hs })
+            }
+            wi += 1u64
+        }
+        cm.sound_watches = move keep_w
+    }
     let empty: [CreativeTabStack; 0] = []
     let _c: bool = sim_creative_tab_set_stacks_locked(mut cm, slot, 0u64, 0u64, 0u32, CREATIVE_TAB_FLAG_CLEAR, empty)
     if cm.voices.len() > 0u64 {
@@ -1012,4 +1028,336 @@ pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32
         let empty_marks: [ItemMark; 0] = []
         let _m: bool = sim_set_item_marks_locked(mut cm, slot, empty_marks)
     }
+}
+
+// ---------------------------------------------------------------------------
+// `Ui.sound_watch` and `.ClientSound` (`MSD1`, 48 B)
+// ---------------------------------------------------------------------------
+
+/// Maximum sound-ID hashes accepted in one `Ui.sound_watch` call (per mod slot).
+pub const SOUND_WATCH_MAX_PER_SLOT: u64 = 256u64
+/// Maximum distinct watched sound-ID hashes across all active mod slots combined.
+pub const SOUND_WATCH_MAX_TOTAL: u64 = 2048u64
+/// Maximum wire byte length of an `OP_UI_SOUND_WATCH` request (`256 * 8` bytes).
+pub const UI_SOUND_WATCH_MAX_REQ_WIRE_BYTES: u64 = 2048u64
+
+/// `ClientSoundPlayEvent.flags` bit 0: the sound came from a server `ClientboundSoundPacket` or
+/// `ClientboundSoundEntityPacket` (`ClientPacketListener.handleSoundEvent` / `handleSoundEntityEvent`).
+pub const CLIENT_SOUND_FLAG_FROM_SERVER: u8 = wire.CLIENT_SOUND_FLAG_FROM_SERVER
+/// `ClientSoundPlayEvent.flags` bit 1: `SoundInstance.isRelative()` is `true` (listener-relative).
+pub const CLIENT_SOUND_FLAG_RELATIVE: u8 = wire.CLIENT_SOUND_FLAG_RELATIVE
+/// Bitmask of all valid `CLIENT_SOUND_FLAG_*` bits.
+pub const CLIENT_SOUND_FLAGS_MASK: u8 = wire.CLIENT_SOUND_FLAGS_MASK
+
+/// Typed client-side event passed to `pub fn on_client_sound(ev: marrow.ClientSoundPlayEvent)`
+/// for sounds registered by the calling mod via `Ui.sound_watch`.
+///
+/// Distinct from `ClientSoundEvent` (the `WorldRead.client_sound_events` cursor-ring record for
+/// server-sent sound packets). Fires on the client thread inside `SoundEngine.play` right after
+/// `SoundInstance.resolveAndSelectSound` succeeds and `getVolume()` is sampled, and before
+/// `notifyListeners` (subtitles) or OpenAL channel creation. Call `Core.cancel_event()` to return
+/// `SoundEngine.PlayResult.NOT_STARTED` and keep the sound (and its subtitle) silent.
+@derive(Copy)
+pub struct ClientSoundPlayEvent {
+    /// Canonical `xxh64("ns:path", 0)` of `SoundInstance.getIdentifier()`.
+    pub sound_hash: u64
+    /// World-space X coordinate (or listener-relative X when `CLIENT_SOUND_FLAG_RELATIVE` is set).
+    pub x: f64
+    /// World-space Y coordinate (or listener-relative Y when `CLIENT_SOUND_FLAG_RELATIVE` is set).
+    pub y: f64
+    /// World-space Z coordinate (or listener-relative Z when `CLIENT_SOUND_FLAG_RELATIVE` is set).
+    pub z: f64
+    /// Resolved, finite `SoundInstance.getVolume()` value (before category slider scaling).
+    pub volume: f32
+    /// Resolved, finite `SoundInstance.getPitch()` value (before `[0.5, 2.0]` engine clamping).
+    pub pitch: f32
+    /// `SOUND_SOURCE_*` category ordinal (`0..=10`, matching vanilla `SoundSource.ordinal()` and `WorldRead.client_sound_events`).
+    pub category: u8
+    /// Bitmask of `CLIENT_SOUND_FLAG_*` bits.
+    pub flags: u8
+}
+
+/// Per-slot watched sound-ID hash set tracked in `SimClientMediaState`.
+pub struct SimSoundWatchEntry {
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Sorted, deduplicated, non-zero `xxh64("ns:path", 0)` sound-ID hashes.
+    pub hashes: Vec<u64>
+}
+
+/// Returns `true` when `ev` carries `CLIENT_SOUND_FLAG_FROM_SERVER`.
+@budget(max_heap_allocs: 0)
+pub fn client_sound_is_from_server(ev: ClientSoundPlayEvent) -> bool {
+    (ev.flags & CLIENT_SOUND_FLAG_FROM_SERVER) != 0u8
+}
+
+/// Returns `true` when `ev` carries `CLIENT_SOUND_FLAG_RELATIVE`.
+@budget(max_heap_allocs: 0)
+pub fn client_sound_is_relative(ev: ClientSoundPlayEvent) -> bool {
+    (ev.flags & CLIENT_SOUND_FLAG_RELATIVE) != 0u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cs_safe_f64(v: f64) -> f64 {
+    if std.f64.is_finite(v) { v } else { 0.0f64 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cs_safe_f32(v: f32) -> f32 {
+    if std.f32.is_finite(v) { v } else { 0.0f32 }
+}
+
+/// Returns `true` when `hashes` fits within `SOUND_WATCH_MAX_PER_SLOT` (`256`) and contains no `0` hash.
+@budget(max_heap_allocs: 0)
+pub fn sound_watch_hashes_valid(hashes: [u64]) -> bool {
+    if hashes.len() > SOUND_WATCH_MAX_PER_SLOT {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < hashes.len() {
+        if hashes[i] == 0u64 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes `hashes` as packed little-endian `u64` words into `dst[0..(hashes.len() * 8)]`.
+/// Rejects `hashes.len() > SOUND_WATCH_MAX_PER_SLOT`, any `0` hash, or a short `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_sound_watch_req(mut dst: [u8], hashes: [u64]) -> bool {
+    if !sound_watch_hashes_valid(hashes) || dst.len() < hashes.len() * 8u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < hashes.len() {
+        wire.put_u64_le(mut dst, i * 8u64, hashes[i])
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes a `ClientSoundPlayEvent` into a 48-byte little-endian `MSD1` v1 payload.
+/// Rejects short buffers, `sound_hash == 0`, `category >= SOUND_SOURCE_COUNT`, or unknown `flags`.
+/// Non-finite coordinates, volume, or pitch are sanitized to `0.0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_client_sound_play_event(mut dst: [u8], ev: ClientSoundPlayEvent) -> bool {
+    if dst.len() < wire.CLIENT_SOUND_BYTES
+        || ev.sound_hash == 0u64
+        || ev.category >= SOUND_SOURCE_COUNT
+        || (ev.flags & (~CLIENT_SOUND_FLAGS_MASK)) != 0u8
+    {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, wire.CLIENT_SOUND_MAGIC)
+    wire.put_u16_le(mut dst, 4u64, wire.CLIENT_SOUND_VERSION)
+    dst[6u64] = ev.category
+    dst[7u64] = ev.flags
+    wire.put_u64_le(mut dst, 8u64, ev.sound_hash)
+    wire.put_u64_le(mut dst, 16u64, cs_safe_f64(ev.x).to_bits())
+    wire.put_u64_le(mut dst, 24u64, cs_safe_f64(ev.y).to_bits())
+    wire.put_u64_le(mut dst, 32u64, cs_safe_f64(ev.z).to_bits())
+    wire.put_u32_le(mut dst, 40u64, cs_safe_f32(ev.volume).to_bits())
+    wire.put_u32_le(mut dst, 44u64, cs_safe_f32(ev.pitch).to_bits())
+    true
+}
+
+/// Decodes and validates a 48-byte little-endian `MSD1` v1 `ClientSoundPlayEvent`.
+/// Non-finite coordinates, volume, or pitch are sanitized to `0.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_sound_play_event(src: [u8]) -> Option<ClientSoundPlayEvent> {
+    if src.len() < wire.CLIENT_SOUND_BYTES
+        || wire.get_u32_le(src, 0u64) != wire.CLIENT_SOUND_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.CLIENT_SOUND_VERSION
+    {
+        return .None
+    }
+    let category: u8 = src[6u64]
+    let flags: u8 = src[7u64]
+    let sound_hash: u64 = wire.get_u64_le(src, 8u64)
+    if category >= SOUND_SOURCE_COUNT
+        || (flags & (~CLIENT_SOUND_FLAGS_MASK)) != 0u8
+        || sound_hash == 0u64
+    {
+        return .None
+    }
+    .Some(ClientSoundPlayEvent {
+        sound_hash,
+        x: cs_safe_f64(f64.from_bits(wire.get_u64_le(src, 16u64))),
+        y: cs_safe_f64(f64.from_bits(wire.get_u64_le(src, 24u64))),
+        z: cs_safe_f64(f64.from_bits(wire.get_u64_le(src, 32u64))),
+        volume: cs_safe_f32(f32.from_bits(wire.get_u32_le(src, 40u64))),
+        pitch: cs_safe_f32(f32.from_bits(wire.get_u32_le(src, 44u64))),
+        category,
+        flags,
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_client_sound` runs.
+@budget(max_heap_allocs: 0)
+pub fn client_sound_event_context(ev: ClientSoundPlayEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_CLIENT_SOUND
+    ctx.flags = (ev.flags & CLIENT_SOUND_FLAGS_MASK).to_u32()
+    let bx: i32 = pl_floor_i32(ev.x)
+    let by: i32 = pl_floor_i32(ev.y)
+    let bz: i32 = pl_floor_i32(ev.z)
+    ctx.x = bx
+    ctx.y = by
+    ctx.z = bz
+    ctx.cx = pl_floor_div16(bx)
+    ctx.cz = pl_floor_div16(bz)
+    ctx.block_state_id = ev.category.to_u32()
+    ctx.block_hash = ev.sound_hash
+    ctx
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cs_sorted_contains(sorted: [u64], needle: u64) -> bool {
+    let lo: u64 = 0u64
+    let hi: u64 = sorted.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let v: u64 = sorted[mid]
+        if v == needle {
+            return true
+        }
+        if v < needle {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+priv fn cs_insert_sorted_unique(mut dst: Vec<u64>, val: u64) {
+    let lo: u64 = 0u64
+    let hi: u64 = dst.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let v: u64 = dst[mid]
+        if v == val {
+            return
+        }
+        if v < val {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    dst.push(val)
+    let j: u64 = dst.len() - 1u64
+    while j > lo {
+        dst[j] = dst[j - 1u64]
+        j -= 1u64
+    }
+    dst[lo] = val
+}
+
+/// Applies `Ui.sound_watch` into `cm` for `slot`, deduplicating `hashes` and enforcing
+/// `SOUND_WATCH_MAX_PER_SLOT` (`256`), non-zero hashes, and the atomic `SOUND_WATCH_MAX_TOTAL`
+/// (`2048`) union cap across all slots. On rejection, `slot`'s prior watch set is left unchanged.
+pub fn sim_sound_watch_locked(mut cm: SimClientMediaState, slot: u32, hashes: [u64]) -> bool {
+    if !sound_watch_hashes_valid(hashes) {
+        return false
+    }
+    if hashes.len() == 0u64 {
+        let old: Vec<SimSoundWatchEntry> = std.mem.replace<Vec<SimSoundWatchEntry>>(mut cm.sound_watches, Vec.new<SimSoundWatchEntry>())
+        let keep: Vec<SimSoundWatchEntry> = Vec.with_capacity<SimSoundWatchEntry>(old.len())
+        let i: u64 = 0u64
+        while i < old.len() {
+            if old[i].owner_slot != slot {
+                let hs: Vec<u64> = std.mem.replace<Vec<u64>>(mut old[i].hashes, Vec.new<u64>())
+                keep.push(SimSoundWatchEntry { owner_slot: old[i].owner_slot, hashes: move hs })
+            }
+            i += 1u64
+        }
+        cm.sound_watches = move keep
+        return true
+    }
+    let dedup: Vec<u64> = Vec.with_capacity<u64>(hashes.len())
+    let hi: u64 = 0u64
+    while hi < hashes.len() {
+        cs_insert_sorted_unique(mut dedup, hashes[hi])
+        hi += 1u64
+    }
+    let union_set: Vec<u64> = Vec.new<u64>()
+    let ei: u64 = 0u64
+    while ei < cm.sound_watches.len() {
+        if cm.sound_watches[ei].owner_slot != slot {
+            let hj: u64 = 0u64
+            while hj < cm.sound_watches[ei].hashes.len() {
+                cs_insert_sorted_unique(mut union_set, cm.sound_watches[ei].hashes[hj])
+                hj += 1u64
+            }
+        }
+        ei += 1u64
+    }
+    let di: u64 = 0u64
+    while di < dedup.len() {
+        if !cs_sorted_contains(union_set.view_of(), dedup[di]) {
+            if union_set.len() >= SOUND_WATCH_MAX_TOTAL {
+                return false
+            }
+            cs_insert_sorted_unique(mut union_set, dedup[di])
+        }
+        di += 1u64
+    }
+    let ri: u64 = 0u64
+    while ri < cm.sound_watches.len() {
+        if cm.sound_watches[ri].owner_slot == slot {
+            cm.sound_watches[ri].hashes = move dedup
+            return true
+        }
+        ri += 1u64
+    }
+    cm.sound_watches.push(SimSoundWatchEntry { owner_slot: slot, hashes: move dedup })
+    true
+}
+
+/// Returns the sorted, deduplicated union of sound-ID hashes registered via `Ui.sound_watch` in `SimHost`.
+pub fn sim_watched_sounds(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<u64> {
+    std.sync.Shared.with_mutex<SimState, Vec<u64>>(s, |mut st: SimState| -> Vec<u64> {
+        let out: Vec<u64> = Vec.new<u64>()
+        let i: u64 = 0u64
+        while i < st.client_media.sound_watches.len() {
+            let j: u64 = 0u64
+            while j < st.client_media.sound_watches[i].hashes.len() {
+                cs_insert_sorted_unique(mut out, st.client_media.sound_watches[i].hashes[j])
+                j += 1u64
+            }
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Returns the sorted, deduplicated sound-ID hashes registered via `Ui.sound_watch` for `slot` in `SimHost`.
+pub fn sim_watched_sounds_for_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) -> Vec<u64> {
+    std.sync.Shared.with_mutex<SimState, Vec<u64>>(s, |mut st: SimState| -> Vec<u64> {
+        let i: u64 = 0u64
+        while i < st.client_media.sound_watches.len() {
+            if st.client_media.sound_watches[i].owner_slot == slot {
+                return st.client_media.sound_watches[i].hashes.clone()
+            }
+            i += 1u64
+        }
+        Vec.new<u64>()
+    })
+}
+
+/// Installs a simulated `.ClientSound` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// Call `Core.cancel_event()` inside `on_client_sound` to silence the sound, then inspect
+/// `sim_event_cancelled(s)`.
+pub fn sim_raise_client_sound(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: ClientSoundPlayEvent,
+) {
+    let next_ev: EventContext = client_sound_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
 }

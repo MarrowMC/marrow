@@ -4704,6 +4704,17 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_PLAY_CLIENT_SOUND_VOICE, req)
     }
+    fn sound_watch(hashes: [u64]) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI) || !sound_watch_hashes_valid(hashes) {
+            return false
+        }
+        let need: u64 = hashes.len() * 8u64
+        let req: [u8; 2048] = [0u8; 2048]
+        if !encode_ui_sound_watch_req(mut req[0u64..need], hashes) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SOUND_WATCH, req[0u64..need])
+    }
     fn draw_gpu_tex(tex_id: u32, dst: Rect, u0: f32, v0: f32, u1: f32, v1: f32, tint_rgba: u32, flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return false

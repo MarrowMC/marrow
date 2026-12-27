@@ -9764,6 +9764,143 @@ public final class Mc264HooksTest {
         check(cSlot.getField("directCalls").getInt(slot) == 0, "Slot.onQuickCraft replaced, not double-called");
     }
 
+    private static void testSoundEngineHookSynthetic() throws Exception {
+        ClassFile cf = ClassFile.of();
+        ClassDesc cdObj = ClassDesc.ofInternalName("java/lang/Object");
+        ClassDesc cdSm = ClassDesc.ofInternalName("net/minecraft/client/sounds/SoundManager");
+        ClassDesc cdSi = ClassDesc.ofInternalName("net/minecraft/client/resources/sounds/SoundInstance");
+        ClassDesc cdPr = ClassDesc.ofInternalName("net/minecraft/client/sounds/SoundEngine$PlayResult");
+        ClassDesc cdSe = ClassDesc.ofInternalName(Mc264Hooks.CLS_SOUND_ENGINE);
+        ClassDesc cdCv = ClassDesc.ofInternalName(Mc264Hooks.CLIENT_VOICES);
+        ClassDesc cdImpl = ClassDesc.ofInternalName("test/FakeSoundInstance");
+        var mtdVoid = java.lang.constant.MethodTypeDesc.ofDescriptor("()V");
+        var mtdResolve = java.lang.constant.MethodTypeDesc.ofDescriptor("(Lnet/minecraft/client/sounds/SoundManager;)Z");
+        var mtdVol = java.lang.constant.MethodTypeDesc.ofDescriptor("()F");
+        var mtdPlay = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/resources/sounds/SoundInstance;)Lnet/minecraft/client/sounds/SoundEngine$PlayResult;");
+        var mtdHook = java.lang.constant.MethodTypeDesc.ofDescriptor(
+            "(Lnet/minecraft/client/resources/sounds/SoundInstance;F)Z");
+
+        byte[] rawSm = cf.build(cdSm, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withMethodBody("<init>", mtdVoid, ClassFile.ACC_PUBLIC, c -> c.aload(0).invokespecial(cdObj, "<init>", mtdVoid).return_());
+        });
+        byte[] rawSi = cf.build(cdSi, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT);
+            cb.withMethod("resolveAndSelectSound", mtdResolve, ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT, mb -> {});
+            cb.withMethod("getVolume", mtdVol, ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT, mb -> {});
+        });
+        byte[] rawImpl = cf.build(cdImpl, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withInterfaceSymbols(cdSi);
+            cb.withField("volCalls", java.lang.constant.ConstantDescs.CD_int, ClassFile.ACC_PUBLIC);
+            cb.withMethodBody("<init>", mtdVoid, ClassFile.ACC_PUBLIC, c -> c.aload(0).invokespecial(cdObj, "<init>", mtdVoid).return_());
+            cb.withMethodBody("resolveAndSelectSound", mtdResolve, ClassFile.ACC_PUBLIC, c -> c.iconst_1().ireturn());
+            cb.withMethodBody("getVolume", mtdVol, ClassFile.ACC_PUBLIC, c ->
+                c.aload(0).dup().getfield(cdImpl, "volCalls", java.lang.constant.ConstantDescs.CD_int)
+                    .iconst_1().iadd().putfield(cdImpl, "volCalls", java.lang.constant.ConstantDescs.CD_int)
+                    .loadConstant(2.5f).freturn());
+        });
+        byte[] rawPr = cf.build(cdPr, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+            cb.withField("STARTED", cdPr, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+            cb.withField("NOT_STARTED", cdPr, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+            cb.withMethodBody("<init>", mtdVoid, ClassFile.ACC_PUBLIC, c -> c.aload(0).invokespecial(cdObj, "<init>", mtdVoid).return_());
+            cb.withMethodBody("<clinit>", mtdVoid, ClassFile.ACC_STATIC, c ->
+                c.new_(cdPr).dup().invokespecial(cdPr, "<init>", mtdVoid).putstatic(cdPr, "STARTED", cdPr)
+                    .new_(cdPr).dup().invokespecial(cdPr, "<init>", mtdVoid).putstatic(cdPr, "NOT_STARTED", cdPr)
+                    .return_());
+        });
+        byte[] rawSe = cf.build(cdSe, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withField("notified", java.lang.constant.ConstantDescs.CD_int, ClassFile.ACC_PUBLIC);
+            cb.withField("lastVol", java.lang.constant.ConstantDescs.CD_float, ClassFile.ACC_PUBLIC);
+            cb.withMethodBody("<init>", mtdVoid, ClassFile.ACC_PUBLIC, c -> c.aload(0).invokespecial(cdObj, "<init>", mtdVoid).return_());
+            cb.withMethodBody("notifyListeners", mtdVoid, ClassFile.ACC_PRIVATE, c ->
+                c.aload(0).dup().getfield(cdSe, "notified", java.lang.constant.ConstantDescs.CD_int)
+                    .iconst_1().iadd().putfield(cdSe, "notified", java.lang.constant.ConstantDescs.CD_int).return_());
+            cb.withMethodBody("play", mtdPlay, ClassFile.ACC_PUBLIC, c -> {
+                var ok = c.newLabel();
+                c.aload(1).aconst_null().invokeinterface(cdSi, "resolveAndSelectSound", mtdResolve).ifne(ok)
+                    .getstatic(cdPr, "NOT_STARTED", cdPr).areturn()
+                    .labelBinding(ok)
+                    .aload(1).invokeinterface(cdSi, "getVolume", mtdVol).fstore(2)
+                    .aload(0).fload(2).putfield(cdSe, "lastVol", java.lang.constant.ConstantDescs.CD_float)
+                    .aload(0).invokevirtual(cdSe, "notifyListeners", mtdVoid)
+                    .getstatic(cdPr, "STARTED", cdPr).areturn();
+            });
+        });
+        byte[] rawCv = cf.build(cdCv, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+            cb.withField("cancel", java.lang.constant.ConstantDescs.CD_boolean, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC);
+            cb.withField("seenVol", java.lang.constant.ConstantDescs.CD_float, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC);
+            cb.withField("seenInst", cdSi, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC);
+            cb.withMethodBody("shouldCancelClientSound", mtdHook, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, c ->
+                c.aload(0).putstatic(cdCv, "seenInst", cdSi)
+                    .fload(1).putstatic(cdCv, "seenVol", java.lang.constant.ConstantDescs.CD_float)
+                    .getstatic(cdCv, "cancel", java.lang.constant.ConstantDescs.CD_boolean).ireturn());
+        });
+
+        ClassHierarchyResolver resolver = ClassFileHooker.offlineResolver(null);
+        byte[] patchedSe = Mc264Hooks.patchClass(Mc264Hooks.CLS_SOUND_ENGINE, rawSe, false, resolver);
+        check(patchedSe != null && patchedSe.length > 0, "synthetic SoundEngine patched");
+        List<VerifyError> errs = ClassFileHooker.verify(patchedSe, resolver);
+        check(errs.isEmpty(), "synthetic SoundEngine verifies cleanly: " + errs);
+        check(Mc264Hooks.patchClass(Mc264Hooks.CLS_SOUND_ENGINE, patchedSe, false, resolver) == null,
+            "synthetic SoundEngine patch is idempotent");
+        check(Mc264Hooks.patchClass(Mc264Hooks.CLS_SOUND_ENGINE, rawSe, true, resolver) == null,
+            "synthetic SoundEngine skipped on dedicated server");
+
+        Map<String, byte[]> defs = Map.of(
+            "net.minecraft.client.sounds.SoundManager", rawSm,
+            "net.minecraft.client.resources.sounds.SoundInstance", rawSi,
+            "test.FakeSoundInstance", rawImpl,
+            "net.minecraft.client.sounds.SoundEngine$PlayResult", rawPr,
+            "net.minecraft.client.sounds.SoundEngine", patchedSe,
+            "com.marrow.mc264.Mc264ClientVoices", rawCv
+        );
+        IsolatedSdlLoader loader = new IsolatedSdlLoader(Mc264HooksTest.class.getClassLoader(), defs);
+        Class<?> prCls = loader.loadClass("net.minecraft.client.sounds.SoundEngine$PlayResult");
+        Class<?> seCls = loader.loadClass("net.minecraft.client.sounds.SoundEngine");
+        Class<?> siCls = loader.loadClass("net.minecraft.client.resources.sounds.SoundInstance");
+        Class<?> implCls = loader.loadClass("test.FakeSoundInstance");
+        Class<?> cvCls = loader.loadClass("com.marrow.mc264.Mc264ClientVoices");
+        Object started = prCls.getField("STARTED").get(null);
+        Object notStarted = prCls.getField("NOT_STARTED").get(null);
+        Object se = seCls.getDeclaredConstructor().newInstance();
+        Object inst = implCls.getDeclaredConstructor().newInstance();
+
+        cvCls.getField("cancel").setBoolean(null, true);
+        Object r1 = seCls.getMethod("play", siCls).invoke(se, inst);
+        check(r1 == notStarted, "synthetic SoundEngine cancel returns NOT_STARTED");
+        check(seCls.getField("notified").getInt(se) == 0, "synthetic SoundEngine cancel skips notifyListeners");
+        check(cvCls.getField("seenInst").get(null) == inst, "synthetic SoundEngine passes instance");
+        check(cvCls.getField("seenVol").getFloat(null) == 2.5f, "synthetic SoundEngine passes resolved volume");
+        check(implCls.getField("volCalls").getInt(inst) == 1, "synthetic SoundEngine calls getVolume once");
+
+        cvCls.getField("cancel").setBoolean(null, false);
+        Object r2 = seCls.getMethod("play", siCls).invoke(se, inst);
+        check(r2 == started, "synthetic SoundEngine allow returns STARTED");
+        check(seCls.getField("notified").getInt(se) == 1, "synthetic SoundEngine allow runs notifyListeners");
+        check(seCls.getField("lastVol").getFloat(se) == 2.5f, "synthetic SoundEngine preserves volume on stack");
+        check(implCls.getField("volCalls").getInt(inst) == 2, "synthetic SoundEngine allow calls getVolume once");
+
+        // Fail closed when play() or resolveAndSelectSound anchor is missing.
+        byte[] badSe = cf.build(cdSe, cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC);
+            cb.withMethodBody("play", mtdPlay, ClassFile.ACC_PUBLIC, c ->
+                c.aload(1).invokeinterface(cdSi, "getVolume", mtdVol).pop()
+                    .getstatic(cdPr, "STARTED", cdPr).areturn());
+        });
+        boolean threw = false;
+        try {
+            Mc264Hooks.patchClass(Mc264Hooks.CLS_SOUND_ENGINE, badSe, false, resolver);
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        check(threw, "SoundEngine patch fails closed on missing anchors");
+    }
+
     private static void testKeyboardInputHookSynthetic() throws Exception {
         ClassFile cf = ClassFile.of();
         ClassDesc cdVec2 = ClassDesc.ofInternalName("net/minecraft/world/phys/Vec2");
@@ -9908,13 +10045,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 284,
-            "expected 284 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 285,
+            "expected 285 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 285,
-            "expected 285 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 286,
+            "expected 286 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 286, "expected 286 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 287, "expected 287 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -10086,6 +10223,7 @@ public final class Mc264HooksTest {
             "dedicated server skips ShaderManager");
         testShaderManagerEndOfFrameHookSynthetic();
         testKeyboardInputHookSynthetic();
+        testSoundEngineHookSynthetic();
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_STACK, false, false, false),
             "base client targets ItemStack");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_STACK, true),
@@ -10317,6 +10455,7 @@ public final class Mc264HooksTest {
             Mc264Hooks.CLS_CHAT_SCREEN,
             Mc264Hooks.CLS_MERCHANT_SCREEN,
             Mc264Hooks.CLS_KEYBOARD_INPUT,
+            Mc264Hooks.CLS_SOUND_ENGINE,
             Mc264Hooks.CLS_MODEL_FEATURE_RENDERER,
             Mc264Hooks.CLS_BANNER_RENDERER,
             Mc264Hooks.CLS_BLOCK_ENTITY_RENDER_DISPATCHER,
@@ -12923,6 +13062,16 @@ public final class Mc264HooksTest {
                                     "onClientTakeItemEntity runs before ItemStack.shrink and removeEntity: " + order);
                             }
                         }
+                        Set<String> hsInv = methodInvokes(patched, "handleSoundEvent",
+                            "(Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;)V");
+                        check(hsInv.contains(Mc264Hooks.CLIENT_VOICES + ".playServerSeededSound")
+                                && !hsInv.contains("net/minecraft/client/multiplayer/ClientLevel.playSeededSound"),
+                            "patched 26.4.1 ClientPacketListener.handleSoundEvent redirects playSeededSound");
+                        Set<String> hseInv = methodInvokes(patched, "handleSoundEntityEvent",
+                            "(Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V");
+                        check(hseInv.contains(Mc264Hooks.CLIENT_VOICES + ".playServerSeededEntitySound")
+                                && !hseInv.contains("net/minecraft/client/multiplayer/ClientLevel.playSeededSound"),
+                            "patched 26.4.1 ClientPacketListener.handleSoundEntityEvent redirects playSeededSound");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ClientPacketListener");
                     } else if (Mc264Hooks.CLS_TEXTURE_ATLAS.equals(internal)) {
@@ -13020,6 +13169,35 @@ public final class Mc264HooksTest {
                             "EquipmentLayerRenderer patch is idempotent");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 EquipmentLayerRenderer");
+                    } else if (Mc264Hooks.CLS_SOUND_ENGINE.equals(internal)) {
+                        java.util.List<String> order = new java.util.ArrayList<>();
+                        int hookCalls = 0;
+                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                            if ("play".equals(mm.methodName().stringValue())
+                                && "(Lnet/minecraft/client/resources/sounds/SoundInstance;)Lnet/minecraft/client/sounds/SoundEngine$PlayResult;"
+                                    .equals(mm.methodType().stringValue())
+                                && mm.code().isPresent()) {
+                                for (java.lang.classfile.CodeElement el : mm.code().orElseThrow()) {
+                                    if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                        String sig = inv.owner().asInternalName() + "." + inv.name().stringValue();
+                                        order.add(sig);
+                                        if ((Mc264Hooks.CLIENT_VOICES + ".shouldCancelClientSound").equals(sig)) {
+                                            hookCalls++;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        int resIdx = order.indexOf("net/minecraft/client/resources/sounds/SoundInstance.resolveAndSelectSound");
+                        int volIdx = order.indexOf("net/minecraft/client/resources/sounds/SoundInstance.getVolume");
+                        int hookIdx = order.indexOf(Mc264Hooks.CLIENT_VOICES + ".shouldCancelClientSound");
+                        int notifIdx = order.indexOf(Mc264Hooks.CLS_SOUND_ENGINE + ".notifyListeners");
+                        check(hookCalls == 1 && resIdx >= 0 && volIdx > resIdx && hookIdx == volIdx + 1 && notifIdx > hookIdx,
+                            "patched 26.4.1 SoundEngine.play calls shouldCancelClientSound once right after getVolume and before notifyListeners: " + order);
+                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                            "patched 26.4.1 SoundEngine is idempotent");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 SoundEngine");
                     } else if (Mc264Hooks.CLS_KEYBOARD_INPUT.equals(internal)) {
                         String hookDesc = "(L" + Mc264Hooks.CLS_KEYBOARD_INPUT + ";)Lnet/minecraft/world/phys/Vec2;";
                         ClassModel kiModel = ClassFile.of().parse(patched);

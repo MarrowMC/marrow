@@ -839,3 +839,161 @@ test "issue_1379_farmland_trample_mft1_codec_and_sim_host_parity" {
     }
     assert sim_event_cancelled(sim)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1362_cs_eq(a: ClientSoundPlayEvent, b: ClientSoundPlayEvent) -> bool {
+    a.sound_hash == b.sound_hash
+        && a.x == b.x
+        && a.y == b.y
+        && a.z == b.z
+        && a.volume == b.volume
+        && a.pitch == b.pitch
+        && a.category == b.category
+        && a.flags == b.flags
+}
+
+@budget(max_heap_allocs: 0)
+priv fn i1362_msd1_zero_alloc_probe() -> bool {
+    let ev: ClientSoundPlayEvent = ClientSoundPlayEvent {
+        sound_hash: 0x1234_5678_9ABC_DEF0u64,
+        x: -100.25f64,
+        y: 64.5f64,
+        z: 33.75f64,
+        volume: 10000.0f32,
+        pitch: 0.875f32,
+        category: SOUND_SOURCE_WEATHER,
+        flags: CLIENT_SOUND_FLAG_FROM_SERVER | CLIENT_SOUND_FLAG_RELATIVE,
+    }
+    let buf: [u8; 48] = [0xAAu8; 48]
+    if !encode_client_sound_play_event(mut buf, ev) { return false }
+    let .Some(dec) = decode_client_sound_play_event(buf) else { return false }
+    if !i1362_cs_eq(dec, ev) { return false }
+    if !client_sound_is_from_server(dec) || !client_sound_is_relative(dec) { return false }
+    let ctx: EventContext = client_sound_event_context(dec)
+    let hs: [u64; 2] = [0x11u64, 0x22u64]
+    let req: [u8; 16] = [0u8; 16]
+    if !encode_ui_sound_watch_req(mut req, hs) { return false }
+    ctx.hook_id == HOOK_ID_CLIENT_SOUND
+        && ctx.flags == 3u32
+        && ctx.x == -101i32 && ctx.y == 64i32 && ctx.z == 33i32
+        && ctx.cx == -7i32 && ctx.cz == 2i32
+        && ctx.block_state_id == SOUND_SOURCE_WEATHER.to_u32()
+        && ctx.block_hash == ev.sound_hash
+}
+
+test "issue_1362_client_sound_msd1_codec_and_sim_host_parity" {
+    assert HOOK_ID_CLIENT_SOUND == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CLIENT_SOUND.to_u16()
+    assert HOOK_ID_CLIENT_SOUND == 1026u16
+    assert SOUND_WATCH_MAX_PER_SLOT == 256u64 && SOUND_WATCH_MAX_TOTAL == 2048u64
+    assert UI_SOUND_WATCH_MAX_REQ_WIRE_BYTES == 2048u64
+    assert i1362_msd1_zero_alloc_probe()
+
+    let thunder: u64 = std.hash.xxh64("minecraft:entity.lightning_bolt.thunder", 0u64)
+    let impact: u64 = std.hash.xxh64("minecraft:entity.lightning_bolt.impact", 0u64)
+    let base: ClientSoundPlayEvent = ClientSoundPlayEvent {
+        sound_hash: thunder,
+        x: 100.0f64,
+        y: 70.0f64,
+        z: -50.0f64,
+        volume: 10000.0f32,
+        pitch: 0.9f32,
+        category: SOUND_SOURCE_WEATHER,
+        flags: 0u8,
+    }
+    assert !client_sound_is_from_server(base) && !client_sound_is_relative(base)
+    let buf: [u8; 48] = [0u8; 48]
+    assert encode_client_sound_play_event(mut buf, base)
+    assert wire.get_u32_le(buf, 0u64) == wire.CLIENT_SOUND_MAGIC
+    assert wire.get_u16_le(buf, 4u64) == wire.CLIENT_SOUND_VERSION
+    assert buf[6u64] == SOUND_SOURCE_WEATHER && buf[7u64] == 0u8
+
+    // Encode rejections.
+    let short_buf: [u8; 47] = [0u8; 47]
+    let tmp: [u8; 48] = [0u8; 48]
+    assert !encode_client_sound_play_event(mut short_buf, base)
+    assert !encode_client_sound_play_event(mut tmp, ClientSoundPlayEvent { sound_hash: 0u64, ..base })
+    assert !encode_client_sound_play_event(mut tmp, ClientSoundPlayEvent { category: SOUND_SOURCE_COUNT, ..base })
+    assert !encode_client_sound_play_event(mut tmp, ClientSoundPlayEvent { flags: 4u8, ..base })
+    assert encode_client_sound_play_event(mut tmp, ClientSoundPlayEvent { category: SOUND_SOURCE_UI, ..base })
+
+    // Decode rejections.
+    assert decode_client_sound_play_event(buf[0u64..47u64]) is .None
+    let b: [u8; 48] = buf
+    wire.put_u32_le(mut b, 0u64, 0x3154_504Du32)
+    assert decode_client_sound_play_event(b) is .None
+    b = buf; wire.put_u16_le(mut b, 4u64, 2u16)
+    assert decode_client_sound_play_event(b) is .None
+    b = buf; b[6u64] = SOUND_SOURCE_COUNT
+    assert decode_client_sound_play_event(b) is .None
+    b = buf; b[7u64] = 4u8
+    assert decode_client_sound_play_event(b) is .None
+    b = buf; wire.put_u64_le(mut b, 8u64, 0u64)
+    assert decode_client_sound_play_event(b) is .None
+
+    // Non-finite floats sanitize to 0.0 on decode.
+    b = buf
+    wire.put_u64_le(mut b, 16u64, 0x7FF8_0000_0000_0000u64)
+    wire.put_u64_le(mut b, 24u64, 0x7FF0_0000_0000_0000u64)
+    wire.put_u64_le(mut b, 32u64, 0xFFF0_0000_0000_0000u64)
+    wire.put_u32_le(mut b, 40u64, 0x7FC0_0000u32)
+    wire.put_u32_le(mut b, 44u64, 0x7F80_0000u32)
+    let .Some(dec_nf) = decode_client_sound_play_event(b) else { assert false; return }
+    assert dec_nf.x == 0.0f64 && dec_nf.y == 0.0f64 && dec_nf.z == 0.0f64
+    assert dec_nf.volume == 0.0f32 && dec_nf.pitch == 0.0f32
+
+    // SimHost parity: Ui.sound_watch dedup, replace, reject, clear, 2048 union cap, and sim_raise_client_sound.
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    assert sim_watched_sounds(sim).len() == 0u64
+    provide { SimHost(sim) } {
+        assert Ui.sound_watch([thunder, impact, thunder])
+        assert sim_watched_sounds(sim).len() == 2u64
+        // Rejected calls preserve prior watch set.
+        assert !Ui.sound_watch([0u64])
+        let over: [u64; 257] = [7u64; 257]
+        assert !Ui.sound_watch(over)
+        assert sim_watched_sounds(sim).len() == 2u64
+        // Replace shrinks to 1; [] clears.
+        assert Ui.sound_watch([thunder])
+        let ws: Vec<u64> = sim_watched_sounds(sim)
+        assert ws.len() == 1u64 && ws[0u64] == thunder
+        let empty: [u64; 0] = []
+        assert Ui.sound_watch(empty)
+        assert sim_watched_sounds(sim).len() == 0u64
+    }
+
+    // 2048 distinct union cap across 8 slots (8 * 256 = 2048), atomic rollback on 9th slot overflow, shared hash allowed.
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        let sl: u32 = 0u32
+        while sl < 8u32 {
+            let chunk: [u64; 256] = [0u64; 256]
+            let k: u64 = 0u64
+            while k < 256u64 {
+                chunk[k] = 1u64 + sl.to_u64() * 256u64 + k
+                k += 1u64
+            }
+            assert sim_sound_watch_locked(mut st.client_media, sl, chunk)
+            sl += 1u32
+        }
+        // Duplicate of an already-watched hash succeeds at cap.
+        assert sim_sound_watch_locked(mut st.client_media, 8u32, [1u64])
+        // New hash exceeds 2048 and leaves slot 8's [1] intact.
+        assert !sim_sound_watch_locked(mut st.client_media, 8u32, [999_999u64])
+        // Clearing slot 0 frees 255 distinct hashes (1 is still held by slot 8).
+        sim_client_media_clear_slot_locked(mut st.client_media, 0u32)
+    })
+    let s8: Vec<u64> = sim_watched_sounds_for_slot(sim, 8u32)
+    assert s8.len() == 1u64 && s8[0u64] == 1u64
+    assert sim_watched_sounds_for_slot(sim, 0u32).len() == 0u64
+    assert sim_watched_sounds(sim).len() == 1793u64
+
+    // sim_raise_client_sound clears stale cancel and honors Core.cancel_event().
+    sim_set_event_cancelled(sim, true)
+    sim_raise_client_sound(sim, base)
+    assert !sim_event_cancelled(sim)
+    provide { SimHost(sim) } {
+        assert Core.event_context() == client_sound_event_context(base)
+        Core.cancel_event()
+    }
+    assert sim_event_cancelled(sim)
+}

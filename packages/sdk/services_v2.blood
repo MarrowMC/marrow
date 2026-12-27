@@ -474,6 +474,11 @@ pub const HOOK_ID_INVENTORY_ADD: u16 = 1024u16
 /// Extended hook identifier of `.FarmlandTrample` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_FARMLAND_TRAMPLE`) stored in `EventContext.hook_id`.
 /// Fires on the server right before `FarmlandBlock.turnToBaseBlock` inside `FarmlandBlock.fallOn` (after vanilla checks; not `tick` or `randomTick`). Call `Core.cancel_event()` to keep the farmland while `super.fallOn` still runs.
 pub const HOOK_ID_FARMLAND_TRAMPLE: u16 = 1025u16
+/// Extended hook identifier of `.ClientSound` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CLIENT_SOUND`) stored in `EventContext.hook_id`.
+/// Fires on the client thread in `SoundEngine.play` after `SoundInstance.resolveAndSelectSound` and
+/// `getVolume()` and before `notifyListeners` (subtitles) or playback, only for sounds registered
+/// by the mod via `Ui.sound_watch`. Calling `Core.cancel_event()` returns `SoundEngine.PlayResult.NOT_STARTED`.
+pub const HOOK_ID_CLIENT_SOUND: u16 = 1026u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
@@ -2311,6 +2316,21 @@ pub shareable service Ui {
     /// `SOUND_UI_2D` (re-exported from `wire`). Looping and 3D voices auto-stop on pause; all voices auto-stop on
     /// disable, quarantine, unload, world swap, disconnect, and shutdown. Client-only; denied on `.Server` hooks.
     fn play_client_sound_voice(sound_hash: u64, voice_id: u64, source: u8, volume: f32, pitch: f32, flags: u16, pos: Vec3d) -> bool
+    /// Replaces the calling mod slot's watched sound-ID hash set (`xxh64("ns:path", 0)`, matching
+    /// `WorldRead.client_sound_events`) for the opt-in `.ClientSound` hook (`on_client_sound`).
+    /// Pass `[]` to clear the slot's watch set. Safe to call from `.Init`.
+    ///
+    /// Rejects `hashes.len() > SOUND_WATCH_MAX_PER_SLOT` (`256`) and any `0` hash (returning
+    /// `false` without changing the slot's prior watch set; raw vtable calls return
+    /// `SVC_ERR_BAD_ARG`). Duplicates are deduplicated. The combined distinct union across all
+    /// active mod slots is capped at `SOUND_WATCH_MAX_TOTAL` (`2048`); calls that would exceed it
+    /// return `false` and leave the slot's prior set unchanged. Entries are cleared per slot on
+    /// disable, quarantine, reload, or unload; remote server-pushed slots are cleared on
+    /// disconnect and baseline pack restore; all entries are cleared on client close or uninstall.
+    /// Client-only (`.Hud`): denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated servers,
+    /// and disabled or quarantined slots; returns `false` off the client thread or during non-live
+    /// simulation.
+    fn sound_watch(hashes: [u64]) -> bool
     /// Draws a live dynamic RGBA8 texture uploaded or updated via `Gpu.texture_upload_rgba8` /
     /// `Gpu.texture_write_rgba8` inside `dst` (logical GUI pixels) with normalized UVs in `[0, 1]`,
     /// `0xRRGGBBAA` `tint_rgba`, and `flags` (`0` = nearest-neighbor default,

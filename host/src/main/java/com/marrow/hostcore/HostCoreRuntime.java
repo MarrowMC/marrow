@@ -780,6 +780,21 @@ public final class HostCoreRuntime {
     public static final int FARMLAND_TRAMPLE_VERSION = 1;
     /** Fixed byte size of one {@code MFT1} mailbox payload ({@code 40} bytes). */
     public static final int FARMLAND_TRAMPLE_BYTES = 40;
+    /** 1-based extended hook ID for client-side {@code .ClientSound} ({@code on_client_sound}). */
+    public static final int EXT_HOOK_ID_CLIENT_SOUND = 26;
+    /** Little-endian {@code "MSD1"} magic for {@code .ClientSound} mailbox payloads (48 B). */
+    public static final int CLIENT_SOUND_MAGIC = 0x3144_534D;
+    /** Wire format version for {@code MSD1} mailbox payloads. */
+    public static final int CLIENT_SOUND_VERSION = 1;
+    /** Fixed byte size of one {@code MSD1} mailbox payload ({@code 48} bytes). */
+    public static final int CLIENT_SOUND_BYTES = 48;
+    /** {@code MSD1} flag bit 0: sound originated from a server sound packet. */
+    public static final int CLIENT_SOUND_FLAG_FROM_SERVER = 1 << 0;
+    /** {@code MSD1} flag bit 1: {@code SoundInstance.isRelative()} is {@code true}. */
+    public static final int CLIENT_SOUND_FLAG_RELATIVE = 1 << 1;
+    /** Bitmask of all valid {@code MSD1} flag bits. */
+    public static final int CLIENT_SOUND_FLAGS_MASK =
+        CLIENT_SOUND_FLAG_FROM_SERVER | CLIENT_SOUND_FLAG_RELATIVE;
     private static final int BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META = 1 << 4;
     private static final int BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT = 8;
     /** Result returned by {@link #dispatchEffectApply}. */
@@ -10655,6 +10670,70 @@ public final class HostCoreRuntime {
         }
         drainServerCommandsForActor(entityBits);
         return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
+    }
+
+    /**
+     * Dispatches the cancellable client-side {@code .ClientSound} extended hook
+     * ({@link #EXT_HOOK_ID_CLIENT_SOUND}, {@code MSD1}, 48 B) from {@code SoundEngine.play}
+     * after {@code SoundInstance.resolveAndSelectSound} and {@code getVolume()} and before
+     * {@code notifyListeners} (subtitles) or channel playback. Returns the raw native
+     * {@code OUT_*} bitmask (check {@link HostAbi#OUT_CANCEL_EVENT} to return
+     * {@code SoundEngine.PlayResult.NOT_STARTED}). No-op on dedicated servers or when no active
+     * mod subscribes to {@code .ClientSound}.
+     */
+    public int dispatchClientSound(
+        long soundHash,
+        double x,
+        double y,
+        double z,
+        float volume,
+        float pitch,
+        int category,
+        int flags
+    ) {
+        if (dedicatedServer || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_SOUND)
+            || soundHash == 0L
+            || category < 0 || category >= HudPhaseCodec.SOUND_SOURCE_COUNT) {
+            return 0;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_CLIENT_SOUND", EXT_HOOK_ACTIVE_BIT)) {
+            return 0;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_SOUND)) {
+                return 0;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            long s5 = frame.getLong(base + 40L);
+            try {
+                frame.putInt(base, CLIENT_SOUND_MAGIC);
+                int verCatFlags = (CLIENT_SOUND_VERSION & 0xFFFF)
+                    | ((category & 0xFF) << 16)
+                    | ((flags & CLIENT_SOUND_FLAGS_MASK) << 24);
+                frame.putInt(base + 4L, verCatFlags);
+                frame.putLong(base + 8L, soundHash);
+                frame.putLong(base + 16L, Double.doubleToRawLongBits(Double.isFinite(x) ? x : 0.0));
+                frame.putLong(base + 24L, Double.doubleToRawLongBits(Double.isFinite(y) ? y : 0.0));
+                frame.putLong(base + 32L, Double.doubleToRawLongBits(Double.isFinite(z) ? z : 0.0));
+                frame.putInt(base + 40L, Float.floatToRawIntBits(Float.isFinite(volume) ? volume : 0.0f));
+                frame.putInt(base + 44L, Float.floatToRawIntBits(Float.isFinite(pitch) ? pitch : 0.0f));
+                return dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CLIENT_SOUND));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+            }
+        }
     }
 
     /**

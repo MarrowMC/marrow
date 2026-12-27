@@ -13,6 +13,9 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import com.marrow.hostcore.HudPhaseCodec;
+import com.marrow.hostcore.Xxh64;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -36,10 +39,13 @@ import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.core.Holder;
+import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
@@ -157,7 +163,12 @@ public final class Mc264ClientVoices {
         return new VoiceSink() {
             @Override
             public void play(ModClientVoice voice) {
-                sm.play(voice);
+                enterModSoundPlay();
+                try {
+                    sm.play(voice);
+                } finally {
+                    exitModSoundPlay();
+                }
             }
 
             @Override
@@ -189,6 +200,7 @@ public final class Mc264ClientVoices {
             Mc264HostAssets.clearRequiredSpritesForSlot(slot);
             Mc264ItemMarks.clearSlot(slot);
             clearToastsForSlot(slot);
+            clearSoundWatchForSlot(slot);
             out[0] = 1;
             return 1;
         }
@@ -228,6 +240,8 @@ public final class Mc264ClientVoices {
                 Mc264ItemMarks.handleSyncSetItemMarks(in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_SHOW_TOAST ->
                 syncShowToast(ad, ad.clientInstance(), in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_SOUND_WATCH ->
+                syncSoundWatch(ad.clientInstance(), in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -1569,6 +1583,362 @@ public final class Mc264ClientVoices {
             HashMap<Long, ModClientVoice> map = BY_SLOT.get(Integer.valueOf(modSlot));
             return map != null ? map.size() : 0;
         }
+    }
+
+    // ---- Ui.sound_watch / .ClientSound (SYNC_OP_SOUND_WATCH = 617, EXT_HOOK_ID_CLIENT_SOUND = 26) ----
+
+    private record SoundWatchEntry(long[] hashes, boolean remote) {}
+
+    private static final int SOUND_ID_SCRATCH_MAX = 4096;
+    private static final Object WATCH_LOCK = new Object();
+    private static final HashMap<Integer, SoundWatchEntry> WATCH_BY_SLOT = new HashMap<>();
+    private static final LongOpenHashSet EMPTY_WATCH_SET = new LongOpenHashSet(0);
+    /** Immutable-after-publish union of all slots' watched sound-ID hashes. */
+    private static volatile LongOpenHashSet watchedSoundHashes = EMPTY_WATCH_SET;
+    /** Single volatile gate checked at the head of {@link #shouldCancelClientSound}. */
+    private static volatile boolean hasWatchedSounds;
+    /** Client-thread-only ASCII scratch buffer for zero-allocation {@link Identifier} XXH64 hashing. */
+    private static byte[] soundIdScratch = new byte[256];
+    /** Client-thread-only depth counter while inside server sound-packet {@code playSeededSound}. */
+    private static int serverSoundDepth;
+    /** Client-thread-only re-entrancy depth while dispatching {@code .ClientSound}. */
+    private static int clientSoundDispatchDepth;
+    /** Client-thread-only suppression depth while playing a mod-initiated client sound. */
+    private static int modSoundPlayDepth;
+
+    /** Marks the start of a mod-initiated client sound play so {@code .ClientSound} does not self-loop. */
+    static void enterModSoundPlay() {
+        modSoundPlayDepth++;
+    }
+
+    /** Marks the end of a mod-initiated client sound play. */
+    static void exitModSoundPlay() {
+        if (modSoundPlayDepth > 0) {
+            modSoundPlayDepth--;
+        }
+    }
+
+    /**
+     * Redirect target for {@code ClientLevel.playSeededSound} (positioned) inside
+     * {@code ClientPacketListener.handleSoundEvent}, after {@code ensureRunningOnSameThread}.
+     */
+    public static void playServerSeededSound(
+        ClientLevel level,
+        Entity except,
+        double x,
+        double y,
+        double z,
+        Holder<SoundEvent> sound,
+        SoundSource source,
+        float volume,
+        float pitch,
+        long seed
+    ) {
+        if (level == null) {
+            return;
+        }
+        serverSoundDepth++;
+        try {
+            level.playSeededSound(except, x, y, z, sound, source, volume, pitch, seed);
+        } finally {
+            serverSoundDepth--;
+        }
+    }
+
+    /**
+     * Redirect target for {@code ClientLevel.playSeededSound} (entity-bound) inside
+     * {@code ClientPacketListener.handleSoundEntityEvent}, after {@code ensureRunningOnSameThread}.
+     */
+    public static void playServerSeededEntitySound(
+        ClientLevel level,
+        Entity except,
+        Entity target,
+        Holder<SoundEvent> sound,
+        SoundSource source,
+        float volume,
+        float pitch,
+        long seed
+    ) {
+        if (level == null) {
+            return;
+        }
+        serverSoundDepth++;
+        try {
+            level.playSeededSound(except, target, sound, source, volume, pitch, seed);
+        } finally {
+            serverSoundDepth--;
+        }
+    }
+
+    /**
+     * Computes {@code xxh64("ns:path", 0)} on the client thread without allocating for standard
+     * ASCII {@link Identifier} values.
+     */
+    static long hashIdentifierClientThread(Identifier id) {
+        if (id == null) {
+            return 0L;
+        }
+        String ns = id.getNamespace();
+        String path = id.getPath();
+        int nsLen = ns.length();
+        int pLen = path.length();
+        int total = nsLen + 1 + pLen;
+        if (total > SOUND_ID_SCRATCH_MAX) {
+            return Xxh64.hash(id.toString());
+        }
+        byte[] buf = soundIdScratch;
+        if (total > buf.length) {
+            int nextCap = buf.length;
+            while (nextCap < total) {
+                nextCap <<= 1;
+            }
+            buf = new byte[Math.min(nextCap, SOUND_ID_SCRATCH_MAX)];
+            soundIdScratch = buf;
+        }
+        for (int i = 0; i < nsLen; i++) {
+            char c = ns.charAt(i);
+            if (c > 0x7F) {
+                return Xxh64.hash(id.toString());
+            }
+            buf[i] = (byte) c;
+        }
+        buf[nsLen] = (byte) ':';
+        for (int i = 0; i < pLen; i++) {
+            char c = path.charAt(i);
+            if (c > 0x7F) {
+                return Xxh64.hash(id.toString());
+            }
+            buf[nsLen + 1 + i] = (byte) c;
+        }
+        return Xxh64.hash(buf, 0, total, 0L);
+    }
+
+    /**
+     * Hook invoked from {@code SoundEngine.play(SoundInstance)} immediately after
+     * {@code resolveAndSelectSound} succeeded and {@code getVolume()} returned {@code resolvedVolume},
+     * before {@code notifyListeners} (subtitles) or channel playback.
+     * Returns {@code true} to cancel playback with {@code SoundEngine.PlayResult.NOT_STARTED}.
+     */
+    public static boolean shouldCancelClientSound(SoundInstance instance, float resolvedVolume) {
+        if (!hasWatchedSounds || instance == null) {
+            return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isDedicatedServer()
+            || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND)) {
+            return false;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || !mc.isSameThread()) {
+            return false;
+        }
+        return evaluateClientSound(rt, instance, resolvedVolume);
+    }
+
+    /**
+     * Evaluates {@code .ClientSound} on the client thread for an already-resolved
+     * {@link SoundInstance} without requiring a live {@link Minecraft} singleton.
+     */
+    static boolean evaluateClientSound(HostCoreRuntime rt, SoundInstance instance, float resolvedVolume) {
+        if (!hasWatchedSounds || rt == null || instance == null || rt.isDedicatedServer()
+            || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND)
+            || clientSoundDispatchDepth > 0 || modSoundPlayDepth > 0
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
+            return false;
+        }
+        LongOpenHashSet watched = watchedSoundHashes;
+        if (watched.isEmpty()) {
+            return false;
+        }
+        Identifier id = instance.getIdentifier();
+        if (id == null) {
+            return false;
+        }
+        long soundHash = hashIdentifierClientThread(id);
+        if (soundHash == 0L || !watched.contains(soundHash)) {
+            return false;
+        }
+        SoundSource source = instance.getSource();
+        if (source == null) {
+            return false;
+        }
+        int category = source.ordinal();
+        if (category < 0 || category >= HudPhaseCodec.SOUND_SOURCE_COUNT) {
+            return false;
+        }
+        double x = instance.getX();
+        double y = instance.getY();
+        double z = instance.getZ();
+        float pitch = instance.getPitch();
+        int flags = (serverSoundDepth > 0 ? HostCoreRuntime.CLIENT_SOUND_FLAG_FROM_SERVER : 0)
+            | (instance.isRelative() ? HostCoreRuntime.CLIENT_SOUND_FLAG_RELATIVE : 0);
+        clientSoundDispatchDepth++;
+        try {
+            int out = rt.dispatchClientSound(soundHash, x, y, z, resolvedVolume, pitch, category, flags);
+            return (out & HostAbi.OUT_CANCEL_EVENT) != 0;
+        } finally {
+            clientSoundDispatchDepth--;
+        }
+    }
+
+    private static int syncSoundWatch(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        return applySyncSoundWatch(in, inLen, out, outCap, mc != null && mc.isSameThread());
+    }
+
+    /** Parses and applies a {@link ClientMediaCodec#SYNC_OP_SOUND_WATCH} request. */
+    static int applySyncSoundWatch(byte[] in, int inLen, byte[] out, int outCap, boolean onClientThread) {
+        final int hdr = ClientMediaCodec.SOUND_WATCH_REQ_HDR_BYTES;
+        if (in == null || out == null || inLen < hdr || in.length < inLen
+            || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int ownerSlot = PlayerOpsCodec.le32(in, 0);
+        int flags = in[4] & 0xFF;
+        int pad = in[5] & 0xFF;
+        int count = (in[6] & 0xFF) | ((in[7] & 0xFF) << 8);
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || (flags & ~ClientMediaCodec.SOUND_WATCH_FLAG_REMOTE) != 0
+            || pad != 0
+            || count > ClientMediaCodec.SOUND_WATCH_MAX_PER_SLOT
+            || inLen != hdr + count * 8) {
+            return -1;
+        }
+        long[] raw = count == 0 ? new long[0] : new long[count];
+        for (int i = 0; i < count; i++) {
+            long h = PlayerOpsCodec.le64(in, hdr + i * 8);
+            if (h == 0L) {
+                return -1;
+            }
+            raw[i] = h;
+        }
+        if (!onClientThread) {
+            out[0] = 0;
+            return 1;
+        }
+        boolean remote = (flags & ClientMediaCodec.SOUND_WATCH_FLAG_REMOTE) != 0;
+        out[0] = setSoundWatchForSlot(ownerSlot, raw, remote) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Atomically replaces {@code ownerSlot}'s watched sound-ID hash set, deduplicating and
+     * enforcing {@link ClientMediaCodec#SOUND_WATCH_MAX_PER_SLOT} and
+     * {@link ClientMediaCodec#SOUND_WATCH_MAX_TOTAL}.
+     */
+    static boolean setSoundWatchForSlot(int ownerSlot, long[] rawHashes, boolean remote) {
+        if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || rawHashes == null || rawHashes.length > ClientMediaCodec.SOUND_WATCH_MAX_PER_SLOT) {
+            return false;
+        }
+        if (rawHashes.length == 0) {
+            clearSoundWatchForSlot(ownerSlot);
+            return true;
+        }
+        long[] copy = Arrays.copyOf(rawHashes, rawHashes.length);
+        for (long h : copy) {
+            if (h == 0L) {
+                return false;
+            }
+        }
+        Arrays.sort(copy);
+        int uniq = 1;
+        for (int i = 1; i < copy.length; i++) {
+            if (copy[i] != copy[uniq - 1]) {
+                copy[uniq++] = copy[i];
+            }
+        }
+        long[] dedup = uniq == copy.length ? copy : Arrays.copyOf(copy, uniq);
+        Integer key = Integer.valueOf(ownerSlot);
+        synchronized (WATCH_LOCK) {
+            LongOpenHashSet next = new LongOpenHashSet(Math.min(
+                ClientMediaCodec.SOUND_WATCH_MAX_TOTAL,
+                watchedSoundHashes.size() + dedup.length
+            ));
+            for (Map.Entry<Integer, SoundWatchEntry> e : WATCH_BY_SLOT.entrySet()) {
+                if (!e.getKey().equals(key)) {
+                    for (long h : e.getValue().hashes()) {
+                        next.add(h);
+                    }
+                }
+            }
+            for (long h : dedup) {
+                next.add(h);
+                if (next.size() > ClientMediaCodec.SOUND_WATCH_MAX_TOTAL) {
+                    return false;
+                }
+            }
+            WATCH_BY_SLOT.put(key, new SoundWatchEntry(dedup, remote));
+            watchedSoundHashes = next;
+            hasWatchedSounds = !next.isEmpty();
+            return true;
+        }
+    }
+
+    private static void rebuildWatchedUnionLocked() {
+        if (WATCH_BY_SLOT.isEmpty()) {
+            watchedSoundHashes = EMPTY_WATCH_SET;
+            hasWatchedSounds = false;
+            return;
+        }
+        LongOpenHashSet next = new LongOpenHashSet();
+        for (SoundWatchEntry e : WATCH_BY_SLOT.values()) {
+            for (long h : e.hashes()) {
+                next.add(h);
+            }
+        }
+        watchedSoundHashes = next.isEmpty() ? EMPTY_WATCH_SET : next;
+        hasWatchedSounds = !next.isEmpty();
+    }
+
+    /** Thread-safely clears {@code slot}'s watched sound-ID hashes (disable/quarantine/unload). */
+    static void clearSoundWatchForSlot(int slot) {
+        synchronized (WATCH_LOCK) {
+            if (WATCH_BY_SLOT.remove(Integer.valueOf(slot)) != null) {
+                rebuildWatchedUnionLocked();
+            }
+        }
+    }
+
+    /** Thread-safely clears watched sound-ID hashes owned by remote server-pushed mods (disconnect/pack restore). */
+    static void clearRemoteSoundWatches() {
+        synchronized (WATCH_LOCK) {
+            if (WATCH_BY_SLOT.entrySet().removeIf(e -> e.getValue().remote())) {
+                rebuildWatchedUnionLocked();
+            }
+        }
+    }
+
+    /** Thread-safely clears all watched sound-ID hashes (client close / {@code uninstall()}). */
+    static void clearAllSoundWatches() {
+        synchronized (WATCH_LOCK) {
+            WATCH_BY_SLOT.clear();
+            watchedSoundHashes = EMPTY_WATCH_SET;
+            hasWatchedSounds = false;
+        }
+    }
+
+    /** Returns {@code true} when at least one sound-ID hash is watched (for tests). */
+    static boolean hasWatchedSounds() {
+        return hasWatchedSounds;
+    }
+
+    /** Returns the current distinct watched sound-ID hash count across all slots (for tests). */
+    static int watchedSoundCount() {
+        return watchedSoundHashes.size();
+    }
+
+    /** Returns {@code true} when {@code soundHash} is in the published union set (for tests). */
+    static boolean isSoundWatched(long soundHash) {
+        return hasWatchedSounds && watchedSoundHashes.contains(soundHash);
+    }
+
+    /** Returns the current client-thread server-sound nesting depth (for tests). */
+    static int serverSoundDepth() {
+        return serverSoundDepth;
     }
 
     /** Returns the number of deferred off-thread stop entries (for tests). */

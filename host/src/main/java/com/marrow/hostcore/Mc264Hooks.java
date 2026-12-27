@@ -526,6 +526,7 @@ public final class Mc264Hooks {
     public static final String CLS_TOGGLE_KEY_MAPPING = "net/minecraft/client/ToggleKeyMapping";
     public static final String CLS_LOCAL_PLAYER = "net/minecraft/client/player/LocalPlayer";
     public static final String CLS_KEYBOARD_INPUT = "net/minecraft/client/player/KeyboardInput";
+    public static final String CLS_SOUND_ENGINE = "net/minecraft/client/sounds/SoundEngine";
     public static final String CLS_LIGHTMAP = "net/minecraft/client/renderer/Lightmap";
     public static final String CLS_ENTITY_RENDER_DISPATCHER =
         "net/minecraft/client/renderer/entity/EntityRenderDispatcher";
@@ -4568,6 +4569,25 @@ public final class Mc264Hooks {
                 CLIENT_PARTICLES, "onClientSoundEntityEvent",
                 "(Lnet/minecraft/client/multiplayer/ClientPacketListener;Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V",
                 Arg.THIS, Arg.aload(1)),
+            // Track server-originated sound playback depth (try/finally) for .ClientSound's FROM_SERVER flag.
+            Hook.redirectInvoke(
+                "handleSoundEvent",
+                "(Lnet/minecraft/network/protocol/game/ClientboundSoundPacket;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/multiplayer/ClientLevel",
+                    "playSeededSound",
+                    "(Lnet/minecraft/world/entity/Entity;DDDLnet/minecraft/core/Holder;Lnet/minecraft/sounds/SoundSource;FFJ)V"),
+                CLIENT_VOICES, "playServerSeededSound",
+                "(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/world/entity/Entity;DDDLnet/minecraft/core/Holder;Lnet/minecraft/sounds/SoundSource;FFJ)V"),
+            Hook.redirectInvoke(
+                "handleSoundEntityEvent",
+                "(Lnet/minecraft/network/protocol/game/ClientboundSoundEntityPacket;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/multiplayer/ClientLevel",
+                    "playSeededSound",
+                    "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/Holder;Lnet/minecraft/sounds/SoundSource;FFJ)V"),
+                CLIENT_VOICES, "playServerSeededEntitySound",
+                "(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/Holder;Lnet/minecraft/sounds/SoundSource;FFJ)V"),
             // Dispatch .ClientItemPickup once on the client thread before ItemEntity shrinks or is removed.
             Hook.afterInvoke(
                 "handleTakeItemEntity",
@@ -5047,6 +5067,7 @@ public final class Mc264Hooks {
         cli.add(CLS_EQUIPMENT_LAYER_RENDERER);
         cli.add(CLS_SHADER_MANAGER);
         cli.add(CLS_KEYBOARD_INPUT);
+        cli.add(CLS_SOUND_ENGINE);
         cli.add(CLS_TEXT_DISPLAY);
         CLIENT_BASE_TARGETS = Set.copyOf(cli);
 
@@ -5259,6 +5280,9 @@ public final class Mc264Hooks {
         }
         if (!dedicatedServer && CLS_KEYBOARD_INPUT.equals(internalName)) {
             return patchKeyboardInput(classBytes, resolver);
+        }
+        if (!dedicatedServer && CLS_SOUND_ENGINE.equals(internalName)) {
+            return patchSoundEngine(classBytes, resolver);
         }
         if (!dedicatedServer && CLS_MERCHANT_SCREEN.equals(internalName)) {
             return ClassFileHooker.implementFieldAccessors(
@@ -8243,6 +8267,111 @@ public final class Mc264Hooks {
         if (inserted[0] == 0) {
             throw new IllegalStateException(
                 "Mc264Hooks: failed to insert tail hook in " + CLS_KEYBOARD_INPUT + ".tick()V");
+        }
+        return out;
+    }
+
+    /**
+     * Patches {@code SoundEngine.play(SoundInstance)} immediately after the first
+     * {@code SoundInstance.getVolume()F} call (which in {@code 26.4.1} runs after
+     * {@code resolveAndSelectSound} succeeded and before {@code notifyListeners} subtitles and
+     * channel creation). When {@code Mc264ClientVoices.shouldCancelClientSound(instance, volume)}
+     * returns {@code true}, returns {@code SoundEngine$PlayResult.NOT_STARTED}.
+     */
+    private static byte[] patchSoundEngine(byte[] classBytes, ClassHierarchyResolver resolver) {
+        String siInternal = "net/minecraft/client/resources/sounds/SoundInstance";
+        String prInternal = "net/minecraft/client/sounds/SoundEngine$PlayResult";
+        String playDesc = "(L" + siInternal + ";)L" + prInternal + ";";
+        String hookDesc = "(L" + siInternal + ";F)Z";
+        ClassHierarchyResolver eff = ClassFileHooker.offlineResolver(resolver);
+        var cf = java.lang.classfile.ClassFile.of(
+            java.lang.classfile.ClassFile.ClassHierarchyResolverOption.of(eff));
+        var model = cf.parse(classBytes);
+        java.lang.classfile.MethodModel target = null;
+        for (var mm : model.methods()) {
+            if (!mm.flags().has(java.lang.reflect.AccessFlag.STATIC)
+                && "play".equals(mm.methodName().stringValue())
+                && playDesc.equals(mm.methodType().stringValue())
+                && mm.code().isPresent()) {
+                target = mm;
+                break;
+            }
+        }
+        if (target == null) {
+            throw new IllegalStateException(
+                "Mc264Hooks: missing play" + playDesc + " anchor in " + CLS_SOUND_ENGINE);
+        }
+        int resolveIdx = -1;
+        int volIdx = -1;
+        int notifyIdx = -1;
+        int idx = 0;
+        for (var el : target.code().orElseThrow()) {
+            if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                String owner = inv.owner().asInternalName();
+                String name = inv.name().stringValue();
+                String desc = inv.type().stringValue();
+                if (CLIENT_VOICES.equals(owner)
+                    && "shouldCancelClientSound".equals(name)
+                    && hookDesc.equals(desc)) {
+                    return null;
+                }
+                if (resolveIdx < 0 && siInternal.equals(owner)
+                    && "resolveAndSelectSound".equals(name)
+                    && "(Lnet/minecraft/client/sounds/SoundManager;)Z".equals(desc)) {
+                    resolveIdx = idx;
+                } else if (volIdx < 0 && siInternal.equals(owner)
+                    && "getVolume".equals(name)
+                    && "()F".equals(desc)) {
+                    volIdx = idx;
+                } else if (notifyIdx < 0 && CLS_SOUND_ENGINE.equals(owner)
+                    && "notifyListeners".equals(name)) {
+                    notifyIdx = idx;
+                }
+            }
+            idx++;
+        }
+        if (resolveIdx < 0 || volIdx <= resolveIdx || notifyIdx <= volIdx) {
+            throw new IllegalStateException(
+                "Mc264Hooks: expected resolveAndSelectSound -> getVolume -> notifyListeners in "
+                    + CLS_SOUND_ENGINE + ".play (got " + resolveIdx + ", " + volIdx + ", " + notifyIdx + ")");
+        }
+        var cdClientVoices = java.lang.constant.ClassDesc.ofInternalName(CLIENT_VOICES);
+        var cdPlayResult = java.lang.constant.ClassDesc.ofInternalName(prInternal);
+        var mtdHook = java.lang.constant.MethodTypeDesc.ofDescriptor(hookDesc);
+        int[] inserted = { 0 };
+        byte[] out = cf.transformClass(model, (cb, ce) -> {
+            if (ce instanceof java.lang.classfile.MethodModel mm
+                && mm.code().isPresent()
+                && !mm.flags().has(java.lang.reflect.AccessFlag.STATIC)
+                && "play".equals(mm.methodName().stringValue())
+                && playDesc.equals(mm.methodType().stringValue())) {
+                cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode((code, el) -> {
+                    code.with(el);
+                    if (inserted[0] == 0
+                        && el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && siInternal.equals(inv.owner().asInternalName())
+                        && "getVolume".equals(inv.name().stringValue())
+                        && "()F".equals(inv.type().stringValue())) {
+                        var cont = code.newLabel();
+                        code.dup();
+                        code.aload(1);
+                        code.swap();
+                        code.invokestatic(cdClientVoices, "shouldCancelClientSound", mtdHook);
+                        code.ifeq(cont);
+                        code.pop();
+                        code.getstatic(cdPlayResult, "NOT_STARTED", cdPlayResult);
+                        code.areturn();
+                        code.labelBinding(cont);
+                        inserted[0]++;
+                    }
+                }));
+            } else {
+                cb.with(ce);
+            }
+        });
+        if (inserted[0] != 1) {
+            throw new IllegalStateException(
+                "Mc264Hooks: failed to insert sound-watch hook in " + CLS_SOUND_ENGINE + ".play");
         }
         return out;
     }

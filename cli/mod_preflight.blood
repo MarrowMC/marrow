@@ -1595,6 +1595,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_ft_ok, ".WorldRead, .WorldWrite", ".FarmlandTrample", "namespace demo\npub fn on_farmland_trample(_ev: marrow.FarmlandTrampleEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
         assert check_mod_dir_manifest_hooks(d_ft_ok) is .Ok
 
+        // 9f8. .ClientSound (client) requires .Hud, 1-arg ClientSoundPlayEvent signature, and client-scoped services.
+        let d_cs_nc: str = pjoin(base, "cs-nocap")
+        mpf_write_case(d_cs_nc, ".WorldRead", ".ClientSound", "namespace demo\npub fn on_client_sound(_ev: marrow.ClientSoundPlayEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_cs_nc) is .Err
+        let d_cs_ar: str = pjoin(base, "cs-arity")
+        mpf_write_case(d_cs_ar, ".Hud", ".ClientSound", "namespace demo\npub fn on_client_sound() {}\n")
+        assert check_mod_dir_manifest_hooks(d_cs_ar) is .Err
+        let d_cs_ww: str = pjoin(base, "cs-ww")
+        mpf_write_case(d_cs_ww, ".Hud, .WorldWrite", ".ClientSound", "namespace demo\npub fn on_client_sound(_ev: marrow.ClientSoundPlayEvent) needs { marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_cs_ww) is .Err
+        let d_cs_ok: str = pjoin(base, "cs-ok")
+        mpf_write_case(d_cs_ok, ".Hud", ".ClientSound", "namespace demo\npub fn on_client_sound(_ev: marrow.ClientSoundPlayEvent) needs { marrow.Core, marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_cs_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

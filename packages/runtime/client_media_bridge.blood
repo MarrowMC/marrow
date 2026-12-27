@@ -40,6 +40,8 @@ pub const SYNC_OP_LOCAL_PLAYER_USE_BLOCK: u32 = 614u32
 pub const SYNC_OP_SET_ITEM_MARKS: u32 = 615u32
 /// Host sync opcode: show or update a per-mod-slot vanilla `SystemToast` (`Ui.show_toast`).
 pub const SYNC_OP_SHOW_TOAST: u32 = 616u32
+/// Host sync opcode: replace or clear one mod slot's watched sound-ID hash set for `.ClientSound`.
+pub const SYNC_OP_SOUND_WATCH: u32 = 617u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
 /// Host sync opcode: set page, take book, place from hand, or update book `meta_id` on a vanilla lectern.
@@ -95,6 +97,7 @@ pub fn rt_client_media_clear_slot(mut b: HostBridge, slot: u32) {
         b.client_media.active_slots[w] = b.client_media.active_slots[w] & (~bit)
         b.client_media.pending_clear_slots[w] = b.client_media.pending_clear_slots[w] | bit
     }
+    rt_sound_watch_clear_slot(mut b.sound_watches, slot)
     if b.frame_addr == 0u64 {
         marrow.sim_client_media_clear_slot_locked(mut b.sim.client_media, slot)
         marrow.sim_frame_capture_clear_slot_locked(mut b.sim.frame_capture, slot)
@@ -1015,6 +1018,257 @@ pub fn rt_dispatch_ui_show_toast(
             rt_box_put<HostBridge>(bh, move b_bx2)
         }
         accepted
+    }
+    svc_reply_bool(out_ptr, out_cap, ok)
+}
+
+priv const CM_SOUND_WATCH_HDR_BYTES: u64 = 8u64
+priv const CM_SOUND_WATCH_FLAG_REMOTE: u8 = 1u8
+
+/// Per-slot watched sound-ID hash set mirrored in `HostBridge` so `.ClientSound` only invokes
+/// slots that registered the playing `sound_hash` via `Ui.sound_watch`.
+pub struct RtSoundWatchEntry {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// `true` when registered by a remote server-pushed mod (cleared on disconnect/pack restore).
+    pub remote: bool
+    /// Sorted, deduplicated, non-zero `xxh64("ns:path", 0)` sound-ID hashes.
+    pub hashes: Vec<u64>
+}
+
+/// Removes `slot`'s mirrored `Ui.sound_watch` entry.
+pub fn rt_sound_watch_clear_slot(mut entries: Vec<RtSoundWatchEntry>, slot: u32) {
+    if entries.len() == 0u64 {
+        return
+    }
+    let old: Vec<RtSoundWatchEntry> = std.mem.replace<Vec<RtSoundWatchEntry>>(mut entries, Vec.new<RtSoundWatchEntry>())
+    let keep: Vec<RtSoundWatchEntry> = Vec.with_capacity<RtSoundWatchEntry>(old.len())
+    let i: u64 = 0u64
+    while i < old.len() {
+        if old[i].slot != slot {
+            let hs: Vec<u64> = std.mem.replace<Vec<u64>>(mut old[i].hashes, Vec.new<u64>())
+            keep.push(RtSoundWatchEntry { slot: old[i].slot, remote: old[i].remote, hashes: move hs })
+        }
+        i += 1u64
+    }
+    entries = move keep
+}
+
+/// Removes mirrored `Ui.sound_watch` entries owned by remote server-pushed mods, preserving local mods.
+pub fn rt_sound_watch_clear_remote(mut entries: Vec<RtSoundWatchEntry>) {
+    if entries.len() == 0u64 {
+        return
+    }
+    let old: Vec<RtSoundWatchEntry> = std.mem.replace<Vec<RtSoundWatchEntry>>(mut entries, Vec.new<RtSoundWatchEntry>())
+    let keep: Vec<RtSoundWatchEntry> = Vec.with_capacity<RtSoundWatchEntry>(old.len())
+    let i: u64 = 0u64
+    while i < old.len() {
+        if !old[i].remote {
+            let hs: Vec<u64> = std.mem.replace<Vec<u64>>(mut old[i].hashes, Vec.new<u64>())
+            keep.push(RtSoundWatchEntry { slot: old[i].slot, remote: false, hashes: move hs })
+        }
+        i += 1u64
+    }
+    entries = move keep
+}
+
+priv fn rt_sound_watch_dedup_sorted(raw_le: [u8], count: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(count)
+    let i: u64 = 0u64
+    while i < count {
+        let val: u64 = wire.get_u64_le(raw_le, i * 8u64)
+        let lo: u64 = 0u64
+        let hi: u64 = out.len()
+        let dup: bool = false
+        while lo < hi {
+            let mid: u64 = lo + (hi - lo) / 2u64
+            let v: u64 = out[mid]
+            if v == val {
+                dup = true
+                lo = hi
+            } else if v < val {
+                lo = mid + 1u64
+            } else {
+                hi = mid
+            }
+        }
+        if !dup {
+            out.push(val)
+            let j: u64 = out.len() - 1u64
+            while j > lo {
+                out[j] = out[j - 1u64]
+                j -= 1u64
+            }
+            out[lo] = val
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn rt_sound_watch_set(mut entries: Vec<RtSoundWatchEntry>, slot: u32, remote: bool, move sorted_dedup: Vec<u64>) {
+    if sorted_dedup.len() == 0u64 {
+        rt_sound_watch_clear_slot(mut entries, slot)
+        return
+    }
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].slot == slot {
+            entries[i].remote = remote
+            entries[i].hashes = move sorted_dedup
+            return
+        }
+        i += 1u64
+    }
+    entries.push(RtSoundWatchEntry { slot, remote, hashes: move sorted_dedup })
+}
+
+/// Returns `true` when `slot` currently watches `sound_hash` via `Ui.sound_watch`.
+@budget(max_heap_allocs: 0)
+pub fn rt_sound_watch_slot_matches(entries: [RtSoundWatchEntry], slot: u32, sound_hash: u64) -> bool {
+    if sound_hash == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < entries.len() {
+        if entries[i].slot == slot {
+            let hs: [u64] = entries[i].hashes.view_of()
+            let lo: u64 = 0u64
+            let hi: u64 = hs.len()
+            while lo < hi {
+                let mid: u64 = lo + (hi - lo) / 2u64
+                let v: u64 = hs[mid]
+                if v == sound_hash {
+                    return true
+                }
+                if v < sound_hash {
+                    lo = mid + 1u64
+                } else {
+                    hi = mid
+                }
+            }
+            return false
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when `slot` currently watches `sound_hash` in the boxed `HostBridge`.
+pub fn rt_sound_watch_slot_matches_boxed(slot: u32, sound_hash: u64) -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 || sound_hash == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let hit: bool = rt_sound_watch_slot_matches(b_sl[0u64].sound_watches.view_of(), slot, sound_hash)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    hit
+}
+
+/// Dispatches client-only `Ui.sound_watch` (`OP_UI_SOUND_WATCH`) via `CFG_HOST_SYNC_CALL`
+/// (`SYNC_OP_SOUND_WATCH = 617`) so mods can register watched sound hashes during `.Init`.
+pub fn rt_dispatch_ui_sound_watch(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if mod_slot >= MAX_MOD_SLOTS {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let slot_blocked: bool = if svc_find_mod_meta_idx(b_sl0[0u64].mods, mod_slot) is .Some(mi) {
+        !b_sl0[0u64].mods[mi].enabled || b_sl0[0u64].mods[mi].quarantined
+    } else {
+        false
+    }
+    let denied: bool = rt_host_bridge_is_server_side(b_sl0[0u64])
+        || (b_sl0[0u64].sim.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot_blocked
+    let is_remote: bool = rt_is_remote_pushed_mod_slot(b_sl0[0u64], mod_slot)
+        || rt_sprite_slot_in_server_only(b_sl0[0u64], mod_slot)
+    let sync_ctx: HostSyncCtx = rt_host_sync_ctx(b_sl0[0u64])
+    let frame_addr: u64 = b_sl0[0u64].frame_addr
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let ilen: u64 = in_len.to_u64()
+    if (ilen & 7u64) != 0u64 || ilen > marrow.UI_SOUND_WATCH_MAX_REQ_WIRE_BYTES || (ilen > 0u64 && in_ptr == 0u64) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let count: u64 = ilen / 8u64
+    let req: [u8; 2056] = [0u8; 2056]
+    if ilen > 0u64 {
+        sys.SysC.msys_mem_copy(in_ptr, mut req[CM_SOUND_WATCH_HDR_BYTES..(CM_SOUND_WATCH_HDR_BYTES + ilen)])
+        let i: u64 = 0u64
+        while i < count {
+            if wire.get_u64_le(req, CM_SOUND_WATCH_HDR_BYTES + i * 8u64) == 0u64 {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            i += 1u64
+        }
+    }
+    if out_cap < 1u32 {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let ok: bool = if frame_addr == 0u64 && sync_ctx.fn_addr == 0u64 {
+        let dedup: Vec<u64> = rt_sound_watch_dedup_sorted(req[CM_SOUND_WATCH_HDR_BYTES..(CM_SOUND_WATCH_HDR_BYTES + ilen)], count)
+        let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
+        let accepted: bool = marrow.sim_sound_watch_locked(mut b_sl1[0u64].sim.client_media, mod_slot, dedup.view_of())
+        if accepted {
+            rt_sound_watch_set(mut b_sl1[0u64].sound_watches, mod_slot, is_remote, move dedup)
+            if count > 0u64 {
+                cm_mark_slot_active(mut b_sl1[0u64].client_media, mod_slot)
+            }
+        }
+        rt_box_put<HostBridge>(bh, move b_bx1)
+        accepted
+    } else if sync_ctx.fn_addr == 0u64 {
+        false
+    } else {
+        wire.put_u32_le(mut req, 0u64, mod_slot)
+        req[4u64] = if is_remote { CM_SOUND_WATCH_FLAG_REMOTE } else { 0u8 }
+        req[5u64] = 0u8
+        wire.put_u16_le(mut req, 6u64, count.to_u16())
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut_ctx(
+            sync_ctx,
+            SYNC_OP_SOUND_WATCH,
+            req[0u64..(CM_SOUND_WATCH_HDR_BYTES + ilen)],
+            mut resp,
+        )
+        if rc == 1i32 && resp[0u64] == 1u8 {
+            let dedup: Vec<u64> = rt_sound_watch_dedup_sorted(req[CM_SOUND_WATCH_HDR_BYTES..(CM_SOUND_WATCH_HDR_BYTES + ilen)], count)
+            let b_bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl2: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx2)
+            rt_sound_watch_set(mut b_sl2[0u64].sound_watches, mod_slot, is_remote, move dedup)
+            if count > 0u64 {
+                cm_mark_slot_active(mut b_sl2[0u64].client_media, mod_slot)
+            }
+            rt_box_put<HostBridge>(bh, move b_bx2)
+            true
+        } else {
+            false
+        }
     }
     svc_reply_bool(out_ptr, out_cap, ok)
 }

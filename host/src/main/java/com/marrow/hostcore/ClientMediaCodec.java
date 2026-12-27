@@ -125,6 +125,16 @@ public final class ClientMediaCodec {
     public static final int TOAST_MAX_PER_SECOND = 8;
     /** Rolling rate-limit window for new mod toast additions (1 second). */
     public static final long TOAST_RATE_WINDOW_NS = 1_000_000_000L;
+    /** Replace or clear one mod slot's watched sound-ID hash set for {@code .ClientSound}. */
+    public static final int SYNC_OP_SOUND_WATCH = 617;
+    /** Fixed header byte length of {@link #SYNC_OP_SOUND_WATCH} ({@code owner_slot: u32, flags: u8, pad: u8, count: u16}). */
+    public static final int SOUND_WATCH_REQ_HDR_BYTES = 8;
+    /** {@link #SYNC_OP_SOUND_WATCH} flag bit 0: caller is a remote server-pushed mod (cleared on disconnect). */
+    public static final int SOUND_WATCH_FLAG_REMOTE = 1;
+    /** Maximum sound-ID hashes accepted in one {@link #SYNC_OP_SOUND_WATCH} call (per mod slot). */
+    public static final int SOUND_WATCH_MAX_PER_SLOT = 256;
+    /** Maximum distinct watched sound-ID hashes across all active mod slots combined. */
+    public static final int SOUND_WATCH_MAX_TOTAL = 2048;
     /** {@code InputWrite.movement_set_held} bit 0: move forward. */
     public static final int MOVE_HELD_FORWARD = 1 << 0;
     /** {@code InputWrite.movement_set_held} bit 1: move backward. */
@@ -340,7 +350,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SHOW_TOAST;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_SOUND_WATCH;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

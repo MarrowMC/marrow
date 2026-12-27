@@ -12260,6 +12260,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_SHOW_TOAST {
         return rt_dispatch_ui_show_toast(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_SOUND_WATCH {
+        return rt_dispatch_ui_sound_watch(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_PLAYER_SKIN {
         return rt_dispatch_ui_player_skin(bh, in_ptr, in_len, out_ptr, out_cap)
     }

@@ -132,6 +132,7 @@ public final class HostCoreRuntimeTest {
             testIssue1348PlayerSleepDispatch(tmp);
             testIssue1322InventoryAddDispatch(tmp);
             testIssue1379FarmlandTrampleDispatch(tmp);
+            testIssue1362ClientSoundDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -18077,7 +18078,9 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(615) && !ClientMediaCodec.isCommonSyncOp(615), "i1367: client-only 615");
         checkEq(616, ClientMediaCodec.SYNC_OP_SHOW_TOAST, "i1366: SYNC_OP_SHOW_TOAST == 616");
         check(ClientMediaCodec.isClientSyncOp(616) && !ClientMediaCodec.isCommonSyncOp(616), "i1366: client-only 616");
-        check(!ClientMediaCodec.isClientSyncOp(617) && !ClientMediaCodec.isCommonSyncOp(617), "i1366: 617 unassigned");
+        checkEq(617, ClientMediaCodec.SYNC_OP_SOUND_WATCH, "i1362: SYNC_OP_SOUND_WATCH == 617");
+        check(ClientMediaCodec.isClientSyncOp(617) && !ClientMediaCodec.isCommonSyncOp(617), "i1362: client-only 617");
+        check(!ClientMediaCodec.isClientSyncOp(618) && !ClientMediaCodec.isCommonSyncOp(618), "i1362: 618 unassigned");
         checkEq(8, ClientMediaCodec.ITEM_MARKS_REQ_HDR_BYTES, "i1367: ITEM_MARKS_REQ_HDR_BYTES == 8");
         checkEq(40, ClientMediaCodec.ITEM_MARK_WIRE_BYTES, "i1367: ITEM_MARK_WIRE_BYTES == 40");
         checkEq(128, ClientMediaCodec.ITEM_MARKS_MAX_PER_SLOT, "i1367: ITEM_MARKS_MAX_PER_SLOT == 128");
@@ -18476,6 +18479,19 @@ public final class HostCoreRuntimeTest {
             mut = enc.clone(); HostCallCodec.putLe64(mut, 12, Double.doubleToRawLongBits(30_000_000.0));
             check(CombatEntityCodec.decodeFireworkBurstFrame(mut) == null, "i1357: OOB x");
         }
+        check(VersionPolicy.checkClotCompat("prev-822.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xAC1022912082B98EL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1362: prior 822-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-825.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9D1CAF8414B79125L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1362: prior 825-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-826.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x206780A5CC32237AL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1362: prior 826-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.checkClotCompat("prev-828.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC9470014B2632199L, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1362: prior 828-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 202, "i1362: at least 202 compatible ABI v4 hashes");
         checkEq(529, CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION, "i1376: SYNC_OP_ENTITY_NAVIGATION == 529");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "i1376: 529 in range");
         checkEq(900, ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK, "i1373: SYNC_OP_PLAYER_SET_MOVEMENT_CHECK == 900");
@@ -19627,6 +19643,111 @@ public final class HostCoreRuntimeTest {
             };
             drt.dispatchPlayerSleep(11, 11L, 0, 4, 65, 5, HostCoreRuntime.SLEEP_RESULT_NOT_SAFE);
             checkEq(1, ds.get(), "i1348/ded: server hook dispatched");
+        } finally {
+            drt.shutdown();
+        }
+    }
+
+    private static void testIssue1362ClientSoundDispatch(Path tmp) throws Exception {
+        checkEq(26, HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND, "i1362: ext hook id 26");
+        checkEq(1L << 25, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND), "i1362: extHookBit(26)");
+        checkEq(0x3144_534D, HostCoreRuntime.CLIENT_SOUND_MAGIC, "i1362: MSD1 magic");
+        checkEq(1, HostCoreRuntime.CLIENT_SOUND_VERSION, "i1362: MSD1 version");
+        checkEq(48, HostCoreRuntime.CLIENT_SOUND_BYTES, "i1362: MSD1 bytes");
+        checkEq(1, HostCoreRuntime.CLIENT_SOUND_FLAG_FROM_SERVER, "i1362: FROM_SERVER flag");
+        checkEq(2, HostCoreRuntime.CLIENT_SOUND_FLAG_RELATIVE, "i1362: RELATIVE flag");
+        checkEq(3, HostCoreRuntime.CLIENT_SOUND_FLAGS_MASK, "i1362: FLAGS_MASK");
+        checkEq(8, ClientMediaCodec.SOUND_WATCH_REQ_HDR_BYTES, "i1362: hdr 8");
+        checkEq(1, ClientMediaCodec.SOUND_WATCH_FLAG_REMOTE, "i1362: remote flag");
+        checkEq(256, ClientMediaCodec.SOUND_WATCH_MAX_PER_SLOT, "i1362: max per slot");
+        checkEq(2048, ClientMediaCodec.SOUND_WATCH_MAX_TOTAL, "i1362: max total");
+        final long cliWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND;
+        final long thunder = Xxh64.hash("minecraft:entity.lightning_bolt.thunder");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1362-rt")), HostAbi.MC_26_4_1, true, false, false
+        );
+        try {
+            check(rt.init(0L), "i1362: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+
+            checkEq(0, rt.dispatchClientSound(thunder, 100, 64, -20, 10000f, 0.9f, 3, 0), "i1362: unsubscribed");
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            rt.extHooksMaskRegion().storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH));
+            rt.syncHooksMask();
+            check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND), "i1362: unrelated leaves inactive");
+            checkEq(0, rt.dispatchClientSound(thunder, 100, 64, -20, 10000f, 0.9f, 3, 0), "i1362: unrelated skips");
+            checkEq(before, be.dispatchedHooks.size(), "i1362: zero dispatches");
+
+            rt.extHooksMaskRegion().storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND));
+            rt.syncHooksMask();
+            checkEq(0, rt.dispatchClientSound(0L, 0, 0, 0, 1f, 1f, 0, 0), "i1362: zero hash");
+            checkEq(0, rt.dispatchClientSound(thunder, 0, 0, 0, 1f, 1f, -1, 0), "i1362: cat -1");
+            checkEq(0, rt.dispatchClientSound(thunder, 0, 0, 0, 1f, 1f, HudPhaseCodec.SOUND_SOURCE_COUNT, 0), "i1362: cat 11");
+            checkEq(before, be.dispatchedHooks.size(), "i1362: invalid args skipped");
+
+            for (int i = 0; i < 7; i++) {
+                frame.putLong(base + i * 8L, 0x6600_0000_0000_0000L | i);
+            }
+            AtomicInteger seen = new AtomicInteger();
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb != cliWord) return 0L;
+                int n = seen.incrementAndGet();
+                checkEq(HostCoreRuntime.CLIENT_SOUND_MAGIC, frame.getInt(base), "i1362: magic");
+                checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1362: version");
+                checkEq(0x6600_0000_0000_0006L, frame.getLong(base + 48L), "i1362: +48 untouched");
+                if (n == 1) {
+                    checkEq(3, frame.getByte(base + 6L) & 0xFF, "i1362: category WEATHER");
+                    checkEq(HostCoreRuntime.CLIENT_SOUND_FLAGS_MASK, frame.getByte(base + 7L) & 0xFF, "i1362: flags masked");
+                    checkEq(thunder, frame.getLong(base + 8L), "i1362: soundHash");
+                    checkEq(Double.doubleToRawLongBits(100.25), frame.getLong(base + 16L), "i1362: x");
+                    checkEq(Double.doubleToRawLongBits(64.5), frame.getLong(base + 24L), "i1362: y");
+                    checkEq(Double.doubleToRawLongBits(-20.75), frame.getLong(base + 32L), "i1362: z");
+                    checkEq(Float.floatToRawIntBits(10000.0f), frame.getInt(base + 40L), "i1362: volume");
+                    checkEq(Float.floatToRawIntBits(0.875f), frame.getInt(base + 44L), "i1362: pitch");
+                    checkEq(0, rt.dispatchClientSound(thunder, 0, 0, 0, 1f, 1f, 0, 0), "i1362: re-entry skipped");
+                    return HostAbi.OUT_CANCEL_EVENT;
+                }
+                checkEq(10, frame.getByte(base + 6L) & 0xFF, "i1362: category UI");
+                checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1362: flags 0");
+                checkEq(0L, frame.getLong(base + 16L), "i1362: NaN x -> 0");
+                checkEq(0L, frame.getLong(base + 24L), "i1362: +Inf y -> 0");
+                checkEq(0L, frame.getLong(base + 32L), "i1362: -Inf z -> 0");
+                checkEq(0, frame.getInt(base + 40L), "i1362: NaN vol -> 0");
+                checkEq(0, frame.getInt(base + 44L), "i1362: +Inf pitch -> 0");
+                return 0L;
+            };
+            int rc1 = rt.dispatchClientSound(thunder, 100.25, 64.5, -20.75, 10000.0f, 0.875f, 3, 0xFF);
+            checkEq(HostAbi.OUT_CANCEL_EVENT, rc1 & HostAbi.OUT_CANCEL_EVENT, "i1362: cancel returned");
+            int rc2 = rt.dispatchClientSound(thunder, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY,
+                Float.NaN, Float.POSITIVE_INFINITY, 10, 0);
+            checkEq(0, rc2, "i1362: allow returned 0");
+            checkEq(2, seen.get(), "i1362: dispatched twice");
+            for (int i = 0; i < 7; i++) {
+                checkEq(0x6600_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1362: restored " + i);
+            }
+        } finally {
+            rt.shutdown();
+        }
+
+        MockBackend dbe = new MockBackend();
+        HostCoreRuntime drt = new HostCoreRuntime(
+            dbe, Files.createDirectories(tmp.resolve("i1362-ded")), HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            check(drt.init(0L), "i1362/ded: init");
+            dbe.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            drt.extHooksMaskRegion().storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CLIENT_SOUND));
+            drt.syncHooksMask();
+            AtomicInteger dc = new AtomicInteger();
+            dbe.onDispatchHook = (fa, hb) -> { if (hb == cliWord) dc.incrementAndGet(); return HostAbi.OUT_CANCEL_EVENT; };
+            checkEq(0, drt.dispatchClientSound(thunder, 0, 0, 0, 1f, 1f, 3, 0), "i1362/ded: returns 0");
+            checkEq(0, dc.get(), "i1362/ded: skipped");
         } finally {
             drt.shutdown();
         }

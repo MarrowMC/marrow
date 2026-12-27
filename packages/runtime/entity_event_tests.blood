@@ -2040,3 +2040,358 @@ test "rt_farmland_trample_dispatch_cancel_and_gates" {
         std.hot.box_put<FtDynState>(sh, move st_chk)
     }
 }
+
+@derive(Copy)
+priv struct CsSeen {
+    pub slot: u32
+    pub ext_id: u64
+    pub decoded: Option<marrow.ClientSoundPlayEvent>
+    pub ctx: marrow.EventContext
+    pub is_server_hook: bool
+    pub has_ui_cap: bool
+    pub has_ww_cap: bool
+}
+
+priv struct CsDynState {
+    pub slot_a: u32
+    pub slot_b: u32
+    pub cancel_a: bool
+    pub trap_slot: u32
+    pub seen: Vec<CsSeen>
+}
+
+priv layer CsDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: CsDynState = std.hot.box_take<CsDynState>(sh)
+        let sa: u32 = st0.slot_a
+        let sb: u32 = st0.slot_b
+        let ca: bool = st0.cancel_a
+        let ts: u32 = st0.trap_slot
+        std.hot.box_put<CsDynState>(sh, move st0)
+
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == sa || slot == sb { wire.EXT_HOOK_CLIENT_SOUND } else { 0u64 }
+            if a0 == 4u64 {
+                return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64()
+            }
+            if a0 == 5u64 {
+                return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64()
+            }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK {
+            return 0i64
+        }
+        if slot == ts {
+            mock_write_trap(mut trap_out, "cs_boom")
+            return -1i64
+        }
+        let raw: [u8; 48] = [0u8; 48]
+        sys.SysC.msys_mem_copy(a0, mut raw)
+        let dec: Option<marrow.ClientSoundPlayEvent> = marrow.decode_client_sound_play_event(raw)
+        let vctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000_0000u64,
+            host_ctx: 0u64,
+            mod_slot: slot,
+            granted_caps: abi_vtable.SVC_ALL_MASK,
+        }
+        let in_s: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_s: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(in_s)
+        defer RtC.mrt_free(out_s)
+        let ctx: marrow.EventContext = provide { ScratchZeroAllocInvoker(in_s, out_s) } {
+            provide { marrow.BmodCoreLayer(vctx) } {
+                let e: marrow.EventContext = marrow.Core.event_context()
+                if slot == sa && ca {
+                    marrow.Core.cancel_event()
+                }
+                e
+            }
+        }
+        let caps: u64 = RtC.mrt_slot_caps_get(slot)
+        let bh: u64 = bridge_handle()
+        let b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let is_srv: bool = b.is_server_hook
+        rt_slot_put<HostBridge>(bh, move b)
+
+        let st1: CsDynState = std.hot.box_take<CsDynState>(sh)
+        st1.seen.push(CsSeen {
+            slot,
+            ext_id: a1 & wire.EXT_HOOK_ID_MASK,
+            decoded: dec,
+            ctx,
+            is_server_hook: is_srv,
+            has_ui_cap: (caps & abi_vtable.SVC_BIT_UI) != 0u64,
+            has_ww_cap: (caps & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64,
+        })
+        std.hot.box_put<CsDynState>(sh, move st1)
+        0i64
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "rt_client_sound_watch_dispatch_filter_cancel_and_gates" {
+    assert marrow.HOOK_ID_CLIENT_SOUND == 1026u16
+    assert SYNC_OP_SOUND_WATCH == 617u32
+    assert wire.ABI_SCHEMA_HASH == wire.compute_abi_schema_hash(wire.canonical_abi_schema())
+    let cli_word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_CLIENT_SOUND.to_u64()
+    assert !rt_is_server_hook(cli_word)
+    assert !rt_is_server_domain_hook(cli_word)
+    assert rt_hook_domain(cli_word) == MRT_DOMAIN_EXCLUSIVE
+
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let in_buf: u64 = RtC.mrt_alloc_zero(2064u64)
+        let out_buf: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+        defer RtC.mrt_free(in_buf)
+        defer RtC.mrt_free(out_buf)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        let sb: u32 = BUILTIN_MOD_COUNT + 1u32
+        let sh: u64 = std.hot.box_new<CsDynState>(CsDynState {
+            slot_a: sa,
+            slot_b: sb,
+            cancel_a: true,
+            trap_slot: 0xFFFF_FFFFu32,
+            seen: Vec.new<CsSeen>(),
+        })
+
+        // Load-time validation requires .Hud (rejects .WorldRead-only).
+        let ok_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "thunder", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 },
+        ]
+        let bad_sib: [FusedSiblingEntry; 1] = [
+            FusedSiblingEntry { id: "bad", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 },
+        ]
+        provide { CsDyn(sh) } {
+            assert validate_slot_run_ext_hook_caps(sa, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
+            assert validate_slot_run_ext_hook_caps(sa, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
+            assert rt_dispatch_inner(f_addr, cli_word) == 0u32
+        }
+
+        RtC.mrt_slot_caps_set(sa, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(sb, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(sa, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(sb, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (sb + 1u32).to_u64())
+        c0.mod_count = sb + 1u32
+        test_mount_module(mut c0, sa, 0u64)
+        test_mount_module(mut c0, sb, 0u64)
+        provide { CsDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, sa, 1u32, sa, ok_sib)
+            apply_slot_run_job_features(mut c0.loader, sb, 1u32, sb, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[sa.to_u64()] = true
+        c0.agent.mod_enabled[sb.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
+        c0.active_caps_mask = wire.ABI_CAP_HUD
+        write_core_active_masks(c0, f_addr)
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == wire.EXT_HOOK_CLIENT_SOUND
+        // Exercise rt_dispatch_ui_sound_watch gates in offline bridge mode (frame_addr == 0).
+        b0.frame_addr = 0u64
+        b0.is_server_hook = false
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        let thunder: u64 = std.hash.xxh64("minecraft:entity.lightning_bolt.thunder", 0u64)
+        let rain: u64 = std.hash.xxh64("minecraft:weather.rain", 0u64)
+        let cow: u64 = std.hash.xxh64("minecraft:entity.cow.ambient", 0u64)
+        let w8: [u8; 8] = [0u8; 8]
+        let r1: [u8; 1] = [0u8; 1]
+
+        // Validation errors.
+        assert rt_dispatch_ui_sound_watch(0u64, sa, 0u64, 0u32, out_buf, 1u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        assert rt_dispatch_ui_sound_watch(bh, MAX_MOD_SLOTS, 0u64, 0u32, out_buf, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_ui_sound_watch(bh, sa, in_buf, 7u32, out_buf, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_ui_sound_watch(bh, sa, in_buf, 2056u32, out_buf, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_ui_sound_watch(bh, sa, 0u64, 8u32, out_buf, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_u64_le(mut w8, 0u64, 0u64)
+        sys.SysC.msys_mem_write(in_buf, w8)
+        assert rt_dispatch_ui_sound_watch(bh, sa, in_buf, 8u32, out_buf, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_ui_sound_watch(bh, sa, 0u64, 0u32, out_buf, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_ui_sound_watch(bh, sa, 0u64, 0u32, 0u64, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Denied on server hook and dedicated server (no SVC_BIT_UI).
+        wire.put_u64_le(mut w8, 0u64, thunder)
+        sys.SysC.msys_mem_write(in_buf, w8)
+        let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs.is_server_hook = true
+        rt_slot_put<HostBridge>(bh, move bs)
+        assert rt_dispatch_ui_sound_watch(bh, sa, in_buf, 8u32, out_buf, 1u32) == abi_vtable.SVC_ERR_DENIED
+        let bd: HostBridge = rt_slot_take<HostBridge>(bh)
+        bd.is_server_hook = false
+        let saved_caps: u64 = bd.sim.host_caps_mask
+        bd.sim.host_caps_mask = saved_caps & (~abi_vtable.SVC_BIT_UI)
+        rt_slot_put<HostBridge>(bh, move bd)
+        assert rt_dispatch_ui_sound_watch(bh, sa, in_buf, 8u32, out_buf, 1u32) == abi_vtable.SVC_ERR_DENIED
+
+        // Suppressed when sim_cmd_mode != SIM_CMD_LIVE.
+        let bm: HostBridge = rt_slot_take<HostBridge>(bh)
+        bm.sim.host_caps_mask = saved_caps
+        bm.sim_cmd_mode = if SIM_CMD_LIVE == 0u8 { 1u8 } else { 0u8 }
+        rt_slot_put<HostBridge>(bh, move bm)
+        assert rt_dispatch_ui_sound_watch(bh, sa, in_buf, 8u32, out_buf, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_buf, mut r1)
+        assert r1[0u64] == 0u8
+        assert !rt_sound_watch_slot_matches_boxed(sa, thunder)
+
+        // Register slot_a -> [thunder, thunder] (local) and slot_b -> [rain] (remote server-pushed).
+        let bl: HostBridge = rt_slot_take<HostBridge>(bh)
+        bl.sim_cmd_mode = SIM_CMD_LIVE
+        if svc_find_mod_meta_idx(bl.mods, sb) is .Some(mi) {
+            bl.mods[mi].id = "remote_rain"
+        }
+        let _ins_rr: bool = bl.mod_cfg.server_mod_ids.insert("remote_rain")
+        rt_slot_put<HostBridge>(bh, move bl)
+        let w16: [u8; 16] = [0u8; 16]
+        wire.put_u64_le(mut w16, 0u64, thunder)
+        wire.put_u64_le(mut w16, 8u64, thunder)
+        sys.SysC.msys_mem_write(in_buf, w16)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, marrow.OP_UI_SOUND_WATCH, in_buf, 16u32, out_buf, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_buf, mut r1)
+        assert r1[0u64] == 1u8
+        wire.put_u64_le(mut w8, 0u64, rain)
+        sys.SysC.msys_mem_write(in_buf, w8)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sb, marrow.OP_UI_SOUND_WATCH, in_buf, 8u32, out_buf, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_buf, mut r1)
+        assert r1[0u64] == 1u8
+
+        // Restore live frame_addr; with no host_sync_call_fn bound, live sound_watch fails closed (false).
+        let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+        bf.frame_addr = f_addr
+        rt_slot_put<HostBridge>(bh, move bf)
+        assert rt_dispatch_ui_sound_watch(bh, sa, in_buf, 8u32, out_buf, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_buf, mut r1)
+        assert r1[0u64] == 0u8
+        assert rt_sound_watch_slot_matches_boxed(sa, thunder)
+
+        // 1. Dispatch thunder -> ONLY slot_a runs and cancels (OUT_CANCEL_EVENT).
+        let tev: marrow.ClientSoundPlayEvent = marrow.ClientSoundPlayEvent {
+            sound_hash: thunder,
+            x: 100.5f64,
+            y: 64.0f64,
+            z: -20.25f64,
+            volume: 10000.0f32,
+            pitch: 0.85f32,
+            category: marrow.SOUND_SOURCE_WEATHER,
+            flags: 0u8,
+        }
+        let msd: [u8; 48] = [0u8; 48]
+        assert marrow.encode_client_sound_play_event(mut msd, tev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, msd)
+        provide { CsDyn(sh) } {
+            let rc_t: u32 = rt_dispatch_inner(f_addr, cli_word)
+            assert (rc_t & wire.OUT_CANCEL_EVENT) != 0u32
+        }
+
+        // 2. Dispatch rain (from server) -> ONLY slot_b runs, does NOT cancel, no stale cancel leak.
+        let rev: marrow.ClientSoundPlayEvent = marrow.ClientSoundPlayEvent {
+            sound_hash: rain,
+            flags: marrow.CLIENT_SOUND_FLAG_FROM_SERVER | marrow.CLIENT_SOUND_FLAG_RELATIVE,
+            ..tev
+        }
+        assert marrow.encode_client_sound_play_event(mut msd, rev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, msd)
+        provide { CsDyn(sh) } {
+            let rc_r: u32 = rt_dispatch_inner(f_addr, cli_word)
+            assert (rc_r & wire.OUT_CANCEL_EVENT) == 0u32
+        }
+
+        // 3. Dispatch unwatched cow -> neither slot runs.
+        let cev: marrow.ClientSoundPlayEvent = marrow.ClientSoundPlayEvent { sound_hash: cow, ..tev }
+        assert marrow.encode_client_sound_play_event(mut msd, cev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, msd)
+        provide { CsDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+
+        // 4. Malformed MSD1 payloads dropped.
+        let bad: [u8; 48] = msd
+        wire.put_u32_le(mut bad, 0u64, 0u32)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { CsDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+        bad = msd; bad[6u64] = marrow.SOUND_SOURCE_COUNT
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, bad)
+        provide { CsDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+
+        // 5. Dedicated server strips mask bit and suppresses dispatch.
+        assert marrow.encode_client_sound_play_event(mut msd, tev)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, msd)
+        let cs_srv: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        cs_srv.host_flags = cs_srv.host_flags | wire.HOST_FLAG_SERVER
+        write_core_active_masks(cs_srv, f_addr)
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == 0u64
+        rt_slot_put<RuntimeCore>(ch, move cs_srv)
+        provide { CsDyn(sh) } { assert rt_dispatch_inner(f_addr, cli_word) == 0u32 }
+        let cs_cli: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        cs_cli.host_flags = cs_cli.host_flags & (~wire.HOST_FLAG_SERVER)
+        write_core_active_masks(cs_cli, f_addr)
+        rt_slot_put<RuntimeCore>(ch, move cs_cli)
+
+        // 6. rt_hud_clear_local clears remote slot_b watch while preserving local slot_a watch.
+        let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+        rt_hud_clear_local(mut bc)
+        rt_slot_put<HostBridge>(bh, move bc)
+        assert rt_sound_watch_slot_matches_boxed(sa, thunder)
+        assert !rt_sound_watch_slot_matches_boxed(sb, rain)
+
+        // Verify recorded calls.
+        let st_chk: CsDynState = std.hot.box_take<CsDynState>(sh)
+        assert st_chk.seen.len() == 2u64
+        assert st_chk.seen[0u64].slot == sa && st_chk.seen[0u64].ext_id == 26u64
+        assert st_chk.seen[0u64].ctx == marrow.client_sound_event_context(tev)
+        assert !st_chk.seen[0u64].is_server_hook && st_chk.seen[0u64].has_ui_cap && !st_chk.seen[0u64].has_ww_cap
+        let .Some(dt) = st_chk.seen[0u64].decoded else { assert false; return }
+        assert dt.sound_hash == thunder && dt.volume == 10000.0f32 && dt.category == marrow.SOUND_SOURCE_WEATHER && dt.flags == 0u8
+        assert st_chk.seen[1u64].slot == sb && st_chk.seen[1u64].ext_id == 26u64
+        let .Some(dr) = st_chk.seen[1u64].decoded else { assert false; return }
+        assert dr.sound_hash == rain && marrow.client_sound_is_from_server(dr) && marrow.client_sound_is_relative(dr)
+
+        // 7. 3-in-60 trap isolation quarantines slot_a and keeps slot_b active; slot_a watch cleared.
+        st_chk.trap_slot = sa
+        std.hot.box_put<CsDynState>(sh, move st_chk)
+        provide { CsDyn(sh) } {
+            let _t0: u32 = rt_dispatch_inner(f_addr, cli_word)
+            let _t1: u32 = rt_dispatch_inner(f_addr, cli_word)
+            let _t2: u32 = rt_dispatch_inner(f_addr, cli_word)
+        }
+        let cq: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        assert cq.loader.slots[sa.to_u64()].quarantined
+        assert !cq.loader.slots[sb.to_u64()].quarantined
+        rt_slot_put<RuntimeCore>(ch, move cq)
+        assert !rt_sound_watch_slot_matches_boxed(sa, thunder)
+    }
+}
