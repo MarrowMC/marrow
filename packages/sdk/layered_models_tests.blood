@@ -66,4 +66,15 @@ test "encode_armor_layers_text encodes layers, hide marker, flags, and caps at 1
         j += 1u64
     }
     assert lines == MAX_ARMOR_LAYERS
+
+    assert ARMOR_LAYER_FLAG_LEFT_WING == 128u32
+    assert ARMOR_LAYER_FLAG_RIGHT_WING == 256u32
+    assert ARMOR_LAYER_FLAGS_MASK == 0x1FFu32
+    let wings: Vec<ArmorLayerSpec> = Vec.new<ArmorLayerSpec>()
+    wings.push(ArmorLayerSpec.tinted("wings", "demo:red", 0xFFFF_0000u32, 0u8, ARMOR_LAYER_FLAG_LEFT_WING))
+    wings.push(ArmorLayerSpec.tinted("wings", "demo:blue", 0xFF00_00FFu32, 0u8, ARMOR_LAYER_FLAG_RIGHT_WING))
+    wings.push(ArmorLayerSpec.tinted("wings", "demo:both", LAYER_TINT_WHITE, 0u8, ARMOR_LAYER_FLAG_LEFT_WING | ARMOR_LAYER_FLAG_RIGHT_WING | 512u32))
+    let wraw: Vec<u8> = encode_armor_layers_text(wings.view_of())
+    let wexp: str = "wings,demo:red,#ffff0000,0,128\nwings,demo:blue,#ff0000ff,0,256\nwings,demo:both,-1,0,384\n"
+    assert std.bytes.eq(wraw.view_of(), wexp)
 }
