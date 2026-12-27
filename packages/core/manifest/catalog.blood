@@ -1071,12 +1071,30 @@ test "manifest rejects invalid has_config_screen, provides_config_for, and badge
         false
     } catch { _ => true }
     assert bad1b
-    // Server-only mod cannot declare has_config_screen.
+    // Server-only mod may declare has_config_screen: true for a pure config_schema() (#1677),
+    // but custom client screens (.Hud / .ScreenLifecycle) and provides_config_for stay refused.
+    let ok_auto_srv: ModManifest = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Server, has_config_screen: true }")?
+    assert ok_auto_srv.has_config_screen
     let bad2: bool = try {
         let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Server, caps: [.Hud], hooks: [.ScreenLifecycle], has_config_screen: true }")?
         false
     } catch { _ => true }
     assert bad2
+    let bad2_hud: bool = try {
+        let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Server, caps: [.Hud], has_config_screen: true }")?
+        false
+    } catch { _ => true }
+    assert bad2_hud
+    let bad2_sl: bool = try {
+        let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Server, hooks: [.ScreenLifecycle], has_config_screen: true }")?
+        false
+    } catch { _ => true }
+    assert bad2_sl
+    let bad2_prov: bool = try {
+        let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", side: .Server, provides_config_for: [\"b\"] }")?
+        false
+    } catch { _ => true }
+    assert bad2_prov
     // Unknown badge rejected.
     let bad3: bool = try {
         let _ = parse_manifest("Mod { id: \"a\", version: \"1.0.0\", badges: [\"bogus\"] }")?

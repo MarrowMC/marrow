@@ -94,6 +94,20 @@ pub fn rt_mod_cfg_ui_is_remote(b: HostBridge) -> bool {
     b.mod_cfg.remote_session || b.hud.server_address.len() > 0u64
 }
 
+/// Returns `true` when `mod_id` is declared `side: .Server` in the loaded `MCAT` catalog.
+@budget(max_heap_allocs: 0)
+pub fn rt_mod_cfg_ui_is_server_only_mod(b: HostBridge, mod_id: str) -> bool {
+    let ri: u64 = 0u64
+    while ri < b.screen_meta.mcat.records.len() {
+        let rec: view manifest.CatalogRecord = b.screen_meta.mcat.records[ri]
+        if rec.id == mod_id {
+            return rec.side is manifest.Side.Server
+        }
+        ri += 1u64
+    }
+    false
+}
+
 priv fn rt_mod_cfg_ui_lookup_opt(b: HostBridge, scoped: str) -> Option<str> {
     let is_client: bool = rt_cfg_is_declared_client_key(b.mod_cfg, scoped)
     if !is_client && b.mod_cfg.server_overlay.len() > 0u64 {
@@ -208,6 +222,7 @@ priv fn rt_mod_config_ui_target_alive(mut core: RuntimeCore, b: HostBridge) -> b
         && !core.loader.slots[su].quarantined
         && core.loader.slots[su].has_config_schema
         && rt_mod_cfg_ui_slot_matches_id(b, slot, sl[0u64].mod_id)
+        && !(rt_mod_cfg_ui_is_remote(b) && rt_mod_cfg_ui_is_server_only_mod(b, sl[0u64].mod_id))
     core.mod_cfg_ui = .Some(move bx)
     alive
 }
@@ -489,6 +504,7 @@ priv fn rt_open_generated_mod_config_boxed(
         defer rt_box_put<HostBridge>(bh, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rt_mod_cfg_ui_slot_matches_id(b_sl[0u64], slot_u, target_mod_id)
+            && !(rt_mod_cfg_ui_is_remote(b_sl[0u64]) && rt_mod_cfg_ui_is_server_only_mod(b_sl[0u64], target_mod_id))
     }
     if !id_ok {
         rt_mod_cfg_ui_set_status(bh, marrow.CONFIG_OPEN_DENIED_OR_DEPTH_LIMIT)

@@ -1865,15 +1865,19 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
         }
         fail ManifestError.Syntax { line: terrain_preview_line }
     }
-    if has_config_screen || provides_config_for.len() > 0u64 {
+    if provides_config_for.len() > 0u64 {
         if side is Side.Server {
-            if collect { detail = "has_config_screen / provides_config_for cannot be declared on side: .Server at line ${config_screen_line}" }
+            if collect { detail = "provides_config_for cannot be declared on side: .Server at line ${config_screen_line}" }
             fail ManifestError.Syntax { line: config_screen_line }
         }
-        if provides_config_for.len() > 0u64
-            && ((caps_mask & CAP_HUD) == 0u64 || (hooks_mask & HOOK_SCREEN_LIFECYCLE) == 0u64)
-        {
+        if (caps_mask & CAP_HUD) == 0u64 || (hooks_mask & HOOK_SCREEN_LIFECYCLE) == 0u64 {
             if collect { detail = "provides_config_for requires .Hud in caps and .ScreenLifecycle in hooks at line ${config_screen_line}" }
+            fail ManifestError.Syntax { line: config_screen_line }
+        }
+    }
+    if has_config_screen && (side is Side.Server) {
+        if (caps_mask & CAP_HUD) != 0u64 || (hooks_mask & HOOK_SCREEN_LIFECYCLE) != 0u64 {
+            if collect { detail = "has_config_screen on side: .Server only supports a pure config_schema() (remove .Hud and .ScreenLifecycle) at line ${config_screen_line}" }
             fail ManifestError.Syntax { line: config_screen_line }
         }
     }

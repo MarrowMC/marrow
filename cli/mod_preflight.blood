@@ -897,20 +897,36 @@ pub fn verify_mod_hook_capabilities(mod_dir: str, m: manifest.ModManifest) -> Re
 }
 
 /// Verifies that a mod declaring `has_config_screen: true` either provides a custom
-/// screen (`.Hud` in `caps` and `.ScreenLifecycle` in `hooks`) or defines a pure
-/// top-level `pub fn config_schema() -> content.CfgSchema` with a valid `.bcfg` mod ID.
+/// screen (`.Hud` in `caps` and `.ScreenLifecycle` in `hooks`, on `.Client` / `.Both` only)
+/// or defines a pure top-level `pub fn config_schema() -> content.CfgSchema` with a valid
+/// `.bcfg` mod ID (also allowed on `side: .Server`, #1677).
 pub fn verify_mod_config_screen(mod_dir: str, m: manifest.ModManifest) -> Result<(), str> needs { std.sys.Fs } {
     if !m.has_config_screen {
         return .Ok(())
     }
-    let has_custom: bool = (m.caps_mask & manifest.CAP_HUD) != 0u64
-        && (m.hooks_mask & manifest.HOOK_SCREEN_LIFECYCLE) != 0u64
-    if has_custom {
-        return .Ok(())
-    }
+    let is_server: bool = m.side is manifest.Side.Server
     let manifest_path: str = mpf_display_path(mod_dir, "marrow.blood")
+    if is_server {
+        if (m.caps_mask & manifest.CAP_HUD) != 0u64 || (m.hooks_mask & manifest.HOOK_SCREEN_LIFECYCLE) != 0u64 {
+            return .Err("${manifest_path}: mod '${m.id}' has side: .Server and cannot use a custom config screen (.Hud / .ScreenLifecycle); define a pure 'pub fn config_schema() -> content.CfgSchema' instead")
+        }
+        let srv_sigs: Vec<HookFnSig> = scan_mod_hook_sigs(mod_dir)
+        if mpf_find_hook_sig(srv_sigs, "on_config_screen") is .Some(oidx) {
+            let file_ref: str = mpf_display_path(mod_dir, srv_sigs[oidx].rel_path)
+            return .Err("${file_ref}:${srv_sigs[oidx].line}: mod '${m.id}' has side: .Server and cannot define custom 'on_config_screen'; use a pure 'pub fn config_schema() -> content.CfgSchema' instead")
+        }
+    } else {
+        let has_custom: bool = (m.caps_mask & manifest.CAP_HUD) != 0u64
+            && (m.hooks_mask & manifest.HOOK_SCREEN_LIFECYCLE) != 0u64
+        if has_custom {
+            return .Ok(())
+        }
+    }
     let pkg_path: str = pjoin(mod_dir, "package.blood")
     let .Some(psrc) = fs_read_text(pkg_path) else {
+        if is_server {
+            return .Err("${manifest_path}: mod '${m.id}' sets 'has_config_screen: true' on side: .Server, and is missing package.blood in ${mod_dir}")
+        }
         return .Err("${manifest_path}: mod '${m.id}' sets 'has_config_screen: true' without .Hud in caps and .ScreenLifecycle in hooks, and is missing package.blood in ${mod_dir}")
     }
     let pkg_name: str = parse_package_blood(psrc).name
@@ -933,6 +949,9 @@ pub fn verify_mod_config_screen(mod_dir: str, m: manifest.ModManifest) -> Result
         return .Err("${file_ref}:${line}: 'config_schema' must have signature 'pub fn config_schema() -> content.CfgSchema' with no generics, needs, or fails")
     }
     let hint: str = mpf_missing_fn_hint(mod_dir, "config_schema", "config_schema()")
+    if is_server {
+        return .Err("${manifest_path}: mod '${m.id}' sets 'has_config_screen: true' on side: .Server; define a pure 'pub fn config_schema() -> content.CfgSchema' in ${mod_dir}${hint}")
+    }
     .Err("${manifest_path}: mod '${m.id}' sets 'has_config_screen: true' without .Hud in caps and .ScreenLifecycle in hooks; define a pure 'pub fn config_schema() -> content.CfgSchema' in ${mod_dir} or add .Hud to caps and .ScreenLifecycle to hooks${hint}")
 }
 

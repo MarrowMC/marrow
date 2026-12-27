@@ -117,3 +117,109 @@ test "cli_config_schema_preflight_pack_and_no_mcnt_warning" {
         assert fuse_mod_expects_mcnt(d_ok)
     }
 }
+
+test "cli_config_schema_server_side_required_hash_and_side_both_warning" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-cfg-1677") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert base.len() > 0u64
+        defer { fs_remove_tree_quiet(base) }
+
+        // 1. side: .Server with has_config_screen: true and pure config_schema() passes preflight and pack,
+        //    and stays excluded from required_pack_hash (0).
+        let d_srv: str = pjoin(base, "clumps")
+        assert fs_mkdir_all(d_srv)
+        let srv_man_src: str = "Mod {\n  id: \"clumps\"\n  version: \"0.1.0\"\n  side: .Server\n  mc: [\"26.4.1\"]\n  caps: []\n  hooks: [.ConfigReload]\n  has_config_screen: true\n}\n"
+        assert fs_write_text(pjoin(d_srv, "marrow.blood"), srv_man_src)
+        assert fs_write_text(pjoin(d_srv, "package.blood"), "Package {\n  name: \"clumps\"\n  caps: []\n  deps: [\"content\"]\n}\n")
+        assert fs_write_text(pjoin(d_srv, "lib.blood"), "namespace clumps\npub fn config_schema() -> content.CfgSchema { content.CfgSchema.new() }\npub fn on_config_reload() {}\n")
+        assert check_mod_dir_manifest_hooks(d_srv) is .Ok
+        assert !fuse_mod_expects_mcnt(d_srv)
+        assert pack_mod_layers(d_srv, pjoin(base, "clumps-out")) is .Ok
+
+        let .Ok { value: srv_man } = (try manifest.parse_manifest(srv_man_src)) else { assert false; return }
+        let srv_mods: Vec<manifest.ModManifest> = [move srv_man]
+        let rh_srv: u64 = compute_required_mods_hash(srv_mods, [0u32])
+        assert rh_srv == 0u64
+        let mmet_srv: Vec<u8> = encode_mmet_v1(wire.MC_26_4_1, rh_srv, [])
+        assert std.bytes.load_u64_le(mmet_srv.view_of(), 32u64) == 0u64
+
+        // Contrast: side: .Both produces a non-zero required_pack_hash.
+        let both_man_src: str = "Mod {\n  id: \"clumps\"\n  version: \"0.1.0\"\n  side: .Both\n  mc: [\"26.4.1\"]\n  caps: []\n  hooks: [.ConfigReload]\n  has_config_screen: true\n}\n"
+        let .Ok { value: both_man } = (try manifest.parse_manifest(both_man_src)) else { assert false; return }
+        assert compute_required_mods_hash([move both_man], [0u32]) != 0u64
+
+        // 2. side: .Server with has_config_screen: true but no config_schema() fails (without suggesting .Hud).
+        let d_miss: str = pjoin(base, "srv-miss")
+        assert fs_mkdir_all(d_miss)
+        assert fs_write_text(pjoin(d_miss, "marrow.blood"), "Mod {\n  id: \"srv-miss\"\n  version: \"0.1.0\"\n  side: .Server\n  has_config_screen: true\n}\n")
+        assert fs_write_text(pjoin(d_miss, "package.blood"), "Package {\n  name: \"srv_miss\"\n  caps: []\n  deps: []\n}\n")
+        assert fs_write_text(pjoin(d_miss, "lib.blood"), "namespace srv_miss\n")
+        match check_mod_dir_manifest_hooks(d_miss) {
+            .Err { error } => assert error.contains("config_schema") && !error.contains("add .Hud"),
+            .Ok { .. } => assert false,
+        }
+
+        // 3. side: .Server with custom on_config_screen is refused even when config_schema() exists.
+        let d_ocs: str = pjoin(base, "srv-ocs")
+        assert fs_mkdir_all(d_ocs)
+        assert fs_write_text(pjoin(d_ocs, "marrow.blood"), "Mod {\n  id: \"srv-ocs\"\n  version: \"0.1.0\"\n  side: .Server\n  has_config_screen: true\n}\n")
+        assert fs_write_text(pjoin(d_ocs, "package.blood"), "Package {\n  name: \"srv_ocs\"\n  caps: []\n  deps: []\n}\n")
+        assert fs_write_text(pjoin(d_ocs, "lib.blood"), "namespace srv_ocs\npub fn config_schema() -> content.CfgSchema { content.CfgSchema.new() }\npub fn on_config_screen() {}\n")
+        match check_mod_dir_manifest_hooks(d_ocs) {
+            .Err { error } => assert error.contains("on_config_screen"),
+            .Ok { .. } => assert false,
+        }
+
+        // 4. marrow check warns (non-failing) on side: .Both with no client hook, content, or assets/.
+        let d_both: str = pjoin(base, "both-rule")
+        assert fs_mkdir_all(d_both)
+        assert fs_write_text(pjoin(d_both, "marrow.blood"), "Mod {\n  id: \"both-rule\"\n  version: \"0.1.0\"\n  side: .Both\n  mc: [\"26.4.1\"]\n  caps: []\n  hooks: [.ServerTick]\n}\n")
+        assert fs_write_text(pjoin(d_both, "package.blood"), "Package {\n  name: \"both_rule\"\n  caps: []\n  unloaded: [\"marrow.blood\"]\n  deps: []\n}\n")
+        assert fs_write_text(pjoin(d_both, "lib.blood"), "namespace both_rule\npub fn on_server_tick() {}\n")
+        let w1: Vec<str> = Vec.new<str>()
+        check_collect_side_both_warnings(d_both, mut w1)
+        assert w1.len() == 1u64 && w1[0u64].contains("cannot join") && w1[0u64].contains("side: .Server")
+        assert cmd_check(["check", d_both.clone(), "--json"]) == 0u8
+        let j_both: str = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        assert j_both.contains("\"ok\":true") && j_both.contains("cannot join a dedicated server")
+
+        // Quiet for side: .Server, register_content, assets/, or client-only hook.
+        let w_srv: Vec<str> = Vec.new<str>()
+        check_collect_side_both_warnings(d_srv, mut w_srv)
+        assert w_srv.is_empty()
+
+        assert fs_write_text(pjoin(d_both, "defs.blood"), "namespace both_rule\npub fn register_content(mut b: content.ContentPackBuilder) {}\n")
+        let w_reg: Vec<str> = Vec.new<str>()
+        check_collect_side_both_warnings(d_both, mut w_reg)
+        assert w_reg.is_empty()
+        fs_remove_quiet(pjoin(d_both, "defs.blood"))
+
+        assert fs_mkdir_all(pjoin(d_both, "assets"))
+        let w_ast: Vec<str> = Vec.new<str>()
+        check_collect_side_both_warnings(d_both, mut w_ast)
+        assert w_ast.is_empty()
+        fs_remove_tree_quiet(pjoin(d_both, "assets"))
+
+        assert fs_write_text(pjoin(d_both, "marrow.blood"), "Mod {\n  id: \"both-rule\"\n  version: \"0.1.0\"\n  side: .Both\n  mc: [\"26.4.1\"]\n  caps: []\n  hooks: [.ClientTick]\n}\n")
+        let w_cli: Vec<str> = Vec.new<str>()
+        check_collect_side_both_warnings(d_both, mut w_cli)
+        assert w_cli.is_empty()
+    }
+}

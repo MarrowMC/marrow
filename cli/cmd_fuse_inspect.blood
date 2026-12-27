@@ -9470,7 +9470,6 @@ priv fn emit_and_build_fused_bmod(
             let orig_idx: u64 = stage_mod_orig_idx[csi]
             if orig_idx < mods.len()
                 && mods[orig_idx].has_config_screen
-                && !(mods[orig_idx].side is manifest.Side.Server)
                 && slot_off_by_orig[orig_idx] != std.u64.MAX
                 && manifest.is_valid_mcfg_mod_id(mods[orig_idx].id)
             {

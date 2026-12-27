@@ -254,7 +254,7 @@ To load and save every field of a schema over `marrow.Save` without per-field bo
 
 ### Open the screen with no UI code in your mod
 
-Set `has_config_screen: true` in `marrow.blood` (on `side: .Client` or `side: .Both`) and define a pure top-level `pub fn config_schema() -> content.CfgSchema` (no parameters, generics, `needs`, or `fails`). `marrow fuse --compile` discovers it statically (including under `--no-export-content`, without running mod code at build time) and wires it into the compiled `.bmod`. When a player clicks your mod's settings button in a mod list (`Ui.open_mod_config`), Marrow opens the built-in `kit_vanilla.config_screen` modal (`0xFF03`), pushes the mod list onto the screen stack, scopes saves strictly to `<mod_id>.<key>` (locking `CfgScope.Server` fields on remote servers and keeping server-pushed mods in their per-server `.bcfg`), flushes, and fires `on_config_reload`. Your mod needs no `kit_vanilla` dependency, no `.Hud`/`.Input`/`.Assets`/`.Save` capability, and no `.ScreenLifecycle` hook. (If `config.<mod_id>.title` is translated, it is used as the panel title; otherwise the mod's display `name` is used.)
+Set `has_config_screen: true` in `marrow.blood` (on `side: .Client`, `side: .Both`, or `side: .Server`) and define a pure top-level `pub fn config_schema() -> content.CfgSchema` (no parameters, generics, `needs`, or `fails`). `marrow fuse --compile` discovers it statically (including under `--no-export-content`, without running mod code at build time) and wires it into the compiled `.bmod`. When a player clicks your mod's settings button in a mod list (`Ui.open_mod_config`), Marrow opens the built-in `kit_vanilla.config_screen` modal (`0xFF03`), pushes the mod list onto the screen stack, scopes saves strictly to `<mod_id>.<key>` (locking `CfgScope.Server` fields on remote servers and keeping server-pushed mods in their per-server `.bcfg`), flushes, and fires `on_config_reload`. Your mod needs no `kit_vanilla` dependency, no `.Hud`/`.Input`/`.Assets`/`.Save` capability, and no `.ScreenLifecycle` hook. (If `config.<mod_id>.title` is translated, it is used as the panel title; otherwise the mod's display `name` is used.)
 
 ```blood title=fast_trading/lib.blood
 namespace fast_trading
@@ -277,7 +277,7 @@ pub fn on_config_reload() needs { marrow.Core } {
 }
 ```
 
-Existing mods that declare `has_config_screen: true` with `.Hud` and `.ScreenLifecycle` and open their own screen on `SCREEN_EVENT_OPEN_CONFIG` keep working unchanged (and `provides_config_for` still requires `.Hud` and `.ScreenLifecycle`). If a mod also exposes `config_schema()` and subscribes to `.ScreenLifecycle` for another event without opening a screen on `SCREEN_EVENT_OPEN_CONFIG`, the loader opens the generated screen.
+On `side: .Server` mods, only the pure `config_schema()` screen is allowed: it is offered locally (such as in singleplayer), hidden and refused while connected to a remote server, and the mod stays excluded from `required_pack_hash` so unmodded clients can still join a dedicated server. Existing `.Client` and `.Both` mods that declare `has_config_screen: true` with `.Hud` and `.ScreenLifecycle` and open their own screen on `SCREEN_EVENT_OPEN_CONFIG` keep working unchanged (custom screens and `provides_config_for` remain refused on `side: .Server`). If a mod also exposes `config_schema()` and subscribes to `.ScreenLifecycle` for another event without opening a screen on `SCREEN_EVENT_OPEN_CONFIG`, the loader opens the generated screen.
 
 ### Draw a custom settings screen manually
 

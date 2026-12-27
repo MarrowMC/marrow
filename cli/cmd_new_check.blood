@@ -1511,6 +1511,48 @@ priv fn check_collect_fuzz_sink_warnings(mod_dir: str, mut warnings: Vec<str>) n
     }
 }
 
+priv fn check_collect_side_both_warnings(mod_dir: str, mut warnings: Vec<str>) needs { std.sys.Fs } {
+    let mp: str = pjoin(mod_dir, "marrow.blood")
+    let .Some(src) = fs_read_text(mp) else {
+        return
+    }
+    let .Ok { value: m } = (try manifest.parse_manifest(src)) else {
+        return
+    }
+    if !(m.kind is manifest.PkgKind.Mod) || !(m.side is manifest.Side.Both) {
+        return
+    }
+    let has_client_hook: bool = (m.hooks_mask & manifest.HOOK_CLIENT_MASK & (~manifest.HOOK_SHARED_MASK)) != 0u64
+        || (m.ext_hooks_mask & manifest.EXT_HOOK_CLIENT_MASK) != 0u64
+        || m.audio_tick
+    if has_client_hook || m.keybinds.len() > 0u64 || m.client_config.len() > 0u64 || m.provides_config_for.len() > 0u64 {
+        return
+    }
+    if fs_is_dir(pjoin(mod_dir, "assets")) || fs_exists(pjoin(mod_dir, "content.mcnt")) {
+        return
+    }
+    // Skip a blank `marrow new --empty` scaffold (only shared/empty hooks, no caps/commands/data/config screen).
+    let has_activity: bool = (m.hooks_mask & (~manifest.HOOK_SHARED_MASK)) != 0u64
+        || m.ext_hooks_mask != 0u64
+        || m.caps_mask != 0u64
+        || m.commands.len() > 0u64
+        || m.stack_clicks.len() > 0u64
+        || m.item_uses.len() > 0u64
+        || m.has_config_screen
+        || fs_is_dir(pjoin(mod_dir, "data"))
+    if !has_activity {
+        return
+    }
+    let pkg_name: str = match fs_read_text(pjoin(mod_dir, "package.blood")) {
+        .Some(psrc) => parse_package_blood(psrc).name,
+        .None => m.id.replace("-", "_"),
+    }
+    if fuse_cex_scan_mod_dir(mod_dir, m.id, pkg_name).is_some() {
+        return
+    }
+    warnings.push("mod '${m.id}' declares side: .Both with no client-only hook, no content, and no assets/; players without this mod cannot join a dedicated server (consider side: .Server)")
+}
+
 priv fn check_collect_unwired_hook_warnings(mod_dir: str, mut warnings: Vec<str>) needs { std.sys.Fs } {
     let mp: str = pjoin(mod_dir, "marrow.blood")
     let .Some(src) = fs_read_text(mp) else {
@@ -1939,6 +1981,7 @@ priv fn cmd_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
             match check_mod_dir_manifest_hooks(pkg_dirs[mi]) {
                 .Ok { .. } => {
                     check_collect_unwired_hook_warnings(pkg_dirs[mi], mut warnings)
+                    check_collect_side_both_warnings(pkg_dirs[mi], mut warnings)
                     check_collect_fuzz_sink_warnings(pkg_dirs[mi], mut warnings)
                     fuse_validate_mod_dir_data(pkg_dirs[mi], wire.MC_26_4_1, mut data_errors, mut warnings)
                     check_mod_dir_content_mcnt(pkg_dirs[mi], mut data_errors)

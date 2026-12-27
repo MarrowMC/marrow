@@ -813,12 +813,17 @@ pub fn rt_build_live_catalog_records(b: HostBridge) -> Vec<manifest.CatalogRecor
     let out: Vec<manifest.CatalogRecord> = Vec.with_capacity<manifest.CatalogRecord>(
         b.screen_meta.mcat.records.len() + b.mods.len()
     )
+    let is_remote: bool = rt_mod_cfg_ui_is_remote(b)
     let i: u64 = 0u64
     while i < b.screen_meta.mcat.records.len() {
         let rec: manifest.CatalogRecord = manifest.clone_catalog_record(b.screen_meta.mcat.records[i])
         // Reset delegated provider before re-resolving against live enabled/quarantined state.
         if rec.config_provider_id.len() > 0u64 {
             rec.config_provider_id = ""
+            rec.flags = rec.flags & (~manifest.CATALOG_FLAG_HAS_CONFIG)
+        }
+        // Server-only mods expose their auto config_schema() screen only locally, never on a remote server (#1677).
+        if is_remote && (rec.side is manifest.Side.Server) {
             rec.flags = rec.flags & (~manifest.CATALOG_FLAG_HAS_CONFIG)
         }
         let mi: i64 = rt_find_mod_meta_by_id(b.mods.view_of(), rec.id)
@@ -1768,11 +1773,13 @@ priv fn rt_resolve_open_mod_config(mut b: HostBridge, caller_slot: u32, mod_id: 
     // Check whether target mod exists in MCAT or live mods.
     let target_known: bool = false
     let target_own_cfg: bool = false
+    let target_server_only: bool = false
     let ri: u64 = 0u64
     while ri < b.screen_meta.mcat.records.len() {
         let rec: view manifest.CatalogRecord = b.screen_meta.mcat.records[ri]
         if rec.id == mod_id {
             target_known = true
+            target_server_only = rec.side is manifest.Side.Server
             target_own_cfg = (rec.flags & manifest.CATALOG_FLAG_HAS_CONFIG) != 0u32
                 && rec.config_provider_id.len() == 0u64
             break
@@ -1788,6 +1795,9 @@ priv fn rt_resolve_open_mod_config(mut b: HostBridge, caller_slot: u32, mod_id: 
     }
     // 1. Target's own config screen takes priority.
     if target_own_cfg {
+        if target_server_only && rt_mod_cfg_ui_is_remote(b) {
+            return marrow.CONFIG_OPEN_NO_CONFIG_SCREEN
+        }
         if t_mi < 0i64 {
             return marrow.CONFIG_OPEN_NO_CONFIG_SCREEN
         }
@@ -1795,7 +1805,7 @@ priv fn rt_resolve_open_mod_config(mut b: HostBridge, caller_slot: u32, mod_id: 
         if !mm.enabled || mm.quarantined {
             return marrow.CONFIG_OPEN_DISABLED_OR_QUARANTINED
         }
-        let has_hook: bool = (mm.hooks_mask & wire.HOOK_SCREEN_LIFECYCLE) != 0u64
+        let has_hook: bool = !target_server_only && (mm.hooks_mask & wire.HOOK_SCREEN_LIFECYCLE) != 0u64
         if !has_hook && !mm.has_config_schema {
             return marrow.CONFIG_OPEN_NO_CONFIG_SCREEN
         }

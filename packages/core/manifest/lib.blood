@@ -142,7 +142,7 @@ pub struct ModManifest {
     pub contributors: Vec<CreditSpec> = []
     /// Whether this package opts into host-mediated update-info lookups (defaults to `true`).
     pub update_checker: bool = true
-    /// `true` when this mod exposes a config screen, either via a pure `pub fn config_schema() -> content.CfgSchema` opened by the loader or via `HOOK_SCREEN_LIFECYCLE` (`SCREEN_EVENT_OPEN_CONFIG`).
+    /// `true` when this mod exposes a config screen, either via a pure `pub fn config_schema() -> content.CfgSchema` opened by the loader (allowed on `.Client`, `.Both`, and `.Server`; hidden on remote servers for `.Server`) or via `HOOK_SCREEN_LIFECYCLE` (`SCREEN_EVENT_OPEN_CONFIG`, `.Client` and `.Both` only).
     pub has_config_screen: bool = false
     /// Other mod IDs whose config screens this mod provides on `SCREEN_EVENT_OPEN_CONFIG`.
     pub provides_config_for: Vec<str> = []

@@ -524,6 +524,7 @@ describe("parseMarrowManifest", () => {
       'Mod { id: "ok" version: "0.1.0" side: .Server has_config_screen: false provides_config_for: [] client_config: [] }',
       'Mod { id: "ok" version: "0.1.0" side: .Client has_config_screen: true }',
       'Mod { id: "ok" version: "0.1.0" side: .Both has_config_screen: true }',
+      'Mod { id: "ok" version: "0.1.0" side: .Server has_config_screen: true }',
       'Mod { id: "ok" version: "0.1.0" side: .Client caps: [.Hud] hooks: [.ScreenLifecycle] provides_config_for: ["other"] }',
       'Mod { id: "ok" version: "0.1.0" side: .Client commands: [Command { name: "ping" }] }',
       'Mod { id: "ok" version: "0.1.0" side: .Server commands: [Command { name: "ping", perm_level: 4u64, children: [Arg { name: "who", kind: .Selector }, Arg { name: "text", kind: .Quoted }] }] }',
@@ -567,6 +568,9 @@ describe("parseMarrowManifest", () => {
       'Mod { id: "ok" version: "0.1.0" contributors: [Credit { name: "A", extra: "x" }] }',
       // has_config_screen, provides_config_for, namespaces
       'Mod { id: "ok" version: "0.1.0" side: .Server caps: [.Hud] hooks: [.ScreenLifecycle] has_config_screen: true }',
+      'Mod { id: "ok" version: "0.1.0" side: .Server caps: [.Hud] has_config_screen: true }',
+      'Mod { id: "ok" version: "0.1.0" side: .Server hooks: [.ScreenLifecycle] has_config_screen: true }',
+      'Mod { id: "ok" version: "0.1.0" side: .Server provides_config_for: ["other"] }',
       'Mod { id: "ok" version: "0.1.0" side: .Client provides_config_for: ["other"] }',
       'Mod { id: "ok" version: "0.1.0" side: .Client caps: [.Hud] provides_config_for: ["other"] }',
       'Mod { id: "ok" version: "0.1.0" side: .Client hooks: [.ScreenLifecycle] provides_config_for: ["other"] }',

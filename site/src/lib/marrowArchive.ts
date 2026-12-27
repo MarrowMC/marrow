@@ -2111,16 +2111,24 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
         terrainPreviewLine
       );
     }
-    if (hasConfigScreen || providesConfigFor.length > 0) {
+    if (providesConfigFor.length > 0) {
       if (side === "server") {
         throw new ParseError(
-          `has_config_screen / provides_config_for cannot be declared on side: .Server at line ${configScreenLine}`,
+          `provides_config_for cannot be declared on side: .Server at line ${configScreenLine}`,
           configScreenLine
         );
       }
-      if (providesConfigFor.length > 0 && (!caps.includes("Hud") || !hooks.includes("ScreenLifecycle"))) {
+      if (!caps.includes("Hud") || !hooks.includes("ScreenLifecycle")) {
         throw new ParseError(
           `provides_config_for requires .Hud in caps and .ScreenLifecycle in hooks at line ${configScreenLine}`,
+          configScreenLine
+        );
+      }
+    }
+    if (hasConfigScreen && side === "server") {
+      if (caps.includes("Hud") || hooks.includes("ScreenLifecycle")) {
+        throw new ParseError(
+          `has_config_screen on side: .Server only supports a pure config_schema() (remove .Hud and .ScreenLifecycle) at line ${configScreenLine}`,
           configScreenLine
         );
       }

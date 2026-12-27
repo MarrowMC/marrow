@@ -592,3 +592,80 @@ test "mod_config_ui_open_draw_save_reload_escape_trap_and_custom_screen" {
         }
     }
 }
+
+test "mod_config_ui_server_only_local_vs_remote" {
+    provide { std.sys.Host, sys.SysC } {
+        let base: str = path_join(std.sys.temp_dir(), "marrow-mcut-1677-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        let local_cfg: str = path_join(base, "config")
+        let _ = try { std.sys.Fs.make_dir_all(local_cfg)? } catch { std.sys.IoError { .. } => () }
+        defer {
+            let _ = try { std.sys.Fs.remove_tree(base)? } catch { std.sys.IoError { .. } => () }
+        }
+        let b: HostBridge = HostBridge.new()
+        b.game_dir = base.clone()
+        let srv_slot: u32 = BUILTIN_MOD_COUNT
+        b.mods.push(ModMeta {
+            slot: srv_slot,
+            id: "clumps",
+            caps_mask: 0u64,
+            hooks_mask: wire.HOOK_CONFIG_RELOAD,
+            traps: 0u32,
+            enabled: true,
+            quarantined: false,
+            last_us: 0u32,
+            has_manifest_caps: true,
+            version: "0.1.0",
+            trap_reason: "",
+            has_config_schema: true,
+        })
+        let r_srv: manifest.CatalogRecord = manifest.catalog_record_minimal("clumps", "Clumps", "0.1.0")
+        r_srv.side = manifest.Side.Server
+        r_srv.flags = r_srv.flags | manifest.CATALOG_FLAG_HAS_CONFIG
+        b.screen_meta.mcat.records.push(move r_srv)
+
+        let r_cli: manifest.CatalogRecord = manifest.catalog_record_minimal("hud_mod", "Hud Mod", "0.1.0")
+        r_cli.side = manifest.Side.Client
+        r_cli.flags = r_cli.flags | manifest.CATALOG_FLAG_HAS_CONFIG
+        b.screen_meta.mcat.records.push(move r_cli)
+
+        assert rt_mod_cfg_ui_is_server_only_mod(b, "clumps")
+        assert !rt_mod_cfg_ui_is_server_only_mod(b, "hud_mod")
+
+        // 1. Local / singleplayer: CATALOG_FLAG_HAS_CONFIG is exposed and open_mod_config succeeds.
+        let local_recs: Vec<manifest.CatalogRecord> = rt_build_live_catalog_records(b)
+        assert (local_recs[0u64].flags & manifest.CATALOG_FLAG_HAS_CONFIG) != 0u32
+        assert (local_recs[1u64].flags & manifest.CATALOG_FLAG_HAS_CONFIG) != 0u32
+        assert rt_resolve_open_mod_config(mut b, srv_slot, "clumps") == marrow.CONFIG_OPEN_OK
+        assert b.screen_meta.pending_open_config is .Some(_)
+        b.screen_meta.pending_open_config = .None
+
+        // 2. Remote session (remote_session = true): hidden in catalog and refused on open_mod_config.
+        b.mod_cfg.remote_session = true
+        let rem_recs: Vec<manifest.CatalogRecord> = rt_build_live_catalog_records(b)
+        assert (rem_recs[0u64].flags & manifest.CATALOG_FLAG_HAS_CONFIG) == 0u32
+        assert (rem_recs[1u64].flags & manifest.CATALOG_FLAG_HAS_CONFIG) != 0u32
+        assert rt_resolve_open_mod_config(mut b, srv_slot, "clumps") == marrow.CONFIG_OPEN_NO_CONFIG_SCREEN
+        assert b.screen_meta.pending_open_config is .None
+
+        // 3. Remote server_address set (even without remote_session flag): also hidden and refused.
+        b.mod_cfg.remote_session = false
+        b.hud.server_address = std.bytes.of_str("play.example.com")
+        let addr_recs: Vec<manifest.CatalogRecord> = rt_build_live_catalog_records(b)
+        assert (addr_recs[0u64].flags & manifest.CATALOG_FLAG_HAS_CONFIG) == 0u32
+        assert rt_resolve_open_mod_config(mut b, srv_slot, "clumps") == marrow.CONFIG_OPEN_NO_CONFIG_SCREEN
+
+        // 4. Returning to singleplayer restores CATALOG_FLAG_HAS_CONFIG; CfgScope.Server field commits locally.
+        b.hud.server_address = Vec.new<u8>()
+        let back_recs: Vec<manifest.CatalogRecord> = rt_build_live_catalog_records(b)
+        assert (back_recs[0u64].flags & manifest.CATALOG_FLAG_HAS_CONFIG) != 0u32
+        let schema: content.CfgSchema = content.CfgSchema.new()
+        schema.add(content.CfgField.int("merge_radius", 1i64, 16i64, 4i64).server())
+        let store: content.CfgStore = content.CfgStore.from_schema(schema)
+        assert content.CfgStore.set_str(mut store, schema, "merge_radius", "8")
+        assert rt_mod_cfg_ui_commit(mut b, "clumps", schema, store, 1u64) == 1u32
+        assert b.config.lookup("clumps.merge_radius") is .Some(v) && v == "8"
+        let bcfg_path: str = path_join(local_cfg, "clumps.bcfg")
+        let bcfg_ok: bool = try { std.sys.Fs.exists(bcfg_path)? } catch { std.sys.IoError { .. } => false }
+        assert bcfg_ok
+    }
+}
