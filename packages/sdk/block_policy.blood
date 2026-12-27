@@ -340,6 +340,10 @@ pub struct SimBlockPolicyState {
     pub mob_grief_watches: Vec<SimMobGriefWatch>
     /// Active per-slot `WorldWrite.set_structure_spacing` entries.
     pub structure_spacing_rules: Vec<SimStructureSpacingRule>
+    /// Active per-slot `WorldWrite.set_structure_enabled` entries.
+    pub structure_enabled_rules: Vec<SimStructureEnabledRule>
+    /// Active per-slot `WorldWrite.set_structure_salt` entries.
+    pub structure_salt_rules: Vec<SimStructureSaltRule>
     /// Active per-slot `WorldWrite.set_game_rule_default` entries.
     pub game_rule_defaults: Vec<SimGameRuleDefault>
 }
@@ -655,6 +659,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         random_tick_watches: Vec.new<SimRandomTickWatch>(),
         mob_grief_watches: Vec.new<SimMobGriefWatch>(),
         structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
+        structure_enabled_rules: Vec.new<SimStructureEnabledRule>(),
+        structure_salt_rules: Vec.new<SimStructureSaltRule>(),
         game_rule_defaults: Vec.new<SimGameRuleDefault>(),
     }
 }
@@ -1181,6 +1187,29 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.structure_spacing_rules.len() {
         if st.structure_spacing_rules[i].owner_slot == slot {
             let _rm = st.structure_spacing_rules.swap_remove(i) ?? SimStructureSpacingRule { owner_slot: 0u32, set_hash: 0u64, factor: 1.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    let en_removed: bool = false
+    i = 0u64
+    while i < st.structure_enabled_rules.len() {
+        if st.structure_enabled_rules[i].owner_slot == slot {
+            let _rm = st.structure_enabled_rules.swap_remove(i) ?? SimStructureEnabledRule { owner_slot: 0u32, set_hash: 0u64, enabled: true }
+            removed += 1u32
+            en_removed = true
+        } else {
+            i += 1u64
+        }
+    }
+    if en_removed && !sim_has_wildcard_structure_disable(st) {
+        sim_prune_structure_enabled_exemptions(mut st)
+    }
+    i = 0u64
+    while i < st.structure_salt_rules.len() {
+        if st.structure_salt_rules[i].owner_slot == slot {
+            let _rm = st.structure_salt_rules.swap_remove(i) ?? SimStructureSaltRule { owner_slot: 0u32, set_hash: 0u64, salt: 0i32 }
             removed += 1u32
         } else {
             i += 1u64
@@ -4676,5 +4705,238 @@ pub fn sim_boat_friction_locked(st: SimBlockPolicyState, block_hash: u64) -> Opt
 pub fn sim_boat_friction(s: std.sync.Shared<std.sync.Mutex<SimState>>, block_hash: u64) -> Option<f32> {
     std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
         sim_boat_friction_locked(st.block_policy, block_hash)
+    })
+}
+
+/// SDK vtable request byte size for `WorldWrite.set_structure_enabled` (`set_hash: u64, enabled: u8`).
+pub const STRUCTURE_ENABLED_REQ_WIRE_BYTES: u64 = 9u64
+/// SDK vtable request byte size for `WorldWrite.set_structure_salt` (`set_hash: u64, salt: i32`).
+pub const STRUCTURE_SALT_REQ_WIRE_BYTES: u64 = 12u64
+
+/// Recorded per-slot `WorldWrite.set_structure_enabled` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimStructureEnabledRule {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Structure set `xxh64("ns:path", 0)`, or `0` for all structure sets.
+    pub set_hash: u64
+    /// `false` disables the set; `true` exempts a specific set from an active `0 -> false` wildcard.
+    pub enabled: bool
+}
+
+/// Recorded per-slot `WorldWrite.set_structure_salt` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimStructureSaltRule {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Specific structure set `xxh64("ns:path", 0)` (non-zero).
+    pub set_hash: u64
+    /// Non-negative placement salt (`0..=i32.MAX`).
+    pub salt: i32
+}
+
+/// Encodes a 9-byte little-endian `WorldWrite.set_structure_enabled` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_structure_enabled_req(mut out: [u8], set_hash: u64, enabled: bool) -> bool {
+    if out.len() < STRUCTURE_ENABLED_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, set_hash)
+    out[8u64] = if enabled { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 9-byte `WorldWrite.set_structure_enabled` request (`enabled` in `0..=1`).
+@budget(max_heap_allocs: 0)
+pub fn decode_structure_enabled_req(raw: [u8]) -> Option<(u64, bool)> {
+    if raw.len() != STRUCTURE_ENABLED_REQ_WIRE_BYTES || raw[8u64] > 1u8 {
+        return .None
+    }
+    .Some((wire.get_u64_le(raw, 0u64), raw[8u64] == 1u8))
+}
+
+/// Encodes a 12-byte little-endian `WorldWrite.set_structure_salt` request into `out` (`set_hash != 0`).
+@budget(max_heap_allocs: 0)
+pub fn encode_structure_salt_req(mut out: [u8], set_hash: u64, salt: i32) -> bool {
+    if out.len() < STRUCTURE_SALT_REQ_WIRE_BYTES || set_hash == 0u64 {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, set_hash)
+    wire.put_i32_le(mut out, 8u64, salt)
+    true
+}
+
+/// Decodes and validates an exact 12-byte `WorldWrite.set_structure_salt` request (`set_hash != 0`).
+@budget(max_heap_allocs: 0)
+pub fn decode_structure_salt_req(raw: [u8]) -> Option<(u64, i32)> {
+    if raw.len() != STRUCTURE_SALT_REQ_WIRE_BYTES {
+        return .None
+    }
+    let set_hash: u64 = wire.get_u64_le(raw, 0u64)
+    if set_hash == 0u64 {
+        return .None
+    }
+    .Some((set_hash, wire.get_i32_le(raw, 8u64)))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_has_wildcard_structure_disable(st: SimBlockPolicyState) -> bool {
+    let i: u64 = 0u64
+    while i < st.structure_enabled_rules.len() {
+        if st.structure_enabled_rules[i].set_hash == 0u64 && !st.structure_enabled_rules[i].enabled {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn sim_prune_structure_enabled_exemptions(mut st: SimBlockPolicyState) {
+    let i: u64 = 0u64
+    while i < st.structure_enabled_rules.len() {
+        if st.structure_enabled_rules[i].enabled {
+            let _rm = st.structure_enabled_rules.swap_remove(i) ?? SimStructureEnabledRule { owner_slot: 0u32, set_hash: 0u64, enabled: true }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Applies `WorldWrite.set_structure_enabled` for `owner_slot` against `SimBlockPolicyState`.
+pub fn sim_set_structure_enabled_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    set_hash: u64,
+    enabled: bool,
+) -> bool {
+    let remove_only: bool = enabled && (set_hash == 0u64 || !sim_has_wildcard_structure_disable(st))
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.structure_enabled_rules.len() {
+        let cur: SimStructureEnabledRule = st.structure_enabled_rules[i]
+        if cur.owner_slot == owner_slot {
+            if cur.set_hash == set_hash {
+                if remove_only {
+                    let _rm = st.structure_enabled_rules.swap_remove(i) ?? SimStructureEnabledRule { owner_slot: 0u32, set_hash: 0u64, enabled: true }
+                    if set_hash == 0u64 && !sim_has_wildcard_structure_disable(st) {
+                        sim_prune_structure_enabled_exemptions(mut st)
+                    }
+                } else {
+                    st.structure_enabled_rules[i] = SimStructureEnabledRule { owner_slot, set_hash, enabled }
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if remove_only {
+        return true
+    }
+    if slot_count >= STRUCTURE_SPACING_MAX_PER_SLOT || st.structure_enabled_rules.len() >= STRUCTURE_SPACING_MAX_TOTAL {
+        return false
+    }
+    st.structure_enabled_rules.push(SimStructureEnabledRule { owner_slot, set_hash, enabled })
+    true
+}
+
+/// Returns `true` when `set_hash` is enabled under `SimBlockPolicyState` (default `true`).
+/// Specific `set_hash` wins over `0`; ties pick the highest `owner_slot`.
+@budget(max_heap_allocs: 0)
+pub fn sim_eval_structure_enabled_locked(st: SimBlockPolicyState, set_hash: u64) -> bool {
+    let best_spec: Option<SimStructureEnabledRule> = .None
+    let def_disabled: bool = false
+    let i: u64 = 0u64
+    while i < st.structure_enabled_rules.len() {
+        let r: SimStructureEnabledRule = st.structure_enabled_rules[i]
+        if r.set_hash == 0u64 {
+            if !r.enabled { def_disabled = true }
+        } else if set_hash != 0u64 && r.set_hash == set_hash {
+            best_spec = match best_spec {
+                .Some(cur) => if r.owner_slot > cur.owner_slot { .Some(r) } else { .Some(cur) },
+                .None => .Some(r),
+            }
+        }
+        i += 1u64
+    }
+    match best_spec {
+        .Some(r) => r.enabled,
+        .None => !def_disabled,
+    }
+}
+
+/// Applies `WorldWrite.set_structure_salt` for `owner_slot` against `SimBlockPolicyState`.
+/// `salt < 0` removes `(owner_slot, set_hash)` and returns `true`; `set_hash == 0` is rejected.
+pub fn sim_set_structure_salt_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    set_hash: u64,
+    salt: i32,
+) -> bool {
+    if set_hash == 0u64 {
+        return false
+    }
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.structure_salt_rules.len() {
+        let cur: SimStructureSaltRule = st.structure_salt_rules[i]
+        if cur.owner_slot == owner_slot {
+            if cur.set_hash == set_hash {
+                if salt < 0i32 {
+                    let _rm = st.structure_salt_rules.swap_remove(i) ?? SimStructureSaltRule { owner_slot: 0u32, set_hash: 0u64, salt: 0i32 }
+                } else {
+                    st.structure_salt_rules[i] = SimStructureSaltRule { owner_slot, set_hash, salt }
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if salt < 0i32 {
+        return true
+    }
+    if slot_count >= STRUCTURE_SPACING_MAX_PER_SLOT || st.structure_salt_rules.len() >= STRUCTURE_SPACING_MAX_TOTAL {
+        return false
+    }
+    st.structure_salt_rules.push(SimStructureSaltRule { owner_slot, set_hash, salt })
+    true
+}
+
+/// Evaluates the winning non-negative salt override for `set_hash` (highest `owner_slot` wins), or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn sim_eval_structure_salt_locked(st: SimBlockPolicyState, set_hash: u64) -> Option<i32> {
+    if set_hash == 0u64 {
+        return .None
+    }
+    let best: Option<SimStructureSaltRule> = .None
+    let i: u64 = 0u64
+    while i < st.structure_salt_rules.len() {
+        let r: SimStructureSaltRule = st.structure_salt_rules[i]
+        if r.set_hash == set_hash {
+            best = match best {
+                .Some(cur) => if r.owner_slot > cur.owner_slot { .Some(r) } else { .Some(cur) },
+                .None => .Some(r),
+            }
+        }
+        i += 1u64
+    }
+    match best {
+        .Some(r) => .Some(r.salt),
+        .None => .None,
+    }
+}
+
+/// Returns `true` when `set_hash` is enabled in `SimHost` (default `true`).
+pub fn sim_eval_structure_enabled(s: std.sync.Shared<std.sync.Mutex<SimState>>, set_hash: u64) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_eval_structure_enabled_locked(st.block_policy, set_hash)
+    })
+}
+
+/// Evaluates the winning `SimHost` structure-set salt override for `set_hash`, or `.None`.
+pub fn sim_eval_structure_salt(s: std.sync.Shared<std.sync.Mutex<SimState>>, set_hash: u64) -> Option<i32> {
+    std.sync.Shared.with_mutex<SimState, Option<i32>>(s, |mut st: SimState| -> Option<i32> {
+        sim_eval_structure_salt_locked(st.block_policy, set_hash)
     })
 }

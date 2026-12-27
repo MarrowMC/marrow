@@ -38,6 +38,18 @@ public final class WorldGenCodec {
     public static final int SYNC_OP_WORLD_SPAWN = 710;
     /** Set or remove one mod slot's {@code WorldWrite.set_structure_spacing} rule (mutating, server-only / {@code on_init}-safe). */
     public static final int SYNC_OP_SET_STRUCTURE_SPACING = 711;
+    /** Set or clear one mod slot's {@code WorldWrite.set_structure_enabled} rule (mutating, server-only / {@code on_init}-safe). */
+    public static final int SYNC_OP_SET_STRUCTURE_ENABLED = 712;
+    /** Set or remove one mod slot's {@code WorldWrite.set_structure_salt} rule (mutating, server-only / {@code on_init}-safe). */
+    public static final int SYNC_OP_SET_STRUCTURE_SALT = 713;
+    /** SDK vtable request byte size for {@code OP_WW_SET_STRUCTURE_ENABLED} ({@code set_hash:u64, enabled:u8}). */
+    public static final int STRUCTURE_ENABLED_SDK_REQ_BYTES = 9;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_STRUCTURE_ENABLED} ({@code slot:u32, set_hash:u64, enabled:u8}). */
+    public static final int STRUCTURE_ENABLED_HC_REQ_BYTES = 13;
+    /** SDK vtable request byte size for {@code OP_WW_SET_STRUCTURE_SALT} ({@code set_hash:u64, salt:i32}). */
+    public static final int STRUCTURE_SALT_SDK_REQ_BYTES = 12;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_STRUCTURE_SALT} ({@code slot:u32, set_hash:u64, salt:i32}). */
+    public static final int STRUCTURE_SALT_HC_REQ_BYTES = 16;
 
     /** SDK vtable request byte size for {@code OP_WW_SET_STRUCTURE_SPACING} ({@code set_hash:u64, factor:f32}). */
     public static final int STRUCTURE_SPACING_SDK_REQ_BYTES = 12;

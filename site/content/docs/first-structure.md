@@ -299,5 +299,7 @@ Call `WorldWrite.set_structure_spacing(set_hash, factor)` from `on_init` or `on_
 
 - `minecraft:random_spread` scales `spacing` and `separation` with `1 <= spacing <= 4096` and `0 <= separation < spacing` (for example, `minecraft:villages` at `2.0f32` goes from `34` / `8` to `68` / `16`).
 - `minecraft:concentric_rings` scales `distance` within `0..=1023` and leaves `spread` and `count` unchanged.
-- `minecraft:dimension_origin` and other placement types stay untouched.
+- `minecraft:dimension_origin` and other placement types stay untouched by spacing and salt.
+- `WorldWrite.set_structure_enabled(set_hash, false)` turns a structure set off by replacing `structures` with `[]` (so `/locate` immediately reports none while keeping `exclusion_zone` references bound). Pass `0u64` to disable all sets, then `set_structure_enabled(set_hash, true)` to exempt specific sets; without an active `0u64` disable rule, `true` removes your slot's rule.
+- `WorldWrite.set_structure_salt(set_hash, salt)` overrides `placement.salt` (`0..=i32.MAX`) for one specific set (`0u64` is rejected) on `random_spread` and `concentric_rings`. Pass any negative `salt` to remove your slot's override.
 - Because `worldgen/structure_set` belongs to `WORLD_REGISTRIES`, changes apply when creating or opening a world (not on `/reload`). Rules persist across singleplayer world loads and clear automatically on slot disable, quarantine, unload, pack swap, or shutdown.

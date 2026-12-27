@@ -170,6 +170,7 @@ public final class Mc264PillarNPr1Test {
         testSoundWatchSetAndCodec();
         testRecipeFilterCodecAndSlotOwnership();
         testStructureSpacingCodecAndTransform();
+        testStructureEnabledAndSalt();
         testGameRulesCodecAndDefaultsOwnership();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
@@ -348,6 +349,75 @@ public final class Mc264PillarNPr1Test {
             check(!Mc264GameRules.setDefault(2, 1L, "true"), "i1492: 512 total cap");
         } finally {
             Mc264GameRules.reset();
+        }
+    }
+
+    private static void testStructureEnabledAndSalt() {
+        Mc264StructureSpacing.reset();
+        try {
+            long villages = ComponentInternBridge.xxh64("minecraft:villages");
+            long strongholds = ComponentInternBridge.xxh64("minecraft:strongholds");
+            byte[] out = new byte[1];
+
+            byte[] enReq = new byte[com.marrow.hostcore.WorldGenCodec.STRUCTURE_ENABLED_HC_REQ_BYTES];
+            HostCallCodec.putLe32(enReq, 0, 0);
+            HostCallCodec.putLe64(enReq, 4, 0L);
+            enReq[12] = 0;
+            checkEq(1, Mc264StagedChunkGen.handleSyncCall(
+                null, null, com.marrow.hostcore.WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED, enReq, 13, out, 1),
+                "i1655: hc disable all rc=1");
+            checkEq((byte) 1, out[0], "i1655: hc disable all ok=1");
+            check(Mc264StructureSpacing.hasAny(), "i1655: hasAny true");
+            check(Mc264StructureSpacing.isDisabled(villages), "i1655: villages disabled by wildcard");
+            check(Mc264StructureSpacing.isDisabled(strongholds), "i1655: strongholds disabled by wildcard");
+
+            enReq[12] = 2;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureEnabled(null, enReq, 13, out, 1),
+                "i1655: enabled=2 rejected");
+
+            check(Mc264StructureSpacing.setEnabled(0, villages, true), "i1655: exempt villages");
+            check(!Mc264StructureSpacing.isDisabled(villages), "i1655: villages exempted");
+            check(Mc264StructureSpacing.isDisabled(strongholds), "i1655: strongholds still disabled");
+
+            JsonObject sJson = JsonParser.parseString(
+                "{\"structures\":[{\"structure\":\"minecraft:stronghold\",\"weight\":1}],\"placement\":{\"type\":\"minecraft:concentric_rings\",\"salt\":0,\"distance\":32,\"spread\":3,\"count\":128,\"preferred_biomes\":\"#minecraft:stronghold_biased_to\"}}"
+            ).getAsJsonObject();
+            JsonObject sDis = Mc264StructureSpacing.transformJsonForId("minecraft:strongholds", sJson).getAsJsonObject();
+            checkEq(0, sDis.getAsJsonArray("structures").size(), "i1655: disabled structures is []");
+            checkEq(1, sJson.getAsJsonArray("structures").size(), "i1655: original unmutated");
+
+            check(Mc264StructureSpacing.setEnabled(0, 0L, true), "i1655: clear wildcard");
+            checkEq(0, Mc264StructureSpacing.totalEnabledRuleCount(), "i1655: exemptions pruned");
+            check(!Mc264StructureSpacing.hasAny(), "i1655: idle fast path restored");
+
+            byte[] saReq = new byte[com.marrow.hostcore.WorldGenCodec.STRUCTURE_SALT_HC_REQ_BYTES];
+            HostCallCodec.putLe32(saReq, 0, 1);
+            HostCallCodec.putLe64(saReq, 4, 0L);
+            HostCallCodec.putLe32(saReq, 12, 42);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, Mc264StructureSpacing.hcSetStructureSalt(null, saReq, 16, out, 1),
+                "i1655: salt set_hash=0 rejected");
+            HostCallCodec.putLe64(saReq, 4, villages);
+            HostCallCodec.putLe32(saReq, 12, Integer.MAX_VALUE);
+            checkEq(1, Mc264StagedChunkGen.handleSyncCall(
+                null, null, com.marrow.hostcore.WorldGenCodec.SYNC_OP_SET_STRUCTURE_SALT, saReq, 16, out, 1),
+                "i1655: hc set salt rc=1");
+            checkEq(Integer.MAX_VALUE, Mc264StructureSpacing.resolveSalt(villages), "i1655: salt MAX_VALUE");
+            check(Mc264StructureSpacing.setRule(1, villages, 2.0f), "i1655: combine spacing");
+            JsonObject vJson = JsonParser.parseString(
+                "{\"structures\":[],\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":10387312,\"spacing\":34,\"separation\":8}}"
+            ).getAsJsonObject();
+            JsonObject vOut = Mc264StructureSpacing.transformJsonForId("minecraft:villages", vJson).getAsJsonObject();
+            checkEq(68, vOut.getAsJsonObject("placement").get("spacing").getAsInt(), "i1655: combined spacing 68");
+            checkEq(Integer.MAX_VALUE, vOut.getAsJsonObject("placement").get("salt").getAsInt(), "i1655: combined salt");
+
+            check(Mc264StructureSpacing.setSalt(2, villages, 99), "i1655: slot 2 salt");
+            checkEq(99, Mc264StructureSpacing.resolveSalt(villages), "i1655: slot 2 wins");
+            check(Mc264StructureSpacing.setSalt(2, villages, -1), "i1655: negative removes salt");
+            checkEq(Integer.MAX_VALUE, Mc264StructureSpacing.resolveSalt(villages), "i1655: slot 1 restored");
+            Mc264StructureSpacing.clearSlot(1);
+            check(!Mc264StructureSpacing.hasAny(), "i1655: clearSlot clears all");
+        } finally {
+            Mc264StructureSpacing.reset();
         }
     }
 
@@ -3480,6 +3550,28 @@ public final class Mc264PillarNPr1Test {
                     either.left().orElseThrow().placement();
                 checkEq(68, p2.spacing(), "i1417-boot: loadRegistryResource spacing 68");
                 checkEq(16, p2.separation(), "i1417-boot: loadRegistryResource separation 16");
+
+                // #1655: real StructureSet.DIRECT_CODEC decode for salt override and disabled (structures: []).
+                long vHash = ComponentInternBridge.xxh64("minecraft:villages");
+                check(Mc264StructureSpacing.setSalt(0, vHash, 424242), "i1655-boot: set salt");
+                var salted = MarrowRecipeConditions.parseRegistryElement(
+                    net.minecraft.world.level.levelgen.structure.StructureSet.DIRECT_CODEC, ops, vJson, key);
+                check(salted.isSuccess(), "i1655-boot: DIRECT_CODEC accepts salted placement");
+                var pSalted = (net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement)
+                    salted.getOrThrow().placement();
+                check(!pSalted.getPotentialStructureChunk(12345L, 0, 0).equals(p2.getPotentialStructureChunk(12345L, 0, 0))
+                    || !pSalted.getPotentialStructureChunk(12345L, 100, 100).equals(p2.getPotentialStructureChunk(12345L, 100, 100)),
+                    "i1655-boot: salt changes potential structure chunk");
+                check(Mc264StructureSpacing.setSalt(0, vHash, -1), "i1655-boot: clear salt");
+                check(Mc264StructureSpacing.setEnabled(0, vHash, false), "i1655-boot: disable villages");
+                JsonObject vNonEmpty = JsonParser.parseString(
+                    "{\"structures\":[{\"structure\":\"minecraft:village_plains\",\"weight\":1}],\"placement\":{\"type\":\"minecraft:random_spread\",\"salt\":10387312,\"spacing\":34,\"separation\":8}}"
+                ).getAsJsonObject();
+                var disRes = MarrowRecipeConditions.parseRegistryElement(
+                    net.minecraft.world.level.levelgen.structure.StructureSet.DIRECT_CODEC, ops, vNonEmpty, key);
+                check(disRes.isSuccess() && disRes.getOrThrow().structures().isEmpty(),
+                    "i1655-boot: DIRECT_CODEC decodes disabled set with empty structures list");
+                check(Mc264StructureSpacing.setEnabled(0, vHash, true), "i1655-boot: re-enable villages");
 
                 // Decode-failure fallback: if a decoder rejects the scaled value, original is kept and warned once.
                 com.mojang.serialization.Decoder<Integer> reject68 = new com.mojang.serialization.Decoder<>() {

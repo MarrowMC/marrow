@@ -18797,6 +18797,13 @@ public final class HostCoreRuntimeTest {
         checkEq(256, ServerPolicyCodec.MAP_SCAN_MAX_ENTRIES, "i1401: max entries == 256");
         checkEq(711, WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING, "i1417: SYNC_OP_SET_STRUCTURE_SPACING == 711");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_SET_STRUCTURE_SPACING), "i1417: 711 in range");
+        check(VersionPolicy.checkClotCompat("prev-921.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x919F37080AE2AB33L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1655: prior 921-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 274, "i1655: at least 274 compatible ABI v4 hashes");
+        checkEq(712, WorldGenCodec.SYNC_OP_SET_STRUCTURE_ENABLED, "i1655: 712");
+        checkEq(713, WorldGenCodec.SYNC_OP_SET_STRUCTURE_SALT, "i1655: 713");
+        check(WorldGenCodec.isWorldGenSyncOp(712) && WorldGenCodec.isWorldGenSyncOp(713), "i1655: 712/713 in range");
         checkEq(12, WorldGenCodec.STRUCTURE_SPACING_SDK_REQ_BYTES, "i1417: sdk req 12");
         checkEq(16, WorldGenCodec.STRUCTURE_SPACING_HC_REQ_BYTES, "i1417: hc req 16");
         check(WorldGenCodec.isValidStructureSpacingFactor(0.0f), "i1417: 0 valid (remove)");

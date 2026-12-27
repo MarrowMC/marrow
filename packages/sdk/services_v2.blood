@@ -8135,6 +8135,27 @@ pub shareable service WorldWrite {
     /// sessions and client-only hooks, and suppressed outside live simulation. Rules persist across
     /// singleplayer world loads and clear on slot disable, quarantine, unload, pack swap, or shutdown.
     fn set_structure_spacing(set_hash: u64, factor: f32) -> bool
+    /// Enables or disables `worldgen/structure_set` entries matching `set_hash`
+    /// (`std.hash.xxh64("ns:path", 0u64)`, or `0u64` for all structure sets) when `WORLD_REGISTRIES`
+    /// loads on world creation or open. Disabled sets decode with `"structures": []`, so
+    /// `ChunkGeneratorStructureState` excludes them (including `concentric_rings`), `/locate`
+    /// immediately reports none, and `Registries.STRUCTURE_SET` holders stay bound for
+    /// `exclusion_zone` references. Specific `set_hash` wins over `0u64`; ties pick the highest
+    /// owning mod slot. Passing `enabled = true` for a specific set while any `0u64 -> false`
+    /// wildcard is active stores an exemption (call `set_structure_enabled(0u64, false)` first);
+    /// otherwise it removes this slot's rule (and `set_structure_enabled(0u64, true)` removes this
+    /// slot's wildcard and prunes exemptions when no wildcard remains). Same caps (`256`/slot,
+    /// `1024` total), gating (`on_init`, `on_config_reload`, server hooks; denied on client-only
+    /// hooks and `remote_session`), and lifecycle as `set_structure_spacing`.
+    fn set_structure_enabled(set_hash: u64, enabled: bool) -> bool
+    /// Sets (`0..=i32.MAX`, matching `ExtraCodecs.NON_NEGATIVE_INT`) or removes (`salt < 0`) this
+    /// mod slot's placement `salt` override for a specific `worldgen/structure_set`
+    /// (`set_hash = std.hash.xxh64("ns:path", 0u64)`; `0u64` is rejected so every set cannot be
+    /// forced onto the same colliding salt). Applies to `minecraft:random_spread` and
+    /// `minecraft:concentric_rings` (leaves `minecraft:dimension_origin` untouched) and combines
+    /// with `set_structure_spacing`. Highest owning mod slot wins ties. Same caps (`256`/slot,
+    /// `1024` total), gating, and lifecycle as `set_structure_spacing`.
+    fn set_structure_salt(set_hash: u64, salt: i32) -> bool
     /// Sets a server-wide game rule (`rule_hash = std.hash.xxh64("ns:path", 0u64)`, vanilla or
     /// registered mod rule) on the running server using the rule's own parser and bounds
     /// (`GameRule.deserialize`, matching `/gamerule`), then notifies clients and levels via

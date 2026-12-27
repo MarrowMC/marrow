@@ -2236,6 +2236,20 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08E9u32 => {
+            let .Some((_sh, _en)) = decode_structure_enabled_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
+        0x08EAu32 => {
+            let .Some((_sh, _sa)) = decode_structure_salt_req(in_bytes) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x08B7u32 => {
             if ctx.mod_slot == 218u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((pid, _seen)) = decode_anger_piglins_req(in_bytes) else {
@@ -13131,4 +13145,78 @@ test "issue_1658_bmod_entity_riding_position_and_parts_wire_and_gates" {
         }
         assert mock_call_count(s) == before_no
     }
+}
+
+test "issue_1655_bmod_structure_enabled_and_salt_codec_and_sim_host" {
+    let villages: u64 = std.hash.xxh64("minecraft:villages", 0u64)
+    let strongholds: u64 = std.hash.xxh64("minecraft:strongholds", 0u64)
+
+    let eb: [u8; 9] = [0u8; 9]
+    let eshort: [u8; 8] = [0u8; 8]
+    assert !encode_structure_enabled_req(mut eshort, villages, false)
+    assert encode_structure_enabled_req(mut eb, villages, false)
+    assert decode_structure_enabled_req(eb) == .Some((villages, false))
+    eb[8u64] = 2u8
+    assert decode_structure_enabled_req(eb).is_none()
+
+    let sb: [u8; 12] = [0u8; 12]
+    assert !encode_structure_salt_req(mut sb, 0u64, 42i32)
+    assert encode_structure_salt_req(mut sb, villages, 2_147_483_647i32)
+    assert decode_structure_salt_req(sb) == .Some((villages, 2_147_483_647i32))
+    assert encode_structure_salt_req(mut sb, villages, -1i32)
+    assert decode_structure_salt_req(sb) == .Some((villages, -1i32))
+    wire.put_u64_le(mut sb, 0u64, 0u64)
+    assert decode_structure_salt_req(sb).is_none()
+
+    let st: SimBlockPolicyState = sim_block_policy_state_new()
+    assert sim_eval_structure_enabled_locked(st, villages)
+    assert sim_set_structure_enabled_locked(mut st, 0u32, villages, false)
+    assert !sim_eval_structure_enabled_locked(st, villages)
+    assert sim_set_structure_enabled_locked(mut st, 0u32, villages, true)
+    assert sim_eval_structure_enabled_locked(st, villages)
+    assert st.structure_enabled_rules.len() == 0u64
+
+    assert sim_set_structure_enabled_locked(mut st, 0u32, 0u64, false)
+    assert !sim_eval_structure_enabled_locked(st, villages)
+    assert !sim_eval_structure_enabled_locked(st, strongholds)
+    assert sim_set_structure_enabled_locked(mut st, 0u32, villages, true)
+    assert sim_eval_structure_enabled_locked(st, villages)
+    assert !sim_eval_structure_enabled_locked(st, strongholds)
+    assert sim_set_structure_enabled_locked(mut st, 0u32, 0u64, true)
+    assert st.structure_enabled_rules.len() == 0u64
+
+    assert !sim_set_structure_salt_locked(mut st, 0u32, 0u64, 123i32)
+    assert sim_set_structure_salt_locked(mut st, 0u32, villages, 111i32)
+    assert sim_set_structure_salt_locked(mut st, 2u32, villages, 222i32)
+    assert sim_eval_structure_salt_locked(st, villages) == .Some(222i32)
+    assert sim_set_structure_salt_locked(mut st, 2u32, villages, -1i32)
+    assert sim_eval_structure_salt_locked(st, villages) == .Some(111i32)
+    assert sim_block_policy_clear_slot_locked(mut st, 0u32) == 1u32
+    assert sim_eval_structure_salt_locked(st, villages).is_none()
+
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            assert WorldWrite.set_structure_enabled(villages, false)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_STRUCTURE_ENABLED)
+            assert WorldWrite.set_structure_salt(villages, 987654i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_STRUCTURE_SALT)
+            let before: u64 = mock_call_count(s)
+            assert !WorldWrite.set_structure_salt(0u64, 123i32)
+            assert mock_call_count(s) == before
+        }
+    }
+
+    let sh: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move sh)
+    provide { SimHost(sh) } {
+        assert WorldWrite.set_structure_enabled(villages, false)
+        assert WorldWrite.set_structure_salt(strongholds, 42i32)
+        assert !WorldWrite.set_structure_salt(0u64, 42i32)
+    }
+    assert !sim_eval_structure_enabled(sh, villages)
+    assert sim_eval_structure_enabled(sh, strongholds)
+    assert sim_eval_structure_salt(sh, strongholds) == .Some(42i32)
 }

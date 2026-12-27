@@ -11992,6 +11992,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_game_rule_default_locked(mut st.block_policy, slot, rule_hash, value)
         })
     }
+    fn set_structure_enabled(set_hash: u64, enabled: bool) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_structure_enabled_locked(mut st.block_policy, slot, set_hash, enabled)
+        })
+    }
+    fn set_structure_salt(set_hash: u64, salt: i32) -> bool {
+        if set_hash == 0u64 {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_structure_salt_locked(mut st.block_policy, slot, set_hash, salt)
+        })
+    }
     fn set_structure_spacing(set_hash: u64, factor: f32) -> bool {
         if !structure_spacing_factor_valid(factor) {
             return false

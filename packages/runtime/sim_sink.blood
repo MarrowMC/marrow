@@ -1690,6 +1690,8 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SET_BIOME
         || op == SYNC_OP_SET_SIGN_TEXT
         || op == SYNC_OP_SET_STRUCTURE_SPACING
+        || op == SYNC_OP_SET_STRUCTURE_ENABLED
+        || op == SYNC_OP_SET_STRUCTURE_SALT
         || op == SYNC_OP_EXEC_CMD_RESERVE
         || op == SYNC_OP_EXEC_CMD_RELEASE
         || op == SYNC_OP_EXEC_CMD_TAKE
