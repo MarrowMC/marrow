@@ -9352,6 +9352,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         }
         rtw_set_map_scan(mut b_sl[0u64], slot, dim, y)
     }
+    fn map_create_image(dim: i32, colors: [u8]) -> i32 {
+        if h == 0u64 { return -1i32 }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_map_create_image(mut b_sl[0u64], dim, colors)
+    }
     fn set_map_off_map_marker(keep_player: bool) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

@@ -637,6 +637,39 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static void testIssue1640MapCreateImageUnit() {
+        Mc264ServerPolicy.reset();
+        try {
+            int op = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE;
+            byte[] req = new byte[16388];
+            byte[] out = new byte[4];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, null, 16388, out, 4), "i1640: null in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, req, 16387, out, 4), "i1640: short in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, op, new byte[16389], 16389, out, 4), "i1640: long in");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, op, req, 16388, out, 3), "i1640: small out");
+            checkEq(4, Mc264ServerPolicy.handleSyncCall(null, op, req, 16388, out, 4), "i1640: null ad returns 4");
+            checkEq(-1, HostCallCodec.getLe32(out, 0), "i1640: null ad id=-1");
+
+            // Per-tick quota: 64 allowed per tick, 65th denied, next tick resets, reset() clears.
+            for (int i = 0; i < 64; i++) {
+                check(Mc264ServerPolicy.tryConsumeMapCreateQuota(100), "i1640: quota " + i);
+            }
+            check(!Mc264ServerPolicy.tryConsumeMapCreateQuota(100), "i1640: 65th denied on tick 100");
+            check(Mc264ServerPolicy.tryConsumeMapCreateQuota(101), "i1640: tick 101 resets quota");
+            Mc264ServerPolicy.reset();
+            for (int i = 0; i < 64; i++) {
+                check(Mc264ServerPolicy.tryConsumeMapCreateQuota(101), "i1640: quota after reset " + i);
+            }
+            check(!Mc264ServerPolicy.tryConsumeMapCreateQuota(101), "i1640: 65th denied after reset");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     private static void testIssue1401MapScanUnit() {
         Mc264ServerPolicy.reset();
         try {
@@ -1367,6 +1400,44 @@ public final class Mc264PillarOPr1Test {
                 check(Mc264ServerPolicy.setMapOffMapMarker(2, false), "i1636: disable slot 2");
                 mAdd.invoke(normal, playerType, srv, "far", 5000.0, -5000.0, 180.0, null);
                 check(nDecs.get("far") == null, "i1636: disabled hides far marker again");
+            } finally {
+                Mc264ServerPolicy.reset();
+            }
+        }
+
+        private static void testIssue1640MapCreateImageBootstrap() {
+            Mc264ServerPolicy.reset();
+            try {
+                // Every byte 0..255 sanitizes cleanly and never throws in MapColor.getColorFromPackedId.
+                for (int b = 0; b < 256; b++) {
+                    byte s = Mc264ServerPolicy.sanitizeMapColorByte((byte) b);
+                    int base = b >>> 2;
+                    if (base <= 61) {
+                        checkEq(b, s & 0xFF, "i1640: valid map color preserved " + b);
+                    } else {
+                        checkEq(0, s & 0xFF, "i1640: unassigned map color clamped to 0: " + b);
+                    }
+                    int argb = net.minecraft.world.level.material.MapColor.getColorFromPackedId(s);
+                    if ((s & 0xFF) == 0) {
+                        checkEq(0, argb, "i1640: color 0 is transparent");
+                    }
+                }
+                byte[] pixels = new byte[16388];
+                for (int z = 0; z < 128; z++) {
+                    for (int x = 0; x < 128; x++) {
+                        pixels[4 + z * 128 + x] = (byte) (((x + z) & 1) == 0 ? 4 : 247);
+                    }
+                }
+                pixels[4 + 10 * 128 + 5] = (byte) 255; // unassigned -> 0
+                var data = Mc264ServerPolicy.buildLockedMapImage(Level.OVERWORLD, pixels, 4);
+                check(data.locked, "i1640: map is locked");
+                check(data.isDirty(), "i1640: map is marked dirty for persistence");
+                checkEq(16384, data.colors.length, "i1640: 128x128 colors");
+                checkEq(4, data.colors[0] & 0xFF, "i1640: (0,0) == 4");
+                checkEq(247, data.colors[1] & 0xFF, "i1640: (1,0) == 247");
+                checkEq(0, data.colors[10 * 128 + 5] & 0xFF, "i1640: (5,10) sanitized 255 -> 0");
+                checkEq(4, data.colors[127 * 128 + 127] & 0xFF, "i1640: (127,127) == 4");
+                checkEq(-1, Mc264ServerPolicy.createMapImage(null, pixels, 4, 1), "i1640: null level -> -1");
             } finally {
                 Mc264ServerPolicy.reset();
             }
@@ -3392,6 +3463,7 @@ public final class Mc264PillarOPr1Test {
                 testIssue1372VanillaCollisionPolicy(unsafe, adapter, facade, gratePane);
                 testIssue1373MovementCheckBootstrap(unsafe, adapter, rt);
                 testIssue1401MapScanBootstrap(unsafe, cl, resolver);
+                testIssue1640MapCreateImageBootstrap();
                 testIssue1636MapOffMapMarkerBootstrap(unsafe, cl, resolver);
                 testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
                 testIssue1585BossBarsBootstrap();
@@ -3488,6 +3560,7 @@ public final class Mc264PillarOPr1Test {
         testBlockTintBatch();
         testIssue1373PlayerMovementCheck();
         testIssue1401MapScanUnit();
+        testIssue1640MapCreateImageUnit();
         testIssue1636MapOffMapMarkerUnit();
         testIssue1374ItemMergeRule();
         testIssue1448RandomTickPolicy();

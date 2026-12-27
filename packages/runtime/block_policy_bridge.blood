@@ -46,6 +46,8 @@ pub const SYNC_OP_SET_BLOCK_TINT_BATCH: u32 = 421u32
 pub const SYNC_OP_PLAYER_SET_MOVEMENT_CHECK: u32 = 900u32
 /// Host sync opcode: set or clear a per-dimension `MapItem.update` column-scan start Y (per-slot owned).
 pub const SYNC_OP_SET_MAP_SCAN: u32 = 903u32
+/// Host sync opcode: create a new locked 128x128 filled map from packed map color bytes.
+pub const SYNC_OP_MAP_CREATE_IMAGE: u32 = 926u32
 /// Host sync opcode: keep the directional player marker on the edge of maps when outside bounds (per-slot OR).
 pub const SYNC_OP_SET_MAP_OFF_MAP_MARKER: u32 = 925u32
 /// Host sync opcode: acquire, extend, or release a per-slot non-persistent ticking chunk ticket.
@@ -611,6 +613,34 @@ pub fn rtw_set_map_off_map_marker(
     let ok: bool = rc == 1i32 && out[0u64] == 1u8
     if ok && keep_player { rt_block_policy_mark_slot(mut b, mod_slot) }
     ok
+}
+
+/// Applies `WorldWrite.map_create_image` against `b`, returning the new map ID or `-1`.
+pub fn rtw_map_create_image(
+    mut b: HostBridge,
+    dim: i32,
+    colors: [u8],
+) -> i32 needs { sys.SysC } {
+    if b.mod_cfg.remote_session || colors.len() != marrow.MAP_IMAGE_BYTES {
+        return -1i32
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return -1i32 }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return -1i32
+        }
+        return marrow.sim_map_create_image_locked(mut b.sim, dim, colors)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return -1i32 }
+    let raw: Vec<u8> = Vec.filled<u8>(marrow.MAP_CREATE_IMAGE_REQ_WIRE_BYTES, 0u8)
+    if !marrow.encode_map_create_image_req(mut raw.view_of_mut(), dim, colors) {
+        return -1i32
+    }
+    let out: [u8; 4] = [0u8; 4]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_MAP_CREATE_IMAGE, raw.view_of(), mut out)
+    if rc != 4i32 { return -1i32 }
+    wire.get_i32_le(out, 0u64)
 }
 
 /// Applies `WorldWrite.set_map_scan` for `mod_slot` against `b`.
@@ -1204,6 +1234,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_SET_HUNGER_RULES_OFF
         || op == marrow.OP_WW_PLAYER_SET_EXHAUSTION_SCALE
         || op == marrow.OP_WW_SET_MAP_SCAN
+        || op == marrow.OP_WW_MAP_CREATE_IMAGE
         || op == marrow.OP_WW_SET_MAP_OFF_MAP_MARKER
         || op == marrow.OP_WW_BLOCK_COLLIDER_UPSERT
         || op == marrow.OP_WW_BLOCK_COLLIDER_POSE
@@ -2150,6 +2181,23 @@ pub fn rt_dispatch_ww_block_policy_raw(
         }
         let ok: bool = rtw_set_map_scan(mut b_sl[0u64], mod_slot, dim, y)
         return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_MAP_CREATE_IMAGE {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 4u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.MAP_CREATE_IMAGE_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: Vec<u8> = Vec.filled<u8>(marrow.MAP_CREATE_IMAGE_REQ_WIRE_BYTES, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut req.view_of_mut())
+        let dim: i32 = wire.get_i32_le(req.view_of(), 0u64)
+        let id: i32 = rtw_map_create_image(mut b_sl[0u64], dim, req.view_of()[4u64..marrow.MAP_CREATE_IMAGE_REQ_WIRE_BYTES])
+        let resp: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut resp, 0u64, id)
+        sys.SysC.msys_mem_write(out_ptr, resp)
+        return 4i32
     }
     if op == marrow.OP_WW_SET_MAP_OFF_MAP_MARKER {
         if b_sl[0u64].mod_cfg.remote_session

@@ -414,6 +414,8 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE), "player_set_exhaustion_scale routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN),
             "set_map_scan routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE),
+            "map_create_image routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER),
             "set_map_off_map_marker routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING),
@@ -617,6 +619,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SERVER"), "cmd_suggest_clear_server must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_MOVEMENT_CHECK"), "player_set_movement_check must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN"), "set_map_scan must be mutating");
+        check(mutatingOps.contains("SYNC_OP_MAP_CREATE_IMAGE"), "map_create_image must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_OFF_MAP_MARKER"), "set_map_off_map_marker must be mutating");
         check(mutatingOps.contains("SYNC_OP_CHUNK_TICKET_TICKING"), "chunk_ticket_ticking must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_FOOD_MAX"), "player_set_food_max must be mutating");

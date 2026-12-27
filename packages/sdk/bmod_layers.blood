@@ -13005,6 +13005,20 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_MAP_SCAN, req)
     }
+    fn map_create_image(dim: i32, colors: [u8]) -> i32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || colors.len() != MAP_IMAGE_BYTES {
+            return -1i32
+        }
+        let req: Vec<u8> = Vec.filled<u8>(MAP_CREATE_IMAGE_REQ_WIRE_BYTES, 0u8)
+        if !encode_map_create_image_req(mut req.view_of_mut(), dim, colors) {
+            return -1i32
+        }
+        let out: [u8; 4] = [0u8; 4]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_MAP_CREATE_IMAGE, req.view_of(), mut out) else {
+            return -1i32
+        }
+        decode_i32_resp(out[0u64..n]) ?? -1i32
+    }
     fn set_map_off_map_marker(keep_player: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false

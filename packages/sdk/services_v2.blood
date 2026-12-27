@@ -8356,6 +8356,20 @@ pub shareable service WorldWrite {
     /// adapter uninstall. Returns `false` for unknown dimensions, a full table, stopping servers,
     /// or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn set_map_scan(dim: i32, y: i32) -> bool
+    /// Creates a new locked `128x128` filled-map saved data entry in dimension `dim` from `colors`
+    /// and returns its allocated `MapId` (`>= 0`), or `-1` on failure.
+    ///
+    /// `colors` must be exactly `MAP_IMAGE_BYTES` (`16_384` = `128 * 128`) row-major packed
+    /// Minecraft map color bytes (`(base_id << 2) | brightness`, index `z * 128 + x`). Unassigned
+    /// base color IDs (`MapColor.NONE` slots `62..=63`) are normalized to `0` (transparent). The
+    /// created map has position tracking disabled, is locked so vanilla never overwrites it with
+    /// terrain, and is marked dirty so it persists under `data/map_<id>.dat`. Put the returned ID
+    /// in a `minecraft:filled_map` item's `minecraft:map_id` component; vanilla clients display it
+    /// without needing the mod. Rate-limited to `MAP_CREATE_IMAGE_MAX_PER_TICK` (`64`) maps per
+    /// server tick. Returns `-1` for wrong length, unknown/unloaded `dim`, rate-limit exhaustion,
+    /// stopping servers, or off-thread calls. Server-only (`SVC_ERR_DENIED` on client hooks and
+    /// `remote_session`).
+    fn map_create_image(dim: i32, colors: [u8]) -> i32
     /// Keeps the normal directional player marker (`PLAYER`) on the edge of filled maps when a
     /// player moves outside the map bounds (including past the 320-block off-limits cutoff).
     ///

@@ -2101,6 +2101,13 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08E5u32 => {
+            if ctx.mod_slot == 219u32 { return abi_vtable.SVC_ERR_DENIED }
+            if in_bytes.len() != MAP_CREATE_IMAGE_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let dim: i32 = wire.get_i32_le(in_bytes, 0u64)
+            let _ = encode_i32_resp(mut out, if dim == 999i32 { -1i32 } else { 0i32 })
+            mock_finish(lm, 4u64)
+        },
         0x08C4u32 => {
             if ctx.mod_slot == 219u32 { return abi_vtable.SVC_ERR_DENIED }
             let .Some((dim, _y)) = decode_map_scan_req(in_bytes) else {
@@ -12848,6 +12855,45 @@ test "issue_1643_bmod_projectile_watch_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.projectile_watch([arrow])
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1640_bmod_map_create_image_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let px: Vec<u8> = Vec.filled<u8>(MAP_IMAGE_BYTES, 12u8)
+    px[0u64] = 42u8
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx) } {
+            // Map ID 0 is valid and distinct from -1 error.
+            assert WorldWrite.map_create_image(0i32, px.view_of()) == 0i32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_MAP_CREATE_IMAGE)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == MAP_CREATE_IMAGE_REQ_WIRE_BYTES
+            assert wire.get_i32_le(req.view_of(), 0u64) == 0i32
+            assert req[4u64] == 42u8
+            assert WorldWrite.map_create_image(999i32, px.view_of()) == -1i32
+            let before_len: u64 = mock_call_count(s)
+            assert WorldWrite.map_create_image(0i32, px.view_of()[0u64..100u64]) == -1i32
+            assert mock_call_count(s) == before_len
+        }
+        let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 219u32, granted_caps: ctx.granted_caps }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(c_deny) } {
+            assert WorldWrite.map_create_image(0i32, px.view_of()) == -1i32
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
+            assert WorldWrite.map_create_image(0i32, px.view_of()) == -1i32
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(unbound) } {
+            assert WorldWrite.map_create_image(0i32, px.view_of()) == -1i32
         }
         assert mock_call_count(s) == before_no
     }

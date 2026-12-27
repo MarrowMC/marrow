@@ -27,6 +27,9 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.material.MapColor;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.dimension.DimensionType;
@@ -85,6 +88,96 @@ public final class Mc264ServerPolicy {
     private static long mapScanSeq;
     private static volatile MapScanSnapshot mapScanSnapshot = EMPTY_MAP_SCAN;
     private static volatile boolean hasAnyMapScan;
+
+    private static final Object MAP_CREATE_LOCK = new Object();
+    private static int mapCreateTick = Integer.MIN_VALUE;
+    private static int mapCreateCountInTick;
+
+    /**
+     * Normalizes one packed Minecraft map color byte ({@code (baseId << 2) | brightness}).
+     * {@code MapColor.MATERIAL_COLORS} has 64 entries ({@code 0..63}), so {@code (b & 0xFF) >>> 2}
+     * is always in range; unassigned slots where {@code baseId != 0} resolves to
+     * {@link MapColor#NONE} are clamped to {@code 0} (transparent).
+     */
+    static byte sanitizeMapColorByte(byte raw) {
+        int u = raw & 0xFF;
+        int baseId = u >>> 2;
+        if (baseId != 0 && MapColor.byId(baseId) == MapColor.NONE) {
+            return 0;
+        }
+        return raw;
+    }
+
+    /** Consumes one slot from the per-tick {@code map_create_image} budget ({@code 64}/tick). */
+    static boolean tryConsumeMapCreateQuota(int tick) {
+        synchronized (MAP_CREATE_LOCK) {
+            if (tick != mapCreateTick) {
+                mapCreateTick = tick;
+                mapCreateCountInTick = 0;
+            }
+            if (mapCreateCountInTick >= ServerPolicyCodec.MAP_CREATE_IMAGE_MAX_PER_TICK) {
+                return false;
+            }
+            mapCreateCountInTick++;
+            return true;
+        }
+    }
+
+    /** Builds a locked, dirty {@code 128x128} {@link MapItemSavedData} from {@code src[off..off+16384)}. */
+    static MapItemSavedData buildLockedMapImage(ResourceKey<Level> dimKey, byte[] src, int off) {
+        MapItemSavedData fresh = MapItemSavedData.createFresh(0.0, 0.0, (byte) 0, false, false, dimKey);
+        for (int z = 0; z < ServerPolicyCodec.MAP_IMAGE_SIDE; z++) {
+            int row = off + z * ServerPolicyCodec.MAP_IMAGE_SIDE;
+            for (int x = 0; x < ServerPolicyCodec.MAP_IMAGE_SIDE; x++) {
+                fresh.setColor(x, z, sanitizeMapColorByte(src[row + x]));
+            }
+        }
+        MapItemSavedData locked = fresh.locked();
+        locked.setDirty();
+        return locked;
+    }
+
+    /** Creates, locks, and stores a new {@code 128x128} map image in {@code lvl}, returning its ID or {@code -1}. */
+    static int createMapImage(ServerLevel lvl, byte[] src, int off, int tick) {
+        if (lvl == null || src == null || off < 0 || src.length - off < ServerPolicyCodec.MAP_IMAGE_BYTES) {
+            return -1;
+        }
+        if (!tryConsumeMapCreateQuota(tick)) {
+            return -1;
+        }
+        MapId mapId = lvl.getFreeMapId();
+        if (mapId == null || mapId.id() < 0) {
+            return -1;
+        }
+        MapItemSavedData locked = buildLockedMapImage(lvl.dimension(), src, off);
+        lvl.setMapData(mapId, locked);
+        return mapId.id();
+    }
+
+    private static int hcMapCreateImage(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.MAP_CREATE_IMAGE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.MAP_CREATE_IMAGE_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        HostCallCodec.putLe32(out, 0, -1);
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.MAP_CREATE_IMAGE_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.MAP_CREATE_IMAGE_RESP_BYTES;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return ServerPolicyCodec.MAP_CREATE_IMAGE_RESP_BYTES;
+        }
+        int id = createMapImage(lvl, in, 4, srv.getTickCount());
+        HostCallCodec.putLe32(out, 0, id);
+        return ServerPolicyCodec.MAP_CREATE_IMAGE_RESP_BYTES;
+    }
 
     private static final Object MAP_OFF_MAP_LOCK = new Object();
     private static final long[] MAP_OFF_MAP_SLOTS = new long[ServerPolicyCodec.MAX_MOD_SLOTS >>> 6];
@@ -360,6 +453,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerSetMovementCheck(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN ->
                 hcSetMapScan(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE ->
+                hcMapCreateImage(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->
                 hcSetMapOffMapMarker(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_ITEM_MERGE_RULE ->
@@ -2341,6 +2436,10 @@ public final class Mc264ServerPolicy {
             mapScanSnapshot = EMPTY_MAP_SCAN;
         }
         MAP_SCAN_CUSTOM_DIMS.clear();
+        synchronized (MAP_CREATE_LOCK) {
+            mapCreateTick = Integer.MIN_VALUE;
+            mapCreateCountInTick = 0;
+        }
         synchronized (MAP_OFF_MAP_LOCK) {
             Arrays.fill(MAP_OFF_MAP_SLOTS, 0L);
             hasAnyMapOffMapMarker = false;

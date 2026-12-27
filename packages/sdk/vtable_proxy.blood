@@ -12273,6 +12273,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_map_scan_locked(mut st, slot, dim, y)
         })
     }
+    fn map_create_image(dim: i32, colors: [u8]) -> i32 {
+        if colors.len() != MAP_IMAGE_BYTES {
+            return -1i32
+        }
+        std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return -1i32
+            }
+            sim_map_create_image_locked(mut st, dim, colors)
+        })
+    }
     fn set_map_off_map_marker(keep_player: bool) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {

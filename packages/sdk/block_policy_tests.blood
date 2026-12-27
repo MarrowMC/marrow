@@ -1122,3 +1122,56 @@ test "issue_1636_set_map_off_map_marker_codec_and_simhost" {
     }
     assert !sim_map_off_map_marker(s)
 }
+
+test "issue_1640_map_create_image_codec_and_simhost" {
+    assert MAP_IMAGE_SIDE == 128u64
+    assert MAP_IMAGE_BYTES == 16384u64
+    assert MAP_CREATE_IMAGE_REQ_WIRE_BYTES == 16388u64
+    assert MAP_CREATE_IMAGE_RESP_WIRE_BYTES == 4u64
+    assert MAP_CREATE_IMAGE_MAX_PER_TICK == 64u32
+    assert sanitize_map_color_byte(0u8) == 0u8
+    assert sanitize_map_color_byte(247u8) == 247u8
+    assert sanitize_map_color_byte(248u8) == 0u8
+    assert sanitize_map_color_byte(255u8) == 0u8
+
+    let px: Vec<u8> = Vec.filled<u8>(MAP_IMAGE_BYTES, 4u8)
+    px[0u64] = 247u8
+    px[129u64] = 255u8
+    let req: Vec<u8> = Vec.filled<u8>(MAP_CREATE_IMAGE_REQ_WIRE_BYTES, 0u8)
+    assert !encode_map_create_image_req(mut req.view_of_mut(), 0i32, px.view_of()[0u64..10u64])
+    let short_req: Vec<u8> = Vec.filled<u8>(16387u64, 0u8)
+    assert !encode_map_create_image_req(mut short_req.view_of_mut(), 0i32, px.view_of())
+    assert encode_map_create_image_req(mut req.view_of_mut(), -1i32, px.view_of())
+    assert wire.get_i32_le(req.view_of(), 0u64) == -1i32
+    assert req[4u64] == 247u8
+    assert req[133u64] == 255u8
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    provide { SimHost(s) } {
+        assert WorldWrite.map_create_image(0i32, px.view_of()[0u64..16383u64]) == -1i32
+        assert WorldWrite.map_create_image(999i32, px.view_of()) == -1i32
+        let id0: i32 = WorldWrite.map_create_image(0i32, px.view_of())
+        assert id0 == 0i32
+        assert sim_map_image_color(s, 0i32, 0u32, 0u32) == .Some(247u8)
+        assert sim_map_image_color(s, 0i32, 1u32, 1u32) == .Some(0u8)
+        assert sim_map_image_color(s, 0i32, 2u32, 0u32) == .Some(4u8)
+        // Rate limit: 63 more succeed on the same frame, 65th fails, next frame succeeds.
+        let k: u32 = 1u32
+        while k < 64u32 {
+            assert WorldWrite.map_create_image(0i32, px.view_of()) == k.to_i32()
+            k += 1u32
+        }
+        assert WorldWrite.map_create_image(0i32, px.view_of()) == -1i32
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.frame += 1u64 })
+        assert WorldWrite.map_create_image(-1i32, px.view_of()) == 64i32
+    }
+    assert sim_map_image_count(s) == 65u64
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.map_create_image(0i32, px.view_of()) == -1i32
+    }
+}

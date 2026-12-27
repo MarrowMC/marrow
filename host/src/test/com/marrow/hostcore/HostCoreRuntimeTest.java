@@ -20397,7 +20397,17 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-909.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x954AD270CFC2294FL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1646: prior 909-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 263, "i1646: at least 263 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-910.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x6661D7CBA44F79EEL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1640: prior 910-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 264, "i1640: at least 264 compatible ABI v4 hashes");
+        checkEq(926, ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE, "i1640: SYNC_OP_MAP_CREATE_IMAGE == 926");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE), "i1640: 926 in range");
+        checkEq(128, ServerPolicyCodec.MAP_IMAGE_SIDE, "i1640: side == 128");
+        checkEq(16384, ServerPolicyCodec.MAP_IMAGE_BYTES, "i1640: bytes == 16384");
+        checkEq(16388, ServerPolicyCodec.MAP_CREATE_IMAGE_REQ_BYTES, "i1640: req == 16388");
+        checkEq(4, ServerPolicyCodec.MAP_CREATE_IMAGE_RESP_BYTES, "i1640: resp == 4");
+        checkEq(64, ServerPolicyCodec.MAP_CREATE_IMAGE_MAX_PER_TICK, "i1640: max/tick == 64");
         checkEq(446, ClientVfxCodec.SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX, "i1646: SYNC_OP_ENTITY_NAME_TAG_SET_SUFFIX");
         check(ClientVfxCodec.isClientSyncOp(446) && !ClientVfxCodec.isCommonSyncOp(446), "i1646: client-only");
         checkEq(925, ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER, "i1636: SYNC_OP_SET_MAP_OFF_MAP_MARKER == 925");

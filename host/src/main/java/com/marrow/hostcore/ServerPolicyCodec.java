@@ -472,6 +472,23 @@ public final class ServerPolicyCodec {
     /** Response byte size for {@link #SYNC_OP_SET_MAP_OFF_MAP_MARKER}. */
     public static final int MAP_OFF_MAP_MARKER_RESP_BYTES = 1;
 
+    /**
+     * {@code WorldWrite.map_create_image(dim, colors) -> i32}.
+     * Request: {@code dim:i32@0, colors:u8[16384]@4} (16,388 B).
+     * Response: {@code map_id:i32@0} (4 B, {@code -1} on failure).
+     */
+    public static final int SYNC_OP_MAP_CREATE_IMAGE = 926;
+    /** Width and height in pixels of a vanilla filled map ({@code 128}). */
+    public static final int MAP_IMAGE_SIDE = 128;
+    /** Exact color byte count of a {@code 128x128} filled map ({@code 16_384}). */
+    public static final int MAP_IMAGE_BYTES = MAP_IMAGE_SIDE * MAP_IMAGE_SIDE;
+    /** Exact request byte size for {@link #SYNC_OP_MAP_CREATE_IMAGE}. */
+    public static final int MAP_CREATE_IMAGE_REQ_BYTES = 4 + MAP_IMAGE_BYTES;
+    /** Exact response byte size for {@link #SYNC_OP_MAP_CREATE_IMAGE}. */
+    public static final int MAP_CREATE_IMAGE_RESP_BYTES = 4;
+    /** Maximum maps created per server tick via {@link #SYNC_OP_MAP_CREATE_IMAGE}. */
+    public static final int MAP_CREATE_IMAGE_MAX_PER_TICK = 64;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

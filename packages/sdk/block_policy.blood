@@ -306,6 +306,14 @@ pub struct SimBlockPolicyState {
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
     pub map_scan_seq: u64
+    /// Locked map images created via `WorldWrite.map_create_image`.
+    pub map_images: Vec<SimMapImage>
+    /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
+    pub next_map_id: i32
+    /// Simulated frame index for the `map_create_image` per-tick rate limit.
+    pub map_create_frame: u64
+    /// Number of maps created in `map_create_frame`.
+    pub map_create_count: u32
     /// Mod slots currently holding `WorldWrite.set_map_off_map_marker(true)` (per-slot OR).
     pub map_off_map_marker_slots: Vec<u32>
     /// Active per-slot `WorldWrite.set_item_merge_rule` entries.
@@ -620,6 +628,10 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         exhaustion_scales: Vec.new<SimPlayerExhaustionScale>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
+        map_images: Vec.new<SimMapImage>(),
+        next_map_id: 0i32,
+        map_create_frame: 0u64,
+        map_create_count: 0u32,
         map_off_map_marker_slots: Vec.new<u32>(),
         item_merge_rules: Vec.new<SimItemMergeRule>(),
         boss_bars: Vec.new<SimServerBossBar>(),
@@ -3868,5 +3880,108 @@ pub fn sim_map_off_map_marker(
 ) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
         !st.block_policy.map_off_map_marker_slots.is_empty()
+    })
+}
+
+/// Width and height in pixels of a vanilla filled map (`128`).
+pub const MAP_IMAGE_SIDE: u64 = 128u64
+/// Exact number of packed Minecraft map color bytes in one `128x128` map (`16_384`).
+pub const MAP_IMAGE_BYTES: u64 = 16384u64
+/// Fixed request size for `WorldWrite.map_create_image` (`16_388` bytes: `dim:i32@0, colors:[u8; 16384]@4`).
+pub const MAP_CREATE_IMAGE_REQ_WIRE_BYTES: u64 = 16388u64
+/// Fixed response size for `WorldWrite.map_create_image` (`4` bytes: `map_id:i32@0`, `-1` on failure).
+pub const MAP_CREATE_IMAGE_RESP_WIRE_BYTES: u64 = 4u64
+/// Maximum maps created by `WorldWrite.map_create_image` per server tick (`64`).
+pub const MAP_CREATE_IMAGE_MAX_PER_TICK: u32 = 64u32
+/// Highest registered vanilla `MapColor` base ID on Minecraft `26.4.1` (`GLOW_LICHEN = 61`).
+pub const MAP_COLOR_MAX_BASE_ID: u8 = 61u8
+
+/// Locked `128x128` map image created via `WorldWrite.map_create_image` in `SimHost`.
+pub struct SimMapImage {
+    /// Allocated map ID (`>= 0`).
+    pub id: i32
+    /// Dimension ID the map belongs to.
+    pub dim: i32
+    /// Always `true` for images created by `WorldWrite.map_create_image`.
+    pub locked: bool
+    /// Sanitized `128 * 128` packed map color bytes (row-major, `z * 128 + x`).
+    pub colors: Vec<u8>
+}
+
+/// Normalizes a packed Minecraft map color byte, mapping unassigned base IDs (`62..=63`) to `0`.
+@budget(max_heap_allocs: 0)
+pub fn sanitize_map_color_byte(raw: u8) -> u8 {
+    if (raw >> 2u8) > MAP_COLOR_MAX_BASE_ID { 0u8 } else { raw }
+}
+
+/// Encodes a `16_388`-byte `WorldWrite.map_create_image` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_map_create_image_req(mut out: [u8], dim: i32, colors: [u8]) -> bool {
+    if colors.len() != MAP_IMAGE_BYTES || out.len() < MAP_CREATE_IMAGE_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    let i: u64 = 0u64
+    while i < MAP_IMAGE_BYTES {
+        out[4u64 + i] = colors[i]
+        i += 1u64
+    }
+    true
+}
+
+/// Applies `WorldWrite.map_create_image` against `SimState`, returning the new map ID or `-1`.
+pub fn sim_map_create_image_locked(mut st: SimState, dim: i32, colors: [u8]) -> i32 {
+    if colors.len() != MAP_IMAGE_BYTES || sim_map_scan_bounds(st, dim) is .None {
+        return -1i32
+    }
+    if st.block_policy.map_create_frame != st.frame {
+        st.block_policy.map_create_frame = st.frame
+        st.block_policy.map_create_count = 0u32
+    }
+    if st.block_policy.map_create_count >= MAP_CREATE_IMAGE_MAX_PER_TICK {
+        return -1i32
+    }
+    let id: i32 = st.block_policy.next_map_id
+    if id < 0i32 || id == std.i32.MAX {
+        return -1i32
+    }
+    let copy: Vec<u8> = Vec.with_capacity<u8>(MAP_IMAGE_BYTES)
+    let i: u64 = 0u64
+    while i < MAP_IMAGE_BYTES {
+        copy.push(sanitize_map_color_byte(colors[i]))
+        i += 1u64
+    }
+    st.block_policy.next_map_id = id + 1i32
+    st.block_policy.map_create_count += 1u32
+    st.block_policy.map_images.push(SimMapImage { id, dim, locked: true, colors: move copy })
+    id
+}
+
+/// Returns the number of map images stored on `SimHost`.
+pub fn sim_map_image_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.block_policy.map_images.len()
+    })
+}
+
+/// Reads one stored pixel `(x, z)` from simulated map `map_id` on `SimHost`.
+pub fn sim_map_image_color(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    map_id: i32,
+    x: u32,
+    z: u32,
+) -> Option<u8> {
+    if map_id < 0i32 || x >= 128u32 || z >= 128u32 {
+        return .None
+    }
+    std.sync.Shared.with_mutex<SimState, Option<u8>>(s, |mut st: SimState| -> Option<u8> {
+        let i: u64 = 0u64
+        while i < st.block_policy.map_images.len() {
+            if st.block_policy.map_images[i].id == map_id {
+                return .Some(st.block_policy.map_images[i].colors[(z * 128u32 + x).to_u64()])
+            }
+            i += 1u64
+        }
+        .None
     })
 }
