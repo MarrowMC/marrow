@@ -1027,7 +1027,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /**
      * Immediately invalidates and re-publishes {@code e}'s {@code EEX1} extras record on the server
-     * thread so same-tick {@code WorldRead.entity_custom_name} reads observe synchronous writes.
+     * thread so same-tick {@code WorldRead.entity_custom_name} and {@code WorldRead.entity_item} reads observe synchronous writes.
      */
     void refreshServerEntityExtras(Entity e, int tick) {
         if (e == null || serverEntityExtras == null) {

@@ -974,6 +974,95 @@ priv fn entity_extras_find_item(em: EntityMirror, entity_id: u64, slot: u8) -> O
     .None
 }
 
+/// Updates or clears a single mirrored item slot (`0..ENTITY_ITEM_SLOT_COUNT`) for a currently
+/// mirrored `entity_id` in place so same-tick `get_entity_item` reads observe synchronous writes
+/// (such as `WorldWrite.entity_equip_set`, #1748).
+///
+/// When the existing entry already carries the same `(item_hash, count, meta_id)`, it is left
+/// untouched so its freshly published `MirroredItemDetails` and `max_stack` are preserved.
+/// Returns `false` when `entity_id` is `0`, `slot >= ENTITY_ITEM_SLOT_COUNT`, `entity_id` is not
+/// present in `em`, or `em.extras` is at `max_entries`.
+pub fn set_entity_item(mut em: EntityMirror, entity_id: u64, slot: u8, stack: MirrorStack) -> bool {
+    if entity_id == 0u64 || slot >= ENTITY_ITEM_SLOT_COUNT || entity_id_find(em, entity_id) is .None {
+        return false
+    }
+    let clean: MirrorStack = mirror_stack_normalize(stack)
+    let is_empty: bool = mirror_stack_is_empty(clean)
+    let .Some(bi) = entity_extras_find_bucket(em.extras, entity_id) else {
+        if is_empty {
+            return true
+        }
+        let one: [EntityExtrasItem; 1] = [EntityExtrasItem {
+            slot,
+            stack: clean,
+            details: mirrored_item_details_empty(),
+        }]
+        return entity_extras_put(mut em.extras, entity_id, 0u8, 0u64, 0u64, one, [], 0u64)
+    }
+    let du: u64 = em.extras.buckets[bi].dense_idx.to_u64()
+    let found: Option<u64> = .None
+    let n: u64 = em.extras.entries[du].items.len()
+    let i: u64 = 0u64
+    while i < n {
+        if em.extras.entries[du].items[i].slot == slot {
+            found = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    if is_empty {
+        let .Some(fi) = found else {
+            return true
+        }
+        let last: u64 = n - 1u64
+        if fi != last {
+            let tail: EntityExtrasItem = em.extras.entries[du].items[last]
+            em.extras.entries[du].items[fi] = tail
+        }
+        let _pop: Option<EntityExtrasItem> = try {
+            .Some(em.extras.entries[du].items.pop()?)
+        } catch {
+            NotFound { .. } => .None,
+        }
+        let new_mask: u8 = em.extras.entries[du].mask & (EEX1_HAS_UUID | EEX1_HAS_CUSTOM_NAME | EEX1_HAS_TARGET)
+        let ri: u64 = 0u64
+        let rn: u64 = em.extras.entries[du].items.len()
+        while ri < rn {
+            new_mask = new_mask | eex1_item_mask(em.extras.entries[du].items[ri].slot)
+            ri += 1u64
+        }
+        if new_mask == 0u8 {
+            let _rm: bool = entity_extras_remove(mut em.extras, entity_id)
+        } else {
+            em.extras.entries[du].mask = new_mask
+        }
+        return true
+    }
+    if found is .Some(fi) {
+        let prev: EntityExtrasItem = em.extras.entries[du].items[fi]
+        if prev.stack.item_hash == clean.item_hash
+            && prev.stack.count == clean.count
+            && prev.stack.meta_id == clean.meta_id
+        {
+            return true
+        }
+        let det: MirroredItemDetails = if prev.stack.item_hash == clean.item_hash && prev.stack.meta_id == clean.meta_id {
+            prev.details
+        } else {
+            mirrored_item_details_empty()
+        }
+        em.extras.entries[du].items[fi] = EntityExtrasItem { slot, stack: clean, details: det }
+    } else {
+        em.extras.entries[du].items.push(EntityExtrasItem {
+            slot,
+            stack: clean,
+            details: mirrored_item_details_empty(),
+        })
+        em.extras.entries[du].mask = em.extras.entries[du].mask | eex1_item_mask(slot)
+    }
+    true
+}
+
 /// Returns the mirrored `MirrorStack` for `entity_id` and `hand` (`ENTITY_HAND_MAIN` for main hand
 /// or dropped item, `ENTITY_HAND_OFF` for off hand, `ENTITY_ARMOR_*` or `ENTITY_SADDLE` for a worn
 /// item), or `mirror_stack_empty()` when absent, empty, or `hand >= ENTITY_ITEM_SLOT_COUNT`.

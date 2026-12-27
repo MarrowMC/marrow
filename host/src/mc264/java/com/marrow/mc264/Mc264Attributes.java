@@ -502,6 +502,7 @@ public final class Mc264Attributes {
         if (!(e instanceof LivingEntity le)) return replyBool(out, outCap, false);
         if (count == 0 || itemHash == 0L) {
             le.setItemSlot(slot, ItemStack.EMPTY);
+            adapter.refreshServerEntityExtras(le, srv.getTickCount());
             return replyBool(out, outCap, true);
         }
         if (!le.canUseSlot(slot)) {
@@ -512,6 +513,7 @@ public final class Mc264Attributes {
         ItemStack stack = adapter.buildItemStack(item, itemHash, count, metaId, "EQUIP_SET_META");
         if (stack == null) return replyBool(out, outCap, false);
         le.setItemSlot(slot, stack);
+        adapter.refreshServerEntityExtras(le, srv.getTickCount());
         return replyBool(out, outCap, true);
     }
 

@@ -6380,3 +6380,43 @@ test "issue_1287_own_vehicle_slot_and_mem1_decode" {
     clear_entities_all(mut wm.entities)
     assert active_own_vehicle(wm.entities) is .None
 }
+
+test "issue_1748_set_entity_item_updates_preserves_details_and_clears" {
+    let em: EntityMirror = EntityMirror.new()
+    let eid: u64 = (1u64 << 32u64) | 77u64
+    let helm_a: MirrorStack = MirrorStack { item_hash: 0xAAA1u64, count: 1i32, max_stack: 1i32, meta_id: 7u32 }
+    let helm_b: MirrorStack = MirrorStack { item_hash: 0xBBB2u64, count: 1i32, max_stack: 1i32, meta_id: 9u32 }
+
+    // Absent entity is a no-op returning false.
+    assert !set_entity_item(mut em, eid, ENTITY_ARMOR_HEAD, helm_a)
+
+    assert upsert_entity(mut em, mirrored_entity_box(eid, 1u64, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.25f64, 1.975f64, 20.0f32))
+    // Insert on naked entity (no prior extras entry).
+    assert set_entity_item(mut em, eid, ENTITY_ARMOR_HEAD, helm_a)
+    assert get_entity_item(em, eid, ENTITY_ARMOR_HEAD) == helm_a
+
+    // Replace with helm_b.
+    assert set_entity_item(mut em, eid, ENTITY_ARMOR_HEAD, helm_b)
+    assert get_entity_item(em, eid, ENTITY_ARMOR_HEAD) == helm_b
+
+    // Clear removes the slot and drops the now-empty extras entry.
+    assert set_entity_item(mut em, eid, ENTITY_ARMOR_HEAD, mirror_stack_empty())
+    assert mirror_stack_is_empty(get_entity_item(em, eid, ENTITY_ARMOR_HEAD))
+    assert get_entity_item_details(em, eid, ENTITY_ARMOR_HEAD) is .None
+
+    // With an EEX1 entry carrying UUID + details: identical (hash, count, meta_id) preserves details;
+    // clearing head preserves UUID.
+    let head_it: EntityExtrasItem = eex1_test_item(ENTITY_ARMOR_HEAD)
+    let buf: [u8; 256] = [0u8; 256]
+    let w: u64 = encode_eex1_set_items(mut buf, EEX1_HEADER_BYTES, eid, .Some((11u64, 22u64)), false, "", [head_it], 0u64)
+    assert encode_eex1_header(mut buf, 0u64, 0u8, 1u32, 1u32)
+    assert decode_entity_extras_batch(mut em, buf[0u64..(EEX1_HEADER_BYTES + w)]).is_some()
+    let same_diff_max: MirrorStack = MirrorStack {
+        item_hash: head_it.stack.item_hash, count: head_it.stack.count, max_stack: 64i32, meta_id: head_it.stack.meta_id,
+    }
+    assert set_entity_item(mut em, eid, ENTITY_ARMOR_HEAD, same_diff_max)
+    assert get_entity_item_details(em, eid, ENTITY_ARMOR_HEAD) == .Some(head_it.details)
+    assert set_entity_item(mut em, eid, ENTITY_ARMOR_HEAD, mirror_stack_empty())
+    assert mirror_stack_is_empty(get_entity_item(em, eid, ENTITY_ARMOR_HEAD))
+    assert get_entity_uuid(em, eid) == .Some((11u64, 22u64))
+}

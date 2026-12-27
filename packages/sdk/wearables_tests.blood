@@ -493,3 +493,27 @@ test "issue_1497_held_item_texture_set_sim_host_parity" {
         assert sim_held_item_texture_clear_slot_locked(mut st.wearables, 0u32) == 512u32
     })
 }
+test "issue_1748_sim_entity_equip_set_updates_entity_item_same_tick" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let helm_a: u64 = std.hash.xxh64("minecraft:iron_helmet", 0u64)
+    let helm_b: u64 = std.hash.xxh64("minecraft:diamond_helmet", 0u64)
+    provide { SimHost(s) } {
+        let stand: ai.EntityId = WorldWrite.spawn_entity(0u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.25f32, 1.975f32, 20.0f32)
+        sim_set_entity_item(s, stand, ENTITY_ARMOR_HEAD, StackHandle {
+            key: resource.key_from_bits(helm_a), amount: 1i64, aux_val: 3u64,
+        })
+        // Swap 1: read helm_a, replace with helm_b (meta 9).
+        let r1: StackHandle = WorldRead.entity_item(stand, ENTITY_ARMOR_HEAD)
+        assert r1.key.bits == helm_a && r1.amount == 1i64 && r1.aux_val == 3u64
+        assert WorldWrite.entity_equip_set(stand, ENTITY_ARMOR_HEAD, helm_b, 9u32, 1u32)
+
+        // Swap 2 in same tick: MUST see helm_b, not helm_a (no dupe!).
+        let r2: StackHandle = WorldRead.entity_item(stand, ENTITY_ARMOR_HEAD)
+        assert r2.key.bits == helm_b && r2.amount == 1i64 && r2.aux_val == 9u64
+
+        // Clear to empty: immediately returns empty stack.
+        assert WorldWrite.entity_equip_set(stand, ENTITY_ARMOR_HEAD, 0u64, 0u32, 0u32)
+        assert stack_handle_is_empty(WorldRead.entity_item(stand, ENTITY_ARMOR_HEAD))
+    }
+    sim_close(move s)
+}

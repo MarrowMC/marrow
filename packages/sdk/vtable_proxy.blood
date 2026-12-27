@@ -11775,6 +11775,20 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 }
             }
             st.wearables.equip_writes.push(SimEntityEquipWrite { entity_bits: resolved.bits, equip_slot, item_hash, meta_id, count })
+            let next_sh: StackHandle = if count == 0u32 || item_hash == 0u64 {
+                stack_handle_empty()
+            } else {
+                StackHandle {
+                    key: resource.key_from_bits(item_hash),
+                    amount: count.to_i64(),
+                    aux_val: meta_id.to_u64(),
+                }
+            }
+            let prev_sh: StackHandle = sim_entity_item_locked(st, resolved, equip_slot)
+            let clear_det: bool = stack_handle_is_empty(next_sh)
+                || prev_sh.key.bits != next_sh.key.bits
+                || prev_sh.aux_val != next_sh.aux_val
+            sim_set_entity_item_locked(mut st, resolved.bits, equip_slot, next_sh, clear_det)
             true
         })
     }

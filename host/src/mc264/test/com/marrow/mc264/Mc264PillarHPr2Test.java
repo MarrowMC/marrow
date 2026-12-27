@@ -214,6 +214,25 @@ public final class Mc264PillarHPr2Test {
         } finally {
             Mc264Attributes.clearAllTraitsForTest();
         }
+        // #1748: opEntityEquipSet refreshes server EEX1 extras on both clear and set paths.
+        try (var in = Mc264Attributes.class.getResourceAsStream("Mc264Attributes.class")) {
+            check(in != null, "i1748: Mc264Attributes.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(in.readAllBytes());
+            int refreshCalls = 0;
+            for (var mm : cm.methods()) {
+                if ("opEntityEquipSet".equals(mm.methodName().stringValue()) && mm.code().isPresent()) {
+                    for (var el : mm.code().get()) {
+                        if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                            && "refreshServerEntityExtras".equals(inv.name().stringValue())) {
+                            refreshCalls++;
+                        }
+                    }
+                }
+            }
+            check(refreshCalls == 2, "i1748: opEntityEquipSet calls refreshServerEntityExtras on clear + set, got " + refreshCalls);
+        } catch (java.io.IOException ex) {
+            throw new AssertionError(ex);
+        }
     }
 
     private static void testRegistryIdsIncludesAttribute() {

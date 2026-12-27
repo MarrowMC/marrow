@@ -9984,7 +9984,11 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         wire.put_u32_le(mut req, 24u64, meta_id)
         let out: [u8; 1] = [0u8; 1]
         let rc: i32 = rt_host_sync_call_mut_ctx(ctx, SYNC_OP_ENTITY_EQUIP_SET, req, mut out)
-        rc == 1i32 && out[0u64] == 1u8
+        let ok: bool = rc == 1i32 && out[0u64] == 1u8
+        if ok {
+            wb_apply_entity_equip_mirror(h, entity.bits, equip_slot, item_hash, meta_id, count)
+        }
+        ok
     }
     fn trigger_criterion(player_id: u32, trigger_hash: u64, item_hash: u64, meta_id: u32, tag: str) -> bool {
         let tb: [u8] = tag

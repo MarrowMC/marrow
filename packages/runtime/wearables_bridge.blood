@@ -542,6 +542,38 @@ priv fn rt_dispatch_wr_wearables(bh: u64, op: u32, in_bytes: [u8], out_ptr: u64,
     svc_reply_bytes(out_ptr, out_cap, resp)
 }
 
+/// Drains any pending entity-mirror frames (including the `EEX1` record pushed by
+/// `Mc264Attributes.opEntityEquipSet`) and ensures the runtime's mirrored `(entity, equip_slot)`
+/// reflects a successful `WorldWrite.entity_equip_set` immediately in the same tick (#1748).
+priv fn wb_apply_entity_equip_mirror(
+    bh: u64,
+    entity_bits: u64,
+    equip_slot: u8,
+    item_hash: u64,
+    meta_id: u32,
+    count: u32,
+) needs { sys.SysC } {
+    if bh == 0u64 || entity_bits == 0u64 || equip_slot >= marrow.ENTITY_ITEM_SLOT_COUNT {
+        return
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if !rt_bridge_uses_live_world(b_sl[0u64]) {
+        return
+    }
+    let _synced: u32 = rt_sync_entity_mirror_from_bridge(mut b_sl[0u64])
+    let eid: u64 = rtw_resolve_entity_id(b_sl[0u64], entity_bits)
+    let ms: world_mirror.MirrorStack = if count == 0u32 || item_hash == 0u64 {
+        world_mirror.mirror_stack_empty()
+    } else {
+        let cnt_i: i32 = count.to_i32()
+        let max_s: i32 = if cnt_i > world_mirror.DEFAULT_MAX_STACK { cnt_i } else { world_mirror.DEFAULT_MAX_STACK }
+        world_mirror.MirrorStack { item_hash, count: cnt_i, max_stack: max_s, meta_id }
+    }
+    let _ok: bool = world_mirror.set_entity_item(mut b_sl[0u64].world_mirror.entities, eid, equip_slot, ms)
+}
+
 /// Dispatches PR 2 `WorldWrite` opcodes (`entity_attr_modifier_*`, `entity_set_traits`, `entity_equip_set`,
 /// `trigger_criterion`, `dispense_set_result`).
 priv fn rt_dispatch_ww_wearables(bh: u64, mod_slot: u32, op: u32, in_bytes: [u8], out_ptr: u64, out_cap: u32) -> i32 needs { sys.SysC } {
@@ -592,7 +624,16 @@ priv fn rt_dispatch_ww_wearables(bh: u64, mod_slot: u32, op: u32, in_bytes: [u8]
         if ctx.fn_addr == 0u64 { return svc_reply_bool(out_ptr, out_cap, false) }
         let out: [u8; 1] = [0u8; 1]
         let rc: i32 = rt_host_sync_call_mut_ctx(ctx, SYNC_OP_ENTITY_EQUIP_SET, in_bytes, mut out)
-        return svc_reply_bool(out_ptr, out_cap, rc == 1i32 && out[0u64] == 1u8)
+        let ok: bool = rc == 1i32 && out[0u64] == 1u8
+        if ok {
+            let ebits: u64 = wire.get_u64_le(in_bytes, 0u64)
+            let eslot: u8 = in_bytes[8u64]
+            let cnt: u32 = wire.get_u32_le(in_bytes, 12u64)
+            let ih: u64 = wire.get_u64_le(in_bytes, 16u64)
+            let mid: u32 = wire.get_u32_le(in_bytes, 24u64)
+            wb_apply_entity_equip_mirror(bh, ebits, eslot, ih, mid, cnt)
+        }
+        return svc_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_TRIGGER_CRITERION {
         if in_bytes.len() < 26u64 { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -843,5 +884,85 @@ test "wearables_bridge_held_item_texture_dispatch_and_cleanup" {
             rt_box_put<HostBridge>(bh, move bx)
         }
         assert rt_dispatch_gpu_wearables(bh, 3u32, marrow.OP_GPU_HELD_ITEM_TEXTURE_SET, req, out_addr, 1u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+test "issue_1748_entity_equip_set_updates_runtime_entity_item_same_tick" {
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let out_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert frame_addr != 0u64 && out_mem != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(out_mem)
+        defer RtC.mrt_free(spy_mem)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+
+        let stand_bits: u64 = (1u64 << 32u64) | 99u64
+        let stand: ai.EntityId = ai.EntityId { bits: stand_bits }
+        let helm_a: u64 = std.hash.xxh64("minecraft:iron_helmet", 0u64)
+        let helm_b: u64 = std.hash.xxh64("minecraft:diamond_helmet", 0u64)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.frame_addr = frame_addr
+        b0.world_borrowed = true
+        b0.is_headless_sim = false
+        b0.is_server_hook = true
+        b0.sim_cmd_mode = SIM_CMD_LIVE
+        b0.host_sync_call_fn = spy_fn
+        assert world_mirror.upsert_entity(
+            mut b0.world_mirror.entities,
+            world_mirror.mirrored_entity_box(stand_bits, 1u64, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.25f64, 1.975f64, 20.0f32),
+        )
+        assert world_mirror.set_entity_item(
+            mut b0.world_mirror.entities,
+            stand_bits,
+            marrow.ENTITY_ARMOR_HEAD,
+            world_mirror.MirrorStack { item_hash: helm_a, count: 1i32, max_stack: 1i32, meta_id: 5u32 },
+        )
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        // 1. Vtable path (OP_WW_ENTITY_EQUIP_SET): swap helm_a -> helm_b (meta 11) in the same tick.
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_u64_le(mut req, 0u64, stand_bits)
+        req[8u64] = marrow.ENTITY_ARMOR_HEAD
+        wire.put_u32_le(mut req, 12u64, 1u32)
+        wire.put_u64_le(mut req, 16u64, helm_b)
+        wire.put_u32_le(mut req, 24u64, 11u32)
+        assert rt_dispatch_ww_wearables(bh, 0u32, marrow.OP_WW_ENTITY_EQUIP_SET, req, out_mem, 1u32) == 1i32
+        assert tlt_read_u8(out_mem) == 1u8
+        let after_swap: marrow.StackHandle = provide { RuntimeWorldRead(bh) } {
+            marrow.WorldRead.entity_item(stand, marrow.ENTITY_ARMOR_HEAD)
+        }
+        assert after_swap.key.bits == helm_b && after_swap.amount == 1i64 && after_swap.aux_val == 11u64
+
+        // 2. Direct RuntimeWorldWrite path: clear to empty -> immediately empty in same tick.
+        let cleared: bool = provide { RuntimeWorldWrite(bh) } {
+            marrow.WorldWrite.entity_equip_set(stand, marrow.ENTITY_ARMOR_HEAD, 0u64, 0u32, 0u32)
+        }
+        assert cleared
+        let after_clear: marrow.StackHandle = provide { RuntimeWorldRead(bh) } {
+            marrow.WorldRead.entity_item(stand, marrow.ENTITY_ARMOR_HEAD)
+        }
+        assert marrow.stack_handle_is_empty(after_clear)
+
+        // 3. When host_sync_call_fn is absent (returns false), mirror stays unchanged.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = 0u64
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert rt_dispatch_ww_wearables(bh, 0u32, marrow.OP_WW_ENTITY_EQUIP_SET, req, out_mem, 1u32) == 1i32
+        assert tlt_read_u8(out_mem) == 0u8
+        let still_empty: marrow.StackHandle = provide { RuntimeWorldRead(bh) } {
+            marrow.WorldRead.entity_item(stand, marrow.ENTITY_ARMOR_HEAD)
+        }
+        assert marrow.stack_handle_is_empty(still_empty)
     }
 }

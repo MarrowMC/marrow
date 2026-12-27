@@ -6651,15 +6651,22 @@ pub fn sim_set_entity_item(
     let empty: bool = stack_handle_is_empty(clean)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         let bits: u64 = sim_resolve_entity_locked(st, entity).bits
-        let ex: SimEntityExtras = sim_take_or_empty_entity_extras(mut st, bits)
-        ex.items[hand.to_u64()] = clean
-        if empty {
-            ex.details[hand.to_u64()] = .None
-        }
-        if !sim_entity_extras_is_empty(ex) {
-            st.entity_extras.insert(bits, move ex)
-        }
+        sim_set_entity_item_locked(mut st, bits, hand, clean, empty)
     })
+}
+
+priv fn sim_set_entity_item_locked(mut st: SimState, bits: u64, hand: u8, clean: StackHandle, clear_details: bool) {
+    if bits == 0u64 || hand >= ENTITY_ITEM_SLOT_COUNT {
+        return
+    }
+    let ex: SimEntityExtras = sim_take_or_empty_entity_extras(mut st, bits)
+    ex.items[hand.to_u64()] = clean
+    if clear_details {
+        ex.details[hand.to_u64()] = .None
+    }
+    if !sim_entity_extras_is_empty(ex) {
+        st.entity_extras.insert(bits, move ex)
+    }
 }
 
 /// Sets or clears the simulated `ItemDetails` returned by `WorldRead.entity_item_details` for
