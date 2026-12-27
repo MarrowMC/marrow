@@ -1408,6 +1408,63 @@ public final class Mc264EntityInspect {
     }
 
     /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_LEASH_HOLDER}
+     * ({@code WorldRead.entity_leash_holder}) on the calling side only (8 B -> 8 B
+     * {@code holder:u64} LE; {@code 0} when absent).
+     */
+    static int syncEntityLeashHolder(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_LEASH_HOLDER_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_LEASH_HOLDER_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ENTITY_LEASH_HOLDER_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_LEASH_HOLDER_RESP_BYTES) {
+            return -1;
+        }
+        Entity e = resolveSideLocalEntity(srv, adapter, PlayerOpsCodec.le64(in, 0));
+        return encodeEntityLeashHolder(e, out);
+    }
+
+    /**
+     * Encodes {@link Leashable#getLeashHolder()} for a non-removed {@link Leashable} entity into
+     * {@code out[0..8)} ({@code 0L} when null, removed, detached, non-{@link Leashable}, unleashed,
+     * unassigned ID where 26.4.1 {@link Entity#getId()} throws {@link IllegalStateException}, or
+     * when the holder is removed or no longer tracked in its level).
+     */
+    static int encodeEntityLeashHolder(Entity e, byte[] out) {
+        if (!(e instanceof Leashable leashable) || e.isRemoved() || e.level() == null) {
+            return encodeEntityLeashHolderId(0, out);
+        }
+        Entity holder = leashable.getLeashHolder();
+        if (holder == null || holder.isRemoved() || holder.level() == null
+            || holder.level().isClientSide() != e.level().isClientSide()) {
+            return encodeEntityLeashHolderId(0, out);
+        }
+        int holderId;
+        try {
+            holderId = holder.getId();
+        } catch (IllegalStateException unassigned) {
+            return encodeEntityLeashHolderId(0, out);
+        }
+        if (holderId == 0 || holder.level().getEntity(holderId) != holder) {
+            return encodeEntityLeashHolderId(0, out);
+        }
+        return encodeEntityLeashHolderId(holderId, out);
+    }
+
+    /** Encodes a raw Minecraft entity ID into {@code out[0..8)} ({@code 0L} when {@code holderId == 0}). */
+    static int encodeEntityLeashHolderId(int holderId, byte[] out) {
+        long packed = holderId == 0 ? 0L : Mc264Adapter.liveEntityId(holderId);
+        PlayerOpsCodec.putLe64(out, 0, packed);
+        return CombatEntityCodec.ENTITY_LEASH_HOLDER_RESP_BYTES;
+    }
+
+    /**
      * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_PARTS} ({@code WorldRead.entity_parts}) on
      * the calling side only (8 B -> {@code 4 + written * 48} B, capped at
      * {@link CombatEntityCodec#ENTITY_PARTS_MAX}).

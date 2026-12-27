@@ -3004,3 +3004,59 @@ test "issue_1658_entity_riding_position_and_parts_sim_host_and_codec" {
         assert WorldRead.entity_parts(dragon, mut out) == 0u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1715_leash_holder_zero_alloc(st: SimState, cow: ai.EntityId, raw: [u8]) -> (ai.EntityId, ai.EntityId) {
+    (sim_entity_leash_holder_locked(st, cow), decode_entity_leash_holder(raw))
+}
+
+test "issue_1715_entity_leash_holder_sim_host_and_codec" {
+    assert OP_WR_ENTITY_LEASH_HOLDER == 0x07E1u32
+    assert ENTITY_LEASH_HOLDER_REQ_WIRE_BYTES == 8u64
+    assert ENTITY_LEASH_HOLDER_RESP_WIRE_BYTES == 8u64
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let player: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 11u64 }
+    let knot: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 12u64 }
+    let gen0: ai.EntityId = ai.EntityId { bits: 9u64 }
+    let cow: ai.EntityId = provide { SimHost(s) } {
+        WorldWrite.spawn_entity(1u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.45f32, 1.4f32, 10.0f32)
+    }
+    assert !ai.EntityId.is_null(cow)
+
+    let buf: [u8; 8] = [0u8; 8]
+    assert decode_entity_leash_holder(buf) == ai.ENTITY_NULL
+    assert decode_entity_leash_holder(buf[0u64..7u64]) == ai.ENTITY_NULL
+    wire.put_u64_le(mut buf, 0u64, gen0.bits)
+    assert decode_entity_leash_holder(buf) == ai.ENTITY_NULL
+    wire.put_u64_le(mut buf, 0u64, player.bits)
+    assert decode_entity_leash_holder(buf) == player
+
+    sim_set_entity_leash_holder(s, cow, player)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert i1715_leash_holder_zero_alloc(st, cow, buf) == (player, player)
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.entity_leash_holder(ai.ENTITY_NULL) == ai.ENTITY_NULL
+        assert WorldRead.entity_leash_holder(player) == ai.ENTITY_NULL
+        assert WorldRead.entity_leash_holder(cow) == player
+    }
+    sim_set_entity_leash_holder(s, cow, knot)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_leash_holder(cow) == knot
+    }
+    sim_set_entity_leash_holder(s, cow, gen0)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_leash_holder(cow) == ai.ENTITY_NULL
+    }
+    // Despawning clears the leash-holder entry.
+    sim_set_entity_leash_holder(s, cow, player)
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_despawn(cow)
+        assert WorldRead.entity_leash_holder(cow) == ai.ENTITY_NULL
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.ei.leash_holders.lookup(cow.bits) is .None
+    })
+}

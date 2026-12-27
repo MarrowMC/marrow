@@ -20524,7 +20524,11 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-937.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC11D92B6AA746840L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1702: prior 937-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 284, "i1702: at least 284 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-938.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x8F90FCC8D09A817AL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1715: prior 938-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 285, "i1715: at least 285 compatible ABI v4 hashes");
+        checkEq(553, CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER, "i1715: SYNC_OP_ENTITY_LEASH_HOLDER == 553");
         checkEq(453, ClientVfxCodec.SYNC_OP_TOOLTIP_SET_COLORS, "i1700: SYNC_OP_TOOLTIP_SET_COLORS");
         check(ClientVfxCodec.isClientSyncOp(453) && !ClientVfxCodec.isCommonSyncOp(453), "i1700: client-only");
         checkEq(451, ClientVfxCodec.SYNC_OP_SET_SCREEN_BACKDROP, "i1682: SYNC_OP_SET_SCREEN_BACKDROP");

@@ -119,6 +119,12 @@ public final class CombatEntityCodec {
     public static final int ENTITY_PARTS_MAX = 16;
     /** Maximum response byte length for {@link #SYNC_OP_ENTITY_PARTS} ({@code 4 + 16 * 48 = 772}). */
     public static final int ENTITY_PARTS_MAX_RESP_BYTES = ENTITY_PARTS_HDR_BYTES + ENTITY_PARTS_MAX * ENTITY_PART_BYTES;
+    /** Read a {@code Leashable} entity's live {@code getLeashHolder()} on the calling side (read-only). */
+    public static final int SYNC_OP_ENTITY_LEASH_HOLDER = 553;
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_LEASH_HOLDER} ({@code entity: u64} LE). */
+    public static final int ENTITY_LEASH_HOLDER_REQ_BYTES = 8;
+    /** Exact response byte length for {@link #SYNC_OP_ENTITY_LEASH_HOLDER} ({@code holder: u64} LE; {@code 0} = null). */
+    public static final int ENTITY_LEASH_HOLDER_RESP_BYTES = 8;
     /** Vanilla {@code Arrow.NO_EFFECT_COLOR} sentinel returned by {@code Arrow.getColor()} when no potion is set. */
     public static final int ARROW_NO_EFFECT_COLOR = -1;
 

@@ -9531,6 +9531,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_RIDING_POS_RESP_WIRE_BYTES { return .None }
         decode_entity_riding_position(resp)
     }
+    fn entity_leash_holder(entity: ai.EntityId) -> ai.EntityId {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return ai.ENTITY_NULL }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_LEASH_HOLDER, req, mut resp) else { return ai.ENTITY_NULL }
+        if n < ENTITY_LEASH_HOLDER_RESP_WIRE_BYTES { return ai.ENTITY_NULL }
+        decode_entity_leash_holder(resp)
+    }
     fn entity_parts(entity: ai.EntityId, mut out: [f64]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return 0u32 }
         let want: u64 = out.len() / ENTITY_PART_FLOATS

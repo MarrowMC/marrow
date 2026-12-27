@@ -173,6 +173,22 @@ pub fn rtw_entity_riding_position(b: HostBridge, entity: ai.EntityId) -> Option<
     marrow.sim_entity_riding_position_locked(b.sim, entity)
 }
 
+/// Runtime implementation of `WorldRead.entity_leash_holder` (server and client hooks, side-local).
+@budget(max_heap_allocs: 0)
+pub fn rtw_entity_leash_holder(b: HostBridge, entity: ai.EntityId) -> ai.EntityId needs { sys.SysC } {
+    if ai.EntityId.is_null(entity) { return ai.ENTITY_NULL }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 { return ai.ENTITY_NULL }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 8] = [0u8; 8]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_LEASH_HOLDER, req, mut resp)
+        if rc != 8i32 { return ai.ENTITY_NULL }
+        return marrow.decode_entity_leash_holder(resp)
+    }
+    marrow.sim_entity_leash_holder_locked(b.sim, entity)
+}
+
 /// Runtime implementation of `WorldRead.entity_parts` (server and client hooks, side-local).
 @budget(max_heap_allocs: 0)
 pub fn rtw_entity_parts(b: HostBridge, entity: ai.EntityId, mut out: [f64]) -> u32 needs { sys.SysC } {
@@ -934,6 +950,18 @@ priv fn svc_wr_entity_inspect(
         let v: Option<f32> = rtw_entity_max_health(b_sl[0u64], eid)
         rt_box_put<HostBridge>(bh, move b_bx)
         rtp_reply_opt_f32(out_ptr, out_cap, v)
+    } else if op == marrow.OP_WR_ENTITY_LEASH_HOLDER {
+        if in_bytes.len() != marrow.ENTITY_LEASH_HOLDER_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.ENTITY_LEASH_HOLDER_RESP_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let holder: ai.EntityId = rtw_entity_leash_holder(b_sl[0u64], eid)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let buf: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut buf, 0u64, if ai.EntityId.is_null(holder) { 0u64 } else { holder.bits })
+        svc_reply_bytes(out_ptr, out_cap, buf)
     } else if op == marrow.OP_WR_ENTITY_RIDING_POSITION {
         if in_bytes.len() != marrow.ENTITY_RIDING_POS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < marrow.ENTITY_RIDING_POS_RESP_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }

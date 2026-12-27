@@ -1280,6 +1280,8 @@ pub struct SimEntityInspectState {
     pub parts: Map<u64, SimEntityParts>
     /// Simulated owning entity IDs (`WorldRead.entity_owner`) keyed by `EntityId.bits`.
     pub owners: Map<u64, ai.EntityId>
+    /// Simulated leash-holder entity IDs (`WorldRead.entity_leash_holder`) keyed by `EntityId.bits`.
+    pub leash_holders: Map<u64, ai.EntityId>
     /// Simulated current-tick `EntityPlacement` overrides (`WorldRead.entity_placement`) keyed by `EntityId.bits`.
     pub placements: Map<u64, EntityPlacement>
     /// Simulated previous-tick `EntityPlacement` overrides used to interpolate `WorldRead.entity_placement`.
@@ -1361,6 +1363,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         riding_positions: Map.new<u64, Vec3d>(),
         parts: Map.new<u64, SimEntityParts>(),
         owners: Map.new<u64, ai.EntityId>(),
+        leash_holders: Map.new<u64, ai.EntityId>(),
         placements: Map.new<u64, EntityPlacement>(),
         prev_placements: Map.new<u64, EntityPlacement>(),
         block_states: Map.new<u64, u32>(),
@@ -4344,6 +4347,56 @@ pub fn sim_set_entity_parts(
             let _ = st.ei.parts.remove(resolved.bits)
         } else {
             st.ei.parts.insert(resolved.bits, ep)
+        }
+    })
+}
+
+/// Wire byte length of an `OP_WR_ENTITY_LEASH_HOLDER` request (`entity: u64` LE).
+pub const ENTITY_LEASH_HOLDER_REQ_WIRE_BYTES: u64 = 8u64
+/// Wire byte length of an `OP_WR_ENTITY_LEASH_HOLDER` response (`holder: u64` LE; `0` = `ai.ENTITY_NULL`).
+pub const ENTITY_LEASH_HOLDER_RESP_WIRE_BYTES: u64 = 8u64
+
+/// Decodes an 8-byte `OP_WR_ENTITY_LEASH_HOLDER` response (`holder: u64` LE), returning
+/// `ai.ENTITY_NULL` when truncated, zero, or generation-0.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_leash_holder(raw: [u8]) -> ai.EntityId {
+    if raw.len() < ENTITY_LEASH_HOLDER_RESP_WIRE_BYTES {
+        return ai.ENTITY_NULL
+    }
+    let id: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(raw, 0u64) }
+    if ai.EntityId.is_null(id) { ai.ENTITY_NULL } else { id }
+}
+
+/// Reads the simulated leash holder of `entity` (`WorldRead.entity_leash_holder`) from a locked
+/// `SimState`. Returns `ai.ENTITY_NULL` for null, unknown, removed, or unleashed entities.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_leash_holder_locked(st: SimState, entity: ai.EntityId) -> ai.EntityId {
+    if ai.EntityId.is_null(entity) { return ai.ENTITY_NULL }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return ai.ENTITY_NULL }
+    if st.ei.leash_holders.lookup(resolved.bits) is .Some(holder) {
+        if ai.EntityId.is_null(holder) { return ai.ENTITY_NULL }
+        return holder
+    }
+    ai.ENTITY_NULL
+}
+
+/// Sets or clears the simulated leash holder (`WorldRead.entity_leash_holder`) for `entity` on
+/// `SimHost`. Passing `ai.ENTITY_NULL` (or any null/generation-0 ID) clears the entry.
+pub fn sim_set_entity_leash_holder(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    holder: ai.EntityId,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let clear: bool = ai.EntityId.is_null(holder)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        if clear {
+            let _ = st.ei.leash_holders.remove(resolved.bits)
+        } else {
+            st.ei.leash_holders.insert(resolved.bits, holder)
         }
     })
 }

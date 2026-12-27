@@ -5444,6 +5444,13 @@ pub shareable service WorldRead {
     /// or produces any non-finite coordinate. Folds `-0.0` to `+0.0`.
     /// In `SimHost`, reads `sim_set_entity_riding_position`.
     fn entity_riding_position(entity: ai.EntityId) -> Option<Vec3d>
+    /// Returns the live entity holding `entity`'s lead (`Leashable.getLeashHolder()`, including a
+    /// `LeashFenceKnotEntity` when tied to a fence), read strictly on the calling side (server
+    /// reads the server entity; client reads `ClientLevel` even in singleplayer). Returns
+    /// `ai.ENTITY_NULL` when `entity` is null, missing, removed, not `Leashable`, unleashed, or
+    /// when the holder is removed, unassigned, or not tracked on the calling side.
+    /// In `SimHost`, reads `sim_set_entity_leash_holder` (cleared on `WorldWrite.entity_despawn`).
+    fn entity_leash_holder(entity: ai.EntityId) -> ai.EntityId
     /// Writes world-space axis-aligned bounding boxes for `entity`'s sub-parts (currently
     /// `EnderDragon.getSubEntities()`, 8 parts in vanilla) into `out` as 6 `f64`s per part
     /// (`[minX, minY, minZ, maxX, maxY, maxZ]`), read strictly on the calling side (server reads

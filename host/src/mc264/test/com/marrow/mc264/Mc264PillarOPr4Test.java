@@ -449,6 +449,29 @@ public final class Mc264PillarOPr4Test {
         checkEq(Double.doubleToRawLongBits(2.0), PlayerOpsCodec.le64(epOut, 52), "i1658: ep skipped NaN box");
         checkEq(52, Mc264EntityInspect.encodeEntityPartBoxes(sample, epOut, 60), "i1658: ep clamped to outCap");
         checkEq(1, PlayerOpsCodec.le32(epOut, 0), "i1658: ep count 1");
+
+        // #1715: SYNC_OP_ENTITY_LEASH_HOLDER (553), both-side read-only: 8 B -> 8 B (0 = ENTITY_NULL).
+        checkEq(553, CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER, "i1715: leash holder op");
+        checkEq(8, CombatEntityCodec.ENTITY_LEASH_HOLDER_REQ_BYTES, "i1715: req bytes");
+        checkEq(8, CombatEntityCodec.ENTITY_LEASH_HOLDER_RESP_BYTES, "i1715: resp bytes");
+        byte[] lhOut = new byte[8];
+        checkEq(-1, Mc264EntityInspect.syncEntityLeashHolder(null, null, null, 8, lhOut, 8), "i1715: null in");
+        checkEq(-1, Mc264EntityInspect.syncEntityLeashHolder(null, null, rpReq, 7, lhOut, 8), "i1715: short in");
+        checkEq(-1, Mc264EntityInspect.syncEntityLeashHolder(null, null, new byte[9], 9, lhOut, 8), "i1715: long in");
+        checkEq(-1, Mc264EntityInspect.syncEntityLeashHolder(null, null, rpReq, 8, null, 8), "i1715: null out");
+        checkEq(-1, Mc264EntityInspect.syncEntityLeashHolder(null, null, rpReq, 8, lhOut, 7), "i1715: short out");
+        for (long badId : new long[]{0L, 42L, 1L << 32, (1L << 32) | 42L}) {
+            PlayerOpsCodec.putLe64(rpReq, 0, badId);
+            PlayerOpsCodec.putLe64(lhOut, 0, 123L);
+            checkEq(8, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_LEASH_HOLDER, rpReq, 8, lhOut, 8), "i1715: routed " + badId);
+            checkEq(0L, PlayerOpsCodec.le64(lhOut, 0), "i1715: null for " + badId);
+        }
+        checkEq(8, Mc264EntityInspect.encodeEntityLeashHolder(null, lhOut), "i1715: null entity len");
+        checkEq(0L, PlayerOpsCodec.le64(lhOut, 0), "i1715: null entity 0");
+        checkEq(8, Mc264EntityInspect.encodeEntityLeashHolderId(0, lhOut), "i1715: id 0 len");
+        checkEq(0L, PlayerOpsCodec.le64(lhOut, 0), "i1715: id 0 -> 0");
+        checkEq(8, Mc264EntityInspect.encodeEntityLeashHolderId(77, lhOut), "i1715: id 77 len");
+        checkEq(Mc264Adapter.liveEntityId(77), PlayerOpsCodec.le64(lhOut, 0), "i1715: id 77 packed");
         checkEq(1, mhOut[0], "mh 26.0 present");
         checkEq(Float.floatToRawIntBits(26.0f), PlayerOpsCodec.le32(mhOut, 1), "mh 26.0 bits");
         checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0x00FF_FFFF, acOut), "encodeArrowColorRaw white len");
