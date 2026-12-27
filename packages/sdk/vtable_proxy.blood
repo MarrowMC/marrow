@@ -10429,6 +10429,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
             st.interned_components.insert(meta_id, copy_slice_to_vec(payload))
             st.interned_component_bytes += n
+            sim_sync_container_from_mcp1_locked(mut st, meta_id, payload)
             true
         })
     }
@@ -15374,6 +15375,18 @@ pub fn sim_has_interned_component(s: std.sync.Shared<std.sync.Mutex<SimState>>, 
 /// Clears all component entries interned via `WorldWrite.component_intern` on `SimHost`.
 pub fn sim_clear_interned_components(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let keys: [u32] = st.interned_components.keys_view()
+        let to_drop: Vec<u32> = Vec.with_capacity<u32>(keys.len())
+        let ki: u64 = 0u64
+        while ki < keys.len() {
+            to_drop.push(keys[ki])
+            ki += 1u64
+        }
+        let di: u64 = 0u64
+        while di < to_drop.len() {
+            let _ = st.item_comp.containers.remove(to_drop[di])
+            di += 1u64
+        }
         st.interned_components.clear()
         st.interned_component_bytes = 0u64
         st.world_ops.interned_snbt.clear()

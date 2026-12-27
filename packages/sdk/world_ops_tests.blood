@@ -780,3 +780,121 @@ test "issue_907_spawn_entity_nbt_64k_bounds_and_roundtrip" {
         }
     }
 }
+
+test "issue_1422_sim_component_export_preserves_container" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let h_dia: u64 = std.hash.xxh64("minecraft:diamond", 0u64)
+    let h_sw: u64 = std.hash.xxh64("minecraft:diamond_sword", 0u64)
+    let h_pick: u64 = std.hash.xxh64("minecraft:iron_pickaxe", 0u64)
+    let h_cont: u64 = std.hash.xxh64("minecraft:container", 0u64)
+    let h_pages: u64 = std.hash.xxh64("marrow:page_count", 0u64)
+    let h_name: u64 = std.hash.xxh64("minecraft:custom_name", 0u64)
+
+    provide { SimHost(sim) } {
+        // 1. Exact #1422 repro: component_set_container -> component_export -> component_intern -> item_container_slots.
+        let s0: ContainerSlot = container_slot_empty()
+        s0.slot = 0u16
+        s0.count = 12u32
+        s0.item_hash = h_dia
+        let slots: [ContainerSlot; 1] = [s0]
+        let meta: u32 = WorldWrite.component_set_container(0u32, slots)
+        assert meta != META_ID_EMPTY && meta != META_ID_INVALID
+        let buf: [u8; 4096] = [0u8; 4096]
+        let n: i64 = WorldRead.component_export(meta, mut buf)
+        assert n > 12i64 && n <= 4096i64
+        let exported: [u8] = buf[0u64..n.to_u64()]
+        assert sim_mcp1_is_valid(exported, COMPONENT_MAX_PATCH_BYTES)
+        assert sim_mcp1_payloads_valid(exported)
+        assert WorldWrite.component_intern(0x8000_0001u32, exported)
+        let out: [ContainerSlot; 27] = [container_slot_empty(); 27]
+        assert WorldRead.item_container_slots(0x8000_0001u32, 0u32, mut out) == 1u32
+        assert out[0u64].slot == 0u16 && out[0u64].count == 12u32 && out[0u64].item_hash == h_dia
+        let .Some(ci1) = WorldRead.item_container_info(0x8000_0001u32) else { assert false; return }
+        assert (ci1.flags & CONTAINER_INFO_HAS_CONTAINER) != 0u32
+        assert ci1.slot_count == 1u32 && ci1.non_empty_count == 1u32
+
+        // 2. Buffer-too-small and empty sizing probe return full byte length and copy prefix only.
+        let probe: [u8; 0] = []
+        assert WorldRead.component_export(meta, mut probe) == n
+        let tiny: [u8; 8] = [0u8; 8]
+        assert WorldRead.component_export(meta, mut tiny) == n
+        assert std.bytes.eq(tiny, buf[0u64..8u64])
+        // Single-entry read of minecraft:container is present and matches.
+        let c_only: [u8; 512] = [0u8; 512]
+        assert WorldRead.component_read(meta, h_cont, mut c_only) > 6i64
+
+        // 3. Multiple unsorted slots, nested item meta_id, damage/max_damage/flags, and sibling MCP1 components.
+        let p_name: Vec<u8> = wo_make_single_mcp1("minecraft:custom_name", "Blade")
+        assert WorldWrite.component_intern(0x8000_0010u32, p_name.view_of())
+        let p_pages: Vec<u8> = wo_make_single_mcp1("marrow:page_count", [7u8, 0u8])
+        assert WorldWrite.component_intern(0x8000_0011u32, p_pages.view_of())
+
+        let a: ContainerSlot = container_slot_empty()
+        a.slot = 26u16
+        a.count = 1u32
+        a.item_hash = h_sw
+        a.meta_id = 0x8000_0010u32
+        a.damage = 42u32
+        a.max_damage = 1561u32
+        a.flags = 1u16
+        let b: ContainerSlot = container_slot_empty()
+        b.slot = 3u16
+        b.count = 64u32
+        b.item_hash = h_dia
+        let c: ContainerSlot = container_slot_empty()
+        c.slot = 14u16
+        c.count = 1u32
+        c.item_hash = h_pick
+        c.meta_id = meta
+        c.damage = 5u32
+        c.max_damage = 250u32
+
+        let combo: u32 = WorldWrite.component_set_container(0x8000_0011u32, [a, b, c])
+        assert combo != META_ID_EMPTY && combo != META_ID_INVALID
+        let cn: i64 = WorldRead.component_export(combo, mut buf)
+        assert cn > 12i64 && cn <= 4096i64
+        let cexp: [u8] = buf[0u64..cn.to_u64()]
+        assert sim_mcp1_payloads_valid(cexp)
+        assert WorldWrite.component_intern(0x8000_0002u32, cexp)
+        let rbuf: [u8; 32] = [0u8; 32]
+        assert WorldRead.component_read(0x8000_0002u32, h_pages, mut rbuf) == 2i64 && rbuf[0u64] == 7u8
+        let .Some(ci2) = WorldRead.item_container_info(0x8000_0002u32) else { assert false; return }
+        assert ci2.slot_count == 27u32 && ci2.non_empty_count == 3u32
+        assert WorldRead.item_container_slots(0x8000_0002u32, 0u32, mut out) == 3u32
+        assert out[0u64].slot == 3u16 && out[0u64].count == 64u32 && out[0u64].item_hash == h_dia && out[0u64].meta_id == 0u32
+        assert out[1u64].slot == 14u16 && out[1u64].item_hash == h_pick && out[1u64].meta_id == meta
+            && out[1u64].damage == 5u32 && out[1u64].max_damage == 250u32
+        assert out[2u64].slot == 26u16 && out[2u64].item_hash == h_sw && out[2u64].meta_id == 0x8000_0010u32
+            && out[2u64].damage == 42u32 && out[2u64].max_damage == 1561u32 && out[2u64].flags == 1u16
+
+        // 4. Ui.component_intern_client and WorldWrite.component_merge preserve container slots too.
+        let cid: u32 = Ui.component_intern_client(cexp)
+        assert cid != META_ID_EMPTY && cid != META_ID_INVALID
+        assert WorldRead.item_container_slots(cid, 0u32, mut out) == 3u32
+        let merged: u32 = WorldWrite.component_merge(combo, p_name.view_of())
+        assert merged != META_ID_EMPTY && merged != META_ID_INVALID
+        assert WorldRead.component_read(merged, h_name, mut rbuf) == 5i64
+        assert WorldRead.item_container_slots(merged, 0u32, mut out) == 3u32
+
+        // 5. Clearing container strips minecraft:container while keeping sibling components.
+        let empty_slots: [ContainerSlot; 0] = []
+        assert WorldWrite.component_set_container(meta, empty_slots) == META_ID_EMPTY
+        assert WorldRead.component_export(META_ID_EMPTY, mut buf) == 12i64
+        let cleared: u32 = WorldWrite.component_set_container(combo, empty_slots)
+        assert cleared != META_ID_EMPTY && cleared != META_ID_INVALID
+        assert WorldRead.item_container_info(cleared) is .None
+        assert WorldRead.component_read(cleared, h_cont, mut rbuf) == COMPONENT_READ_ERR_NOT_FOUND
+        let cln: i64 = WorldRead.component_export(cleared, mut buf)
+        assert cln > 12i64
+        assert WorldWrite.component_intern(0x8000_0003u32, buf[0u64..cln.to_u64()])
+        assert WorldRead.item_container_info(0x8000_0003u32) is .None
+        assert WorldRead.item_container_slots(0x8000_0003u32, 0u32, mut out) == 0u32
+        assert WorldRead.component_read(0x8000_0003u32, h_pages, mut rbuf) == 2i64 && rbuf[0u64] == 7u8
+
+        // 6. Clearing interned components drops derived container snapshot for reused meta_id.
+        sim_clear_interned_components(sim)
+        assert WorldWrite.component_intern(0x8000_0001u32, p_pages.view_of())
+        assert WorldRead.item_container_slots(0x8000_0001u32, 0u32, mut out) == 0u32
+    }
+}

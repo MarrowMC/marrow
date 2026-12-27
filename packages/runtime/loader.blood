@@ -8562,6 +8562,7 @@ priv fn svc_sim_record_component_intern(mut st: marrow.SimState, meta_id: u32, p
     }
     st.interned_components.insert(meta_id, move copy)
     st.interned_component_bytes += n
+    marrow.sim_sync_container_from_mcp1_locked(mut st, meta_id, payload)
     true
 }
 

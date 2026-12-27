@@ -1429,6 +1429,7 @@ priv fn sim_intern_snbt_pair_locked(
     if id == META_ID_INVALID {
         return META_ID_INVALID
     }
+    sim_sync_container_from_mcp1_locked(mut st, id, merged_mcp1.view_of())
     st.interned_components.insert(id, move merged_mcp1)
     st.world_ops.interned_snbt.insert(id, move merged_snbt)
     id
@@ -1799,40 +1800,32 @@ pub fn sim_component_set_container_locked(mut st: SimState, base_meta_id: u32, s
     }
     if slots.is_empty() {
         let emp: [u8; 12] = empty_mcp1_patch()
-        let has_non_empty_mcp1: bool = if base_meta_id == META_ID_EMPTY {
-            false
-        } else {
-            match st.interned_components.get_view(base_meta_id) {
-                .Some(bv) => !std.bytes.eq(bv.view_of(), emp),
-                .None => false,
+        let stripped_opt: Option<Vec<u8>> = .None
+        let removed_mcp1: bool = false
+        let has_non_empty_mcp1: bool = false
+        if base_mcp1 is .Some(b) {
+            let .Some((stripped, rem)) = sim_mcp1_strip_key(b.view_of(), SIM_KEY_CONTAINER) else {
+                return META_ID_INVALID
             }
+            removed_mcp1 = rem
+            has_non_empty_mcp1 = !std.bytes.eq(stripped.view_of(), emp)
+            stripped_opt = .Some(move stripped)
         }
         if !has_non_empty_mcp1 && base_snbt.is_none() {
             return META_ID_EMPTY
         }
-        if !had_cont {
+        if !had_cont && !removed_mcp1 {
             return base_meta_id
         }
         let id: u32 = sim_alloc_world_ops_meta_id(mut st)
         if id == META_ID_INVALID { return META_ID_INVALID }
-        if base_mcp1 is .Some(b) {
-            st.interned_components.insert(id, move b)
+        if stripped_opt is .Some(sb) {
+            st.interned_components.insert(id, move sb)
         }
         if base_snbt is .Some(s) {
             st.world_ops.interned_snbt.insert(id, move s)
         }
         return id
-    }
-    let id: u32 = sim_alloc_world_ops_meta_id(mut st)
-    if id == META_ID_INVALID { return META_ID_INVALID }
-    if base_mcp1 is .Some(b) {
-        st.interned_components.insert(id, move b)
-    } else {
-        let emp: [u8; 12] = empty_mcp1_patch()
-        st.interned_components.insert(id, copy_slice_to_vec(emp))
-    }
-    if base_snbt is .Some(s) {
-        st.world_ops.interned_snbt.insert(id, move s)
     }
     let sorted: Vec<ContainerSlot> = Vec.with_capacity<ContainerSlot>(slots.len())
     let max_slot: u32 = 0u32
@@ -1857,6 +1850,25 @@ pub fn sim_component_set_container_locked(mut st: SimState, base_meta_id: u32, s
         }
         sorted[j] = key
         si += 1u64
+    }
+    let .Some(overlay) = sim_encode_container_mcp1(sorted.view_of()) else {
+        return META_ID_INVALID
+    }
+    let merged_opt: Option<Vec<u8>> = match base_mcp1 {
+        .Some(b) => sim_mcp1_merge(b.view_of(), overlay.view_of()),
+        .None => {
+            let emp: [u8; 12] = empty_mcp1_patch()
+            sim_mcp1_merge(emp, overlay.view_of())
+        },
+    }
+    let .Some(merged) = merged_opt else {
+        return META_ID_INVALID
+    }
+    let id: u32 = sim_alloc_world_ops_meta_id(mut st)
+    if id == META_ID_INVALID { return META_ID_INVALID }
+    st.interned_components.insert(id, move merged)
+    if base_snbt is .Some(s) {
+        st.world_ops.interned_snbt.insert(id, move s)
     }
     let info: ItemContainerInfo = item_container_info_empty()
     info.flags = CONTAINER_INFO_HAS_CONTAINER
