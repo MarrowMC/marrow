@@ -779,6 +779,19 @@ pub const ENTITY_ADDS_MAX_ENTRY_BYTES: u64 = 257u64
 /// `EntityAddDef.flags` bit 0: selector is a `#ns:path` entity-type tag.
 pub const ENTITY_ADD_FLAG_TAG: u8 = 1u8
 
+/// Little-endian 4-byte magic word (`"MTMI"`, `0x494D544D`) for the `MEXT` armor trim material icons sub-table.
+pub const TRIM_MATERIAL_ICONS_MAGIC: u32 = 0x494D_544Du32
+/// Binary format version of the `MTMI` sub-table (`1`).
+pub const TRIM_MATERIAL_ICONS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MTMI` record (`24` bytes).
+pub const STRIDE_TRIM_MATERIAL_ICON: u32 = 24u32
+/// Maximum total `MTMI` records in one sub-table (`1024`).
+pub const TRIM_MATERIAL_ICONS_MAX_COUNT: u64 = 1_024u64
+/// Maximum UTF-8 byte length of a trim material `"ns:path"` ID in an `MTMI` record (`256`).
+pub const TRIM_MATERIAL_ICONS_MAX_ID_BYTES: u64 = 256u64
+/// Maximum UTF-8 byte length of a palette permutation suffix in an `MTMI` record (`64`).
+pub const TRIM_MATERIAL_ICONS_MAX_SUFFIX_BYTES: u64 = 64u64
+
 /// Little-endian 4-byte magic word (`"MBTC"`, `0x4354424D`) for the `MEXT` tool-change sub-table.
 pub const TOOL_CHANGES_MAGIC: u32 = 0x4354_424Du32
 /// Binary format version of the `MBTC` sub-table (`1`).

@@ -207,6 +207,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == ITEM_MODELS_MAGIC
         || tag == BLOCK_COMPARATOR_PROPS_MAGIC
         || tag == ENTITY_SOUNDS_MAGIC
+        || tag == TRIM_MATERIAL_ICONS_MAGIC
         || tag == TOOL_CHANGES_MAGIC
         || tag == RAIDERS_MAGIC
         || tag == VILLAGER_THREATS_MAGIC
@@ -3007,6 +3008,54 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += esdc.to_u64()
+
+    // MTMI (declarative armor trim material icon overlays).
+    let tmic: u32 = view.trim_material_icons_count()
+    if tmic.to_u64() > TRIM_MATERIAL_ICONS_MAX_COUNT {
+        return .Err("MTMI record count ${tmic} exceeds limit of ${TRIM_MATERIAL_ICONS_MAX_COUNT}")
+    }
+    let prev_tmi_h: u64 = 0u64
+    i = 0u32
+    while i < tmic {
+        let .Some(d) = view.trim_material_icon_at(raw, i) else { return .Err("MTMI[${i}]: unreadable") }
+        if d.material_hash == 0u64 || (i > 0u32 && d.material_hash <= prev_tmi_h) {
+            return .Err("MTMI[${i}]: zero, duplicate, or unsorted material_hash")
+        }
+        if d.flags != 0u16 {
+            return .Err("MTMI[${i}]: non-zero reserved flags")
+        }
+        let mb: [u8] = match vd_check_req_ref_id(raw, view, d.material_off, d.material_len, mut expanded, "MTMI[${i}].material") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if std.hash.xxh64(mb, 0u64) != d.material_hash {
+            return .Err("MTMI[${i}].material: material_hash mismatch")
+        }
+        if check_ownership {
+            let colon: u64 = 0u64
+            while colon < mb.len() && mb[colon] != ':' { colon += 1u64 }
+            let ns: [u8] = mb[0u64..colon]
+            let is_owned: bool = false
+            let oi: u64 = 0u64
+            while oi < owned.len() {
+                if std.bytes.eq(owned[oi], ns) { is_owned = true; break }
+                oi += 1u64
+            }
+            if !is_owned {
+                return .Err("MTMI[${i}].material: namespace is not owned by this mod")
+            }
+        }
+        let sb: [u8] = match vd_check_opt_span(raw, view, d.suffix_off, d.suffix_len.to_u32(), TRIM_MATERIAL_ICONS_MAX_SUFFIX_BYTES, mut expanded, "MTMI[${i}].suffix") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if !is_valid_trim_material_suffix(sb) {
+            return .Err("MTMI[${i}].suffix: invalid palette suffix")
+        }
+        prev_tmi_h = d.material_hash
+        i += 1u32
+    }
+    total_recs += tmic.to_u64()
     .Ok(())
 }
 
@@ -3644,6 +3693,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MIMD", "item_models", view.item_models.count, mut total)
     vd_push_ext_count(mut exts, "MBCP", "block_comparator_props", view.block_comparator_props.count, mut total)
     vd_push_ext_count(mut exts, "MESD", "entity_sounds", view.entity_sounds.count, mut total)
+    vd_push_ext_count(mut exts, "MTMI", "trim_material_icons", view.trim_material_icons.count, mut total)
     vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
     vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
     vd_push_ext_count(mut exts, "MVTH", "villager_threats", view.villager_threats.count, mut total)

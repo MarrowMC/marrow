@@ -10259,13 +10259,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 326,
-            "expected 326 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 327,
+            "expected 327 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 327,
-            "expected 327 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 328,
+            "expected 328 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 328, "expected 328 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 329, "expected 329 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
@@ -10883,6 +10883,8 @@ public final class Mc264HooksTest {
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SPRITE_CONTENTS, true), "dedicated server skips SpriteContents");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MODEL_MANAGER, false), "client targets ModelManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MODEL_MANAGER, true), "dedicated server skips ModelManager");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_ITEM_INFO_LOADER, false), "client targets ClientItemInfoLoader");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_ITEM_INFO_LOADER, true), "dedicated server skips ClientItemInfoLoader");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SPRITE_CONTENTS, false).stream().anyMatch(hook ->
             hook.methodName().equals("uploadFirstFrame")
                 && hook.methodDesc().equals("(Lcom/mojang/renderpearl/api/textures/GpuTexture;I)V")
@@ -13891,6 +13893,13 @@ public final class Mc264HooksTest {
                         check(readsOriginal, "patched 26.4.1 SpriteContents.uploadFirstFrame reads originalImage");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 SpriteContents");
+                    } else if (Mc264Hooks.CLS_CLIENT_ITEM_INFO_LOADER.equals(internal)) {
+                        check(methodInvokes(patched, "scheduleLoad",
+                                "(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;")
+                                .contains(Mc264Hooks.TRIM_MATERIAL_ICONS_CLIENT + ".filterScheduledLoad"),
+                            "i1861: ClientItemInfoLoader.scheduleLoad calls Mc264TrimMaterialIconsClient.filterScheduledLoad");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "i1861: dedicated server skips ClientItemInfoLoader");
                     } else if (Mc264Hooks.CLS_MODEL_MANAGER.equals(internal)) {
                         check(methodInvokes(patched, "apply",
                                 "(Lnet/minecraft/client/resources/model/ModelManager$ReloadState;)V")

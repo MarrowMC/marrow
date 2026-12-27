@@ -6262,6 +6262,37 @@ public final class VirtualPackV2Test {
         checkStr("{\"model\":{\"type\":\"minecraft:model\",\"model\":\"comp:item/ruby\",\"tints\":[{\"type\":\"minecraft:constant\",\"value\":" + (0xFFCC2222) + "}]}}",
             vp.getResource(false, "comp", "items/ruby.json"), "i1750: MIMD tinted item def");
         checkStr(explicitItemModel, vp.getResource(false, "comp", "models/item/explicit_im.json"), "i1750: explicit item model wins");
+
+        // #1861: MTMI-only slot synthesizes 4 trim overlay models under assets/marrow/models/item/trim_overlay/.
+        byte[] mat = "ii:platinum".getBytes(StandardCharsets.UTF_8);
+        byte[] sfx = "platinum".getBytes(StandardCharsets.UTF_8);
+        int tOff = (poolOff + mat.length + sfx.length + 7) & ~7;
+        int tLen = 16 + McntExtDir.STRIDE_TRIM_MATERIAL_ICON;
+        int tMext = (tOff + tLen + 7) & ~7;
+        byte[] mtmiMcnt = new byte[tMext + 32];
+        java.nio.ByteBuffer mb = java.nio.ByteBuffer.wrap(mtmiMcnt).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        mb.putInt(0, ItemDef88.MCNT_MAGIC); mb.putInt(4, ItemDef88.MCNT_VERSION);
+        mb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); mb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        mb.putLong(16, mtmiMcnt.length); mb.putInt(24, poolOff); mb.putInt(28, mat.length + sfx.length);
+        System.arraycopy(mat, 0, mtmiMcnt, poolOff, mat.length);
+        System.arraycopy(sfx, 0, mtmiMcnt, poolOff + mat.length, sfx.length);
+        mb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, tMext);
+        mb.putInt(tOff, McntExtDir.MTMI_MAGIC); mb.putInt(tOff + 4, 1);
+        mb.putInt(tOff + 8, McntExtDir.STRIDE_TRIM_MATERIAL_ICON); mb.putInt(tOff + 12, McntExtDir.MTMI_VERSION);
+        mb.putLong(tOff + 16, Xxh64.hash("ii:platinum"));
+        mb.putInt(tOff + 24, 0); mb.putInt(tOff + 28, mat.length);
+        mb.putInt(tOff + 32, mat.length); mb.putShort(tOff + 36, (short) sfx.length);
+        mb.putInt(tMext, McntExtDir.MEXT_MAGIC); mb.putShort(tMext + 4, (short) McntExtDir.MEXT_VERSION);
+        mb.putShort(tMext + 6, (short) 1);
+        mb.putInt(tMext + 16, McntExtDir.MTMI_MAGIC); mb.putInt(tMext + 20, tOff);
+        mb.putInt(tMext + 24, tLen); mb.putShort(tMext + 28, (short) 1);
+        VirtualPackV2 vpTrim = new VirtualPackV2(HostAbi.MC_26_4_1);
+        vpTrim.mountClotImage(0, buildMcntOnlyClotImage(mtmiMcnt), true);
+        for (String slot : new String[] { "helmet", "chestplate", "leggings", "boots" }) {
+            checkStr("{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"minecraft:trims/items/" + slot + "_trim_platinum\"}}",
+                vpTrim.getResource(false, "marrow", "models/item/trim_overlay/" + slot + "_platinum.json"),
+                "i1861: synthesized " + slot + " trim overlay");
+        }
     }
 
     private static void testMc26SimpleBlockAndItemModelSynthesis() {

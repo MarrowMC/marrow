@@ -2695,3 +2695,53 @@ test "mext_mead_entity_adds_roundtrip_dedup_merge_and_validation" {
     let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
     assert vm.entity_adds_count() == 3u32
 }
+
+test "mext_mtmi_trim_material_icons_roundtrip_lww_merge_and_validation" {
+    assert TRIM_MATERIAL_ICONS_MAGIC == 0x494D_544Du32
+    assert TRIM_MATERIAL_ICONS_VERSION == 1u32
+    assert STRIDE_TRIM_MATERIAL_ICON == 24u32
+    assert TRIM_MATERIAL_ICONS_MAX_COUNT == 1_024u64
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.add_trim_material_icon("Bad:mat", "platinum")
+    assert !b1.add_trim_material_icon("ii:../mat", "platinum")
+    assert !b1.add_trim_material_icon("ii:platinum", "")
+    assert !b1.add_trim_material_icon("ii:platinum", ".")
+    assert !b1.add_trim_material_icon("ii:platinum", "a..b")
+    assert !b1.add_trim_material_icon("ii:platinum", "a/b")
+    assert !b1.add_trim_material_icon("ii:platinum", "a:b")
+    assert !b1.add_trim_material_icon("ii:platinum", "Platinum")
+    // Last call wins.
+    assert b1.add_trim_material_icon("ii:platinum", "plat_old")
+    assert b1.add_trim_material_icon("ii:platinum", "platinum")
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.trim_material_icons_count() == 1u32
+    let .Some(d) = v1.trim_material_icon_for(raw1.view_of(), id_hash("ii", "platinum")) else { assert false; return }
+    assert std.bytes.eq(v1.read_str(raw1.view_of(), d.suffix_off, d.suffix_len.to_u32()), "platinum")
+    assert validate_data_only_mcnt(raw1.view_of(), ["ii"], true, false) is .Ok
+    assert validate_data_only_mcnt(raw1.view_of(), ["other"], true, false) is .Err
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    assert b2.add_trim_material_icon("enderite:enderite", "enderite_dark-1.0")
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(raw2.view_of(), ["enderite"], true, true) is .Ok
+    let .Ok(merged) = merge_content_packs_strict([raw1.clone(), raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.trim_material_icons_count() == 2u32
+
+    // Identical (material, suffix) deduplicates in strict merge; conflicting suffix fails strict and keeps first otherwise.
+    let b_same: ContentPackBuilder = ContentPackBuilder.new()
+    assert b_same.add_trim_material_icon("ii:platinum", "platinum")
+    let .Ok(rs) = b_same.finish_checked() else { assert false; return }
+    assert merge_content_packs_strict([raw1.clone(), rs]) is .Ok
+
+    let b_conf: ContentPackBuilder = ContentPackBuilder.new()
+    assert b_conf.add_trim_material_icon("ii:platinum", "other")
+    let .Ok(rc) = b_conf.finish_checked() else { assert false; return }
+    assert merge_content_packs_strict([raw1.clone(), rc.clone()]) is .Err
+    let .Ok(mkf) = merge_content_packs_keep_first([raw1, rc]) else { assert false; return }
+    let .Ok(vkf) = ContentPackView.open(mkf.view_of()) else { assert false; return }
+    let .Some(dkf) = vkf.trim_material_icon_for(mkf.view_of(), id_hash("ii", "platinum")) else { assert false; return }
+    assert std.bytes.eq(vkf.read_str(mkf.view_of(), dkf.suffix_off, dkf.suffix_len.to_u32()), "platinum")
+}

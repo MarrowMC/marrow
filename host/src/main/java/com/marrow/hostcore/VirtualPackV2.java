@@ -5709,6 +5709,8 @@ public final class VirtualPackV2 {
                     synthesizedClientAssets = synthesizeDeclaredItemModels(
                         knownItemIds, itemModels, clientMap, clientNs, synthesizedClientAssets);
                 }
+                synthesizedClientAssets = synthesizeTrimOverlayModels(
+                    snap, clientMap, clientNs, synthesizedClientAssets);
                 Set<String> baseBlockIds = null;
                 if (baseBlocks != null) {
                     baseBlockIds = new HashSet<String>(baseBlocks.size() * 2);
@@ -6004,6 +6006,53 @@ public final class VirtualPackV2 {
             if (out.putIfAbsent(fullKey, buildDeclaredModelJson(im.parent(), im.textures())) == null) {
                 addPath(clientMap, ns, modelRel);
                 clientNs.add(ns);
+            }
+        }
+        return out;
+    }
+
+    private static final String[] TRIM_OVERLAY_SLOTS = { "helmet", "chestplate", "leggings", "boots" };
+
+    /**
+     * Synthesizes {@code assets/marrow/models/item/trim_overlay/<slot>_<suffix>.json} for every
+     * unique {@code MEXT}/{@code MTMI} palette suffix across mounted slots (explicit files win).
+     */
+    private static Map<String, byte[]> synthesizeTrimOverlayModels(
+        Slot[] snap,
+        Map<String, TreeSet<String>> clientMap,
+        TreeSet<String> clientNs,
+        Map<String, byte[]> out
+    ) {
+        TreeSet<String> suffixes = null;
+        for (Slot s : snap) {
+            if (s == null || s.contentTrimMaterialIcons == null) continue;
+            for (McntExtDir.TrimMaterialIconDef d : s.contentTrimMaterialIcons) {
+                if (d == null || !McntExtDir.isValidTrimMaterialSuffix(d.suffix())) continue;
+                if (suffixes == null) suffixes = new TreeSet<String>();
+                suffixes.add(d.suffix());
+            }
+        }
+        if (suffixes == null || suffixes.isEmpty()) {
+            return out;
+        }
+        final String ns = "marrow";
+        TreeSet<String> existing = clientMap.get(ns);
+        for (String suffix : suffixes) {
+            for (String slot : TRIM_OVERLAY_SLOTS) {
+                String modelRel = PFX_MODELS_ITEM + "trim_overlay/" + slot + "_" + suffix + SFX_JSON;
+                if (!isSafePath(modelRel)) continue;
+                if (existing != null && existing.contains(modelRel)) continue;
+                String fullKey = PFX_ASSETS + ns + "/" + modelRel;
+                if (fullKey.length() > MAX_PATH_BYTES) continue;
+                if (out == null) {
+                    out = new HashMap<String, byte[]>(Math.max(16, suffixes.size() * 8));
+                }
+                String json = "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"minecraft:trims/items/"
+                    + slot + "_trim_" + suffix + "\"}}";
+                if (out.putIfAbsent(fullKey, json.getBytes(StandardCharsets.UTF_8)) == null) {
+                    addPath(clientMap, ns, modelRel);
+                    clientNs.add(ns);
+                }
             }
         }
         return out;
@@ -19548,6 +19597,7 @@ public final class VirtualPackV2 {
         McntExtDir.BlockModelDef[] contentBlockModels;
         McntExtDir.ItemModelDef[] contentItemModels;
         McntExtDir.BlockTintDef[] contentBlockTints;
+        McntExtDir.TrimMaterialIconDef[] contentTrimMaterialIcons;
         final McntDefs.EnchantmentDef[] contentEnchantments;
         final McntDefs.BlockDef[] contentBlockBases;
         final Map<String, McntDefs.BlockDef> contentBlockDefs;
@@ -19589,6 +19639,7 @@ public final class VirtualPackV2 {
                 this.contentBlockModels = ext.blockModels().length == 0 ? null : ext.blockModels();
                 this.contentItemModels = ext.itemModels().length == 0 ? null : ext.itemModels();
                 this.contentBlockTints = ext.blockTints().length == 0 ? null : ext.blockTints();
+                this.contentTrimMaterialIcons = ext.trimMaterialIcons().length == 0 ? null : ext.trimMaterialIcons();
             }
             return this;
         }

@@ -63,6 +63,7 @@ public final class DedicatedServerTest {
         "Mc264BlockAppearance",
         "Mc264BlockOpsClient",
         "Mc264BlockTintsClient",
+        "Mc264TrimMaterialIconsClient",
         "Mc264BoatsClient",
         "Mc264ClientCommands",
         "Mc264ClientMenuEx",

@@ -82,6 +82,7 @@ public final class McntExtensionsTest {
         testMbcpBlockComparatorProps();
         testMesdEntitySounds();
         testMeadEntityAdds();
+        testMtmiTrimMaterialIcons();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3338,6 +3339,55 @@ public final class McntExtensionsTest {
         bb.putShort(mextOff + 28, (short) dirVer);
         bb.putShort(mextOff + 30, (short) 0);
         return raw;
+    }
+
+    private static void testMtmiTrimMaterialIcons() {
+        check(McntExtDir.MTMI_MAGIC == 0x494D_544D && McntExtDir.MTMI_VERSION == 1
+            && McntExtDir.STRIDE_TRIM_MATERIAL_ICON == 24
+            && McntExtDir.TRIM_MATERIAL_ICONS_MAX_COUNT == 1_024, "MTMI constants");
+        check(McntExtDir.isValidTrimMaterialSuffix("platinum_1-a.0")
+            && !McntExtDir.isValidTrimMaterialSuffix("")
+            && !McntExtDir.isValidTrimMaterialSuffix(".")
+            && !McntExtDir.isValidTrimMaterialSuffix("a..b")
+            && !McntExtDir.isValidTrimMaterialSuffix("a/b")
+            && !McntExtDir.isValidTrimMaterialSuffix("A"), "MTMI suffix validation");
+        byte[] mat = "ii:platinum".getBytes(StandardCharsets.UTF_8);
+        byte[] sfx = "platinum".getBytes(StandardCharsets.UTF_8);
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int poolLen = mat.length + sfx.length;
+        int off = align8(poolOff + poolLen);
+        int len = 16 + McntExtDir.STRIDE_TRIM_MATERIAL_ICON;
+        int mextOff = align8(off + len);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC); bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total); bb.putInt(24, poolOff); bb.putInt(28, poolLen);
+        System.arraycopy(mat, 0, raw, poolOff, mat.length);
+        System.arraycopy(sfx, 0, raw, poolOff + mat.length, sfx.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(off, McntExtDir.MTMI_MAGIC); bb.putInt(off + 4, 1);
+        bb.putInt(off + 8, McntExtDir.STRIDE_TRIM_MATERIAL_ICON); bb.putInt(off + 12, McntExtDir.MTMI_VERSION);
+        int r0 = off + 16;
+        bb.putLong(r0, Xxh64.hash("ii:platinum"));
+        bb.putInt(r0 + 8, 0); bb.putInt(r0 + 12, mat.length);
+        bb.putInt(r0 + 16, mat.length); bb.putShort(r0 + 20, (short) sfx.length);
+        bb.putShort(r0 + 22, (short) 0);
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC); bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MTMI_MAGIC); bb.putInt(mextOff + 20, off);
+        bb.putInt(mextOff + 24, len); bb.putShort(mextOff + 28, (short) 1);
+        McntExtDir.Parsed p = McntExtDir.parse(raw);
+        check(p.trimMaterialIcons().length == 1
+            && "ii:platinum".equals(p.trimMaterialIcons()[0].material())
+            && "platinum".equals(p.trimMaterialIcons()[0].suffix()), "MTMI roundtrip");
+        byte[] badFlags = raw.clone(); ByteBuffer.wrap(badFlags).order(ByteOrder.LITTLE_ENDIAN).putShort(r0 + 22, (short) 1);
+        checkThrows(() -> McntExtDir.parse(badFlags), "MTMI flags != 0");
+        byte[] badHash = raw.clone(); ByteBuffer.wrap(badHash).order(ByteOrder.LITTLE_ENDIAN).putLong(r0, 99L);
+        checkThrows(() -> McntExtDir.parse(badHash), "MTMI hash mismatch");
+        byte[] badSfx = raw.clone(); badSfx[poolOff + mat.length] = '/';
+        checkThrows(() -> McntExtDir.parse(badSfx), "MTMI bad suffix");
     }
 
     private static void testMeadEntityAdds() {

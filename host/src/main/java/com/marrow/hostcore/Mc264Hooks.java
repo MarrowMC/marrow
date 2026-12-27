@@ -57,6 +57,7 @@ public final class Mc264Hooks {
     public static final String CREAKING_HEART = "com/marrow/mc264/Mc264CreakingHeart";
     public static final String CONCENTRIC_RINGS_SOURCE = "com/marrow/mc264/MarrowConcentricRingsSource";
     public static final String BLOCK_TINTS_CLIENT = "com/marrow/mc264/Mc264BlockTintsClient";
+    public static final String TRIM_MATERIAL_ICONS_CLIENT = "com/marrow/mc264/Mc264TrimMaterialIconsClient";
     public static final String REDSTONE_WIRE = "com/marrow/mc264/Mc264RedstoneWire";
     public static final String BLOCK_ENTITY_NBT = "com/marrow/mc264/Mc264BlockEntityNbt";
     public static final String FLUIDS_CLIENT = "com/marrow/mc264/Mc264FluidsClient";
@@ -228,6 +229,7 @@ public final class Mc264Hooks {
     public static final String CLS_TEXTURE_ATLAS = "net/minecraft/client/renderer/texture/TextureAtlas";
     public static final String CLS_SPRITE_CONTENTS = "net/minecraft/client/renderer/texture/SpriteContents";
     public static final String CLS_MODEL_MANAGER = "net/minecraft/client/resources/model/ModelManager";
+    public static final String CLS_CLIENT_ITEM_INFO_LOADER = "net/minecraft/client/resources/model/ClientItemInfoLoader";
     public static final String CLS_SECTION_COMPILER = "net/minecraft/client/renderer/chunk/SectionCompiler";
     public static final String CLS_SECTION_COPY = "net/minecraft/client/renderer/chunk/SectionCopy";
     public static final String CLS_RENDER_SECTION = "net/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection";
@@ -5024,6 +5026,14 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/renderer/texture/SpriteContents;Lcom/mojang/blaze3d/platform/NativeImage;)V",
                 Arg.THIS,
                 Arg.field(CLS_SPRITE_CONTENTS, "originalImage", "Lcom/mojang/blaze3d/platform/NativeImage;"))
+        )),
+        // #1861: inject MEXT/MTMI armor trim material icon cases before ModelManager discovers dependencies.
+        Map.entry(CLS_CLIENT_ITEM_INFO_LOADER, List.of(
+            Hook.tailFilterReturn(
+                "scheduleLoad",
+                "(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;",
+                TRIM_MATERIAL_ICONS_CLIENT, "filterScheduledLoad",
+                "(Ljava/util/concurrent/CompletableFuture;)Ljava/util/concurrent/CompletableFuture;")
         )),
         Map.entry(CLS_MODEL_MANAGER, List.of(
             Hook.tail(

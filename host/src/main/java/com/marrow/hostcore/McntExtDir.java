@@ -276,6 +276,14 @@ public final class McntExtDir {
     public static final int ENTITY_ADDS_MAX_COUNT = 4_096;
     public static final int ENTITY_ADDS_MAX_ENTRY_BYTES = 257;
     public static final int ENTITY_ADD_FLAG_TAG = 1;
+
+    /** Little-endian {@code "MTMI"} magic word ({@code 0x494D544D}) for armor trim material icons. */
+    public static final int MTMI_MAGIC = 0x494D_544D;
+    public static final int MTMI_VERSION = 1;
+    public static final int STRIDE_TRIM_MATERIAL_ICON = 24;
+    public static final int TRIM_MATERIAL_ICONS_MAX_COUNT = 1_024;
+    public static final int TRIM_MATERIAL_ICONS_MAX_ID_BYTES = 256;
+    public static final int TRIM_MATERIAL_ICONS_MAX_SUFFIX_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -785,6 +793,28 @@ public final class McntExtDir {
         return isValidStackClickEntry(s) && !"minecraft:player".equals(s);
     }
 
+    /** Decoded 24-byte {@code MTMI} declarative armor trim material icon entry. */
+    public record TrimMaterialIconDef(long materialHash, String material, String suffix) {
+        public TrimMaterialIconDef {
+            material = material == null ? "" : material;
+            suffix = suffix == null ? "" : suffix;
+        }
+    }
+
+    /** Returns {@code true} when {@code s} matches {@code [a-z0-9_.-]{1,64}}, is not {@code "."}, and has no {@code ".."}. */
+    public static boolean isValidTrimMaterialSuffix(String s) {
+        if (s == null || s.isEmpty() || s.length() > TRIM_MATERIAL_ICONS_MAX_SUFFIX_BYTES || ".".equals(s)) {
+            return false;
+        }
+        for (int i = 0, n = s.length(); i < n; i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+            if (!ok) return false;
+            if (c == '.' && i > 0 && s.charAt(i - 1) == '.') return false;
+        }
+        return true;
+    }
+
     /** Decoded 24-byte {@code MBMD} declarative block-model template entry. */
     public record BlockModelDef(long blockHash, String parent, java.util.List<BlockModelTexture> textures) {
         public BlockModelDef {
@@ -835,7 +865,8 @@ public final class McntExtDir {
         ItemModelDef[] itemModels,
         BlockComparatorPropDef[] blockComparatorProps,
         EntitySoundDef[] entitySounds,
-        EntityAddDef[] entityAdds
+        EntityAddDef[] entityAdds,
+        TrimMaterialIconDef[] trimMaterialIcons
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -845,7 +876,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1091,10 +1122,12 @@ public final class McntExtDir {
         EntitySoundDef[] entitySounds = mesd != null ? parseEntitySounds(mcnt, mesd) : new EntitySoundDef[0];
         DirEntry mead = entries.get(Integer.valueOf(MEAD_MAGIC));
         EntityAddDef[] entityAdds = mead != null ? parseEntityAdds(mcnt, mead, (int) poolOff, (int) poolLen) : new EntityAddDef[0];
+        DirEntry mtmi = entries.get(Integer.valueOf(MTMI_MAGIC));
+        TrimMaterialIconDef[] trimMaterialIcons = mtmi != null ? parseTrimMaterialIcons(mcnt, mtmi, (int) poolOff, (int) poolLen) : new TrimMaterialIconDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1103,7 +1136,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -2392,6 +2425,49 @@ public final class McntExtDir {
             if (c == '.' && i > p0 && s.charAt(i - 1) == '.') return false;
         }
         return isTag || !"minecraft:air".equals(s);
+    }
+
+    private static TrimMaterialIconDef[] parseTrimMaterialIcons(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MTMI_VERSION) {
+            throw new IllegalArgumentException("unsupported MTMI version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MTMI_MAGIC, STRIDE_TRIM_MATERIAL_ICON, MTMI_VERSION, TRIM_MATERIAL_ICONS_MAX_COUNT, "MTMI");
+        TrimMaterialIconDef[] out = new TrimMaterialIconDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_TRIM_MATERIAL_ICON;
+            long h = le64(mcnt, at);
+            if (h == 0L) throw new IllegalArgumentException("MTMI zero material_hash at " + i);
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MTMI material_hash unsorted or duplicate at " + i);
+            }
+            int mOff = Xxh64.le32(mcnt, at + 8);
+            int mLen = Xxh64.le32(mcnt, at + 12);
+            int sOff = Xxh64.le32(mcnt, at + 16);
+            int sLen = le16u(mcnt, at + 20);
+            int flags = le16u(mcnt, at + 22);
+            if (mLen < 3 || mLen > TRIM_MATERIAL_ICONS_MAX_ID_BYTES
+                || sLen < 1 || sLen > TRIM_MATERIAL_ICONS_MAX_SUFFIX_BYTES
+                || flags != 0) {
+                throw new IllegalArgumentException("MTMI invalid record at " + i);
+            }
+            String mat = readUtf8(mcnt, poolOff, poolLen, mOff, mLen);
+            if (!isValidBlockOpenSoundId(mat)) {
+                throw new IllegalArgumentException("MTMI invalid material at " + i + ": " + mat);
+            }
+            if (Xxh64.hash(mat) != h) {
+                throw new IllegalArgumentException("MTMI material_hash mismatch at " + i + " for " + mat);
+            }
+            String suffix = readUtf8(mcnt, poolOff, poolLen, sOff, sLen);
+            if (!isValidTrimMaterialSuffix(suffix)) {
+                throw new IllegalArgumentException("MTMI invalid suffix at " + i + ": " + suffix);
+            }
+            out[i] = new TrimMaterialIconDef(h, mat, suffix);
+            prevHash = h;
+        }
+        return out;
     }
 
     private static EntityAddDef[] parseEntityAdds(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {

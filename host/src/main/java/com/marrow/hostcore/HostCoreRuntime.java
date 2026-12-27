@@ -2469,6 +2469,8 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.ItemUseDef[] itemUseDefs = new McntExtDir.ItemUseDef[0];
     private volatile McntExtDir.ItemBreakDef[] itemBreakDefs = new McntExtDir.ItemBreakDef[0];
     private volatile McntExtDir.EntityAddDef[] entityAddDefs = new McntExtDir.EntityAddDef[0];
+    private volatile McntExtDir.TrimMaterialIconDef[] trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
+    private volatile boolean hasTrimMaterialIcons;
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.BlockComparatorPropDef> blockComparatorPropsByHash = Collections.emptyMap();
@@ -6573,6 +6575,8 @@ public final class HostCoreRuntime {
         this.itemUseDefs = new McntExtDir.ItemUseDef[0];
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
         this.entityAddDefs = new McntExtDir.EntityAddDef[0];
+        this.trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
+        this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
         this.blockComparatorPropsByHash = Collections.emptyMap();
@@ -6889,6 +6893,8 @@ public final class HostCoreRuntime {
         this.itemUseDefs = new McntExtDir.ItemUseDef[0];
         this.itemBreakDefs = new McntExtDir.ItemBreakDef[0];
         this.entityAddDefs = new McntExtDir.EntityAddDef[0];
+        this.trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
+        this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
         this.blockComparatorPropsByHash = Collections.emptyMap();
@@ -18480,6 +18486,10 @@ public final class HostCoreRuntime {
     public McntExtDir.ItemBreakDef[] itemBreakDefs() { return itemBreakDefs.clone(); }
     /** Returns the merged {@code MEXT}/{@code MEAD} declarative {@code entity_adds} selectors (sorted by unsigned {@code entryHash}). */
     public McntExtDir.EntityAddDef[] entityAddDefs() { return entityAddDefs.clone(); }
+    /** Lock-free fast path returning {@code true} when at least one {@code MEXT}/{@code MTMI} entry is loaded. */
+    public boolean hasTrimMaterialIcons() { return hasTrimMaterialIcons; }
+    /** Returns the merged {@code MEXT}/{@code MTMI} armor trim material icon entries (sorted by unsigned {@code materialHash}). */
+    public McntExtDir.TrimMaterialIconDef[] trimMaterialIconDefs() { return trimMaterialIconDefs.clone(); }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the {@code MEXT}/{@code MIMD} declarative item-model template for {@code itemHash}, or {@code null}. */
@@ -19210,6 +19220,30 @@ public final class HostCoreRuntime {
                 byHash.put(key, d);
             }
             this.entityAddDefs = byHash.values().toArray(new McntExtDir.EntityAddDef[0]);
+        }
+        McntExtDir.TrimMaterialIconDef[] addMtmi = ext.trimMaterialIcons();
+        if (addMtmi != null && addMtmi.length > 0) {
+            java.util.TreeMap<Long, McntExtDir.TrimMaterialIconDef> byHash =
+                new java.util.TreeMap<>(Long::compareUnsigned);
+            for (McntExtDir.TrimMaterialIconDef cur : this.trimMaterialIconDefs) {
+                if (cur != null) byHash.put(Long.valueOf(cur.materialHash()), cur);
+            }
+            for (McntExtDir.TrimMaterialIconDef d : addMtmi) {
+                if (d == null || d.materialHash() == 0L
+                    || !McntExtDir.isValidBlockOpenSoundId(d.material())
+                    || !McntExtDir.isValidTrimMaterialSuffix(d.suffix())) continue;
+                Long key = Long.valueOf(d.materialHash());
+                if (byHash.containsKey(key)) continue;
+                if (byHash.size() >= McntExtDir.TRIM_MATERIAL_ICONS_MAX_COUNT) {
+                    diagRing.warn("MTMI_LIMIT",
+                        "Ignoring trim material icon '" + d.material()
+                            + "': exceeds cap of " + McntExtDir.TRIM_MATERIAL_ICONS_MAX_COUNT);
+                    continue;
+                }
+                byHash.put(key, d);
+            }
+            this.trimMaterialIconDefs = byHash.values().toArray(new McntExtDir.TrimMaterialIconDef[0]);
+            this.hasTrimMaterialIcons = this.trimMaterialIconDefs.length > 0;
         }
         McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
         if (addMbmd.length > 0) {

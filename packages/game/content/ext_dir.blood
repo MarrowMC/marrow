@@ -155,6 +155,8 @@ priv struct MextSpans {
     pub mesd: TableSpan
     pub has_mead: bool
     pub mead: TableSpan
+    pub has_mtmi: bool
+    pub mtmi: TableSpan
 }
 
 priv fn empty_mext_spans() -> MextSpans {
@@ -227,6 +229,8 @@ priv fn empty_mext_spans() -> MextSpans {
         mesd: empty_span()
         has_mead: false
         mead: empty_span()
+        has_mtmi: false
+        mtmi: empty_span()
     }
 }
 
@@ -568,6 +572,10 @@ priv fn append_mext_tables(
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
     match append_mead_subtable(mut b, spans, pool_view, mut out) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => { if value is .Some(r) { recs.push(r) } },
+    }
+    match append_mtmi_subtable(mut b, spans, pool_view, mut out) {
         .Err { error } => return .Err(error),
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
@@ -960,6 +968,12 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mead = true; spans.mead = value },
                 }
+            } else if tag == TRIM_MATERIAL_ICONS_MAGIC {
+                if e_ver.to_u32() != TRIM_MATERIAL_ICONS_VERSION { return .Err(.BadVersion) }
+                match validate_fixed_subtable_header(raw, e_off, e_len, TRIM_MATERIAL_ICONS_MAGIC, STRIDE_TRIM_MATERIAL_ICON, TRIM_MATERIAL_ICONS_VERSION, TRIM_MATERIAL_ICONS_MAX_COUNT) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { spans.has_mtmi = true; spans.mtmi = value },
+                }
             } else if (e_flags & MEXT_ENTRY_FLAG_REQUIRED) != 0u16 {
                 return .Err(.BadVersion)
             }
@@ -1056,7 +1070,8 @@ priv fn validate_mext_body(raw: [u8], layout: DirLayout, spans: MextSpans) -> Re
     if validate_mext_item_models_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_block_comparator_props_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_entity_sounds_body(raw, spans) is .Err(e) { return .Err(e) }
-    validate_mext_entity_adds_body(raw, po, pl, spans)
+    if validate_mext_entity_adds_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
+    validate_mext_trim_material_icons_body(raw, po, pl, spans)
 }
 
 /// Returns the number of custom `GameEvent` definitions in this view's `MEXT`/`MGEV` table.

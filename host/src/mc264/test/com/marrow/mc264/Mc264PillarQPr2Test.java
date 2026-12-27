@@ -578,6 +578,58 @@ public final class Mc264PillarQPr2Test {
             var c1 = net.minecraft.client.color.item.Constant.MAP_CODEC.codec()
                 .parse(com.mojang.serialization.JsonOps.INSTANCE, tintsArr.get(1)).getOrThrow();
             check(c0.value() == 0xFFFFFFFF && c1.value() == 0xFF80A755, "i1750: Constant.MAP_CODEC decodes opaque ARGB");
+
+            // #1861: decode real 26.4.1 iron_helmet.json & leather_chestplate.json via ClientItem.CODEC
+            // and verify multi-mod MTMI injection, existing-case preservation, and untinted overlay.
+            net.minecraft.client.core.registries.BuiltInClientRegistries.bootStrap();
+            var regOps = net.minecraft.client.multiplayer.ClientRegistryLayer.createRegistryAccess()
+                .compositeAccess().createSerializationContext(com.mojang.serialization.JsonOps.INSTANCE);
+            net.minecraft.client.renderer.item.ClientItem ironHelm;
+            net.minecraft.client.renderer.item.ClientItem leatherChest;
+            try (var is1 = Mc264PillarQPr2Test.class.getResourceAsStream("/assets/minecraft/items/iron_helmet.json");
+                 var is2 = Mc264PillarQPr2Test.class.getResourceAsStream("/assets/minecraft/items/leather_chestplate.json")) {
+                check(is1 != null && is2 != null, "i1861: vanilla armor item JSONs present");
+                var je1 = com.google.gson.JsonParser.parseString(new String(is1.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                var je2 = com.google.gson.JsonParser.parseString(new String(is2.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                ironHelm = net.minecraft.client.renderer.item.ClientItem.CODEC.parse(regOps, je1).getOrThrow();
+                leatherChest = net.minecraft.client.renderer.item.ClientItem.CODEC.parse(regOps, je2).getOrThrow();
+            } catch (java.io.IOException ioe) {
+                throw new RuntimeException(ioe);
+            }
+            int origIronCases = ((net.minecraft.client.renderer.item.SelectItemModel.Unbaked) ironHelm.model()).unbakedSwitch().cases().size();
+            int origLeatherCases = ((net.minecraft.client.renderer.item.SelectItemModel.Unbaked) leatherChest.model()).unbakedSwitch().cases().size();
+            var ironId = net.minecraft.resources.Identifier.parse("minecraft:iron_helmet");
+            var leatherId = net.minecraft.resources.Identifier.parse("minecraft:leather_chestplate");
+            var defs = new McntExtDir.TrimMaterialIconDef[] {
+                new McntExtDir.TrimMaterialIconDef(com.marrow.hostcore.Xxh64.hash("minecraft:quartz"), "minecraft:quartz", "should_not_replace"),
+                new McntExtDir.TrimMaterialIconDef(com.marrow.hostcore.Xxh64.hash("ii:platinum"), "ii:platinum", "platinum"),
+                new McntExtDir.TrimMaterialIconDef(com.marrow.hostcore.Xxh64.hash("enderite:enderite"), "enderite:enderite", "enderite"),
+            };
+            var loaded = new net.minecraft.client.resources.model.ClientItemInfoLoader.LoadedClientInfos(
+                java.util.Map.of(ironId, ironHelm, leatherId, leatherChest));
+            var injected = Mc264TrimMaterialIconsClient.inject(loaded, defs);
+            var ironSel = (net.minecraft.client.renderer.item.SelectItemModel.Unbaked) injected.contents().get(ironId).model();
+            var leatherSel = (net.minecraft.client.renderer.item.SelectItemModel.Unbaked) injected.contents().get(leatherId).model();
+            check(ironSel.unbakedSwitch().cases().size() == origIronCases + 2, "i1861: iron_helmet +2 cases (quartz preserved)");
+            check(leatherSel.unbakedSwitch().cases().size() == origLeatherCases + 2, "i1861: leather_chestplate +2 cases");
+            var quartzCase = ironSel.unbakedSwitch().cases().get(0);
+            check(quartzCase.model() instanceof net.minecraft.client.renderer.item.CuboidItemModelWrapper.Unbaked,
+                "i1861: existing quartz case untouched");
+            var platLeather = leatherSel.unbakedSwitch().cases().get(origLeatherCases);
+            check(platLeather.model() instanceof net.minecraft.client.renderer.item.CompositeModel.Unbaked,
+                "i1861: injected case is CompositeModel");
+            var comp = (net.minecraft.client.renderer.item.CompositeModel.Unbaked) platLeather.model();
+            var baseLayer = (net.minecraft.client.renderer.item.CuboidItemModelWrapper.Unbaked) comp.models().get(0);
+            var ovLayer = (net.minecraft.client.renderer.item.CuboidItemModelWrapper.Unbaked) comp.models().get(1);
+            check(baseLayer.tints().size() == 1 && ovLayer.tints().isEmpty()
+                && "marrow:item/trim_overlay/chestplate_platinum".equals(ovLayer.model().toString())
+                && ovLayer.transformation().isPresent(),
+                "i1861: leather dye stays on fallback, overlay untinted with Z-offset transform");
+            // Empty-fallback and unknown-slot selects are skipped cleanly.
+            var noFb = new net.minecraft.client.renderer.item.SelectItemModel.Unbaked(
+                java.util.Optional.empty(), ironSel.unbakedSwitch(), java.util.Optional.empty());
+            check(Mc264TrimMaterialIconsClient.transformModel(ironId, noFb, defs) == noFb, "i1861: empty fallback skipped");
+            check(Mc264TrimMaterialIconsClient.inject(loaded, new McntExtDir.TrimMaterialIconDef[0]) == loaded, "i1861: empty defs no-op");
         }
         System.out.println("[Mc264PillarQPr2Test] OK (" + checks + " checks, runtimeCp=" + rt + ")");
     }

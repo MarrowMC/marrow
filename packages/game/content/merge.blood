@@ -517,6 +517,10 @@ priv fn merge_blob(
         .Ok { .. } => (),
         .Err { error } => return .Err(error),
     }
+    match merge_mext_trim_material_icons_table(slot_idx, raw, view, strict, mut counted_texts, mut text_bytes, mut b) {
+        .Ok { .. } => (),
+        .Err { error } => return .Err(error),
+    }
     match merge_mext_tool_changes_table(slot_idx, raw, view, strict, mut counted_texts, mut text_bytes, mut b) {
         .Ok { .. } => (),
         .Err { error } => return .Err(error),
