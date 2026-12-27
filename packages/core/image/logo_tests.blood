@@ -94,6 +94,51 @@ test "logo_keyword_symbol_inference" {
     assert logo_infer_symbol("") is .None
 }
 
+test "logo_shipped_seeds_and_names_keep_their_look" {
+    let seeds: [str; 10] = ["alpha-mod", "laserio", "zzqx-unknown", "my-mod", "rainbow", "a", "b", "c", "d", "e"]
+    let syms: [str; 10] = ["cube", "leaf", "crystal", "drop", "core", "bolt", "heart", "turbine", "prism", "heart"]
+    let pals: [str; 10] = ["moss", "copper", "charcoal", "verdigris", "moss", "ochre", "marrow", "marrow", "moss", "verdigris"]
+    for i in 0..seeds.len() {
+        let sp: LogoSpec = logo_resolve(seeds[i], logo_overrides_none())
+        assert sp.symbol == syms[i]
+        assert sp.palette == pals[i]
+    }
+
+    // Words that are now symbol names but already had a keyword match.
+    assert logo_infer_symbol("skull") == .Some("bone")
+    assert logo_infer_symbol("chest") == .Some("grid")
+    assert logo_infer_symbol("sword") == .Some("shield")
+    assert logo_infer_symbol("tree") == .Some("leaf")
+    assert logo_infer_symbol("key") == .Some("chip")
+    assert logo_infer_symbol("music") == .Some("wave")
+}
+
+test "logo_newer_symbols_take_only_unmatched_names" {
+    assert logo_infer_symbol("Torch") == .Some("torch")
+    assert logo_infer_symbol("torchmaster") == .Some("torch")
+    assert logo_infer_symbol("star") == .Some("star")
+    assert logo_infer_symbol("supplementaries-doors") == .Some("door")
+    assert logo_infer_symbol("easy-bow") == .Some("bow")
+    assert logo_infer_symbol("rainbow") is .None
+    assert logo_infer_symbol("startup") is .None
+    assert logo_infer_symbol("swing") is .None
+    assert logo_infer_symbol("torch-light") == .Some("prism")
+}
+
+test "logo_every_symbol_draws_its_own_mark" {
+    let syms: Vec<str> = logo_symbols()
+    assert syms.len() == 48u64
+    let seen: Vec<str> = Vec.new<str>()
+    for i in 0..syms.len() {
+        let ov: LogoOverrides = logo_overrides_none()
+        ov.symbol = .Some(syms[i].clone())
+        ov.palette = .Some("marrow")
+        let svg: str = logo_render_svg(logo_resolve("same", ov), 64u32)
+        for j in 0..seen.len() { assert seen[j] != svg }
+        seen.push(move svg)
+    }
+}
+
 test "logo_bg_parsing_and_size_clamping" {
     assert logo_parse_bg("transparent") == .Some(0u32)
     assert logo_parse_bg("TRANSPARENT") == .Some(0u32)

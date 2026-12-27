@@ -469,6 +469,8 @@ test "cli_logo_list_traits_json_and_errors" {
         assert traits_out.contains("\"symbols\":[")
         assert traits_out.contains("\"bone\"")
         assert traits_out.contains("\"wave\"")
+        assert traits_out.contains("\"chip\",\"torch\"")
+        assert traits_out.contains("\"bubble\"]")
         assert traits_out.contains("\"palettes\":[")
         assert traits_out.contains("\"marrow\"")
         assert traits_out.contains("\"verdigris\"")

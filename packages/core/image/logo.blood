@@ -11,6 +11,8 @@ namespace image
 priv const LG_MIN_SIZE: u32 = 16u32
 priv const LG_MAX_SIZE: u32 = 1024u32
 priv const LG_CANVAS: f64 = 512.0
+// Seeds only ever draw from the first 24 symbols, so shipped logos never change.
+priv const LG_SEEDED: u64 = 24u64
 priv const LG_COS30: f64 = 0.8660254037844386
 priv const LG_SHEET_BG: u32 = 0x0E0D0Eu32
 priv const LG_SHEET_HAIR: u32 = 0x221F1Fu32
@@ -121,6 +123,10 @@ pub fn logo_symbols() -> Vec<str> {
         "turbine", "drop", "flame", "heart", "beam", "book",
         "conduit", "gear", "grid", "bolt", "compass", "flask",
         "leaf", "crystal", "shield", "pick", "portal", "chip",
+        "torch", "sword", "bow", "axe", "door", "chest",
+        "fish", "egg", "skull", "clock", "eye", "bell",
+        "star", "sun", "moon", "snow", "apple", "mushroom",
+        "flower", "tree", "wing", "key", "music", "bubble",
     ]
 }
 
@@ -132,10 +138,13 @@ pub fn logo_palettes() -> Vec<str> {
 /// Returns all supported outer badge shape names in canonical order.
 pub fn logo_shapes() -> Vec<str> { ["hex", "tile", "none"] }
 
-priv fn lg_in_list(xs: Vec<str>, name: str) -> bool {
-    for i in 0..xs.len() { if xs[i] == name { return true } }
-    false
+/// Index of `name` in `xs`, or `xs.len()` when absent.
+priv fn lg_index_of(xs: Vec<str>, name: str) -> u64 {
+    for i in 0..xs.len() { if xs[i] == name { return i } }
+    xs.len()
 }
+
+priv fn lg_in_list(xs: Vec<str>, name: str) -> bool { lg_index_of(xs, name) < xs.len() }
 
 /// Returns `true` when `name` is a supported symbol name (lowercase).
 pub fn logo_is_valid_symbol(name: str) -> bool { lg_in_list(logo_symbols(), name) }
@@ -198,7 +207,8 @@ priv fn lg_has_word(lo: str, keys: [str]) -> bool {
 pub fn logo_infer_symbol(name: str) -> Option<str> {
     let lo: str = prim.ascii_to_lower(name.trim())
     if lo.is_empty() { return .None }
-    if logo_is_valid_symbol(lo) { return .Some(lo) }
+    let at: u64 = lg_index_of(logo_symbols(), lo)
+    if at < LG_SEEDED { return .Some(lo) }
     if lg_has_any(lo, ["marrow", "bone", "skull"]) { return .Some("bone") }
     if lg_has_any(lo, ["bloodstream", "shader", "prism", "optic", "lantern", "light"]) || lg_has_word(lo, ["ray"]) { return .Some("prism") }
     if lg_has_any(lo, ["earshot", "audio", "sound", "voice", "music", "wave", "acoustic"]) || lg_has_word(lo, ["mic"]) { return .Some("wave") }
@@ -223,6 +233,36 @@ pub fn logo_infer_symbol(name: str) -> Option<str> {
     if lg_has_any(lo, ["chip", "logic", "compute", "circuit", "probe", "redstone"]) || lg_has_word(lo, ["cpu", "key"]) { return .Some("chip") }
     if lg_has_any(lo, ["cube", "block", "voxel", "chunk", "world", "build"]) { return .Some("cube") }
     if lg_has_any(lo, ["core", "base"]) || lg_has_word(lo, ["api", "lib"]) { return .Some("core") }
+    // Newer symbols only take names that nothing above matched.
+    if at < logo_symbols().len() { return .Some(lo) }
+    lg_infer_mark(lo)
+}
+
+priv fn lg_infer_mark(lo: str) -> Option<str> {
+    if lg_has_any(lo, ["torch"]) { return .Some("torch") }
+    if lg_has_any(lo, ["katana", "dagger", "saber"]) { return .Some("sword") }
+    if lg_has_any(lo, ["arrow", "archer", "quiver"]) || lg_has_word(lo, ["bow", "bows"]) { return .Some("bow") }
+    if lg_has_any(lo, ["lumber", "timber", "hatchet"]) || lg_has_word(lo, ["axe", "axes"]) { return .Some("axe") }
+    if lg_has_any(lo, ["door"]) { return .Some("door") }
+    if lg_has_any(lo, ["barrel", "treasure", "loot"]) { return .Some("chest") }
+    if lg_has_any(lo, ["fish", "angler"]) { return .Some("fish") }
+    if lg_has_word(lo, ["egg", "eggs"]) { return .Some("egg") }
+    if lg_has_any(lo, ["death", "grave", "skeleton", "undead"]) { return .Some("skull") }
+    if lg_has_any(lo, ["clock"]) || lg_has_word(lo, ["time", "timer"]) { return .Some("clock") }
+    if lg_has_any(lo, ["vision"]) || lg_has_word(lo, ["eye", "eyes"]) { return .Some("eye") }
+    if lg_has_any(lo, ["chime"]) || lg_has_word(lo, ["bell", "bells"]) { return .Some("bell") }
+    if lg_has_any(lo, ["stellar"]) || lg_has_word(lo, ["star", "stars"]) { return .Some("star") }
+    if lg_has_any(lo, ["solar", "sunrise", "sunset"]) || lg_has_word(lo, ["sun"]) { return .Some("sun") }
+    if lg_has_any(lo, ["moon", "lunar"]) { return .Some("moon") }
+    if lg_has_any(lo, ["snow", "winter", "frost"]) || lg_has_word(lo, ["ice"]) { return .Some("snow") }
+    if lg_has_any(lo, ["apple", "fruit", "food"]) { return .Some("apple") }
+    if lg_has_any(lo, ["mushroom", "fungi", "fungus"]) { return .Some("mushroom") }
+    if lg_has_any(lo, ["flower", "blossom", "petal"]) { return .Some("flower") }
+    if lg_has_any(lo, ["forest", "sapling", "orchard", "wood"]) { return .Some("tree") }
+    if lg_has_any(lo, ["elytra", "flight"]) || lg_has_word(lo, ["wing", "wings"]) { return .Some("wing") }
+    if lg_has_any(lo, ["keybind", "hotkey"]) || lg_has_word(lo, ["keys"]) { return .Some("key") }
+    if lg_has_any(lo, ["jukebox", "melody", "song"]) { return .Some("music") }
+    if lg_has_any(lo, ["chat", "bubble", "speech", "message", "dialog"]) { return .Some("bubble") }
     .None
 }
 
@@ -263,7 +303,7 @@ pub fn logo_resolve(seed: str, overrides: LogoOverrides) -> LogoSpec {
     let pals: Vec<str> = logo_palettes()
     let syms: Vec<str> = logo_symbols()
     let def_pal: str = pals[lg_mix64(mut st) % pals.len()].clone()
-    let def_sym: str = syms[lg_mix64(mut st) % syms.len()].clone()
+    let def_sym: str = syms[lg_mix64(mut st) % LG_SEEDED].clone()
     let disp: str = match overrides.name {
         .Some(n) => if n.is_empty() { seed.clone() } else { n.clone() },
         .None => seed.clone(),
@@ -300,7 +340,7 @@ pub fn logo_resolve(seed: str, overrides: LogoOverrides) -> LogoSpec {
 }
 
 // ---------------------------------------------------------------------------
-// Geometry & curated 24-symbol catalog (512x512 canvas, CW solids, CCW holes)
+// Geometry & curated symbol catalog (512x512 canvas, CW solids, CCW holes)
 // ---------------------------------------------------------------------------
 
 priv fn pt(x: f64, y: f64) -> LgPt { LgPt { x: x, y: y } }
@@ -482,14 +522,15 @@ priv fn lg_build_symbol(mut out: Vec<LgLayer>, sym: str, p: LgPal, flush_hex: bo
         ], lip, p.mark, p.mside)
         lg_recess(mut out, [lg_poly([[256.0, 138.0], [318.0, 174.0], [318.0, 322.0], [194.0, 322.0], [194.0, 174.0]], 8.0)], 16.0, p.inlay, p.lo)
         if !small { lg_flat(mut out, [lg_poly([[256.0, 202.0], [282.0, 244.0], [256.0, 286.0], [230.0, 244.0]], 4.0)], p.hi) }
-    } else {
-        // "chip"
+    } else if sym == "chip" {
         lg_raised(mut out, [
             lg_rect(206.0, 108.0, 238.0, 364.0, 6.0), lg_rect(274.0, 108.0, 306.0, 364.0, 6.0),
             lg_rect(128.0, 186.0, 384.0, 218.0, 6.0), lg_rect(128.0, 254.0, 384.0, 286.0, 6.0),
             lg_rect(162.0, 142.0, 350.0, 330.0, 16.0),
         ], lip, p.mark, p.mside)
         lg_recess(mut out, [lg_rect(204.0, 184.0, 308.0, 288.0, 10.0)], dep, p.inlay, p.lo)
+    } else {
+        lg_build_mark(mut out, sym, p, small)
     }
 }
 
