@@ -2,6 +2,68 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-27 v0.3.18
+
+### Highlights
+
+- **Fixes Two `v0.3.17` Regressions (Tag Startup Crash & Large-Pack `MSH2` Merge)**: Mods declaring `#tag` entries in `item_uses`, `stack_clicks`, or `item_breaks` no longer crash Minecraft `26.4.1` at startup with `IllegalStateException: Tags not bound`; tag snapshots now compile lazily, guard unbound registries, and refresh on server and client tag reloads. Multi-mod `SECT_CONTENT_DEFS` merging also raises its `MSH2` block-shape cap from `16,384` to `1,048,576` (`MERGED_MCNT_MAX_MSH2_ENTRIES`, keeping the `16,384` per-mod cap) and logs `MCNT_MERGE_FAIL` instead of failing silently. ([#1803](https://github.com/MarrowMC/marrow/pull/1803), [#1823](https://github.com/MarrowMC/marrow/pull/1823))
+- **Same-Tick Equipment-Swap Dupe Fix & `.FeaturePlace` `get_blocks`**: After `WorldWrite.entity_equip_set` succeeds on the server (and in `SimHost`), `WorldRead.entity_item` now returns the updated or cleared stack in the same tick instead of the stale mirrored stack, closing same-tick equipment-swap dupes. Inside `.FeaturePlace` (including `/place feature`), `WorldRead.get_blocks` now reads directly from the active `WorldGenLevel` instead of returning `BLOCK_UNLOADED`. ([#1760](https://github.com/MarrowMC/marrow/pull/1760), [#1782](https://github.com/MarrowMC/marrow/pull/1782))
+- **SDK v3 Grows to 962 Opcodes, 40 Extended Hooks, and 65,535 Opcodes per Service**: Built on Blood `0.0.25` for Minecraft `26.4.1`, `ABI_SCHEMA_HASH` stays `0x85489C13272F9C82`, and `SDK_SCHEMA_HASH = 0x9EF6883C411F7AA9` adds `16` additive opcodes while keeping all `306` prior ABI v4 hashes compatible (`307` total). Per-service vtable opcodes are also widened from `255` to `65,535` via `0x00HH_SSLL` while keeping every existing `1..=255` opcode bit-identical (`0x0000_SSLL`), and `EXT_HOOK_COUNT` grows from `38` to `40` with `.Advancement` and `.EntityTeleport`. ([#1794](https://github.com/MarrowMC/marrow/pull/1794), [#1797](https://github.com/MarrowMC/marrow/pull/1797), [#1802](https://github.com/MarrowMC/marrow/pull/1802), [#1824](https://github.com/MarrowMC/marrow/pull/1824))
+- **Thermal `PortBus` Heat, Gameplay Weather, and Teleport Interception**: You can now exchange heat across mods through `PortBus` with `marrow.PORT_DOMAIN_HEAT` (`4`, `PORT_DOMAIN_COUNT = 5`), change weather with `.WorldWrite` via `WorldWrite.set_world_weather` (no `.Host` required), and inspect or cancel entity teleports with the opt-in `.EntityTeleport` hook. ([#1791](https://github.com/MarrowMC/marrow/pull/1791), [#1795](https://github.com/MarrowMC/marrow/pull/1795), [#1802](https://github.com/MarrowMC/marrow/pull/1802))
+- **31 `MEXT` Tags (Item Models, Comparator Tables, and Entity Sounds)**: You can now declare item models and block-item constant tints (`MIMD`), state-property comparator output tables (`MBCP`), and custom entity sounds (`MESD`, paired with `WorldWrite.entity_set_sounds`), plus pause/resume and inspect client sound voices via `Ui.client_voice_state` and `SOUND_PAUSE`/`SOUND_RESUME`. ([#1761](https://github.com/MarrowMC/marrow/pull/1761), [#1770](https://github.com/MarrowMC/marrow/pull/1770), [#1790](https://github.com/MarrowMC/marrow/pull/1790), [#1824](https://github.com/MarrowMC/marrow/pull/1824))
+
+### Breaking changes
+
+- **New `world_mirror.PortDomain.Heat` variant**: Adding `PORT_DOMAIN_HEAT` (`4`, `PORT_DOMAIN_COUNT = 5`) adds `.Heat` to `world_mirror.PortDomain`. Code with exhaustive `match` expressions over `world_mirror.PortDomain` (without a `_` wildcard arm) must add a `.Heat` arm. All `PortBus` wire ops already carry `domain: u64`, so existing compiled ABI v4 `.bmod` and `.clot` binaries stay compatible without recompiling. ([#1791](https://github.com/MarrowMC/marrow/pull/1791))
+
+### Core & Runtime
+
+#### Improvements
+
+- Widen SDK vtable opcode encoding from `255` to `65,535` opcodes per service (`0x00HH_SSLL`, `MAX_SDK_OP_COUNT = 65535`), keeping all `1..=255` opcodes bit-identical (`0x0000_SSLL`) with zero change to `ABI_SCHEMA_HASH` or existing `.bmod`/`.clot` binaries. ([#1794](https://github.com/MarrowMC/marrow/pull/1794))
+- Add `PORT_DOMAIN_HEAT` (`4`, `PORT_DOMAIN_COUNT = 5`) and `world_mirror.PortDomain.Heat` for face-scoped cross-mod thermal energy exchange on `PortBus`. Thanks [@jimman2003](https://github.com/jimman2003) for [#1787](https://github.com/MarrowMC/marrow/issues/1787). ([#1791](https://github.com/MarrowMC/marrow/pull/1791))
+
+#### Bug fixes
+
+- Raise the multi-mod merged `MSH2` block-shape cap from `16,384` to `1,048,576` (`MERGED_MCNT_MAX_MSH2_ENTRIES`) across `merge_content_packs_keep_first`, `merge_content_packs_strict`, runtime `clot_slots_merge_content_defs`, and multi-mod `marrow fuse` (keeping the per-mod `16,384` cap in `finish_checked` and `validate_data_only_mcnt`), and emit `MCNT_MERGE_FAIL` instead of dropping `SECT_CONTENT_DEFS` silently. Fixes the `v0.3.17` regression from `#1601`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1814](https://github.com/MarrowMC/marrow/issues/1814). ([#1823](https://github.com/MarrowMC/marrow/pull/1823))
+- Isolate `on_config_reload` by side and defer the server-side reload pass to the server tick. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1769](https://github.com/MarrowMC/marrow/issues/1769). ([#1776](https://github.com/MarrowMC/marrow/pull/1776))
+
+### SDK
+
+#### Improvements
+
+- **Service opcode totals (`946` to `962`, `+16`)**: `Ui` `173 -> 177`, `Gpu` `114 -> 116`, `WorldRead` `226 -> 228`, and `WorldWrite` `239 -> 247`, keeping all `306` prior additive ABI v4 `SDK_SCHEMA_HASH` snapshots compatible (`307` total, `SDK_SCHEMA_HASH = 0x9EF6883C411F7AA9`). ([#1824](https://github.com/MarrowMC/marrow/pull/1824))
+- **Extended hooks (`38` to `40`, `+2`)**: Add `.Advancement` with `WorldRead.player_has_advancement` (thanks [@G9Pedro](https://github.com/G9Pedro) for [#1788](https://github.com/MarrowMC/marrow/issues/1788)) ([#1797](https://github.com/MarrowMC/marrow/pull/1797)) and opt-in, cancellable server-side `.EntityTeleport` (`on_entity_teleport(ev: marrow.EntityTeleportEvent)`) ([#1802](https://github.com/MarrowMC/marrow/pull/1802)).
+- **World and entity reads (`WorldRead`)**: Add `WorldRead.entity_fuse` ([#1754](https://github.com/MarrowMC/marrow/pull/1754)) and `ENTITY_FLAG_DASHING` for camels and camel husks ([#1773](https://github.com/MarrowMC/marrow/pull/1773)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1753](https://github.com/MarrowMC/marrow/issues/1753) and [#1771](https://github.com/MarrowMC/marrow/issues/1771).
+- **Server world, combat, and policy ops (`WorldWrite`)**: Add `WorldWrite.set_world_weather(dim, kind, duration_ticks)` (`WEATHER_CLEAR`, `WEATHER_RAIN`, `WEATHER_THUNDER`, gated on `.WorldWrite` without `.Host`) ([#1795](https://github.com/MarrowMC/marrow/pull/1795)), plus `anvil_adjust_wear` ([#1756](https://github.com/MarrowMC/marrow/pull/1756)), `enchantment_deny_pair` ([#1785](https://github.com/MarrowMC/marrow/pull/1785)), `enchantment_deny` ([#1786](https://github.com/MarrowMC/marrow/pull/1786)), `entity_set_sounds` (with `MEXT`/`MESD`) ([#1790](https://github.com/MarrowMC/marrow/pull/1790)), `set_structure_entry_enabled` ([#1798](https://github.com/MarrowMC/marrow/pull/1798)), `set_minecart_max_speed` ([#1804](https://github.com/MarrowMC/marrow/pull/1804)), `DMG_EX_INDIRECT` for `apply_damage_ex` ([#1813](https://github.com/MarrowMC/marrow/pull/1813)), and `death_event_set_text` ([#1815](https://github.com/MarrowMC/marrow/pull/1815)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1751](https://github.com/MarrowMC/marrow/issues/1751), [#1778](https://github.com/MarrowMC/marrow/issues/1778), [#1780](https://github.com/MarrowMC/marrow/issues/1780), [#1783](https://github.com/MarrowMC/marrow/issues/1783), [#1789](https://github.com/MarrowMC/marrow/issues/1789), [#1793](https://github.com/MarrowMC/marrow/issues/1793), [#1808](https://github.com/MarrowMC/marrow/issues/1808), and [#1809](https://github.com/MarrowMC/marrow/issues/1809).
+- **HUD, screens, and client audio (`Ui`)**: Add `HUD_SUPPRESS_CHAT` ([#1762](https://github.com/MarrowMC/marrow/pull/1762)), `Ui.set_toast_suppress` ([#1766](https://github.com/MarrowMC/marrow/pull/1766)), `Ui.screen_button_hide` ([#1768](https://github.com/MarrowMC/marrow/pull/1768)), `Ui.set_death_screen` ([#1772](https://github.com/MarrowMC/marrow/pull/1772)), and `Ui.client_voice_state` with `SOUND_PAUSE` and `SOUND_RESUME` ([#1824](https://github.com/MarrowMC/marrow/pull/1824)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1757](https://github.com/MarrowMC/marrow/issues/1757), [#1758](https://github.com/MarrowMC/marrow/issues/1758), [#1759](https://github.com/MarrowMC/marrow/issues/1759), [#1763](https://github.com/MarrowMC/marrow/issues/1763), and [#1812](https://github.com/MarrowMC/marrow/issues/1812).
+- **Declarative content and `MEXT` tables (`28` to `31` tags)**: Add block-item constant tints and `MEXT`/`MIMD` `set_item_model` ([#1761](https://github.com/MarrowMC/marrow/pull/1761)), `MEXT`/`MBCP` state-property comparator tables ([#1770](https://github.com/MarrowMC/marrow/pull/1770)), `MEXT`/`MESD` entity sounds ([#1790](https://github.com/MarrowMC/marrow/pull/1790)), and scoped `config.<mod_id>.<key>.<choice>` labels in `kit_vanilla` ([#1806](https://github.com/MarrowMC/marrow/pull/1806)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1750](https://github.com/MarrowMC/marrow/issues/1750), [#1765](https://github.com/MarrowMC/marrow/issues/1765), [#1780](https://github.com/MarrowMC/marrow/issues/1780), and [#1801](https://github.com/MarrowMC/marrow/issues/1801).
+
+#### Bug fixes
+
+- Apply `ENTITY_SAVE_STRIP_*` flags in `SimHost` `entity_save_nbt` ([#1767](https://github.com/MarrowMC/marrow/pull/1767)), and match live entity health, `max_health`, and spawn timing in `SimHost` ([#1810](https://github.com/MarrowMC/marrow/pull/1810)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1764](https://github.com/MarrowMC/marrow/issues/1764) and [#1805](https://github.com/MarrowMC/marrow/issues/1805).
+
+### Host
+
+#### Improvements
+
+- Allow safe `click_event` actions in server player messages. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1807](https://github.com/MarrowMC/marrow/issues/1807). ([#1811](https://github.com/MarrowMC/marrow/pull/1811))
+
+#### Bug fixes
+
+- Defer and guard item-tag snapshot lookups in `Mc264ItemUses`, `Mc264StackClicks`, and `Mc264ItemBreaks` until registry tags are bound (and invalidate on server and client tag reloads), fixing the `v0.3.17` startup crash `IllegalStateException: Tags not bound` when using `#tag` entries. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1799](https://github.com/MarrowMC/marrow/issues/1799). ([#1803](https://github.com/MarrowMC/marrow/pull/1803))
+- Refresh `WorldRead.entity_item` immediately after `WorldWrite.entity_equip_set` on the server (and in `SimHost`) to prevent same-tick equipment-swap dupes. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1748](https://github.com/MarrowMC/marrow/issues/1748). ([#1760](https://github.com/MarrowMC/marrow/pull/1760))
+- Read directly from the active `WorldGenLevel` in `WorldRead.get_blocks` inside `.FeaturePlace` (including blocks just written by the feature and `/place feature`) instead of returning `BLOCK_UNLOADED`. Thanks [@OneNoted](https://github.com/OneNoted) for [#1774](https://github.com/MarrowMC/marrow/pull/1774). ([#1782](https://github.com/MarrowMC/marrow/pull/1782))
+- Read `debug_telemetry` moon brightness from `ClientLevel` ([#1779](https://github.com/MarrowMC/marrow/pull/1779)) and avoid double bidi reordering when wrapping RTL tooltips ([#1796](https://github.com/MarrowMC/marrow/pull/1796)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1775](https://github.com/MarrowMC/marrow/issues/1775) and [#1792](https://github.com/MarrowMC/marrow/issues/1792).
+
+### Renderer
+
+#### Improvements
+
+- Add `Gpu.set_name_tag_style` ([#1755](https://github.com/MarrowMC/marrow/pull/1755)) and `Gpu.set_lightmap_night_vision` ([#1784](https://github.com/MarrowMC/marrow/pull/1784)). Thanks [@G9Pedro](https://github.com/G9Pedro) for [#1752](https://github.com/MarrowMC/marrow/issues/1752) and [#1777](https://github.com/MarrowMC/marrow/issues/1777).
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.17...v0.3.18
+
 ## 2026-12-27 v0.3.17
 
 ### Highlights
