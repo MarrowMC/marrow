@@ -639,6 +639,8 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_BLOCK_COLLIDER_FREE"), "block_collider_free must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_RANDOM_TICK_RATE"), "set_random_tick_rate must be mutating");
         check(mutatingOps.contains("SYNC_OP_RANDOM_TICK_WATCH"), "random_tick_watch must be mutating");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_MOB_GRIEF_WATCH), "mob_grief_watch routed to serverPolicy");
+        check(mutatingOps.contains("SYNC_OP_MOB_GRIEF_WATCH"), "mob_grief_watch must be mutating");
         check(readOnlyOps.contains("HC_MATCH_CRAFTING"), "match_crafting must stay read-only");
         check(readOnlyOps.contains("HC_CONTAINER_NAME"), "container_name must stay read-only");
         check(readOnlyOps.contains("HC_CAMPFIRE_INFO"), "campfire_info must stay read-only");

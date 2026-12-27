@@ -1236,3 +1236,64 @@ test "issue_1631_player_wear_scale_codec_and_simhost" {
         assert sim_block_policy_clear_slot_locked(mut st.block_policy, 3u32) == 16u32
     })
 }
+
+test "issue_1642_mob_grief_codec_and_sim" {
+    assert OP_WW_MOB_GRIEF_WATCH == 0x08E7u32
+    assert HOOK_ID_MOB_GRIEF == 1037u16
+    let h_ender: u64 = channel_hash("minecraft:enderman")
+    let h_zombie: u64 = channel_hash("minecraft:zombie")
+    let h_dirt: u64 = channel_hash("minecraft:dirt")
+
+    let req: [u8; 9] = [0u8; 9]
+    assert encode_mob_grief_watch_req(mut req, 0u64, true)
+    assert decode_mob_grief_watch_req(req) == .Some((0u64, true))
+    assert encode_mob_grief_watch_req(mut req, h_ender, false)
+    assert decode_mob_grief_watch_req(req) == .Some((h_ender, false))
+    req[8u64] = 2u8
+    assert decode_mob_grief_watch_req(req) is .None
+    assert decode_mob_grief_watch_req(req[0u64..8u64]) is .None
+
+    let ev: MobGriefEvent = MobGriefEvent {
+        mob: ai.EntityId { bits: 0x0000_0001_0000_002Au64 }
+        type_hash: h_ender
+        dim: -1i32
+        x: -17i32
+        y: 64i32
+        z: 31i32
+        block_hash: h_dirt
+        state_id: 10u32
+        kind: MOB_GRIEF_TAKE
+    }
+    let buf: [u8; 56] = [0u8; 56]
+    assert encode_mob_grief_event(mut buf, ev)
+    let .Some(dec) = decode_mob_grief_event(buf) else { assert false; return }
+    assert dec.mob.bits == ev.mob.bits && dec.type_hash == h_ender && dec.dim == -1i32
+    assert dec.x == -17i32 && dec.y == 64i32 && dec.z == 31i32
+    assert dec.block_hash == h_dirt && dec.state_id == 10u32 && dec.kind == MOB_GRIEF_TAKE
+    buf[6u64] = 5u8
+    assert decode_mob_grief_event(buf) is .None
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    assert !sim_mob_grief_is_watched(s, h_ender)
+    provide { SimHost(s) } {
+        assert WorldWrite.mob_grief_watch(h_ender, true)
+    }
+    assert sim_mob_grief_is_watched(s, h_ender)
+    assert !sim_mob_grief_is_watched(s, h_zombie)
+    provide { SimHost(s) } {
+        assert WorldWrite.mob_grief_watch(0u64, true)
+    }
+    assert sim_mob_grief_is_watched(s, h_zombie)
+    sim_raise_mob_grief(s, ev)
+    provide { SimHost(s) } {
+        assert Core.event_context().hook_id == HOOK_ID_MOB_GRIEF
+        Core.cancel_event()
+    }
+    assert sim_event_cancelled(s)
+    provide { SimHost(s) } {
+        assert WorldWrite.mob_grief_watch(0u64, false)
+        assert WorldWrite.mob_grief_watch(h_ender, false)
+    }
+    assert !sim_mob_grief_is_watched(s, h_ender)
+}

@@ -1822,7 +1822,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 36u64
+pub const EXT_HOOK_COUNT: u64 = 37u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1932,6 +1932,9 @@ pub const EXT_HOOK_ID_HIT_BLOCKED: u32 = 35u32
 /// 1-based extended hook ID for server-side cancellable `.GrindstoneEval` (`on_grindstone_eval`).
 pub const EXT_HOOK_ID_GRINDSTONE_EVAL: u32 = 36u32
 
+/// 1-based extended hook ID for server-side cancellable `.MobGrief` (`on_mob_grief`).
+pub const EXT_HOOK_ID_MOB_GRIEF: u32 = 37u32
+
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
 
@@ -2039,6 +2042,9 @@ pub const EXT_HOOK_HIT_BLOCKED: u64 = 1u64 << 34u64
 
 /// Extended hook subscription bit (`35`, `BMH1` word 1 bit `3`) for server-side cancellable `.GrindstoneEval` (`on_grindstone_eval`).
 pub const EXT_HOOK_GRINDSTONE_EVAL: u64 = 1u64 << 35u64
+
+/// Extended hook subscription bit (`36`, `BMH1` word 1 bit `4`) for server-side cancellable `.MobGrief` (`on_mob_grief`).
+pub const EXT_HOOK_MOB_GRIEF: u64 = 1u64 << 36u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2314,6 +2320,13 @@ pub const BLOCK_RANDOM_TICK_MAGIC: u32 = 0x3152_424Du32
 pub const BLOCK_RANDOM_TICK_VERSION: u16 = 1u16
 /// Fixed little-endian byte size of one `MBR1` payload (`<= PLAYER_LIFE_BYTES`).
 pub const BLOCK_RANDOM_TICK_BYTES: u64 = 40u64
+
+/// Little-endian FourCC magic (`"MMG1"`) for `.MobGrief` mailbox payloads.
+pub const MOB_GRIEF_MAGIC: u32 = 0x3147_4D4Du32
+/// Wire format version for `MMG1` `.MobGrief` mailbox payloads.
+pub const MOB_GRIEF_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MMG1` payload (`<= PLAYER_LIFE_BYTES`).
+pub const MOB_GRIEF_BYTES: u64 = 56u64
 
 /// Little-endian FourCC magic (`"MSS1"`) for `.ScreenshotSaved` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const SCREENSHOT_SAVED_MAGIC: u32 = 0x3153_534Du32

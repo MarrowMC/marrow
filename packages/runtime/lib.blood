@@ -8314,6 +8314,12 @@ priv fn dispatch_dynamic_ext_mods_with(
     } else {
         0u64
     }
+    let is_mob_grief: bool = ext_id == wire.EXT_HOOK_ID_MOB_GRIEF
+    let mob_grief_type_hash: u64 = if is_mob_grief {
+        wire.get_u64_le(core.frame.bytes, wire.HF_COMBAT_LOOT_MAILBOX + 16u64)
+    } else {
+        0u64
+    }
     let is_blk_rt: bool = ext_id == wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK
     let blk_rt_hash: u64 = if is_blk_rt {
         wire.get_u64_le(core.frame.bytes, wire.HF_COMBAT_LOOT_MAILBOX + 24u64)
@@ -8333,6 +8339,7 @@ priv fn dispatch_dynamic_ext_mods_with(
             && (core.loader.slots[cl].ext_hooks_mask & ext_bit) != 0u64
             && (!is_cli_sound || rt_sound_watch_slot_matches_boxed(cs, cli_sound_hash))
             && (!is_blk_rt || rt_random_tick_watch_slot_matches_boxed(cs, blk_rt_hash))
+            && (!is_mob_grief || rt_mob_grief_watch_slot_matches_boxed(cs, mob_grief_type_hash))
             && (!is_screenshot || rt_client_session_slot_allowed_boxed(cs))
         {
             let rk: u32 = sb_norm_rank(cs, core.loader.slots[cl].topo_rank)
@@ -8708,6 +8715,11 @@ priv fn rt_dispatch_ext_hook_with_core(
     } else if ext_id == wire.EXT_HOOK_ID_HIT_BLOCKED {
         match marrow.decode_hit_blocked_event(mbox) {
             .Some(ev) => .Some(marrow.hit_blocked_event_context(ev)),
+            .None => .None,
+        }
+    } else if ext_id == wire.EXT_HOOK_ID_MOB_GRIEF {
+        match marrow.decode_mob_grief_event(mbox) {
+            .Some(ev) => .Some(marrow.mob_grief_event_context(ev)),
             .None => .None,
         }
     } else if ext_id == wire.EXT_HOOK_ID_GRINDSTONE_EVAL {

@@ -12366,6 +12366,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_random_tick_rate_locked(mut st.block_policy, slot, block_hash, rate)
         })
     }
+    fn mob_grief_watch(type_hash: u64, watch: bool) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_mob_grief_watch_locked(mut st.block_policy, slot, type_hash, watch)
+        })
+    }
     fn random_tick_watch(block_hash: u64, watch: bool) -> bool {
         if block_hash == 0u64 { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

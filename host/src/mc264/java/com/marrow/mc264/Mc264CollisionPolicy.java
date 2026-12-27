@@ -1178,6 +1178,10 @@ public final class Mc264CollisionPolicy {
     public static boolean onWitherDestroyBlock(ServerLevel level, BlockPos pos, boolean drop, Entity entity) {
         if (level == null || pos == null) return false;
         if (isEntityDestroyBlocked(level, pos)) return false;
+        if (Mc264ServerPolicy.isMobGriefCancelled(
+                entity, level, pos, null, com.marrow.hostcore.ServerPolicyCodec.MOB_GRIEF_WITHER_BREAK)) {
+            return false;
+        }
         return level.destroyBlock(pos, drop, entity);
     }
 

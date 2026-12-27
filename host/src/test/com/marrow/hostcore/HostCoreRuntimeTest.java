@@ -20447,7 +20447,7 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-914.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x4A5016CB97CBC52CL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1657: prior 914-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 268, "i1657: at least 268 compatible ABI v4 hashes");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 269, "i1642: at least 269 compatible ABI v4 hashes");
         checkEq(924, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, "i1630: sync op");
         checkEq(319, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, "i1635: SYNC_OP_FIRST_PERSON_ITEM_OFFSET == 319");
         check(WearablesCodec.isClientSyncOp(319) && !WearablesCodec.isAttrSyncOp(319), "i1635: 319 client-only wearables");
@@ -20533,6 +20533,14 @@ public final class HostCoreRuntimeTest {
                 check(!rt.dispatchBlockRandomTick(-1, -17, 64, 31, wheat, 42), "i1448: allow -> false");
                 retFlags.set(HostAbi.OUT_CANCEL_EVENT);
                 check(rt.dispatchBlockRandomTick(-1, -17, 64, 31, wheat, 42), "i1448: cancel -> true");
+
+                // --- #1642: .MobGrief (EXT_HOOK_ID_MOB_GRIEF = 37, bit 36, MMG1 56 B) ---
+                checkEq(37, HostCoreRuntime.EXT_HOOK_ID_MOB_GRIEF, "i1642: id == 37");
+                checkEq(0x3147_4D4D, HostCoreRuntime.MOB_GRIEF_MAGIC, "i1642: MMG1 magic");
+                checkEq(56, HostCoreRuntime.MOB_GRIEF_BYTES, "i1642: 56 B");
+                checkEq(1L << 36, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_MOB_GRIEF), "i1642: bit 36");
+                check(!rt.dispatchMobGrief(99L, wheat, 0, 1, 64, 2, wheat, 10, ServerPolicyCodec.MOB_GRIEF_TAKE), "i1642: unsubscribed false");
+                check(!rt.dispatchMobGrief(99L, 0L, 0, 1, 64, 2, wheat, 10, ServerPolicyCodec.MOB_GRIEF_TAKE), "i1642: zero type skipped");
                 checkEq(2, seen.get(), "i1448: 2 dispatches");
                 for (int i = 0; i < 7; i++) {
                     checkEq(0x8800_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1448: restored " + i);

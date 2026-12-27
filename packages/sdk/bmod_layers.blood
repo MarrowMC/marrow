@@ -13096,6 +13096,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_RANDOM_TICK_RATE, req)
     }
+    fn mob_grief_watch(type_hash: u64, watch: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return false
+        }
+        let req: [u8; 9] = [0u8; 9]
+        if !encode_mob_grief_watch_req(mut req, type_hash, watch) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_MOB_GRIEF_WATCH, req)
+    }
     fn random_tick_watch(block_hash: u64, watch: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || block_hash == 0u64 {
             return false

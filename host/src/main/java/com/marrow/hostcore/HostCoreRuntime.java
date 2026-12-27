@@ -833,6 +833,14 @@ public final class HostCoreRuntime {
     public static final int HIT_BLOCKED_VERSION = 1;
     /** 1-based extended hook ID for server-side cancellable {@code .GrindstoneEval} ({@code on_grindstone_eval}). */
     public static final int EXT_HOOK_ID_GRINDSTONE_EVAL = 36;
+    /** 1-based extended hook ID for server-side cancellable {@code .MobGrief} ({@code on_mob_grief}). */
+    public static final int EXT_HOOK_ID_MOB_GRIEF = 37;
+    /** Little-endian {@code "MMG1"} magic for {@code .MobGrief} mailbox payloads (56 B). */
+    public static final int MOB_GRIEF_MAGIC = 0x3147_4D4D;
+    /** Wire format version for {@code MMG1} mailbox payloads. */
+    public static final int MOB_GRIEF_VERSION = 1;
+    /** Fixed byte size of one {@code MMG1} mailbox payload. */
+    public static final int MOB_GRIEF_BYTES = 56;
     /** Little-endian {@code "MGS1"} magic for {@code .GrindstoneEval} mailbox payloads (72 B). */
     public static final int GRINDSTONE_EVAL_MAGIC = 0x3153_474D;
     /** Wire format version for {@code MGS1} {@code .GrindstoneEval} mailbox payloads. */
@@ -8384,7 +8392,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_ANIMAL_BREED
             || id == EXT_HOOK_ID_CHAT_MESSAGE
             || id == EXT_HOOK_ID_HIT_BLOCKED
-            || id == EXT_HOOK_ID_GRINDSTONE_EVAL;
+            || id == EXT_HOOK_ID_GRINDSTONE_EVAL
+            || id == EXT_HOOK_ID_MOB_GRIEF;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -11078,6 +11087,69 @@ public final class HostCoreRuntime {
             }
         }
         drainServerCommandsForActor(entityBits);
+        return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
+    }
+
+    /**
+     * Dispatches the cancellable server-side {@code .MobGrief} extended hook
+     * ({@link #EXT_HOOK_ID_MOB_GRIEF}, {@code MMG1}, 56 B) before a watched mob changes a block.
+     * Saves and restores the 56-byte mailbox slice in {@code finally} with zero allocation and
+     * skips re-entrant native dispatches. Returns {@code true} when a watching mod called
+     * {@code Core.cancel_event()}.
+     */
+    public boolean dispatchMobGrief(
+        long mobBits, long typeHash, int dim, int x, int y, int z,
+        long blockHash, int stateId, int kind
+    ) {
+        if (typeHash == 0L || kind < ServerPolicyCodec.MOB_GRIEF_TAKE
+            || kind > ServerPolicyCodec.MOB_GRIEF_WITHER_BREAK
+            || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_MOB_GRIEF)) {
+            return false;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_MOB_GRIEF", EXT_HOOK_ACTIVE_BIT)) {
+            return false;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        int out;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_MOB_GRIEF)) {
+                return false;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            long s5 = frame.getLong(base + 40L);
+            long s6 = frame.getLong(base + 48L);
+            try {
+                frame.putInt(base, MOB_GRIEF_MAGIC);
+                frame.putShort(base + 4L, (short) MOB_GRIEF_VERSION);
+                frame.putByte(base + 6L, (byte) kind);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putLong(base + 8L, mobBits);
+                frame.putLong(base + 16L, typeHash);
+                frame.putInt(base + 24L, dim);
+                frame.putInt(base + 28L, x);
+                frame.putInt(base + 32L, y);
+                frame.putInt(base + 36L, z);
+                frame.putLong(base + 40L, blockHash);
+                frame.putInt(base + 48L, stateId);
+                frame.putInt(base + 52L, 0);
+                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_MOB_GRIEF));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+                frame.putLong(base + 48L, s6);
+            }
+        }
+        drainServerCommandsForActor(0L);
         return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
     }
 

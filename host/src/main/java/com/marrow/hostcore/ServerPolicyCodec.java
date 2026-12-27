@@ -155,6 +155,33 @@ public final class ServerPolicyCodec {
     public static final int RANDOM_TICK_MAX_GLOBAL = 4096;
 
     /**
+     * {@code WorldWrite.mob_grief_watch(type_hash, watch) -> bool} ({@code 0} = all mobs).
+     * Host-call request: {@code owner_slot:u32@0, type_hash:u64@4, watch:u8@12} (13 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_MOB_GRIEF_WATCH = 928;
+    /** SDK vtable request byte size for {@code OP_WW_MOB_GRIEF_WATCH} ({@code type_hash:u64, watch:u8}). */
+    public static final int MOB_GRIEF_WATCH_SDK_REQ_BYTES = 9;
+    /** Host-call request byte size for {@link #SYNC_OP_MOB_GRIEF_WATCH}. */
+    public static final int MOB_GRIEF_WATCH_HC_REQ_BYTES = 13;
+    /** Response byte size for {@link #SYNC_OP_MOB_GRIEF_WATCH}. */
+    public static final int MOB_GRIEF_WATCH_RESP_BYTES = 1;
+    /** Maximum active mob-grief watch entries owned by one mod slot. */
+    public static final int MOB_GRIEF_WATCH_MAX_PER_SLOT = 256;
+    /** Maximum active mob-grief watch entries across all mod slots. */
+    public static final int MOB_GRIEF_WATCH_MAX_GLOBAL = 1024;
+    /** {@code .MobGrief} kind: {@code Enderman$EndermanTakeBlockGoal}. */
+    public static final int MOB_GRIEF_TAKE = 0;
+    /** {@code .MobGrief} kind: {@code Enderman$EndermanLeaveBlockGoal}. */
+    public static final int MOB_GRIEF_PLACE = 1;
+    /** {@code .MobGrief} kind: {@code BreakDoorGoal}. */
+    public static final int MOB_GRIEF_BREAK_DOOR = 2;
+    /** {@code .MobGrief} kind: {@code RemoveBlockGoal}. */
+    public static final int MOB_GRIEF_REMOVE_BLOCK = 3;
+    /** {@code .MobGrief} kind: {@code WitherBoss.customServerAiStep}. */
+    public static final int MOB_GRIEF_WITHER_BREAK = 4;
+
+    /**
      * {@code WorldWrite.set_game_rule(rule_hash, value) -> bool}.
      * Host-call request: {@code rule_hash:u64@0, val_len:u8@8, val_utf8[1..64]@9} (9..73 B).
      * Response: {@code ok:u8@0} (1 B).

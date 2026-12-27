@@ -428,6 +428,12 @@ public final class Mc264Hooks {
     public static final String CLS_PIGLIN_AI = "net/minecraft/world/entity/monster/piglin/PiglinAi";
     public static final String CLS_POWDER_SNOW_BLOCK = "net/minecraft/world/level/block/PowderSnowBlock";
     public static final String CLS_FARMLAND_BLOCK = "net/minecraft/world/level/block/FarmlandBlock";
+    public static final String CLS_ENDERMAN_TAKE_BLOCK_GOAL =
+        "net/minecraft/world/entity/monster/Enderman$EndermanTakeBlockGoal";
+    public static final String CLS_ENDERMAN_LEAVE_BLOCK_GOAL =
+        "net/minecraft/world/entity/monster/Enderman$EndermanLeaveBlockGoal";
+    public static final String CLS_BREAK_DOOR_GOAL = "net/minecraft/world/entity/ai/goal/BreakDoorGoal";
+    public static final String CLS_REMOVE_BLOCK_GOAL = "net/minecraft/world/entity/ai/goal/RemoveBlockGoal";
     public static final String CLS_FLOWER_POT_BLOCK = "net/minecraft/world/level/block/FlowerPotBlock";
     public static final String CLS_PISTON_STRUCTURE_RESOLVER =
         "net/minecraft/world/level/block/piston/PistonStructureResolver";
@@ -1361,6 +1367,67 @@ public final class Mc264Hooks {
                 ATTRIBUTES, "filterWalkOnPowderSnow",
                 "(ZLnet/minecraft/world/entity/Entity;)Z",
                 Arg.aload(0))
+        )),
+        Map.entry(CLS_ENDERMAN_TAKE_BLOCK_GOAL, List.of(
+            Hook.redirectInvoke(
+                "tick",
+                "()V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/block/state/BlockState",
+                    "is",
+                    "(Lnet/minecraft/tags/TagKey;)Z"),
+                SERVER_POLICY, "onEndermanCanTakeBlock",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/tags/TagKey;ZLnet/minecraft/world/entity/monster/Enderman;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)Z",
+                Arg.iload(11),
+                Arg.field(CLS_ENDERMAN_TAKE_BLOCK_GOAL, "enderman", "Lnet/minecraft/world/entity/monster/Enderman;"),
+                Arg.aload(2),
+                Arg.aload(6))
+        )),
+        Map.entry(CLS_ENDERMAN_LEAVE_BLOCK_GOAL, List.of(
+            Hook.tailFilterReturn(
+                "canPlaceBlock",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)Z",
+                SERVER_POLICY, "onEndermanCanPlaceBlock",
+                "(ZLnet/minecraft/world/entity/monster/Enderman;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z",
+                Arg.field(CLS_ENDERMAN_LEAVE_BLOCK_GOAL, "enderman", "Lnet/minecraft/world/entity/monster/Enderman;"),
+                Arg.aload(1),
+                Arg.aload(2),
+                Arg.aload(3))
+        )),
+        Map.entry(CLS_BREAK_DOOR_GOAL, List.of(
+            Hook.redirectInvoke(
+                "tick",
+                "()V",
+                InvokeMatch.first(
+                    CLS_BREAK_DOOR_GOAL,
+                    "isValidDifficulty",
+                    "(Lnet/minecraft/world/Difficulty;)Z"),
+                SERVER_POLICY, "onBreakDoorCanBreak",
+                "(Lnet/minecraft/world/entity/ai/goal/BreakDoorGoal;Lnet/minecraft/world/Difficulty;Ljava/util/function/Predicate;Lnet/minecraft/world/entity/Mob;Lnet/minecraft/core/BlockPos;)Z",
+                Arg.field(CLS_BREAK_DOOR_GOAL, "validDifficulties", "Ljava/util/function/Predicate;"),
+                Arg.field(CLS_BREAK_DOOR_GOAL, "mob", "Lnet/minecraft/world/entity/Mob;"),
+                Arg.field(CLS_BREAK_DOOR_GOAL, "doorPos", "Lnet/minecraft/core/BlockPos;"))
+        )),
+        Map.entry(CLS_REMOVE_BLOCK_GOAL, List.of(
+            Hook.redirectInvoke(
+                "tick",
+                "()V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/Level",
+                    "removeBlock",
+                    "(Lnet/minecraft/core/BlockPos;Z)Z"),
+                SERVER_POLICY, "onRemoveBlockGoalRemove",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;ZLnet/minecraft/world/entity/Mob;)Z",
+                Arg.field(CLS_REMOVE_BLOCK_GOAL, "removerMob", "Lnet/minecraft/world/entity/Mob;")),
+            Hook.redirectInvoke(
+                "tick",
+                "()V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/Level",
+                    "isClientSide",
+                    "()Z"),
+                SERVER_POLICY, "onRemoveBlockGoalSkipEffects",
+                "(Lnet/minecraft/world/level/Level;)Z")
         )),
         Map.entry(CLS_FARMLAND_BLOCK, List.of(
             Hook.redirectInvoke(

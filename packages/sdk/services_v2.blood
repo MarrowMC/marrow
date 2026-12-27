@@ -517,6 +517,9 @@ pub const HOOK_ID_ANIMAL_BREED: u16 = 1032u16
 pub const HOOK_ID_CHAT_MESSAGE: u16 = 1033u16
 /// Extended hook identifier of `.HitBlocked` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_HIT_BLOCKED`) stored in `EventContext.hook_id`.
 pub const HOOK_ID_HIT_BLOCKED: u16 = 1035u16
+/// Extended hook identifier of `.MobGrief` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_MOB_GRIEF`) stored in `EventContext.hook_id`.
+/// Fires on the server thread before watched mobs change blocks (`EndermanTakeBlockGoal`, `EndermanLeaveBlockGoal`, `BreakDoorGoal`, `RemoveBlockGoal`, and `WitherBoss.customServerAiStep`). Call `Core.cancel_event()` to skip the block change.
+pub const HOOK_ID_MOB_GRIEF: u16 = 1037u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16
@@ -8516,6 +8519,13 @@ pub shareable service WorldWrite {
     /// `on_world_load` or a server hook; cleared on slot disable/quarantine/unload, before world load,
     /// server stop, pack swap, and uninstall). `SVC_ERR_DENIED` on client hooks and `remote_session`.
     fn random_tick_watch(block_hash: u64, watch: bool) -> bool
+    /// Adds (`watch = true`) or removes (`watch = false`) entity type `type_hash`
+    /// (`xxh64("ns:path", 0)`, or `0` to watch all mob types) in this mod slot's `.MobGrief` watch
+    /// set. Bounded to `256` entries per slot and `1024` global; per-world (cleared on slot
+    /// disable/quarantine/unload, before world load, server stop, pack swap, and uninstall).
+    /// Returns `false` on unknown non-zero entity types, capacity exhaustion, off-thread/stopping
+    /// servers, or non-live simulation. Server-only.
+    fn mob_grief_watch(type_hash: u64, watch: bool) -> bool
     /// Calls `BlockStateBase.spawnAfterBreak(level, pos, toolStack, drop_xp, null)` on a loaded chunk
     /// (for ore XP and infested-block spawns, honoring Silk Touch on `tool_meta_id`). Server-only.
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool

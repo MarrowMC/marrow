@@ -3640,6 +3640,43 @@ public final class Mc264PillarOPr1Test {
             check(!Mc264ServerPolicy.isRandomTickWatched(wheat), "i1448: unwatched after clearSlot");
             check(!Mc264ServerPolicy.hasAnyRandomTickRule(), "i1448: inactive after clearSlot");
 
+            // --- #1642: WorldWrite.mob_grief_watch framing, wildcard, caps, clearSlot, reset ---
+            long ender = com.marrow.hostcore.Xxh64.hash("minecraft:enderman");
+            long zombie = com.marrow.hostcore.Xxh64.hash("minecraft:zombie");
+            check(!Mc264ServerPolicy.hasAnyMobGriefWatch(), "i1642: initially inactive");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 928, null, 13, out, 1), "i1642: null in");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 928, encodeRtWatchHc(0, ender, 2), 13, out, 1), "i1642: bad watch byte");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, 928, encodeRtWatchHc(0, ender, 1), 13, out, 0), "i1642: too small");
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, 928, encodeRtWatchHc(0, 0L, 1), 13, out, 1), "i1642: wildcard null ad rc");
+            checkEq(0, out[0], "i1642: wildcard null ad false");
+            check(Mc264ServerPolicy.setMobGriefWatch(1, ender, true), "i1642: slot 1 ender");
+            check(Mc264ServerPolicy.hasAnyMobGriefWatch(), "i1642: active");
+            check(Mc264ServerPolicy.isMobGriefWatched(ender), "i1642: ender watched");
+            check(!Mc264ServerPolicy.isMobGriefWatched(zombie), "i1642: zombie not watched");
+            check(Mc264ServerPolicy.setMobGriefWatch(2, 0L, true), "i1642: slot 2 wildcard");
+            check(Mc264ServerPolicy.isMobGriefWatched(zombie), "i1642: zombie watched via wildcard");
+            Mc264ServerPolicy.clearSlot(2);
+            check(!Mc264ServerPolicy.isMobGriefWatched(zombie), "i1642: zombie unwatched after slot 2 clear");
+            check(Mc264ServerPolicy.isMobGriefWatched(ender), "i1642: ender still watched by slot 1");
+            Mc264ServerPolicy.clearSlot(1);
+            check(!Mc264ServerPolicy.hasAnyMobGriefWatch(), "i1642: inactive after slot 1 clear");
+            for (int i = 0; i < 256; i++) {
+                check(Mc264ServerPolicy.setMobGriefWatch(3, 1000L + i, true), "i1642: slot cap fill " + i);
+            }
+            check(!Mc264ServerPolicy.setMobGriefWatch(3, 9999L, true), "i1642: slot cap 256 enforced");
+            for (int s = 4; s <= 6; s++) {
+                for (int i = 0; i < 256; i++) {
+                    check(Mc264ServerPolicy.setMobGriefWatch(s, 10000L * s + i, true), "i1642: global fill");
+                }
+            }
+            check(!Mc264ServerPolicy.setMobGriefWatch(7, 88888L, true), "i1642: global cap 1024 enforced");
+            check(!Mc264ServerPolicy.isMobGriefCancelled(null, null, null, null, 0), "i1642: null mob safe");
+            Mc264ServerPolicy.reset();
+            check(!Mc264ServerPolicy.hasAnyMobGriefWatch(), "i1642: inactive after reset");
+
             // Bounds: 1024/slot, 4096 global.
             for (int s = 0; s < 4; s++) {
                 for (int i = 0; i < 1024; i++) {

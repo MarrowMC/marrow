@@ -22,7 +22,15 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import java.util.function.Predicate;
+import net.minecraft.tags.TagKey;
 import net.minecraft.util.RandomSource;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.goal.BreakDoorGoal;
+import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
@@ -496,6 +504,8 @@ public final class Mc264ServerPolicy {
                 hcSetRandomTickRate(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
                 hcRandomTickWatch(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_MOB_GRIEF_WATCH ->
+                hcMobGriefWatch(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_GAME_RULE ->
                 Mc264GameRules.hcSetGameRule(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_GAME_RULE_DEFAULT ->
@@ -2571,6 +2581,13 @@ public final class Mc264ServerPolicy {
             return;
         }
         Mc264BlockCollider.clearServerSlot(slot);
+        synchronized (MG_LOCK) {
+            if (MG_WATCH_SLOT_COUNTS[slot] > 0) {
+                MG_WATCHES.removeIf(k -> k.ownerSlot() == slot);
+                MG_WATCH_SLOT_COUNTS[slot] = 0;
+                bumpMobGriefLocked();
+            }
+        }
         synchronized (MOVE_LOCK) {
             boolean snapshotDirty = false;
             Iterator<Map.Entry<UUID, BitSet>> it = MOVE_DISABLED_BY_PLAYER.entrySet().iterator();
@@ -2849,6 +2866,14 @@ public final class Mc264ServerPolicy {
             rtRuleSeq++;
             rtSnapshot = RandomTickSnapshot.EMPTY;
         }
+        synchronized (MG_LOCK) {
+            MG_WATCHES.clear();
+            Arrays.fill(MG_WATCH_SLOT_COUNTS, 0);
+            hasAnyMobGriefWatch = false;
+            mgRuleSeq++;
+            mgSnapshot = MobGriefSnapshot.EMPTY;
+        }
+        lastRemoveBlockCancelled = false;
     }
 
     // -------------------------------------------------------------------------
@@ -3194,6 +3219,276 @@ public final class Mc264ServerPolicy {
             }
         }
         state.randomTick(level, pos, random);
+    }
+
+    // --- #1642: per-slot WorldWrite.mob_grief_watch & .MobGrief ---
+    private record MobGriefKey(int ownerSlot, long typeHash) {}
+
+    private static final class MobGriefSnapshot {
+        static final MobGriefSnapshot EMPTY = new MobGriefSnapshot(
+            -1L, -1L, -1, false, new ReferenceOpenHashSet<>(), new Reference2LongOpenHashMap<>());
+        final long ruleSeq;
+        final long packEpoch;
+        final int regSize;
+        final boolean watchAll;
+        final ReferenceOpenHashSet<EntityType<?>> watched;
+        final Reference2LongOpenHashMap<EntityType<?>> watchedHashes;
+
+        MobGriefSnapshot(
+            long ruleSeq, long packEpoch, int regSize, boolean watchAll,
+            ReferenceOpenHashSet<EntityType<?>> watched,
+            Reference2LongOpenHashMap<EntityType<?>> watchedHashes
+        ) {
+            this.ruleSeq = ruleSeq;
+            this.packEpoch = packEpoch;
+            this.regSize = regSize;
+            this.watchAll = watchAll;
+            this.watched = watched;
+            this.watchedHashes = watchedHashes;
+        }
+    }
+
+    private static final Object MG_LOCK = new Object();
+    private static final Set<MobGriefKey> MG_WATCHES = new HashSet<>();
+    private static final int[] MG_WATCH_SLOT_COUNTS = new int[ServerPolicyCodec.MAX_MOD_SLOTS];
+    private static volatile boolean hasAnyMobGriefWatch;
+    private static volatile long mgRuleSeq;
+    private static volatile MobGriefSnapshot mgSnapshot = MobGriefSnapshot.EMPTY;
+    /** Server-thread-only flag linking {@link #onRemoveBlockGoalRemove} to the immediately following {@link #onRemoveBlockGoalSkipEffects}. */
+    private static boolean lastRemoveBlockCancelled;
+
+    static boolean hasAnyMobGriefWatch() {
+        return hasAnyMobGriefWatch;
+    }
+
+    private static void bumpMobGriefLocked() {
+        mgRuleSeq++;
+        if (MG_WATCHES.isEmpty()) {
+            hasAnyMobGriefWatch = false;
+            mgSnapshot = MobGriefSnapshot.EMPTY;
+        } else {
+            hasAnyMobGriefWatch = true;
+        }
+    }
+
+    private static int hcMobGriefWatch(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.MOB_GRIEF_WATCH_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.MOB_GRIEF_WATCH_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long typeHash = HostCallCodec.getLe64(in, 4);
+        int watchByte = in[12] & 0xFF;
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS || watchByte > 1) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        boolean watch = watchByte == 1;
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.MOB_GRIEF_WATCH_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.MOB_GRIEF_WATCH_RESP_BYTES;
+        }
+        if (watch && typeHash != 0L && Mc264SpawnHooks.resolveEntityTypeByHash(typeHash) == null) {
+            return ServerPolicyCodec.MOB_GRIEF_WATCH_RESP_BYTES;
+        }
+        out[0] = setMobGriefWatch(ownerSlot, typeHash, watch) ? (byte) 1 : (byte) 0;
+        return ServerPolicyCodec.MOB_GRIEF_WATCH_RESP_BYTES;
+    }
+
+    /** Inserts or removes {@code ownerSlot}'s {@code .MobGrief} watch for {@code typeHash} ({@code 0} = all mobs). */
+    static boolean setMobGriefWatch(int ownerSlot, long typeHash, boolean watch) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return false;
+        }
+        MobGriefKey key = new MobGriefKey(ownerSlot, typeHash);
+        synchronized (MG_LOCK) {
+            if (!watch) {
+                if (MG_WATCHES.remove(key)) {
+                    MG_WATCH_SLOT_COUNTS[ownerSlot]--;
+                    bumpMobGriefLocked();
+                }
+                return true;
+            }
+            if (MG_WATCHES.contains(key)) {
+                return true;
+            }
+            if (MG_WATCH_SLOT_COUNTS[ownerSlot] >= ServerPolicyCodec.MOB_GRIEF_WATCH_MAX_PER_SLOT
+                || MG_WATCHES.size() >= ServerPolicyCodec.MOB_GRIEF_WATCH_MAX_GLOBAL) {
+                return false;
+            }
+            MG_WATCHES.add(key);
+            MG_WATCH_SLOT_COUNTS[ownerSlot]++;
+            bumpMobGriefLocked();
+            return true;
+        }
+    }
+
+    /** Returns {@code true} when any slot watches {@code typeHash} (directly or via wildcard {@code 0}). */
+    static boolean isMobGriefWatched(long typeHash) {
+        if (!hasAnyMobGriefWatch) {
+            return false;
+        }
+        synchronized (MG_LOCK) {
+            for (MobGriefKey k : MG_WATCHES) {
+                if (k.typeHash() == 0L || k.typeHash() == typeHash) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private static MobGriefSnapshot currentMobGriefSnapshot(long packEpoch) {
+        long seq = mgRuleSeq;
+        int regSize = BuiltInRegistries.ENTITY_TYPE.size();
+        MobGriefSnapshot snap = mgSnapshot;
+        if (snap.ruleSeq == seq && snap.packEpoch == packEpoch && snap.regSize == regSize) {
+            return snap;
+        }
+        long[] hashes;
+        long capturedSeq;
+        synchronized (MG_LOCK) {
+            capturedSeq = mgRuleSeq;
+            hashes = new long[MG_WATCHES.size()];
+            int idx = 0;
+            for (MobGriefKey k : MG_WATCHES) {
+                hashes[idx++] = k.typeHash();
+            }
+        }
+        boolean watchAll = false;
+        ReferenceOpenHashSet<EntityType<?>> watched = new ReferenceOpenHashSet<>();
+        Reference2LongOpenHashMap<EntityType<?>> watchedHashes = new Reference2LongOpenHashMap<>();
+        for (long h : hashes) {
+            if (h == 0L) {
+                watchAll = true;
+            } else {
+                EntityType<?> t = Mc264SpawnHooks.resolveEntityTypeByHash(h);
+                if (t != null) {
+                    watched.add(t);
+                    watchedHashes.put(t, h);
+                }
+            }
+        }
+        MobGriefSnapshot built = new MobGriefSnapshot(capturedSeq, packEpoch, regSize, watchAll, watched, watchedHashes);
+        mgSnapshot = built;
+        return built;
+    }
+
+    /**
+     * Dispatches {@code .MobGrief} when {@code mob}'s type is watched (directly or via wildcard
+     * {@code 0}) and at least one active slot subscribes. Single {@code volatile boolean} fast path
+     * when no watches exist. Returns {@code true} if a watching mod cancelled the block change.
+     */
+    public static boolean isMobGriefCancelled(
+        Entity mob, Level level, BlockPos pos, BlockState stateOrNull, int kind
+    ) {
+        if (!hasAnyMobGriefWatch || mob == null || pos == null || !(level instanceof ServerLevel sl)) {
+            return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.active();
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null
+            || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_MOB_GRIEF)
+            || rt.isInHostCall()
+            || rt.isInNativeDispatch()) {
+            return false;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return false;
+        }
+        MobGriefSnapshot snap = currentMobGriefSnapshot(rt.packEpoch());
+        EntityType<?> type = mob.getType();
+        if (type == null) {
+            return false;
+        }
+        long typeHash;
+        if (snap.watched.contains(type)) {
+            typeHash = snap.watchedHashes.getLong(type);
+        } else if (snap.watchAll) {
+            Identifier key = BuiltInRegistries.ENTITY_TYPE.getKey(type);
+            typeHash = key != null ? Xxh64.hash(key.toString()) : 0L;
+        } else {
+            return false;
+        }
+        if (typeHash == 0L) {
+            return false;
+        }
+        BlockState st = stateOrNull != null ? stateOrNull : sl.getBlockState(pos);
+        if (st == null) {
+            return false;
+        }
+        Identifier blkKey = BuiltInRegistries.BLOCK.getKey(st.getBlock());
+        long blockHash = blkKey != null ? Xxh64.hash(blkKey.toString()) : 0L;
+        int stateId = Block.getId(st);
+        long mobBits = Mc264Adapter.liveEntityId(mob.getId());
+        int dim = Mc264Adapter.dimensionId(sl);
+        return rt.dispatchMobGrief(
+            mobBits, typeHash, dim, pos.getX(), pos.getY(), pos.getZ(), blockHash, stateId, kind);
+    }
+
+    /** {@code redirectInvoke} on {@code BlockState.is(TagKey)} in {@code Enderman$EndermanTakeBlockGoal.tick}. */
+    public static boolean onEndermanCanTakeBlock(
+        BlockState state, TagKey<Block> tag, boolean hitMatches,
+        Enderman enderman, Level level, BlockPos pos
+    ) {
+        if (state == null || !state.is(tag) || !hitMatches) {
+            return false;
+        }
+        return !isMobGriefCancelled(enderman, level, pos, state, ServerPolicyCodec.MOB_GRIEF_TAKE);
+    }
+
+    /** {@code tailFilterReturn} on {@code Enderman$EndermanLeaveBlockGoal.canPlaceBlock}. */
+    public static boolean onEndermanCanPlaceBlock(
+        boolean allowed, Enderman enderman, Level level, BlockPos pos, BlockState carriedState
+    ) {
+        if (!allowed) {
+            return false;
+        }
+        return !isMobGriefCancelled(enderman, level, pos, carriedState, ServerPolicyCodec.MOB_GRIEF_PLACE);
+    }
+
+    /** {@code redirectInvoke} on {@code BreakDoorGoal.isValidDifficulty} in {@code BreakDoorGoal.tick}. */
+    public static boolean onBreakDoorCanBreak(
+        BreakDoorGoal goal, Difficulty difficulty, Predicate<Difficulty> validDifficulties,
+        Mob mob, BlockPos doorPos
+    ) {
+        if (validDifficulties == null || !validDifficulties.test(difficulty)) {
+            return false;
+        }
+        if (mob == null) {
+            return true;
+        }
+        return !isMobGriefCancelled(mob, mob.level(), doorPos, null, ServerPolicyCodec.MOB_GRIEF_BREAK_DOOR);
+    }
+
+    /** {@code redirectInvoke} on {@code Level.removeBlock} in {@code RemoveBlockGoal.tick}. */
+    public static boolean onRemoveBlockGoalRemove(Level level, BlockPos pos, boolean movedByPiston, Mob mob) {
+        if (level == null || pos == null) {
+            return false;
+        }
+        if (isMobGriefCancelled(mob, level, pos, null, ServerPolicyCodec.MOB_GRIEF_REMOVE_BLOCK)) {
+            lastRemoveBlockCancelled = true;
+            return false;
+        }
+        return level.removeBlock(pos, movedByPiston);
+    }
+
+    /** {@code redirectInvoke} on {@code Level.isClientSide} immediately after {@code removeBlock} in {@code RemoveBlockGoal.tick}. */
+    public static boolean onRemoveBlockGoalSkipEffects(Level level) {
+        if (level == null || level.isClientSide()) {
+            return true;
+        }
+        if (lastRemoveBlockCancelled) {
+            lastRemoveBlockCancelled = false;
+            return true;
+        }
+        return false;
     }
 
     private static void publishMoveSnapshotLocked() {

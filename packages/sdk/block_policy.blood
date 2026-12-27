@@ -330,6 +330,8 @@ pub struct SimBlockPolicyState {
     pub random_tick_rates: Vec<SimRandomTickRate>
     /// Active per-slot `WorldWrite.random_tick_watch` entries.
     pub random_tick_watches: Vec<SimRandomTickWatch>
+    /// Active per-slot `WorldWrite.mob_grief_watch` entries (`type_hash == 0` watches all mobs).
+    pub mob_grief_watches: Vec<SimMobGriefWatch>
     /// Active per-slot `WorldWrite.set_structure_spacing` entries.
     pub structure_spacing_rules: Vec<SimStructureSpacingRule>
     /// Active per-slot `WorldWrite.set_game_rule_default` entries.
@@ -642,6 +644,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         game_event_rings: Vec.new<SimGameEventRing>(),
         random_tick_rates: Vec.new<SimRandomTickRate>(),
         random_tick_watches: Vec.new<SimRandomTickWatch>(),
+        mob_grief_watches: Vec.new<SimMobGriefWatch>(),
         structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
         game_rule_defaults: Vec.new<SimGameRuleDefault>(),
     }
@@ -1178,6 +1181,15 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.random_tick_watches.len() {
         if st.random_tick_watches[i].owner_slot == slot {
             let _rm = st.random_tick_watches.swap_remove(i) ?? SimRandomTickWatch { owner_slot: 0u32, block_hash: 0u64 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.mob_grief_watches.len() {
+        if st.mob_grief_watches[i].owner_slot == slot {
+            let _rm = st.mob_grief_watches.swap_remove(i) ?? SimMobGriefWatch { owner_slot: 0u32, type_hash: 0u64 }
             removed += 1u32
         } else {
             i += 1u64
@@ -4199,5 +4211,225 @@ pub fn sim_player_wear_scale(
 ) -> f32 {
     std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
         sim_player_wear_scale_locked(st.block_policy, player_id, item_hash, item_tags)
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.mob_grief_watch` (`9` bytes: `type_hash:u64, watch:u8`).
+pub const MOB_GRIEF_WATCH_REQ_WIRE_BYTES: u64 = 9u64
+/// Maximum active `WorldWrite.mob_grief_watch` entries owned by a single mod slot (`256`).
+pub const MOB_GRIEF_WATCH_MAX_PER_SLOT: u64 = 256u64
+/// Maximum active `WorldWrite.mob_grief_watch` entries across all mod slots (`1024`).
+pub const MOB_GRIEF_WATCH_MAX_GLOBAL: u64 = 1024u64
+/// Fixed little-endian byte size of one `MMG1` `.MobGrief` mailbox payload (`56` bytes).
+pub const MOB_GRIEF_BYTES: u64 = wire.MOB_GRIEF_BYTES
+
+/// `MobGriefEvent.kind`: enderman picking up a block (`EndermanTakeBlockGoal`).
+pub const MOB_GRIEF_TAKE: u8 = 0u8
+/// `MobGriefEvent.kind`: enderman placing its carried block (`EndermanLeaveBlockGoal`).
+pub const MOB_GRIEF_PLACE: u8 = 1u8
+/// `MobGriefEvent.kind`: mob breaking a door (`BreakDoorGoal`).
+pub const MOB_GRIEF_BREAK_DOOR: u8 = 2u8
+/// `MobGriefEvent.kind`: mob destroying a target block such as a turtle egg (`RemoveBlockGoal`).
+pub const MOB_GRIEF_REMOVE_BLOCK: u8 = 3u8
+/// `MobGriefEvent.kind`: wither body breaking a block (`WitherBoss.customServerAiStep`).
+pub const MOB_GRIEF_WITHER_BREAK: u8 = 4u8
+
+/// Recorded per-slot `WorldWrite.mob_grief_watch` entry in `SimHost` (and runtime dispatch mirror).
+pub struct SimMobGriefWatch {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Watched entity-type `xxh64("ns:path", 0)`, or `0` to watch all mobs.
+    pub type_hash: u64
+}
+
+/// Typed server-side event passed to `pub fn on_mob_grief(ev: marrow.MobGriefEvent)`.
+/// Fires only for mob types watched by the calling slot via `WorldWrite.mob_grief_watch` (including
+/// wildcard `0`). Call `Core.cancel_event()` to skip the block change (and for enderman take/place,
+/// also skip updating `carriedBlock`).
+pub struct MobGriefEvent {
+    /// Acting mob entity handle.
+    pub mob: ai.EntityId
+    /// Acting mob's `EntityType` `xxh64("ns:path", 0)` (non-zero).
+    pub type_hash: u64
+    /// Dimension ID of the target block.
+    pub dim: i32
+    /// Target block X coordinate.
+    pub x: i32
+    /// Target block Y coordinate.
+    pub y: i32
+    /// Target block Z coordinate.
+    pub z: i32
+    /// Block ID `xxh64("ns:path", 0)` (the carried block for `MOB_GRIEF_PLACE`, else the block at `(x, y, z)`).
+    pub block_hash: u64
+    /// Packed vanilla `Block.getId(state)` for that block state.
+    pub state_id: u32
+    /// One of `MOB_GRIEF_TAKE`, `MOB_GRIEF_PLACE`, `MOB_GRIEF_BREAK_DOOR`, `MOB_GRIEF_REMOVE_BLOCK`, or `MOB_GRIEF_WITHER_BREAK`.
+    pub kind: u8
+}
+
+/// Encodes a 9-byte little-endian `WorldWrite.mob_grief_watch` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_mob_grief_watch_req(mut out: [u8], type_hash: u64, watch: bool) -> bool {
+    if out.len() < MOB_GRIEF_WATCH_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, type_hash)
+    out[8u64] = if watch { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 9-byte `WorldWrite.mob_grief_watch` request (`type_hash == 0` means all mobs).
+@budget(max_heap_allocs: 0)
+pub fn decode_mob_grief_watch_req(raw: [u8]) -> Option<(u64, bool)> {
+    if raw.len() != MOB_GRIEF_WATCH_REQ_WIRE_BYTES {
+        return .None
+    }
+    let wb: u8 = raw[8u64]
+    if wb > 1u8 {
+        return .None
+    }
+    .Some((wire.get_u64_le(raw, 0u64), wb == 1u8))
+}
+
+/// Encodes `ev` as a 56-byte little-endian `MMG1` `.MobGrief` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_mob_grief_event(mut out: [u8], ev: MobGriefEvent) -> bool {
+    if out.len() < MOB_GRIEF_BYTES || ev.type_hash == 0u64 || ev.kind > MOB_GRIEF_WITHER_BREAK {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.MOB_GRIEF_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.MOB_GRIEF_VERSION)
+    out[6u64] = ev.kind
+    out[7u64] = 0u8
+    wire.put_u64_le(mut out, 8u64, ev.mob.bits)
+    wire.put_u64_le(mut out, 16u64, ev.type_hash)
+    wire.put_i32_le(mut out, 24u64, ev.dim)
+    wire.put_i32_le(mut out, 28u64, ev.x)
+    wire.put_i32_le(mut out, 32u64, ev.y)
+    wire.put_i32_le(mut out, 36u64, ev.z)
+    wire.put_u64_le(mut out, 40u64, ev.block_hash)
+    wire.put_u32_le(mut out, 48u64, ev.state_id)
+    wire.put_u32_le(mut out, 52u64, 0u32)
+    true
+}
+
+/// Decodes and validates a 56-byte little-endian `MMG1` `.MobGrief` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_mob_grief_event(src: [u8]) -> Option<MobGriefEvent> {
+    if src.len() < MOB_GRIEF_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.MOB_GRIEF_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.MOB_GRIEF_VERSION
+        || src[7u64] != 0u8
+        || wire.get_u32_le(src, 52u64) != 0u32
+    {
+        return .None
+    }
+    let kind: u8 = src[6u64]
+    let th: u64 = wire.get_u64_le(src, 16u64)
+    if th == 0u64 || kind > MOB_GRIEF_WITHER_BREAK {
+        return .None
+    }
+    .Some(MobGriefEvent {
+        mob: ai.EntityId { bits: wire.get_u64_le(src, 8u64) }
+        type_hash: th
+        dim: wire.get_i32_le(src, 24u64)
+        x: wire.get_i32_le(src, 28u64)
+        y: wire.get_i32_le(src, 32u64)
+        z: wire.get_i32_le(src, 36u64)
+        block_hash: wire.get_u64_le(src, 40u64)
+        state_id: wire.get_u32_le(src, 48u64)
+        kind
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_mob_grief` runs.
+@budget(max_heap_allocs: 0)
+pub fn mob_grief_event_context(ev: MobGriefEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_MOB_GRIEF
+    ctx.dim = ev.dim
+    ctx.x = ev.x
+    ctx.y = ev.y
+    ctx.z = ev.z
+    ctx.cx = pl_floor_div16(ev.x)
+    ctx.cz = pl_floor_div16(ev.z)
+    ctx.block_hash = ev.block_hash
+    ctx.block_state_id = ev.state_id
+    ctx
+}
+
+/// Applies `WorldWrite.mob_grief_watch` for `owner_slot` on a locked `SimBlockPolicyState`.
+pub fn sim_mob_grief_watch_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    type_hash: u64,
+    watch: bool,
+) -> bool {
+    let slot_cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.mob_grief_watches.len() {
+        let cur: SimMobGriefWatch = st.mob_grief_watches[i]
+        if cur.owner_slot == owner_slot {
+            if cur.type_hash == type_hash {
+                if !watch {
+                    let _rm = st.mob_grief_watches.swap_remove(i) ?? SimMobGriefWatch { owner_slot: 0u32, type_hash: 0u64 }
+                }
+                return true
+            }
+            slot_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if !watch {
+        return true
+    }
+    if slot_cnt >= MOB_GRIEF_WATCH_MAX_PER_SLOT || st.mob_grief_watches.len() >= MOB_GRIEF_WATCH_MAX_GLOBAL {
+        return false
+    }
+    st.mob_grief_watches.push(SimMobGriefWatch { owner_slot, type_hash })
+    true
+}
+
+/// Returns `true` when `owner_slot` currently watches `type_hash` (directly or via wildcard `0`) in `st`.
+@budget(max_heap_allocs: 0)
+pub fn sim_mob_grief_slot_watches_locked(st: SimBlockPolicyState, owner_slot: u32, type_hash: u64) -> bool {
+    let i: u64 = 0u64
+    while i < st.mob_grief_watches.len() {
+        let cur: SimMobGriefWatch = st.mob_grief_watches[i]
+        if cur.owner_slot == owner_slot && (cur.type_hash == 0u64 || cur.type_hash == type_hash) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when any slot currently watches `type_hash` (directly or via wildcard `0`) in `SimHost`.
+pub fn sim_mob_grief_is_watched(s: std.sync.Shared<std.sync.Mutex<SimState>>, type_hash: u64) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.block_policy.mob_grief_watches.len() {
+            let th: u64 = st.block_policy.mob_grief_watches[i].type_hash
+            if th == 0u64 || th == type_hash {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+/// Installs a simulated `.MobGrief` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// Calling `Core.cancel_event()` marks the mob grief cancelled (inspect with `sim_event_cancelled`).
+pub fn sim_raise_mob_grief(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: MobGriefEvent,
+) {
+    let next_ev: EventContext = mob_grief_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
     })
 }

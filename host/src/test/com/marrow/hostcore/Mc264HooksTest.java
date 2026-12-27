@@ -10065,7 +10065,11 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 186, "expected 186 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 190, "expected 190 dedicated-server target classes, got " + serverTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL, true), "server targets EndermanTakeBlockGoal");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL, true), "server targets EndermanLeaveBlockGoal");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BREAK_DOOR_GOAL, true), "server targets BreakDoorGoal");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_REMOVE_BLOCK_GOAL, true), "server targets RemoveBlockGoal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PROJECTILE, true), "server targets Projectile");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PROJECTILE, false, false, false), "base client targets Projectile");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_PROJECTILE, true).size() == 1, "Projectile has exactly 1 hook");
@@ -10120,13 +10124,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 310,
-            "expected 308 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 314,
+            "expected 314 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 311,
-            "expected 310 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 315,
+            "expected 315 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 312, "expected 310 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 316, "expected 316 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -12609,6 +12613,27 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 Animal.spawnChildFromBreeding redirects finalizeSpawnChildFromBreeding");
                         check(!bInv.contains("net/minecraft/server/level/ServerLevel.addFreshEntityWithPassengers"),
                             "patched 26.4.1 Animal.spawnChildFromBreeding redirects addFreshEntityWithPassengers");
+                    } else if (Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL.equals(internal)) {
+                        Set<String> inv = methodInvokes(patched, "tick", "()V");
+                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onEndermanCanTakeBlock")
+                                && !inv.contains("net/minecraft/world/level/block/state/BlockState.is"),
+                            "i1642: EndermanTakeBlockGoal.tick redirects BlockState.is");
+                    } else if (Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL.equals(internal)) {
+                        Set<String> inv = methodInvokes(patched, "canPlaceBlock",
+                            "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)Z");
+                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onEndermanCanPlaceBlock"),
+                            "i1642: EndermanLeaveBlockGoal.canPlaceBlock calls onEndermanCanPlaceBlock");
+                    } else if (Mc264Hooks.CLS_BREAK_DOOR_GOAL.equals(internal)) {
+                        Set<String> inv = methodInvokes(patched, "tick", "()V");
+                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onBreakDoorCanBreak")
+                                && !inv.contains(Mc264Hooks.CLS_BREAK_DOOR_GOAL + ".isValidDifficulty"),
+                            "i1642: BreakDoorGoal.tick redirects isValidDifficulty");
+                    } else if (Mc264Hooks.CLS_REMOVE_BLOCK_GOAL.equals(internal)) {
+                        Set<String> inv = methodInvokes(patched, "tick", "()V");
+                        check(inv.contains(Mc264Hooks.SERVER_POLICY + ".onRemoveBlockGoalRemove")
+                                && inv.contains(Mc264Hooks.SERVER_POLICY + ".onRemoveBlockGoalSkipEffects")
+                                && !inv.contains("net/minecraft/world/level/Level.removeBlock"),
+                            "i1642: RemoveBlockGoal.tick redirects removeBlock and isClientSide");
                     } else if (Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)) {
                         String fallDesc = "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;D)V";
                         String tickDesc = "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V";
@@ -14980,6 +15005,10 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_PIGLIN_AI.equals(internal)
                         || Mc264Hooks.CLS_POWDER_SNOW_BLOCK.equals(internal)
                         || Mc264Hooks.CLS_FARMLAND_BLOCK.equals(internal)
+                        || Mc264Hooks.CLS_ENDERMAN_TAKE_BLOCK_GOAL.equals(internal)
+                        || Mc264Hooks.CLS_ENDERMAN_LEAVE_BLOCK_GOAL.equals(internal)
+                        || Mc264Hooks.CLS_BREAK_DOOR_GOAL.equals(internal)
+                        || Mc264Hooks.CLS_REMOVE_BLOCK_GOAL.equals(internal)
                         || Mc264Hooks.CLS_BLOCK.equals(internal)
                         || Mc264Hooks.CLS_ITEM_ENTITY.equals(internal)
                         || Mc264Hooks.CLS_ABSTRACT_ARROW.equals(internal)
