@@ -4,7 +4,13 @@ import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.ServerPolicyCodec;
+import com.marrow.hostcore.Xxh64;
+import it.unimi.dsi.fastutil.objects.Reference2FloatOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Reference2LongOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -12,7 +18,13 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -261,6 +273,10 @@ public final class Mc264ServerPolicy {
                 Mc264ServerMenu.hcPlayerMenuSlotGet(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_CHUNK_TICKET_TICKING ->
                 Mc264ChunkTickets.hcChunkTicketTicking(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE ->
+                hcSetRandomTickRate(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH ->
+                hcRandomTickWatch(ad, in, inLen, out, outCap);
             default -> HostCallCodec.HC_ERR_BAD_ARG;
         };
     }
@@ -664,6 +680,22 @@ public final class Mc264ServerPolicy {
                 publishMergeSnapshotLocked();
             }
         }
+        synchronized (RT_LOCK) {
+            boolean changed = false;
+            if (RT_RATE_SLOT_COUNTS[slot] > 0) {
+                RT_RATES.keySet().removeIf(k -> k.ownerSlot() == slot);
+                RT_RATE_SLOT_COUNTS[slot] = 0;
+                changed = true;
+            }
+            if (RT_WATCH_SLOT_COUNTS[slot] > 0) {
+                RT_WATCHES.removeIf(k -> k.ownerSlot() == slot);
+                RT_WATCH_SLOT_COUNTS[slot] = 0;
+                changed = true;
+            }
+            if (changed) {
+                bumpRandomTickLocked();
+            }
+        }
     }
 
     /** Clears per-player movement-check overrides when {@code player} leaves the server. */
@@ -707,6 +739,360 @@ public final class Mc264ServerPolicy {
             hasAnyItemMergeRule = false;
             itemMergeSnapshot = MergeSnapshot.EMPTY;
         }
+        synchronized (RT_LOCK) {
+            RT_RATES.clear();
+            RT_WATCHES.clear();
+            Arrays.fill(RT_RATE_SLOT_COUNTS, 0);
+            Arrays.fill(RT_WATCH_SLOT_COUNTS, 0);
+            hasAnyRandomTickRule = false;
+            rtRuleSeq++;
+            rtSnapshot = RandomTickSnapshot.EMPTY;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // #1448: per-block random-tick rate multipliers & .BlockRandomTick watches
+    // -------------------------------------------------------------------------
+
+    private record RandomTickKey(int ownerSlot, long blockHash) {}
+
+    private static final class RandomTickSnapshot {
+        static final RandomTickSnapshot EMPTY = new RandomTickSnapshot(
+            -1L, -1L, -1, emptyRates(), new ReferenceOpenHashSet<>(0), emptyHashes()
+        );
+
+        final long ruleSeq;
+        final long packEpoch;
+        final int registrySize;
+        final Reference2FloatOpenHashMap<Block> rates;
+        final ReferenceOpenHashSet<Block> watched;
+        final Reference2LongOpenHashMap<Block> watchedHashes;
+
+        RandomTickSnapshot(
+            long ruleSeq,
+            long packEpoch,
+            int registrySize,
+            Reference2FloatOpenHashMap<Block> rates,
+            ReferenceOpenHashSet<Block> watched,
+            Reference2LongOpenHashMap<Block> watchedHashes
+        ) {
+            this.ruleSeq = ruleSeq;
+            this.packEpoch = packEpoch;
+            this.registrySize = registrySize;
+            this.rates = rates;
+            this.watched = watched;
+            this.watchedHashes = watchedHashes;
+        }
+
+        private static Reference2FloatOpenHashMap<Block> emptyRates() {
+            Reference2FloatOpenHashMap<Block> m = new Reference2FloatOpenHashMap<>(0);
+            m.defaultReturnValue(1.0f);
+            return m;
+        }
+
+        private static Reference2LongOpenHashMap<Block> emptyHashes() {
+            Reference2LongOpenHashMap<Block> m = new Reference2LongOpenHashMap<>(0);
+            m.defaultReturnValue(0L);
+            return m;
+        }
+    }
+
+    private static final Object RT_LOCK = new Object();
+    private static final Map<RandomTickKey, Float> RT_RATES = new HashMap<>();
+    private static final int[] RT_RATE_SLOT_COUNTS = new int[ServerPolicyCodec.MAX_MOD_SLOTS];
+    private static final Set<RandomTickKey> RT_WATCHES = new HashSet<>();
+    private static final int[] RT_WATCH_SLOT_COUNTS = new int[ServerPolicyCodec.MAX_MOD_SLOTS];
+    private static volatile boolean hasAnyRandomTickRule;
+    private static volatile long rtRuleSeq;
+    private static volatile RandomTickSnapshot rtSnapshot = RandomTickSnapshot.EMPTY;
+
+    static boolean isValidRandomTickRate(long blockHash, float rate) {
+        return blockHash != 0L && Float.isFinite(rate) && rate >= 0.0f && rate <= 1.0f;
+    }
+
+    static boolean hasAnyRandomTickRule() {
+        return hasAnyRandomTickRule;
+    }
+
+    private static void bumpRandomTickLocked() {
+        rtRuleSeq++;
+        if (RT_RATES.isEmpty() && RT_WATCHES.isEmpty()) {
+            hasAnyRandomTickRule = false;
+            rtSnapshot = RandomTickSnapshot.EMPTY;
+        } else {
+            hasAnyRandomTickRule = true;
+        }
+    }
+
+    private static int hcSetRandomTickRate(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.RANDOM_TICK_RATE_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.RANDOM_TICK_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long blockHash = HostCallCodec.getLe64(in, 4);
+        float rate = Float.intBitsToFloat(HostCallCodec.getLe32(in, 12));
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !isValidRandomTickRate(blockHash, rate)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.RANDOM_TICK_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.RANDOM_TICK_RESP_BYTES;
+        }
+        if (rate < 1.0f && resolveBlockByHash(blockHash) == null) {
+            return ServerPolicyCodec.RANDOM_TICK_RESP_BYTES;
+        }
+        out[0] = setRandomTickRate(ownerSlot, blockHash, rate) ? (byte) 1 : (byte) 0;
+        return ServerPolicyCodec.RANDOM_TICK_RESP_BYTES;
+    }
+
+    private static int hcRandomTickWatch(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.RANDOM_TICK_WATCH_HC_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.RANDOM_TICK_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        long blockHash = HostCallCodec.getLe64(in, 4);
+        int watchByte = in[12] & 0xFF;
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || blockHash == 0L || watchByte > 1) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        boolean watch = watchByte == 1;
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.RANDOM_TICK_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) {
+            return ServerPolicyCodec.RANDOM_TICK_RESP_BYTES;
+        }
+        if (watch && resolveBlockByHash(blockHash) == null) {
+            return ServerPolicyCodec.RANDOM_TICK_RESP_BYTES;
+        }
+        out[0] = setRandomTickWatch(ownerSlot, blockHash, watch) ? (byte) 1 : (byte) 0;
+        return ServerPolicyCodec.RANDOM_TICK_RESP_BYTES;
+    }
+
+    /** Inserts, replaces, or removes ({@code rate == 1.0f}) {@code ownerSlot}'s random-tick rate for {@code blockHash}. */
+    static boolean setRandomTickRate(int ownerSlot, long blockHash, float rate) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || !isValidRandomTickRate(blockHash, rate)) {
+            return false;
+        }
+        float norm = rate == 0.0f ? 0.0f : rate;
+        RandomTickKey key = new RandomTickKey(ownerSlot, blockHash);
+        synchronized (RT_LOCK) {
+            if (norm == 1.0f) {
+                if (RT_RATES.remove(key) != null) {
+                    RT_RATE_SLOT_COUNTS[ownerSlot]--;
+                    bumpRandomTickLocked();
+                }
+                return true;
+            }
+            Float existing = RT_RATES.get(key);
+            if (existing != null) {
+                if (Float.floatToRawIntBits(existing.floatValue()) != Float.floatToRawIntBits(norm)) {
+                    RT_RATES.put(key, Float.valueOf(norm));
+                    bumpRandomTickLocked();
+                }
+                return true;
+            }
+            if (RT_RATE_SLOT_COUNTS[ownerSlot] >= ServerPolicyCodec.RANDOM_TICK_MAX_PER_SLOT
+                || RT_RATES.size() >= ServerPolicyCodec.RANDOM_TICK_MAX_GLOBAL) {
+                return false;
+            }
+            RT_RATES.put(key, Float.valueOf(norm));
+            RT_RATE_SLOT_COUNTS[ownerSlot]++;
+            bumpRandomTickLocked();
+            return true;
+        }
+    }
+
+    /** Adds or removes {@code ownerSlot}'s {@code .BlockRandomTick} watch for {@code blockHash}. */
+    static boolean setRandomTickWatch(int ownerSlot, long blockHash, boolean watch) {
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS || blockHash == 0L) {
+            return false;
+        }
+        RandomTickKey key = new RandomTickKey(ownerSlot, blockHash);
+        synchronized (RT_LOCK) {
+            if (!watch) {
+                if (RT_WATCHES.remove(key)) {
+                    RT_WATCH_SLOT_COUNTS[ownerSlot]--;
+                    bumpRandomTickLocked();
+                }
+                return true;
+            }
+            if (RT_WATCHES.contains(key)) {
+                return true;
+            }
+            if (RT_WATCH_SLOT_COUNTS[ownerSlot] >= ServerPolicyCodec.RANDOM_TICK_MAX_PER_SLOT
+                || RT_WATCHES.size() >= ServerPolicyCodec.RANDOM_TICK_MAX_GLOBAL) {
+                return false;
+            }
+            RT_WATCHES.add(key);
+            RT_WATCH_SLOT_COUNTS[ownerSlot]++;
+            bumpRandomTickLocked();
+            return true;
+        }
+    }
+
+    /** Returns the multiplied effective rate for {@code blockHash} across all active slots (for tests). */
+    static float effectiveRandomTickRate(long blockHash) {
+        synchronized (RT_LOCK) {
+            float acc = 1.0f;
+            for (Map.Entry<RandomTickKey, Float> e : RT_RATES.entrySet()) {
+                if (e.getKey().blockHash() == blockHash) {
+                    acc *= e.getValue().floatValue();
+                }
+            }
+            return acc;
+        }
+    }
+
+    /** Returns {@code true} when any slot currently watches {@code blockHash} (for tests). */
+    static boolean isRandomTickWatched(long blockHash) {
+        synchronized (RT_LOCK) {
+            for (RandomTickKey k : RT_WATCHES) {
+                if (k.blockHash() == blockHash) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private static long registryBlockHash(Block block) {
+        if (block instanceof MarrowBlock mb) {
+            long h = mb.blockHash();
+            if (h != 0L) {
+                return h;
+            }
+        }
+        Identifier id = BuiltInRegistries.BLOCK.getKey(block);
+        return id != null ? Xxh64.hash(id.toString()) : 0L;
+    }
+
+    private static Block resolveBlockByHash(long blockHash) {
+        if (blockHash == 0L) {
+            return null;
+        }
+        for (Block b : BuiltInRegistries.BLOCK) {
+            if (registryBlockHash(b) == blockHash) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    private static RandomTickSnapshot currentRandomTickSnapshot(long packEpoch) {
+        long seq = rtRuleSeq;
+        int regSize = BuiltInRegistries.BLOCK.size();
+        RandomTickSnapshot cur = rtSnapshot;
+        if (cur.ruleSeq == seq && cur.packEpoch == packEpoch && cur.registrySize == regSize) {
+            return cur;
+        }
+        synchronized (RT_LOCK) {
+            seq = rtRuleSeq;
+            regSize = BuiltInRegistries.BLOCK.size();
+            cur = rtSnapshot;
+            if (cur.ruleSeq == seq && cur.packEpoch == packEpoch && cur.registrySize == regSize) {
+                return cur;
+            }
+            Map<Long, Float> byHash = new HashMap<>();
+            for (Map.Entry<RandomTickKey, Float> e : RT_RATES.entrySet()) {
+                Long bh = Long.valueOf(e.getKey().blockHash());
+                Float prev = byHash.get(bh);
+                float next = (prev != null ? prev.floatValue() : 1.0f) * e.getValue().floatValue();
+                byHash.put(bh, Float.valueOf(next));
+            }
+            Set<Long> watchByHash = new HashSet<>();
+            for (RandomTickKey k : RT_WATCHES) {
+                watchByHash.add(Long.valueOf(k.blockHash()));
+            }
+            Reference2FloatOpenHashMap<Block> rates = new Reference2FloatOpenHashMap<>(byHash.size());
+            rates.defaultReturnValue(1.0f);
+            ReferenceOpenHashSet<Block> watched = new ReferenceOpenHashSet<>(watchByHash.size());
+            Reference2LongOpenHashMap<Block> watchedHashes = new Reference2LongOpenHashMap<>(watchByHash.size());
+            watchedHashes.defaultReturnValue(0L);
+            if (!byHash.isEmpty() || !watchByHash.isEmpty()) {
+                for (Block b : BuiltInRegistries.BLOCK) {
+                    long h = registryBlockHash(b);
+                    if (h == 0L) {
+                        continue;
+                    }
+                    Long key = Long.valueOf(h);
+                    Float r = byHash.get(key);
+                    if (r != null && r.floatValue() < 1.0f) {
+                        rates.put(b, r.floatValue());
+                    }
+                    if (watchByHash.contains(key)) {
+                        watched.add(b);
+                        watchedHashes.put(b, h);
+                    }
+                }
+            }
+            RandomTickSnapshot built = new RandomTickSnapshot(seq, packEpoch, regSize, rates, watched, watchedHashes);
+            rtSnapshot = built;
+            return built;
+        }
+    }
+
+    /**
+     * Redirect target for {@code BlockState.randomTick(ServerLevel, BlockPos, RandomSource)} inside
+     * {@code ServerLevel.tickChunk} only. Zero-allocation single-volatile-read fast path when no
+     * random-tick rate or watch rule is active.
+     */
+    public static void onBlockRandomTick(
+        BlockState state, ServerLevel level, BlockPos pos, RandomSource random
+    ) {
+        if (!hasAnyRandomTickRule) {
+            state.randomTick(level, pos, random);
+            return;
+        }
+        if (state == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.active();
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        long packEpoch = rt != null ? rt.packEpoch() : 0L;
+        RandomTickSnapshot snap = currentRandomTickSnapshot(packEpoch);
+        Block block = state.getBlock();
+        float rate = snap.rates.getFloat(block);
+        if (rate < 1.0f) {
+            if (rate <= 0.0f || random == null || !(random.nextFloat() < rate)) {
+                return;
+            }
+        }
+        if (snap.watched.contains(block)
+            && rt != null
+            && level != null
+            && pos != null
+            && rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_RANDOM_TICK)
+            && !rt.isInHostCall()
+            && !rt.isInNativeDispatch()) {
+            MinecraftServer srv = level.getServer();
+            if (srv != null && srv.isSameThread()) {
+                long bh = snap.watchedHashes.getLong(block);
+                if (bh != 0L) {
+                    int dim = Mc264Adapter.dimensionId(level);
+                    int stateId = Block.getId(state);
+                    if (rt.dispatchBlockRandomTick(dim, pos.getX(), pos.getY(), pos.getZ(), bh, stateId)) {
+                        return;
+                    }
+                }
+            }
+        }
+        state.randomTick(level, pos, random);
     }
 
     private static void publishMoveSnapshotLocked() {

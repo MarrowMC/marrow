@@ -2970,3 +2970,108 @@ test "rt_monster_prevents_rest_chains_and_preserves_on_trap" {
         std.hot.box_put<MrDynState>(sh, move stc)
     }
 }
+
+priv struct BrtDynState {
+    pub s1: u32
+    pub s2: u32
+    pub seen_slots: Vec<u32>
+}
+
+priv layer BrtDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn call(slot: u32, op: u64, a0: u64, _a1: u64, mut trap_out: [u8]) -> i64 {
+        mock_write_trap(mut trap_out, "")
+        let st0: BrtDynState = std.hot.box_take<BrtDynState>(sh)
+        let s1: u32 = st0.s1
+        let s2: u32 = st0.s2
+        std.hot.box_put<BrtDynState>(sh, move st0)
+        if op == wire.BMOD_OP_ABI_VER {
+            let mask: u64 = if slot == s1 || slot == s2 { wire.EXT_HOOK_BLOCK_RANDOM_TICK } else { 0u64 }
+            if a0 == 4u64 { return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64() }
+            if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | mask).to_i64() }
+            return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+        }
+        if op != wire.BMOD_OP_EXT_HOOK { return 0i64 }
+        let st1: BrtDynState = std.hot.box_take<BrtDynState>(sh)
+        st1.seen_slots.push(slot)
+        std.hot.box_put<BrtDynState>(sh, move st1)
+        wire.OUT_CANCEL_EVENT.to_i64()
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "rt_block_random_tick_filters_to_watching_slots_and_cancels" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let ce: u64 = test_glue_alloc_dual_ring(4096u64)
+        let se: u64 = test_glue_alloc_dual_ring(4096u64)
+        let cc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let sc: u64 = test_glue_alloc_dual_ring(4096u64)
+        let dg: u64 = test_glue_alloc_dual_ring(4096u64)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(ce)
+        defer RtC.mrt_free(se)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(dg)
+        defer RtC.mrt_free(f_addr)
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER)
+        raw_write_u64(f_addr + wire.HF_CLIENT_EVENT_RING_ADDR, ce)
+        raw_write_u64(f_addr + wire.HF_SERVER_EVENT_RING_ADDR, se)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_DIAG_RING_ADDR, dg)
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+
+        let s1: u32 = BUILTIN_MOD_COUNT
+        let s2: u32 = BUILTIN_MOD_COUNT + 1u32
+        let wheat: u64 = std.hash.xxh64("minecraft:wheat", 0u64)
+        let sh: u64 = std.hot.box_new<BrtDynState>(BrtDynState { s1, s2, seen_slots: Vec.new<u32>() })
+        let ok_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "ok", caps_mask: manifest.CAP_WORLD_WRITE, hooks_mask: 0u64 }]
+        RtC.mrt_slot_caps_set(s1, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s2, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(s1, 0u64, 0u32)
+        defer RtC.mrt_slot_caps_set(s2, 0u64, 0u32)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let b0: HostBridge = rt_slot_take<HostBridge>(bh)
+        ensure_mod_meta_len(mut c0, mut b0, (s2 + 1u32).to_u64())
+        c0.mod_count = s2 + 1u32
+        test_mount_module(mut c0, s1, 0u64)
+        test_mount_module(mut c0, s2, 0u64)
+        provide { BrtDyn(sh) } {
+            apply_slot_run_job_features(mut c0.loader, s1, 1u32, s1, ok_sib)
+            apply_slot_run_job_features(mut c0.loader, s2, 1u32, s2, ok_sib)
+        }
+        loader_refresh_hooks(mut c0.loader)
+        c0.agent.mod_enabled[s1.to_u64()] = true
+        c0.agent.mod_enabled[s2.to_u64()] = true
+        sync_mod_tables(mut c0, mut b0)
+        // Only s2 watches wheat.
+        assert marrow.sim_random_tick_watch_locked(mut b0.sim.block_policy, s2, wheat, true)
+        rt_slot_put<HostBridge>(bh, move b0)
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        let mbr: [u8; 40] = [0u8; 40]
+        assert marrow.encode_block_random_tick_event(mut mbr, marrow.BlockRandomTickEvent {
+            dim: 0i32, x: 4i32, y: 64i32, z: 5i32, block_hash: wheat, state_id: 12u32,
+        })
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, mbr)
+        let word: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK.to_u64()
+        provide { BrtDyn(sh) } {
+            let rc: u32 = rt_dispatch_inner(f_addr, word)
+            assert (rc & wire.OUT_CANCEL_EVENT) != 0u32
+        }
+        let stc: BrtDynState = std.hot.box_take<BrtDynState>(sh)
+        assert stc.seen_slots.len() == 1u64 && stc.seen_slots[0u64] == s2
+        std.hot.box_put<BrtDynState>(sh, move stc)
+
+        // Clearing world clears the watch mirror.
+        rt_random_tick_clear_world_boxed(bh)
+        assert !rt_random_tick_watch_slot_matches_boxed(s2, wheat)
+    }
+}

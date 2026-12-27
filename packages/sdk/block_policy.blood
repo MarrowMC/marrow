@@ -298,6 +298,10 @@ pub struct SimBlockPolicyState {
     pub map_scan_seq: u64
     /// Active per-slot `WorldWrite.set_item_merge_rule` entries.
     pub item_merge_rules: Vec<SimItemMergeRule>
+    /// Active per-slot `WorldWrite.set_random_tick_rate` entries (`rate < 1.0`).
+    pub random_tick_rates: Vec<SimRandomTickRate>
+    /// Active per-slot `WorldWrite.random_tick_watch` entries.
+    pub random_tick_watches: Vec<SimRandomTickWatch>
     /// Active per-slot `WorldWrite.set_structure_spacing` entries.
     pub structure_spacing_rules: Vec<SimStructureSpacingRule>
 }
@@ -594,6 +598,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         item_merge_rules: Vec.new<SimItemMergeRule>(),
+        random_tick_rates: Vec.new<SimRandomTickRate>(),
+        random_tick_watches: Vec.new<SimRandomTickWatch>(),
         structure_spacing_rules: Vec.new<SimStructureSpacingRule>(),
     }
 }
@@ -1040,6 +1046,24 @@ pub fn sim_block_policy_clear_slot_locked(mut st: SimBlockPolicyState, slot: u32
     while i < st.structure_spacing_rules.len() {
         if st.structure_spacing_rules[i].owner_slot == slot {
             let _rm = st.structure_spacing_rules.swap_remove(i) ?? SimStructureSpacingRule { owner_slot: 0u32, set_hash: 0u64, factor: 1.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.random_tick_rates.len() {
+        if st.random_tick_rates[i].owner_slot == slot {
+            let _rm = st.random_tick_rates.swap_remove(i) ?? SimRandomTickRate { owner_slot: 0u32, block_hash: 0u64, rate: 1.0f32 }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    i = 0u64
+    while i < st.random_tick_watches.len() {
+        if st.random_tick_watches[i].owner_slot == slot {
+            let _rm = st.random_tick_watches.swap_remove(i) ?? SimRandomTickWatch { owner_slot: 0u32, block_hash: 0u64 }
             removed += 1u32
         } else {
             i += 1u64
@@ -2215,5 +2239,308 @@ pub fn sim_ticking_chunk_ticket_chunks(s: std.sync.Shared<std.sync.Mutex<SimStat
             i += 1u64
         }
         n
+    })
+}
+
+/// Fixed little-endian request size for `WorldWrite.set_random_tick_rate` (`12` bytes: `block_hash:u64, rate:f32`).
+pub const RANDOM_TICK_RATE_REQ_WIRE_BYTES: u64 = 12u64
+/// Fixed little-endian request size for `WorldWrite.random_tick_watch` (`9` bytes: `block_hash:u64, watch:u8`).
+pub const RANDOM_TICK_WATCH_REQ_WIRE_BYTES: u64 = 9u64
+/// Maximum active `set_random_tick_rate` (or `random_tick_watch`) entries owned by a single mod slot (`1024`).
+pub const RANDOM_TICK_MAX_PER_SLOT: u64 = 1024u64
+/// Maximum active `set_random_tick_rate` (or `random_tick_watch`) entries across all mod slots (`4096`).
+pub const RANDOM_TICK_MAX_GLOBAL: u64 = 4096u64
+/// Fixed little-endian byte size of one `MBR1` `.BlockRandomTick` mailbox payload (`40` bytes).
+pub const BLOCK_RANDOM_TICK_BYTES: u64 = wire.BLOCK_RANDOM_TICK_BYTES
+
+/// Recorded per-slot `WorldWrite.set_random_tick_rate` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimRandomTickRate {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Target block `xxh64("ns:path", 0)`.
+    pub block_hash: u64
+    /// Per-slot random-tick multiplier in `[0.0, 1.0)`.
+    pub rate: f32
+}
+
+/// Recorded per-slot `WorldWrite.random_tick_watch` entry in `SimHost` (and runtime dispatch mirror).
+@derive(Copy, Eq)
+pub struct SimRandomTickWatch {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Watched block `xxh64("ns:path", 0)`.
+    pub block_hash: u64
+}
+
+/// Typed server-side event passed to `pub fn on_block_random_tick(ev: marrow.BlockRandomTickEvent)`.
+///
+/// Fired on the server thread inside `ServerLevel.tickChunk` right before `BlockState.randomTick`,
+/// only for blocks watched by the calling slot via `WorldWrite.random_tick_watch` and only after
+/// passing the multiplied `WorldWrite.set_random_tick_rate` roll. Bonemeal,
+/// `WorldWrite.random_tick_block`, and `FluidState.randomTick` do not fire this hook. Call
+/// `Core.cancel_event()` to skip `BlockState.randomTick` (and `BEV_RANDOM_TICK` on mod blocks).
+@derive(Copy, Eq)
+pub struct BlockRandomTickEvent {
+    /// Dimension ID (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Canonical `xxh64("ns:path", 0)` of the block registry key (non-zero).
+    pub block_hash: u64
+    /// Global `BlockState` ID (`Block.getId(state)`).
+    pub state_id: u32
+}
+
+/// Returns `true` when `(block_hash, rate)` is valid for `WorldWrite.set_random_tick_rate`.
+@budget(max_heap_allocs: 0)
+pub fn random_tick_rate_args_valid(block_hash: u64, rate: f32) -> bool {
+    block_hash != 0u64 && rate.is_finite() && rate >= 0.0f32 && rate <= 1.0f32
+}
+
+/// Encodes a 12-byte little-endian `WorldWrite.set_random_tick_rate` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_random_tick_rate_req(mut out: [u8], block_hash: u64, rate: f32) -> bool {
+    if out.len() < RANDOM_TICK_RATE_REQ_WIRE_BYTES || !random_tick_rate_args_valid(block_hash, rate) {
+        return false
+    }
+    let nr: f32 = if rate == 0.0f32 { 0.0f32 } else { rate }
+    wire.put_u64_le(mut out, 0u64, block_hash)
+    wire.put_u32_le(mut out, 8u64, nr.to_bits())
+    true
+}
+
+/// Decodes and validates an exact 12-byte `WorldWrite.set_random_tick_rate` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_random_tick_rate_req(raw: [u8]) -> Option<(u64, f32)> {
+    if raw.len() != RANDOM_TICK_RATE_REQ_WIRE_BYTES {
+        return .None
+    }
+    let bh: u64 = wire.get_u64_le(raw, 0u64)
+    let rate: f32 = f32.from_bits(wire.get_u32_le(raw, 8u64))
+    if !random_tick_rate_args_valid(bh, rate) {
+        return .None
+    }
+    .Some((bh, if rate == 0.0f32 { 0.0f32 } else { rate }))
+}
+
+/// Encodes a 9-byte little-endian `WorldWrite.random_tick_watch` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_random_tick_watch_req(mut out: [u8], block_hash: u64, watch: bool) -> bool {
+    if out.len() < RANDOM_TICK_WATCH_REQ_WIRE_BYTES || block_hash == 0u64 {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, block_hash)
+    out[8u64] = if watch { 1u8 } else { 0u8 }
+    true
+}
+
+/// Decodes and validates an exact 9-byte `WorldWrite.random_tick_watch` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_random_tick_watch_req(raw: [u8]) -> Option<(u64, bool)> {
+    if raw.len() != RANDOM_TICK_WATCH_REQ_WIRE_BYTES {
+        return .None
+    }
+    let bh: u64 = wire.get_u64_le(raw, 0u64)
+    let w: u8 = raw[8u64]
+    if bh == 0u64 || w > 1u8 {
+        return .None
+    }
+    .Some((bh, w == 1u8))
+}
+
+/// Encodes `ev` as a 40-byte little-endian `MBR1` `.BlockRandomTick` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_random_tick_event(mut out: [u8], ev: BlockRandomTickEvent) -> bool {
+    if out.len() < BLOCK_RANDOM_TICK_BYTES || ev.block_hash == 0u64 {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.BLOCK_RANDOM_TICK_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.BLOCK_RANDOM_TICK_VERSION)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_i32_le(mut out, 8u64, ev.dim)
+    wire.put_i32_le(mut out, 12u64, ev.x)
+    wire.put_i32_le(mut out, 16u64, ev.y)
+    wire.put_i32_le(mut out, 20u64, ev.z)
+    wire.put_u64_le(mut out, 24u64, ev.block_hash)
+    wire.put_u32_le(mut out, 32u64, ev.state_id)
+    wire.put_u32_le(mut out, 36u64, 0u32)
+    true
+}
+
+/// Decodes and validates a 40-byte little-endian `MBR1` `.BlockRandomTick` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_random_tick_event(src: [u8]) -> Option<BlockRandomTickEvent> {
+    if src.len() < BLOCK_RANDOM_TICK_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.BLOCK_RANDOM_TICK_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.BLOCK_RANDOM_TICK_VERSION
+        || wire.get_u16_le(src, 6u64) != 0u16
+        || wire.get_u32_le(src, 36u64) != 0u32
+    {
+        return .None
+    }
+    let bh: u64 = wire.get_u64_le(src, 24u64)
+    if bh == 0u64 {
+        return .None
+    }
+    .Some(BlockRandomTickEvent {
+        dim: wire.get_i32_le(src, 8u64)
+        x: wire.get_i32_le(src, 12u64)
+        y: wire.get_i32_le(src, 16u64)
+        z: wire.get_i32_le(src, 20u64)
+        block_hash: bh
+        state_id: wire.get_u32_le(src, 32u64)
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_block_random_tick` runs.
+@budget(max_heap_allocs: 0)
+pub fn block_random_tick_event_context(ev: BlockRandomTickEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_BLOCK_RANDOM_TICK
+    ctx.dim = ev.dim
+    ctx.x = ev.x
+    ctx.y = ev.y
+    ctx.z = ev.z
+    ctx.cx = pl_floor_div16(ev.x)
+    ctx.cz = pl_floor_div16(ev.z)
+    ctx.block_hash = ev.block_hash
+    ctx.block_state_id = ev.state_id
+    ctx
+}
+
+/// Applies `WorldWrite.set_random_tick_rate` for `owner_slot` on a locked `SimBlockPolicyState`.
+pub fn sim_set_random_tick_rate_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    block_hash: u64,
+    rate: f32,
+) -> bool {
+    if !random_tick_rate_args_valid(block_hash, rate) {
+        return false
+    }
+    let nr: f32 = if rate == 0.0f32 { 0.0f32 } else { rate }
+    let slot_cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.random_tick_rates.len() {
+        let cur: SimRandomTickRate = st.random_tick_rates[i]
+        if cur.owner_slot == owner_slot {
+            if cur.block_hash == block_hash {
+                if nr == 1.0f32 {
+                    let _rm = st.random_tick_rates.swap_remove(i) ?? SimRandomTickRate { owner_slot: 0u32, block_hash: 0u64, rate: 1.0f32 }
+                } else {
+                    st.random_tick_rates[i] = SimRandomTickRate { owner_slot, block_hash, rate: nr }
+                }
+                return true
+            }
+            slot_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if nr == 1.0f32 {
+        return true
+    }
+    if slot_cnt >= RANDOM_TICK_MAX_PER_SLOT || st.random_tick_rates.len() >= RANDOM_TICK_MAX_GLOBAL {
+        return false
+    }
+    st.random_tick_rates.push(SimRandomTickRate { owner_slot, block_hash, rate: nr })
+    true
+}
+
+/// Applies `WorldWrite.random_tick_watch` for `owner_slot` on a locked `SimBlockPolicyState`.
+pub fn sim_random_tick_watch_locked(
+    mut st: SimBlockPolicyState,
+    owner_slot: u32,
+    block_hash: u64,
+    watch: bool,
+) -> bool {
+    if block_hash == 0u64 {
+        return false
+    }
+    let slot_cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.random_tick_watches.len() {
+        let cur: SimRandomTickWatch = st.random_tick_watches[i]
+        if cur.owner_slot == owner_slot {
+            if cur.block_hash == block_hash {
+                if !watch {
+                    let _rm = st.random_tick_watches.swap_remove(i) ?? SimRandomTickWatch { owner_slot: 0u32, block_hash: 0u64 }
+                }
+                return true
+            }
+            slot_cnt += 1u64
+        }
+        i += 1u64
+    }
+    if !watch {
+        return true
+    }
+    if slot_cnt >= RANDOM_TICK_MAX_PER_SLOT || st.random_tick_watches.len() >= RANDOM_TICK_MAX_GLOBAL {
+        return false
+    }
+    st.random_tick_watches.push(SimRandomTickWatch { owner_slot, block_hash })
+    true
+}
+
+/// Returns `true` when `owner_slot` currently watches `block_hash` in `st`.
+@budget(max_heap_allocs: 0)
+pub fn sim_random_tick_slot_watches_locked(st: SimBlockPolicyState, owner_slot: u32, block_hash: u64) -> bool {
+    let i: u64 = 0u64
+    while i < st.random_tick_watches.len() {
+        let cur: SimRandomTickWatch = st.random_tick_watches[i]
+        if cur.owner_slot == owner_slot && cur.block_hash == block_hash {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns the multiplied effective random-tick rate for `block_hash` across all slots in `SimHost` (`1.0` when unset).
+pub fn sim_random_tick_rate(s: std.sync.Shared<std.sync.Mutex<SimState>>, block_hash: u64) -> f32 {
+    std.sync.Shared.with_mutex<SimState, f32>(s, |mut st: SimState| -> f32 {
+        let acc: f32 = 1.0f32
+        let i: u64 = 0u64
+        while i < st.block_policy.random_tick_rates.len() {
+            let cur: SimRandomTickRate = st.block_policy.random_tick_rates[i]
+            if cur.block_hash == block_hash {
+                acc = acc * cur.rate
+            }
+            i += 1u64
+        }
+        acc
+    })
+}
+
+/// Returns `true` when any slot currently watches `block_hash` in `SimHost`.
+pub fn sim_random_tick_is_watched(s: std.sync.Shared<std.sync.Mutex<SimState>>, block_hash: u64) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let i: u64 = 0u64
+        while i < st.block_policy.random_tick_watches.len() {
+            if st.block_policy.random_tick_watches[i].block_hash == block_hash {
+                return true
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+/// Installs a simulated `.BlockRandomTick` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// Calling `Core.cancel_event()` marks the random tick cancelled (inspect with `sim_event_cancelled`).
+pub fn sim_raise_block_random_tick(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: BlockRandomTickEvent,
+) {
+    let next_ev: EventContext = block_random_tick_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
     })
 }

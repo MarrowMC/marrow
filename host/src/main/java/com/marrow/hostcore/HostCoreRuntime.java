@@ -799,6 +799,14 @@ public final class HostCoreRuntime {
     public static final int EXT_HOOK_ID_TRADE_PRICES = 27;
     /** 1-based extended hook ID for server-side {@code .MonsterPreventsRest} ({@code on_monster_prevents_rest}). */
     public static final int EXT_HOOK_ID_MONSTER_PREVENTS_REST = 30;
+    /** 1-based extended hook ID for server-side {@code .BlockRandomTick} ({@code on_block_random_tick}). */
+    public static final int EXT_HOOK_ID_BLOCK_RANDOM_TICK = 31;
+    /** Little-endian {@code "MBR1"} magic for {@code .BlockRandomTick} mailbox payloads (40 B). */
+    public static final int BLOCK_RANDOM_TICK_MAGIC = 0x3152_424D;
+    /** Wire format version for {@code MBR1} mailbox payloads. */
+    public static final int BLOCK_RANDOM_TICK_VERSION = 1;
+    /** Fixed byte size of one {@code MBR1} mailbox payload. */
+    public static final int BLOCK_RANDOM_TICK_BYTES = 40;
     /** Little-endian {@code "MMR1"} magic for {@code .MonsterPreventsRest} mailbox payloads (24 B). */
     public static final int MONSTER_REST_MAGIC = 0x3152_4D4D;
     /** Wire format version for {@code MMR1} mailbox payloads. */
@@ -8246,7 +8254,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_TRADE_PRICES
             || id == EXT_HOOK_ID_BLOCK_BREAK_COMMITTED
             || id == EXT_HOOK_ID_ITEM_LOST
-            || id == EXT_HOOK_ID_MONSTER_PREVENTS_REST;
+            || id == EXT_HOOK_ID_MONSTER_PREVENTS_REST
+            || id == EXT_HOOK_ID_BLOCK_RANDOM_TICK;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10823,6 +10832,60 @@ public final class HostCoreRuntime {
             }
         }
         drainServerCommandsForActor(entityBits);
+        return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
+    }
+
+    /**
+     * Dispatches the cancellable server-side {@code .BlockRandomTick} extended hook
+     * ({@link #EXT_HOOK_ID_BLOCK_RANDOM_TICK}, {@code MBR1}, 40 B) before
+     * {@code BlockState.randomTick} inside {@code ServerLevel.tickChunk} for watched blocks that
+     * passed the {@code set_random_tick_rate} roll. Saves and restores the 40-byte mailbox slice in
+     * {@code finally} with zero allocation and skips re-entrant native dispatches. Returns
+     * {@code true} when a watching mod called {@code Core.cancel_event()}.
+     */
+    public boolean dispatchBlockRandomTick(
+        int dim, int x, int y, int z, long blockHash, int stateId
+    ) {
+        if (blockHash == 0L || shutdownDone || !initialized
+            || !hasActiveExtHook(EXT_HOOK_ID_BLOCK_RANDOM_TICK)) {
+            return false;
+        }
+        if (skipIfInNativeDispatch("EXT_HOOK_BLOCK_RANDOM_TICK", EXT_HOOK_ACTIVE_BIT)) {
+            return false;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        int out;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_BLOCK_RANDOM_TICK)) {
+                return false;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            try {
+                frame.putInt(base, BLOCK_RANDOM_TICK_MAGIC);
+                frame.putShort(base + 4L, (short) BLOCK_RANDOM_TICK_VERSION);
+                frame.putShort(base + 6L, (short) 0);
+                frame.putInt(base + 8L, dim);
+                frame.putInt(base + 12L, x);
+                frame.putInt(base + 16L, y);
+                frame.putInt(base + 20L, z);
+                frame.putLong(base + 24L, blockHash);
+                frame.putInt(base + 32L, stateId);
+                frame.putInt(base + 36L, 0);
+                out = dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_BLOCK_RANDOM_TICK);
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+            }
+        }
+        drainServerCommandsForActor(0L);
         return out > 0 && (out & HostAbi.OUT_CANCEL_EVENT) != 0;
     }
 

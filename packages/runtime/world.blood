@@ -9185,6 +9185,22 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         }
         rtw_set_item_merge_rule(mut b_sl[0u64], slot, item_tag_hash, radius, radius_y)
     }
+    fn set_random_tick_rate(block_hash: u64, rate: f32) -> bool {
+        if h == 0u64 || !marrow.random_tick_rate_args_valid(block_hash, rate) { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_set_random_tick_rate(mut b_sl[0u64], slot, block_hash, rate)
+    }
+    fn random_tick_watch(block_hash: u64, watch: bool) -> bool {
+        if h == 0u64 || block_hash == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_random_tick_watch(mut b_sl[0u64], slot, block_hash, watch)
+    }
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

@@ -133,6 +133,7 @@ public final class HostCoreRuntimeTest {
             testIssue1322InventoryAddDispatch(tmp);
             testIssue1379FarmlandTrampleDispatch(tmp);
             testIssue1447MonsterPreventsRestDispatch(tmp);
+            testIssue1448BlockRandomTickDispatch(tmp);
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
@@ -19953,6 +19954,87 @@ public final class HostCoreRuntimeTest {
             checkEq(0, rt.playerDestroyScopeDepth(), "i1420: scope depth 0 after exit");
         } finally {
             rt.shutdown();
+        }
+    }
+
+    private static void testIssue1448BlockRandomTickDispatch(Path tmp) throws Exception {
+        checkEq(31, HostCoreRuntime.EXT_HOOK_ID_BLOCK_RANDOM_TICK, "i1448: ext hook id 31");
+        checkEq(0x3152_424D, HostCoreRuntime.BLOCK_RANDOM_TICK_MAGIC, "i1448: MBR1 magic");
+        checkEq(1, HostCoreRuntime.BLOCK_RANDOM_TICK_VERSION, "i1448: MBR1 version");
+        checkEq(40, HostCoreRuntime.BLOCK_RANDOM_TICK_BYTES, "i1448: MBR1 bytes");
+        checkEq(906, ServerPolicyCodec.SYNC_OP_SET_RANDOM_TICK_RATE, "i1448: sync op 906");
+        checkEq(907, ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH, "i1448: sync op 907");
+        check(VersionPolicy.checkClotCompat("prev-862.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x40A75CEFB8538F4DL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1448: prior 862-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 229, "i1448: at least 229 compatible ABI v4 hashes");
+
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_BLOCK_RANDOM_TICK;
+        final long brtBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_BLOCK_RANDOM_TICK);
+        final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
+        checkEq(1L << 30, brtBit, "i1448: bit 30");
+
+        for (boolean dedi : new boolean[] { false, true }) {
+            MockBackend be = new MockBackend();
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve(dedi ? "i1448-ded" : "i1448-int")),
+                HostAbi.MC_26_4_1, true, false, dedi
+            );
+            try {
+                rt.init();
+                long wheat = Xxh64.hash("minecraft:wheat");
+                int before = be.dispatchedHooks.size();
+                check(!rt.dispatchBlockRandomTick(0, 1, 64, 2, wheat, 42), "i1448: unsubscribed false");
+                checkEq(before, be.dispatchedHooks.size(), "i1448: unsubscribed skips");
+
+                be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+                rt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+                rt.extHooksMaskRegion().storeLongRelease(0L, sleepBit);
+                rt.syncHooksMask();
+                check(!rt.dispatchBlockRandomTick(0, 1, 64, 2, wheat, 42), "i1448: unrelated false");
+                checkEq(before, be.dispatchedHooks.size(), "i1448: unrelated skips");
+
+                rt.extHooksMaskRegion().storeLongRelease(0L, brtBit);
+                rt.syncHooksMask();
+                check(rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_RANDOM_TICK), "i1448: active");
+                check(!rt.dispatchBlockRandomTick(0, 1, 64, 2, 0L, 42), "i1448: zero hash skipped");
+
+                OffHeapRegion frame = rt.hostFrame();
+                long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                for (int i = 0; i < 7; i++) {
+                    frame.putLong(base + i * 8L, 0x8800_0000_0000_0000L | i);
+                }
+                java.util.concurrent.atomic.AtomicInteger seen = new java.util.concurrent.atomic.AtomicInteger();
+                java.util.concurrent.atomic.AtomicLong retFlags = new java.util.concurrent.atomic.AtomicLong();
+                be.onDispatchHook = (fa, hook) -> {
+                    if (hook == word) {
+                        seen.incrementAndGet();
+                        checkEq(HostCoreRuntime.BLOCK_RANDOM_TICK_MAGIC, frame.getInt(base), "i1448: magic");
+                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1448: ver");
+                        checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1448: rsv");
+                        checkEq(-1, frame.getInt(base + 8L), "i1448: dim");
+                        checkEq(-17, frame.getInt(base + 12L), "i1448: x");
+                        checkEq(64, frame.getInt(base + 16L), "i1448: y");
+                        checkEq(31, frame.getInt(base + 20L), "i1448: z");
+                        checkEq(wheat, frame.getLong(base + 24L), "i1448: block_hash");
+                        checkEq(42, frame.getInt(base + 32L), "i1448: state_id");
+                        checkEq(0, frame.getInt(base + 36L), "i1448: rsv2");
+                        checkEq(0x8800_0000_0000_0005L, frame.getLong(base + 40L), "i1448: past 40 B untouched");
+                        check(!rt.dispatchBlockRandomTick(0, 0, 0, 0, wheat, 1), "i1448: re-entry skipped");
+                        return retFlags.get();
+                    }
+                    return 0L;
+                };
+                check(!rt.dispatchBlockRandomTick(-1, -17, 64, 31, wheat, 42), "i1448: allow -> false");
+                retFlags.set(HostAbi.OUT_CANCEL_EVENT);
+                check(rt.dispatchBlockRandomTick(-1, -17, 64, 31, wheat, 42), "i1448: cancel -> true");
+                checkEq(2, seen.get(), "i1448: 2 dispatches");
+                for (int i = 0; i < 7; i++) {
+                    checkEq(0x8800_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1448: restored " + i);
+                }
+            } finally {
+                rt.shutdown();
+            }
         }
     }
 

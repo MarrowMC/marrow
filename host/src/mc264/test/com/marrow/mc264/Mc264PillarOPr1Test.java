@@ -1171,6 +1171,51 @@ public final class Mc264PillarOPr1Test {
             return e;
         }
 
+        private static void testIssue1448RandomTickPolicyBootstrap(
+            Object unsafe, Mc264Adapter adapter, ServerLevel serverLevel
+        ) throws Exception {
+            Mc264ServerPolicy.reset();
+            java.lang.reflect.Method alloc = unsafe.getClass().getMethod("allocateInstance", Class.class);
+            PolicyStubServer srv = (PolicyStubServer) alloc.invoke(unsafe, PolicyStubServer.class);
+            srv.sameThread = true;
+            Field srvField = Mc264Adapter.class.getDeclaredField("server");
+            srvField.setAccessible(true);
+            Object prevSrv = srvField.get(adapter);
+            srvField.set(adapter, srv);
+            try {
+                byte[] out = new byte[1];
+                long wheat = com.marrow.hostcore.Xxh64.hash("minecraft:wheat");
+                long unknown = com.marrow.hostcore.Xxh64.hash("marrow_test:does_not_exist_1448");
+                // Unknown block rejected for rate < 1.0 and watch = true.
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 906, encodeRtRateHc(0, unknown, 0.0f), 16, out, 1), "i1448/boot: unknown rate rc");
+                checkEq(0, out[0], "i1448/boot: unknown rate rejected");
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 907, encodeRtWatchHc(0, unknown, 1), 13, out, 1), "i1448/boot: unknown watch rc");
+                checkEq(0, out[0], "i1448/boot: unknown watch rejected");
+                // Off-thread rejected.
+                srv.sameThread = false;
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 906, encodeRtRateHc(0, wheat, 0.0f), 16, out, 1), "i1448/boot: off-thread rc");
+                checkEq(0, out[0], "i1448/boot: off-thread rejected");
+                srv.sameThread = true;
+                // Known block accepted; rate == 0.0 skips BlockState.randomTick without touching level/random.
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 906, encodeRtRateHc(0, wheat, 0.0f), 16, out, 1), "i1448/boot: wheat 0.0 rc");
+                checkEq(1, out[0], "i1448/boot: wheat 0.0 ok");
+                Mc264ServerPolicy.onBlockRandomTick(
+                    net.minecraft.world.level.block.Blocks.WHEAT.defaultBlockState(),
+                    null, net.minecraft.core.BlockPos.ZERO, null);
+                // Watch accepted and removed cleanly.
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 907, encodeRtWatchHc(0, wheat, 1), 13, out, 1), "i1448/boot: wheat watch rc");
+                checkEq(1, out[0], "i1448/boot: wheat watch ok");
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 907, encodeRtWatchHc(0, wheat, 0), 13, out, 1), "i1448/boot: wheat unwatch rc");
+                checkEq(1, out[0], "i1448/boot: wheat unwatch ok");
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(adapter, 906, encodeRtRateHc(0, wheat, 1.0f), 16, out, 1), "i1448/boot: wheat clear rc");
+                checkEq(1, out[0], "i1448/boot: wheat clear ok");
+                check(!Mc264ServerPolicy.hasAnyRandomTickRule(), "i1448/boot: inactive after clear");
+            } finally {
+                srvField.set(adapter, prevSrv);
+                Mc264ServerPolicy.reset();
+            }
+        }
+
         private static void testIssue1374ItemMergeRuleBootstrap(
             Object unsafe, Mc264Adapter adapter, ServerLevel serverLevel, ServerLevel clientLevel
         ) throws Exception {
@@ -2810,6 +2855,7 @@ public final class Mc264PillarOPr1Test {
                 testIssue1373MovementCheckBootstrap(unsafe, adapter, rt);
                 testIssue1401MapScanBootstrap(unsafe, cl, resolver);
                 testIssue1374ItemMergeRuleBootstrap(unsafe, adapter, serverLevel, clientLevel);
+                testIssue1448RandomTickPolicyBootstrap(unsafe, adapter, serverLevel);
             } finally {
                 Mc264BlockOps.setClientLookup(null);
                 Mc264BlockExtras.reset();
@@ -2823,6 +2869,77 @@ public final class Mc264PillarOPr1Test {
         }
     }
 
+    private static byte[] encodeRtRateHc(int slot, long blockHash, float rate) {
+        byte[] b = new byte[com.marrow.hostcore.ServerPolicyCodec.RANDOM_TICK_RATE_HC_REQ_BYTES];
+        HostCallCodec.putLe32(b, 0, slot);
+        HostCallCodec.putLe64(b, 4, blockHash);
+        HostCallCodec.putLe32(b, 12, Float.floatToRawIntBits(rate));
+        return b;
+    }
+
+    private static byte[] encodeRtWatchHc(int slot, long blockHash, int watch) {
+        byte[] b = new byte[com.marrow.hostcore.ServerPolicyCodec.RANDOM_TICK_WATCH_HC_REQ_BYTES];
+        HostCallCodec.putLe32(b, 0, slot);
+        HostCallCodec.putLe64(b, 4, blockHash);
+        b[12] = (byte) watch;
+        return b;
+    }
+
+    private static void testIssue1448RandomTickPolicy() {
+        Mc264ServerPolicy.reset();
+        try {
+            byte[] out = new byte[1];
+            long wheat = com.marrow.hostcore.Xxh64.hash("minecraft:wheat");
+            check(!Mc264ServerPolicy.hasAnyRandomTickRule(), "i1448: initially inactive");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 906, null, 16, out, 1), "i1448: null in 904");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 906, encodeRtRateHc(0, 0L, 0.5f), 16, out, 1), "i1448: zero hash 904");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 906, encodeRtRateHc(0, wheat, Float.NaN), 16, out, 1), "i1448: NaN 904");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 906, encodeRtRateHc(0, wheat, 1.1f), 16, out, 1), "i1448: >1 904");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 906, encodeRtRateHc(0, wheat, -0.1f), 16, out, 1), "i1448: <0 904");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, 907, encodeRtWatchHc(0, wheat, 2), 13, out, 1), "i1448: bad watch byte");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, 906, encodeRtRateHc(0, wheat, 0.5f), 16, out, 0), "i1448: too small 904");
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, 906, encodeRtRateHc(0, wheat, 0.5f), 16, out, 1), "i1448: null ad rc");
+            checkEq(0, out[0], "i1448: null ad false");
+
+            // Multiplied across slots, 1.0 removes only caller.
+            check(Mc264ServerPolicy.setRandomTickRate(1, wheat, 0.5f), "i1448: slot 1 0.5");
+            check(Mc264ServerPolicy.setRandomTickRate(2, wheat, 0.5f), "i1448: slot 2 0.5");
+            check(Mc264ServerPolicy.hasAnyRandomTickRule(), "i1448: active");
+            check(Mc264ServerPolicy.effectiveRandomTickRate(wheat) == 0.25f, "i1448: 0.5*0.5=0.25");
+            check(Mc264ServerPolicy.setRandomTickRate(1, wheat, 1.0f), "i1448: slot 1 clear");
+            check(Mc264ServerPolicy.effectiveRandomTickRate(wheat) == 0.5f, "i1448: slot 2 remains 0.5");
+
+            // Watches + clearSlot.
+            check(Mc264ServerPolicy.setRandomTickWatch(2, wheat, true), "i1448: slot 2 watch");
+            check(Mc264ServerPolicy.isRandomTickWatched(wheat), "i1448: watched");
+            Mc264ServerPolicy.clearSlot(2);
+            check(!Mc264ServerPolicy.isRandomTickWatched(wheat), "i1448: unwatched after clearSlot");
+            check(!Mc264ServerPolicy.hasAnyRandomTickRule(), "i1448: inactive after clearSlot");
+
+            // Bounds: 1024/slot, 4096 global.
+            for (int s = 0; s < 4; s++) {
+                for (int i = 0; i < 1024; i++) {
+                    check(Mc264ServerPolicy.setRandomTickRate(s, 0x10000L + i, 0.5f), "i1448: fill rate");
+                }
+                check(!Mc264ServerPolicy.setRandomTickRate(s, 0x99999L, 0.5f), "i1448: per-slot cap 1024");
+            }
+            check(!Mc264ServerPolicy.setRandomTickRate(5, 0x99999L, 0.5f), "i1448: global cap 4096");
+            // Updating an existing key still succeeds at cap.
+            check(Mc264ServerPolicy.setRandomTickRate(0, 0x10000L, 0.25f), "i1448: update at cap");
+            Mc264ServerPolicy.reset();
+            check(!Mc264ServerPolicy.hasAnyRandomTickRule(), "i1448: inactive after reset");
+        } finally {
+            Mc264ServerPolicy.reset();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndChannel();
         testMbtnParse();
@@ -2832,6 +2949,7 @@ public final class Mc264PillarOPr1Test {
         testIssue1373PlayerMovementCheck();
         testIssue1401MapScanUnit();
         testIssue1374ItemMergeRule();
+        testIssue1448RandomTickPolicy();
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarOPr1Test] PASS (" + checks + " checks, including bootstrap)");

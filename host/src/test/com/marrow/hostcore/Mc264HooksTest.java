@@ -11757,6 +11757,12 @@ public final class Mc264HooksTest {
                         int hasIdx = eidOrder.indexOf("net/minecraft/server/level/ServerChunkCache.hasEntityWithId");
                         check(vetoIdx == 0 && (incIdx < 0 || vetoIdx < incIdx) && (hasIdx < 0 || vetoIdx < hasIdx),
                             "patched 26.4.1 ServerLevel.getNextEntityId checks isInPreviewDecoration before ENTITY_COUNTER/hasEntityWithId");
+                        Set<String> tcInv = methodInvokes(patched, "tickChunk",
+                            "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V");
+                        check(tcInv.contains(Mc264Hooks.SERVER_POLICY + ".onBlockRandomTick")
+                                && !tcInv.contains("net/minecraft/world/level/block/state/BlockState.randomTick")
+                                && tcInv.contains("net/minecraft/world/level/material/FluidState.randomTick"),
+                            "i1448: ServerLevel.tickChunk redirects BlockState.randomTick only, leaving FluidState.randomTick: " + tcInv);
                         byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
                         check(srvPatched != null
                             && methodInvokes(srvPatched, "getNextEntityId", "()I")

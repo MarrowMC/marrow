@@ -125,6 +125,35 @@ public final class ServerPolicyCodec {
     /** Response byte size for {@link #SYNC_OP_PLAYER_MENU_SLOT_GET} ({@code StackHandle}). */
     public static final int PLAYER_MENU_SLOT_GET_RESP_BYTES = 24;
 
+    /**
+     * {@code WorldWrite.set_random_tick_rate(block_hash, rate) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, block_hash:u64@4, rate:f32@12} (16 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_SET_RANDOM_TICK_RATE = 906;
+
+    /**
+     * {@code WorldWrite.random_tick_watch(block_hash, watch) -> bool}.
+     * Host-call request: {@code owner_slot:u32@0, block_hash:u64@4, watch:u8@12} (13 B).
+     * Response: {@code ok:u8@0} (1 B).
+     */
+    public static final int SYNC_OP_RANDOM_TICK_WATCH = 907;
+
+    /** SDK vtable request byte size for {@code OP_WW_SET_RANDOM_TICK_RATE} ({@code block_hash:u64, rate:f32}). */
+    public static final int RANDOM_TICK_RATE_SDK_REQ_BYTES = 12;
+    /** Host-call request byte size for {@link #SYNC_OP_SET_RANDOM_TICK_RATE}. */
+    public static final int RANDOM_TICK_RATE_HC_REQ_BYTES = 16;
+    /** SDK vtable request byte size for {@code OP_WW_RANDOM_TICK_WATCH} ({@code block_hash:u64, watch:u8}). */
+    public static final int RANDOM_TICK_WATCH_SDK_REQ_BYTES = 9;
+    /** Host-call request byte size for {@link #SYNC_OP_RANDOM_TICK_WATCH}. */
+    public static final int RANDOM_TICK_WATCH_HC_REQ_BYTES = 13;
+    /** Response byte size for {@link #SYNC_OP_SET_RANDOM_TICK_RATE} and {@link #SYNC_OP_RANDOM_TICK_WATCH}. */
+    public static final int RANDOM_TICK_RESP_BYTES = 1;
+    /** Maximum active random-tick rate (or watch) entries owned by one mod slot. */
+    public static final int RANDOM_TICK_MAX_PER_SLOT = 1024;
+    /** Maximum active random-tick rate (or watch) entries across all mod slots. */
+    public static final int RANDOM_TICK_MAX_GLOBAL = 4096;
+
     private ServerPolicyCodec() {}
 
     /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */

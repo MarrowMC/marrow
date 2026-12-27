@@ -1881,7 +1881,19 @@ public final class Mc264Hooks {
                 "getNextEntityId",
                 "()I",
                 WORLD_QUERY, "isInPreviewDecoration",
-                "()Z")
+                "()Z"),
+            // #1448: per-block random-tick rate multipliers and opt-in .BlockRandomTick hook.
+            // Redirects BlockState.randomTick in ServerLevel.tickChunk only (leaving FluidState.randomTick,
+            // bonemeal, and WorldWrite.random_tick_block untouched).
+            Hook.redirectInvoke(
+                "tickChunk",
+                "(Lnet/minecraft/world/level/chunk/LevelChunk;I)V",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/block/state/BlockState",
+                    "randomTick",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V"),
+                SERVER_POLICY, "onBlockRandomTick",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V")
         )),
         Map.entry(CLS_NETHER_FUNGUS_BLOCK, List.of(
             Hook.redirectInvoke(

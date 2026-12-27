@@ -1888,6 +1888,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_mr_ok, ".WorldRead, .WorldWrite", ".MonsterPreventsRest", "namespace demo\npub fn on_monster_prevents_rest(ev: marrow.MonsterRestEvent) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } { ev.prevents }\n")
         assert check_mod_dir_manifest_hooks(d_mr_ok) is .Ok
 
+        // 9f10. .BlockRandomTick (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
+        let d_brt_nc: str = pjoin(base, "brt-nocap")
+        mpf_write_case(d_brt_nc, ".WorldRead", ".BlockRandomTick", "namespace demo\npub fn on_block_random_tick(_ev: marrow.BlockRandomTickEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_brt_nc) is .Err
+        let d_brt_ar: str = pjoin(base, "brt-arity")
+        mpf_write_case(d_brt_ar, ".WorldWrite", ".BlockRandomTick", "namespace demo\npub fn on_block_random_tick() {}\n")
+        assert check_mod_dir_manifest_hooks(d_brt_ar) is .Err
+        let d_brt_ui: str = pjoin(base, "brt-ui")
+        mpf_write_case(d_brt_ui, ".WorldWrite, .Hud", ".BlockRandomTick", "namespace demo\npub fn on_block_random_tick(_ev: marrow.BlockRandomTickEvent) needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_brt_ui) is .Err
+        let d_brt_ok: str = pjoin(base, "brt-ok")
+        mpf_write_case(d_brt_ok, ".WorldRead, .WorldWrite", ".BlockRandomTick", "namespace demo\npub fn on_block_random_tick(_ev: marrow.BlockRandomTickEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_brt_ok) is .Ok
+
         // 9f8. .TradePrices (server) requires .WorldWrite, 1-arg signature, and server-scoped services.
         let d_tp_nc: str = pjoin(base, "tp-nocap")
         mpf_write_case(d_tp_nc, ".WorldRead", ".TradePrices", "namespace demo\npub fn on_trade_prices(_ev: marrow.TradePricesEvent) {}\n")

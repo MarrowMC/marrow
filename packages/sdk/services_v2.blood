@@ -495,6 +495,9 @@ pub const HOOK_ID_ITEM_LOST: u16 = 1029u16
 /// Extended hook identifier of `.MonsterPreventsRest` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST`) stored in `EventContext.hook_id`.
 /// Fires on the server for each `Monster.isPreventingPlayerRest` check inside `ServerPlayer.startSleepInBed`; return `bool` (chained across subscribed mods in slot order; `Core.cancel_event()` is ignored).
 pub const HOOK_ID_MONSTER_PREVENTS_REST: u16 = 1030u16
+/// Extended hook identifier of `.BlockRandomTick` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK`) stored in `EventContext.hook_id`.
+/// Fires on the server inside `ServerLevel.tickChunk` before `BlockState.randomTick` for blocks watched by the calling slot via `WorldWrite.random_tick_watch` (after passing `set_random_tick_rate`). Call `Core.cancel_event()` to skip `randomTick`.
+pub const HOOK_ID_BLOCK_RANDOM_TICK: u16 = 1031u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
@@ -7845,6 +7848,28 @@ pub shareable service WorldWrite {
     /// server stop, and uninstall, and refreshed on tag reload. Server-only (`SVC_ERR_DENIED` on
     /// client hooks and `remote_session`).
     fn set_item_merge_rule(item_tag_hash: u64, radius: f32, radius_y: f32) -> bool
+    /// Sets, replaces, or removes (`rate == 1.0`) this mod slot's random-tick multiplier for
+    /// `block_hash` (`xxh64("ns:path", 0)`, non-zero, vanilla or mod block) in `ServerLevel.tickChunk`.
+    ///
+    /// `rate` must be finite in `0.0..=1.0` (returns `false` otherwise, or on `block_hash == 0` or an
+    /// unregistered block on a live server when `rate < 1.0`). Active rates from multiple slots multiply
+    /// together; `0.0` skips `BlockState.randomTick` immediately with no mod call, and `0.0 < r < 1.0`
+    /// rolls `random.nextFloat() < r` on the host. Bonemeal, `WorldWrite.random_tick_block`, and
+    /// `FluidState.randomTick` are unaffected. Bounded to `RANDOM_TICK_MAX_PER_SLOT` (`1024`) per slot
+    /// and `RANDOM_TICK_MAX_GLOBAL` (`4096`) total. Per-world, server-thread-only (call from
+    /// `on_world_load` or a server hook; cleared on slot disable/quarantine/unload, before world load,
+    /// server stop, pack swap, and uninstall, matching `set_item_merge_rule`). `SVC_ERR_DENIED` on
+    /// client hooks and `remote_session`.
+    fn set_random_tick_rate(block_hash: u64, rate: f32) -> bool
+    /// Adds (`watch = true`) or removes (`watch = false`) `block_hash` (`xxh64("ns:path", 0)`, non-zero)
+    /// in this mod slot's `.BlockRandomTick` watch set.
+    ///
+    /// Only watched blocks that pass the `set_random_tick_rate` roll dispatch `.BlockRandomTick`, and
+    /// only slots watching that `block_hash` are invoked. Bounded to `RANDOM_TICK_MAX_PER_SLOT` (`1024`)
+    /// per slot and `RANDOM_TICK_MAX_GLOBAL` (`4096`) total. Per-world, server-thread-only (call from
+    /// `on_world_load` or a server hook; cleared on slot disable/quarantine/unload, before world load,
+    /// server stop, pack swap, and uninstall). `SVC_ERR_DENIED` on client hooks and `remote_session`.
+    fn random_tick_watch(block_hash: u64, watch: bool) -> bool
     /// Calls `BlockStateBase.spawnAfterBreak(level, pos, toolStack, drop_xp, null)` on a loaded chunk
     /// (for ore XP and infested-block spawns, honoring Silk Touch on `tool_meta_id`). Server-only.
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool

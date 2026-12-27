@@ -12619,6 +12619,26 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_ITEM_MERGE_RULE, req)
     }
+    fn set_random_tick_rate(block_hash: u64, rate: f32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !random_tick_rate_args_valid(block_hash, rate) {
+            return false
+        }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_random_tick_rate_req(mut req, block_hash, rate) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_RANDOM_TICK_RATE, req)
+    }
+    fn random_tick_watch(block_hash: u64, watch: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || block_hash == 0u64 {
+            return false
+        }
+        let req: [u8; 9] = [0u8; 9]
+        if !encode_random_tick_watch_req(mut req, block_hash, watch) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_RANDOM_TICK_WATCH, req)
+    }
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || state_id == 0u32 || tool_meta_id == META_ID_INVALID {
             return false

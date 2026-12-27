@@ -46,6 +46,10 @@ pub const SYNC_OP_SET_MAP_SCAN: u32 = 903u32
 pub const SYNC_OP_CHUNK_TICKET_TICKING: u32 = 904u32
 /// Host sync opcode: set or remove a per-slot dropped-item merge radius rule.
 pub const SYNC_OP_SET_ITEM_MERGE_RULE: u32 = 901u32
+/// Host sync opcode: set or remove a per-slot block random-tick rate multiplier.
+pub const SYNC_OP_SET_RANDOM_TICK_RATE: u32 = 906u32
+/// Host sync opcode: add or remove a per-slot `.BlockRandomTick` block watch.
+pub const SYNC_OP_RANDOM_TICK_WATCH: u32 = 907u32
 
 priv const BP_SLOT_WORDS: u64 = 16u64
 priv const BP_MAX_SLOTS: u32 = 1024u32
@@ -411,6 +415,8 @@ pub fn rt_block_policy_clear_all(mut b: HostBridge) {
     b.sim.block_policy.map_scans.clear()
     b.sim.block_policy.item_merge_rules.clear()
     b.sim.block_policy.ticking_chunk_tickets.clear()
+    b.sim.block_policy.random_tick_rates.clear()
+    b.sim.block_policy.random_tick_watches.clear()
 }
 
 /// Applies `WorldWrite.player_set_movement_check` for `mod_slot` against `b`.
@@ -550,6 +556,8 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_SET_MOVEMENT_CHECK
         || op == marrow.OP_WW_SET_MAP_SCAN
         || op == marrow.OP_WW_SET_ITEM_MERGE_RULE
+        || op == marrow.OP_WW_SET_RANDOM_TICK_RATE
+        || op == marrow.OP_WW_RANDOM_TICK_WATCH
         || op == marrow.OP_WW_RECIPE_FILTER
         || op == marrow.OP_WW_SET_STRUCTURE_SPACING
 }
@@ -1217,6 +1225,38 @@ pub fn rt_dispatch_ww_block_policy_raw(
         let ok: bool = rtw_set_map_scan(mut b_sl[0u64], mod_slot, dim, y)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
+    if op == marrow.OP_WW_SET_RANDOM_TICK_RATE {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.RANDOM_TICK_RATE_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((blk_hash, rate)) = marrow.decode_random_tick_rate_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_set_random_tick_rate(mut b_sl[0u64], mod_slot, blk_hash, rate)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_RANDOM_TICK_WATCH {
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if il != marrow.RANDOM_TICK_WATCH_REQ_WIRE_BYTES || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 9] = [0u8; 9]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((blk_hash, watch)) = marrow.decode_random_tick_watch_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_random_tick_watch(mut b_sl[0u64], mod_slot, blk_hash, watch)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
     if op == marrow.OP_WW_SET_ITEM_MERGE_RULE {
         if b_sl[0u64].mod_cfg.remote_session
             || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
@@ -1374,4 +1414,103 @@ pub fn rt_dispatch_gpu_block_tint_op_raw(
         b_sl[0u64].client_vfx.active_block_tints[w] = b_sl[0u64].client_vfx.active_block_tints[w] | (1u64 << (mod_slot % 64u32).to_u64())
     }
     bp_reply_u32(out_ptr, out_cap, n)
+}
+
+/// Applies `WorldWrite.set_random_tick_rate` for `mod_slot` against `b`.
+pub fn rtw_set_random_tick_rate(
+    mut b: HostBridge,
+    mod_slot: u32,
+    block_hash: u64,
+    rate: f32,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || !marrow.random_tick_rate_args_valid(block_hash, rate)
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_set_random_tick_rate_locked(mut b.sim.block_policy, mod_slot, block_hash, rate)
+        if ok && rate < 1.0f32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 16] = [0u8; 16]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_random_tick_rate_req(mut raw[4u64..16u64], block_hash, rate) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_RANDOM_TICK_RATE, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok && rate < 1.0f32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
+/// Applies `WorldWrite.random_tick_watch` for `mod_slot` against `b`, mirroring the watch set for
+/// per-slot `.BlockRandomTick` dispatch filtering.
+pub fn rtw_random_tick_watch(
+    mut b: HostBridge,
+    mod_slot: u32,
+    block_hash: u64,
+    watch: bool,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS
+        || block_hash == 0u64
+    {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        let ok: bool = marrow.sim_random_tick_watch_locked(mut b.sim.block_policy, mod_slot, block_hash, watch)
+        if ok && watch { rt_block_policy_mark_slot(mut b, mod_slot) }
+        return ok
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    let raw: [u8; 13] = [0u8; 13]
+    wire.put_u32_le(mut raw, 0u64, mod_slot)
+    if !marrow.encode_random_tick_watch_req(mut raw[4u64..13u64], block_hash, watch) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_RANDOM_TICK_WATCH, raw, mut out)
+    let ok: bool = rc == 1i32 && out[0u64] == 1u8
+    if ok {
+        let _ = marrow.sim_random_tick_watch_locked(mut b.sim.block_policy, mod_slot, block_hash, watch)
+        if watch { rt_block_policy_mark_slot(mut b, mod_slot) }
+    }
+    ok
+}
+
+/// Returns `true` when `slot` currently watches `block_hash` for `.BlockRandomTick`.
+pub fn rt_random_tick_watch_slot_matches_boxed(slot: u32, block_hash: u64) -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 || block_hash == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let hit: bool = marrow.sim_random_tick_slot_watches_locked(b_sl[0u64].sim.block_policy, slot, block_hash)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    hit
+}
+
+/// Clears mirrored per-world random-tick rates and watches on `HOOK_WORLD_LOAD` (matching `Mc264ServerPolicy.reset()`).
+pub fn rt_random_tick_clear_world_boxed(bh: u64) needs { RtC } {
+    if bh == 0u64 { return }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].sim.block_policy.random_tick_rates.clear()
+    b_sl[0u64].sim.block_policy.random_tick_watches.clear()
+    rt_box_put<HostBridge>(bh, move b_bx)
 }
