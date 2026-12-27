@@ -368,10 +368,10 @@ public final class DebugScreenCodecTest {
         checkEq(5, DebugScreenCodec.encodeChatHistoryReply(java.util.List.of("a\u00E9b"), 0L, chBuf, 6), "history reply utf8 boundary");
         checkEq(4, PlayerOpsCodec.le32(chBuf, 0), "history reply total=4");
         checkEq('a', chBuf[4], "history reply kept ascii");
-        checkEq(32, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_PER_SLOT, "max per slot");
+        checkEq(128, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_PER_SLOT, "max per slot");
         checkEq(128, DebugScreenCodec.DEBUG_HIDE_LINE_MAX_BYTES, "max line bytes");
         checkEq(4096, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_TOTAL_BYTES, "max total bytes");
-        checkEq(256, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_GLOBAL, "max global");
+        checkEq(1024, DebugScreenCodec.DEBUG_HIDE_LINES_MAX_GLOBAL, "max global");
         String[] empty = DebugScreenCodec.parseHideLinePrefixes(new byte[0], 0, 0);
         check(empty != null && empty.length == 0, "empty clears");
         byte[] blanks = "\n\r\n\n".getBytes(StandardCharsets.UTF_8);
@@ -380,14 +380,22 @@ public final class DebugScreenCodecTest {
         byte[] sample = "Debug charts:\r\n\nTo edit:\nDebug charts:\n".getBytes(StandardCharsets.UTF_8);
         String[] sp = DebugScreenCodec.parseHideLinePrefixes(sample, 0, sample.length);
         check(sp != null && sp.length == 2 && "Debug charts:".equals(sp[0]) && "To edit:".equals(sp[1]), "CRLF + dedup");
-        StringBuilder sb32 = new StringBuilder();
-        for (int i = 0; i < 32; i++) sb32.append("p").append(i).append('\n');
-        byte[] b32 = sb32.toString().getBytes(StandardCharsets.UTF_8);
-        String[] p32 = DebugScreenCodec.parseHideLinePrefixes(b32, 0, b32.length);
-        check(p32 != null && p32.length == 32, "32 prefixes accepted");
-        sb32.append("p32\n");
-        byte[] b33 = sb32.toString().getBytes(StandardCharsets.UTF_8);
-        check(DebugScreenCodec.parseHideLinePrefixes(b33, 0, b33.length) == null, "33 prefixes rejected");
+        StringBuilder sb128 = new StringBuilder();
+        for (int i = 0; i < 128; i++) sb128.append("p").append(i).append('\n');
+        byte[] b128 = sb128.toString().getBytes(StandardCharsets.UTF_8);
+        String[] p128 = DebugScreenCodec.parseHideLinePrefixes(b128, 0, b128.length);
+        check(p128 != null && p128.length == 128, "128 prefixes accepted");
+        sb128.append("p128\n");
+        byte[] b129 = sb128.toString().getBytes(StandardCharsets.UTF_8);
+        check(DebugScreenCodec.parseHideLinePrefixes(b129, 0, b129.length) == null, "129 prefixes rejected");
+        byte[] scopedOk = "minecraft:looking_at_fluid_state|\nminecraft:looking_at_fluid_state|Type\nminecraft:sub/a_1.0-b|x|y\n"
+            .getBytes(StandardCharsets.UTF_8);
+        String[] sc = DebugScreenCodec.parseHideLinePrefixes(scopedOk, 0, scopedOk.length);
+        check(sc != null && sc.length == 3, "i1680: scoped rules accepted");
+        for (String badId : new String[] { "|Type", "no_colon|", ":path|", "minecraft:|", "Minecraft:foo|", "minecraft:a:b|", "minecraft:bad space|Type", "mine/craft:foo|" }) {
+            byte[] bb = badId.getBytes(StandardCharsets.UTF_8);
+            check(DebugScreenCodec.parseHideLinePrefixes(bb, 0, bb.length) == null, "i1680: bad entry id rejected: " + badId);
+        }
         byte[] l128 = "a".repeat(128).getBytes(StandardCharsets.UTF_8);
         check(DebugScreenCodec.parseHideLinePrefixes(l128, 0, l128.length) != null, "128 B line ok");
         byte[] l129 = "a".repeat(129).getBytes(StandardCharsets.UTF_8);

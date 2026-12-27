@@ -5197,7 +5197,17 @@ public final class Mc264Hooks {
             Hook.tail("<init>", "(Lnet/minecraft/client/Minecraft;)V",
                 DEBUG_SCREEN, "onDebugOverlayReset", "()V"),
             Hook.tail("reset", "()V",
-                DEBUG_SCREEN, "onDebugOverlayReset", "()V")
+                DEBUG_SCREEN, "onDebugOverlayReset", "()V"),
+            Hook.redirectInvoke(
+                "extractRenderState",
+                "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
+                InvokeMatch.first(
+                    "net/minecraft/client/gui/components/debug/DebugScreenEntry",
+                    "display",
+                    "(Lnet/minecraft/client/gui/components/debug/DebugScreenDisplayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/world/level/chunk/LevelChunk;)V"),
+                DEBUG_SCREEN, "onDebugEntryDisplay",
+                "(Lnet/minecraft/client/gui/components/debug/DebugScreenEntry;Lnet/minecraft/client/gui/components/debug/DebugScreenDisplayer;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/resources/ResourceKey;)V",
+                Arg.aload(12))
         )),
         Map.entry(CLS_DEBUG_COLUMN, List.of(
             Hook.headVeto("add",

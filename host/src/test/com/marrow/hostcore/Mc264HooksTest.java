@@ -10420,6 +10420,12 @@ public final class Mc264HooksTest {
             "client does not hook SuggestionBox.fromFullTree");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEBUG_SCREEN_OVERLAY, false)
             && !Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEBUG_SCREEN_OVERLAY, true), "DebugScreenOverlay client-only");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_DEBUG_SCREEN_OVERLAY, false).stream().anyMatch(hook ->
+            hook.methodName().equals("extractRenderState")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.DEBUG_SCREEN)
+                && hook.targetName().equals("onDebugEntryDisplay")),
+            "i1680: DebugScreenOverlay.extractRenderState redirects DebugScreenEntry.display");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEBUG_COLUMN, false)
             && !Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEBUG_COLUMN, true), "DebugColumn client-only");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEBUG_SCREEN_ENTRIES, false)

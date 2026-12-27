@@ -2269,9 +2269,14 @@ pub shareable service Ui {
     /// Minecraft's own F3 debug-screen lines and facts (one prefix per `\n` line; trailing `\r`
     /// stripped; empty lines ignored). Does not hide Marrow or mod-registered debug entries, and
     /// never mutates `debug_entries_snapshot` or saved debug options. Accepts up to
-    /// `DEBUG_HIDE_LINES_MAX_PER_SLOT` (`32`) non-empty prefixes, each `<= 128` UTF-8 bytes,
+    /// `DEBUG_HIDE_LINES_MAX_PER_SLOT` (`128`) non-empty rules, each `<= 128` UTF-8 bytes,
     /// total `<= 4096` bytes, with no NUL or control characters, and up to
-    /// `DEBUG_HIDE_LINES_MAX_GLOBAL` (`256`) active prefixes across all slots. Invalid or
+    /// `DEBUG_HIDE_LINES_MAX_GLOBAL` (`1024`) active rules across all slots. Each line may
+    /// optionally be scoped to one vanilla debug entry as `<entry_id>|<prefix>` (split on the
+    /// first `|`, strict lowercase `ns:path`): an empty prefix such as
+    /// `minecraft:looking_at_fluid_state|` hides the whole entry, and a non-empty prefix such as
+    /// `minecraft:looking_at_fluid_state|Type` hides only matching lines or facts from that entry.
+    /// Invalid or
     /// over-cap calls return `false` (`SVC_ERR_BAD_ARG` on raw vtable) without wiping prior valid
     /// prefixes. Safe in `.Init`, kept across worlds for local mods, and cleared on mod disable,
     /// quarantine, unload, pack swap, client close, and uninstall. Client-only (`.Hud`); denied

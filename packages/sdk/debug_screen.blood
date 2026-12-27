@@ -915,21 +915,24 @@ pub struct SimDebugEntry {
 // ---------------------------------------------------------------------------
 
 /// Maximum non-empty prefixes one mod slot may register via `Ui.debug_hide_lines`.
-pub const DEBUG_HIDE_LINES_MAX_PER_SLOT: u32 = 32u32
+pub const DEBUG_HIDE_LINES_MAX_PER_SLOT: u32 = 128u32
 /// Maximum UTF-8 byte length of one prefix line in `Ui.debug_hide_lines`.
 pub const DEBUG_HIDE_LINE_MAX_BYTES: u64 = 128u64
 /// Maximum total UTF-8 byte length of the `prefixes` argument to `Ui.debug_hide_lines`.
 pub const DEBUG_HIDE_LINES_MAX_TOTAL_BYTES: u64 = 4096u64
 /// Maximum total active hidden-line prefixes across all mod slots concurrently.
-pub const DEBUG_HIDE_LINES_MAX_GLOBAL: u32 = 256u32
+pub const DEBUG_HIDE_LINES_MAX_GLOBAL: u32 = 1024u32
 /// Fixed `CFG_HOST_SYNC_CALL` header byte length for `SYNC_OP_DEBUG_HIDE_LINES` (`owner_slot:u32, len:u32`).
 pub const DEBUG_HIDE_LINES_SYNC_HDR_BYTES: u64 = 8u64
 
 /// Returns `true` when `raw` is a valid UTF-8 `Ui.debug_hide_lines` payload:
 /// total `<= DEBUG_HIDE_LINES_MAX_TOTAL_BYTES` (`4096`), valid UTF-8, split on `\n` with a single
 /// optional trailing `\r` stripped, empty lines ignored, at most `DEBUG_HIDE_LINES_MAX_PER_SLOT`
-/// (`32`) non-empty lines, each `<= DEBUG_HIDE_LINE_MAX_BYTES` (`128`) bytes, and no NUL, ASCII
+/// (`128`) non-empty lines, each `<= DEBUG_HIDE_LINE_MAX_BYTES` (`128`) bytes, and no NUL, ASCII
 /// control (`0x00..=0x1F`, `0x7F`), or UTF-8 C1 control (`U+0080..=U+009F`) characters.
+/// A line may optionally start with `<entry_id>|` (split on the first `|`), where `<entry_id>`
+/// must be a strict lowercase `ns:path` identifier (`ns` in `[a-z0-9._-]+`, `path` in
+/// `[a-z0-9._/-]+`). An empty prefix after `|` hides the whole matching vanilla debug entry.
 @budget(max_heap_allocs: 0)
 pub fn debug_hide_lines_bytes_valid(raw: [u8]) -> bool {
     if raw.len() == 0u64 {
@@ -950,6 +953,7 @@ pub fn debug_hide_lines_bytes_valid(raw: [u8]) -> bool {
                     return false
                 }
                 let j: u64 = start
+                let pipe: u64 = end
                 while j < end {
                     let b: u8 = raw[j]
                     if b < 0x20u8 || b == 0x7Fu8 {
@@ -958,7 +962,13 @@ pub fn debug_hide_lines_bytes_valid(raw: [u8]) -> bool {
                     if b == 0xC2u8 && j + 1u64 < end && raw[j + 1u64] >= 0x80u8 && raw[j + 1u64] <= 0x9Fu8 {
                         return false
                     }
+                    if b == 0x7Cu8 && pipe == end {
+                        pipe = j
+                    }
                     j += 1u64
+                }
+                if pipe < end && !debug_hide_entry_id_valid(raw[start..pipe]) {
+                    return false
                 }
                 count += 1u32
                 if count > DEBUG_HIDE_LINES_MAX_PER_SLOT {
@@ -970,6 +980,36 @@ pub fn debug_hide_lines_bytes_valid(raw: [u8]) -> bool {
         i += 1u64
     }
     true
+}
+
+/// Returns `true` when `id` is a strict Minecraft `ns:path` identifier (`ns` in `[a-z0-9._-]+`,
+/// `path` in `[a-z0-9._/-]+`, exactly one `:`).
+@budget(max_heap_allocs: 0)
+pub fn debug_hide_entry_id_valid(id: [u8]) -> bool {
+    if id.len() < 3u64 {
+        return false
+    }
+    let colon: u64 = id.len()
+    let i: u64 = 0u64
+    while i < id.len() {
+        let b: u8 = id[i]
+        if b == 0x3Au8 {
+            if colon < id.len() {
+                return false
+            }
+            colon = i
+        } else {
+            let is_ns: bool = (b >= 'a' && b <= 'z')
+                || (b >= '0' && b <= '9')
+                || b == '_' || b == '-' || b == '.'
+            let is_ok: bool = if colon < id.len() { is_ns || b == '/' } else { is_ns }
+            if !is_ok {
+                return false
+            }
+        }
+        i += 1u64
+    }
+    colon > 0u64 && colon + 1u64 < id.len()
 }
 
 /// Returns `true` when `prefixes` passes `debug_hide_lines_bytes_valid`.

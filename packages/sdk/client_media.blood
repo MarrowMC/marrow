@@ -2169,7 +2169,7 @@ pub fn sim_raise_client_sound(
 }
 
 /// Replaces or clears `slot`'s simulated `Ui.debug_hide_lines` prefixes without wiping prior
-/// valid prefixes on invalid input or when the global cap (`DEBUG_HIDE_LINES_MAX_GLOBAL = 256`)
+/// valid prefixes on invalid input or when the global cap (`DEBUG_HIDE_LINES_MAX_GLOBAL = 1024`)
 /// would be exceeded.
 pub fn sim_debug_hide_lines_locked(mut cm: SimClientMediaState, slot: u32, raw: [u8]) -> bool {
     let .Some(parsed) = parse_debug_hide_lines(raw) else {
@@ -2207,13 +2207,43 @@ pub fn sim_debug_hide_lines_locked(mut cm: SimClientMediaState, slot: u32, raw: 
     true
 }
 
-/// Returns `true` when `plain_line` starts with any active simulated `Ui.debug_hide_lines` prefix.
+/// Returns `true` when `plain_line` starts with any active unscoped simulated `Ui.debug_hide_lines` prefix.
 pub fn sim_debug_line_is_hidden(s: std.sync.Shared<std.sync.Mutex<SimState>>, plain_line: str) -> bool {
+    sim_debug_entry_line_is_hidden(s, "", plain_line)
+}
+
+/// Returns `true` when a line `plain_line` emitted by vanilla debug entry `entry_id` (pass `""`
+/// for unscoped checks) is hidden by any active simulated `Ui.debug_hide_lines` rule (unscoped
+/// prefix, whole-entry `<entry_id>|`, or scoped `<entry_id>|<prefix>`).
+pub fn sim_debug_entry_line_is_hidden(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entry_id: str,
+    plain_line: str,
+) -> bool {
+    let eb: [u8] = entry_id
+    let lb: [u8] = plain_line
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
         let i: u64 = 0u64
         while i < st.client_media.debug_hide_prefixes.len() {
-            if plain_line.starts_with(st.client_media.debug_hide_prefixes[i].prefix) {
-                return true
+            let rb: [u8] = st.client_media.debug_hide_prefixes[i].prefix
+            let pipe: u64 = rb.len()
+            let j: u64 = 0u64
+            while j < rb.len() {
+                if rb[j] == 0x7Cu8 {
+                    pipe = j
+                    break
+                }
+                j += 1u64
+            }
+            if pipe == rb.len() {
+                if lb.len() >= rb.len() && std.bytes.eq(lb[0u64..rb.len()], rb) {
+                    return true
+                }
+            } else if eb.len() > 0u64 && std.bytes.eq(eb, rb[0u64..pipe]) {
+                let pfx: [u8] = rb[(pipe + 1u64)..rb.len()]
+                if pfx.len() == 0u64 || (lb.len() >= pfx.len() && std.bytes.eq(lb[0u64..pfx.len()], pfx)) {
+                    return true
+                }
             }
             i += 1u64
         }

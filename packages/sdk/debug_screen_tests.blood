@@ -202,10 +202,10 @@ test "debug_screen_codecs_keys_and_sim_host" {
 
 test "issue_1419_debug_hide_lines_sim_and_validation" {
     assert OP_UI_DEBUG_HIDE_LINES == 0x059Bu32
-    assert DEBUG_HIDE_LINES_MAX_PER_SLOT == 32u32
+    assert DEBUG_HIDE_LINES_MAX_PER_SLOT == 128u32
     assert DEBUG_HIDE_LINE_MAX_BYTES == 128u64
     assert DEBUG_HIDE_LINES_MAX_TOTAL_BYTES == 4096u64
-    assert DEBUG_HIDE_LINES_MAX_GLOBAL == 256u32
+    assert DEBUG_HIDE_LINES_MAX_GLOBAL == 1024u32
 
     assert debug_hide_lines_valid("")
     assert debug_hide_lines_valid("\n\r\n")
@@ -229,7 +229,7 @@ test "issue_1419_debug_hide_lines_sim_and_validation" {
 
     let v32: Vec<u8> = Vec.new<u8>()
     let i: u32 = 0u32
-    while i < 32u32 {
+    while i < 128u32 {
         v32.push('p')
         v32.push(0x0Au8)
         i += 1u32
@@ -256,5 +256,34 @@ test "issue_1419_debug_hide_lines_sim_and_validation" {
     })
     provide { SimHost(s) } {
         assert !Ui.debug_hide_lines("Debug charts:")
+    }
+}
+
+test "issue_1680_debug_hide_lines_entry_scoped" {
+    assert debug_hide_lines_valid("minecraft:looking_at_fluid_state|")
+    assert debug_hide_lines_valid("minecraft:looking_at_fluid_state|Type")
+    assert debug_hide_lines_valid("minecraft:sub/entry_1.0-a|a|b")
+    assert !debug_hide_lines_valid("|Type")
+    assert !debug_hide_lines_valid("looking_at_fluid_state|")
+    assert !debug_hide_lines_valid(":path|")
+    assert !debug_hide_lines_valid("minecraft:|")
+    assert !debug_hide_lines_valid("Minecraft:foo|")
+    assert !debug_hide_lines_valid("minecraft:a:b|")
+    assert !debug_hide_lines_valid("minecraft:bad space|Type")
+    assert !debug_hide_lines_valid("mine/craft:foo|")
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    provide { SimHost(s) } {
+        assert Ui.debug_hide_lines("minecraft:looking_at_fluid_state|Type\nminecraft:looking_at_fluid_tags|\nDebug charts:")
+        assert sim_debug_entry_line_is_hidden(s, "minecraft:looking_at_fluid_state", "Type: minecraft:empty")
+        assert !sim_debug_entry_line_is_hidden(s, "minecraft:looking_at_fluid_state", "Coordinates: 0 64 0")
+        assert !sim_debug_entry_line_is_hidden(s, "minecraft:looking_at_block_state", "Type: minecraft:stone")
+        assert sim_debug_entry_line_is_hidden(s, "minecraft:looking_at_fluid_tags", "#minecraft:water")
+        assert !sim_debug_line_is_hidden(s, "Type: minecraft:empty")
+        assert sim_debug_line_is_hidden(s, "Debug charts: [F3+1]")
+        // Invalid scoped rule leaves prior rules intact.
+        assert !Ui.debug_hide_lines("bad_id|Type")
+        assert sim_debug_entry_line_is_hidden(s, "minecraft:looking_at_fluid_state", "Type: minecraft:empty")
     }
 }

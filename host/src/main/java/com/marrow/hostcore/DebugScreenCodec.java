@@ -112,13 +112,13 @@ public final class DebugScreenCodec {
     public static final int HEART_BLINK_SYNC_BYTES = 5;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
-    public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
+    public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 128;
     /** Maximum UTF-8 byte length of one prefix line in {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINE_MAX_BYTES = 128;
     /** Maximum total UTF-8 byte length of a {@code Ui.debug_hide_lines} payload. */
     public static final int DEBUG_HIDE_LINES_MAX_TOTAL_BYTES = 4096;
     /** Maximum total active hidden-line prefixes across all mod slots concurrently. */
-    public static final int DEBUG_HIDE_LINES_MAX_GLOBAL = 256;
+    public static final int DEBUG_HIDE_LINES_MAX_GLOBAL = 1024;
     /** Fixed request header byte length for {@link #SYNC_OP_DEBUG_HIDE_LINES} ({@code owner_slot:u32, len:u32}). */
     public static final int DEBUG_HIDE_LINES_SYNC_HDR_BYTES = 8;
     /** Maximum total request byte length for {@link #SYNC_OP_DEBUG_HIDE_LINES}. */
@@ -306,6 +306,7 @@ public final class DebugScreenCodec {
                     if (lineLen > DEBUG_HIDE_LINE_MAX_BYTES) {
                         return null;
                     }
+                    int pipe = -1;
                     for (int j = start; j < end; j++) {
                         int b = buf[j] & 0xFF;
                         if (b < 0x20 || b == 0x7F) {
@@ -317,6 +318,12 @@ public final class DebugScreenCodec {
                                 return null;
                             }
                         }
+                        if (b == '|' && pipe < 0) {
+                            pipe = j;
+                        }
+                    }
+                    if (pipe >= 0 && !isValidEntryId(buf, start, pipe - start)) {
+                        return null;
                     }
                     nonEmpty++;
                     if (nonEmpty > DEBUG_HIDE_LINES_MAX_PER_SLOT) {
@@ -331,6 +338,37 @@ public final class DebugScreenCodec {
             }
         }
         return out.isEmpty() ? EMPTY_PREFIXES : out.toArray(EMPTY_PREFIXES);
+    }
+
+    /**
+     * Returns {@code true} when {@code buf[off..off+len)} is a strict lowercase Minecraft
+     * {@code ns:path} identifier ({@code ns} in {@code [a-z0-9._-]+}, {@code path} in
+     * {@code [a-z0-9._/-]+}, exactly one {@code :}).
+     */
+    public static boolean isValidEntryId(byte[] buf, int off, int len) {
+        if (buf == null || off < 0 || len < 3 || off > buf.length - len) {
+            return false;
+        }
+        int colon = -1;
+        int end = off + len;
+        for (int i = off; i < end; i++) {
+            int b = buf[i] & 0xFF;
+            if (b == ':') {
+                if (colon >= 0) {
+                    return false;
+                }
+                colon = i;
+            } else {
+                boolean isNs = (b >= 'a' && b <= 'z')
+                    || (b >= '0' && b <= '9')
+                    || b == '_' || b == '-' || b == '.';
+                boolean ok = colon >= 0 ? (isNs || b == '/') : isNs;
+                if (!ok) {
+                    return false;
+                }
+            }
+        }
+        return colon > off && colon + 1 < end;
     }
 
     // ---- DebugOverlayState (32 B) & control bits ----

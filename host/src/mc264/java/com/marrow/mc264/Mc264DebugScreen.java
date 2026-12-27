@@ -18,6 +18,7 @@ import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Collection;
 import java.util.Collections;
 import com.mojang.datafixers.util.Pair;
@@ -124,8 +125,18 @@ public final class Mc264DebugScreen {
     // Single volatile boolean keeps the DebugColumn.add fast path zero-allocation when unused.
     private static final Object HIDE_LOCK = new Object();
     private static final HashMap<Integer, String[]> HIDDEN_BY_SLOT = new HashMap<>();
-    private static volatile String[] activeHiddenPrefixes = EMPTY_STRINGS;
+    private record HiddenSnapshot(
+        String[] globalPrefixes,
+        Set<String> hiddenWholeEntries,
+        Map<String, String[]> scopedByEntry,
+        int totalCount
+    ) {
+        static final HiddenSnapshot EMPTY = new HiddenSnapshot(EMPTY_STRINGS, Set.of(), Map.of(), 0);
+    }
+
+    private static volatile HiddenSnapshot activeHiddenSnapshot = HiddenSnapshot.EMPTY;
     private static volatile boolean hasHiddenPrefixes;
+    private static volatile boolean hasScopedHiddenPrefixes;
 
     // Non-blocking integrated-server chunk cache (render thread only, mirrors DebugScreenOverlay).
     private static ResourceKey<Level> cachedServerDim;
@@ -629,8 +640,9 @@ public final class Mc264DebugScreen {
                 return;
             }
             HIDDEN_BY_SLOT.clear();
-            activeHiddenPrefixes = EMPTY_STRINGS;
+            activeHiddenSnapshot = HiddenSnapshot.EMPTY;
             hasHiddenPrefixes = false;
+            hasScopedHiddenPrefixes = false;
         }
     }
 
@@ -639,7 +651,7 @@ public final class Mc264DebugScreen {
     }
 
     static int activeHiddenPrefixCount() {
-        return activeHiddenPrefixes.length;
+        return activeHiddenSnapshot.totalCount();
     }
 
     static void registerModGroupForTest(DebugGroup group) {
@@ -656,8 +668,9 @@ public final class Mc264DebugScreen {
 
     private static void rebuildHiddenSnapshotLocked() {
         if (HIDDEN_BY_SLOT.isEmpty()) {
-            activeHiddenPrefixes = EMPTY_STRINGS;
+            activeHiddenSnapshot = HiddenSnapshot.EMPTY;
             hasHiddenPrefixes = false;
+            hasScopedHiddenPrefixes = false;
             return;
         }
         LinkedHashSet<String> flat = new LinkedHashSet<>();
@@ -666,9 +679,37 @@ public final class Mc264DebugScreen {
                 flat.add(p);
             }
         }
-        String[] snap = flat.toArray(EMPTY_STRINGS);
-        activeHiddenPrefixes = snap;
-        hasHiddenPrefixes = snap.length > 0;
+        if (flat.isEmpty()) {
+            activeHiddenSnapshot = HiddenSnapshot.EMPTY;
+            hasHiddenPrefixes = false;
+            hasScopedHiddenPrefixes = false;
+            return;
+        }
+        ArrayList<String> global = new ArrayList<>();
+        HashSet<String> whole = new HashSet<>();
+        HashMap<String, ArrayList<String>> scopedLists = new HashMap<>();
+        for (String rule : flat) {
+            int pipe = rule.indexOf('|');
+            if (pipe < 0) {
+                global.add(rule);
+            } else {
+                String entryId = rule.substring(0, pipe);
+                String pfx = rule.substring(pipe + 1);
+                if (pfx.isEmpty()) {
+                    whole.add(entryId);
+                } else {
+                    scopedLists.computeIfAbsent(entryId, k -> new ArrayList<>()).add(pfx);
+                }
+            }
+        }
+        Map<String, String[]> scoped = scopedLists.isEmpty() ? Map.of() : new HashMap<>(scopedLists.size() * 2);
+        for (Map.Entry<String, ArrayList<String>> e : scopedLists.entrySet()) {
+            scoped.put(e.getKey(), e.getValue().toArray(EMPTY_STRINGS));
+        }
+        Set<String> wholeView = whole.isEmpty() ? Set.of() : whole;
+        activeHiddenSnapshot = new HiddenSnapshot(global.toArray(EMPTY_STRINGS), wholeView, scoped, flat.size());
+        hasScopedHiddenPrefixes = !wholeView.isEmpty() || !scoped.isEmpty();
+        hasHiddenPrefixes = true;
     }
 
     private static boolean isModDebugGroup(DebugGroup group) {
@@ -731,7 +772,7 @@ public final class Mc264DebugScreen {
         if (!hasHiddenPrefixes || contents == null || isModDebugGroup(contents.group())) {
             return false;
         }
-        String[] prefixes = activeHiddenPrefixes;
+        String[] prefixes = activeHiddenSnapshot.globalPrefixes();
         if (prefixes.length == 0) {
             return false;
         }
@@ -764,6 +805,145 @@ public final class Mc264DebugScreen {
             }
         }
         return removedAny && lines.isEmpty() && facts.isEmpty() && contents.customRenderers().isEmpty();
+    }
+
+    /**
+     * {@code redirectInvoke} on {@code DebugScreenEntry.display} inside
+     * {@code DebugScreenOverlay.extractRenderState}. Applies entry-scoped
+     * {@code <entry_id>|<prefix>} rules from {@code Ui.debug_hide_lines} to vanilla entries only;
+     * never hides Marrow or mod-registered entries or groups.
+     */
+    public static void onDebugEntryDisplay(
+        DebugScreenEntry entry,
+        DebugScreenDisplayer displayer,
+        Level level,
+        LevelChunk clientChunk,
+        LevelChunk serverChunk,
+        ResourceKey<?> key
+    ) {
+        if (entry == null) {
+            return;
+        }
+        if (!hasScopedHiddenPrefixes
+            || entry instanceof MarrowDebugScreenEntry
+            || displayer == null
+            || key == null
+            || key.identifier() == null) {
+            entry.display(displayer, level, clientChunk, serverChunk);
+            return;
+        }
+        dispatchScopedEntryDisplay(entry, displayer, level, clientChunk, serverChunk, key.identifier().toString());
+    }
+
+    static void dispatchScopedEntryDisplay(
+        DebugScreenEntry entry,
+        DebugScreenDisplayer displayer,
+        Level level,
+        LevelChunk clientChunk,
+        LevelChunk serverChunk,
+        String entryId
+    ) {
+        if (entry == null) {
+            return;
+        }
+        if (!hasScopedHiddenPrefixes
+            || entry instanceof MarrowDebugScreenEntry
+            || displayer == null
+            || entryId == null
+            || entryId.isEmpty()) {
+            entry.display(displayer, level, clientChunk, serverChunk);
+            return;
+        }
+        HiddenSnapshot snap = activeHiddenSnapshot;
+        if (snap.hiddenWholeEntries().contains(entryId)) {
+            return;
+        }
+        String[] scoped = snap.scopedByEntry().get(entryId);
+        if (scoped == null || scoped.length == 0) {
+            entry.display(displayer, level, clientChunk, serverChunk);
+            return;
+        }
+        entry.display(new FilteringDisplayer(displayer, scoped), level, clientChunk, serverChunk);
+    }
+
+    private static final class FilteringDisplayer implements DebugScreenDisplayer {
+        private final DebugScreenDisplayer delegate;
+        private final String[] prefixes;
+
+        FilteringDisplayer(DebugScreenDisplayer delegate, String[] prefixes) {
+            this.delegate = delegate;
+            this.prefixes = prefixes;
+        }
+
+        @Override
+        public void addPriorityLine(String line) {
+            if (!matchesHiddenLine(line, prefixes)) {
+                delegate.addPriorityLine(line);
+            }
+        }
+
+        @Override
+        public void addToGroup(DebugGroup group, Collection<String> lines) {
+            if (isModDebugGroup(group) || lines == null || lines.isEmpty()) {
+                delegate.addToGroup(group, lines);
+                return;
+            }
+            ArrayList<String> kept = null;
+            for (String line : lines) {
+                if (!matchesHiddenLine(line, prefixes)) {
+                    if (kept == null) {
+                        kept = new ArrayList<>(lines.size());
+                    }
+                    kept.add(line);
+                }
+            }
+            if (kept != null && !kept.isEmpty()) {
+                delegate.addToGroup(group, kept);
+            }
+        }
+
+        @Override
+        public void addToGroup(DebugGroup group, String line) {
+            if (isModDebugGroup(group) || !matchesHiddenLine(line, prefixes)) {
+                delegate.addToGroup(group, line);
+            }
+        }
+
+        @Override
+        public void addFactToGroup(DebugGroup group, String label, Consumer<DebugFact> consumer) {
+            if (isModDebugGroup(group)) {
+                delegate.addFactToGroup(group, label, consumer);
+                return;
+            }
+            String plainLabel = stripPlain(label);
+            boolean needValue = false;
+            for (String p : prefixes) {
+                if (plainLabel.startsWith(p)) {
+                    return;
+                }
+                if (p.length() > plainLabel.length() && p.startsWith(plainLabel)) {
+                    needValue = true;
+                }
+            }
+            if (!needValue) {
+                delegate.addFactToGroup(group, label, consumer);
+                return;
+            }
+            DebugFact probe = new DebugFact();
+            if (consumer != null) {
+                consumer.accept(probe);
+            }
+            Component val = probe.result();
+            if (matchesHiddenFact(label, val, prefixes)) {
+                return;
+            }
+            delegate.addFactToGroup(group, label, f -> f.text(val));
+        }
+
+        @Override
+        public void addToGroup(DebugGroup group, DebugCustomRenderer renderer) {
+            delegate.addToGroup(group, renderer);
+        }
     }
 
     private static int handleClearSlot(byte[] in, int inLen, byte[] out, int outCap) {

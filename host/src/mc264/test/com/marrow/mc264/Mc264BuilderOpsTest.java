@@ -222,16 +222,51 @@ public final class Mc264BuilderOpsTest {
                 null, com.marrow.hostcore.ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, clr3, 4, out, 1),
                 "i1419: 603 clears slot");
             check(!Mc264DebugScreen.hasHiddenPrefixes(), "i1419: empty after 603");
+            // --- #1680: entry-scoped <entry_id>|<prefix> and whole-entry <entry_id>| ---
+            check(Mc264DebugScreen.setHiddenLinesForSlot(1, new String[] {
+                "minecraft:looking_at_fluid_state|Type",
+                "minecraft:looking_at_fluid_tags|"
+            }), "i1680: set scoped rules");
+            java.util.List<String> seen = new java.util.ArrayList<>();
+            net.minecraft.client.gui.components.debug.DebugScreenDisplayer rec =
+                new net.minecraft.client.gui.components.debug.DebugScreenDisplayer() {
+                    @Override public void addPriorityLine(String line) { seen.add("P:" + line); }
+                    @Override public void addToGroup(net.minecraft.client.gui.components.debug.DebugGroup g, java.util.Collection<String> ls) {
+                        for (String l : ls) seen.add("L:" + l);
+                    }
+                    @Override public void addToGroup(net.minecraft.client.gui.components.debug.DebugGroup g, String l) { seen.add("L:" + l); }
+                    @Override public void addFactToGroup(net.minecraft.client.gui.components.debug.DebugGroup g, String label, java.util.function.Consumer<net.minecraft.client.gui.components.debug.DebugFact> c) {
+                        seen.add("F:" + label);
+                    }
+                    @Override public void addToGroup(net.minecraft.client.gui.components.debug.DebugGroup g, net.minecraft.client.gui.components.debug.DebugCustomRenderer r) { seen.add("R"); }
+                };
+            net.minecraft.client.gui.components.debug.DebugScreenEntry fakeEntry = (d, lv, cc, sc) -> {
+                d.addFactToGroup(vanGroup, "Type", f -> f.value("minecraft:empty"));
+                d.addFactToGroup(vanGroup, "Coordinates", f -> f.value("0 64 0"));
+                d.addToGroup(vanGroup, "Type line");
+                d.addToGroup(vanGroup, "Keep line");
+            };
+            Mc264DebugScreen.dispatchScopedEntryDisplay(fakeEntry, rec, null, null, null, "minecraft:looking_at_fluid_state");
+            checkEq(2, seen.size(), "i1680: scoped entry kept 2 of 4");
+            check(seen.contains("F:Coordinates") && seen.contains("L:Keep line"), "i1680: scoped kept Coordinates & Keep line");
+            seen.clear();
+            Mc264DebugScreen.dispatchScopedEntryDisplay(fakeEntry, rec, null, null, null, "minecraft:looking_at_block_state");
+            checkEq(4, seen.size(), "i1680: unrelated entry untouched");
+            seen.clear();
+            Mc264DebugScreen.dispatchScopedEntryDisplay(fakeEntry, rec, null, null, null, "minecraft:looking_at_fluid_tags");
+            checkEq(0, seen.size(), "i1680: whole-entry rule skips display");
+            Mc264DebugScreen.clearAllHiddenLines();
+
             for (int s = 0; s < 8; s++) {
-                String[] arr = new String[32];
-                for (int i = 0; i < 32; i++) arr[i] = "s" + s + "_" + i;
-                check(Mc264DebugScreen.setHiddenLinesForSlot(s, arr), "i1419: slot " + s + " fills cap");
+                String[] arr = new String[128];
+                for (int i = 0; i < 128; i++) arr[i] = "s" + s + "_" + i;
+                check(Mc264DebugScreen.setHiddenLinesForSlot(s, arr), "i1680: slot " + s + " fills cap");
             }
-            checkEq(256, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: 256 active");
-            check(!Mc264DebugScreen.setHiddenLinesForSlot(8, new String[] { "overflow" }), "i1419: 257 rejected");
-            checkEq(256, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: 256 preserved");
-            check(Mc264DebugScreen.setHiddenLinesForSlot(0, new String[] { "only" }), "i1419: shrink at cap ok");
-            checkEq(225, Mc264DebugScreen.activeHiddenPrefixCount(), "i1419: 225 after shrink");
+            checkEq(1024, Mc264DebugScreen.activeHiddenPrefixCount(), "i1680: 1024 active");
+            check(!Mc264DebugScreen.setHiddenLinesForSlot(8, new String[] { "overflow" }), "i1680: 1025 rejected");
+            checkEq(1024, Mc264DebugScreen.activeHiddenPrefixCount(), "i1680: 1024 preserved");
+            check(Mc264DebugScreen.setHiddenLinesForSlot(0, new String[] { "only" }), "i1680: shrink at cap ok");
+            checkEq(897, Mc264DebugScreen.activeHiddenPrefixCount(), "i1680: 897 after shrink");
             Mc264DebugScreen.resetAll();
             check(!Mc264DebugScreen.hasHiddenPrefixes(), "i1419: resetAll clears");
         } finally {
