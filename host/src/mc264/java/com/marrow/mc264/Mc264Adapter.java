@@ -1436,6 +1436,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         attributes.reset();
         Mc264BlockExtras.reset();
         Mc264VanillaBlockLight.reset();
+        Mc264BeaconEffects.reset();
         pendingItemActivation.set(null);
         runtime.setServerCommandListener(null);
         Mc264BlockOps.setClientLookup(null);
@@ -8140,6 +8141,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         nextEffectDefId = Math.max(nextEffectDefId, effects.length);
         registered += registerLoadedEffects(effects);
         registered += Mc264Potions.registerPotions(runtime.potionDefs(), runtime.diagnostics());
+        Mc264BeaconEffects.apply(runtime.beaconEffectDefs(), runtime.diagnostics());
         McntDefs.ParticleDef[] particles = runtime.particleDefs();
         nextParticleDefId = Math.max(nextParticleDefId, particles.length);
         registered += registerLoadedParticles(particles);
@@ -10911,11 +10913,17 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.runtime.clearWorldFramePose();
         if (ad.packSyncClient != null) {
             ad.packSyncClient.onClientDisconnect(mc);
-        } else if (Mc264VanillaBlockLight.isSuppressedForRemoteVanilla()
-            || Mc264VanillaBlockLight.isRemoteConfigActive()) {
-            Mc264VanillaBlockLight.applyForLocalConfig(
-                ad.runtime.vanillaBlockLightDefs(), ad.vanillaLightConfigDir(), ad.runtime.diagnostics());
-            ad.invalidateBlockExtraPublish();
+        } else {
+            if (Mc264VanillaBlockLight.isSuppressedForRemoteVanilla()
+                || Mc264VanillaBlockLight.isRemoteConfigActive()) {
+                Mc264VanillaBlockLight.applyForLocalConfig(
+                    ad.runtime.vanillaBlockLightDefs(), ad.vanillaLightConfigDir(), ad.runtime.diagnostics());
+                ad.invalidateBlockExtraPublish();
+            }
+            if (Mc264BeaconEffects.isSuppressedForRemoteVanilla()) {
+                Mc264BeaconEffects.clearRemoteVanillaSuppression(
+                    ad.runtime.beaconEffectDefs(), ad.runtime.diagnostics());
+            }
         }
         if (ad.runtime.isInitialized()) {
             boolean keepRemote = ad.packSyncClient != null && ad.packSyncClient.isRemotePackActive();
@@ -11034,6 +11042,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.clientHadSession = false;
         Mc264CreativeVariants.reset();
         Mc264VanillaBlockLight.reset();
+        Mc264BeaconEffects.reset();
         Mc264WorldOps.resetRemoteItemDefaults();
         ad.resetVcatPublishState();
         ad.stopActiveSoundVoices();
@@ -12158,6 +12167,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Path vblCfgDir = srv.getServerDirectory() != null ? srv.getServerDirectory() : ad.runtime.gameDir();
                 Mc264VanillaBlockLight.applyForLocalConfig(vblDefs, vblCfgDir, ad.runtime.diagnostics());
                 ad.invalidateBlockExtraPublish();
+            }
+            if (Mc264BeaconEffects.isSuppressedForRemoteVanilla()) {
+                Mc264BeaconEffects.clearRemoteVanillaSuppression(
+                    ad.runtime.beaconEffectDefs(), ad.runtime.diagnostics());
             }
         }
         ad.runtime.onBeforeWorldLoad();
@@ -13494,6 +13507,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 if (Mc264VanillaBlockLight.suppressForRemoteVanilla()) {
                     ad.invalidateBlockExtraPublish();
                 }
+                Mc264BeaconEffects.suppressForRemoteVanilla();
             }
             if (!mc.isLocalServer() && !mc.hasSingleplayerServer() && ad.server == null
                 && ad.runtime.isInitialized()) {
@@ -15410,6 +15424,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (ad.runtime.isDedicatedServer()) {
                 ad.resetVcatPublishState();
                 Mc264VanillaBlockLight.reset();
+                Mc264BeaconEffects.reset();
             }
             ad.lastServerResourceManager = null;
             ad.runtime.clearVanillaTagsMtag();

@@ -145,7 +145,7 @@ priv fn push_dep_spec_namespaces(
     }
 }
 
-/// Collects non-reserved resource namespaces allowed for cross-mod `MPOI.blocks_csv` references
+/// Collects non-reserved resource namespaces allowed for cross-mod `MPOI.blocks_csv` and `MBEF.effect` references
 /// from `man.deps` and `man.optional_deps` (each `dep.id`, its `-` -> `_` form when hyphenated,
 /// and any `namespaces` declared by a matching manifest in `peer_mods` during `marrow fuse`).
 priv fn mod_declared_dep_namespaces(
@@ -451,6 +451,112 @@ priv fn fuse_check_mpoi_blocks(
                 }
             }
             pi += 1u32
+        }
+        mi += 1u64
+    }
+    .Ok(move warnings)
+}
+
+priv fn fuse_any_mcnt_has_effect(mcnts: [Vec<u8>], views: [content.ContentPackView], h: u64) -> bool {
+    let i: u64 = 0u64
+    while i < mcnts.len() && i < views.len() {
+        if content.mcnt_has_effect_hash(mcnts[i].view_of(), views[i], h) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Verifies every `MBEF` beacon effect across `mcnts` is either a known vanilla Minecraft `26.4.1`
+/// `MobEffect` (not already in vanilla `BEACON_EFFECTS`) or present in the merged `TBL_EFFECT`.
+/// Returns an error when a cross-mod effect is missing for a required or present dependency (or
+/// an owning mod), and appends a warning when it belongs solely to an absent `optional_deps` entry
+/// (matching `Mc264BeaconEffects`, which warns once and skips unresolved IDs at runtime).
+priv fn fuse_check_mbef_effects(
+    mcnts: [Vec<u8>],
+    mods: [manifest.ModManifest],
+    order: [u32],
+) -> Result<Vec<str>, str> {
+    let warnings: Vec<str> = Vec.new<str>()
+    if mcnts.len() == 0u64 {
+        return .Ok(move warnings)
+    }
+    let views: Vec<content.ContentPackView> = Vec.with_capacity<content.ContentPackView>(mcnts.len())
+    let mi: u64 = 0u64
+    while mi < mcnts.len() {
+        let .Ok { value: v } = content.ContentPackView.open(mcnts[mi].view_of()) else {
+            return .Ok(move warnings)
+        }
+        views.push(v)
+        mi += 1u64
+    }
+    mi = 0u64
+    while mi < mcnts.len() {
+        let raw: [u8] = mcnts[mi].view_of()
+        let v: content.ContentPackView = views[mi]
+        let bc: u32 = v.beacon_effects_count()
+        let bi: u32 = 0u32
+        while bi < bc {
+            if v.beacon_effect_at(raw, bi) is .Some(d) {
+                let eb: [u8] = v.read_str(raw, d.effect_off, d.effect_len)
+                let eff_s: str = std.text.from_utf8_lossy(eb)
+                if d.level < content.BEACON_EFFECT_MIN_LEVEL || d.level > content.BEACON_EFFECT_MAX_LEVEL {
+                    return .Err("beacon effect '${eff_s}' has level ${d.level} outside 1..=4")
+                }
+                if content.is_vanilla_beacon_effect_id(eb) {
+                    return .Err("beacon effect '${eff_s}' is already in vanilla BEACON_EFFECTS")
+                }
+                let eff_ns: str = id_namespace_of(eb)
+                if eff_ns == "minecraft" {
+                    if !content.is_vanilla_mob_effect_id(eb) {
+                        return .Err("beacon effect '${eff_s}' is not a known vanilla Minecraft 26.4.1 MobEffect")
+                    }
+                } else if content.is_reserved_poi_dep_namespace(eff_ns) {
+                    return .Err("beacon effect '${eff_s}' uses reserved namespace '${eff_ns}'")
+                } else if !fuse_any_mcnt_has_effect(mcnts, views.view_of(), d.effect_hash) {
+                    let absent_opt_dep: Option<str> = .None
+                    if !fuse_any_present_mod_owns_ns(mods, order, eff_ns) {
+                        let is_req: bool = false
+                        let oi: u64 = 0u64
+                        while oi < order.len() {
+                            let idx: u64 = order[oi].to_u64()
+                            if idx < mods.len() {
+                                let ri: u64 = 0u64
+                                while ri < mods[idx].deps.len() {
+                                    if dep_id_matches_ns(mods[idx].deps[ri].id, eff_ns) {
+                                        is_req = true
+                                        break
+                                    }
+                                    ri += 1u64
+                                }
+                                if !is_req && absent_opt_dep is .None {
+                                    let di: u64 = 0u64
+                                    while di < mods[idx].optional_deps.len() {
+                                        let did: str = mods[idx].optional_deps[di].id
+                                        if dep_id_matches_ns(did, eff_ns) && !fuse_mod_id_present(mods, order, did) {
+                                            absent_opt_dep = .Some(did.clone())
+                                            break
+                                        }
+                                        di += 1u64
+                                    }
+                                }
+                            }
+                            if is_req {
+                                absent_opt_dep = .None
+                                break
+                            }
+                            oi += 1u64
+                        }
+                    }
+                    if absent_opt_dep is .Some(dep_id) {
+                        warnings.push("beacon effect '${eff_s}' references absent optional dependency '${dep_id}'; the host will skip it at runtime")
+                    } else {
+                        return .Err("beacon effect '${eff_s}' is not defined in any fused mod's content")
+                    }
+                }
+            }
+            bi += 1u32
         }
         mi += 1u64
     }

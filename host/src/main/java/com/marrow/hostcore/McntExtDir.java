@@ -197,6 +197,15 @@ public final class McntExtDir {
     public static final int BLOCK_CLONE_ITEMS_MAX_PER_BLOCK = 256;
     public static final int BLOCK_CLONE_ITEMS_MAX_PROP_BYTES = 64;
     public static final int BLOCK_CLONE_ITEMS_MAX_ID_BYTES = 256;
+
+    /** Little-endian {@code "MBEF"} magic word ({@code 0x4645424D}) for extra beacon-menu effects. */
+    public static final int MBEF_MAGIC = 0x4645_424D;
+    public static final int MBEF_VERSION = 1;
+    public static final int STRIDE_BEACON_EFFECT = 24;
+    public static final int BEACON_EFFECTS_MAX_COUNT = 64;
+    public static final int BEACON_EFFECTS_MAX_ID_BYTES = 256;
+    public static final int BEACON_EFFECT_MIN_LEVEL = 1;
+    public static final int BEACON_EFFECT_MAX_LEVEL = 4;
     public static final int STRIDE_BLOCK_TINT = 16;
     public static final int BLOCK_TINT_MAX_COUNT = 8192;
     public static final int BLOCK_TINT_NONE = 0;
@@ -622,6 +631,13 @@ public final class McntExtDir {
         }
     }
 
+    /** Decoded 24-byte {@code MBEF} extra beacon-menu effect entry ({@code level} in {@code 1..=4}). */
+    public record BeaconEffectDef(long effectHash, String effectId, int level) {
+        public BeaconEffectDef {
+            effectId = effectId == null ? "" : effectId;
+        }
+    }
+
     /** Parsed {@code MEXT} payload bundle (empty when {@link #MCNT_FLAG_EXT_DIR} is clear). */
     public record Parsed(
         Map<Integer, DirEntry> entries,
@@ -644,7 +660,8 @@ public final class McntExtDir {
         EntityExtDef[] entityExts,
         VanillaBlockLightDef[] vanillaBlockLights,
         BlockOpenSoundsDef[] blockOpenSounds,
-        BlockCloneItemDef[] blockCloneItems
+        BlockCloneItemDef[] blockCloneItems,
+        BeaconEffectDef[] beaconEffects
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -654,7 +671,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0]);
     }
 
     private record Range(long start, long end) {}
@@ -836,10 +853,14 @@ public final class McntExtDir {
         BlockCloneItemDef[] blockCloneItems = mbci != null
             ? parseBlockCloneItems(mcnt, mbci, (int) poolOff, (int) poolLen)
             : new BlockCloneItemDef[0];
+        DirEntry mbef = entries.get(Integer.valueOf(MBEF_MAGIC));
+        BeaconEffectDef[] beaconEffects = mbef != null
+            ? parseBeaconEffects(mcnt, mbef, (int) poolOff, (int) poolLen)
+            : new BeaconEffectDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems);
+            blockOpenSounds, blockCloneItems, beaconEffects);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -848,7 +869,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC;
     }
 
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
@@ -1665,6 +1686,69 @@ public final class McntExtDir {
                 }
             }
             out[i] = new BlockOpenSoundsDef(h, open, close);
+            prevHash = h;
+        }
+        return out;
+    }
+
+    /** Returns {@code true} when {@code s} is one of vanilla Minecraft {@code 26.4.1}'s 6 built-in beacon effects. */
+    public static boolean isVanillaBeaconEffectId(String s) {
+        if (s == null) {
+            return false;
+        }
+        return switch (s) {
+            case "minecraft:speed",
+                 "minecraft:haste",
+                 "minecraft:resistance",
+                 "minecraft:jump_boost",
+                 "minecraft:strength",
+                 "minecraft:regeneration" -> true;
+            default -> false;
+        };
+    }
+
+    /** Returns {@code true} when {@code s} is a valid {@code MBEF} strict lowercase {@code ns:path} effect ID (not already in vanilla {@code BEACON_EFFECTS}). */
+    public static boolean isValidBeaconEffectId(String s) {
+        return isValidBlockOpenSoundId(s) && !isVanillaBeaconEffectId(s);
+    }
+
+    private static BeaconEffectDef[] parseBeaconEffects(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MBEF_VERSION) {
+            throw new IllegalArgumentException("unsupported MBEF version: " + e.version());
+        }
+        int cnt = validateFixedHeader(
+            mcnt, e, MBEF_MAGIC, STRIDE_BEACON_EFFECT, MBEF_VERSION, BEACON_EFFECTS_MAX_COUNT, "MBEF");
+        BeaconEffectDef[] out = new BeaconEffectDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_BEACON_EFFECT;
+            long h = le64(mcnt, at);
+            if (h == 0L) {
+                throw new IllegalArgumentException("MBEF zero effect_hash at " + i);
+            }
+            if (i > 0 && Long.compareUnsigned(h, prevHash) <= 0) {
+                throw new IllegalArgumentException("MBEF effect_hash unsorted or duplicate at " + i);
+            }
+            int eOff = Xxh64.le32(mcnt, at + 8);
+            int eLen = Xxh64.le32(mcnt, at + 12);
+            int level = mcnt[at + 16] & 0xFF;
+            int flags = mcnt[at + 17] & 0xFF;
+            int rsv0 = (mcnt[at + 18] & 0xFF) | ((mcnt[at + 19] & 0xFF) << 8);
+            int rsv1 = Xxh64.le32(mcnt, at + 20);
+            if (eLen < 3 || eLen > BEACON_EFFECTS_MAX_ID_BYTES
+                || level < BEACON_EFFECT_MIN_LEVEL || level > BEACON_EFFECT_MAX_LEVEL
+                || flags != 0 || rsv0 != 0 || rsv1 != 0) {
+                throw new IllegalArgumentException("MBEF invalid record at " + i);
+            }
+            String id = readUtf8(mcnt, poolOff, poolLen, eOff, eLen);
+            if (!isValidBeaconEffectId(id)) {
+                throw new IllegalArgumentException("MBEF invalid or vanilla-duplicate effect identifier at " + i + ": " + id);
+            }
+            if (Xxh64.hash(id) != h) {
+                throw new IllegalArgumentException("MBEF effect_hash mismatch at " + i + " for " + id);
+            }
+            out[i] = new BeaconEffectDef(h, id, level);
             prevHash = h;
         }
         return out;

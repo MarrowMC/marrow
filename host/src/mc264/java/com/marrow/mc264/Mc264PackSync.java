@@ -1713,11 +1713,14 @@ public final class Mc264PackSync {
             if (!Mc264RegistrySwap.parseMcnt(raw).isEmpty()) {
                 return true;
             }
-            return McntDefs.parseEffects(raw, 0).length > 0
+            if (McntDefs.parseEffects(raw, 0).length > 0
                 || McntDefs.parseParticles(raw, 0).length > 0
                 || McntDefs.parseCustomStats(raw).length > 0
-                || McntDefs.parseKeybinds(raw, 0).length > 0
-                || McntExtDir.parse(raw).vanillaBlockLights().length > 0;
+                || McntDefs.parseKeybinds(raw, 0).length > 0) {
+                return true;
+            }
+            McntExtDir.Parsed ext = McntExtDir.parse(raw);
+            return ext.vanillaBlockLights().length > 0 || ext.beaconEffects().length > 0;
         } catch (RuntimeException e) {
             return true; // Fail closed if MCNT cannot be parsed cleanly.
         }

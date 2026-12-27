@@ -655,6 +655,21 @@ pub const BLOCK_CLONE_ITEMS_MAX_PROP_BYTES: u64 = 64u64
 /// Maximum UTF-8 byte length of an item `"ns:path"` identifier in an `MBCI` record (`256`).
 pub const BLOCK_CLONE_ITEMS_MAX_ID_BYTES: u64 = 256u64
 
+/// Little-endian 4-byte magic word (`"MBEF"`, `0x4645424D`) for the `MEXT` beacon-menu effects sub-table.
+pub const BEACON_EFFECTS_MAGIC: u32 = 0x4645_424Du32
+/// Binary format version of the `MBEF` sub-table (`1`).
+pub const BEACON_EFFECTS_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MBEF` record (`24` bytes).
+pub const STRIDE_BEACON_EFFECT: u32 = 24u32
+/// Maximum total `MBEF` records in one sub-table (`64`).
+pub const BEACON_EFFECTS_MAX_COUNT: u64 = 64u64
+/// Maximum UTF-8 byte length of an effect `"ns:path"` identifier in an `MBEF` record (`256`).
+pub const BEACON_EFFECTS_MAX_ID_BYTES: u64 = 256u64
+/// Minimum beacon pyramid level accepted by `ContentPackBuilder.add_beacon_effect` (`1`).
+pub const BEACON_EFFECT_MIN_LEVEL: u8 = 1u8
+/// Maximum beacon pyramid level accepted by `ContentPackBuilder.add_beacon_effect` (`4`).
+pub const BEACON_EFFECT_MAX_LEVEL: u8 = 4u8
+
 /// Total number of fixed-stride definition tables in an `MCNT` v1 blob.
 pub const TABLE_COUNT: u64 = 16u64
 

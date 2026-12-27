@@ -131,6 +131,8 @@ priv struct MextSpans {
     pub mbso: TableSpan
     pub has_mbci: bool
     pub mbci: TableSpan
+    pub has_mbef: bool
+    pub mbef: TableSpan
 }
 
 priv fn empty_mext_spans() -> MextSpans {
@@ -179,6 +181,8 @@ priv fn empty_mext_spans() -> MextSpans {
         mbso: empty_span()
         has_mbci: false
         mbci: empty_span()
+        has_mbef: false
+        mbef: empty_span()
     }
 }
 
@@ -472,6 +476,10 @@ priv fn append_mext_tables(
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
     match append_mbci_subtable(mut b, spans, pool_view, mut out) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => { if value is .Some(r) { recs.push(r) } },
+    }
+    match append_mbef_subtable(mut b, spans, pool_view, mut out) {
         .Err { error } => return .Err(error),
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
@@ -792,6 +800,12 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_mbci = true; spans.mbci = value },
                 }
+            } else if tag == BEACON_EFFECTS_MAGIC {
+                if e_ver.to_u32() != BEACON_EFFECTS_VERSION { return .Err(.BadVersion) }
+                match validate_fixed_subtable_header(raw, e_off, e_len, BEACON_EFFECTS_MAGIC, STRIDE_BEACON_EFFECT, BEACON_EFFECTS_VERSION, BEACON_EFFECTS_MAX_COUNT) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { spans.has_mbef = true; spans.mbef = value },
+                }
             } else if (e_flags & MEXT_ENTRY_FLAG_REQUIRED) != 0u16 {
                 return .Err(.BadVersion)
             }
@@ -876,7 +890,8 @@ priv fn validate_mext_body(raw: [u8], layout: DirLayout, spans: MextSpans) -> Re
     if validate_mext_potion_entity_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_vanilla_light_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_block_open_sounds_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
-    validate_mext_block_clone_items_body(raw, po, pl, spans)
+    if validate_mext_block_clone_items_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
+    validate_mext_beacon_effects_body(raw, po, pl, spans)
 }
 
 /// Returns the number of custom `GameEvent` definitions in this view's `MEXT`/`MGEV` table.

@@ -107,6 +107,7 @@ public final class Mc264PillarHPr3Test {
         testBlockBasesLightBytecode();
         testSpriteRequireCompileOnly();
         testItemMarksCompileOnly();
+        testBeaconEffectsCompileOnly();
 
         ClassLoader cl = Mc264PillarHPr3Test.class.getClassLoader();
         boolean hasRuntime = true;
@@ -118,6 +119,7 @@ public final class Mc264PillarHPr3Test {
             Bootstrap.bootStrap();
             EntityInsideRuntime.bindVanillaComponents();
             testItemMarksBootstrap();
+            testBeaconEffectsBootstrap();
             testFourWayRotateMirror();
             testBlockExtrasDescKeyAndClientLanguage();
             testBlockExtrasOffsetTypeDynamicShape();
@@ -523,6 +525,181 @@ public final class Mc264PillarHPr3Test {
             Mc264ItemMarks.onItemDecorationsTail(null, null, 0, 0);
         } finally {
             Mc264ItemMarks.resetAll();
+        }
+    }
+
+
+    private static void testBeaconEffectsCompileOnly() {
+        // Primary row: 1..3 exact vanilla (center 76, stride 24, clear of pyramid 18..36 and divider 115).
+        check(Mc264BeaconEffectsClient.computePrimaryRowX(1, 0) == 65, "i1428: primary 1 vanilla x=65");
+        check(Mc264BeaconEffectsClient.computePrimaryRowX(2, 0) == 53
+            && Mc264BeaconEffectsClient.computePrimaryRowX(2, 1) == 77, "i1428: primary 2 vanilla");
+        check(Mc264BeaconEffectsClient.computePrimaryRowX(3, 0) == 41
+            && Mc264BeaconEffectsClient.computePrimaryRowX(3, 1) == 65
+            && Mc264BeaconEffectsClient.computePrimaryRowX(3, 2) == 89, "i1428: primary 3 clear 41..110");
+        // Primary 4: stride 23 inside 10..114 (22..112), zero overlap.
+        for (int i = 0; i < 4; i++) {
+            int x = Mc264BeaconEffectsClient.computePrimaryRowX(4, i);
+            check(x >= 10 && x + 22 - 1 <= 114, "i1428: primary 4[" + i + "] inside well: " + x);
+            if (i > 0) {
+                check(x - Mc264BeaconEffectsClient.computePrimaryRowX(4, i - 1) == 23, "i1428: primary 4 1px gap");
+            }
+        }
+        // Primary 5..10: compacted inside 11..113 (never clips off panel or crosses divider).
+        for (int cnt = 5; cnt <= 10; cnt++) {
+            for (int i = 0; i < cnt; i++) {
+                int x = Mc264BeaconEffectsClient.computePrimaryRowX(cnt, i);
+                check(x >= 11 && x + 22 - 1 <= 113, "i1428: primary " + cnt + "[" + i + "] in 11..113: " + x);
+            }
+        }
+        // Secondary 1..4: exact vanilla single row at y=47 inside 117..219.
+        for (int cnt = 1; cnt <= 4; cnt++) {
+            for (int i = 0; i < cnt; i++) {
+                int p = Mc264BeaconEffectsClient.computeSecondaryPos(cnt, i);
+                int x = p >> 16, y = (short) (p & 0xFFFF);
+                check(y == 47 && x >= 117 && x + 22 - 1 <= 219, "i1428: sec " + cnt + "[" + i + "] = " + x + "," + y);
+            }
+        }
+        // Secondary 5..8: 2-row wrap (y=47, y=72), up to 4/row, zero overlap, inside 117..219 x 42..97.
+        for (int cnt = 5; cnt <= 8; cnt++) {
+            for (int i = 0; i < cnt; i++) {
+                int p = Mc264BeaconEffectsClient.computeSecondaryPos(cnt, i);
+                int x = p >> 16, y = (short) (p & 0xFFFF);
+                int wantY = i < 4 ? 47 : 72;
+                check(y == wantY && x >= 117 && x + 22 - 1 <= 219 && y + 22 - 1 <= 97,
+                    "i1428: sec " + cnt + "[" + i + "] = " + x + "," + y);
+            }
+        }
+        // Secondary 9..12: 2-row compacted inside 118..218.
+        for (int cnt = 9; cnt <= 12; cnt++) {
+            for (int i = 0; i < cnt; i++) {
+                int p = Mc264BeaconEffectsClient.computeSecondaryPos(cnt, i);
+                int x = p >> 16, y = (short) (p & 0xFFFF);
+                check((y == 47 || y == 72) && x >= 118 && x + 22 - 1 <= 218,
+                    "i1428: sec " + cnt + "[" + i + "] in 118..218: " + x + "," + y);
+            }
+        }
+        // Inactive fast-path does not throw.
+        Mc264BeaconEffects.reset();
+        check(!Mc264BeaconEffects.isActive(), "i1428: starts inactive");
+        check(Mc264BeaconEffects.filterRequiredLevels(Integer.MAX_VALUE, null) == Integer.MAX_VALUE, "i1428: inactive level");
+        Mc264BeaconEffectsClient.layoutButtons(List.of(), 0, 0);
+    }
+
+    private static void testBeaconEffectsBootstrap() {
+        var bbe = net.minecraft.world.level.block.entity.BeaconBlockEntity.BEACON_EFFECTS;
+        check(bbe.size() == 4, "i1428: vanilla BEACON_EFFECTS has 4 tiers");
+        check(net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.size() >= 41,
+            "i1428: 26.4.1 MOB_EFFECT has >= 41 entries");
+        java.util.HashSet<net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect>> vanillaSet = new java.util.HashSet<>();
+        for (var tier : bbe) {
+            for (var h : tier) {
+                vanillaSet.add(h);
+                var key = h.unwrapKey().orElseThrow().identifier().toString();
+                check(com.marrow.hostcore.McntExtDir.isVanillaBeaconEffectId(key),
+                    "i1428: vanilla beacon effect recognized: " + key);
+            }
+        }
+        check(vanillaSet.size() == 6, "i1428: exactly 6 vanilla beacon effects");
+
+        var diag = new com.marrow.hostcore.HostDiagRing(32, 0L);
+        var nv = net.minecraft.world.effect.MobEffects.NIGHT_VISION;
+        var fr = net.minecraft.world.effect.MobEffects.FIRE_RESISTANCE;
+        var sf = net.minecraft.world.effect.MobEffects.SLOW_FALLING;
+        var ab = net.minecraft.world.effect.MobEffects.ABSORPTION;
+        var lk = net.minecraft.world.effect.MobEffects.LUCK;
+        var gl = net.minecraft.world.effect.MobEffects.GLOWING;
+        var wb = net.minecraft.world.effect.MobEffects.WATER_BREATHING;
+        var sp = net.minecraft.world.effect.MobEffects.SPEED;
+
+        var defs = new com.marrow.hostcore.McntExtDir.BeaconEffectDef[] {
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("minecraft:night_vision"), "minecraft:night_vision", 1),
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("minecraft:water_breathing"), "minecraft:water_breathing", 1),
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("minecraft:fire_resistance"), "minecraft:fire_resistance", 2),
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("minecraft:slow_falling"), "minecraft:slow_falling", 3),
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("minecraft:luck"), "minecraft:luck", 4),
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("minecraft:absorption"), "minecraft:absorption", 4),
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("minecraft:glowing"), "minecraft:glowing", 4),
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("missing:nope"), "missing:nope", 1),
+            new com.marrow.hostcore.McntExtDir.BeaconEffectDef(Xxh64.hash("minecraft:speed"), "minecraft:speed", 1),
+        };
+        Mc264BeaconEffects.reset();
+        try {
+            // Vanilla-only before apply drops night_vision.
+            check(!Mc264BeaconEffects.isValidEffect(vanillaSet, nv), "i1428: nv rejected before apply");
+            check(Mc264BeaconEffects.filterLoadedEffect(java.util.Optional.of(nv), vanillaSet::contains).isEmpty(),
+                "i1428: loadEffect drops nv before apply");
+            check(Mc264BeaconEffects.filterRequiredLevels(Integer.MAX_VALUE, nv) == Integer.MAX_VALUE,
+                "i1428: req level MAX before apply");
+
+            int applied = Mc264BeaconEffects.apply(defs, diag);
+            check(applied == 7 && Mc264BeaconEffects.isActive(), "i1428: applied 7 (skipped missing + speed)");
+            // Re-apply does not duplicate MBEF_EFFECT warning.
+            check(Mc264BeaconEffects.apply(defs, diag) == 7, "i1428: re-apply 7");
+            long warnCount = diag.snapshot().stream().filter(d -> d.toString().contains("MBEF_EFFECT")).count();
+            check(warnCount == 1L, "i1428: missing effect warned once, got " + warnCount);
+
+            check(Mc264BeaconEffects.isValidEffect(vanillaSet, sp), "i1428: vanilla speed valid");
+            check(Mc264BeaconEffects.isValidEffect(vanillaSet, nv), "i1428: nv valid");
+            check(Mc264BeaconEffects.isValidEffect(vanillaSet, ab), "i1428: ab valid");
+            check(!Mc264BeaconEffects.isValidEffect(vanillaSet, net.minecraft.world.effect.MobEffects.POISON),
+                "i1428: unadded poison rejected");
+            check(Mc264BeaconEffects.filterLoadedEffect(java.util.Optional.of(nv), vanillaSet::contains).isPresent(),
+                "i1428: loadEffect keeps nv");
+            check(Mc264BeaconEffects.filterLoadedEffect(
+                java.util.Optional.of(net.minecraft.world.effect.MobEffects.POISON), vanillaSet::contains).isEmpty(),
+                "i1428: loadEffect drops poison");
+            check(Mc264BeaconEffects.filterRequiredLevels(Integer.MAX_VALUE, nv) == 1, "i1428: nv lvl 1");
+            check(Mc264BeaconEffects.filterRequiredLevels(Integer.MAX_VALUE, fr) == 2, "i1428: fr lvl 2");
+            check(Mc264BeaconEffects.filterRequiredLevels(Integer.MAX_VALUE, sf) == 3, "i1428: sf lvl 3");
+            check(Mc264BeaconEffects.filterRequiredLevels(Integer.MAX_VALUE, ab) == 4, "i1428: ab lvl 4");
+            check(Mc264BeaconEffects.filterRequiredLevels(1, sp) == 1, "i1428: vanilla speed stays lvl 1");
+
+            // redirectBeaconListGet returns merged immutable tier sorted by effectId after vanilla.
+            List<?> t0 = (List<?>) Mc264BeaconEffects.redirectBeaconListGet(bbe, 0);
+            check(t0.size() == 4 && t0.get(2).equals(nv) && t0.get(3).equals(wb), "i1428: tier 0 order");
+            List<?> t3 = (List<?>) Mc264BeaconEffects.redirectBeaconListGet(bbe, 3);
+            check(t3.size() == 4 && t3.get(1).equals(ab) && t3.get(2).equals(gl) && t3.get(3).equals(lk),
+                "i1428: tier 3 sorted after regeneration");
+            // Non-BEACON_EFFECTS list is passed straight through.
+            check(Mc264BeaconEffects.redirectBeaconListGet(t3, 1).equals(ab), "i1428: inner List.get passthrough");
+
+            // layoutButtons repositions tier 0 (4 buttons) and secondary (4 + 1 upgrade = 5 buttons -> 2 rows).
+            int total = 4 + 3 + 2 + 5 + 2; // +2 confirm/cancel
+            java.util.ArrayList<net.minecraft.client.gui.components.AbstractWidget> widgets = new java.util.ArrayList<>();
+            for (int i = 0; i < total; i++) {
+                widgets.add(new net.minecraft.client.gui.components.AbstractWidget(
+                    0, 0, 22, 22, net.minecraft.network.chat.Component.empty()) {
+                    @Override protected void extractWidgetRenderState(
+                        net.minecraft.client.gui.GuiGraphicsExtractor g) {}
+                    @Override protected void updateWidgetNarration(
+                        net.minecraft.client.gui.narration.NarrationElementOutput n) {}
+                });
+            }
+            Mc264BeaconEffectsClient.layoutButtons(widgets, 100, 50);
+            check(widgets.get(0).getX() == 122 && widgets.get(3).getX() == 191 && widgets.get(0).getY() == 72,
+                "i1428: tier 0 (4 btns) compacted to 22..112");
+            // Tier 1 (3 btns) untouched (kept at 0,0).
+            check(widgets.get(4).getX() == 0 && widgets.get(4).getY() == 0, "i1428: tier 1 (3 btns) untouched");
+            // Secondary starts at index 4+3+2 = 9 (5 btns -> 4 on y=47, 1 on y=72).
+            check(widgets.get(9).getY() == 97 && widgets.get(12).getY() == 97 && widgets.get(13).getY() == 122,
+                "i1428: secondary 5th btn wrapped to row 2 (y=72)");
+            // Confirm/cancel untouched.
+            check(widgets.get(14).getX() == 0 && widgets.get(15).getX() == 0, "i1428: confirm/cancel untouched");
+
+            // Remote-vanilla suppression and restore.
+            check(Mc264BeaconEffects.suppressForRemoteVanilla(), "i1428: suppress reverts active");
+            check(!Mc264BeaconEffects.isActive() && Mc264BeaconEffects.isSuppressedForRemoteVanilla(), "i1428: suppressed");
+            check(Mc264BeaconEffects.apply(defs, diag) == 0, "i1428: apply skipped while suppressed");
+            check(Mc264BeaconEffects.clearRemoteVanillaSuppression(defs, diag) == 7
+                && Mc264BeaconEffects.isActive(), "i1428: restore after disconnect");
+
+            // revertToVanilla restores exact vanilla lists and drops extra effects.
+            check(Mc264BeaconEffects.revertToVanilla() == 7 && !Mc264BeaconEffects.isActive(), "i1428: revert");
+            check(Mc264BeaconEffects.redirectBeaconListGet(bbe, 0) == bbe.get(0), "i1428: exact vanilla tier 0");
+            check(!Mc264BeaconEffects.isValidEffect(vanillaSet, nv), "i1428: nv dropped after revert");
+        } finally {
+            Mc264BeaconEffects.reset();
         }
     }
 
@@ -2155,7 +2332,7 @@ public final class Mc264PillarHPr3Test {
                     ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
                     ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
                     ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
-                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs));
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects()));
 
                 var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
                     McntDefs.PROP_INT, 5, 26, 0, 0, List.of());

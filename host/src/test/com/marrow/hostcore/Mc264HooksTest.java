@@ -10051,13 +10051,16 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 287,
-            "expected 287 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 288,
+            "expected 288 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 288,
-            "expected 288 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 289,
+            "expected 289 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 289, "expected 289 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 290, "expected 290 client target classes, got " + clientTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_SCREEN, false, false, false), "base client targets BeaconScreen");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_SCREEN, true), "dedicated server skips BeaconScreen");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BEACON_BLOCK_ENTITY, true), "server targets BeaconBlockEntity");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
@@ -14190,6 +14193,28 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 PictureInPictureRenderer.blitTexture redirects addBlitToCurrentLayer");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 PictureInPictureRenderer");
+                    } else if (Mc264Hooks.CLS_BEACON_BLOCK_ENTITY.equals(internal)) {
+                        check(methodInvokes(patched, "filterEffect", "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;")
+                                .contains(Mc264Hooks.BEACON_EFFECTS + ".isValidEffect"),
+                            "patched 26.4.1 BeaconBlockEntity.filterEffect redirects Set.contains");
+                        check(methodInvokes(patched, "loadEffect", "(Lnet/minecraft/world/level/storage/ValueInput;Ljava/lang/String;)Lnet/minecraft/core/Holder;")
+                                .contains(Mc264Hooks.BEACON_EFFECTS + ".filterLoadedEffect"),
+                            "patched 26.4.1 BeaconBlockEntity.loadEffect redirects Optional.filter");
+                        check(methodInvokes(patched, "getRequiredLevelsFor", "(Lnet/minecraft/core/Holder;)I")
+                                .contains(Mc264Hooks.BEACON_EFFECTS + ".filterRequiredLevels"),
+                            "patched 26.4.1 BeaconBlockEntity.getRequiredLevelsFor filters return");
+                        byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
+                        check(srvPatched != null
+                                && methodInvokes(srvPatched, "filterEffect", "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;")
+                                    .contains(Mc264Hooks.BEACON_EFFECTS + ".isValidEffect"),
+                            "dedicated server patches 26.4.1 BeaconBlockEntity.filterEffect");
+                    } else if (Mc264Hooks.CLS_BEACON_SCREEN.equals(internal)) {
+                        Set<String> bsInv = methodInvokes(patched, "init", "()V");
+                        check(bsInv.contains(Mc264Hooks.BEACON_EFFECTS + ".redirectBeaconListGet")
+                                && bsInv.contains(Mc264Hooks.BEACON_EFFECTS_CLIENT + ".layoutButtons"),
+                            "patched 26.4.1 BeaconScreen.init redirects List.get and lays out buttons: " + bsInv);
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 BeaconScreen");
                     } else if (Mc264Hooks.CLS_ENTITY_HITBOX_DEBUG_RENDERER.equals(internal)) {
                         Set<String> hbInv = methodInvokes(patched, "emitGizmos",
                             "(DDDLnet/minecraft/util/debug/DebugValueAccess;Lnet/minecraft/client/renderer/culling/Frustum;F)V");

@@ -1444,6 +1444,10 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         .Ok { value } => move value,
         .Err { error } => return empty_fuse_run_err(error),
     }
+    let mbef_warnings: Vec<str> = match fuse_check_mbef_effects(stage.mcnts.view_of(), mods.view_of(), solved.order.view_of()) {
+        .Ok { value } => move value,
+        .Err { error } => return empty_fuse_run_err(error),
+    }
     let fin: FuseStageFinal = match fuse_stage_finalize_sections(move stage, mut cb, loaded_mods.view_of(), mc_code, both_hash, false) {
         .Ok { value } => move value,
         .Err { error } => return empty_fuse_run_err(error),
@@ -1475,6 +1479,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     let mcnt_count: u64 = inspect_clot_metrics(image.view_of()).mcnt
     let warnings: Vec<str> = move data_mcnt.warnings
     fuse_append_warnings(mut warnings, mpoi_warnings)
+    fuse_append_warnings(mut warnings, mbef_warnings)
     fuse_append_warnings(mut warnings, fuse_detect_missing_mcnt_warnings(mods, mod_dirs, solved.order.view_of(), mcnt_count, false, data_mcnt.warned_missing_mods))
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))
@@ -9788,6 +9793,10 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
+    let mbef_warnings: Vec<str> = match fuse_check_mbef_effects(stage.mcnts.view_of(), mods.view_of(), solved.order.view_of()) {
+        .Ok { value } => move value,
+        .Err { error } => return .Err(move error),
+    }
     let fin: FuseStageFinal = match fuse_stage_finalize_sections(move stage, mut cb, loaded_mods.view_of(), mc_code, both_hash, true) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
@@ -9817,6 +9826,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     let mcnt_count: u64 = inspect_clot_metrics(image.view_of()).mcnt
     let warnings: Vec<str> = move data_mcnt.warnings
     fuse_append_warnings(mut warnings, mpoi_warnings)
+    fuse_append_warnings(mut warnings, mbef_warnings)
     fuse_append_warnings(mut warnings, fuse_detect_missing_mcnt_warnings(mods, mod_dirs, solved.order.view_of(), mcnt_count, true, data_mcnt.warned_missing_mods))
     fuse_append_warnings(mut warnings, fuse_detect_unpackable_mod_id_warnings(mods, mod_dirs, solved.order.view_of()))
     fuse_append_warnings(mut warnings, fuse_detect_unwired_hook_warnings(mods, solved.order.view_of(), mc_code))

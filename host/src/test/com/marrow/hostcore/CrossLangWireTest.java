@@ -1716,6 +1716,23 @@ public final class CrossLangWireTest {
         }
         checkEq(7L, seenCi, "C4 MBCI v1 all 3 sparse records decoded accurately");
 
+        // Cross-language MEXT/MBEF v1 (beacon-menu effects, 24 B) decode.
+        byte[] mbefV1 = Files.readAllBytes(ioDir.resolve("c4_mbef_v1.bin"));
+        McntExtDir.Parsed be1 = McntExtDir.parse(mbefV1);
+        McntExtDir.DirEntry bee1 = be1.entries().get(Integer.valueOf(McntExtDir.MBEF_MAGIC));
+        check(bee1 != null && bee1.version() == McntExtDir.MBEF_VERSION, "C4 MBEF v1 dir version == 1");
+        if (bee1 != null) {
+            checkEq(McntExtDir.STRIDE_BEACON_EFFECT, le32(mbefV1, bee1.offset() + 8), "C4 MBEF v1 stride == 24");
+            checkEq(McntExtDir.MBEF_VERSION, le32(mbefV1, bee1.offset() + 12), "C4 MBEF v1 header version == 1");
+        }
+        checkEq(2L, be1.beaconEffects().length, "C4 MBEF v1 count == 2");
+        int seenBe = 0;
+        for (McntExtDir.BeaconEffectDef d : be1.beaconEffects()) {
+            if ("minecraft:night_vision".equals(d.effectId()) && d.level() == 1 && d.effectHash() == Xxh64.hash("minecraft:night_vision")) seenBe |= 1;
+            if ("ember:long_reach".equals(d.effectId()) && d.level() == 4 && d.effectHash() == Xxh64.hash("ember:long_reach")) seenBe |= 2;
+        }
+        checkEq(3L, seenBe, "C4 MBEF v1 both records decoded accurately");
+
         // Cross-language MBLB BLOCK_BASE_FALLING (19) and optional 24-bit RGB dust color parity.
         checkEq(McntDefs.BLOCK_BASE_FALLING, meta[35] & 0xFF, "C4 BLOCK_BASE_FALLING Blood == Java");
         checkEq(McntDefs.BLOCK_BASE_MAX, meta[36] & 0xFF, "C4 BLOCK_BASE_MAX Blood == Java");
@@ -3274,6 +3291,11 @@ public final class CrossLangWireTest {
         s.append("    assert content.ContentPackBuilder.set_block_clone_items(mut cb_ci, \"beautify\", \"lattice\", \"filled\", [\"\", \"minecraft:vine\"])\n");
         s.append("    let mcnt_ci: Vec<u8> = content.ContentPackBuilder.finish(move cb_ci)\n");
         s.append("    std.sys.Fs.write_atomic(\"io/c4_mbci_v1.bin\", mcnt_ci.view_of())?\n");
+        s.append("    let cb_be: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
+        s.append("    assert content.ContentPackBuilder.add_beacon_effect(mut cb_be, \"minecraft:night_vision\", 1u8)\n");
+        s.append("    assert content.ContentPackBuilder.add_beacon_effect(mut cb_be, \"ember:long_reach\", 4u8)\n");
+        s.append("    let mcnt_be: Vec<u8> = content.ContentPackBuilder.finish(move cb_be)\n");
+        s.append("    std.sys.Fs.write_atomic(\"io/c4_mbef_v1.bin\", mcnt_be.view_of())?\n");
         s.append("    let cb_fb: content.ContentPackBuilder = content.ContentPackBuilder.new()\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"dust\", bx_def, content.BlockBase.falling())\n");
         s.append("    content.ContentPackBuilder.add_block_with_base(mut cb_fb, \"marrow_test\", \"silt\", bx_def, content.BlockBase.falling_colored(0x00DBD3A0u32))\n");

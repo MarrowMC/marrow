@@ -83,6 +83,8 @@ public final class Mc264Hooks {
     public static final String MATERIAL_RULES = "com/marrow/mc264/Mc264MaterialRules";
     public static final String BIOME_MODIFIERS = "com/marrow/mc264/Mc264BiomeModifiers";
     public static final String BLOCK_POLISH = "com/marrow/mc264/Mc264BlockPolish";
+    public static final String BEACON_EFFECTS = "com/marrow/mc264/Mc264BeaconEffects";
+    public static final String BEACON_EFFECTS_CLIENT = "com/marrow/mc264/Mc264BeaconEffectsClient";
     public static final String STAGED_CHUNK_GEN = "com/marrow/mc264/Mc264StagedChunkGen";
     public static final String WORLD_SPAWN = "com/marrow/mc264/Mc264WorldSpawn";
     public static final String WORLDGEN_REMOVALS = "com/marrow/mc264/Mc264WorldgenRemovals";
@@ -563,6 +565,8 @@ public final class Mc264Hooks {
         "net/minecraft/client/renderer/entity/ItemFrameRenderer";
     public static final String CLS_ANVIL_SCREEN =
         "net/minecraft/client/gui/screens/inventory/AnvilScreen";
+    public static final String CLS_BEACON_SCREEN =
+        "net/minecraft/client/gui/screens/inventory/BeaconScreen";
     public static final String CLS_MERCHANT_SCREEN =
         "net/minecraft/client/gui/screens/inventory/MerchantScreen";
     public static final String CLS_CHAT_SCREEN =
@@ -1781,7 +1785,26 @@ public final class Mc264Hooks {
                 BLOCK_POLISH, "resolveBeaconBeamColor",
                 "(Lnet/minecraft/world/level/block/BeaconBeamBlock;"
                     + "Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)I",
-                Arg.aload(0), Arg.aload(1))
+                Arg.aload(0), Arg.aload(1)),
+            // MEXT/MBEF v1: accept declared extra beacon effects without reflection on VALID_EFFECTS.
+            Hook.redirectInvoke(
+                "filterEffect",
+                "(Lnet/minecraft/core/Holder;)Lnet/minecraft/core/Holder;",
+                InvokeMatch.first("java/util/Set", "contains", "(Ljava/lang/Object;)Z"),
+                BEACON_EFFECTS, "isValidEffect",
+                "(Ljava/util/Set;Ljava/lang/Object;)Z"),
+            Hook.redirectInvoke(
+                "loadEffect",
+                "(Lnet/minecraft/world/level/storage/ValueInput;Ljava/lang/String;)Lnet/minecraft/core/Holder;",
+                InvokeMatch.first("java/util/Optional", "filter", "(Ljava/util/function/Predicate;)Ljava/util/Optional;"),
+                BEACON_EFFECTS, "filterLoadedEffect",
+                "(Ljava/util/Optional;Ljava/util/function/Predicate;)Ljava/util/Optional;"),
+            Hook.tailFilterReturn(
+                "getRequiredLevelsFor",
+                "(Lnet/minecraft/core/Holder;)I",
+                BEACON_EFFECTS, "filterRequiredLevels",
+                "(ILnet/minecraft/core/Holder;)I",
+                Arg.aload(0))
         )),
         Map.entry(CLS_EAT_BLOCK_GOAL, List.of(
             Hook.redirectInvoke(
@@ -3781,6 +3804,23 @@ public final class Mc264Hooks {
                 HELD_CANVAS, "onSubmitItemFrameItem",
                 "(Lnet/minecraft/client/renderer/item/ItemStackRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;IIILnet/minecraft/client/renderer/entity/state/ItemFrameRenderState;)V",
                 Arg.aload(1))
+        )),
+        // MEXT/MBEF v1: display extra beacon effects and compact/wrap overflowing rows in BeaconScreen.
+        Map.entry(CLS_BEACON_SCREEN, List.of(
+            Hook.redirectInvoke(
+                "init",
+                "()V",
+                InvokeMatch.all("java/util/List", "get", "(I)Ljava/lang/Object;"),
+                BEACON_EFFECTS, "redirectBeaconListGet",
+                "(Ljava/util/List;I)Ljava/lang/Object;"),
+            Hook.tail(
+                "init",
+                "()V",
+                BEACON_EFFECTS_CLIENT, "layoutButtons",
+                "(Ljava/util/List;II)V",
+                Arg.field(CLS_BEACON_SCREEN, "beaconButtons", "Ljava/util/List;"),
+                Arg.field(CLS_BEACON_SCREEN, "leftPos", "I"),
+                Arg.field(CLS_BEACON_SCREEN, "topPos", "I"))
         )),
         Map.entry(CLS_ANVIL_SCREEN, List.of(
             Hook.head(

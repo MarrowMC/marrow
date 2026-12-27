@@ -823,3 +823,79 @@ test "cli_mbap_v4_state_filter_preserved_on_validate_and_cfg_rewrite" {
     assert std.bytes.eq(v.read_str(canon.view_of(), d0.cfg_key_off, d0.cfg_key_len), "ends_delight.stove_fx")
     assert std.bytes.eq(v.read_str(canon.view_of(), d0.filter_off, d0.filter_len), "lit=true")
 }
+
+priv fn cet_make_effect_mcnt(ns: str, path: str) -> Vec<u8> {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b.add_effect(ns, path, content.EffectDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        color_rgba: 0x55FF55FFu32, category: content.EFF_BENEFICIAL,
+        is_instant: false, tick_interval: 0u32, flags: 0u32,
+    })
+    content.ContentPackBuilder.finish(move b)
+}
+
+test "cli_mbef_beacon_effects_validate_and_fuse" {
+    let bp_src: str = "Mod { id: \"beaconplus\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, deps: [\"alchemy\"], optional_deps: [\"opt-fx\"] }\n"
+    let al_src: str = "Mod { id: \"alchemy\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both }\n"
+    let of_src: str = "Mod { id: \"opt-fx\", version: \"0.1.0\", mc: [\"26.4.1\"], side: .Both, namespaces: [\"opt_fx\"] }\n"
+    let .Ok { value: bp_man } = (try manifest.parse_manifest(bp_src)) else { assert false; return }
+    let .Ok { value: al_man } = (try manifest.parse_manifest(al_src)) else { assert false; return }
+    let .Ok { value: of_man } = (try manifest.parse_manifest(of_src)) else { assert false; return }
+
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b.add_effect("beaconplus", "reach", content.EffectDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        color_rgba: 0x33CCFFFFu32, category: content.EFF_BENEFICIAL,
+        is_instant: false, tick_interval: 0u32, flags: 0u32,
+    })
+    assert b.add_beacon_effect("minecraft:night_vision", 1u8)
+    assert b.add_beacon_effect("beaconplus:reach", 2u8)
+    assert b.add_beacon_effect("alchemy:step_up", 3u8)
+    assert b.add_beacon_effect("opt_fx:glide", 4u8)
+    let bp_raw: Vec<u8> = content.ContentPackBuilder.finish(move b)
+
+    // validate_mod_content_mcnt_bytes accepts vanilla + own + req dep + optional dep (hyphen -> underscore).
+    let .Ok { value: canon } = validate_mod_content_mcnt_bytes(bp_raw.view_of(), bp_man, true) else {
+        assert false; return
+    }
+    assert std.bytes.eq(canon.view_of(), bp_raw.view_of())
+
+    // Undeclared third-party effect rejected by validate_mod_content_mcnt_bytes.
+    let bu: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    assert bu.add_beacon_effect("other:nope", 1u8)
+    let bu_raw: Vec<u8> = content.ContentPackBuilder.finish(move bu)
+    assert validate_mod_content_mcnt_bytes(bu_raw.view_of(), bp_man, true) is .Err { .. }
+
+    // fuse_check_mbef_effects: required dep present, optional dep absent -> 1 warning, Ok.
+    let al_ok: Vec<u8> = cet_make_effect_mcnt("alchemy", "step_up")
+    let peers_no_opt: [manifest.ModManifest; 2] = [al_man, bp_man]
+    match fuse_check_mbef_effects([al_ok.clone(), bp_raw.clone()], peers_no_opt, [0u32, 1u32]) {
+        .Ok { value: ws } => {
+            assert ws.len() == 1u64 && ws[0u64].contains("opt_fx:glide")
+        },
+        .Err { .. } => assert false,
+    }
+
+    // Required dep missing effect -> Err.
+    let al_wrong: Vec<u8> = cet_make_effect_mcnt("alchemy", "other")
+    match fuse_check_mbef_effects([al_wrong, bp_raw.clone()], peers_no_opt, [0u32, 1u32]) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert error.contains("alchemy:step_up"),
+    }
+
+    // Unknown vanilla effect -> Err.
+    let bv: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    assert bv.add_beacon_effect("minecraft:not_real", 1u8)
+    let bv_raw: Vec<u8> = content.ContentPackBuilder.finish(move bv)
+    assert fuse_check_mbef_effects([bv_raw], peers_no_opt, [0u32, 1u32]) is .Err { .. }
+
+    // Optional dep present and missing effect -> Err.
+    let .Ok { value: bp_man2 } = (try manifest.parse_manifest(bp_src)) else { assert false; return }
+    let .Ok { value: al_man2 } = (try manifest.parse_manifest(al_src)) else { assert false; return }
+    let of_wrong: Vec<u8> = cet_make_effect_mcnt("opt_fx", "other")
+    let peers_with_opt: [manifest.ModManifest; 3] = [al_man2, of_man, bp_man2]
+    match fuse_check_mbef_effects([al_ok, of_wrong, bp_raw], peers_with_opt, [0u32, 1u32, 2u32]) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert error.contains("opt_fx:glide"),
+    }
+}

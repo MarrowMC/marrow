@@ -171,7 +171,7 @@ priv fn vdt_zero_alloc_probe() -> u64 {
     if !is_strict_resource_id("alchemy:Bad") { acc += 1u64 }
     if is_safe_mcnt_text("itemGroup.alchemy.main", 256u64) { acc += 1u64 }
     if !is_safe_mcnt_text("bad\nline", 256u64) { acc += 1u64 }
-    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && is_known_mext_tag(BLOCK_CLONE_ITEMS_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
+    if is_known_mext_tag(GAME_EVENT_MAGIC) && is_known_mext_tag(VANILLA_BLOCK_LIGHT_MAGIC) && is_known_mext_tag(BLOCK_OPEN_SOUNDS_MAGIC) && is_known_mext_tag(BLOCK_CLONE_ITEMS_MAGIC) && is_known_mext_tag(BEACON_EFFECTS_MAGIC) && !is_known_mext_tag(0x4C495645u32) { acc += 1u64 }
     if is_allowed_vanilla_creative_tab_path("tools_and_utilities") && !is_allowed_vanilla_creative_tab_path("op_blocks") { acc += 1u64 }
     acc
 }
@@ -1140,4 +1140,58 @@ test "validate_data_only_mcnt_mbap_v4_state_filter_and_cfg_key_rewrite" {
     let .Some(d0) = v.block_anim_particle_at(rw.view_of(), 0u32) else { assert false; return }
     assert std.bytes.eq(v.read_str(rw.view_of(), d0.cfg_key_off, d0.cfg_key_len), "ends_delight.stove_fx")
     assert std.bytes.eq(v.read_str(rw.view_of(), d0.filter_off, d0.filter_len), "lit=true")
+}
+
+test "validate_data_only_mcnt_mbef_beacon_effects" {
+    let eff: EffectDef = EffectDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        color_rgba: 0x33CCFFFFu32, category: EFF_BENEFICIAL,
+        is_instant: false, tick_interval: 0u32, flags: 0u32,
+    }
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_effect("beaconplus", "long_reach", eff)
+    assert b.add_beacon_effect("minecraft:night_vision", 1u8)
+    assert b.add_beacon_effect("minecraft:breath_of_the_nautilus", 2u8)
+    assert b.add_beacon_effect("beaconplus:long_reach", 3u8)
+    assert b.add_beacon_effect("alchemy:step_up", 4u8)
+    let .Ok { value: raw } = ContentPackBuilder.finish_checked(move b) else { assert false; return }
+    let owned: [str; 1] = ["beaconplus"]
+    let deps: [str; 1] = ["alchemy"]
+
+    // Without dep namespace, alchemy:step_up is rejected.
+    assert validate_data_only_mcnt(raw.view_of(), owned, true, true) is .Err { .. }
+    // With declared dep namespace, canonical round-trip succeeds.
+    let .Ok { value: canon } = validate_data_only_mcnt_with_deps(raw.view_of(), owned, deps, true, true) else {
+        assert false; return
+    }
+    assert std.bytes.eq(canon.view_of(), raw.view_of())
+    let .Ok { value: sum } = summarize_mcnt(canon.view_of()) else { assert false; return }
+    let found_mbef: bool = false
+    let si: u64 = 0u64
+    while si < sum.extensions.len() {
+        if sum.extensions[si].fourcc == "MBEF" {
+            assert sum.extensions[si].name == "beacon_effects" && sum.extensions[si].count == 4u64
+            found_mbef = true
+        }
+        si += 1u64
+    }
+    assert found_mbef
+
+    // Unknown vanilla, reserved namespaces, missing own-mod effect, and undeclared 3rd-party are rejected.
+    let bad: [str; 6] = [
+        "minecraft:not_a_real_effect",
+        "marrow:internal",
+        "c:shared",
+        "realms:vip",
+        "beaconplus:missing_own",
+        "stranger:secret",
+    ]
+    let bi: u64 = 0u64
+    while bi < bad.len() {
+        let bb: ContentPackBuilder = ContentPackBuilder.new()
+        assert bb.add_beacon_effect(bad[bi], 1u8)
+        let .Ok { value: rb } = ContentPackBuilder.finish_checked(move bb) else { assert false; return }
+        assert validate_data_only_mcnt_with_deps(rb.view_of(), owned, deps, true, true) is .Err { .. }
+        bi += 1u64
+    }
 }

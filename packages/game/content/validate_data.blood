@@ -174,7 +174,7 @@ pub fn is_allowed_vanilla_creative_tab_path(path: [u8]) -> bool {
         || std.bytes.eq(path, "spawn_eggs")
 }
 
-/// Returns `true` when `tag` is one of the 20 recognized `MEXT` v1 sub-table FourCC magics.
+/// Returns `true` when `tag` is one of the 21 recognized `MEXT` v1 sub-table FourCC magics.
 @budget(max_heap_allocs: 0)
 pub fn is_known_mext_tag(tag: u32) -> bool {
     tag == GAME_EVENT_MAGIC
@@ -197,6 +197,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == VANILLA_BLOCK_LIGHT_MAGIC
         || tag == BLOCK_OPEN_SOUNDS_MAGIC
         || tag == BLOCK_CLONE_ITEMS_MAGIC
+        || tag == BEACON_EFFECTS_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -549,6 +550,15 @@ pub fn mcnt_has_block_hash(raw: [u8], view: ContentPackView, target: u64) -> boo
         return false
     }
     vd_table_has_hash(raw, view, TBL_BLOCK, target)
+}
+
+/// Returns `true` when `view`'s sorted `TBL_EFFECT` contains an effect with `id_hash == target`.
+@budget(max_heap_allocs: 0)
+pub fn mcnt_has_effect_hash(raw: [u8], view: ContentPackView, target: u64) -> bool {
+    if raw.len() < view.total_bytes {
+        return false
+    }
+    vd_table_has_hash(raw, view, TBL_EFFECT, target)
 }
 
 @budget(max_heap_allocs: 0)
@@ -2482,6 +2492,57 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += bcic.to_u64()
+
+    // MBEF (extra beacon-menu effects; sorted strictly ascending by effect_hash, level 1..=4).
+    let befc: u32 = view.beacon_effects_count()
+    if befc.to_u64() > BEACON_EFFECTS_MAX_COUNT {
+        return .Err("MBEF record count ${befc} exceeds limit of ${BEACON_EFFECTS_MAX_COUNT}")
+    }
+    let prev_bef_h: u64 = 0u64
+    i = 0u32
+    while i < befc {
+        let .Some(d) = view.beacon_effect_at(raw, i) else { return .Err("MBEF[${i}]: unreadable") }
+        if d.effect_hash == 0u64 {
+            return .Err("MBEF[${i}]: zero effect_hash")
+        }
+        if i > 0u32 && d.effect_hash <= prev_bef_h {
+            return .Err("MBEF[${i}]: duplicate or unsorted effect_hash")
+        }
+        if !mbef_is_valid_level(d.level) {
+            return .Err("MBEF[${i}]: level ${d.level} must be in 1..=4")
+        }
+        if d.flags != 0u8 || d.reserved0 != 0u16 || d.reserved1 != 0u32 {
+            return .Err("MBEF[${i}]: non-zero reserved field")
+        }
+        let eb: [u8] = match vd_check_req_ref_id(raw, view, d.effect_off, d.effect_len, mut expanded, "MBEF[${i}].effect") {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if std.hash.xxh64(eb, 0u64) != d.effect_hash {
+            return .Err("MBEF[${i}].effect: effect_hash does not match '${std.text.from_utf8_lossy(eb)}'")
+        }
+        if is_vanilla_beacon_effect_id(eb) {
+            return .Err("MBEF[${i}].effect: '${std.text.from_utf8_lossy(eb)}' is already in vanilla BEACON_EFFECTS")
+        }
+        let .Some(colon) = vd_find_colon(eb) else {
+            return .Err("MBEF[${i}].effect: missing ':' in effect ID")
+        }
+        let ens: [u8] = eb[0u64..colon]
+        if std.bytes.eq(ens, "minecraft") {
+            if !is_vanilla_mob_effect_id(eb) {
+                return .Err("MBEF[${i}].effect: unknown vanilla Minecraft 26.4.1 MobEffect '${std.text.from_utf8_lossy(eb)}'")
+            }
+        } else if is_reserved_poi_dep_namespace(ens) {
+            return .Err("MBEF[${i}].effect: reserved namespace '${std.text.from_utf8_lossy(ens)}' is not allowed")
+        } else if !vd_table_has_hash(raw, view, TBL_EFFECT, d.effect_hash)
+            && !vd_is_allowed_dep_poi_block(eb, owned, dep_namespaces)
+        {
+            return .Err("MBEF[${i}].effect: '${std.text.from_utf8_lossy(eb)}' must be a known minecraft MobEffect, an effect defined in this content.mcnt, or in a declared dependency namespace")
+        }
+        prev_bef_h = d.effect_hash
+        i += 1u32
+    }
+    total_recs += befc.to_u64()
     .Ok(())
 }
 
@@ -2798,7 +2859,7 @@ pub fn validate_data_only_mcnt(
 }
 
 /// Strictly validates a data-only `content.mcnt` blob like `validate_data_only_mcnt`, while also
-/// allowing `MPOI.blocks_csv` entries whose strict `<ns>:<path>` namespace belongs to
+/// allowing `MPOI.blocks_csv` and `MBEF.effect` entries whose strict `<ns>:<path>` namespace belongs to
 /// `dep_namespaces` (declared `deps` / `optional_deps` of the owning mod). Reserved namespaces
 /// (`minecraft`, `marrow`, `c`, `realms`), `owned_namespaces` (which must still be present in the
 /// mod's own `TBL_BLOCK`), and undeclared third-party namespaces are always rejected.
@@ -3103,6 +3164,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_ids(mut exts, raw, view, view.vanilla_block_lights, "MVBL", "vanilla_block_light", mut nss, mut defined, mut total)
     vd_push_ext_count(mut exts, "MBSO", "block_open_sounds", view.block_open_sounds.count, mut total)
     vd_push_ext_count(mut exts, "MBCI", "block_clone_items", view.block_clone_items.count, mut total)
+    vd_push_ext_count(mut exts, "MBEF", "beacon_effects", view.beacon_effects.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

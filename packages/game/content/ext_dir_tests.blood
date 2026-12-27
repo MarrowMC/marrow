@@ -2025,3 +2025,119 @@ test "mext_mbci_block_clone_items_roundtrip_merge_and_validation" {
     let .Ok { value: r_extra } = ContentPackBuilder.finish_checked(move b_extra) else { assert false; return }
     assert merge_content_packs_keep_first([r_cap, r_extra]) is .Err(.InvalidInput { error: .TableOutOfBounds, .. })
 }
+
+@budget(max_heap_allocs: 0)
+priv fn mbef_zero_alloc_probe(v: ContentPackView, raw: [u8], h_nv: u64) -> bool {
+    if v.beacon_effects_count() != 3u32 { return false }
+    if v.beacon_effect_at(raw, 0u32) is .None { return false }
+    if v.beacon_effect_at(raw, 3u32) is .Some(_) { return false }
+    if v.beacon_effect_for(raw, 0u64) is .Some(_) { return false }
+    let .Some(d) = v.beacon_effect_for(raw, h_nv) else { return false }
+    d.level == 1u8 && d.flags == 0u8 && d.reserved0 == 0u16 && d.reserved1 == 0u32
+        && is_vanilla_beacon_effect_id("minecraft:speed")
+        && !is_vanilla_beacon_effect_id("minecraft:night_vision")
+        && is_vanilla_mob_effect_id("minecraft:night_vision")
+        && is_vanilla_mob_effect_id("minecraft:breath_of_the_nautilus")
+        && is_vanilla_mob_effect_id("minecraft:freezing")
+        && !is_vanilla_mob_effect_id("minecraft:not_real")
+}
+
+test "mext_mbef_beacon_effects_roundtrip_merge_and_validation" {
+    assert BEACON_EFFECTS_MAGIC == 0x4645_424Du32
+    assert BEACON_EFFECTS_VERSION == 1u32
+    assert STRIDE_BEACON_EFFECT == 24u32
+    assert BEACON_EFFECTS_MAX_COUNT == 64u64
+    assert BEACON_EFFECTS_MAX_ID_BYTES == 256u64
+    assert BEACON_EFFECT_MIN_LEVEL == 1u8
+    assert BEACON_EFFECT_MAX_LEVEL == 4u8
+
+    // Empty pack omits MBEF.
+    let bp: ContentPackBuilder = ContentPackBuilder.new()
+    let .Ok { value: rp } = ContentPackBuilder.finish_checked(move bp) else { assert false; return }
+    let .Ok { value: vp } = ContentPackView.open(rp.view_of()) else { assert false; return }
+    assert vp.beacon_effects_count() == 0u32
+
+    // Rejections leave builder unchanged.
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.add_beacon_effect("minecraft:night_vision", 0u8)
+    assert !b1.add_beacon_effect("minecraft:night_vision", 5u8)
+    assert !b1.add_beacon_effect("minecraft:night_vision", 255u8)
+    assert !b1.add_beacon_effect("", 1u8)
+    assert !b1.add_beacon_effect("night_vision", 1u8)
+    assert !b1.add_beacon_effect(":night_vision", 1u8)
+    assert !b1.add_beacon_effect("ember:", 1u8)
+    assert !b1.add_beacon_effect("Ember:glow", 1u8)
+    assert !b1.add_beacon_effect("ember:Glow", 1u8)
+    assert !b1.add_beacon_effect("ember:../glow", 1u8)
+    assert !b1.add_beacon_effect("ember:a:b", 1u8)
+    // All 6 vanilla beacon effects rejected.
+    assert !b1.add_beacon_effect("minecraft:speed", 1u8)
+    assert !b1.add_beacon_effect("minecraft:haste", 1u8)
+    assert !b1.add_beacon_effect("minecraft:resistance", 2u8)
+    assert !b1.add_beacon_effect("minecraft:jump_boost", 2u8)
+    assert !b1.add_beacon_effect("minecraft:strength", 3u8)
+    assert !b1.add_beacon_effect("minecraft:regeneration", 4u8)
+
+    // Valid additions + duplicate rejection (same or different level).
+    assert b1.add_beacon_effect("minecraft:night_vision", 1u8)
+    assert !b1.add_beacon_effect("minecraft:night_vision", 1u8)
+    assert !b1.add_beacon_effect("minecraft:night_vision", 3u8)
+    assert b1.add_beacon_effect("ember:long_reach", 2u8)
+    assert b1.add_beacon_effect("minecraft:absorption", 4u8)
+
+    let .Ok { value: r1 } = ContentPackBuilder.finish_checked(move b1) else { assert false; return }
+    let .Ok { value: v1 } = ContentPackView.open(r1.view_of()) else { assert false; return }
+    let h_nv: u64 = std.hash.xxh64("minecraft:night_vision", 0u64)
+    let h_lr: u64 = std.hash.xxh64("ember:long_reach", 0u64)
+    let h_ab: u64 = std.hash.xxh64("minecraft:absorption", 0u64)
+    assert mbef_zero_alloc_probe(v1, r1.view_of(), h_nv)
+    let .Some(dlr) = v1.beacon_effect_for(r1.view_of(), h_lr) else { assert false; return }
+    assert dlr.level == 2u8 && std.bytes.eq(v1.read_str(r1.view_of(), dlr.effect_off, dlr.effect_len), "ember:long_reach")
+    let .Some(dab) = v1.beacon_effect_for(r1.view_of(), h_ab) else { assert false; return }
+    assert dab.level == 4u8
+
+    // Strictly ascending unsigned effect_hash.
+    let prev: u64 = 0u64
+    let i: u32 = 0u32
+    while i < v1.beacon_effects_count() {
+        let .Some(d) = v1.beacon_effect_at(r1.view_of(), i) else { assert false; return }
+        if i > 0u32 { assert d.effect_hash > prev }
+        prev = d.effect_hash
+        i += 1u32
+    }
+
+    // Merge: disjoint succeeds; duplicate fails strict and keeps-first on keep_first.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    assert b2.add_beacon_effect("minecraft:slow_falling", 3u8)
+    let .Ok { value: r2 } = ContentPackBuilder.finish_checked(move b2) else { assert false; return }
+    let .Ok { value: rm } = merge_content_packs_strict([r1.clone(), r2]) else { assert false; return }
+    let .Ok { value: vm } = ContentPackView.open(rm.view_of()) else { assert false; return }
+    assert vm.beacon_effects_count() == 4u32
+
+    let b_dup: ContentPackBuilder = ContentPackBuilder.new()
+    assert b_dup.add_beacon_effect("minecraft:night_vision", 4u8)
+    let .Ok { value: r_dup } = ContentPackBuilder.finish_checked(move b_dup) else { assert false; return }
+    assert merge_content_packs_strict([r1.clone(), r_dup.clone()]) is .Err(.DuplicateId { .. })
+    let .Ok { value: r_kf } = merge_content_packs_keep_first([r1.clone(), r_dup]) else { assert false; return }
+    let .Ok { value: v_kf } = ContentPackView.open(r_kf.view_of()) else { assert false; return }
+    assert v_kf.beacon_effects_count() == 3u32
+    let .Some(dnv_kf) = v_kf.beacon_effect_for(r_kf.view_of(), h_nv) else { assert false; return }
+    assert dnv_kf.level == 1u8
+
+    // Cap of 64 entries (and merge cap).
+    let b_cap: ContentPackBuilder = ContentPackBuilder.new()
+    let ci: u64 = 0u64
+    while ci < BEACON_EFFECTS_MAX_COUNT {
+        let lvl: u8 = ((ci % 4u64) + 1u64).to_u8()
+        assert b_cap.add_beacon_effect("ember:eff_${ci}", lvl)
+        ci += 1u64
+    }
+    assert !b_cap.add_beacon_effect("ember:eff_overflow", 1u8)
+    let .Ok { value: r_cap } = ContentPackBuilder.finish_checked(move b_cap) else { assert false; return }
+    let .Ok { value: v_cap } = ContentPackView.open(r_cap.view_of()) else { assert false; return }
+    assert v_cap.beacon_effects_count() == 64u32
+    let b_ex: ContentPackBuilder = ContentPackBuilder.new()
+    assert b_ex.add_beacon_effect("ember:eff_overflow", 1u8)
+    let .Ok { value: r_ex } = ContentPackBuilder.finish_checked(move b_ex) else { assert false; return }
+    assert merge_content_packs_keep_first([r_cap, r_ex]) is .Err(.InvalidInput { error: .TableOutOfBounds, .. })
+}

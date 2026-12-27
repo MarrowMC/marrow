@@ -254,3 +254,19 @@ marrow diff-png scorch-amp0.png scorch-amp2.png --out-diff scorch-diff.png
 :::
 
 Identical seed, zombie pose, and swing frame. Only BURN_AMPLIFIER changed.
+
+## 6. Offer an effect in the beacon menu {#beacon}
+
+Call `ContentPackBuilder.add_beacon_effect(effect, level)` inside `register_content` to offer a vanilla, own-mod, or declared-dependency `MobEffect` in Minecraft's beacon screen at pyramid level `1..=4` (stored in the optional `MEXT`/`MBEF` v1 sub-table, up to `64` entries per pack, no SDK or capability change):
+
+```blood title="ember/content.blood"
+let _ = content.ContentPackBuilder.add_beacon_effect(mut pack, "minecraft:night_vision", 1u8)
+let _ = content.ContentPackBuilder.add_beacon_effect(mut pack, "ember:ashen_burn", 4u8)
+```
+
+- **Levels:** `1..=3` add primary powers (eligible for the level-4 `II` upgrade, matching vanilla). Level `4` adds a secondary power alongside `minecraft:regeneration`. Added effects appear after vanilla's effects on the same tier, sorted by `effect` ID.
+- **Validation:** `add_beacon_effect` returns `false` for levels outside `1..=4`, invalid `ns:path` IDs, duplicates in the same pack, more than `64` entries, and vanilla's 6 existing beacon effects (`speed`, `haste`, `resistance`, `jump_boost`, `strength`, `regeneration`). `marrow check` and `marrow fuse` also reject unknown `minecraft:*` effects, reserved namespaces (`marrow`, `c`, `realms`), missing own-mod effects, and undeclared third-party namespaces (effects from an absent `optional_deps` mod emit a warning during `marrow fuse` and are skipped once with a warning at runtime).
+- **Buttons per row (`26.4.1`, `22x22` px buttons):**
+  - **Primary rows (levels `1..=3`):** `3` total buttons fit cleanly clear of the tier pyramid icon and center divider (`+1` added on level 1, `+1` on level 2, `+2` on level 3). `4` buttons use a `1` px gap (`x = 22..112`) and stay inside the primary well without crossing the divider, overlapping part of the pyramid icon. `5+` buttons compact inside `x = 11..113` so they never clip off the panel, though they overlap horizontally.
+  - **Secondary panel (level `4`, including `minecraft:regeneration` and the `II` upgrade button):** `4` buttons fit on one row (`y = 47`, `+2` added). `5..=8` buttons wrap cleanly onto a second row (`y = 72`, up to `+6` added) with zero overlap. `9+` buttons split across those two rows and compact inside `x = 118..218`.
+- **Removing the mod:** When a world loads without the mod, vanilla drops the stored effect on load and asks the player to pick again.

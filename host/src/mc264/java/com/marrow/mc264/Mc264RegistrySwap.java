@@ -635,6 +635,7 @@ public final class Mc264RegistrySwap {
         rollbackRegistryToVanilla(primary, BuiltInRegistries.ENTITY_TYPE, snap.entityType());
         runRollbackStep(primary, Mc264FlowerPots::revertToVanilla);
         runRollbackStep(primary, Mc264VanillaBlockLight::revertToVanilla);
+        runRollbackStep(primary, Mc264BeaconEffects::revertToVanilla);
         rollbackRegistryToVanilla(primary, BuiltInRegistries.POTION, snap.potion());
         rollbackRegistryToVanilla(primary, BuiltInRegistries.MOB_EFFECT, snap.mobEffect());
         rollbackRegistryToVanilla(primary, BuiltInRegistries.SOUND_EVENT, snap.soundEvent());
@@ -690,6 +691,7 @@ public final class Mc264RegistrySwap {
         revertAndUnfreeze(BuiltInRegistries.ENTITY_TYPE, snap.entityType());
         Mc264FlowerPots.revertToVanilla();
         Mc264VanillaBlockLight.revertToVanilla();
+        Mc264BeaconEffects.revertToVanilla();
         revertAndUnfreeze(BuiltInRegistries.POTION, snap.potion());
         revertAndUnfreeze(BuiltInRegistries.MOB_EFFECT, snap.mobEffect());
         revertAndUnfreeze(BuiltInRegistries.SOUND_EVENT, snap.soundEvent());
@@ -1957,6 +1959,7 @@ public final class Mc264RegistrySwap {
                 adapter.runtime().appendEffectDefs(addedEffectDefs.toArray(new McntDefs.EffectDef[0]));
                 adapter.refreshAlwaysEatEffects();
             }
+            Mc264BeaconEffects.apply(adapter.runtime().beaconEffectDefs(), adapter.runtime().diagnostics());
             if (!allNewParticleDefs.isEmpty()) {
                 adapter.runtime().appendParticleDefs(allNewParticleDefs.toArray(new McntDefs.ParticleDef[0]));
             }

@@ -1,0 +1,433 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBEF` v1: extra `MobEffect` entries offered in Minecraft's
+// beacon menu (`BeaconBlockEntity` and `BeaconScreen`) at pyramid level `1..=4`.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBEF" (0x4645424D)
+//   4..8   count    u32  0..=64 (BEACON_EFFECTS_MAX_COUNT)
+//   8..12  stride   u32  24 (STRIDE_BEACON_EFFECT)
+//   12..16 version  u32  1 (BEACON_EFFECTS_VERSION)
+//
+// Record layout (24 B, LE, sorted strictly ascending by unsigned `effect_hash`):
+//   0..8   effect_hash  u64  xxh64("ns:path", 0), non-zero, must match the `effect` string
+//   8..12  effect_off   u32  UTF-8 string-pool offset for the strict lowercase `ns:path` effect ID
+//   12..16 effect_len   u32  byte length of the effect ID (3..=256)
+//   16     level        u8   required beacon pyramid level (1..=3 primary, 4 secondary)
+//   17     flags        u8   reserved, must be 0
+//   18..20 reserved0    u16  reserved, must be 0
+//   20..24 reserved1    u32  reserved, must be 0
+
+/// Declarative beacon-menu effect entry stored in `MEXT`/`MBEF` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct BeaconEffectDef {
+    /// `xxh64("ns:path", 0)` lookup key matching the `effect` string.
+    pub effect_hash: u64
+    /// Byte offset of the UTF-8 `ns:path` `MobEffect` ID in the `MCNT` string pool.
+    pub effect_off: u32
+    /// Byte length of the UTF-8 `ns:path` `MobEffect` ID (`3..=256`).
+    pub effect_len: u32
+    /// Required beacon pyramid level (`1..=3` for primary powers, `4` for secondary powers).
+    pub level: u8
+    /// Reserved flags byte (must be `0`).
+    pub flags: u8
+    /// Reserved `u16` padding (must be `0`).
+    pub reserved0: u16
+    /// Reserved `u32` padding (must be `0`).
+    pub reserved1: u32
+}
+
+@derive(Copy)
+priv struct BeaconEffectEntry {
+    pub seq: u64
+    pub def: BeaconEffectDef
+}
+
+/// Returns `true` when `id` is one of the 6 `MobEffect` IDs already present in vanilla Minecraft
+/// `26.4.1` `BeaconBlockEntity.BEACON_EFFECTS` (`speed`, `haste`, `resistance`, `jump_boost`,
+/// `strength`, `regeneration`).
+@budget(max_heap_allocs: 0)
+pub fn is_vanilla_beacon_effect_id(id: [u8]) -> bool {
+    std.bytes.eq(id, "minecraft:speed")
+        || std.bytes.eq(id, "minecraft:haste")
+        || std.bytes.eq(id, "minecraft:resistance")
+        || std.bytes.eq(id, "minecraft:jump_boost")
+        || std.bytes.eq(id, "minecraft:strength")
+        || std.bytes.eq(id, "minecraft:regeneration")
+}
+
+/// Returns `true` when `id` is one of the 41 `MobEffect` IDs registered in vanilla Minecraft
+/// `26.4.1` (`net.minecraft.world.effect.MobEffectIds`).
+@budget(max_heap_allocs: 0)
+pub fn is_vanilla_mob_effect_id(id: [u8]) -> bool {
+    let prefix: [u8] = "minecraft:"
+    if id.len() <= prefix.len() || !std.bytes.eq(id[0u64..prefix.len()], prefix) {
+        return false
+    }
+    let p: [u8] = id[prefix.len()..id.len()]
+    std.bytes.eq(p, "speed")
+        || std.bytes.eq(p, "slowness")
+        || std.bytes.eq(p, "haste")
+        || std.bytes.eq(p, "mining_fatigue")
+        || std.bytes.eq(p, "strength")
+        || std.bytes.eq(p, "instant_health")
+        || std.bytes.eq(p, "instant_damage")
+        || std.bytes.eq(p, "jump_boost")
+        || std.bytes.eq(p, "nausea")
+        || std.bytes.eq(p, "regeneration")
+        || std.bytes.eq(p, "resistance")
+        || std.bytes.eq(p, "fire_resistance")
+        || std.bytes.eq(p, "water_breathing")
+        || std.bytes.eq(p, "invisibility")
+        || std.bytes.eq(p, "blindness")
+        || std.bytes.eq(p, "night_vision")
+        || std.bytes.eq(p, "hunger")
+        || std.bytes.eq(p, "weakness")
+        || std.bytes.eq(p, "poison")
+        || std.bytes.eq(p, "wither")
+        || std.bytes.eq(p, "health_boost")
+        || std.bytes.eq(p, "absorption")
+        || std.bytes.eq(p, "saturation")
+        || std.bytes.eq(p, "glowing")
+        || std.bytes.eq(p, "levitation")
+        || std.bytes.eq(p, "luck")
+        || std.bytes.eq(p, "unluck")
+        || std.bytes.eq(p, "slow_falling")
+        || std.bytes.eq(p, "conduit_power")
+        || std.bytes.eq(p, "dolphins_grace")
+        || std.bytes.eq(p, "bad_omen")
+        || std.bytes.eq(p, "hero_of_the_village")
+        || std.bytes.eq(p, "darkness")
+        || std.bytes.eq(p, "trial_omen")
+        || std.bytes.eq(p, "raid_omen")
+        || std.bytes.eq(p, "wind_charged")
+        || std.bytes.eq(p, "weaving")
+        || std.bytes.eq(p, "oozing")
+        || std.bytes.eq(p, "infested")
+        || std.bytes.eq(p, "breath_of_the_nautilus")
+        || std.bytes.eq(p, "freezing")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbef_is_valid_effect_id(raw: [u8]) -> bool {
+    raw.len() >= 3u64
+        && raw.len() <= BEACON_EFFECTS_MAX_ID_BYTES
+        && is_strict_resource_id(raw)
+        && !is_vanilla_beacon_effect_id(raw)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbef_is_valid_level(level: u8) -> bool {
+    level >= BEACON_EFFECT_MIN_LEVEL && level <= BEACON_EFFECT_MAX_LEVEL
+}
+
+priv fn mbef_has_effect_hash(b: ContentPackBuilder, effect_hash: u64) -> bool {
+    let i: u64 = 0u64
+    while i < b.beacon_effects.len() {
+        if b.beacon_effects[i].def.effect_hash == effect_hash {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn insert_beacon_effect_entry(
+    mut b: ContentPackBuilder,
+    effect: str,
+    level: u8,
+    allow_existing_keep_first: bool,
+) -> bool {
+    let raw: [u8] = effect
+    if !mbef_is_valid_level(level) || !mbef_is_valid_effect_id(raw) {
+        return false
+    }
+    let h: u64 = std.hash.xxh64(raw, 0u64)
+    if h == 0u64 {
+        return false
+    }
+    if mbef_has_effect_hash(b, h) {
+        return allow_existing_keep_first
+    }
+    if b.beacon_effects.len() >= BEACON_EFFECTS_MAX_COUNT {
+        return false
+    }
+    let eid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, effect)
+    let seq: u64 = b.beacon_effects.len()
+    b.beacon_effects.push(BeaconEffectEntry {
+        seq: seq
+        def: BeaconEffectDef {
+            effect_hash: h
+            effect_off: eid
+            effect_len: 0u32
+            level: level
+            flags: 0u8
+            reserved0: 0u16
+            reserved1: 0u32
+        }
+    })
+    true
+}
+
+/// Offers `effect` in Minecraft's beacon menu from pyramid level `level` (`1..=4`).
+///
+/// Levels `1..=3` add primary powers (which can also be upgraded to level `II` at pyramid level
+/// `4`, matching vanilla); level `4` adds a secondary power alongside `minecraft:regeneration`.
+/// `effect` must be a strict lowercase `"ns:path"` identifier (up to `256` bytes) referring to a
+/// vanilla Minecraft `26.4.1` `MobEffect`, an effect declared by this mod via `add_effect`, or an
+/// effect in a declared `deps` / `optional_deps` namespace (`marrow check` and `marrow fuse`
+/// verify existence and dependency ownership).
+///
+/// Stored in the optional `MEXT`/`MBEF` v1 sub-table (at most `BEACON_EFFECTS_MAX_COUNT` = `64`
+/// entries per pack). Returns `false` and leaves the builder unchanged when `level` is outside
+/// `1..=4`, `effect` is not a valid strict lowercase `"ns:path"`, `effect` is one of vanilla's 6
+/// existing beacon effects (`speed`, `haste`, `resistance`, `jump_boost`, `strength`,
+/// `regeneration`), `effect` was already added to this builder, or the `64`-entry cap is full.
+///
+/// **Beacon screen row capacity (`26.4.1`, `22x22` px buttons):**
+/// - Primary rows (levels `1..=3`): `3` total buttons fit cleanly clear of the tier pyramid icon
+///   and center divider (`+1` added on level 1, `+1` on level 2, `+2` on level 3). `4` buttons use
+///   a `1` px gap (`x = 22..112`) and stay inside the primary well without crossing the divider,
+///   overlapping part of the pyramid icon. `5+` buttons are compacted inside `x = 11..113` so they
+///   never clip off the panel, though they overlap horizontally.
+/// - Secondary panel (level `4`, including `minecraft:regeneration` and the `II` upgrade button):
+///   `4` buttons fit on one row (`y = 47`, `+2` added); `5..=8` buttons wrap cleanly onto a second
+///   row (`y = 72`, up to `+6` added) with zero overlap. `9+` buttons split across those two rows
+///   and compact inside `x = 118..218`.
+///
+/// Added effects are ordered deterministically by `effect` ID after vanilla's entries on each
+/// tier. When a world is later loaded without the mod, vanilla drops the unknown stored effect.
+pub fn ContentPackBuilder.add_beacon_effect(
+    mut b: ContentPackBuilder,
+    effect: str,
+    level: u8,
+) -> bool {
+    insert_beacon_effect_entry(mut b, effect, level, false)
+}
+
+priv fn append_mbef_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.beacon_effects.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > BEACON_EFFECTS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: BeaconEffectDef = b.beacon_effects[i].def
+        if d.effect_hash == 0u64 || !mbef_is_valid_level(d.level)
+            || d.flags != 0u8 || d.reserved0 != 0u16 || d.reserved1 != 0u32
+        {
+            return .Err(.MalformedPacket)
+        }
+        let esp: StrSpan = resolve_span(spans, d.effect_off)
+        let eo: u64 = esp.off.to_u64()
+        let el: u64 = esp.len.to_u64()
+        if eo > pool_view.len() || el > pool_view.len() - eo {
+            return .Err(.PoolOutOfBounds)
+        }
+        let eb: [u8] = pool_view[eo..eo + el]
+        if !mbef_is_valid_effect_id(eb) || std.hash.xxh64(eb, 0u64) != d.effect_hash {
+            return .Err(.MalformedPacket)
+        }
+        b.beacon_effects[i].def.effect_off = esp.off
+        b.beacon_effects[i].def.effect_len = esp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.beacon_effects.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: BeaconEffectEntry, c: BeaconEffectEntry| -> Ordering {
+            if a.def.effect_hash < c.def.effect_hash { .Less }
+            else if a.def.effect_hash > c.def.effect_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.beacon_effects[i].def.effect_hash <= b.beacon_effects[i - 1u64].def.effect_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(BEACON_EFFECTS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_BEACON_EFFECT)
+    out.push_u32_le(BEACON_EFFECTS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: BeaconEffectDef = b.beacon_effects[i].def
+        out.push_u64_le(d.effect_hash)
+        out.push_u32_le(d.effect_off)
+        out.push_u32_le(d.effect_len)
+        out.push_byte(d.level)
+        out.push_byte(0u8)
+        out.push_u16_le(0u16)
+        out.push_u32_le(0u32)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: BEACON_EFFECTS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: BEACON_EFFECTS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbef_at(raw: [u8], at: u64) -> BeaconEffectDef {
+    BeaconEffectDef {
+        effect_hash: wire.get_u64_le(raw, at)
+        effect_off: wire.get_u32_le(raw, at + 8u64)
+        effect_len: wire.get_u32_le(raw, at + 12u64)
+        level: raw[at + 16u64]
+        flags: raw[at + 17u64]
+        reserved0: wire.get_u16_le(raw, at + 18u64)
+        reserved1: wire.get_u32_le(raw, at + 20u64)
+    }
+}
+
+priv fn validate_mext_beacon_effects_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mbef {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mbef.count {
+        let d: BeaconEffectDef = read_mbef_at(raw, spans.mbef.off + i * spans.mbef.stride)
+        if d.effect_hash == 0u64 || (i > 0u64 && d.effect_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if !mbef_is_valid_level(d.level) || d.flags != 0u8 || d.reserved0 != 0u16 || d.reserved1 != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        let o: u64 = d.effect_off.to_u64()
+        let l: u64 = d.effect_len.to_u64()
+        if l < 3u64 || l > BEACON_EFFECTS_MAX_ID_BYTES {
+            return .Err(.MalformedPacket)
+        }
+        if check_pool_span(raw, po, pl, o, l) is .Err(e) {
+            return .Err(e)
+        }
+        let eb: [u8] = raw[po + o..po + o + l]
+        if !mbef_is_valid_effect_id(eb) || std.hash.xxh64(eb, 0u64) != d.effect_hash {
+            return .Err(.MalformedPacket)
+        }
+        prev_h = d.effect_hash
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_beacon_effects_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.beacon_effects_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.beacon_effect_at(raw, i) is .Some(d) {
+            if d.effect_hash == 0u64 || !mbef_is_valid_level(d.level)
+                || d.flags != 0u8 || d.reserved0 != 0u16 || d.reserved1 != 0u32
+            {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let eb: [u8] = view.read_str(raw, d.effect_off, d.effect_len)
+            if !mbef_is_valid_effect_id(eb) || std.hash.xxh64(eb, 0u64) != d.effect_hash {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+            let eff_s: str = try { std.text.from_utf8_slice(eb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            if strict && mbef_has_effect_hash(b, d.effect_hash) {
+                return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TABLE_COUNT.to_u32() + 7u32, id_hash: d.effect_hash })
+            }
+            if !insert_beacon_effect_entry(mut b, eff_s, d.level, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of extra beacon-menu effects in this view's `MEXT`/`MBEF` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.beacon_effects_count(v: ContentPackView) -> u32 {
+    v.beacon_effects.count.to_u32()
+}
+
+/// Returns the `BeaconEffectDef` at sorted index `idx` from this view's `MEXT`/`MBEF` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.beacon_effect_at(
+    v: ContentPackView,
+    raw: [u8],
+    idx: u32,
+) -> Option<BeaconEffectDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.beacon_effects.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbef_at(raw, v.beacon_effects.off + i * v.beacon_effects.stride))
+}
+
+/// Looks up the `BeaconEffectDef` for `effect_hash` in this view's sorted `MEXT`/`MBEF` table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.beacon_effect_for(
+    v: ContentPackView,
+    raw: [u8],
+    effect_hash: u64,
+) -> Option<BeaconEffectDef> {
+    if v.beacon_effects.count == 0u64 || raw.len() < v.total_bytes || effect_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.beacon_effects.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = v.beacon_effects.off + mid * v.beacon_effects.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == effect_hash {
+            return .Some(read_mbef_at(raw, at))
+        } else if h < effect_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}

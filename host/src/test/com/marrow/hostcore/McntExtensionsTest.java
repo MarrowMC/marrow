@@ -70,6 +70,7 @@ public final class McntExtensionsTest {
         testMvblV2StateFilterAndCfgKey();
         testMbsoBlockOpenSounds();
         testMbciBlockCloneItems();
+        testMbefBeaconEffects();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3221,6 +3222,162 @@ public final class McntExtensionsTest {
                     && "minecraft:cactus".equals(rt.blockCloneItems(hPot).get(0).itemId()), "HCR MBCI replace=true swaps");
                 rt.clearContentDefs();
                 check(rt.blockCloneItems(hPot).isEmpty() && rt.blockCloneItems(hLat).isEmpty(), "HCR clearContentDefs clears MBCI");
+            } finally {
+                rt.shutdown();
+                java.nio.file.Files.deleteIfExists(tmp);
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError(ioe);
+        }
+    }
+
+    private static byte[] buildMbefMcnt(
+        long[] hashes,
+        String[] ids,
+        int[] levels,
+        int dirVer,
+        int hdrVer,
+        int hdrStride,
+        boolean swapFirstTwo
+    ) {
+        ByteArrayOutputStream pool = new ByteArrayOutputStream();
+        int n = hashes.length;
+        int[][] spans = new int[n][];
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            spans[i] = ids[i].isEmpty() ? new int[] { 0, 0 } : addStr(pool, ids[i]);
+            order[i] = Integer.valueOf(i);
+        }
+        Arrays.sort(order, (a, b) -> Long.compareUnsigned(hashes[a.intValue()], hashes[b.intValue()]));
+        if (swapFirstTwo && n >= 2) {
+            Integer tmp = order[0];
+            order[0] = order[1];
+            order[1] = tmp;
+        }
+        byte[] poolBytes = pool.toByteArray();
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbefOff = align8(poolOff + poolBytes.length);
+        int mbefLen = 16 + n * McntExtDir.STRIDE_BEACON_EFFECT;
+        int mextOff = align8(mbefOff + mbefLen);
+        int total = mextOff + McntExtDir.MEXT_HEADER_BYTES + McntExtDir.MEXT_ENTRY_BYTES;
+
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC);
+        bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR);
+        bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total);
+        bb.putInt(24, poolOff);
+        bb.putInt(28, poolBytes.length);
+        System.arraycopy(poolBytes, 0, raw, poolOff, poolBytes.length);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+
+        bb.putInt(mbefOff, McntExtDir.MBEF_MAGIC);
+        bb.putInt(mbefOff + 4, n);
+        bb.putInt(mbefOff + 8, hdrStride);
+        bb.putInt(mbefOff + 12, hdrVer);
+        for (int i = 0; i < n; i++) {
+            int src = order[i].intValue();
+            int at = mbefOff + 16 + i * McntExtDir.STRIDE_BEACON_EFFECT;
+            bb.putLong(at, hashes[src]);
+            bb.putInt(at + 8, spans[src][0]);
+            bb.putInt(at + 12, spans[src][1]);
+            bb.put(at + 16, (byte) levels[src]);
+            bb.put(at + 17, (byte) 0);
+            bb.putShort(at + 18, (short) 0);
+            bb.putInt(at + 20, 0);
+        }
+
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC);
+        bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        bb.putInt(mextOff + 16, McntExtDir.MBEF_MAGIC);
+        bb.putInt(mextOff + 20, mbefOff);
+        bb.putInt(mextOff + 24, mbefLen);
+        bb.putShort(mextOff + 28, (short) dirVer);
+        bb.putShort(mextOff + 30, (short) 0);
+        return raw;
+    }
+
+    private static void testMbefBeaconEffects() {
+        int st = McntExtDir.STRIDE_BEACON_EFFECT;
+        check(McntExtDir.MBEF_MAGIC == 0x4645_424D && McntExtDir.MBEF_VERSION == 1 && st == 24
+            && McntExtDir.BEACON_EFFECTS_MAX_COUNT == 64
+            && McntExtDir.BEACON_EFFECTS_MAX_ID_BYTES == 256
+            && McntExtDir.BEACON_EFFECT_MIN_LEVEL == 1
+            && McntExtDir.BEACON_EFFECT_MAX_LEVEL == 4, "MBEF constants");
+        for (String v : new String[] {
+            "minecraft:speed", "minecraft:haste", "minecraft:resistance",
+            "minecraft:jump_boost", "minecraft:strength", "minecraft:regeneration"
+        }) {
+            check(McntExtDir.isVanillaBeaconEffectId(v) && !McntExtDir.isValidBeaconEffectId(v),
+                "MBEF rejects vanilla beacon effect " + v);
+        }
+        check(McntExtDir.isValidBeaconEffectId("minecraft:night_vision")
+            && McntExtDir.isValidBeaconEffectId("ember:long_reach")
+            && !McntExtDir.isValidBeaconEffectId("a:../b")
+            && !McntExtDir.isValidBeaconEffectId("Bad:id"), "MBEF ID validation");
+
+        String nv = "minecraft:night_vision";
+        String lr = "ember:long_reach";
+        long hNv = Xxh64.hash(nv);
+        long hLr = Xxh64.hash(lr);
+        byte[] ok = buildMbefMcnt(new long[] { hNv, hLr }, new String[] { nv, lr }, new int[] { 1, 4 }, 1, 1, st, false);
+        McntExtDir.Parsed parsed = McntExtDir.parse(ok);
+        check(parsed.beaconEffects().length == 2, "MBEF valid parse count == 2");
+
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { hNv }, new String[] { nv }, new int[] { 1 }, 2, 1, st, false)), "MBEF bad dirVer");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { hNv }, new String[] { nv }, new int[] { 1 }, 1, 2, st, false)), "MBEF bad hdrVer");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { hNv }, new String[] { nv }, new int[] { 1 }, 1, 1, 16, false)), "MBEF bad stride");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { 0L }, new String[] { nv }, new int[] { 1 }, 1, 1, st, false)), "MBEF zero hash");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { hNv ^ 1L }, new String[] { nv }, new int[] { 1 }, 1, 1, st, false)), "MBEF forged hash");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { hNv, hNv }, new String[] { nv, nv }, new int[] { 1, 2 }, 1, 1, st, false)), "MBEF dup hash");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { hNv, hLr }, new String[] { nv, lr }, new int[] { 1, 4 }, 1, 1, st, true)), "MBEF unsorted hash");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { hNv }, new String[] { nv }, new int[] { 0 }, 1, 1, st, false)), "MBEF level 0");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { hNv }, new String[] { nv }, new int[] { 5 }, 1, 1, st, false)), "MBEF level 5");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { Xxh64.hash("minecraft:speed") }, new String[] { "minecraft:speed" }, new int[] { 1 }, 1, 1, st, false)), "MBEF vanilla speed");
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(new long[] { Xxh64.hash("a:../b") }, new String[] { "a:../b" }, new int[] { 1 }, 1, 1, st, false)), "MBEF traversal");
+
+        int rec0 = parsed.entries().get(Integer.valueOf(McntExtDir.MBEF_MAGIC)).offset() + 16;
+        byte[] badFl = ok.clone(); badFl[rec0 + 17] = 1;
+        checkThrows(() -> McntExtDir.parse(badFl), "MBEF non-zero flags");
+        byte[] badR0 = ok.clone(); badR0[rec0 + 18] = 1;
+        checkThrows(() -> McntExtDir.parse(badR0), "MBEF non-zero reserved0");
+        byte[] badR1 = ok.clone(); badR1[rec0 + 20] = 1;
+        checkThrows(() -> McntExtDir.parse(badR1), "MBEF non-zero reserved1");
+        byte[] badSpan = ok.clone();
+        ByteBuffer.wrap(badSpan).order(ByteOrder.LITTLE_ENDIAN).putInt(rec0 + 8, 99999);
+        checkThrows(() -> McntExtDir.parse(badSpan), "MBEF OOB pool offset");
+
+        long[] h65 = new long[65]; String[] s65 = new String[65]; int[] l65 = new int[65];
+        for (int i = 0; i < 65; i++) { s65[i] = "ember:e" + i; h65[i] = Xxh64.hash(s65[i]); l65[i] = 1; }
+        checkThrows(() -> McntExtDir.parse(buildMbefMcnt(h65, s65, l65, 1, 1, st, false)), "MBEF count 65");
+
+        // HostCoreRuntime keep-first, replace=true, clearContentDefs, and 64-cap.
+        try {
+            java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("marrow-mbef-test");
+            HostCoreRuntime rt = new HostCoreRuntime(
+                new FfmNativeBackend(), tmp, HostAbi.MC_26_4_1, true, false, false);
+            try {
+                String sf = "minecraft:slow_falling";
+                long hSf = Xxh64.hash(sf);
+                byte[] p1 = buildMbefMcnt(new long[] { hNv }, new String[] { nv }, new int[] { 1 }, 1, 1, st, false);
+                byte[] p2 = buildMbefMcnt(new long[] { hNv, hSf }, new String[] { nv, sf }, new int[] { 4, 3 }, 1, 1, st, false);
+                rt.loadContentDefs(p1, 0, true);
+                rt.loadContentDefs(p2, 0, false);
+                McntExtDir.BeaconEffectDef[] merged = rt.beaconEffectDefs();
+                check(merged.length == 2, "HCR MBEF merged count == 2");
+                for (McntExtDir.BeaconEffectDef d : merged) {
+                    if (d.effectHash() == hNv) check(d.level() == 1, "HCR MBEF keep-first keeps level 1");
+                    if (d.effectHash() == hSf) check(d.level() == 3, "HCR MBEF merges slow_falling level 3");
+                }
+                rt.loadContentDefs(p2, 0, true);
+                for (McntExtDir.BeaconEffectDef d : rt.beaconEffectDefs()) {
+                    if (d.effectHash() == hNv) check(d.level() == 4, "HCR MBEF replace=true updates level 4");
+                }
+                rt.clearContentDefs();
+                check(rt.beaconEffectDefs().length == 0, "HCR clearContentDefs clears MBEF");
             } finally {
                 rt.shutdown();
                 java.nio.file.Files.deleteIfExists(tmp);

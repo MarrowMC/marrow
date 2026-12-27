@@ -2226,6 +2226,7 @@ public final class HostCoreRuntime {
     private volatile Map<Long, McntExtDir.BlockOpenSoundsDef> blockOpenSoundsByHash = Collections.emptyMap();
     private volatile Map<Long, List<McntExtDir.BlockCloneItemDef>> blockCloneItemsByHash = Collections.emptyMap();
     private volatile int blockCloneItemCount;
+    private volatile McntExtDir.BeaconEffectDef[] beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
     private static final ThreadLocal<float[]> LAST_ARMOR_PIERCE_OUT = ThreadLocal.withInitial(() -> new float[] { -1.0f });
     private volatile McntDefs.FluidDef[] fluidDefs = new McntDefs.FluidDef[0];
     private volatile NativeBackend.HostSyncCallHandler hostSyncCallHandler;
@@ -6311,6 +6312,7 @@ public final class HostCoreRuntime {
         this.blockOpenSoundsByHash = Collections.emptyMap();
         this.blockCloneItemsByHash = Collections.emptyMap();
         this.blockCloneItemCount = 0;
+        this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
             this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
             this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -6615,6 +6617,7 @@ public final class HostCoreRuntime {
         this.blockOpenSoundsByHash = Collections.emptyMap();
         this.blockCloneItemsByHash = Collections.emptyMap();
         this.blockCloneItemCount = 0;
+        this.beaconEffectDefs = new McntExtDir.BeaconEffectDef[0];
         this.fluidDefs = new McntDefs.FluidDef[0];
         this.creativeTabDefs = new McntDefs.CreativeTabDef[0];
         this.keybindDefs = new McntDefs.KeybindDef[0];
@@ -16939,6 +16942,8 @@ public final class HostCoreRuntime {
     public McntExtDir.BlockOpenSoundsDef blockOpenSounds(long blockHash) { return blockOpenSoundsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the sorted {@code MEXT}/{@code MBCI} per-state pick-block item entries for {@code blockHash}, or an empty list. */
     public List<McntExtDir.BlockCloneItemDef> blockCloneItems(long blockHash) { return blockCloneItemsByHash.getOrDefault(Long.valueOf(blockHash), List.of()); }
+    /** Returns the merged {@code MEXT}/{@code MBEF} extra beacon-menu effect definitions (sorted by unsigned {@code effectHash}). */
+    public McntExtDir.BeaconEffectDef[] beaconEffectDefs() { return beaconEffectDefs.clone(); }
     /** Returns {@code true} when at least one {@code MEXT}/{@code MBAP} {@code animateTick} particle binding is loaded. */
     public boolean hasBlockAnimParticles() { return !blockAnimParticlesByHash.isEmpty(); }
     /** Returns {@code true} when at least one loaded {@code MEXT}/{@code MBAP} binding is currently enabled. */
@@ -17527,6 +17532,36 @@ public final class HostCoreRuntime {
                 this.blockCloneItemsByHash = Collections.unmodifiableMap(m);
                 this.blockCloneItemCount = total;
             }
+        }
+        McntExtDir.BeaconEffectDef[] addMbef = ext.beaconEffects();
+        if (addMbef.length > 0) {
+            java.util.TreeMap<Long, McntExtDir.BeaconEffectDef> byHash =
+                new java.util.TreeMap<>(Long::compareUnsigned);
+            for (McntExtDir.BeaconEffectDef cur : this.beaconEffectDefs) {
+                if (cur != null) {
+                    byHash.put(Long.valueOf(cur.effectHash()), cur);
+                }
+            }
+            for (McntExtDir.BeaconEffectDef d : addMbef) {
+                if (d == null || d.effectHash() == 0L
+                    || d.level() < McntExtDir.BEACON_EFFECT_MIN_LEVEL
+                    || d.level() > McntExtDir.BEACON_EFFECT_MAX_LEVEL
+                    || !McntExtDir.isValidBeaconEffectId(d.effectId())) {
+                    continue;
+                }
+                Long key = Long.valueOf(d.effectHash());
+                if (byHash.containsKey(key)) {
+                    continue;
+                }
+                if (byHash.size() >= McntExtDir.BEACON_EFFECTS_MAX_COUNT) {
+                    diagRing.warn("MBEF_LIMIT",
+                        "Ignoring beacon effect '" + d.effectId()
+                            + "': exceeds cap of " + McntExtDir.BEACON_EFFECTS_MAX_COUNT);
+                    continue;
+                }
+                byHash.put(key, d);
+            }
+            this.beaconEffectDefs = byHash.values().toArray(new McntExtDir.BeaconEffectDef[0]);
         }
     }
     /** Merges {@code MPRJ}, {@code MIT2}, and {@code MIAM} sub-tables from a parsed {@code MEXT} bundle. */

@@ -59,6 +59,7 @@ public final class DedicatedServerTest {
         "MarrowScreen",
         "Mc264AgentDriver",
         "Mc264Atmosphere",
+        "Mc264BeaconEffectsClient",
         "Mc264BlockAppearance",
         "Mc264BlockOpsClient",
         "Mc264BlockTintsClient",
@@ -294,6 +295,12 @@ public final class DedicatedServerTest {
             if (!serverTargets.contains(swapCls)) {
                 throw new AssertionError("Mc264Hooks must target registry-swap class on dedicated server: " + swapCls);
             }
+        }
+        if (serverTargets.contains(Mc264Hooks.CLS_BEACON_SCREEN)) {
+            throw new AssertionError("dedicated server must not target BeaconScreen");
+        }
+        if (!serverTargets.contains(Mc264Hooks.CLS_BEACON_BLOCK_ENTITY)) {
+            throw new AssertionError("dedicated server must target BeaconBlockEntity");
         }
         if (serverTargets.contains(Mc264Hooks.CLS_CREATIVE_SCREEN)) {
             throw new AssertionError("Mc264Hooks must not target CreativeModeInventoryScreen on dedicated server");
