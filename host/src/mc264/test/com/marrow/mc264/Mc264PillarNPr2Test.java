@@ -810,6 +810,20 @@ public final class Mc264PillarNPr2Test {
             HudPhaseCodec.mhc1InsetOffset(HudPhaseCodec.INSET_CHAT),
             "INSET_CHAT maps to offset 164");
 
+        // #1511: Ui.capture_mouse() world-input suppression predicate.
+        check(Mc264Adapter.shouldSuppressMouseForUiCapture(true, false, false, false, false),
+            "i1511: suppresses press/scroll when ungrabbed with no screen/overlay");
+        check(!Mc264Adapter.shouldSuppressMouseForUiCapture(false, false, false, false, false),
+            "i1511: idle false never suppresses");
+        check(!Mc264Adapter.shouldSuppressMouseForUiCapture(true, true, false, false, false),
+            "i1511: release always passes through");
+        check(!Mc264Adapter.shouldSuppressMouseForUiCapture(true, false, true, false, false),
+            "i1511: open vanilla/pause screen is never blocked");
+        check(!Mc264Adapter.shouldSuppressMouseForUiCapture(true, false, false, true, false),
+            "i1511: grabbed in-world cursor is never blocked");
+        check(!Mc264Adapter.shouldSuppressMouseForUiCapture(true, false, false, false, true),
+            "i1511: active overlay is never blocked");
+
         // HUD_INSET_CHAT (#1403): zero-alloc no-op when 0, pre-scale GUI-px shift, and inverse mouse alignment.
         org.joml.Matrix3x2f pose = new org.joml.Matrix3x2f();
         int[] updateCalls = new int[1];

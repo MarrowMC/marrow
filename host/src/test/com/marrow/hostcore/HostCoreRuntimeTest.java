@@ -4058,6 +4058,26 @@ public final class HostCoreRuntimeTest {
             st.putInt(HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, Float.floatToRawIntBits(-9999.0f));
             check(rt.hudCrosshairOffsetX() == 2048.0f && rt.hudCrosshairOffsetY() == -2048.0f, "hp: crosshair clamped");
 
+            // #1511: per-frame Ui.capture_mouse() via MHC1_FLAGS_OFF + volatile fast path.
+            check(!rt.isHudCaptureMouse(), "i1511: capture_mouse default false");
+            st.putInt(HudPhaseCodec.MHC1_FLAGS_OFF, HudPhaseCodec.MHC1_FLAG_CAPTURE_MOUSE);
+            rt.syncHudCaptureMouse();
+            check(rt.isHudCaptureMouse(), "i1511: capture_mouse armed after sync");
+            // Mid-frame native clear (slot disable/quarantine/unload) is observed immediately.
+            st.putInt(HudPhaseCodec.MHC1_FLAGS_OFF, 0);
+            check(!rt.isHudCaptureMouse(), "i1511: mid-frame native clear drops capture");
+            // Start-of-frame clearHudCaptureMouse clears both volatile flag and MHC1 bit 0.
+            st.putInt(HudPhaseCodec.MHC1_FLAGS_OFF, HudPhaseCodec.MHC1_FLAG_CAPTURE_MOUSE | 2);
+            rt.syncHudCaptureMouse();
+            check(rt.isHudCaptureMouse(), "i1511: re-armed");
+            rt.clearHudCaptureMouse();
+            check(!rt.isHudCaptureMouse(), "i1511: cleared on frame start");
+            checkEq(2, st.getInt(HudPhaseCodec.MHC1_FLAGS_OFF), "i1511: clearHudCaptureMouse clears only bit 0");
+            // Re-arm to verify disconnect clearHudMirror zeroes it.
+            st.putInt(HudPhaseCodec.MHC1_FLAGS_OFF, HudPhaseCodec.MHC1_FLAG_CAPTURE_MOUSE);
+            rt.syncHudCaptureMouse();
+            check(rt.isHudCaptureMouse(), "i1511: armed before disconnect");
+
             // Disconnect clears MHB1/MHC1 and bumps reset_seq even when hudMirror ring is unallocated.
             rt.clearHudMirror();
             checkEq(0, st.getInt(HudPhaseCodec.MHB1_OFF), "hp: MHB1 cleared");
@@ -4070,6 +4090,8 @@ public final class HostCoreRuntimeTest {
             checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_HEALTH_HEIGHT), "hp: health height cleared on disconnect");
             checkEq(0, st.getInt(HudPhaseCodec.MHC1_INSET_CHAT_OFF), "hp: chat inset zeroed");
             checkEq(0, rt.hudInsetPx(HudPhaseCodec.INSET_CHAT), "hp: chat inset cleared on disconnect");
+            checkEq(0, st.getInt(HudPhaseCodec.MHC1_FLAGS_OFF), "i1511: MHC1_FLAGS_OFF zeroed on disconnect");
+            check(!rt.isHudCaptureMouse(), "i1511: capture_mouse cleared on disconnect");
             checkEq(1, st.getInt(HudPhaseCodec.MHB1_RESET_SEQ_OFF), "hp: reset seq bumped");
 
             final int[] nested = new int[1];

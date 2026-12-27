@@ -11849,6 +11849,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264ItemTooltips.pullLinesAfterHud(ad.runtime, hadTooltipTarget);
                 ad.syncTextInput(mc, (flags & HostAbi.OUT_TEXT_INPUT) != 0);
                 ad.syncCursorGrab(mc, flags);
+                ad.runtime.syncHudCaptureMouse();
             }
             Mc264Keybinds.drainActions(mc, ad.runtime, ad.marrowScreenOpen, ad.heldGlfwMouseButtons());
             Mc264ScreenHooks.drainActions(mc, ad, true);
@@ -11866,6 +11867,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                             && ad.runtime.setConfig(CFG_HUD_HIDDEN, "1") == 0))) {
                     ad.hudTreePopulated = false;
                 }
+            }
+            if (promptBlocked || ad.suspendedForVanillaChild || hudHidden || !renderLevel) {
+                ad.runtime.clearHudCaptureMouse();
             }
             Mc264ItemTooltips.onHudSkipped(ad.runtime);
             ad.syncTextInput(mc, false);
@@ -12107,6 +12111,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.consumedMousePresses &= ~consumedBit;
             }
         }
+        // Suppress world click presses captured by Ui.capture_mouse() AFTER updating
+        // consumedMousePresses so the matching RELEASE always passes through to MouseHandler.
+        if (!consume && action == InputConstants.PRESS && ad.isUiMouseCaptureActive(ad.client, false)) {
+            consume = true;
+        }
         if (consume) {
             Minecraft mc = ad.client;
             if (mc != null && mc.getFramerateLimitTracker() != null) {
@@ -12135,7 +12144,31 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264ContainerScreen.onMarrowScreenScroll(ad, ad.client, dx, dy, true, cancelled);
         }
         return cancelled || wasMarrow || ad.isMarrowScreenActive()
-            || ad.isDrawerCursorActive(ad.client);
+            || ad.isDrawerCursorActive(ad.client)
+            || ad.isUiMouseCaptureActive(ad.client, false);
+    }
+
+    /**
+     * Pure predicate for {@code Ui.capture_mouse()} world-input suppression: suppresses only
+     * non-release mouse events when no screen or overlay is open and the cursor is ungrabbed.
+     */
+    static boolean shouldSuppressMouseForUiCapture(
+        boolean hudCaptureMouse, boolean isRelease, boolean screenOpen, boolean mouseGrabbed, boolean hasOverlay
+    ) {
+        return hudCaptureMouse && !isRelease && !screenOpen && !mouseGrabbed && !hasOverlay;
+    }
+
+    private boolean isUiMouseCaptureActive(Minecraft mc, boolean isRelease) {
+        if (isRelease || !runtime.isHudCaptureMouse()) {
+            return false;
+        }
+        if (mc == null || mc.level == null) {
+            return false;
+        }
+        boolean screenOpen = isScreenOpen(mc);
+        boolean mouseGrabbed = mc.mouseHandler != null && mc.mouseHandler.isMouseGrabbed();
+        boolean hasOverlay = mc.gui != null && mc.gui.overlay() != null;
+        return shouldSuppressMouseForUiCapture(true, false, screenOpen, mouseGrabbed, hasOverlay);
     }
 
     public static void onMouseMove(long window, double x, double y, double dx, double dy) {
@@ -13481,6 +13514,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264BlockAppearance.onClientLevelChanged(ad, newLevel);
             Mc264BlockOps.clearClientRenderStacks();
             Mc264BlockOpsClient.onClientLevelChanged(mc, newLevel);
+            ad.runtime.clearHudCaptureMouse();
         }
         if (newLevel == null) {
             Mc264BlockOps.clearClientRenderStacks();

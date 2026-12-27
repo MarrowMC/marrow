@@ -296,6 +296,7 @@ pub fn rt_hud_clear_local(mut b: HostBridge) {
     rt_hud_clear_crosshair_offsets(mut b)
     rt_hud_clear_health_heights(mut b)
     rt_hud_clear_chat_insets(mut b)
+    rt_hud_clear_capture_mouse(mut b)
     b.sim.toasts.clear()
     rt_host_assets_clear_remote_pending(mut b.host_assets)
     rt_sound_watch_clear_remote(mut b.sound_watches)

@@ -51,8 +51,12 @@ public final class HudPhaseCodec {
     public static final int MHC1_INSET_HEALTH_HEIGHT_OFF = 160;
     /** Byte offset of {@code MHC1} combined signed {@code inset_chat} ({@code i32} LE). */
     public static final int MHC1_INSET_CHAT_OFF = 164;
+    /** Byte offset of {@code MHC1} per-frame HUD flags ({@code u32} LE, see {@link #MHC1_FLAG_CAPTURE_MOUSE}). */
+    public static final int MHC1_FLAGS_OFF = 168;
+    /** {@link #MHC1_FLAGS_OFF} bit 0: a local client mod or built-in UI captured the mouse for the current frame. */
+    public static final int MHC1_FLAG_CAPTURE_MOUSE = 1 << 0;
     /** Active byte size of {@code MHC1}. */
-    public static final int MHC1_BYTES = 40;
+    public static final int MHC1_BYTES = 44;
 
     // ---- HUD phase region (MHP1) ----
 

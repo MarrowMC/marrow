@@ -29,8 +29,12 @@ pub const MHC1_CROSSHAIR_DY_OFF: u64 = 156u64
 pub const MHC1_INSET_HEALTH_HEIGHT_OFF: u64 = 160u64
 /// Byte offset of `MHC1` combined signed `inset_chat` (`i32` LE) inside `CFG_HUD_STATE_REGION`.
 pub const MHC1_INSET_CHAT_OFF: u64 = 164u64
-/// Byte size of the active `MHC1` block (`magic, seq, suppress_mask, inset[0..3], crosshair_dx, crosshair_dy, inset_health_height, inset_chat`).
-pub const MHC1_BYTES: u64 = 40u64
+/// Byte offset of `MHC1` per-frame HUD flags (`u32` LE, see `MHC1_FLAG_*`) inside `CFG_HUD_STATE_REGION`.
+pub const MHC1_FLAGS_OFF: u64 = 168u64
+/// `MHC1_FLAGS_OFF` bit 0: a local client mod or built-in UI captured the mouse for the current frame.
+pub const MHC1_FLAG_CAPTURE_MOUSE: u32 = 1u32
+/// Byte size of the active `MHC1` block (`magic, seq, suppress_mask, inset[0..3], crosshair_dx, crosshair_dy, inset_health_height, inset_chat, flags`).
+pub const MHC1_BYTES: u64 = 44u64
 
 /// Config key carrying the host-published 128 KiB `MHP1` off-heap `HOOK_HUD_PHASE` region (`"<addr>:<len>"`).
 pub const CFG_HUD_PHASE_REGION: str = "marrow.hud_phase_region"
@@ -165,6 +169,14 @@ pub struct HudPhaseState {
     pub eff_crosshair_dx: f32
     /// Combined clamped sum of `slot_crosshair_dy` across all 1024 slots (`-0.0` folded to `+0.0`).
     pub eff_crosshair_dy: f32
+    /// Whether `MHC1_FLAG_CAPTURE_MOUSE` was published as set for the current frame.
+    pub eff_capture_mouse: bool
+    /// Whether an allowed slot called `Ui.capture_mouse()` during `HOOK_HUD_PHASE` in the current frame.
+    pub phase_capture_mouse: bool
+    /// Saved `phase_capture_mouse` before invoking one mod slot in `HOOK_HUD_PHASE` (rolled back on trap).
+    pub slot_saved_capture_mouse: bool
+    /// `true` when a slot/all-controls clear must zero `MHC1_FLAG_CAPTURE_MOUSE` on the next `rt_hud_ctrl_flush`.
+    pub capture_mouse_clear_pending: bool
     /// Monotonic `MHC1` sequence counter published to the host.
     pub ctrl_seq: u32
     /// `true` when `eff_suppress` or `eff_insets` needs to be written to `CFG_HUD_STATE_REGION`.
@@ -206,6 +218,10 @@ pub fn hud_phase_state_new() -> HudPhaseState {
         eff_insets: [0i32; 5],
         eff_crosshair_dx: 0.0f32,
         eff_crosshair_dy: 0.0f32,
+        eff_capture_mouse: false,
+        phase_capture_mouse: false,
+        slot_saved_capture_mouse: false,
+        capture_mouse_clear_pending: false,
         ctrl_seq: 0u32,
         ctrl_dirty: false,
         last_reset_seq: 0u32,
@@ -327,11 +343,80 @@ pub fn rt_hud_ctrl_flush(mut b: HostBridge) needs { sys.SysC } {
     wire.put_u32_le(mut buf, 28u64, b.hud_phase.eff_crosshair_dy.to_bits())
     wire.put_i32_le(mut buf, 32u64, b.hud_phase.eff_insets[3u64])
     wire.put_i32_le(mut buf, 36u64, b.hud_phase.eff_insets[4u64])
-    // Write payload fields before publishing the magic/seq words.
+    // Write retained payload fields (8..40) without resurrecting per-frame MHC1_FLAGS_OFF (40..44)
+    // after the host clears it at the start of a new GUI frame.
     sys.SysC.msys_mem_write(addr + MHC1_OFF + 8u64, buf[8u64..40u64])
+    if b.hud_phase.capture_mouse_clear_pending {
+        let cur_fl: u32 = raw_read_u32(addr + MHC1_FLAGS_OFF)
+        if (cur_fl & MHC1_FLAG_CAPTURE_MOUSE) != 0u32 {
+            raw_write_u32(addr + MHC1_FLAGS_OFF, cur_fl & (~MHC1_FLAG_CAPTURE_MOUSE))
+        }
+        b.hud_phase.capture_mouse_clear_pending = false
+    }
     raw_write_u32(addr + MHC1_OFF + 4u64, next_seq)
     raw_write_u32(addr + MHC1_OFF, MHC1_MAGIC)
     b.hud_phase.ctrl_dirty = false
+}
+
+/// Clears per-frame UI mouse capture state and schedules `MHC1_FLAG_CAPTURE_MOUSE` clearing on the
+/// next `rt_hud_ctrl_flush`.
+@budget(max_heap_allocs: 0)
+pub fn rt_hud_clear_capture_mouse(mut b: HostBridge) {
+    if b.hud_phase.eff_capture_mouse || b.hud_phase.phase_capture_mouse {
+        b.hud_phase.eff_capture_mouse = false
+        b.hud_phase.phase_capture_mouse = false
+        b.hud_phase.capture_mouse_clear_pending = true
+        b.hud_phase.ctrl_dirty = true
+    }
+    b.hud_phase.slot_saved_capture_mouse = false
+    b.sim.mouse_captured = false
+}
+
+/// Drops a latched `phase_capture_mouse` when the host already cleared `MHC1_FLAG_CAPTURE_MOUSE` at
+/// the start of a new GUI frame.
+@budget(max_heap_allocs: 0)
+pub fn rt_hud_sync_phase_capture_from_host(mut b: HostBridge) needs { sys.SysC } {
+    if !b.hud_phase.phase_capture_mouse {
+        return
+    }
+    let addr: u64 = b.hud_phase.state_addr
+    if addr != 0u64 && b.hud_phase.state_len >= HUD_STATE_REGION_BYTES {
+        if (raw_read_u32(addr + MHC1_FLAGS_OFF) & MHC1_FLAG_CAPTURE_MOUSE) == 0u32 {
+            b.hud_phase.phase_capture_mouse = false
+        }
+    }
+}
+
+/// Publishes or clears the per-frame `MHC1_FLAG_CAPTURE_MOUSE` bit in `CFG_HUD_STATE_REGION`.
+/// Zero off-heap writes when idle (`!cap` and not previously set).
+@budget(max_heap_allocs: 0)
+pub fn rt_hud_write_capture_mouse(mut b: HostBridge, cap: bool) needs { sys.SysC } {
+    if !cap && !b.hud_phase.eff_capture_mouse && !b.hud_phase.capture_mouse_clear_pending {
+        return
+    }
+    if cap {
+        rt_hud_check_host_reset(mut b)
+    }
+    b.hud_phase.eff_capture_mouse = cap
+    b.hud_phase.capture_mouse_clear_pending = false
+    if b.frame_addr == 0u64 {
+        b.sim.mouse_captured = cap
+    }
+    let addr: u64 = b.hud_phase.state_addr
+    if addr == 0u64 || b.hud_phase.state_len < HUD_STATE_REGION_BYTES {
+        return
+    }
+    let cur: u32 = raw_read_u32(addr + MHC1_FLAGS_OFF)
+    if cap {
+        if (cur & MHC1_FLAG_CAPTURE_MOUSE) == 0u32 {
+            raw_write_u32(addr + MHC1_FLAGS_OFF, cur | MHC1_FLAG_CAPTURE_MOUSE)
+        }
+        if raw_read_u32(addr + MHC1_OFF) != MHC1_MAGIC {
+            raw_write_u32(addr + MHC1_OFF, MHC1_MAGIC)
+        }
+    } else if (cur & MHC1_FLAG_CAPTURE_MOUSE) != 0u32 {
+        raw_write_u32(addr + MHC1_FLAGS_OFF, cur & (~MHC1_FLAG_CAPTURE_MOUSE))
+    }
 }
 
 /// Clears one mod slot's HUD suppression mask, vertical insets, and queued local client messages.
@@ -341,6 +426,7 @@ pub fn rt_hud_phase_clear_slot(mut b: HostBridge, slot: u32) {
         return
     }
     rt_debug_clear_slot(mut b, slot)
+    rt_hud_clear_capture_mouse(mut b)
     let idx: u64 = slot.to_u64()
     let had: bool = b.hud_phase.slot_suppress[idx] != 0u32
         || b.hud_phase.slot_inset_bossbar[idx] != 0i32
@@ -416,6 +502,7 @@ pub fn rt_hud_phase_clear_all_controls(mut b: HostBridge) {
     b.sim.hud_insets[3u64] = 0i32
     b.sim.hud_insets[4u64] = 0i32
     b.sim.crosshair_offset = (0.0f32, 0.0f32)
+    rt_hud_clear_capture_mouse(mut b)
     if had {
         b.hud_phase.ctrl_dirty = true
     }
@@ -740,6 +827,7 @@ pub fn rt_hud_phase_enter_slot() needs { RtC } {
     b_sl[0u64].hud_phase.slot_saved_count = b_sl[0u64].hud_phase.stream_count
     b_sl[0u64].hud_phase.slot_saved_dropped = b_sl[0u64].hud_phase.stream_dropped
     b_sl[0u64].hud_phase.slot_saved_cancel = (b_sl[0u64].out_flags & wire.OUT_CANCEL_EVENT) != 0u32
+    b_sl[0u64].hud_phase.slot_saved_capture_mouse = b_sl[0u64].hud_phase.phase_capture_mouse
     b_sl[0u64].hud_phase.slot_clip_depth = 0u32
     b_sl[0u64].hud_phase.slot_pose_depth = 0u32
 }
@@ -762,6 +850,10 @@ pub fn rt_hud_phase_leave_slot(trapped: bool) needs { sys.SysC, RtC } {
             if b_sl[0u64].frame_addr == 0u64 {
                 b_sl[0u64].sim.event_cancelled = false
             }
+        }
+        if !b_sl[0u64].hud_phase.slot_saved_capture_mouse && b_sl[0u64].hud_phase.phase_capture_mouse {
+            b_sl[0u64].hud_phase.phase_capture_mouse = false
+            rt_hud_write_capture_mouse(mut b_sl[0u64], false)
         }
         b_sl[0u64].hud_phase.slot_clip_depth = 0u32
         b_sl[0u64].hud_phase.slot_pose_depth = 0u32

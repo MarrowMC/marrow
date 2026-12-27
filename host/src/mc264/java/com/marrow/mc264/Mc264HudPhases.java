@@ -427,10 +427,16 @@ public final class Mc264HudPhases {
      * advancing the tracker or reading any wall clock.
      */
     public static void onGuiExtractDeltaHead(net.minecraft.client.DeltaTracker tracker) {
-        if (Mc264Adapter.activeAdapter() == null) {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
             return;
         }
-        beginDeltaTrackerFrame(tracker);
+        if (beginDeltaTrackerFrame(tracker)) {
+            HostCoreRuntime rt = ad.hostRuntime();
+            if (rt != null) {
+                rt.clearHudCaptureMouse();
+            }
+        }
     }
 
     /**
@@ -442,12 +448,14 @@ public final class Mc264HudPhases {
         endDeltaTrackerFrame();
     }
 
-    static void beginDeltaTrackerFrame(net.minecraft.client.DeltaTracker tracker) {
+    static boolean beginDeltaTrackerFrame(net.minecraft.client.DeltaTracker tracker) {
         synchronized (DELTA_LOCK) {
-            if (deltaFrameDepth == 0) {
+            boolean outer = deltaFrameDepth == 0;
+            if (outer) {
                 captureDeltaTrackerLocked(tracker);
             }
             deltaFrameDepth++;
+            return outer;
         }
     }
 
@@ -605,6 +613,7 @@ public final class Mc264HudPhases {
         if (rt == null || !rt.isHudMirrorActive()) {
             return;
         }
+        rt.ensureHudStateRegion();
         Mc264HostAssets.syncSpritesIfDirty(ad, mc);
         publishBars(rt, mc, gui.hud,
             mc.getWindow().getGuiScaledWidth(),

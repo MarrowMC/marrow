@@ -12872,6 +12872,8 @@ priv fn rt_dispatch_hud_pre(
         let b_tm_sl67: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_tm_bx67)
         b_tm_sl67[0u64].mrhi_ui_preview_split_layer = 0u8
         rt_hud_clear_tooltip_lines(mut b_tm_sl67[0u64].hud)
+        b_tm_sl67[0u64].hud_phase.phase_capture_mouse = false
+        rt_hud_write_capture_mouse(mut b_tm_sl67[0u64], false)
         let _synced_h1: bool = rt_sync_shader_cfg_and_mask(mut core, mut b_tm_sl67[0u64], frame_addr, false)
         if core.shader_prev_drawer_open && !rt_shader_drawer_open(core) {
             out_flags = (out_flags & (~wire.OUT_UNGRAB_CURSOR)) | wire.OUT_GRAB_CURSOR
@@ -12942,6 +12944,7 @@ priv fn rt_dispatch_hud_pre(
                 virt_carried_eq = msi.carried_eq_id
             }
         }
+        rt_hud_sync_phase_capture_from_host(mut b_vm_pre_sl[0u64])
         rt_box_put<HostBridge>(bh, move b_vm_pre_bx)
     }
     let any_screen_open: bool = hud_screen_open || rt_bridge_screen_open(bh) || rt_has_open_marrow_panel(core)
@@ -13087,6 +13090,8 @@ priv fn rt_dispatch_hud_post(
         if wants_text {
             out_flags = out_flags | wire.OUT_TEXT_INPUT
         }
+        let cursor_grabbed: bool = (wire.get_u32_le(core.frame.bytes, wire.HF_CURSOR_GRABBED) & 1u32) != 0u32
+        let wants_capture_mouse: bool = keep_ui_visible && !cursor_grabbed && ui.want_capture_mouse(ctx_cur_sl70[0u64])
         if !ph.hud_hidden {
             rt_inv_draw_core_carried(mut ctx_cur_sl70[0u64], core)
         } else {
@@ -13108,6 +13113,10 @@ priv fn rt_dispatch_hud_post(
         let b_tm_bx71: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_tm_sl71: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_tm_bx71)
         b_tm_sl71[0u64].menu.ui_text_focused = wants_text
+        let phase_cap: bool = b_tm_sl71[0u64].hud_phase.phase_capture_mouse && keep_ui_visible && !cursor_grabbed
+        b_tm_sl71[0u64].hud_phase.phase_capture_mouse = false
+        let eff_cap: bool = (wants_capture_mouse || phase_cap) && b_tm_sl71[0u64].sim_cmd_mode == SIM_CMD_LIVE
+        rt_hud_write_capture_mouse(mut b_tm_sl71[0u64], eff_cap)
         if clip_write is .Some(cw) {
             if cw.len() <= marrow.CLIPBOARD_MAX_BYTES {
                 b_tm_sl71[0u64].pending_clipboard = .Some(move cw)

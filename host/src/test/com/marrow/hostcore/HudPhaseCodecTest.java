@@ -139,7 +139,9 @@ public final class HudPhaseCodecTest {
         checkEq(156, HudPhaseCodec.MHC1_CROSSHAIR_DY_OFF, "MHC1_CROSSHAIR_DY_OFF");
         checkEq(160, HudPhaseCodec.MHC1_INSET_HEALTH_HEIGHT_OFF, "MHC1_INSET_HEALTH_HEIGHT_OFF");
         checkEq(164, HudPhaseCodec.MHC1_INSET_CHAT_OFF, "MHC1_INSET_CHAT_OFF");
-        checkEq(40, HudPhaseCodec.MHC1_BYTES, "MHC1_BYTES");
+        checkEq(168, HudPhaseCodec.MHC1_FLAGS_OFF, "MHC1_FLAGS_OFF");
+        checkEq(1, HudPhaseCodec.MHC1_FLAG_CAPTURE_MOUSE, "MHC1_FLAG_CAPTURE_MOUSE");
+        checkEq(44, HudPhaseCodec.MHC1_BYTES, "MHC1_BYTES");
         checkEq(3, HudPhaseCodec.INSET_HEALTH_HEIGHT, "INSET_HEALTH_HEIGHT");
         checkEq(4, HudPhaseCodec.INSET_CHAT, "INSET_CHAT");
         checkEq(5, HudPhaseCodec.INSET_COUNT, "INSET_COUNT");

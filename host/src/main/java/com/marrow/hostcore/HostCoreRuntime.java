@@ -1632,6 +1632,8 @@ public final class HostCoreRuntime {
     private final byte[] screenEventScratch = new byte[ScreenMetaCodec.MSL1_MAILBOX_BYTES];
     private final RetainedRegion modUpdatesRegion = new RetainedRegion(CFG_MOD_UPDATES_REGION, "MOD_UPDATES");
     private final RetainedRegion hudStateRegion = new RetainedRegion(CFG_HUD_STATE_REGION, "HUD_STATE");
+    /** Zero-cost idle fast path for per-frame {@code Ui.capture_mouse()} ({@link HudPhaseCodec#MHC1_FLAG_CAPTURE_MOUSE}). */
+    private volatile boolean hudCaptureMouse;
     private final RetainedRegion hudPhaseRegion = new RetainedRegion(CFG_HUD_PHASE_REGION, "HUD_PHASE");
     private final ThreadLocal<int[]> hudPhaseGuard = ThreadLocal.withInitial(() -> new int[1]);
     private byte[] hudPhaseStreamScratch;
@@ -7950,6 +7952,7 @@ public final class HostCoreRuntime {
             return;
         }
         shutdownDone = true;
+        this.hudCaptureMouse = false;
         this.clientAudioConnected = false;
         this.lastPublishedAudioConnected = -1;
         syncAudioPumpState();
@@ -9008,6 +9011,7 @@ public final class HostCoreRuntime {
      * reset on disconnect, level drop, client close, and uninstall.
      */
     public void clearHudStateRegion() {
+        hudCaptureMouse = false;
         synchronized (hudMsgSeqLock) {
             OffHeapRegion reg = hudStateRegion.current();
             if (shutdownDone || reg == null) {
@@ -9093,6 +9097,55 @@ public final class HostCoreRuntime {
         return Float.intBitsToFloat((int) (hudCrosshairOffsetPacked() >>> 32));
     }
 
+    private boolean readMhc1CaptureMouse() {
+        OffHeapRegion reg = hudStateRegion.current();
+        if (reg == null || reg.getInt(HudPhaseCodec.MHC1_OFF) != HudPhaseCodec.MHC1_MAGIC) {
+            return false;
+        }
+        return (reg.getInt(HudPhaseCodec.MHC1_FLAGS_OFF) & HudPhaseCodec.MHC1_FLAG_CAPTURE_MOUSE) != 0;
+    }
+
+    /**
+     * Returns {@code true} when a local client mod or built-in UI captured mouse input for the
+     * current frame. Single {@code volatile boolean} read when idle ({@code false}); when armed,
+     * re-checks {@link HudPhaseCodec#MHC1_FLAGS_OFF} so mid-frame slot disable/quarantine/unload
+     * or pack swap clears capture immediately.
+     */
+    public boolean isHudCaptureMouse() {
+        if (!hudCaptureMouse) {
+            return false;
+        }
+        if (shutdownDone || !isHudMirrorActive() || !readMhc1CaptureMouse()) {
+            hudCaptureMouse = false;
+            return false;
+        }
+        return true;
+    }
+
+    /** Refreshes the cached {@link #isHudCaptureMouse()} flag from {@code MHC1} after a HUD dispatch. */
+    public void syncHudCaptureMouse() {
+        if (shutdownDone || !isHudMirrorActive()) {
+            hudCaptureMouse = false;
+            return;
+        }
+        hudCaptureMouse = readMhc1CaptureMouse();
+    }
+
+    /** Clears per-frame UI mouse capture on both the cached flag and {@code MHC1_FLAGS_OFF}. */
+    public void clearHudCaptureMouse() {
+        hudCaptureMouse = false;
+        if (shutdownDone || dedicatedServer) {
+            return;
+        }
+        OffHeapRegion reg = hudStateRegion.current();
+        if (reg != null) {
+            int cur = reg.getInt(HudPhaseCodec.MHC1_FLAGS_OFF);
+            if ((cur & HudPhaseCodec.MHC1_FLAG_CAPTURE_MOUSE) != 0) {
+                reg.putInt(HudPhaseCodec.MHC1_FLAGS_OFF, cur & ~HudPhaseCodec.MHC1_FLAG_CAPTURE_MOUSE);
+            }
+        }
+    }
+
     /**
      * Dispatches client-only {@link HostAbi#HOOK_HUD_PHASE} using {@value #CFG_HUD_PHASE_REGION}
      * and passes any emitted {@code MHP1} draw commands to {@code consumer} outside
@@ -9158,6 +9211,9 @@ public final class HostCoreRuntime {
                         hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
                     }
                     outFlags = dispatchIfActive(HostAbi.HOOK_HUD_PHASE);
+                    if (outFlags >= 0) {
+                        syncHudCaptureMouse();
+                    }
                     cmdCount = reg.getInt(HudPhaseCodec.MHP1_STREAM_HDR_OFF);
                     cmdBytes = reg.getInt(HudPhaseCodec.MHP1_STREAM_HDR_OFF + 4L);
                     dropped = reg.getInt(HudPhaseCodec.MHP1_STREAM_HDR_OFF + 8L);
@@ -13652,6 +13708,9 @@ public final class HostCoreRuntime {
         this.activeExtHooksMask = extMask;
         this.activeHooksMask = mask;
         this.activeCapsMask = caps;
+        if (!isHudMirrorActive()) {
+            this.hudCaptureMouse = false;
+        }
         if (bridgeInstalled) {
             BridgeAdapter.syncMask(mask);
         }

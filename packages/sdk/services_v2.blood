@@ -1467,7 +1467,17 @@ pub shareable service Ui {
     fn scroll_offset(id: str, area: Rect, content_h: f32, view_h: f32, step_px: f32) -> f32
     /// Sets the retained vertical scroll offset (in logical pixels) for `id` (`<= 0` or non-finite resets to `0.0`).
     fn set_scroll_offset(id: str, y: f32)
-    /// Marks mouse input as captured for the current frame so clicks over passive panels or popovers do not reach the world.
+    /// Marks mouse input as captured for the current frame so mouse-button presses and scroll-wheel
+    /// events over passive panels or popovers do not reach the world.
+    ///
+    /// Applies only while no Minecraft or Marrow screen or overlay is open and the cursor is
+    /// ungrabbed (so grabbed first-person play and vanilla screens such as the pause menu are never
+    /// blocked; use `.ScreenMouse` to intercept clicks on open vanilla screens). Mouse-button
+    /// releases, Marrow's own UI input, and keyboard input (including `Esc`) always pass through.
+    /// Resets automatically at the start of every frame, on disconnect/world change/pack swap, and
+    /// on slot disable/quarantine/unload. Callable in `.Hud2d` and `.HudPhase`; denied on server
+    /// hooks, dedicated servers, and remote server-pushed mods, and suppressed during non-live
+    /// simulation.
     fn capture_mouse()
     /// Requests focus for the widget whose qualified identifier hashes (`prim.id_hash_full`) to `id`
     /// during the active frame, or clears active focus when `id == 0`.

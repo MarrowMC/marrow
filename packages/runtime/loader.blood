@@ -9805,6 +9805,44 @@ priv fn svc_dispatch_decoded(
         if op == marrow.OP_UI_DISPLAY_ITEM_ACTIVATION {
             return svc_ui_display_item_activation(bh, in_bytes, out_ptr, out_cap)
         }
+        if op == marrow.OP_UI_CAPTURE_MOUSE {
+            if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if bh != 0u64 {
+                let b_cm_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_cm_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_cm_bx)
+                let denied: bool = b_cm_sl[0u64].is_server_hook
+                    || svc_recipes_is_dedicated_server(b_cm_sl[0u64])
+                    || !rt_client_session_slot_allowed(b_cm_sl[0u64], mod_slot)
+                if denied {
+                    rt_box_put<HostBridge>(bh, move b_cm_bx)
+                    return abi_vtable.SVC_ERR_DENIED
+                }
+                if b_cm_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+                    rt_sim_sink_note_suppressed(b_cm_sl[0u64].sim_sink_handle)
+                    rt_box_put<HostBridge>(bh, move b_cm_bx)
+                    return abi_vtable.SVC_ERR_OK
+                }
+                if b_cm_sl[0u64].hud_phase.current_ctx is .Some(_) {
+                    let fa: u64 = b_cm_sl[0u64].frame_addr
+                    let grabbed: bool = fa != 0u64 && (raw_read_u32(fa + wire.HF_CURSOR_GRABBED) & 1u32) != 0u32
+                    if !grabbed {
+                        b_cm_sl[0u64].hud_phase.phase_capture_mouse = true
+                        rt_hud_write_capture_mouse(mut b_cm_sl[0u64], true)
+                    }
+                    rt_box_put<HostBridge>(bh, move b_cm_bx)
+                    return abi_vtable.SVC_ERR_OK
+                }
+                rt_box_put<HostBridge>(bh, move b_cm_bx)
+            }
+            if uh == 0u64 {
+                return abi_vtable.SVC_ERR_UNSUPPORTED
+            }
+            let ctx_cm_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+            let ctx_cm_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut ctx_cm_bx)
+            ui.set_capture_mouse(mut ctx_cm_sl[0u64], true)
+            rt_box_put<ui.UiContext>(uh, move ctx_cm_bx)
+            return abi_vtable.SVC_ERR_OK
+        }
         if (op == marrow.OP_UI_SET_SCREEN_MENU_META || op == marrow.OP_UI_SPRITE_EX || op == marrow.OP_UI_ITEM_EX || op == marrow.OP_UI_TEXT_EDIT_CURSOR || op == marrow.OP_UI_TEXT_EDIT_SCROLL || op == marrow.OP_UI_TEXT_EDIT_SET_CURSOR || op == marrow.OP_UI_TEXT_EDIT_SET_SPANS) && bh != 0u64 {
             let b_chk_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let b_chk_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_chk_bx)
@@ -9921,6 +9959,7 @@ priv fn svc_dispatch_decoded(
         }
         let ctx_bx84: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
         let ctx_sl84: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut ctx_bx84)
+        let prev_ui_cap: bool = ui.want_capture_mouse(ctx_sl84[0u64])
         let prev_ui_owner: Option<str> = .None
         let owner_src_kind: u8 = SVC_OWNER_SRC_NONE
         let owner_src_idx: u64 = 0u64
@@ -9959,6 +9998,18 @@ priv fn svc_dispatch_decoded(
                         b_rest_sl86[0u64].mods[owner_src_idx].id = move borrowed
                     }
                     rt_box_put<HostBridge>(bh, move b_rest_bx86)
+                }
+            }
+            if !prev_ui_cap && bh != 0u64 && ui.want_capture_mouse(ctx_sl84[0u64]) {
+                let b_cap_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_cap_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_cap_bx)
+                let allow_cap: bool = !b_cap_sl[0u64].is_server_hook
+                    && !svc_recipes_is_dedicated_server(b_cap_sl[0u64])
+                    && b_cap_sl[0u64].sim_cmd_mode == SIM_CMD_LIVE
+                    && rt_client_session_slot_allowed(b_cap_sl[0u64], mod_slot)
+                rt_box_put<HostBridge>(bh, move b_cap_bx)
+                if !allow_cap {
+                    ui.set_capture_mouse(mut ctx_sl84[0u64], false)
                 }
             }
             rt_box_put<ui.UiContext>(uh, move ctx_bx84)

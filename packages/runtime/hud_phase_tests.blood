@@ -901,7 +901,7 @@ test "rt_hud_inset_health_height_same_slot_max_and_lifecycle" {
         let va: marrow.VtableCallCtx = lt_mock_vctx(sa, caps)
         let vb: marrow.VtableCallCtx = lt_mock_vctx(sb, caps)
         assert MHC1_INSET_HEALTH_HEIGHT_OFF == 160u64
-        assert MHC1_BYTES == 40u64
+        assert MHC1_BYTES == 44u64
 
         // 1. Cross-slot mismatch: slot A suppresses health, slot B sets height -> inactive (0).
         provide { ScratchZeroAllocInvoker(in_s, out_s) } {
@@ -1490,7 +1490,7 @@ test "rt_hud_inset_chat_signed_sum_security_and_lifecycle" {
         rt_slot_put<HostBridge>(bh, move nb)
 
         assert MHC1_INSET_CHAT_OFF == 164u64
-        assert MHC1_BYTES == 40u64
+        assert MHC1_BYTES == 44u64
         let va: marrow.VtableCallCtx = lt_mock_vctx(sa, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI)
         let vb: marrow.VtableCallCtx = lt_mock_vctx(sb, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI)
         let op: u32 = marrow.OP_UI_SET_HUD_INSET
@@ -1611,5 +1611,177 @@ test "rt_hud_inset_chat_signed_sum_security_and_lifecycle" {
         b_ded.host_flags = wire.HOST_FLAG_SERVER
         rt_slot_put<HostBridge>(bh, move b_ded)
         assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 8u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+test "issue_1511_ui_capture_mouse_mhc1_gates_and_reset" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let uh: u64 = ui_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let prev_u: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        defer {
+            let _db: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+            let _du: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            rt_slot_put<ui.UiContext>(uh, move prev_u)
+        }
+
+        let st_addr: u64 = RtC.mrt_alloc_zero(HUD_STATE_REGION_BYTES)
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let in_s: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(st_addr)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(in_s)
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        let s_unreg: u32 = BUILTIN_MOD_COUNT + 1u32
+        let s_nocap: u32 = BUILTIN_MOD_COUNT + 2u32
+        let s_rem: u32 = BUILTIN_MOD_COUNT + 3u32
+        let ui_caps: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI
+        RtC.mrt_slot_caps_set(sa, ui_caps, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_unreg, ui_caps, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_nocap, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_rem, ui_caps, BMOD_SLOT_FLAG_ACTIVE)
+        defer {
+            RtC.mrt_slot_caps_set(sa, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_unreg, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_nocap, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(s_rem, 0u64, 0u32)
+        }
+
+        let nb: HostBridge = HostBridge.new()
+        nb.frame_addr = f_addr
+        nb.hud_phase.state_addr = st_addr
+        nb.hud_phase.state_len = HUD_STATE_REGION_BYTES
+        nb.mods.push(cst_make_mod_meta(sa, "local_panel"))
+        nb.mods.push(cst_make_mod_meta(s_nocap, "no_hud"))
+        nb.mods.push(cst_make_mod_meta(s_rem, "server_only_panel"))
+        let _s1: bool = nb.mod_cfg.server_mod_ids.insert("server_only_panel")
+        let _l1: bool = nb.mod_cfg.local_mod_ids.insert("local_panel")
+        rt_slot_put<HostBridge>(bh, move nb)
+
+        let u0: ui.UiContext = ui.UiContext.new()
+        ui.begin_frame_logical(mut u0, 320i32, 240i32, 1.0f32, 20.0f32, 20.0f32, false, false, 0.0f32)
+        rt_slot_put<ui.UiContext>(uh, move u0)
+
+        assert MHC1_FLAGS_OFF == 168u64
+        assert MHC1_FLAG_CAPTURE_MOUSE == 1u32
+        assert MHC1_BYTES == 44u64
+        let op: u32 = marrow.OP_UI_CAPTURE_MOUSE
+
+        // 1. Bad-arg, missing cap, unregistered slot, and remote server-pushed slot denied.
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 1u32, 0u64, 0u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_nocap, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_unreg, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, s_rem, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
+        {
+            let uc: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            assert !ui.want_capture_mouse(uc)
+            rt_slot_put<ui.UiContext>(uh, move uc)
+        }
+
+        // 2. Non-live sim_cmd_mode suppresses capture_mouse without setting UiContext or MHC1.
+        {
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.sim_cmd_mode = SIM_CMD_COALESCE
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_OK
+        {
+            let uc: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            assert !ui.want_capture_mouse(uc)
+            rt_slot_put<ui.UiContext>(uh, move uc)
+            let bs: HostBridge = rt_slot_take<HostBridge>(bh)
+            bs.sim_cmd_mode = SIM_CMD_LIVE
+            rt_slot_put<HostBridge>(bh, move bs)
+        }
+        assert raw_read_u32(st_addr + MHC1_FLAGS_OFF) == 0u32
+
+        // 3. Allowed local slot in .Hud2d sets UiContext; rt_hud_write_capture_mouse publishes & clears MHC1.
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_OK
+        {
+            let uc: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            assert ui.want_capture_mouse(uc)
+            rt_slot_put<ui.UiContext>(uh, move uc)
+            let bw: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_hud_write_capture_mouse(mut bw, true)
+            assert bw.hud_phase.eff_capture_mouse
+            rt_slot_put<HostBridge>(bh, move bw)
+        }
+        assert raw_read_u32(st_addr + MHC1_OFF) == MHC1_MAGIC
+        assert (raw_read_u32(st_addr + MHC1_FLAGS_OFF) & MHC1_FLAG_CAPTURE_MOUSE) == MHC1_FLAG_CAPTURE_MOUSE
+
+        // 4. Slot clear (disable/quarantine/unload) clears MHC1_FLAG_CAPTURE_MOUSE on flush.
+        {
+            let bc: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_hud_phase_clear_slot(mut bc, sa)
+            assert !bc.hud_phase.eff_capture_mouse
+            rt_hud_ctrl_flush(mut bc)
+            rt_slot_put<HostBridge>(bh, move bc)
+        }
+        assert raw_read_u32(st_addr + MHC1_FLAGS_OFF) == 0u32
+
+        // 5. HOOK_HUD_PHASE: ignored while cursor is grabbed, published when ungrabbed, rolled back on trap.
+        {
+            let bp: HostBridge = rt_slot_take<HostBridge>(bh)
+            bp.hud_phase.current_ctx = .Some(marrow.hud_phase_context_empty(marrow.HUD_PHASE_PRE_FOOD))
+            rt_slot_put<HostBridge>(bh, move bp)
+        }
+        raw_write_u32(f_addr + wire.HF_CURSOR_GRABBED, 1u32)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_OK
+        assert raw_read_u32(st_addr + MHC1_FLAGS_OFF) == 0u32
+
+        raw_write_u32(f_addr + wire.HF_CURSOR_GRABBED, 0u32)
+        rt_hud_phase_enter_slot()
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_OK
+        assert raw_read_u32(st_addr + MHC1_FLAGS_OFF) == MHC1_FLAG_CAPTURE_MOUSE
+        rt_hud_phase_leave_slot(true)
+        assert raw_read_u32(st_addr + MHC1_FLAGS_OFF) == 0u32
+
+        rt_hud_phase_enter_slot()
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_OK
+        rt_hud_phase_leave_slot(false)
+        assert raw_read_u32(st_addr + MHC1_FLAGS_OFF) == MHC1_FLAG_CAPTURE_MOUSE
+
+        // Host clearing MHC1_FLAGS_OFF at start of next frame is respected (no resurrection by ctrl_flush).
+        raw_write_u32(st_addr + MHC1_FLAGS_OFF, 0u32)
+        {
+            let bf: HostBridge = rt_slot_take<HostBridge>(bh)
+            bf.hud_phase.current_ctx = .None
+            bf.hud_phase.ctrl_dirty = true
+            rt_hud_ctrl_flush(mut bf)
+            rt_hud_sync_phase_capture_from_host(mut bf)
+            assert !bf.hud_phase.phase_capture_mouse
+            rt_slot_put<HostBridge>(bh, move bf)
+        }
+        assert raw_read_u32(st_addr + MHC1_FLAGS_OFF) == 0u32
+
+        // 6. Host reset counter (disconnect) clears capture_mouse on flush.
+        {
+            let br: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_hud_write_capture_mouse(mut br, true)
+            raw_write_u32(st_addr + MHB1_RESET_SEQ_OFF, 1u32)
+            rt_hud_ctrl_flush(mut br)
+            assert !br.hud_phase.eff_capture_mouse && !br.hud_phase.phase_capture_mouse
+            rt_slot_put<HostBridge>(bh, move br)
+        }
+        assert raw_read_u32(st_addr + MHC1_FLAGS_OFF) == 0u32
+
+        // 7. Server-hook and dedicated-server denials.
+        {
+            let bsrv: HostBridge = rt_slot_take<HostBridge>(bh)
+            bsrv.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bsrv)
+        }
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
+        {
+            let bded: HostBridge = rt_slot_take<HostBridge>(bh)
+            bded.is_server_hook = false
+            bded.host_flags = wire.HOST_FLAG_SERVER
+            rt_slot_put<HostBridge>(bh, move bded)
+        }
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_DENIED
     }
 }

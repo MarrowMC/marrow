@@ -4856,7 +4856,18 @@ test "vtable_dispatch_ui_v2_and_core_mod_meta_is_builtin" {
         let .Some(scroll_y) = marrow.decode_f32_resp(f_buf) else { assert false; return }
         assert scroll_y > 59.9f32 && scroll_y < 60.1f32
 
-        // Reset scroll frame without mouse capture, then test OP_UI_CAPTURE_MOUSE.
+        // Reset scroll frame without mouse capture, then test OP_UI_CAPTURE_MOUSE (requires registered local slot).
+        let b_cm_in: HostBridge = rt_slot_take<HostBridge>(bh)
+        let prev_mods_len: u64 = b_cm_in.mods.len()
+        b_cm_in.mods.push(cst_make_mod_meta(3u32, "ui_v2_test"))
+        rt_slot_put<HostBridge>(bh, move b_cm_in)
+        defer {
+            let b_cm_out: HostBridge = rt_slot_take<HostBridge>(bh)
+            while b_cm_out.mods.len() > prev_mods_len {
+                let _ = b_cm_out.mods.pop() catch { NotFound { .. } => cst_make_mod_meta(0u32, "") }
+            }
+            rt_slot_put<HostBridge>(bh, move b_cm_out)
+        }
         let ctx_c: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
         ui.begin_frame_logical(mut ctx_c, 320i32, 240i32, 1.0f32, 20.0f32, 20.0f32, false, false, 0.0f32)
         assert !ui.want_capture_mouse(ctx_c)
