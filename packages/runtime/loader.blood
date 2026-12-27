@@ -9206,6 +9206,7 @@ priv fn svc_dispatch_world_write(
     } else if (op >= marrow.OP_WW_SPAWN_ENTITY_NBT && op <= marrow.OP_WW_BLOCK_SET_SHAPE_OVERRIDE)
         || op == marrow.OP_WW_SPAWN_ENTITY_NBT_NOW
         || op == marrow.OP_WW_OPEN_VANILLA_MENU
+        || op == marrow.OP_WW_OPEN_VANILLA_MENU_AT
         || op == marrow.OP_WW_COMPONENT_SET_CONTAINER
     {
         svc_ww_world_ops(bh, op, in_bytes, out_ptr, out_cap)

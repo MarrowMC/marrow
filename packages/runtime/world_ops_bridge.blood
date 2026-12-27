@@ -25,6 +25,8 @@ pub const SYNC_OP_ITEM_SET_DEFAULT_COMPONENTS: u32 = 26u32
 pub const SYNC_OP_BLOCK_SET_SHAPE_OVERRIDE: u32 = 27u32
 /// Synchronous host upcall opcode: open an owner-only vanilla server menu (for example Ender Chest).
 pub const SYNC_OP_OPEN_VANILLA_MENU: u32 = 28u32
+/// Synchronous host upcall opcode (`ServerPolicyCodec.SYNC_OP_OPEN_VANILLA_MENU_AT = 921`): open a block-bound vanilla menu (mutating, server-only).
+pub const SYNC_OP_OPEN_VANILLA_MENU_AT: u32 = 921u32
 /// Synchronous host upcall opcode (`CombatEntityCodec.SYNC_OP_OPEN_PLAYER_INVENTORY = 541`): open a 5-row chest menu over another player's live inventory (mutating, Server).
 pub const SYNC_OP_OPEN_PLAYER_INVENTORY: u32 = 541u32
 /// Synchronous host upcall opcode: write or clear `minecraft:container` preserving sibling `MCP1` entries.
@@ -567,6 +569,45 @@ pub fn rtw_open_vanilla_menu(mut b: HostBridge, player_id: u32, kind: u8) -> boo
     marrow.sim_open_vanilla_menu_locked(mut b.sim, player_id, kind)
 }
 
+/// Runtime implementation of `WorldWrite.open_vanilla_menu_at` (server-only, mutating).
+pub fn rtw_open_vanilla_menu_at(
+    mut b: HostBridge,
+    player_id: u32,
+    kind: u8,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool needs { sys.SysC } {
+    if player_id == 0u32 || !marrow.vanilla_menu_kind_valid(kind) || b.mod_cfg.remote_session {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || !rt_host_sync_mut_allowed(b) {
+            return false
+        }
+        let .Some((eid, mc_id)) = rtp_resolve_live_player(mut b, player_id) else {
+            return false
+        }
+        let req: [u8; 24] = [0u8; 24]
+        if !marrow.encode_open_vanilla_menu_at_req(mut req, mc_id, kind, dim, x, y, z) {
+            return false
+        }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_OPEN_VANILLA_MENU_AT, req, mut resp)
+        let ok: bool = rc == 1i32 && resp[0u64] == 1u8
+        if ok {
+            rt_open_menu_clear_player(mut b.open_menus, eid)
+        }
+        return ok
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    marrow.sim_open_vanilla_menu_at_locked(mut b.sim, player_id, kind, dim, x, y, z)
+}
+
 priv fn rtw_open_player_inv_denied(b: HostBridge, uses_live: bool) -> bool {
     b.mod_cfg.remote_session
         || (b.sim.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
@@ -874,6 +915,22 @@ priv fn svc_ww_world_ops(
             return abi_vtable.SVC_ERR_DENIED
         }
         let ok: bool = rtw_open_vanilla_menu(mut b_sl[0u64], player_id, kind)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_WW_OPEN_VANILLA_MENU_AT {
+        let .Some((player_id, kind, dim, x, y, z)) = marrow.decode_open_vanilla_menu_at_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let uses_live: bool = rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64
+        if rtw_open_player_inv_denied(b_sl[0u64], uses_live) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let ok: bool = rtw_open_vanilla_menu_at(mut b_sl[0u64], player_id, kind, dim, x, y, z)
         rt_box_put<HostBridge>(bh, move b_bx)
         return svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_WW_COMPONENT_SET_CONTAINER {

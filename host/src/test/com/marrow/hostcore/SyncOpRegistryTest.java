@@ -398,6 +398,8 @@ public final class SyncOpRegistryTest {
             "player_use_state routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_RESPAWN),
             "player_set_respawn routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_OPEN_VANILLA_MENU_AT),
+            "open_vanilla_menu_at routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET), "boss_bar_set routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET_PLAYER), "boss_bar_set_player routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BOSS_BAR_REMOVE), "boss_bar_remove routed");
@@ -561,6 +563,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_PLAYER_BREAK_BLOCK_LATER"), "player_break_block_later must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SAVE"), "player_save must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_RESPAWN"), "player_set_respawn must be mutating");
+        check(mutatingOps.contains("SYNC_OP_OPEN_VANILLA_MENU_AT"), "open_vanilla_menu_at must be mutating");
         check(mutatingOps.contains("SYNC_OP_BOSS_BAR_SET"), "boss_bar_set must be mutating");
         check(mutatingOps.contains("SYNC_OP_BOSS_BAR_SET_PLAYER"), "boss_bar_set_player must be mutating");
         check(mutatingOps.contains("SYNC_OP_BOSS_BAR_REMOVE"), "boss_bar_remove must be mutating");

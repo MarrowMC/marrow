@@ -20229,6 +20229,13 @@ public final class HostCoreRuntimeTest {
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x3CDE8619156246E2L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1585: prior 889-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.compatibleSdkSchemaHashes().length >= 247, "i1585: at least 247 compatible ABI v4 hashes");
+        checkEq(921, ServerPolicyCodec.SYNC_OP_OPEN_VANILLA_MENU_AT, "i1589: 921");
+        check(ServerPolicyCodec.isServerPolicySyncOp(921), "i1589: 921 in serverPolicy");
+        checkEq(24, ServerPolicyCodec.OPEN_VANILLA_MENU_AT_REQ_BYTES, "i1589: req bytes == 24");
+        check(VersionPolicy.checkClotCompat("prev-892.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9B65D8FDF0F82D22L, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1589: prior 892-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 248, "i1589: at least 248 compatible ABI v4 hashes");
         checkEq(918, ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET, "i1585: set");
         checkEq(919, ServerPolicyCodec.SYNC_OP_BOSS_BAR_SET_PLAYER, "i1585: set_player");
         checkEq(920, ServerPolicyCodec.SYNC_OP_BOSS_BAR_REMOVE, "i1585: remove");

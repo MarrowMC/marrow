@@ -363,6 +363,10 @@ public final class ServerPolicyCodec {
      * Response: {@code ok:u8@0} (1 B).
      */
     public static final int SYNC_OP_PLAYER_SET_RESPAWN = 917;
+    /** Open an owner-only vanilla menu bound to a block ({@code WorldWrite.open_vanilla_menu_at}, server-only, mutating). */
+    public static final int SYNC_OP_OPEN_VANILLA_MENU_AT = 921;
+    /** Exact request byte size for {@link #SYNC_OP_OPEN_VANILLA_MENU_AT} ({@code mc_id:u32, kind:u8, pad:u8[3], dim:i32, x:i32, y:i32, z:i32}). */
+    public static final int OPEN_VANILLA_MENU_AT_REQ_BYTES = 24;
     /** Exact request byte size for {@link #SYNC_OP_PLAYER_SET_RESPAWN} when clearing ({@code .None}). */
     public static final int PLAYER_SET_RESPAWN_CLEAR_REQ_BYTES = 5;
     /** Exact request byte size for {@link #SYNC_OP_PLAYER_SET_RESPAWN} when setting ({@code .Some(r)}). */

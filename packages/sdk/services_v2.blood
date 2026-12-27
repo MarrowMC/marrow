@@ -7688,9 +7688,29 @@ pub shareable service WorldWrite {
     /// (except with `IMITATE_EMPTY_OUTLINE` alone) to clear. Ignores self-imitation and clears
     /// automatically when the block is removed.
     fn set_block_imitate(dim: i32, x: i32, y: i32, z: i32, state_id: u32, max_destroy_progress: f32, flags: u32) -> bool
-    /// Opens an owner-only vanilla server-authoritative menu for `player_id` (`VANILLA_MENU_ENDER_CHEST = 0`).
+    /// Opens an owner-only, portable vanilla server-authoritative menu for `player_id`:
+    /// `VANILLA_MENU_ENDER_CHEST` (`0`, player's own 9x3 `PlayerEnderChestContainer`) or
+    /// `VANILLA_MENU_CRAFTING` (`1`, 3x3 `CraftingMenu`). Stays valid while the player is alive and
+    /// not in spectator mode; use `open_vanilla_menu_at` to bind the menu to a block in the world.
     /// Fails closed (`false`) when the player is missing, removed, dead, or in spectator mode, or `kind` is unknown.
     fn open_vanilla_menu(player_id: u32, kind: u8) -> bool
+    /// Opens an owner-only vanilla server-authoritative menu (`VANILLA_MENU_ENDER_CHEST = 0` or
+    /// `VANILLA_MENU_CRAFTING = 1`) for `player_id` bound to the block currently at `(dim, x, y, z)`
+    /// via `ContainerLevelAccess.create(level, pos)`.
+    ///
+    /// The menu stays valid only while the player is alive, non-removed, non-spectator, in the same
+    /// `ServerLevel`, the chunk remains loaded (`getChunkNow`), the block at `(x, y, z)` is still
+    /// the same `Block` observed at opening, and `player.isWithinBlockInteractionRange(pos, 4.0)`
+    /// holds (matching vanilla `AbstractContainerMenu.stillValid`). When the block is broken or the
+    /// player moves out of reach, vanilla closes the menu and `CraftingMenu.removed` returns items
+    /// in the crafting grid to the player.
+    ///
+    /// Fails closed (`false`) when `kind` is unknown, the player is missing, disconnected, removed,
+    /// dead, synthetic, or in spectator mode, `dim` differs from the player's `ServerLevel`,
+    /// `(x, y, z)` is outside world bounds or build height, the chunk is unloaded (never loads
+    /// chunks), the block is air, or the player is out of reach. Server-only (requires
+    /// `.WorldWrite`; denied with `SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn open_vanilla_menu_at(player_id: u32, kind: u8, dim: i32, x: i32, y: i32, z: i32) -> bool
     /// Opens a vanilla-client-compatible 5-row chest menu (`MenuType.GENERIC_9x5`, 45 top slots)
     /// for `viewer_id` backed directly by `target_id`'s live `Inventory` (no copied snapshot).
     ///

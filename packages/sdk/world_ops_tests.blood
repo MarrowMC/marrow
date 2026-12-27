@@ -1270,3 +1270,50 @@ test "issue_1569_sim_component_intern_snbt_preserves_values_and_roundtrips" {
         assert se == 14i64 && std.bytes.eq(sbuf[0u64..14u64], "{\"explicit\":1}")
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn check_open_vanilla_menu_at_codec_zero_alloc() -> bool {
+    let buf: [u8; 24] = [0u8; 24]
+    let short_b: [u8; 23] = [0u8; 23]
+    if encode_open_vanilla_menu_at_req(mut short_b, 7u32, VANILLA_MENU_CRAFTING, 0i32, 1i32, 64i32, -2i32) { return false }
+    if !encode_open_vanilla_menu_at_req(mut buf, 7u32, VANILLA_MENU_CRAFTING, -1i32, 10i32, 64i32, -20i32) { return false }
+    let .Some((dp, dk, dd, dx, dy, dz)) = decode_open_vanilla_menu_at_req(buf) else { return false }
+    if dp != 7u32 || dk != VANILLA_MENU_CRAFTING || dd != -1i32 || dx != 10i32 || dy != 64i32 || dz != -20i32 { return false }
+    if decode_open_vanilla_menu_at_req(short_b).is_some() { return false }
+    buf[5u64] = 1u8
+    decode_open_vanilla_menu_at_req(buf).is_none()
+}
+
+test "issue_1589_open_vanilla_menu_at_codec_and_sim_host" {
+    assert OPEN_VANILLA_MENU_AT_REQ_WIRE_BYTES == 24u64
+    assert check_open_vanilla_menu_at_codec_zero_alloc()
+    let sim = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    let pos: Vec3d = Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }
+    let _peid: ai.EntityId = sim_add_player(sim, 7u32, 0i32, pos)
+    provide { SimHost(sim) } {
+        // Air block rejected.
+        assert !WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_CRAFTING, 0i32, 2i32, 64i32, 0i32)
+        WorldWrite.set_block(0i32, 2i32, 64i32, 0i32, 42u32)
+        WorldWrite.set_block(0i32, 20i32, 64i32, 0i32, 42u32)
+        // Wrong dim, out of reach, unknown kind, player 0, out of build height rejected.
+        assert !WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_CRAFTING, -1i32, 2i32, 64i32, 0i32)
+        assert !WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_CRAFTING, 0i32, 20i32, 64i32, 0i32)
+        assert !WorldWrite.open_vanilla_menu_at(7u32, 2u8, 0i32, 2i32, 64i32, 0i32)
+        assert !WorldWrite.open_vanilla_menu_at(0u32, VANILLA_MENU_CRAFTING, 0i32, 2i32, 64i32, 0i32)
+        assert !WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_CRAFTING, 0i32, 2i32, 400i32, 0i32)
+        // Both supported kinds succeed in reach on a non-air block.
+        assert WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_CRAFTING, 0i32, 2i32, 64i32, 0i32)
+        assert WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_ENDER_CHEST, 0i32, 2i32, 64i32, 0i32)
+        // Spectator rejected.
+        let spec_v: PlayerVitals = player_vitals_empty()
+        spec_v.health = 20.0f32
+        spec_v.game_mode = GAME_MODE_SPECTATOR
+        sim_set_player_vitals(sim, 7u32, .Some(spec_v))
+        assert !WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_CRAFTING, 0i32, 2i32, 64i32, 0i32)
+    }
+    let rec: Vec<SimOpenedVanillaMenuAt> = sim_opened_vanilla_menus_at(sim)
+    assert rec.len() == 2u64
+    assert rec[0u64] == SimOpenedVanillaMenuAt { player_id: 7u32, kind: VANILLA_MENU_CRAFTING, dim: 0i32, x: 2i32, y: 64i32, z: 0i32, state_id: 42u32 }
+    assert rec[1u64].kind == VANILLA_MENU_ENDER_CHEST
+}

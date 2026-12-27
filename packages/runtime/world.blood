@@ -8760,6 +8760,12 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_open_vanilla_menu(mut b_sl[0u64], player_id, kind)
     }
+    fn open_vanilla_menu_at(player_id: u32, kind: u8, dim: i32, x: i32, y: i32, z: i32) -> bool {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_open_vanilla_menu_at(mut b_sl[0u64], player_id, kind, dim, x, y, z)
+    }
     fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool {
         rtw_open_player_inventory(h, viewer_id, target_id, flags)
     }

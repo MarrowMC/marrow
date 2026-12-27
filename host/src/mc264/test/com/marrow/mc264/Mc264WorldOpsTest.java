@@ -449,6 +449,21 @@ public final class Mc264WorldOpsTest {
         checkEq(0, menuOut[0], "open_vanilla_menu null srv returns false");
         checkEq(-1, Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_OPEN_VANILLA_MENU,
             new byte[4], 4, menuOut, 1), "open_vanilla_menu short req rejected");
+        // #1589: SYNC_OP_OPEN_VANILLA_MENU_AT (921, server-only, mutating): 24 B -> 1 B.
+        checkEq(921, com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_OPEN_VANILLA_MENU_AT, "SYNC_OP_OPEN_VANILLA_MENU_AT == 921");
+        checkEq(24, com.marrow.hostcore.ServerPolicyCodec.OPEN_VANILLA_MENU_AT_REQ_BYTES, "OPEN_VANILLA_MENU_AT_REQ_BYTES == 24");
+        check(com.marrow.hostcore.ServerPolicyCodec.isServerPolicySyncOp(921), "isServerPolicySyncOp 921");
+        checkEq(-1, Mc264WorldOps.syncOpenVanillaMenuAt(null, null, null, 24, menuOut, 1), "ovm_at null in");
+        checkEq(-1, Mc264WorldOps.syncOpenVanillaMenuAt(null, null, new byte[23], 23, menuOut, 1), "ovm_at short in");
+        checkEq(-1, Mc264WorldOps.syncOpenVanillaMenuAt(null, null, new byte[25], 25, menuOut, 1), "ovm_at long in");
+        checkEq(-1, Mc264WorldOps.syncOpenVanillaMenuAt(null, null, new byte[24], 24, menuOut, 0), "ovm_at 0 outCap");
+        byte[] ovmAtReq = new byte[24];
+        PlayerOpsCodec.putLe32(ovmAtReq, 0, 7);
+        ovmAtReq[4] = (byte) PlayerOpsCodec.VANILLA_MENU_CRAFTING;
+        menuOut[0] = 9;
+        checkEq(1, Mc264WorldOps.syncOpenVanillaMenuAt(null, null, ovmAtReq, 24, menuOut, 1), "ovm_at null srv writes 1B");
+        checkEq(0, menuOut[0], "ovm_at null srv returns false");
+        check(!Mc264WorldOps.isBlockMenuStillValid(null, null, null, null, null), "isBlockMenuStillValid null false");
         byte[] contOut = new byte[4];
         checkEq(4, Mc264WorldOps.handleSyncCall(null, null, PlayerOpsCodec.SYNC_OP_COMPONENT_SET_CONTAINER,
             new byte[8], 8, contOut, 4), "component_set_container null srv writes 4B");

@@ -563,6 +563,8 @@ pub struct SimWorldOpsState {
     pub block_shapes: Map<u64, Vec<BlockShapeBox>>
     /// Recorded accepted `(player_id, kind)` calls to `WorldWrite.open_vanilla_menu`.
     pub opened_vanilla_menus: Vec<(u32, u8)>
+    /// Recorded accepted calls to `WorldWrite.open_vanilla_menu_at`.
+    pub opened_vanilla_menus_at: Vec<SimOpenedVanillaMenuAt>
     /// Recorded accepted `(viewer_id, target_id, flags)` calls to `WorldWrite.open_player_inventory`.
     pub opened_player_inventories: Vec<(u32, u32, u32)>
     /// Simulated entity-control, SNBT snapshot, BE extra-tick, and break-speed state.
@@ -589,6 +591,7 @@ pub fn SimWorldOpsState.new() -> SimWorldOpsState {
         item_defaults: Map.new<u64, SimItemDefaultComponents>(),
         block_shapes: Map.new<u64, Vec<BlockShapeBox>>(),
         opened_vanilla_menus: Vec.new<(u32, u8)>(),
+        opened_vanilla_menus_at: Vec.new<SimOpenedVanillaMenuAt>(),
         opened_player_inventories: Vec.new<(u32, u32, u32)>(),
         entity_ctrl: SimEntityControlState.new(),
         industry: SimIndustryState.new(),
@@ -2266,6 +2269,154 @@ pub fn sim_open_vanilla_menu_locked(mut st: SimState, player_id: u32, kind: u8) 
     }
     let _rec: bool = sim_record_open_menu_locked(mut st, player_id, 0u64, kind.to_u16(), true, false, p_dim, 0i32, 0i32, 0i32)
     st.world_ops.opened_vanilla_menus.push((player_id, kind))
+    true
+}
+
+/// Exact little-endian wire size of `OP_WW_OPEN_VANILLA_MENU_AT`
+/// (`player_id: u32, kind: u8, pad: u8[3], dim: i32, x: i32, y: i32, z: i32`).
+pub const OPEN_VANILLA_MENU_AT_REQ_WIRE_BYTES: u64 = 24u64
+
+/// Recorded accepted `WorldWrite.open_vanilla_menu_at` call on `SimHost`.
+@derive(Copy, Eq)
+pub struct SimOpenedVanillaMenuAt {
+    /// Target player ID.
+    pub player_id: u32
+    /// Menu kind (`VANILLA_MENU_ENDER_CHEST` or `VANILLA_MENU_CRAFTING`).
+    pub kind: u8
+    /// Block dimension ID.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Non-air block state ID observed when the menu opened.
+    pub state_id: u32
+}
+
+/// Encodes a 24-byte little-endian `OP_WW_OPEN_VANILLA_MENU_AT` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_open_vanilla_menu_at_req(
+    mut dst: [u8],
+    player_id: u32,
+    kind: u8,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    if dst.len() < OPEN_VANILLA_MENU_AT_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, player_id)
+    dst[4u64] = kind
+    dst[5u64] = 0u8
+    dst[6u64] = 0u8
+    dst[7u64] = 0u8
+    wire.put_i32_le(mut dst, 8u64, dim)
+    wire.put_i32_le(mut dst, 12u64, x)
+    wire.put_i32_le(mut dst, 16u64, y)
+    wire.put_i32_le(mut dst, 20u64, z)
+    true
+}
+
+/// Decodes an exact 24-byte `OP_WW_OPEN_VANILLA_MENU_AT` request, rejecting non-zero padding bytes.
+@budget(max_heap_allocs: 0)
+pub fn decode_open_vanilla_menu_at_req(src: [u8]) -> Option<(u32, u8, i32, i32, i32, i32)> {
+    if src.len() != OPEN_VANILLA_MENU_AT_REQ_WIRE_BYTES {
+        return .None
+    }
+    if src[5u64] != 0u8 || src[6u64] != 0u8 || src[7u64] != 0u8 {
+        return .None
+    }
+    let player_id: u32 = wire.get_u32_le(src, 0u64)
+    let kind: u8 = src[4u64]
+    let dim: i32 = wire.get_i32_le(src, 8u64)
+    let x: i32 = wire.get_i32_le(src, 12u64)
+    let y: i32 = wire.get_i32_le(src, 16u64)
+    let z: i32 = wire.get_i32_le(src, 20u64)
+    .Some((player_id, kind, dim, x, y, z))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_axis_dist_to_unit_box(p: f64, lo: i32) -> f64 {
+    let a: f64 = lo.to_f64()
+    let b: f64 = a + 1.0f64
+    if p < a { a - p } else if p > b { p - b } else { 0.0f64 }
+}
+
+/// Returns a copy of all accepted `WorldWrite.open_vanilla_menu_at` calls on `SimHost`.
+pub fn sim_opened_vanilla_menus_at(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimOpenedVanillaMenuAt> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimOpenedVanillaMenuAt>>(s, |mut st: SimState| -> Vec<SimOpenedVanillaMenuAt> {
+        let out: Vec<SimOpenedVanillaMenuAt> = Vec.with_capacity<SimOpenedVanillaMenuAt>(st.world_ops.opened_vanilla_menus_at.len())
+        let i: u64 = 0u64
+        while i < st.world_ops.opened_vanilla_menus_at.len() {
+            out.push(st.world_ops.opened_vanilla_menus_at[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Locked `SimState` implementation of `WorldWrite.open_vanilla_menu_at`.
+/// Validates `.WorldWrite`, `kind`, live non-spectator player in `dim`, horizontal/build-height
+/// bounds, non-air block state at `(dim, x, y, z)`, and vanilla's default
+/// `isWithinBlockInteractionRange(pos, 4.0)` reach (`4.5 + 4.0 = 8.5` blocks from eye to block box).
+pub fn sim_open_vanilla_menu_at_locked(
+    mut st: SimState,
+    player_id: u32,
+    kind: u8,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+        || player_id == 0u32
+        || !vanilla_menu_kind_valid(kind)
+    {
+        return false
+    }
+    if x < -30_000_000i32 || x >= 30_000_000i32
+        || z < -30_000_000i32 || z >= 30_000_000i32
+        || y < -64i32 || y >= 320i32
+    {
+        return false
+    }
+    let .Some(pi) = find_player_idx(st, player_id) else {
+        return false
+    }
+    if st.players[pi].dim != dim {
+        return false
+    }
+    if sim_player_vitals_locked(st, player_id) is .Some(v) {
+        if v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32 || v.game_mode == GAME_MODE_SPECTATOR {
+            return false
+        }
+    }
+    let state_id: u32 = get_block_locked(st, dim, x, y, z)
+    if state_id == 0u32 {
+        return false
+    }
+    let pp: Vec3d = st.players[pi].pos
+    let dx: f64 = sim_axis_dist_to_unit_box(pp.x, x)
+    let dy: f64 = sim_axis_dist_to_unit_box(pp.y + 1.62f64, y)
+    let dz: f64 = sim_axis_dist_to_unit_box(pp.z, z)
+    let max_r: f64 = 8.5f64
+    if !(dx * dx + dy * dy + dz * dz < max_r * max_r) {
+        return false
+    }
+    let _rec: bool = sim_record_open_menu_locked(mut st, player_id, 0u64, kind.to_u16(), true, true, dim, x, y, z)
+    st.world_ops.opened_vanilla_menus_at.push(SimOpenedVanillaMenuAt {
+        player_id: player_id,
+        kind: kind,
+        dim: dim,
+        x: x,
+        y: y,
+        z: z,
+        state_id: state_id,
+    })
     true
 }
 

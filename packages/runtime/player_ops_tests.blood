@@ -166,6 +166,16 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
         let req_menu_pad: [u8; 8] = [7u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8]
         sys.SysC.msys_mem_write(in_addr, req_menu_pad)
         assert svc_dispatch_with_handles(ww, abi_vtable.SVC_BIT_WORLD_WRITE, flags, 0u64, 0u32, marrow.OP_WW_OPEN_VANILLA_MENU, in_addr, 8u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        // OP_WW_OPEN_VANILLA_MENU_AT (#1589): cap denial, client-hook denial, and bad-arg.
+        let req_menu_at: [u8; 24] = [0u8; 24]
+        assert marrow.encode_open_vanilla_menu_at_req(mut req_menu_at, 7u32, marrow.VANILLA_MENU_CRAFTING, 0i32, 2i32, 64i32, 0i32)
+        sys.SysC.msys_mem_write(in_addr, req_menu_at)
+        assert svc_dispatch_with_handles(ww, 0u64, flags, 0u64, 0u32, marrow.OP_WW_OPEN_VANILLA_MENU_AT, in_addr, 24u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, abi_vtable.SVC_BIT_WORLD_WRITE, flags, 0u64, 0u32, marrow.OP_WW_OPEN_VANILLA_MENU_AT, in_addr, 24u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(ww, abi_vtable.SVC_BIT_WORLD_WRITE, flags, 0u64, 0u32, marrow.OP_WW_OPEN_VANILLA_MENU_AT, in_addr, 23u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        req_menu_at[6u64] = 1u8
+        sys.SysC.msys_mem_write(in_addr, req_menu_at)
+        assert svc_dispatch_with_handles(ww, abi_vtable.SVC_BIT_WORLD_WRITE, flags, 0u64, 0u32, marrow.OP_WW_OPEN_VANILLA_MENU_AT, in_addr, 24u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
 
         let req_cont: [u8; 8] = [0u8; 8]
         sys.SysC.msys_mem_write(in_addr, req_cont)
@@ -205,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 310] = [
+    let ops: [u32; 311] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -243,6 +253,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_PLAYER_USE_BLOCK,
         SYNC_OP_PLAYER_BREAK_BLOCK_LATER,
         SYNC_OP_PLAYER_SET_RESPAWN,
+        SYNC_OP_OPEN_VANILLA_MENU_AT,
         SYNC_OP_VILLAGER_INFO,
         SYNC_OP_VILLAGER_RESTOCK,
         SYNC_OP_ENTITY_EFFECTS_EX,
@@ -587,6 +598,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_PLAYER_USE_STATE == 916u32
     assert SYNC_OP_PLAYER_BREAK_BLOCK_LATER == 915u32
     assert SYNC_OP_PLAYER_SET_RESPAWN == 917u32
+    assert SYNC_OP_OPEN_VANILLA_MENU_AT == 921u32
     assert SYNC_OP_PLAYER_MENU_SLOT_GET == 905u32
     assert SYNC_OP_ENTITY_NAVIGATION == 529u32
     assert SYNC_OP_ENTITY_MERGE_NBT == 534u32

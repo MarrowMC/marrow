@@ -2321,6 +2321,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, true)
             mock_finish(lm, 1u64)
         },
+        0x08DFu32 => {
+            let .Some((pid, kind, _d, _x, _y, _z)) = decode_open_vanilla_menu_at_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, pid != 0u32 && vanilla_menu_kind_valid(kind))
+            mock_finish(lm, 1u64)
+        },
         0x08DBu32 => {
             let .Some((pid, _r)) = decode_player_set_respawn_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
             let _ = encode_bool_resp(mut out, pid != 0u32)
@@ -12340,11 +12346,18 @@ test "issue_1564_bmod_player_set_respawn_wire_and_gates" {
             let before: u64 = mock_call_count(s)
             assert !WorldWrite.player_set_respawn(0u32, .None)
             assert !WorldWrite.player_set_respawn(7u32, .Some(r_nan))
+            assert !WorldWrite.open_vanilla_menu_at(0u32, VANILLA_MENU_CRAFTING, 0i32, 1i32, 64i32, 2i32)
+            assert !WorldWrite.open_vanilla_menu_at(7u32, 2u8, 0i32, 1i32, 64i32, 2i32)
             assert mock_call_count(s) == before
+            assert WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_CRAFTING, -1i32, 10i32, 64i32, -20i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_VANILLA_MENU_AT)
+            let .Some((dp, dk, dd, dx, dy, dz)) = decode_open_vanilla_menu_at_req(mock_last_req(s).view_of()) else { assert false; return }
+            assert dp == 7u32 && dk == VANILLA_MENU_CRAFTING && dd == -1i32 && dx == 10i32 && dy == 64i32 && dz == -20i32
         }
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.player_set_respawn(7u32, .None)
+            assert !WorldWrite.open_vanilla_menu_at(7u32, VANILLA_MENU_CRAFTING, 0i32, 1i32, 64i32, 2i32)
         }
         assert mock_call_count(s) == before_no
     }

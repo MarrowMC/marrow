@@ -11987,6 +11987,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         req[4u64] = kind
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_VANILLA_MENU, req)
     }
+    fn open_vanilla_menu_at(player_id: u32, kind: u8, dim: i32, x: i32, y: i32, z: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 || !vanilla_menu_kind_valid(kind) {
+            return false
+        }
+        let req: [u8; 24] = [0u8; 24]
+        if !encode_open_vanilla_menu_at_req(mut req, player_id, kind, dim, x, y, z) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_VANILLA_MENU_AT, req)
+    }
     fn open_player_inventory(viewer_id: u32, target_id: u32, flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
         let req: [u8; 12] = [0u8; 12]

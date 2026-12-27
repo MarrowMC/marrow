@@ -2742,7 +2742,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_WORLD_SPAWN,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 213] = [
+        let mut_ops: [u32; 214] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -2764,6 +2764,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAYER_BREAK_BLOCK_LATER,
             SYNC_OP_PLAYER_SAVE,
             SYNC_OP_PLAYER_SET_RESPAWN,
+            SYNC_OP_OPEN_VANILLA_MENU_AT,
             SYNC_OP_PLAYER_PLACE_FROM_SLOT,
             SYNC_OP_CONTAINER_PUBLISH_SLOT,
             SYNC_OP_CONTAINER_UNPUBLISH,
@@ -3132,6 +3133,7 @@ test "timeline_sim_sink_guards_sync_call_bridges_and_preserves_pending_flushes" 
                 let no_boxes: [marrow.BlockShapeBox; 0] = []
                 assert !rtw_block_set_shape_override(mut b_sl[0u64], TLT_ORE_HASH, no_boxes)
                 assert !rtw_open_vanilla_menu(mut b_sl[0u64], 77u32, marrow.VANILLA_MENU_ENDER_CHEST)
+                assert !rtw_open_vanilla_menu_at(mut b_sl[0u64], 77u32, marrow.VANILLA_MENU_CRAFTING, 0i32, 0i32, 64i32, 0i32)
                 let no_slots: [marrow.ContainerSlot; 0] = []
                 assert rtw_component_set_container(mut b_sl[0u64], 0u32, no_slots) == marrow.META_ID_INVALID
 

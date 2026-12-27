@@ -1481,6 +1481,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_ITEM_SET_DEFAULT_COMPONENTS
         || op == SYNC_OP_BLOCK_SET_SHAPE_OVERRIDE
         || op == SYNC_OP_OPEN_VANILLA_MENU
+        || op == SYNC_OP_OPEN_VANILLA_MENU_AT
         || op == SYNC_OP_COMPONENT_SET_CONTAINER
         || op == SYNC_OP_SPAWN_ENTITY_NBT
         || op == SYNC_OP_PLAYER_SET_GAME_MODE

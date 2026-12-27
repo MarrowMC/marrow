@@ -1737,6 +1737,127 @@ public final class Mc264WorldOps {
         }
     }
 
+    /** Vanilla {@code AbstractContainerMenu.stillValid} block-interaction reach buffer in blocks. */
+    static final double VANILLA_MENU_REACH_BUFFER = 4.0;
+
+    /**
+     * Returns {@code true} while {@code viewer} is the owning live, non-removed, non-spectator
+     * player in {@code level}, the chunk at {@code pos} is still loaded (never loading chunks),
+     * the block at {@code pos} still matches {@code expectedBlock}, and
+     * {@link Player#isWithinBlockInteractionRange(BlockPos, double)} holds with buffer {@code 4.0}
+     * (matching vanilla {@code AbstractContainerMenu.stillValid}).
+     */
+    static boolean isBlockMenuStillValid(
+        Player viewer,
+        ServerPlayer owner,
+        ServerLevel level,
+        BlockPos pos,
+        Block expectedBlock
+    ) {
+        if (viewer == null || viewer != owner || owner.isRemoved() || !owner.isAlive() || owner.isSpectator()
+            || level == null || pos == null || expectedBlock == null || owner.level() != level) {
+            return false;
+        }
+        if (level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null) {
+            return false;
+        }
+        return level.getBlockState(pos).is(expectedBlock)
+            && owner.isWithinBlockInteractionRange(pos, VANILLA_MENU_REACH_BUFFER);
+    }
+
+    /**
+     * Synchronous server-thread handler for
+     * {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_OPEN_VANILLA_MENU_AT}
+     * ({@code WorldWrite.open_vanilla_menu_at}). Opens {@code VANILLA_MENU_CRAFTING} or
+     * {@code VANILLA_MENU_ENDER_CHEST} bound to the non-air block currently at
+     * {@code (dim, x, y, z)} via {@code ContainerLevelAccess.create(level, pos)}.
+     */
+    static int syncOpenVanillaMenuAt(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != com.marrow.hostcore.ServerPolicyCodec.OPEN_VANILLA_MENU_AT_REQ_BYTES
+            || in.length < com.marrow.hostcore.ServerPolicyCodec.OPEN_VANILLA_MENU_AT_REQ_BYTES
+            || out == null || outCap < 1 || out.length < 1) {
+            return -1;
+        }
+        int mcId = PlayerOpsCodec.le32(in, 0);
+        int kind = in[4] & 0xFF;
+        if (in[5] != 0 || in[6] != 0 || in[7] != 0
+            || mcId == 0
+            || srv == null || !srv.isSameThread()
+            || adapter == null || adapter.isServerStoppingOrStopped()
+            || (kind != PlayerOpsCodec.VANILLA_MENU_ENDER_CHEST && kind != PlayerOpsCodec.VANILLA_MENU_CRAFTING)) {
+            out[0] = 0;
+            return 1;
+        }
+        int dim = PlayerOpsCodec.le32(in, 8);
+        int x = PlayerOpsCodec.le32(in, 12);
+        int y = PlayerOpsCodec.le32(in, 16);
+        int z = PlayerOpsCodec.le32(in, 20);
+        ServerPlayer sp = findPlayer(srv, mcId);
+        if (sp == null || sp.isRemoved() || !sp.isAlive() || sp.isSpectator()
+            || sp.connection == null || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            out[0] = 0;
+            return 1;
+        }
+        ServerLevel sl = adapter.levelForDim(dim);
+        if (sl == null || sp.level() != sl) {
+            out[0] = 0;
+            return 1;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!sl.isInWorldBounds(pos) || sl.isOutsideBuildHeight(pos)
+            || sl.getChunkSource().getChunkNow(x >> 4, z >> 4) == null) {
+            out[0] = 0;
+            return 1;
+        }
+        BlockState state = sl.getBlockState(pos);
+        if (state.isAir() || !sp.isWithinBlockInteractionRange(pos, VANILLA_MENU_REACH_BUFFER)) {
+            out[0] = 0;
+            return 1;
+        }
+        Block expectedBlock = state.getBlock();
+        net.minecraft.world.inventory.ContainerLevelAccess access =
+            net.minecraft.world.inventory.ContainerLevelAccess.create(sl, pos);
+        OptionalInt cid;
+        if (kind == PlayerOpsCodec.VANILLA_MENU_CRAFTING) {
+            cid = sp.openMenu(new SimpleMenuProvider(
+                (syncId, inv, p) -> {
+                    if (p != sp) return null;
+                    return new net.minecraft.world.inventory.CraftingMenu(syncId, inv, access) {
+                        @Override
+                        public boolean stillValid(Player viewer) {
+                            return isBlockMenuStillValid(viewer, sp, sl, pos, expectedBlock);
+                        }
+                    };
+                },
+                Component.translatable("container.crafting")
+            ));
+        } else {
+            PlayerEnderChestContainer ec = sp.getEnderChestInventory();
+            cid = sp.openMenu(new SimpleMenuProvider(
+                (syncId, inv, p) -> {
+                    if (p != sp) return null;
+                    ec.setActiveChest(null);
+                    return new ChestMenu(net.minecraft.world.inventory.MenuType.GENERIC_9x3, syncId, inv, ec, 3) {
+                        @Override
+                        public boolean stillValid(Player viewer) {
+                            return isBlockMenuStillValid(viewer, sp, sl, pos, expectedBlock) && ec.stillValid(viewer);
+                        }
+                    };
+                },
+                Component.translatable("container.enderchest")
+            ));
+        }
+        out[0] = (byte) (cid.isPresent() ? 1 : 0);
+        return 1;
+    }
+
     private static int syncOpenVanillaMenu(MinecraftServer srv, byte[] in, int inLen, byte[] out, int outCap) {
         if (inLen != 8 || outCap < 1) {
             return -1;
