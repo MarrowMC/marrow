@@ -10264,6 +10264,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_chat_history_limit_locked(mut st, slot, lines)
         })
     }
+    fn set_chat_keep(flags: u8) -> bool {
+        if !chat_keep_flags_valid(flags) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_set_chat_keep_locked(mut st, slot, flags)
+        })
+    }
     fn debug_overlay_control(set_mask: u32, values: u32) -> bool {
         if (set_mask & (~DEBUG_CTRL_MASK)) != 0u32 || (values & (~DEBUG_CTRL_MASK)) != 0u32 {
             return false

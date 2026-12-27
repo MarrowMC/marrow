@@ -43,8 +43,8 @@ public final class DebugScreenCodecTest {
     }
 
     private static void testFlagsAndSoundParser() {
-        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(222), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(223) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(223), "sync op range");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(224) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -330,6 +330,9 @@ public final class DebugScreenCodecTest {
         checkEq(219, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, "SYNC_OP_CHAT_HISTORY_GET");
         checkEq(220, DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD, "SYNC_OP_CHAT_HISTORY_ADD");
         checkEq(222, DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT, "SYNC_OP_SET_CHAT_HISTORY_LIMIT");
+        checkEq(223, DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP, "SYNC_OP_SET_CHAT_KEEP");
+        check(DebugScreenCodec.isValidChatKeepFlags(0) && DebugScreenCodec.isValidChatKeepFlags(3), "keep flags 0..3 valid");
+        check(!DebugScreenCodec.isValidChatKeepFlags(4) && !DebugScreenCodec.isValidChatKeepFlags(-1), "keep flags unknown invalid");
         check(DebugScreenCodec.isValidChatHistoryLimit(0), "limit 0 valid");
         check(!DebugScreenCodec.isValidChatHistoryLimit(1), "limit 1 invalid");
         check(!DebugScreenCodec.isValidChatHistoryLimit(99), "limit 99 invalid");

@@ -171,6 +171,7 @@ public final class Mc264Hooks {
     public static final String MULTI_LINE_EDIT_BOX_ACCESS = "com/marrow/mc264/MultiLineEditBoxAccess";
     public static final String MUSIC_MANAGER_ACCESS = "com/marrow/mc264/MusicManagerAccess";
     public static final String HUD_TITLE_ACCESS = "com/marrow/mc264/HudTitleAccess";
+    public static final String CHAT_COMPONENT_ACCESS = "com/marrow/mc264/ChatComponentAccess";
     public static final String ENTITY_INSPECT = "com/marrow/mc264/Mc264EntityInspect";
     public static final String CRAFT_BLOCK_OPS = "com/marrow/mc264/Mc264CraftBlockOps";
 
@@ -4814,6 +4815,11 @@ public final class Mc264Hooks {
             Hook.tail("setSubtitle", "(Lnet/minecraft/network/chat/Component;)V",
                 ADAPTER, "onHudSubtitle", "(Lnet/minecraft/network/chat/Component;)V",
                 Arg.aload(1)),
+            // Ui.set_chat_keep (#1638): redirect only Hud.onDisconnected; F3+D in KeyboardHandler stays vanilla.
+            Hook.redirectInvoke("onDisconnected", "()V",
+                InvokeMatch.first(CLS_CHAT_COMPONENT, "clearMessages", "(Z)V"),
+                CHAT_POLICY, "onDisconnectClearMessages",
+                "(Lnet/minecraft/client/gui/components/ChatComponent;Z)V"),
             Hook.tail("onDisconnected", "()V",
                 ADAPTER, "onHudDisconnected", "()V"),
             Hook.headVeto("extractRenderState", DESC_TOAST_EXTRACT,
@@ -6501,9 +6507,21 @@ public final class Mc264Hooks {
             return screenNext != null ? screenNext : cur;
         }
         if (!dedicatedServer && CLS_CHAT_COMPONENT.equals(internalName)) {
-            byte[] base = patched != null ? patched : classBytes;
-            byte[] next = patchChatComponentHistoryLimit(base, resolver);
-            return next != null ? next : patched;
+            byte[] cur = patched != null ? patched : classBytes;
+            byte[] lim = patchChatComponentHistoryLimit(cur, resolver);
+            if (lim != null) {
+                cur = lim;
+                patched = lim;
+            }
+            byte[] acc = ClassFileHooker.implementFieldAccessors(
+                cur,
+                CHAT_COMPONENT_ACCESS,
+                List.of(new ClassFileHooker.FieldAccessor(
+                    "commandHistory", "Lnet/minecraft/client/CommandHistory;",
+                    "marrow$getCommandHistory", null)),
+                List.of(),
+                resolver);
+            return acc != null ? acc : patched;
         }
         if (!dedicatedServer && CLS_HUD.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;

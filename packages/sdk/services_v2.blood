@@ -2444,6 +2444,23 @@ pub shareable service Ui {
     /// hooks, dedicated servers, unregistered/disabled/quarantined slots, and remote server-pushed
     /// mods not also installed locally.
     fn set_chat_history_limit(lines: u32) -> bool
+    /// Controls which parts of vanilla `ChatComponent` are preserved when leaving a server or
+    /// world (`Hud.onDisconnected()`).
+    ///
+    /// `flags` is a bitmask of `CHAT_KEEP_MESSAGES` (`1 << 0`, received/displayed messages) and
+    /// `CHAT_KEEP_SENT` (`1 << 1`, sent lines recalled with the up arrow). Pass `0` to clear the
+    /// calling mod slot's request; unknown bits outside `CHAT_KEEP_MASK` (`0x03`) return `false`
+    /// without changing the slot's prior flags. Effective flags are the bitwise OR across active
+    /// slots. When `CHAT_KEEP_MESSAGES` is held without `CHAT_KEEP_SENT`, received messages stay
+    /// while `recentChat` is cleared and re-seeded from `CommandHistory` just like vanilla.
+    /// `F3+D` (`KeyboardHandler.handleDebugKeys`) always clears messages as in vanilla.
+    ///
+    /// Kept across disconnects for local mods; cleared on slot disable, quarantine, unload, pack
+    /// swap, client close, and adapter uninstall. Client-only (`.Hud`), `.Init`-safe, suppressed
+    /// outside live command mode, and strictly denied with `SVC_ERR_DENIED` on `.Server` hooks,
+    /// dedicated servers, unregistered/disabled/quarantined slots, and remote server-pushed mods
+    /// not also installed locally.
+    fn set_chat_keep(flags: u8) -> bool
     /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
     /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
     /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,

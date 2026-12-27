@@ -332,6 +332,8 @@ public final class Mc264DebugScreen {
                 Mc264ScreenText.handleEditorInsert(ad, mc, in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT ->
                 Mc264ChatPolicy.handleSetHistoryLimit(mc, in, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP ->
+                Mc264ChatPolicy.handleSetChatKeep(mc, in, inLen, out, outCap);
             default -> -1;
         };
     }

@@ -1386,6 +1386,12 @@ priv fn mock_dispatch(
             let _ = encode_bool_resp(mut out, !absent && chat_history_limit_valid(lines))
             mock_finish(lm, 1u64)
         },
+        0x05A3u32 => {
+            if in_bytes.len() != CHAT_KEEP_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_bool_resp(mut out, !absent && chat_keep_flags_valid(in_bytes[0u64]))
+            mock_finish(lm, 1u64)
+        },
         0x0593u32 => {
             if !sprite_require_path_bytes_valid(in_bytes) { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -8476,6 +8482,38 @@ test "issue_1633_bmod_ui_set_chat_history_limit_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.set_chat_history_limit(500u32) }
         provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.set_chat_history_limit(500u32) }
+        assert mock_call_count(s) == before_no
+    }
+}
+test "issue_1638_bmod_ui_set_chat_keep_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64, host_ctx: 0u64, mod_slot: 0u32, granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.set_chat_keep(CHAT_KEEP_MASK)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SET_CHAT_KEEP)
+            assert mock_last_req(s).len() == 1u64 && mock_last_req(s)[0u64] == 3u8
+            assert Ui.set_chat_keep(0u8)
+            assert mock_last_req(s)[0u64] == 0u8
+
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.set_chat_keep(4u8)
+            assert !Ui.set_chat_keep(0x80u8)
+            assert mock_call_count(s) == before_bad
+
+            std.sync.Shared.with_mutex<MockInvokerState, ()>(s, |mut st: MockInvokerState| {
+                st.return_absent = true
+            })
+            assert !Ui.set_chat_keep(CHAT_KEEP_MESSAGES)
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } { assert !Ui.set_chat_keep(CHAT_KEEP_MESSAGES) }
+        provide { marrow.Ui = BmodUiLayer(unbound) } { assert !Ui.set_chat_keep(CHAT_KEEP_MESSAGES) }
         assert mock_call_count(s) == before_no
     }
 }

@@ -93,6 +93,7 @@ public final class DedicatedServerTest {
         "MultiLineEditBoxAccess",
         "MusicManagerAccess",
         "HudTitleAccess",
+        "ChatComponentAccess",
         "LivingEntityUseItemAccess",
         "GuiGraphicsBlitAccess",
         "Mc264HeldCanvas",

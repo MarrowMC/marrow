@@ -4983,7 +4983,8 @@ test "issue_351_sim_host_block_acks_and_codec" {
     }
 
     assert OP_WR_BLOCK_ACKS == 0x072Bu32
-    assert SDK_OP_COUNT == 913u32
+    assert SDK_OP_COUNT == 914u32
+    assert is_compatible_sdk_schema_hash(0x01CB53B5B0244797u64)
     assert is_compatible_sdk_schema_hash(0x1B66C04BB6684E84u64)
     assert is_compatible_sdk_schema_hash(0xA44720AA6992656Bu64)
     assert is_compatible_sdk_schema_hash(0x6661D7CBA44F79EEu64)

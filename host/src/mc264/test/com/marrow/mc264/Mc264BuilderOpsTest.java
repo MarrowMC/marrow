@@ -431,7 +431,8 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD), "220 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_EDITOR_INSERT), "221 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT), "222 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(223), "223 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP), "223 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(224), "224 outside debug sync range");
         byte[] eiOut = new byte[1];
         checkEq(1, Mc264ScreenText.handleEditorInsert(null, null, new byte[] { 'a' }, 1, eiOut, 1), "i1563: null mc -> 1 B");
         checkEq(0, eiOut[0], "i1563: null mc -> false");
@@ -720,6 +721,51 @@ public final class Mc264BuilderOpsTest {
         Mc264ChatPolicy.trimRecent(bigDq, 100);
         checkEq(100, bigDq.size(), "trimRecent shrinks to 100");
         check("line-150".equals(bigDq.peekFirst()) && "line-249".equals(bigDq.peekLast()), "trimRecent keeps newest 100");
+        Mc264ChatPolicy.reset();
+        // #1638: Ui.set_chat_keep (SYNC_OP_SET_CHAT_KEEP = 223) per-slot OR & disconnect clear matrix.
+        Mc264ChatPolicy.reset();
+        checkEq(223, DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP, "SYNC_OP_SET_CHAT_KEEP == 223");
+        checkEq(0, Mc264ChatPolicy.keepFlags(), "chat keep default 0");
+        byte[] ckReq = new byte[DebugScreenCodec.CHAT_KEEP_SYNC_BYTES];
+        checkEq(-1, Mc264ChatPolicy.handleSetChatKeep(null, null, 8, out, 1), "chat keep null in");
+        checkEq(-1, Mc264ChatPolicy.handleSetChatKeep(null, ckReq, 7, out, 1), "chat keep short len");
+        checkEq(-1, Mc264ChatPolicy.handleSetChatKeep(null, ckReq, 8, null, 1), "chat keep null out");
+        checkEq(-1, Mc264ChatPolicy.handleSetChatKeep(null, ckReq, 8, out, 0), "chat keep zero outCap");
+        com.marrow.hostcore.PlayerOpsCodec.putLe32(ckReq, 0, 1);
+        ckReq[4] = DebugScreenCodec.CHAT_KEEP_MESSAGES;
+        ckReq[5] = 1; // non-zero pad rejected
+        checkEq(1, Mc264ChatPolicy.handleSetChatKeep(null, ckReq, 8, out, 1), "chat keep bad pad -> 1B");
+        checkEq(0, out[0], "chat keep bad pad -> false");
+        ckReq[5] = 0;
+        checkEq(1, Mc264ChatPolicy.handleSetChatKeep(null, ckReq, 8, out, 1), "chat keep early-init ok");
+        checkEq(1, out[0], "chat keep slot 1 true");
+        checkEq(DebugScreenCodec.CHAT_KEEP_MESSAGES, Mc264ChatPolicy.keepFlags(), "chat keep MESSAGES");
+        check(!Mc264ChatPolicy.setChatKeep(1, 4), "chat keep unknown bit rejected");
+        check(!Mc264ChatPolicy.setChatKeep(-1, 1), "chat keep neg slot");
+        check(!Mc264ChatPolicy.setChatKeep(1024, 1), "chat keep over slot");
+        checkEq(DebugScreenCodec.CHAT_KEEP_MESSAGES, Mc264ChatPolicy.keepFlags(), "unknown bit keeps prior");
+        check(Mc264ChatPolicy.setChatKeep(2, DebugScreenCodec.CHAT_KEEP_SENT), "slot 2 SENT");
+        checkEq(DebugScreenCodec.CHAT_KEEP_MASK, Mc264ChatPolicy.keepFlags(), "OR -> 0x3");
+        // All (flags, clearSent) disconnect actions.
+        checkEq(Mc264ChatPolicy.ACTION_CLEAR_ALL, Mc264ChatPolicy.disconnectClearAction(0, true), "0,true -> ALL");
+        checkEq(Mc264ChatPolicy.ACTION_CLEAR_MESSAGES_ONLY, Mc264ChatPolicy.disconnectClearAction(0, false), "0,false -> MSG");
+        checkEq(Mc264ChatPolicy.ACTION_CLEAR_SENT_ONLY, Mc264ChatPolicy.disconnectClearAction(1, true), "MSG,true -> SENT_ONLY");
+        checkEq(Mc264ChatPolicy.ACTION_KEEP_ALL, Mc264ChatPolicy.disconnectClearAction(1, false), "MSG,false -> KEEP_ALL");
+        checkEq(Mc264ChatPolicy.ACTION_CLEAR_MESSAGES_ONLY, Mc264ChatPolicy.disconnectClearAction(2, true), "SENT,true -> MSG_ONLY");
+        checkEq(Mc264ChatPolicy.ACTION_CLEAR_MESSAGES_ONLY, Mc264ChatPolicy.disconnectClearAction(2, false), "SENT,false -> MSG_ONLY");
+        checkEq(Mc264ChatPolicy.ACTION_KEEP_ALL, Mc264ChatPolicy.disconnectClearAction(3, true), "BOTH,true -> KEEP_ALL");
+        checkEq(Mc264ChatPolicy.ACTION_KEEP_ALL, Mc264ChatPolicy.disconnectClearAction(3, false), "BOTH,false -> KEEP_ALL");
+        // clearSentDeque clears recentChat and re-seeds persisted CommandHistory.
+        net.minecraft.util.ArrayListDeque<String> sentDq = new net.minecraft.util.ArrayListDeque<>(10);
+        sentDq.addLast("hi");
+        sentDq.addLast("/home");
+        Mc264ChatPolicy.clearSentDeque(sentDq, java.util.List.of("/saved1", "/saved2"));
+        checkEq(2, sentDq.size(), "clearSentDeque re-seeded");
+        check("/saved1".equals(sentDq.peekFirst()) && "/saved2".equals(sentDq.peekLast()), "clearSentDeque order");
+        Mc264ChatPolicy.clearSlot(1);
+        checkEq(DebugScreenCodec.CHAT_KEEP_SENT, Mc264ChatPolicy.keepFlags(), "clearSlot 1 leaves SENT");
+        check(Mc264ChatPolicy.setChatKeep(2, 0), "slot 2 clear via 0");
+        checkEq(0, Mc264ChatPolicy.keepFlags(), "empty restores 0");
         Mc264ChatPolicy.reset();
         byte[] chReq = new byte[4];
         byte[] chOut = new byte[64];

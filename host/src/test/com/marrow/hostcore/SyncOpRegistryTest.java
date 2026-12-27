@@ -548,6 +548,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_SCREEN_OFFSET"), "set_screen_offset must be mutating");
         check(mutatingOps.contains("SYNC_OP_CHAT_HISTORY_ADD"), "chat_history_add must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_CHAT_HISTORY_LIMIT"), "set_chat_history_limit must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_CHAT_KEEP"), "set_chat_keep must be mutating");
         check(mutatingOps.contains("SYNC_OP_EDITOR_INSERT"), "editor_insert must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CHAT_HISTORY_GET"), "chat_history_get must be read-only");
         check(mutatingOps.contains("SYNC_OP_CLIPBOARD_SET_SCREENSHOT"), "clipboard_set_screenshot must be mutating");
@@ -561,6 +562,7 @@ public final class SyncOpRegistryTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_ADD), "chat_history_add routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_EDITOR_INSERT), "editor_insert routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_HISTORY_LIMIT), "set_chat_history_limit routed to debugSync");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_KEEP), "set_chat_keep routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT), "clipboard_set_screenshot routed to debugSync");
         check(mutatingOps.contains("SYNC_OP_EXPLODE"), "explode must be mutating");
         check(mutatingOps.contains("SYNC_OP_SPAWN_ENTITY_NBT"), "spawn_entity_nbt must be mutating");

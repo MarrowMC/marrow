@@ -13646,6 +13646,9 @@ public final class Mc264HooksTest {
                         }
                         check(Mc264Hooks.patchChatComponentHistoryLimit(patched, resolver) == null,
                             "patchChatComponentHistoryLimit is idempotent");
+                        check(ClassFile.of().parse(patched).interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.CHAT_COMPONENT_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 ChatComponent implements ChatComponentAccess");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 ChatComponent");
                     } else if (Mc264Hooks.CLS_EQUIPMENT_LAYER_RENDERER.equals(internal)) {
@@ -14619,6 +14622,10 @@ public final class Mc264HooksTest {
                             "dedicated server skips patching 26.4.1 Gui");
                     } else if (Mc264Hooks.CLS_HUD.equals(internal)) {
                         verifyPatchedRealHud(raw, patched);
+                        Set<String> discInv = methodInvokes(patched, "onDisconnected", "()V");
+                        check(discInv.contains(Mc264Hooks.CHAT_POLICY + ".onDisconnectClearMessages")
+                                && !discInv.contains(Mc264Hooks.CLS_CHAT_COMPONENT + ".clearMessages"),
+                            "patched 26.4.1 Hud.onDisconnected redirects ChatComponent.clearMessages to Mc264ChatPolicy");
                         var hudModel = ClassFile.of().parse(patched);
                         check(hudModel.interfaces().stream()
                                 .anyMatch(ie -> Mc264Hooks.HUD_TITLE_ACCESS.equals(ie.asInternalName())),

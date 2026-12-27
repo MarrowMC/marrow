@@ -96,6 +96,16 @@ public final class DebugScreenCodec {
     public static final int CHAT_HISTORY_LIMIT_MAX = 16_384;
     /** Maximum valid mod slot count (exclusive) for client chat policy sync ops. */
     public static final int CHAT_POLICY_MAX_MOD_SLOTS = 1024;
+    /** Client-only: set or clear one mod slot's disconnect chat-keep flags (8 B -> 1 B bool). */
+    public static final int SYNC_OP_SET_CHAT_KEEP = 223;
+    /** Fixed request byte length for {@link #SYNC_OP_SET_CHAT_KEEP} ({@code owner_slot:u32, flags:u8, pad:u8[3]}). */
+    public static final int CHAT_KEEP_SYNC_BYTES = 8;
+    /** {@code Ui.set_chat_keep} flag: keep received/displayed messages on disconnect. */
+    public static final int CHAT_KEEP_MESSAGES = 1;
+    /** {@code Ui.set_chat_keep} flag: keep sent chat/command history ({@code recentChat}) on disconnect. */
+    public static final int CHAT_KEEP_SENT = 1 << 1;
+    /** Bitmask of all valid {@code Ui.set_chat_keep} flags ({@code 0x03}). */
+    public static final int CHAT_KEEP_MASK = CHAT_KEEP_MESSAGES | CHAT_KEEP_SENT;
 
     /** Maximum non-empty prefixes one mod slot may register via {@code Ui.debug_hide_lines}. */
     public static final int DEBUG_HIDE_LINES_MAX_PER_SLOT = 32;
@@ -118,7 +128,12 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_CHAT_HISTORY_LIMIT;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_CHAT_KEEP;
+    }
+
+    /** Returns {@code true} when {@code flags} has only bits inside {@link #CHAT_KEEP_MASK}. */
+    public static boolean isValidChatKeepFlags(int flags) {
+        return (flags & ~CHAT_KEEP_MASK) == 0;
     }
 
     /** Returns {@code true} when {@code lines} is {@code 0} (clear) or in {@code [100, 16384]}. */

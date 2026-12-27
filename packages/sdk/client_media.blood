@@ -631,6 +631,10 @@ pub struct SimClientMediaState {
     pub chat_history_limits: Vec<SimChatHistoryLimit>
     /// Effective simulated chat history line limit (highest active slot, default `100`).
     pub chat_history_limit: u32
+    /// Active per-mod-slot `Ui.set_chat_keep` flag masks in `SimHost`.
+    pub chat_keeps: Vec<SimChatKeep>
+    /// Effective OR'd `Ui.set_chat_keep` bitmask in `SimHost` (`0` when unset).
+    pub chat_keep_flags: u8
 }
 
 /// Creates an empty `SimClientMediaState`.
@@ -662,6 +666,8 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         chat_history: Vec.new<str>(),
         chat_history_limits: Vec.new<SimChatHistoryLimit>(),
         chat_history_limit: CHAT_HISTORY_LIMIT_DEFAULT,
+        chat_keeps: Vec.new<SimChatKeep>(),
+        chat_keep_flags: 0u8,
     }
 }
 
@@ -1661,6 +1667,104 @@ pub fn sim_clear_chat_history_limit_slot_locked(mut st: SimState, slot: u32) {
 pub fn sim_chat_history_limit(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
     std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
         st.client_media.chat_history_limit
+    })
+}
+
+/// `Ui.set_chat_keep` flag: keep received/displayed chat messages on disconnect (`1 << 0`).
+pub const CHAT_KEEP_MESSAGES: u8 = 1u8
+/// `Ui.set_chat_keep` flag: keep sent chat/command history (`recentChat`) on disconnect (`1 << 1`).
+pub const CHAT_KEEP_SENT: u8 = 2u8
+/// Bitmask of all valid `Ui.set_chat_keep` flags (`0x03`).
+pub const CHAT_KEEP_MASK: u8 = 3u8
+/// Fixed wire byte length of an `OP_UI_SET_CHAT_KEEP` request (`flags: u8`).
+pub const CHAT_KEEP_REQ_BYTES: u64 = 1u64
+
+/// Simulated per-mod-slot `Ui.set_chat_keep` flag mask stored on `SimHost`.
+pub struct SimChatKeep {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Non-zero subset of `CHAT_KEEP_MASK`.
+    pub flags: u8
+}
+
+/// Returns `true` when `flags` contains only bits in `CHAT_KEEP_MASK` (`0x03`).
+@budget(max_heap_allocs: 0)
+pub fn chat_keep_flags_valid(flags: u8) -> bool {
+    (flags & (~CHAT_KEEP_MASK)) == 0u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_chat_keep_locked(mut st: SimState) {
+    let acc: u8 = 0u8
+    let i: u64 = 0u64
+    while i < st.client_media.chat_keeps.len() {
+        acc = acc | st.client_media.chat_keeps[i].flags
+        i += 1u64
+    }
+    st.client_media.chat_keep_flags = acc
+}
+
+/// Applies `Ui.set_chat_keep(flags)` for `slot` on a locked `SimState`.
+/// `0` clears `slot`; unknown bits return `false` without wiping `slot`'s prior flags.
+/// Effective flags are the bitwise OR across active slots.
+pub fn sim_set_chat_keep_locked(mut st: SimState, slot: u32, flags: u8) -> bool {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64
+        || slot >= CHAT_POLICY_MAX_MOD_SLOTS
+        || !chat_keep_flags_valid(flags)
+    {
+        return false
+    }
+    if flags == 0u8 {
+        sim_clear_chat_keep_slot_locked(mut st, slot)
+        return true
+    }
+    let i: u64 = 0u64
+    while i < st.client_media.chat_keeps.len() {
+        if st.client_media.chat_keeps[i].slot == slot {
+            st.client_media.chat_keeps[i].flags = flags
+            sim_recompute_chat_keep_locked(mut st)
+            return true
+        }
+        i += 1u64
+    }
+    st.client_media.chat_keeps.push(SimChatKeep { slot: slot, flags: flags })
+    sim_recompute_chat_keep_locked(mut st)
+    true
+}
+
+/// Removes `slot`'s simulated `Ui.set_chat_keep` flags on a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_chat_keep_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.client_media.chat_keeps.len() {
+        if st.client_media.chat_keeps[i].slot == slot {
+            let _rm: SimChatKeep = st.client_media.chat_keeps.swap_remove(i)
+                ?? SimChatKeep { slot: 0u32, flags: 0u8 }
+            sim_recompute_chat_keep_locked(mut st)
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the effective OR'd `Ui.set_chat_keep` flags on `SimHost` (`0` when unset).
+pub fn sim_chat_keep_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u8 {
+    std.sync.Shared.with_mutex<SimState, u8>(s, |mut st: SimState| -> u8 {
+        st.client_media.chat_keep_flags
+    })
+}
+
+/// Simulates `Hud.onDisconnected()`'s `ChatComponent.clearMessages(clear_sent)` on `SimHost`,
+/// clearing `chat_history` only when `clear_sent` is `true` and `CHAT_KEEP_SENT` is not held.
+/// Returns `true` when received messages would be cleared (i.e. `CHAT_KEEP_MESSAGES` is not held).
+/// Retains `chat_keep_flags` across disconnects.
+pub fn sim_disconnect_chat_clear(s: std.sync.Shared<std.sync.Mutex<SimState>>, clear_sent: bool) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        let f: u8 = st.client_media.chat_keep_flags
+        if clear_sent && (f & CHAT_KEEP_SENT) == 0u8 {
+            st.client_media.chat_history.clear()
+        }
+        (f & CHAT_KEEP_MESSAGES) == 0u8
     })
 }
 

@@ -929,3 +929,63 @@ test "issue_1633_ui_set_chat_history_limit_sim_host" {
         assert !Ui.set_chat_history_limit(500u32)
     }
 }
+
+test "issue_1638_ui_set_chat_keep_sim_host" {
+    assert OP_UI_SET_CHAT_KEEP == 0x05A3u32
+    assert CHAT_KEEP_MESSAGES == 1u8
+    assert CHAT_KEEP_SENT == 2u8
+    assert CHAT_KEEP_MASK == 3u8
+    assert chat_keep_flags_valid(0u8)
+    assert chat_keep_flags_valid(CHAT_KEEP_MESSAGES)
+    assert chat_keep_flags_valid(CHAT_KEEP_SENT)
+    assert chat_keep_flags_valid(CHAT_KEEP_MASK)
+    assert !chat_keep_flags_valid(4u8)
+    assert !chat_keep_flags_valid(0xFFu8)
+
+    let s = sim_new()
+    defer sim_close(move s)
+    assert sim_chat_keep_flags(s) == 0u8
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert Ui.set_chat_keep(CHAT_KEEP_MESSAGES)
+        assert sim_chat_keep_flags(s) == CHAT_KEEP_MESSAGES
+        // Unknown bit rejected without wiping prior flags.
+        assert !Ui.set_chat_keep(4u8)
+        assert sim_chat_keep_flags(s) == CHAT_KEEP_MESSAGES
+        assert Ui.chat_history_add("hello")
+    }
+    // MESSAGES only: messages kept (returns false), sent cleared.
+    assert !sim_disconnect_chat_clear(s, true)
+    provide { SimHost(s) } {
+        let buf: [u8; 8] = [0u8; 8]
+        assert Ui.chat_history(0u32, mut buf) == -1i64
+        assert Ui.chat_history_add("again")
+    }
+    // Slot 2 adds SENT: OR combines to 0x03.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+    provide { SimHost(s) } {
+        assert Ui.set_chat_keep(CHAT_KEEP_SENT)
+        assert sim_chat_keep_flags(s) == CHAT_KEEP_MASK
+    }
+    assert !sim_disconnect_chat_clear(s, true)
+    assert sim_chat_keep_flags(s) == CHAT_KEEP_MASK
+    provide { SimHost(s) } {
+        let buf: [u8; 8] = [0u8; 8]
+        assert Ui.chat_history(0u32, mut buf) == 5i64
+    }
+    // Clear slot 1 -> only SENT remains; messages cleared, sent kept.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 1u16 })
+    provide { SimHost(s) } {
+        assert Ui.set_chat_keep(0u8)
+        assert sim_chat_keep_flags(s) == CHAT_KEEP_SENT
+    }
+    assert sim_disconnect_chat_clear(s, true)
+    provide { SimHost(s) } {
+        let buf: [u8; 8] = [0u8; 8]
+        assert Ui.chat_history(0u32, mut buf) == 5i64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_UI)
+    })
+    provide { SimHost(s) } { assert !Ui.set_chat_keep(CHAT_KEEP_MESSAGES) }
+}

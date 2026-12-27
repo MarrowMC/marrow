@@ -1,0 +1,12 @@
+package com.marrow.mc264;
+
+import net.minecraft.client.CommandHistory;
+
+/**
+ * Zero-reflection read-only field-accessor interface woven onto
+ * {@code net.minecraft.client.gui.components.ChatComponent} by {@code Mc264Hooks}. Client-only.
+ */
+public interface ChatComponentAccess {
+    /** Reads private {@code ChatComponent.commandHistory}. */
+    CommandHistory marrow$getCommandHistory();
+}
