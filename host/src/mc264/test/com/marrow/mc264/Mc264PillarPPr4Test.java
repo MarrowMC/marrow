@@ -81,7 +81,7 @@ public final class Mc264PillarPPr4Test {
         checkEq(1 << 1, McntDefs.MBLX_HI_STICKY_SLIME, "MBLX_HI_STICKY_SLIME");
         checkEq(1 << 2, McntDefs.MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL, "MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL");
         checkEq(7, McntDefs.MBLX_FLAGS_HI_MASK & 7, "MBLX_FLAGS_HI_MASK keeps bits 0..2");
-        checkEq(0x7FFF, McntDefs.MBLX_FLAGS_HI_MASK, "MBLX_FLAGS_HI_MASK");
+        checkEq(0x1FFFF, McntDefs.MBLX_FLAGS_HI_MASK, "MBLX_FLAGS_HI_MASK");
         checkEq(1 << 6, McntExtDir.MBX2_HAS_FRICTION, "MBX2_HAS_FRICTION");
         checkEq(0x7F, McntExtDir.MBX2_FLAGS_MASK, "MBX2_FLAGS_MASK");
         checkEq(3, CombatEntityCodec.LOOT_SET_MAX, "LOOT_SET_MAX");

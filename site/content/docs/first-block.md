@@ -121,6 +121,13 @@ assert pack.set_block_instrument("ember", "pedestal", content.NOTE_INSTRUMENT_BA
 assert pack.set_block_instrument("ember", "tinted_glass_door", content.NOTE_INSTRUMENT_HAT)
 ```
 
+To let a custom-height door block (such as a 1-block short door or 3-block tall door that does not use `BlockBase.Door`) count as a door for mob pathfinding, give it a boolean `open` state property and call `pack.set_block_path_door(ns, path, kind)` (or `ex.set_path_door(kind)` on `BlockExtras`) with `content.PATH_DOOR_WOOD` (`1`), `content.PATH_DOOR_IRON` (`2`), or `content.PATH_DOOR_NONE` (`0`), stored in `MBLX` `flags_hi` bits `15..=16` (value `3` is rejected). `WalkNodeEvaluator.getPathTypeFromState` returns `DOOR_OPEN` when `open == true`, else `DOOR_WOOD_CLOSED` or `DOOR_IRON_CLOSED` (with a single-volatile-read, zero-allocation fast path when no `path_door` block is registered). For `PATH_DOOR_WOOD`, `DoorInteractGoal` and villager `InteractWithDoor` emit `.BlockEvent` with `BEV_MOB_DOOR` (`15`, `BEV_FLAG_OPEN` / `block_event_is_open(ev)` set when opening, `aux` `1` for open or `0` for close, `entity_id` = acting mob) so your mod can toggle every part of a multi-block door. If the block lacks a boolean `open` property, the host logs `PATH_DOOR_MISSING_OPEN` once and skips it:
+
+```blood
+assert pack.set_block_path_door("ember", "tall_oak_door", content.PATH_DOOR_WOOD)
+assert pack.set_block_path_door("ember", "tall_iron_door", content.PATH_DOOR_IRON)
+```
+
 To emit ambient client `animateTick` particles at a fixed point or inside a box (in `1/16`-block units, `-16.0..=32.0`, rotated from `NORTH` with `FACING` or `HORIZONTAL_FACING`), pass a `content.BlockAnimParticleBox` to `set_block_anim_particle_box` and append extra bindings (up to `16` per block, `MEXT`/`MBAP` v3) with `add_block_anim_particle_box`. Use the `*_if` variants to gate individual bindings on a boolean config key:
 
 ```blood

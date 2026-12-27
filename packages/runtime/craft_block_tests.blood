@@ -672,7 +672,7 @@ test "issue_1089_bev_open_changed_active_bit_and_sync_ingest_drain" {
             assert !more
 
             // Unknown kind above BEV_OPEN_CHANGED fails closed without calling the mod.
-            raw[BEV1_EVENT_OFF] = marrow.BEV_OPEN_CHANGED + 1u8
+            raw[BEV1_EVENT_OFF] = marrow.BEV_MOB_DOOR + 1u8
             sys.SysC.msys_mem_write(mbox_addr, raw)
             provide { I1089BevDyn(sh) } {
                 let _of2: u32 = rt_dispatch_inner(f_addr, bev_hook)

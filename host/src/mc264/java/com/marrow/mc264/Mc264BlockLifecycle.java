@@ -48,7 +48,18 @@ import net.minecraft.world.level.block.NoteBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.core.GlobalPos;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.ai.Brain;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.level.block.state.properties.NoteBlockInstrument;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.pathfinder.Node;
+import net.minecraft.world.level.pathfinder.Path;
+import net.minecraft.world.level.pathfinder.PathType;
+import java.util.HashSet;
+import java.util.Iterator;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -169,6 +180,288 @@ public final class Mc264BlockLifecycle {
     }
 
     /** Clears all runtime flag overrides and transient fall-preserve state (server stop / shutdown). */
+    // -------------------------------------------------------------------------
+    // #1587: MBLX path_door (WalkNodeEvaluator, DoorInteractGoal, InteractWithDoor, BEV_MOB_DOOR)
+    // -------------------------------------------------------------------------
+
+    private record PathDoorEntry(int kind, BooleanProperty openProp, long blockHash) {}
+
+    private static final ConcurrentHashMap<Block, PathDoorEntry> PATH_DOORS = new ConcurrentHashMap<>();
+    private static final Set<String> WARNED_PATH_DOOR_NO_OPEN = ConcurrentHashMap.newKeySet();
+    private static volatile boolean hasAnyPathDoor;
+    private static volatile boolean hasAnyWoodPathDoor;
+
+    /** Registers or removes a block's {@code MBLX} {@code path_door} metadata; warns once if no boolean {@code open} property exists. */
+    static void registerPathDoor(Block blk, long blockHash, String id, McntDefs.BlockExtras ex) {
+        if (blk == null) return;
+        int kind = ex != null ? ex.pathDoor() : McntDefs.PATH_DOOR_NONE;
+        if (kind == McntDefs.PATH_DOOR_NONE) {
+            if (PATH_DOORS.remove(blk) != null) {
+                refreshPathDoorFlags();
+            }
+            return;
+        }
+        Property<?> prop = blk.getStateDefinition().getProperty("open");
+        if (!(prop instanceof BooleanProperty openProp)) {
+            PATH_DOORS.remove(blk);
+            refreshPathDoorFlags();
+            String key = (id != null && !id.isEmpty()) ? id : String.valueOf(BuiltInRegistries.BLOCK.getKey(blk));
+            if (WARNED_PATH_DOOR_NO_OPEN.add(key)) {
+                System.err.println("[Marrow WARN] PATH_DOOR_MISSING_OPEN: Block '" + key
+                    + "' sets path_door=" + kind + " without a boolean 'open' state property; skipping.");
+            }
+            return;
+        }
+        long h = blockHash != 0L ? blockHash : Xxh64.hash(String.valueOf(BuiltInRegistries.BLOCK.getKey(blk)));
+        PATH_DOORS.put(blk, new PathDoorEntry(kind, openProp, h));
+        hasAnyPathDoor = true;
+        if (kind == McntDefs.PATH_DOOR_WOOD) {
+            hasAnyWoodPathDoor = true;
+        } else {
+            refreshPathDoorFlags();
+        }
+    }
+
+    /** Clears all registered {@code path_door} blocks (pack swap and uninstall). */
+    static void clearPathDoors() {
+        PATH_DOORS.clear();
+        WARNED_PATH_DOOR_NO_OPEN.clear();
+        hasAnyPathDoor = false;
+        hasAnyWoodPathDoor = false;
+    }
+
+    private static void refreshPathDoorFlags() {
+        boolean any = false;
+        boolean wood = false;
+        for (PathDoorEntry e : PATH_DOORS.values()) {
+            any = true;
+            if (e.kind == McntDefs.PATH_DOOR_WOOD) {
+                wood = true;
+                break;
+            }
+        }
+        hasAnyWoodPathDoor = wood;
+        hasAnyPathDoor = any;
+    }
+
+    static boolean hasAnyPathDoor() {
+        return hasAnyPathDoor;
+    }
+
+    /** Returns {@code 1} if {@code state} is an open registered {@code path_door}, {@code 0} if closed, {@code -1} if not registered. */
+    static int pathDoorOpenState(BlockState state) {
+        if (!hasAnyPathDoor || state == null) return -1;
+        PathDoorEntry e = PATH_DOORS.get(state.getBlock());
+        if (e == null) return -1;
+        return Boolean.TRUE.equals(state.getValue(e.openProp)) ? 1 : 0;
+    }
+
+    /**
+     * {@code headOverrideRef} on {@code WalkNodeEvaluator.getPathTypeFromState(BlockGetter, BlockPos)}.
+     * Returns {@code null} (single volatile read, zero allocation) when no {@code path_door} block applies.
+     */
+    public static PathType overridePathDoorType(BlockGetter level, BlockPos pos) {
+        if (!hasAnyPathDoor || level == null || pos == null) {
+            return null;
+        }
+        BlockState state = level.getBlockState(pos);
+        if (state == null) {
+            return null;
+        }
+        PathDoorEntry e = PATH_DOORS.get(state.getBlock());
+        if (e == null) {
+            return null;
+        }
+        if (Boolean.TRUE.equals(state.getValue(e.openProp))) {
+            return PathType.DOOR_OPEN;
+        }
+        return e.kind == McntDefs.PATH_DOOR_WOOD ? PathType.DOOR_WOOD_CLOSED : PathType.DOOR_IRON_CLOSED;
+    }
+
+    /** {@code redirectInvoke} for {@code DoorBlock.isWoodenDoor(Level, BlockPos)} inside {@code DoorInteractGoal.canUse}. */
+    public static boolean isWoodenOrPathDoor(Level level, BlockPos pos) {
+        if (DoorBlock.isWoodenDoor(level, pos)) {
+            return true;
+        }
+        if (!hasAnyWoodPathDoor || level == null || pos == null) {
+            return false;
+        }
+        PathDoorEntry e = PATH_DOORS.get(level.getBlockState(pos).getBlock());
+        return e != null && e.kind == McntDefs.PATH_DOOR_WOOD;
+    }
+
+    /** {@code headVeto(vetoReturnTrue=true)} on {@code DoorInteractGoal.isOpen}: returns {@code true} for an open {@code PATH_DOOR_WOOD}. */
+    public static boolean isPathDoorGoalOpen(Mob mob, BlockPos doorPos, boolean hasDoor) {
+        if (!hasAnyWoodPathDoor || !hasDoor || mob == null || doorPos == null) {
+            return false;
+        }
+        BlockState state = mob.level().getBlockState(doorPos);
+        PathDoorEntry e = PATH_DOORS.get(state.getBlock());
+        return e != null && e.kind == McntDefs.PATH_DOOR_WOOD && Boolean.TRUE.equals(state.getValue(e.openProp));
+    }
+
+    /** {@code headVeto(vetoReturnTrue=false)} on {@code DoorInteractGoal.isOpen}: returns {@code true} for a closed {@code PATH_DOOR_WOOD} so vanilla does not clear {@code hasDoor}. */
+    public static boolean isPathDoorGoalClosed(Mob mob, BlockPos doorPos, boolean hasDoor) {
+        if (!hasAnyWoodPathDoor || !hasDoor || mob == null || doorPos == null) {
+            return false;
+        }
+        BlockState state = mob.level().getBlockState(doorPos);
+        PathDoorEntry e = PATH_DOORS.get(state.getBlock());
+        return e != null && e.kind == McntDefs.PATH_DOOR_WOOD && !Boolean.TRUE.equals(state.getValue(e.openProp));
+    }
+
+    /** {@code headVeto} on {@code DoorInteractGoal.setOpen(boolean)}: dispatches {@code BEV_MOB_DOOR} for {@code PATH_DOOR_WOOD}. */
+    public static boolean onDoorGoalSetOpen(Mob mob, BlockPos doorPos, boolean hasDoor, boolean wantOpen) {
+        if (!hasAnyWoodPathDoor || !hasDoor || mob == null || doorPos == null) {
+            return false;
+        }
+        Level lvl = mob.level();
+        BlockState state = lvl.getBlockState(doorPos);
+        PathDoorEntry e = PATH_DOORS.get(state.getBlock());
+        if (e == null || e.kind != McntDefs.PATH_DOOR_WOOD) {
+            return false;
+        }
+        if (lvl instanceof ServerLevel sl && Boolean.TRUE.equals(state.getValue(e.openProp)) != wantOpen) {
+            emitMobDoorEvent(sl, doorPos, state, e, mob, wantOpen);
+        }
+        return true;
+    }
+
+    /** {@code beforeInvoke} in {@code InteractWithDoor.lambda$create$2}: opens and remembers {@code PATH_DOOR_WOOD} nodes. */
+    public static void onInteractWithDoorOpen(ServerLevel level, LivingEntity entity, Node prev, Node next) {
+        if (!hasAnyWoodPathDoor || level == null || entity == null) {
+            return;
+        }
+        if (prev != null) {
+            BlockPos p = prev.asBlockPos();
+            BlockState st = level.getBlockState(p);
+            PathDoorEntry e = PATH_DOORS.get(st.getBlock());
+            if (e != null && e.kind == McntDefs.PATH_DOOR_WOOD) {
+                if (!Boolean.TRUE.equals(st.getValue(e.openProp))) {
+                    emitMobDoorEvent(level, p, st, e, entity, true);
+                }
+                rememberPathDoorToClose(entity, level, p);
+            }
+        }
+        if (next != null) {
+            BlockPos p = next.asBlockPos();
+            BlockState st = level.getBlockState(p);
+            PathDoorEntry e = PATH_DOORS.get(st.getBlock());
+            if (e != null && e.kind == McntDefs.PATH_DOOR_WOOD && !Boolean.TRUE.equals(st.getValue(e.openProp))) {
+                emitMobDoorEvent(level, p, st, e, entity, true);
+                rememberPathDoorToClose(entity, level, p);
+            }
+        }
+    }
+
+    private static void rememberPathDoorToClose(LivingEntity entity, ServerLevel level, BlockPos pos) {
+        Brain<?> brain = entity.getBrain();
+        if (brain == null) return;
+        GlobalPos gp = GlobalPos.of(level.dimension(), pos);
+        Optional<Set<GlobalPos>> cur = brain.getMemory(MemoryModuleType.DOORS_TO_CLOSE);
+        if (cur.isPresent()) {
+            cur.get().add(gp);
+        } else {
+            Set<GlobalPos> set = new HashSet<>();
+            set.add(gp);
+            brain.setMemory(MemoryModuleType.DOORS_TO_CLOSE, set);
+        }
+    }
+
+    /** {@code head} on {@code InteractWithDoor.closeDoorsThatIHaveOpenedOrPassedThrough}: closes passed {@code PATH_DOOR_WOOD} blocks via {@code BEV_MOB_DOOR}. */
+    @SuppressWarnings("unchecked")
+    public static void onInteractWithDoorClose(
+        ServerLevel level,
+        LivingEntity entity,
+        Node prev,
+        Node next,
+        Set<GlobalPos> doorsToClose,
+        Optional<?> nearestLiving
+    ) {
+        if (!hasAnyWoodPathDoor || level == null || entity == null || doorsToClose == null || doorsToClose.isEmpty()) {
+            return;
+        }
+        Iterator<GlobalPos> it = doorsToClose.iterator();
+        while (it.hasNext()) {
+            GlobalPos gp = it.next();
+            BlockPos pos = gp.pos();
+            if ((prev != null && prev.asBlockPos().equals(pos)) || (next != null && next.asBlockPos().equals(pos))) {
+                continue;
+            }
+            if (gp.dimension() != level.dimension() || !pos.closerToCenterThan(entity.position(), 3.0)) {
+                continue;
+            }
+            BlockState st = level.getBlockState(pos);
+            PathDoorEntry e = PATH_DOORS.get(st.getBlock());
+            if (e == null || e.kind != McntDefs.PATH_DOOR_WOOD) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(st.getValue(e.openProp))) {
+                Optional<List<LivingEntity>> others = nearestLiving != null
+                    ? (Optional<List<LivingEntity>>) nearestLiving
+                    : Optional.empty();
+                if (!isOtherSameTypeMobComingThrough(entity, pos, others)) {
+                    emitMobDoorEvent(level, pos, st, e, entity, false);
+                }
+            }
+            it.remove();
+        }
+    }
+
+    private static boolean isOtherSameTypeMobComingThrough(
+        LivingEntity self, BlockPos pos, Optional<List<LivingEntity>> nearest
+    ) {
+        if (nearest.isEmpty()) return false;
+        for (LivingEntity other : nearest.get()) {
+            if (other == null || other.getType() != self.getType()) continue;
+            if (!pos.closerToCenterThan(other.position(), 2.0)) continue;
+            Brain<?> b = other.getBrain();
+            if (b == null || !b.hasMemoryValue(MemoryModuleType.PATH)) continue;
+            Optional<Path> po = b.getMemory(MemoryModuleType.PATH);
+            if (po.isEmpty() || po.get().isDone()) continue;
+            Node pr = po.get().getPreviousNode();
+            if (pr == null) continue;
+            Node nx = po.get().getNextNode();
+            if (pos.equals(pr.asBlockPos()) || (nx != null && pos.equals(nx.asBlockPos()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static void emitMobDoorEvent(
+        ServerLevel sl, BlockPos pos, BlockState state, PathDoorEntry e, Entity actor, boolean wantOpen
+    ) {
+        Mc264Adapter ad = Mc264Adapter.active();
+        if (ad == null) return;
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveBlockEvent() || rt.isInHostCall() || rt.isInNativeDispatch()) {
+            return;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv != null && !srv.isSameThread()) {
+            return;
+        }
+        int face = state.hasProperty(HorizontalDirectionalBlock.FACING)
+            ? state.getValue(HorizontalDirectionalBlock.FACING).get3DDataValue()
+            : (state.hasProperty(BlockStateProperties.FACING)
+                ? state.getValue(BlockStateProperties.FACING).get3DDataValue()
+                : 255);
+        int flags = (actor != null ? Mc264CraftBlockOps.entityFlags(actor) : 0)
+            | (wantOpen ? HostCallCodec.BEV_FLAG_OPEN : 0);
+        long entityId = actor != null ? Mc264Adapter.liveEntityId(actor.getId()) : 0L;
+        int defId = state.getBlock() instanceof MarrowBlockBases.MarrowBlockRef ref ? ref.defId() : 0;
+        int dim = Mc264Adapter.dimensionId(sl);
+        int x = pos.getX();
+        int y = pos.getY();
+        int z = pos.getZ();
+        rt.invokeBlockEvent(
+            HostCallCodec.BEV_MOB_DOOR, face, 0, wantOpen ? 1 : 0, flags,
+            dim, x, y, z, x, y, z,
+            defId, Block.getId(state), e.blockHash, entityId, 0L, 0, 0
+        );
+    }
+
     public static void reset() {
         synchronized (FLAG_LOCK) {
             DISABLED_BY_SLOT.clear();

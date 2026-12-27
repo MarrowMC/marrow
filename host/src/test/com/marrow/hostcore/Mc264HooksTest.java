@@ -10060,7 +10060,7 @@ public final class Mc264HooksTest {
     public static void main(String[] args) throws Exception {
         Set<String> serverTargets = Mc264Hooks.targetClasses(true);
         Set<String> clientTargets = Mc264Hooks.targetClasses(false);
-        check(serverTargets.size() == 177, "expected 177 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 180, "expected 180 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, true), "server targets Animal");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANIMAL, false, false, false), "base client targets Animal");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ANIMAL, true).size() == 2, "Animal has exactly 2 hooks");
@@ -10112,13 +10112,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 300,
-            "expected 300 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 303,
+            "expected 303 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 301,
-            "expected 301 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 304,
+            "expected 304 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 302, "expected 302 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 305, "expected 305 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, false, false, false), "base client targets Screenshot");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SCREENSHOT, true), "dedicated server skips Screenshot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MAP_ITEM, true), "server targets MapItem");
@@ -12569,6 +12569,28 @@ public final class Mc264HooksTest {
                         check(rtickInv.contains(Mc264Hooks.CLS_FARMLAND_BLOCK + ".turnToBaseBlock")
                             && !rtickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onFarmlandTrample"),
                             "patched 26.4.1 FarmlandBlock.randomTick keeps turnToBaseBlock untouched");
+                    } else if (Mc264Hooks.CLS_WALK_NODE_EVALUATOR.equals(internal)) {
+                        check(methodInvokes(patched, "getPathTypeFromState",
+                                "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/pathfinder/PathType;")
+                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".overridePathDoorType"),
+                            "i1587: WalkNodeEvaluator.getPathTypeFromState calls overridePathDoorType");
+                    } else if (Mc264Hooks.CLS_DOOR_INTERACT_GOAL.equals(internal)) {
+                        Set<String> cu = methodInvokes(patched, "canUse", "()Z");
+                        check(cu.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isWoodenOrPathDoor")
+                                && !cu.contains(Mc264Hooks.CLS_DOOR_BLOCK + ".isWoodenDoor"),
+                            "i1587: DoorInteractGoal.canUse redirects isWoodenDoor");
+                        Set<String> io = methodInvokes(patched, "isOpen", "()Z");
+                        check(io.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isPathDoorGoalOpen")
+                                && io.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".isPathDoorGoalClosed"),
+                            "i1587: DoorInteractGoal.isOpen checks path door open/closed");
+                        check(methodInvokes(patched, "setOpen", "(Z)V")
+                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onDoorGoalSetOpen"),
+                            "i1587: DoorInteractGoal.setOpen calls onDoorGoalSetOpen");
+                    } else if (Mc264Hooks.CLS_INTERACT_WITH_DOOR.equals(internal)) {
+                        check(methodInvokes(patched, "closeDoorsThatIHaveOpenedOrPassedThrough",
+                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/world/level/pathfinder/Node;Lnet/minecraft/world/level/pathfinder/Node;Ljava/util/Set;Ljava/util/Optional;)V")
+                                .contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onInteractWithDoorClose"),
+                            "i1587: InteractWithDoor.closeDoorsThatIHaveOpenedOrPassedThrough calls onInteractWithDoorClose");
                     } else if (Mc264Hooks.CLS_DOOR_BLOCK.equals(internal)) {
                         check(methodInvokes(patched, "setOpen",
                                 "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Z)V")

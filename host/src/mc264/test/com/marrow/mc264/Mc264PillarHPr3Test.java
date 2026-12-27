@@ -100,6 +100,68 @@ public final class Mc264PillarHPr3Test {
         if (!cond) throw new AssertionError("FAIL: " + msg);
     }
 
+    private static void testIssue1587PathDoorBootstrap() {
+        Mc264BlockLifecycle.clearPathDoors();
+        try {
+            check(!Mc264BlockLifecycle.hasAnyPathDoor(), "i1587: initially inactive");
+            McntDefs.BlockExtras woodEx = new McntDefs.BlockExtras(
+                0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "", "",
+                McntDefs.PATH_DOOR_WOOD << McntDefs.MBLX_HI_PATH_DOOR_SHIFT);
+            McntDefs.BlockExtras ironEx = new McntDefs.BlockExtras(
+                0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "", "",
+                McntDefs.PATH_DOOR_IRON << McntDefs.MBLX_HI_PATH_DOOR_SHIFT);
+            Mc264BlockLifecycle.registerPathDoor(net.minecraft.world.level.block.Blocks.STONE, 1L, "dd:no_open", woodEx);
+            check(!Mc264BlockLifecycle.hasAnyPathDoor(), "i1587: stone without open skipped");
+
+            net.minecraft.world.level.block.Block woodBlk = net.minecraft.world.level.block.Blocks.BARREL;
+            net.minecraft.world.level.block.Block ironBlk = net.minecraft.world.level.block.Blocks.IRON_TRAPDOOR;
+            Mc264BlockLifecycle.registerPathDoor(woodBlk, 2L, "dd:tall_oak", woodEx);
+            Mc264BlockLifecycle.registerPathDoor(ironBlk, 3L, "dd:tall_iron", ironEx);
+            check(Mc264BlockLifecycle.hasAnyPathDoor(), "i1587: active after register");
+
+            net.minecraft.world.level.block.state.BlockState wClosed = woodBlk.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN, false);
+            net.minecraft.world.level.block.state.BlockState wOpen = woodBlk.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN, true);
+            net.minecraft.world.level.block.state.BlockState iClosed = ironBlk.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN, false);
+            net.minecraft.world.level.block.state.BlockState iOpen = ironBlk.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN, true);
+
+            check(Mc264BlockLifecycle.pathDoorOpenState(wClosed) == 0, "i1587: wClosed == 0");
+            check(Mc264BlockLifecycle.pathDoorOpenState(wOpen) == 1, "i1587: wOpen == 1");
+            check(Mc264BlockLifecycle.pathDoorOpenState(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()) == -1, "i1587: stone == -1");
+
+            final net.minecraft.world.level.block.state.BlockState[] slot = new net.minecraft.world.level.block.state.BlockState[1];
+            net.minecraft.world.level.BlockGetter bg = new net.minecraft.world.level.BlockGetter() {
+                @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(net.minecraft.core.BlockPos p) { return null; }
+                @Override public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos p) { return slot[0]; }
+                @Override public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos p) { return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState(); }
+                @Override public int getHeight() { return 64; }
+                @Override public int getMinY() { return 0; }
+            };
+            slot[0] = wClosed;
+            check(Mc264BlockLifecycle.overridePathDoorType(bg, net.minecraft.core.BlockPos.ZERO)
+                == net.minecraft.world.level.pathfinder.PathType.DOOR_WOOD_CLOSED, "i1587: wood closed");
+            slot[0] = wOpen;
+            check(Mc264BlockLifecycle.overridePathDoorType(bg, net.minecraft.core.BlockPos.ZERO)
+                == net.minecraft.world.level.pathfinder.PathType.DOOR_OPEN, "i1587: wood open");
+            slot[0] = iClosed;
+            check(Mc264BlockLifecycle.overridePathDoorType(bg, net.minecraft.core.BlockPos.ZERO)
+                == net.minecraft.world.level.pathfinder.PathType.DOOR_IRON_CLOSED, "i1587: iron closed");
+            slot[0] = iOpen;
+            check(Mc264BlockLifecycle.overridePathDoorType(bg, net.minecraft.core.BlockPos.ZERO)
+                == net.minecraft.world.level.pathfinder.PathType.DOOR_OPEN, "i1587: iron open");
+            slot[0] = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+            check(Mc264BlockLifecycle.overridePathDoorType(bg, net.minecraft.core.BlockPos.ZERO) == null, "i1587: stone null");
+
+            Mc264BlockLifecycle.clearPathDoors();
+            check(!Mc264BlockLifecycle.hasAnyPathDoor(), "i1587: cleared");
+        } finally {
+            Mc264BlockLifecycle.clearPathDoors();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstants();
         testFluidAndMflxParse();
@@ -126,6 +188,7 @@ public final class Mc264PillarHPr3Test {
             testBlockExtrasOffsetTypeDynamicShape();
             testBlockExtrasSkylightDampenWhenActive();
             testBlockBasesLightBlocking();
+            testIssue1587PathDoorBootstrap();
             EntityInsideRuntime.run();
             testAnimatedGuiSpriteFrameDims();
             testSpriteRequireAndReload();
@@ -157,9 +220,13 @@ public final class Mc264PillarHPr3Test {
             && McntDefs.isValidMblxFlagsHi(McntDefs.MBLX_HI_HAS_INSTRUMENT | (26 << 10))
             && !McntDefs.isValidMblxFlagsHi(1 << 10)
             && !McntDefs.isValidMblxFlagsHi(McntDefs.MBLX_HI_HAS_INSTRUMENT | (27 << 10))
-            && !McntDefs.isValidMblxFlagsHi(1 << 15),
-            "MBLX_HI instrument constants and validation");
-        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x7FFF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
+            && McntDefs.isValidMblxFlagsHi(McntDefs.PATH_DOOR_WOOD << McntDefs.MBLX_HI_PATH_DOOR_SHIFT)
+            && McntDefs.isValidMblxFlagsHi(McntDefs.PATH_DOOR_IRON << McntDefs.MBLX_HI_PATH_DOOR_SHIFT)
+            && !McntDefs.isValidMblxFlagsHi(3 << McntDefs.MBLX_HI_PATH_DOOR_SHIFT)
+            && !McntDefs.isValidMblxFlagsHi(1 << 17),
+            "MBLX_HI instrument and path_door constants and validation");
+        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x1FFFF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
+        check(HostCallCodec.BEV_MOB_DOOR == 15, "BEV_MOB_DOOR == 15");
         check(McntDefs.MBLX_VERSION == 1 && McntDefs.STRIDE_BLOCK_EXTRAS == 48, "MBLX v1 48B");
         check(McntDefs.MBLX_VERSION_V2 == 2 && McntDefs.STRIDE_BLOCK_EXTRAS_V2 == 56, "MBLX v2 56B");
         check(BlockFactsCodec.BLOCK_STURDY_DOWN == (1 << 15) && BlockFactsCodec.BLOCK_CONNECT_EXCEPTION == (1 << 23),

@@ -1448,6 +1448,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         entityInspect.reset();
         attributes.reset();
         Mc264BlockExtras.reset();
+        Mc264BlockLifecycle.clearPathDoors();
         Mc264VanillaBlockLight.reset();
         Mc264BeaconEffects.reset();
         Mc264StackClicks.reset();
@@ -8087,6 +8088,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Boats.reset();
         Mc264BlockPolish.reset();
         Mc264CraftBlockOps.clearStateCloneItems();
+        Mc264BlockLifecycle.clearPathDoors();
         Mc264EntityBases.reset();
         Mc264BlockEntityNbt.resetExtraSupportedEnchants();
         Mc264SpawnHooks.resetCache();

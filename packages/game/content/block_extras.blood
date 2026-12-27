@@ -103,8 +103,20 @@ pub const MBLX_HI_HAS_INSTRUMENT: u32 = 1u32 << 9u32
 pub const MBLX_HI_INSTRUMENT_SHIFT: u32 = 10u32
 /// Bitmask inside `MBLX` `flags_hi` for the 5-bit `NOTE_INSTRUMENT_*` override (bits `10..=14`; must be `0` when `MBLX_HI_HAS_INSTRUMENT` is clear, and `<= NOTE_INSTRUMENT_MAX` when set).
 pub const MBLX_HI_INSTRUMENT_MASK: u32 = 0x1Fu32 << MBLX_HI_INSTRUMENT_SHIFT
+/// Bit shift inside `MBLX` `flags_hi` for the 2-bit `PATH_DOOR_*` mob pathfinding door kind (bits `15..=16`).
+pub const MBLX_HI_PATH_DOOR_SHIFT: u32 = 15u32
+/// Bitmask inside `MBLX` `flags_hi` for the 2-bit `PATH_DOOR_*` kind (bits `15..=16`; value `3` is reserved and fails closed).
+pub const MBLX_HI_PATH_DOOR_MASK: u32 = 0x3u32 << MBLX_HI_PATH_DOOR_SHIFT
+/// `PATH_DOOR_*`: not a custom mob-pathfinding door (default).
+pub const PATH_DOOR_NONE: u8 = 0u8
+/// `PATH_DOOR_*`: wooden-style door (`PathType.DOOR_OPEN` when `open == true`, else `DOOR_WOOD_CLOSED`; emits `BEV_MOB_DOOR` when `DoorInteractGoal` or `InteractWithDoor` wants to open/close it).
+pub const PATH_DOOR_WOOD: u8 = 1u8
+/// `PATH_DOOR_*`: iron-style door (`PathType.DOOR_OPEN` when `open == true`, else `DOOR_IRON_CLOSED`; mobs walk through when open and do not open it).
+pub const PATH_DOOR_IRON: u8 = 2u8
+/// Highest valid `PATH_DOOR_*` value (`2`; `3` fails closed).
+pub const PATH_DOOR_MAX: u8 = 2u8
 /// Bitmask of all defined high `MBLX` flags stored in `flags_hi` at record offset `+28` (unassigned bits fail closed).
-pub const MBLX_FLAGS_HI_MASK: u32 = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL | MBLX_HI_BLOCKS_LIGHT | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK | MBLX_HI_HAS_INSTRUMENT | MBLX_HI_INSTRUMENT_MASK
+pub const MBLX_FLAGS_HI_MASK: u32 = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL | MBLX_HI_BLOCKS_LIGHT | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK | MBLX_HI_HAS_INSTRUMENT | MBLX_HI_INSTRUMENT_MASK | MBLX_HI_PATH_DOOR_MASK
 
 /// Note block instrument: vanilla `NoteBlockInstrument.HARP` (default, tunable below a note block).
 pub const NOTE_INSTRUMENT_HARP: u8 = 0u8
@@ -419,6 +431,43 @@ priv fn mblx_pack_instrument(flags_hi: u32, instrument: u8) -> u32 {
         | ((instrument.to_u32() & 0x1Fu32) << MBLX_HI_INSTRUMENT_SHIFT)
 }
 
+/// Returns the `PATH_DOOR_*` kind (`0..=2`) packed in `flags_hi` (`PATH_DOOR_NONE` when unset or out of range).
+@budget(max_heap_allocs: 0)
+pub fn mblx_path_door(flags_hi: u32) -> u8 {
+    let k: u8 = ((flags_hi & MBLX_HI_PATH_DOOR_MASK) >> MBLX_HI_PATH_DOOR_SHIFT).to_u8()
+    if k > PATH_DOOR_MAX { PATH_DOOR_NONE } else { k }
+}
+
+/// Sets the `PATH_DOOR_*` (`0..=2`) mob pathfinding door kind inside `ex.flags_hi`.
+///
+/// Returns `false` and leaves `ex` unchanged when `kind > PATH_DOOR_MAX` (`2`).
+@budget(max_heap_allocs: 0)
+pub fn BlockExtras.set_path_door(mut ex: BlockExtras, kind: u8) -> bool {
+    if kind > PATH_DOOR_MAX {
+        return false
+    }
+    ex.flags_hi = mblx_pack_path_door(ex.flags_hi, kind)
+    true
+}
+
+/// Returns the `PATH_DOOR_*` kind stored in `ex.flags_hi` (`PATH_DOOR_NONE` when unset).
+@budget(max_heap_allocs: 0)
+pub fn BlockExtras.path_door(ex: BlockExtras) -> u8 {
+    mblx_path_door(ex.flags_hi)
+}
+
+/// Returns the `PATH_DOOR_*` kind stored in `e.flags_hi` (`PATH_DOOR_NONE` when unset).
+@budget(max_heap_allocs: 0)
+pub fn BlockExtrasEntry.path_door(e: BlockExtrasEntry) -> u8 {
+    mblx_path_door(e.flags_hi)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mblx_pack_path_door(flags_hi: u32, kind: u8) -> u32 {
+    (flags_hi & (~MBLX_HI_PATH_DOOR_MASK))
+        | ((kind.to_u32() & 0x3u32) << MBLX_HI_PATH_DOOR_SHIFT)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn mblx_flags_hi_valid(flags_hi: u32) -> bool {
     if (flags_hi & (~MBLX_FLAGS_HI_MASK)) != 0u32 { return false }
@@ -431,6 +480,10 @@ priv fn mblx_flags_hi_valid(flags_hi: u32) -> bool {
     if (flags_hi & MBLX_HI_HAS_INSTRUMENT) == 0u32 {
         if inst != 0u32 { return false }
     } else if inst > NOTE_INSTRUMENT_MAX.to_u32() {
+        return false
+    }
+    let pd: u32 = (flags_hi & MBLX_HI_PATH_DOOR_MASK) >> MBLX_HI_PATH_DOOR_SHIFT
+    if pd > PATH_DOOR_MAX.to_u32() {
         return false
     }
     true
@@ -592,6 +645,44 @@ pub fn ContentPackBuilder.set_block_instrument(
     }
     let ex: BlockExtras = block_extras_default()
     ex.flags_hi = mblx_pack_instrument(0u32, instrument)
+    stage_block_extras(mut b, seq, ex)
+    true
+}
+
+/// Marks a block with a boolean `open` state property as a mob-pathfinding door (`PATH_DOOR_NONE`,
+/// `PATH_DOOR_WOOD`, or `PATH_DOOR_IRON`) in `MBLX` `flags_hi` bits `15..=16`.
+///
+/// For `PATH_DOOR_WOOD` and `PATH_DOOR_IRON`, `WalkNodeEvaluator.getPathTypeFromState` returns
+/// `DOOR_OPEN` when `open == true`, else `DOOR_WOOD_CLOSED` or `DOOR_IRON_CLOSED`. For
+/// `PATH_DOOR_WOOD`, `DoorInteractGoal` and villager `InteractWithDoor` emit `.BlockEvent`
+/// (`BEV_MOB_DOOR`, `BEV_FLAG_OPEN` set when opening) so the mod can toggle all parts of a
+/// multi-block door. If the registered block lacks a boolean `open` property on the host, the host
+/// logs a warning once and skips it. Preserves any prior staged `BlockExtras` (calling
+/// `set_block_extras` afterward replaces it). Returns `false` if `kind > PATH_DOOR_MAX` or no
+/// matching block exists.
+pub fn ContentPackBuilder.set_block_path_door(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    kind: u8,
+) -> bool {
+    if kind > PATH_DOOR_MAX {
+        return false
+    }
+    let .Some(seq) = find_latest_block_seq(b, ns, path) else { return false }
+    let i: u64 = b.block_extras.len()
+    while i > 0u64 {
+        i -= 1u64
+        if b.block_extras[i].block_seq == seq {
+            b.block_extras[i].flags_hi = mblx_pack_path_door(b.block_extras[i].flags_hi, kind)
+            return true
+        }
+    }
+    if kind == PATH_DOOR_NONE {
+        return true
+    }
+    let ex: BlockExtras = block_extras_default()
+    ex.flags_hi = mblx_pack_path_door(0u32, kind)
     stage_block_extras(mut b, seq, ex)
     true
 }

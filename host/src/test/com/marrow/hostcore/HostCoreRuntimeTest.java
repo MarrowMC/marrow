@@ -5822,6 +5822,7 @@ public final class HostCoreRuntimeTest {
                 HostCallCodec.BlockEventReply br = HostCallCodec.readBlockEventReply(bev);
                 check(br.cancelled() && br.silent() && br.damage() == 2 && br.shrink() == 1, "BEV1 round-trip");
                 checkEq(14, HostCallCodec.BEV_OPEN_CHANGED, "BEV_OPEN_CHANGED == 14");
+                checkEq(15, HostCallCodec.BEV_MOB_DOOR, "BEV_MOB_DOOR == 15");
                 checkEq(0, HostCallCodec.OPEN_CAUSE_REDSTONE, "OPEN_CAUSE_REDSTONE == 0");
                 checkEq(1, HostCallCodec.OPEN_CAUSE_ENTITY, "OPEN_CAUSE_ENTITY == 1");
                 checkEq(2, HostCallCodec.OPEN_CAUSE_EXPLOSION, "OPEN_CAUSE_EXPLOSION == 2");

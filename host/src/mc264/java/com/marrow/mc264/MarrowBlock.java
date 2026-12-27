@@ -1489,6 +1489,12 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
 
     @Override
     protected boolean isPathfindable(BlockState state, net.minecraft.world.level.pathfinder.PathComputationType type) {
+        if (this.extras != null && this.extras.pathDoor() != McntDefs.PATH_DOOR_NONE) {
+            int open = Mc264BlockLifecycle.pathDoorOpenState(state);
+            if (open >= 0) {
+                return type != net.minecraft.world.level.pathfinder.PathComputationType.WATER && open == 1;
+            }
+        }
         if (this.extras != null && this.extras.hasFlag(McntDefs.MBLX_NOT_PATHFINDABLE)) {
             return false;
         }

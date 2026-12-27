@@ -248,6 +248,9 @@ public final class Mc264Hooks {
     public static final String CLS_ENDER_DRAGON = "net/minecraft/world/entity/boss/enderdragon/EnderDragon";
     public static final String CLS_NOTE_BLOCK = "net/minecraft/world/level/block/NoteBlock";
     public static final String CLS_DOOR_BLOCK = "net/minecraft/world/level/block/DoorBlock";
+    public static final String CLS_WALK_NODE_EVALUATOR = "net/minecraft/world/level/pathfinder/WalkNodeEvaluator";
+    public static final String CLS_DOOR_INTERACT_GOAL = "net/minecraft/world/entity/ai/goal/DoorInteractGoal";
+    public static final String CLS_INTERACT_WITH_DOOR = "net/minecraft/world/entity/ai/behavior/InteractWithDoor";
     public static final String CLS_TRAP_DOOR_BLOCK = "net/minecraft/world/level/block/TrapDoorBlock";
     public static final String CLS_FENCE_GATE_BLOCK = "net/minecraft/world/level/block/FenceGateBlock";
     public static final String CLS_BLOCK_STATE_BASE = "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase";
@@ -3262,6 +3265,77 @@ public final class Mc264Hooks {
                 BLOCK_LIFECYCLE, "onNoteBlockPlay",
                 "(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
                 Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4))
+        )),
+        // #1587: MBLX path_door (WalkNodeEvaluator, DoorInteractGoal, InteractWithDoor, BEV_MOB_DOOR).
+        Map.entry(CLS_WALK_NODE_EVALUATOR, List.of(
+            Hook.headOverrideRef(
+                "getPathTypeFromState",
+                "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/pathfinder/PathType;",
+                BLOCK_LIFECYCLE, "overridePathDoorType",
+                "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/pathfinder/PathType;",
+                Arg.aload(0), Arg.aload(1))
+        )),
+        Map.entry(CLS_DOOR_INTERACT_GOAL, List.of(
+            Hook.redirectInvoke(
+                "canUse",
+                "()Z",
+                InvokeMatch.all(CLS_DOOR_BLOCK, "isWoodenDoor", "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)Z"),
+                BLOCK_LIFECYCLE, "isWoodenOrPathDoor",
+                "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)Z"),
+            Hook.headVeto(
+                "isOpen",
+                "()Z",
+                BLOCK_LIFECYCLE, "isPathDoorGoalOpen",
+                "(Lnet/minecraft/world/entity/Mob;Lnet/minecraft/core/BlockPos;Z)Z",
+                false, true,
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "mob", "Lnet/minecraft/world/entity/Mob;"),
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "doorPos", "Lnet/minecraft/core/BlockPos;"),
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "hasDoor", "Z")),
+            Hook.headVeto(
+                "isOpen",
+                "()Z",
+                BLOCK_LIFECYCLE, "isPathDoorGoalClosed",
+                "(Lnet/minecraft/world/entity/Mob;Lnet/minecraft/core/BlockPos;Z)Z",
+                false, false,
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "mob", "Lnet/minecraft/world/entity/Mob;"),
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "doorPos", "Lnet/minecraft/core/BlockPos;"),
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "hasDoor", "Z")),
+            Hook.headVeto(
+                "setOpen",
+                "(Z)V",
+                BLOCK_LIFECYCLE, "onDoorGoalSetOpen",
+                "(Lnet/minecraft/world/entity/Mob;Lnet/minecraft/core/BlockPos;ZZ)Z",
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "mob", "Lnet/minecraft/world/entity/Mob;"),
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "doorPos", "Lnet/minecraft/core/BlockPos;"),
+                Arg.field(CLS_DOOR_INTERACT_GOAL, "hasDoor", "Z"),
+                Arg.iload(1))
+        )),
+        Map.entry(CLS_INTERACT_WITH_DOOR, List.of(
+            Hook.beforeInvoke(
+                "lambda$create$2",
+                "(Lnet/minecraft/world/entity/ai/behavior/declarative/BehaviorBuilder$Instance;"
+                    + "Lnet/minecraft/world/entity/ai/behavior/declarative/MemoryAccessor;"
+                    + "Lnet/minecraft/world/entity/ai/behavior/declarative/MemoryAccessor;"
+                    + "Lorg/apache/commons/lang3/mutable/MutableObject;"
+                    + "Lorg/apache/commons/lang3/mutable/MutableInt;"
+                    + "Lnet/minecraft/world/entity/ai/behavior/declarative/MemoryAccessor;"
+                    + "Lnet/minecraft/server/level/ServerLevel;"
+                    + "Lnet/minecraft/world/entity/LivingEntity;J)Z",
+                InvokeMatch.first("java/util/Optional", "ifPresent", "(Ljava/util/function/Consumer;)V"),
+                BLOCK_LIFECYCLE, "onInteractWithDoorOpen",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;"
+                    + "Lnet/minecraft/world/level/pathfinder/Node;Lnet/minecraft/world/level/pathfinder/Node;)V",
+                Arg.aload(6), Arg.aload(7), Arg.aload(12), Arg.aload(13)),
+            Hook.head(
+                "closeDoorsThatIHaveOpenedOrPassedThrough",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;"
+                    + "Lnet/minecraft/world/level/pathfinder/Node;Lnet/minecraft/world/level/pathfinder/Node;"
+                    + "Ljava/util/Set;Ljava/util/Optional;)V",
+                BLOCK_LIFECYCLE, "onInteractWithDoorClose",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/entity/LivingEntity;"
+                    + "Lnet/minecraft/world/level/pathfinder/Node;Lnet/minecraft/world/level/pathfinder/Node;"
+                    + "Ljava/util/Set;Ljava/util/Optional;)V",
+                Arg.aload(0), Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.aload(4), Arg.aload(5))
         )),
         // BEV_OPEN_CHANGED (#1089): non-click OPEN transitions on doors, trapdoors, and fence gates
         // (including WeatheringCopper* and MarrowBlockBases subclasses).

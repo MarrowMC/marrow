@@ -396,13 +396,26 @@ public final class McntDefs {
     public static final int NOTE_INSTRUMENT_CUSTOM_HEAD = 26;
     /** Highest valid {@code NOTE_INSTRUMENT_*} ID ({@code 26}). */
     public static final int NOTE_INSTRUMENT_MAX = 26;
+    /** Bit shift inside {@code MBLX} {@code flags_hi} for the 2-bit {@code PATH_DOOR_*} kind (bits {@code 15..16}). */
+    public static final int MBLX_HI_PATH_DOOR_SHIFT = 15;
+    /** Bitmask inside {@code MBLX} {@code flags_hi} for the 2-bit {@code PATH_DOOR_*} kind (bits {@code 15..16}; value {@code 3} fails closed). */
+    public static final int MBLX_HI_PATH_DOOR_MASK = 0x3 << MBLX_HI_PATH_DOOR_SHIFT;
+    /** {@code PATH_DOOR_*}: not a custom mob-pathfinding door (default). */
+    public static final int PATH_DOOR_NONE = 0;
+    /** {@code PATH_DOOR_*}: wooden-style custom door ({@code DOOR_OPEN} / {@code DOOR_WOOD_CLOSED}, emits {@code BEV_MOB_DOOR}). */
+    public static final int PATH_DOOR_WOOD = 1;
+    /** {@code PATH_DOOR_*}: iron-style custom door ({@code DOOR_OPEN} / {@code DOOR_IRON_CLOSED}). */
+    public static final int PATH_DOOR_IRON = 2;
+    /** Highest valid {@code PATH_DOOR_*} value ({@code 2}; {@code 3} fails closed). */
+    public static final int PATH_DOOR_MAX = 2;
     /** Bitmask of all defined high {@code MBLX} flags stored in {@code flags_hi} at record offset {@code +28}. */
     public static final int MBLX_FLAGS_HI_MASK = MBLX_HI_CREAKING_HEART | MBLX_HI_STICKY_SLIME
         | MBLX_HI_SUSTAIN_FUNGUS_BONEMEAL | MBLX_HI_BLOCKS_LIGHT
         | MBLX_HI_HAS_LIGHT_DAMPENING | MBLX_HI_LIGHT_DAMPENING_MASK
-        | MBLX_HI_HAS_INSTRUMENT | MBLX_HI_INSTRUMENT_MASK;
+        | MBLX_HI_HAS_INSTRUMENT | MBLX_HI_INSTRUMENT_MASK
+        | MBLX_HI_PATH_DOOR_MASK;
 
-    /** Returns {@code true} when {@code flagsHi} uses only assigned bits and valid packed dampening/instrument fields. */
+    /** Returns {@code true} when {@code flagsHi} uses only assigned bits and valid packed dampening/instrument/path_door fields. */
     public static boolean isValidMblxFlagsHi(int flagsHi) {
         if ((flagsHi & ~MBLX_FLAGS_HI_MASK) != 0) {
             return false;
@@ -413,9 +426,12 @@ public final class McntDefs {
         }
         int inst = (flagsHi & MBLX_HI_INSTRUMENT_MASK) >>> MBLX_HI_INSTRUMENT_SHIFT;
         if ((flagsHi & MBLX_HI_HAS_INSTRUMENT) == 0) {
-            return inst == 0;
+            if (inst != 0) return false;
+        } else if (inst > NOTE_INSTRUMENT_MAX) {
+            return false;
         }
-        return inst <= NOTE_INSTRUMENT_MAX;
+        int pd = (flagsHi & MBLX_HI_PATH_DOOR_MASK) >>> MBLX_HI_PATH_DOOR_SHIFT;
+        return pd <= PATH_DOOR_MAX;
     }
     public static final int PUSH_DEFAULT = 0;
     public static final int PUSH_PULL = 1;
@@ -779,6 +795,11 @@ public final class McntDefs {
             if (!hasInstrument()) return -1;
             int id = (flagsHi & MBLX_HI_INSTRUMENT_MASK) >>> MBLX_HI_INSTRUMENT_SHIFT;
             return id <= NOTE_INSTRUMENT_MAX ? id : -1;
+        }
+        /** Returns the {@code PATH_DOOR_*} kind ({@code 0..2}), or {@link #PATH_DOOR_NONE} when unset or out of range. */
+        public int pathDoor() {
+            int k = (flagsHi & MBLX_HI_PATH_DOOR_MASK) >>> MBLX_HI_PATH_DOOR_SHIFT;
+            return k <= PATH_DOOR_MAX ? k : PATH_DOOR_NONE;
         }
     }
 

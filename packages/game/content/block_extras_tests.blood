@@ -343,8 +343,9 @@ test "MBLX flags_hi offset +28 layout, v1/v2 round-trip, and fail-closed validat
             | MBLX_HI_LIGHT_DAMPENING_MASK
             | MBLX_HI_HAS_INSTRUMENT
             | MBLX_HI_INSTRUMENT_MASK
+            | MBLX_HI_PATH_DOOR_MASK
     )
-    assert MBLX_FLAGS_HI_MASK == 0x7FFFu32
+    assert MBLX_FLAGS_HI_MASK == 0x1FFFFu32
     assert block_extras_default().flags_hi == 0u32
 
     // Default-omission check must treat any non-zero flags_hi as non-default.
@@ -759,4 +760,50 @@ test "MBLX note block instrument 0..=26 round-trip, merge, and fail-closed valid
         }
         v += 1u32
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn be_path_door_zero_alloc() -> bool {
+    let ex: BlockExtras = block_extras_default()
+    if ex.path_door() != PATH_DOOR_NONE { return false }
+    if !ex.set_path_door(PATH_DOOR_WOOD) || ex.path_door() != PATH_DOOR_WOOD { return false }
+    if !ex.set_path_door(PATH_DOOR_IRON) || ex.path_door() != PATH_DOOR_IRON { return false }
+    if ex.set_path_door(3u8) || ex.set_path_door(255u8) { return false }
+    if ex.path_door() != PATH_DOOR_IRON { return false }
+    if !ex.set_instrument(NOTE_INSTRUMENT_BASS) { return false }
+    if ex.path_door() != PATH_DOOR_IRON || ex.instrument() != .Some(NOTE_INSTRUMENT_BASS) { return false }
+    if !mblx_flags_hi_valid(ex.flags_hi) { return false }
+    if mblx_flags_hi_valid(3u32 << MBLX_HI_PATH_DOOR_SHIFT) { return false }
+    if mblx_path_door(3u32 << MBLX_HI_PATH_DOOR_SHIFT) != PATH_DOOR_NONE { return false }
+    if !ex.set_path_door(PATH_DOOR_NONE) || ex.path_door() != PATH_DOOR_NONE { return false }
+    ex.instrument() == .Some(NOTE_INSTRUMENT_BASS)
+}
+
+test "MBLX path_door 0..=2 round-trip, merge, and fail-closed rejection of 3" {
+    assert MBLX_HI_PATH_DOOR_SHIFT == 15u32
+    assert MBLX_HI_PATH_DOOR_MASK == (0x3u32 << 15u32)
+    assert PATH_DOOR_NONE == 0u8 && PATH_DOOR_WOOD == 1u8 && PATH_DOOR_IRON == 2u8 && PATH_DOOR_MAX == 2u8
+    assert be_path_door_zero_alloc()
+
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b.set_block_path_door("dd", "missing", PATH_DOOR_WOOD)
+    b.add_block("dd", "tall_oak", be_plain_block())
+    b.add_block("dd", "tall_iron", be_plain_block())
+    assert b.set_block_instrument("dd", "tall_oak", NOTE_INSTRUMENT_BASS)
+    assert b.set_block_path_door("dd", "tall_oak", PATH_DOOR_WOOD)
+    assert !b.set_block_path_door("dd", "tall_oak", 3u8)
+    assert b.set_block_path_door("dd", "tall_iron", PATH_DOOR_IRON)
+    let .Ok(raw) = b.finish_checked() else { assert false; return }
+    let sl: [u8] = raw.view_of()
+    let .Some(eo) = find_block_extras_by_hash(sl, id_hash("dd", "tall_oak")) else { assert false; return }
+    assert eo.path_door() == PATH_DOOR_WOOD && eo.instrument() == .Some(NOTE_INSTRUMENT_BASS)
+    let .Some(ei) = find_block_extras_by_hash(sl, id_hash("dd", "tall_iron")) else { assert false; return }
+    assert ei.path_door() == PATH_DOOR_IRON
+
+    // Reserved value 3 fails closed on decode.
+    let rec0: u64 = wire.get_u32_le(sl, MCNT_MBLX_DIR_EXT_OFF).to_u64() + BLOCK_EXTRAS_HEADER_BYTES
+    let bad: Vec<u8> = raw.clone()
+    wire.put_u32_le(mut bad, rec0 + 28u64, 3u32 << MBLX_HI_PATH_DOOR_SHIFT)
+    be_recompute_digest(mut bad)
+    assert ContentPackView.open(bad.view_of()) is .Err(.MalformedPacket)
 }

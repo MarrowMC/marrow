@@ -287,6 +287,7 @@ public final class Mc264CraftBlockOps {
             Mc264BlockExtras.registerBlockFlags(blk, ex);
             Mc264IndustryOps.registerBlockFlagsHi(blk, ex);
         }
+        Mc264BlockLifecycle.registerPathDoor(blk, blockHash, bd.id(), ex);
         if (ex != null && (ex.fireIgnite() > 0 || ex.fireBurn() > 0)) {
             registerFireOdds(blk, ex.fireIgnite(), ex.fireBurn());
         } else {

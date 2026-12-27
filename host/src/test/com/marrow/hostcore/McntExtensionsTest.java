@@ -925,7 +925,10 @@ public final class McntExtensionsTest {
         check(McntDefs.MBLX_HI_INSTRUMENT_SHIFT == 10, "MBLX_HI_INSTRUMENT_SHIFT == 10");
         check(McntDefs.MBLX_HI_INSTRUMENT_MASK == (0x1F << 10), "MBLX_HI_INSTRUMENT_MASK == 0x1F<<10");
         check(McntDefs.NOTE_INSTRUMENT_MAX == 26, "NOTE_INSTRUMENT_MAX == 26");
-        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x7FFF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
+        check(McntDefs.MBLX_HI_PATH_DOOR_SHIFT == 15, "MBLX_HI_PATH_DOOR_SHIFT == 15");
+        check(McntDefs.MBLX_HI_PATH_DOOR_MASK == (0x3 << 15), "MBLX_HI_PATH_DOOR_MASK == 0x3<<15");
+        check(McntDefs.PATH_DOOR_NONE == 0 && McntDefs.PATH_DOOR_WOOD == 1 && McntDefs.PATH_DOOR_IRON == 2 && McntDefs.PATH_DOOR_MAX == 2, "PATH_DOOR constants");
+        check(McntDefs.MBLX_FLAGS_HI_MASK == 0x1FFFF, "MBLX_FLAGS_HI_MASK matches assigned high bits");
 
         // 12-arg and 13-arg constructors default flagsHi to 0; 14-arg sets flagsHi directly.
         McntDefs.BlockExtras c12 = new McntDefs.BlockExtras(0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "");
@@ -1069,6 +1072,21 @@ public final class McntExtensionsTest {
                 check(rawOor.hasInstrument() && rawOor.instrument() == -1, "BlockExtras.instrument() clamps invalid " + id + " to -1");
             }
         }
+        // #1587: path_door 0..=2 accepted, reserved 3 rejected in v1 and v2.
+        for (int pd = 0; pd <= 2; pd++) {
+            int packed = pd << McntDefs.MBLX_HI_PATH_DOOR_SHIFT;
+            check(McntDefs.isValidMblxFlagsHi(packed), "isValidMblxFlagsHi accepts path_door " + pd);
+            McntDefs.BlockExtras exPd = new McntDefs.BlockExtras(0, 0, 0, 0, 0, 0, 0, 1.0f, 0.0f, 0.0f, 0L, "", "", packed);
+            check(exPd.pathDoor() == pd, "BlockExtras.pathDoor() == " + pd);
+        }
+        int badPd = 3 << McntDefs.MBLX_HI_PATH_DOOR_SHIFT;
+        check(!McntDefs.isValidMblxFlagsHi(badPd), "isValidMblxFlagsHi rejects path_door 3");
+        byte[] badPdV1 = v1.clone();
+        ByteBuffer.wrap(badPdV1).order(ByteOrder.LITTLE_ENDIAN).putInt(v1R0 + 28, badPd);
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(badPdV1, 0), "MBLX v1 rejects path_door 3");
+        byte[] badPdV2 = v2.clone();
+        ByteBuffer.wrap(badPdV2).order(ByteOrder.LITTLE_ENDIAN).putInt(v2R0 + 28, badPd);
+        checkThrows(() -> McntDefs.decodeBlocksFromMcnt(badPdV2, 0), "MBLX v2 rejects path_door 3");
     }
 
     private static byte[] buildMvprMcnt(

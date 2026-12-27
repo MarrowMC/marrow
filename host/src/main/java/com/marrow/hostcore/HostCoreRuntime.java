@@ -21157,7 +21157,7 @@ public final class HostCoreRuntime {
         if (shutdownDone || !initialized || !hasActiveExtHooks() || isInHostCall() || isInNativeDispatch()) {
             return HostCallCodec.BlockEventReply.PASS;
         }
-        if (kind == HostCallCodec.BEV_OPEN_CHANGED) {
+        if (kind == HostCallCodec.BEV_OPEN_CHANGED || kind == HostCallCodec.BEV_MOB_DOOR) {
             if (!hasActiveBlockEvent()) {
                 return HostCallCodec.BlockEventReply.PASS;
             }

@@ -1010,9 +1010,15 @@ test "validate_data_only_mcnt_accepts_mblx_light_bits_and_rejects_invalid_flags_
     vdt_resign(mut oor_inst)
     vdt_expect_err(oor_inst.view_of(), ["doors"], true, "malformed MCNT")
 
-    // Next unassigned flags_hi bit (bit 15) fails closed.
+    // Reserved path_door value 3 (bits 15..=16) fails closed.
+    let bad_pd: Vec<u8> = good.clone()
+    vdt_put_u32(mut bad_pd, rec0 + 28u64, 3u32 << MBLX_HI_PATH_DOOR_SHIFT)
+    vdt_resign(mut bad_pd)
+    vdt_expect_err(bad_pd.view_of(), ["doors"], true, "malformed MCNT")
+
+    // Next unassigned flags_hi bit (bit 17) fails closed.
     let next_bit: Vec<u8> = good.clone()
-    vdt_put_u32(mut next_bit, rec0 + 28u64, 1u32 << 15u32)
+    vdt_put_u32(mut next_bit, rec0 + 28u64, 1u32 << 17u32)
     vdt_resign(mut next_bit)
     vdt_expect_err(next_bit.view_of(), ["doors"], true, "malformed MCNT")
 }

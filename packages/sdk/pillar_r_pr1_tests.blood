@@ -42,7 +42,10 @@ priv fn pr1_bev_roundtrip_zero_alloc() -> bool {
     buf[0u64] = BEV_OPEN_CHANGED
     let .Some(doc) = decode_block_hook_event(buf) else { return false }
     if doc.kind != BEV_OPEN_CHANGED { return false }
-    buf[0u64] = BEV_OPEN_CHANGED + 1u8
+    buf[0u64] = BEV_MOB_DOOR
+    let .Some(dmd) = decode_block_hook_event(buf) else { return false }
+    if dmd.kind != BEV_MOB_DOOR { return false }
+    buf[0u64] = BEV_MOB_DOOR + 1u8
     if decode_block_hook_event(buf).is_some() { return false }
 
     // merge_block_event_reply takes min for BEV_REPLY_SET_FALL_DIST and max for dispenser damage.
