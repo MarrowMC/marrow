@@ -26,6 +26,7 @@ public final class Mc264BlockSceneTest {
             testColorAndFitDistance();
             testClipQuadY();
             testChunkedUpsertAndSlotIsolation();
+            testScenePatchAndDirtySections();
             testWorldBlockAndUiQueueValidation();
         } finally {
             Mc264BlockScene.reset();
@@ -164,6 +165,193 @@ public final class Mc264BlockSceneTest {
         byte[] out = new byte[1];
         check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_FREE, freeReq, 8, out, 1) == 1 && out[0] == 1, "free(0) ok");
         check(Mc264BlockScene.retainedSceneCount() == 0 && Mc264BlockScene.retainedTotalBlocks() == 0, "all freed");
+    }
+
+    private static boolean upsertBlocks(int slot, int sceneId, int flags, int[][] entries) {
+        int total = entries.length;
+        if (total == 0) {
+            return upsertChunk(slot, sceneId, flags, 0, 0, 0, 0);
+        }
+        int sent = 0;
+        while (sent < total) {
+            int cn = Math.min(16_384, total - sent);
+            byte[] in = new byte[24 + cn * 16];
+            HostCallCodec.putLe32(in, 0, slot);
+            HostCallCodec.putLe32(in, 4, sceneId);
+            HostCallCodec.putLe32(in, 8, flags);
+            HostCallCodec.putLe32(in, 12, total);
+            HostCallCodec.putLe32(in, 16, sent);
+            HostCallCodec.putLe32(in, 20, cn);
+            for (int i = 0; i < cn; i++) {
+                int[] e = entries[sent + i];
+                int o = 24 + i * 16;
+                in[o] = (byte) e[0];
+                in[o + 1] = (byte) (e[0] >>> 8);
+                in[o + 2] = (byte) e[1];
+                in[o + 3] = (byte) (e[1] >>> 8);
+                in[o + 4] = (byte) e[2];
+                in[o + 5] = (byte) (e[2] >>> 8);
+                HostCallCodec.putLe32(in, o + 8, e[3]);
+                HostCallCodec.putLe32(in, o + 12, e.length > 4 ? e[4] : 0xFFFFFFFF);
+            }
+            byte[] out = new byte[1];
+            int rc = Mc264BlockScene.handleSyncCallUncheckedThread(
+                ClientVfxCodec.SYNC_OP_BLOCK_SCENE_UPSERT, in, in.length, out, 1);
+            if (rc != 1 || out[0] != 1) return false;
+            sent += cn;
+        }
+        return true;
+    }
+
+    private static boolean containsKey(long[] keys, long target) {
+        for (long k : keys) {
+            if (k == target) return true;
+        }
+        return false;
+    }
+
+    private static void testScenePatchAndDirtySections() {
+        Mc264BlockScene.reset();
+        check(ClientVfxCodec.SCENE_PATCH == (1 << 5), "SCENE_PATCH is bit 5");
+        check(ClientVfxCodec.isValidSceneUpsertFlags(ClientVfxCodec.SCENE_PATCH), "SCENE_PATCH valid");
+        check(!ClientVfxCodec.isValidSceneUpsertFlags(ClientVfxCodec.SCENE_PATCH | ClientVfxCodec.SCENE_APPEND),
+            "SCENE_PATCH | SCENE_APPEND rejected");
+        check(!ClientVfxCodec.isValidSceneUpsertFlags(1 << 6), "unknown bit 6 rejected");
+
+        // Unknown scene rejected (both empty and non-empty).
+        check(!upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH, new int[0][]), "empty patch on unknown scene rejected");
+        check(!upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH, new int[][] { { 0, 0, 0, 5 } }),
+            "patch on unknown scene rejected");
+
+        int initFlags = ClientVfxCodec.SCENE_CULL_NEIGHBORS | ClientVfxCodec.SCENE_AMBIENT_OCCLUSION;
+        check(upsertBlocks(1, 42, initFlags, new int[][] {
+            { 5, 5, 5, 10, 0xFFFFFFFF },
+            { 0, 0, 0, 11, 0xFFFFFFFF },
+            { 15, 8, -1, 12, 0xFFFFFFFF },
+        }), "initial upsert");
+        check(Mc264BlockScene.sceneAllSectionsDirty(1, 42), "initial upsert marks all sections dirty");
+        Mc264BlockScene.drainDirtySections(1, 42);
+        Mc264BlockScene.clearScenePreviewDirtyForTest(1, 42);
+        long rev0 = Mc264BlockScene.sceneRevision(1, 42);
+
+        // Wrong slot, APPEND+PATCH, and unknown flag bits leave scene untouched.
+        check(!upsertBlocks(2, 42, ClientVfxCodec.SCENE_PATCH, new int[][] { { 5, 5, 5, 99 } }), "wrong slot rejected");
+        check(!upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH | ClientVfxCodec.SCENE_APPEND,
+            new int[][] { { 5, 5, 5, 99 } }), "PATCH|APPEND rejected");
+        check(!upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH | (1 << 6),
+            new int[][] { { 5, 5, 5, 99 } }), "PATCH|unknown rejected");
+        check(Mc264BlockScene.sceneRevision(1, 42) == rev0, "rejected patches do not bump revision");
+
+        // Empty patch and removing an absent block are no-ops.
+        check(upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH, new int[0][]), "empty patch ok");
+        check(upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH, new int[][] { { 9, 9, 9, 0 } }), "remove absent ok");
+        check(Mc264BlockScene.sceneRevision(1, 42) == rev0, "no-op patches do not bump revision");
+        check(!Mc264BlockScene.scenePreviewDirty(1, 42), "no-op patch keeps preview clean");
+        check(Mc264BlockScene.drainDirtySections(1, 42).length == 0, "no-op patch dirties 0 sections");
+
+        // Interior replace dirties only its own section and preserves stored flags.
+        check(upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH | ClientVfxCodec.SCENE_NO_FLUID,
+            new int[][] { { 5, 5, 5, 20, 0x112233FF } }), "interior replace");
+        check(Mc264BlockScene.sceneFlags(1, 42) == initFlags, "stored flags preserved on patch");
+        check(Mc264BlockScene.sceneBlockCount(1, 42) == 3, "count unchanged on replace");
+        check(Mc264BlockScene.sceneBlockState(1, 42, 5, 5, 5) == 20, "state replaced");
+        check(Mc264BlockScene.sceneBlockTint(1, 42, 5, 5, 5) == 0x112233FF, "tint replaced");
+        check(Mc264BlockScene.scenePreviewDirty(1, 42), "preview marked dirty on replace");
+        check(!Mc264BlockScene.sceneAllSectionsDirty(1, 42), "patch does not set allSectionsDirty");
+        long[] dInterior = Mc264BlockScene.drainDirtySections(1, 42);
+        check(dInterior.length == 1 && dInterior[0] == Mc264BlockScene.packSectionKey(0, 0, 0),
+            "interior block dirties only (0,0,0)");
+
+        // Corner (0,0,0) removal dirties (0,0,0) and 3 negative face neighbors.
+        check(upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH, new int[][] { { 0, 0, 0, 0 } }), "remove corner");
+        check(Mc264BlockScene.sceneBlockCount(1, 42) == 2, "count decremented");
+        check(Mc264BlockScene.sceneBlockState(1, 42, 0, 0, 0) == 0, "corner removed");
+        long[] dCorner = Mc264BlockScene.drainDirtySections(1, 42);
+        check(dCorner.length == 4
+            && containsKey(dCorner, Mc264BlockScene.packSectionKey(0, 0, 0))
+            && containsKey(dCorner, Mc264BlockScene.packSectionKey(-1, 0, 0))
+            && containsKey(dCorner, Mc264BlockScene.packSectionKey(0, -1, 0))
+            && containsKey(dCorner, Mc264BlockScene.packSectionKey(0, 0, -1)),
+            "corner (0,0,0) dirties self + 3 negative neighbors");
+
+        // Boundary (15, 8, -1) is in section (0, 0, -1) with local (15, 8, 15).
+        check(upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH, new int[][] { { 15, 8, -1, 33 } }), "replace boundary");
+        long[] dEdge = Mc264BlockScene.drainDirtySections(1, 42);
+        check(dEdge.length == 3
+            && containsKey(dEdge, Mc264BlockScene.packSectionKey(0, 0, -1))
+            && containsKey(dEdge, Mc264BlockScene.packSectionKey(1, 0, -1))
+            && containsKey(dEdge, Mc264BlockScene.packSectionKey(0, 0, 0)),
+            "boundary (15,8,-1) dirties (0,0,-1), (1,0,-1), (0,0,0)");
+        long packedNeg = Mc264BlockScene.packSectionKey(-2049, 0, 2048);
+        check(Mc264BlockScene.unpackSectionX(packedNeg) == -2049
+            && Mc264BlockScene.unpackSectionY(packedNeg) == 0
+            && Mc264BlockScene.unpackSectionZ(packedNeg) == 2048, "section key unpack round-trip");
+
+        // Duplicate (x,y,z) in same patch: last-write-wins (add->remove, replace->replace, remove->add).
+        check(upsertBlocks(1, 42, ClientVfxCodec.SCENE_PATCH, new int[][] {
+            { 7, 7, 7, 50 },
+            { 7, 7, 7, 0 },
+            { 5, 5, 5, 0 },
+            { 5, 5, 5, 77 },
+            { 8, 8, 8, 60 },
+            { 8, 8, 8, 61 },
+        }), "duplicate coords patch");
+        check(Mc264BlockScene.sceneBlockCount(1, 42) == 3, "net count after dedup patch");
+        check(Mc264BlockScene.sceneBlockState(1, 42, 7, 7, 7) == 0, "add then remove absent");
+        check(Mc264BlockScene.sceneBlockState(1, 42, 5, 5, 5) == 77, "remove then add keeps last");
+        check(Mc264BlockScene.sceneBlockState(1, 42, 8, 8, 8) == 61, "add then replace keeps last");
+
+        // Prior duplicate coords from SCENE_APPEND are collapsed/removed cleanly.
+        check(upsertBlocks(1, 43, 0, new int[][] { { 1, 2, 3, 10 }, { 1, 2, 3, 11 }, { 4, 5, 6, 12 } }), "dup scene");
+        check(upsertBlocks(1, 43, ClientVfxCodec.SCENE_PATCH, new int[][] { { 1, 2, 3, 0 } }), "remove all dups");
+        check(Mc264BlockScene.sceneBlockCount(1, 43) == 1
+            && Mc264BlockScene.sceneBlockState(1, 43, 1, 2, 3) == 0
+            && Mc264BlockScene.sceneBlockState(1, 43, 4, 5, 6) == 12, "dup coord fully removed");
+
+        // Full 100,000-block scene: net-neutral replace+remove+add succeeds; net +1 fails without mutation.
+        Mc264BlockScene.reset();
+        int max = ClientVfxCodec.BLOCK_SCENE_MAX_BLOCKS;
+        int[][] full = new int[max][4];
+        for (int i = 0; i < max; i++) {
+            full[i][0] = i % 100;
+            full[i][1] = (i / 100) % 100;
+            full[i][2] = i / 10_000;
+            full[i][3] = 1;
+        }
+        check(upsertBlocks(1, 99, ClientVfxCodec.SCENE_CULL_NEIGHBORS, full), "upsert full 100k distinct");
+        long revFull = Mc264BlockScene.sceneRevision(1, 99);
+        check(!upsertBlocks(1, 99, ClientVfxCodec.SCENE_PATCH, new int[][] {
+            { 0, 0, 0, 2 },
+            { 200, 0, 0, 3 },
+        }), "full scene net +1 rejected");
+        check(Mc264BlockScene.sceneBlockCount(1, 99) == max
+            && Mc264BlockScene.retainedTotalBlocks() == max
+            && Mc264BlockScene.sceneBlockState(1, 99, 0, 0, 0) == 1
+            && Mc264BlockScene.sceneBlockState(1, 99, 200, 0, 0) == 0
+            && Mc264BlockScene.sceneRevision(1, 99) == revFull, "rejected overflow patch does not mutate");
+        check(upsertBlocks(1, 99, ClientVfxCodec.SCENE_PATCH, new int[][] {
+            { 0, 0, 0, 2 },
+            { 1, 0, 0, 0 },
+            { 200, 0, 0, 3 },
+        }), "full scene replace+remove+add (net 0) accepted");
+        check(Mc264BlockScene.sceneBlockCount(1, 99) == max
+            && Mc264BlockScene.retainedTotalBlocks() == max
+            && Mc264BlockScene.sceneBlockState(1, 99, 0, 0, 0) == 2
+            && Mc264BlockScene.sceneBlockState(1, 99, 1, 0, 0) == 0
+            && Mc264BlockScene.sceneBlockState(1, 99, 200, 0, 0) == 3, "net-0 patch applied atomically");
+
+        // Multi-chunk patch (> 16,384 entries) replacing 20,000 existing blocks on a full 100k scene.
+        int[][] bigPatch = new int[20_000][4];
+        for (int i = 0; i < 20_000; i++) {
+            int idx = 10_000 + i;
+            bigPatch[i][0] = idx % 100;
+            bigPatch[i][1] = (idx / 100) % 100;
+            bigPatch[i][2] = idx / 10_000;
+            bigPatch[i][3] = 7;
+        }
+        check(upsertBlocks(1, 99, ClientVfxCodec.SCENE_PATCH, bigPatch), "multi-chunk 20k patch on full scene");
+        check(Mc264BlockScene.sceneBlockCount(1, 99) == max
+            && Mc264BlockScene.sceneBlockState(1, 99, 0, 0, 1) == 7, "multi-chunk patch replaced blocks");
     }
 
     private static void testWorldBlockAndUiQueueValidation() {

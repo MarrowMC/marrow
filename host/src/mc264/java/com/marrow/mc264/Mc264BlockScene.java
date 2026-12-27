@@ -27,7 +27,12 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
+import it.unimi.dsi.fastutil.longs.Long2IntLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2IntMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -204,6 +209,11 @@ final class Mc264BlockScene {
         boolean hasBounds;
 
         boolean dirty = true;
+        long revision;
+        boolean allSectionsDirty = true;
+        final LongOpenHashSet dirtySections = new LongOpenHashSet();
+        private Long2IntOpenHashMap posIndex;
+        private boolean hasDuplicateCoords;
         BlockStateModelSet bakedModelSet;
         FluidStateModelSet bakedFluidSet;
         ClientLevel bakedLevel;
@@ -223,9 +233,82 @@ final class Mc264BlockScene {
             this.zs = zs;
             this.stateIds = stateIds;
             this.tints = tints;
+            this.posIndex = null;
+            this.hasDuplicateCoords = false;
+            this.dirtySections.clear();
+            this.allSectionsDirty = true;
+            this.revision++;
             recomputeBounds();
             enqueueGpuClose();
             this.dirty = true;
+        }
+
+        Long2IntOpenHashMap ensurePosIndex() {
+            if (posIndex == null) {
+                Long2IntOpenHashMap map = new Long2IntOpenHashMap(Math.max(16, count));
+                map.defaultReturnValue(-1);
+                boolean dup = false;
+                for (int i = 0; i < count; i++) {
+                    if (map.put(packLocalPos(xs[i], ys[i], zs[i]), i) >= 0) {
+                        dup = true;
+                    }
+                }
+                posIndex = map;
+                hasDuplicateCoords = dup;
+            }
+            return posIndex;
+        }
+
+        void ensureCapacity(int needed) {
+            if (xs.length >= needed) return;
+            int grown = Math.max(16, xs.length + (xs.length >> 1));
+            int cap = Math.max(needed, Math.min(ClientVfxCodec.BLOCK_SCENE_MAX_BLOCKS, grown));
+            xs = Arrays.copyOf(xs, cap);
+            ys = Arrays.copyOf(ys, cap);
+            zs = Arrays.copyOf(zs, cap);
+            stateIds = Arrays.copyOf(stateIds, cap);
+            tints = Arrays.copyOf(tints, cap);
+        }
+
+        boolean isOnBounds(int x, int y, int z) {
+            return hasBounds && (x == minX || x + 1 == maxX || y == minY || y + 1 == maxY || z == minZ || z + 1 == maxZ);
+        }
+
+        void expandBounds(int x, int y, int z) {
+            if (!hasBounds) {
+                minX = x;
+                minY = y;
+                minZ = z;
+                maxX = x + 1;
+                maxY = y + 1;
+                maxZ = z + 1;
+                hasBounds = true;
+                return;
+            }
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x + 1 > maxX) maxX = x + 1;
+            if (y + 1 > maxY) maxY = y + 1;
+            if (z + 1 > maxZ) maxZ = z + 1;
+        }
+
+        /** Marks the containing 16x16x16 section and any 6-neighbor section when on a 0/15 boundary. */
+        void markSectionDirtyForBlock(int x, int y, int z) {
+            if (allSectionsDirty) return;
+            int sx = x >> 4;
+            int sy = y >> 4;
+            int sz = z >> 4;
+            dirtySections.add(packSectionKey(sx, sy, sz));
+            int lx = x & 15;
+            int ly = y & 15;
+            int lz = z & 15;
+            if (lx == 0) dirtySections.add(packSectionKey(sx - 1, sy, sz));
+            else if (lx == 15) dirtySections.add(packSectionKey(sx + 1, sy, sz));
+            if (ly == 0) dirtySections.add(packSectionKey(sx, sy - 1, sz));
+            else if (ly == 15) dirtySections.add(packSectionKey(sx, sy + 1, sz));
+            if (lz == 0) dirtySections.add(packSectionKey(sx, sy, sz - 1));
+            else if (lz == 15) dirtySections.add(packSectionKey(sx, sy, sz + 1));
         }
 
         void recomputeBounds() {
@@ -293,6 +376,20 @@ final class Mc264BlockScene {
     static long sceneKey(int slot, int sceneId) {
         return (((long) slot) << 32) | (sceneId & 0xFFFF_FFFFL);
     }
+
+    /** Packs signed 16-bit scene-local block coordinates into a collision-free 48-bit key. */
+    static long packLocalPos(int x, int y, int z) {
+        return (((long) (x & 0xFFFF)) << 32) | (((long) (y & 0xFFFF)) << 16) | (z & 0xFFFFL);
+    }
+
+    /** Packs signed 16-bit scene-local 16x16x16 section coordinates (valid for {@code -2049..2048}). */
+    static long packSectionKey(int sx, int sy, int sz) {
+        return (((long) (sx & 0xFFFF)) << 32) | (((long) (sy & 0xFFFF)) << 16) | (sz & 0xFFFFL);
+    }
+
+    static int unpackSectionX(long key) { return (short) (key >>> 32); }
+    static int unpackSectionY(long key) { return (short) (key >>> 16); }
+    static int unpackSectionZ(long key) { return (short) key; }
 
     private static int replyBool(byte[] out, int outCap, boolean ok) {
         if (out == null || outCap < 1) return -1;
@@ -384,7 +481,7 @@ final class Mc264BlockScene {
         int total = HostCallCodec.getLe32(in, 12);
         int offset = HostCallCodec.getLe32(in, 16);
         int chunk = HostCallCodec.getLe32(in, 20);
-        if (slot < 0 || sceneId == 0 || (flags & ~ClientVfxCodec.SCENE_UPSERT_FLAGS_MASK) != 0
+        if (slot < 0 || sceneId == 0 || !ClientVfxCodec.isValidSceneUpsertFlags(flags)
             || total < 0 || total > ClientVfxCodec.BLOCK_SCENE_MAX_BLOCKS
             || offset < 0 || chunk < 0 || chunk > total - offset
             || inLen != ClientVfxCodec.BLOCK_SCENE_UPSERT_SYNC_HDR_BYTES + chunk * ClientVfxCodec.SCENE_BLOCK_BYTES) {
@@ -392,10 +489,12 @@ final class Mc264BlockScene {
         }
         long key = sceneKey(slot, sceneId);
         boolean append = (flags & ClientVfxCodec.SCENE_APPEND) != 0;
-        int keepFlags = flags & ~ClientVfxCodec.SCENE_APPEND;
+        boolean patch = (flags & ClientVfxCodec.SCENE_PATCH) != 0;
+        int keepFlags = flags & ~(ClientVfxCodec.SCENE_APPEND | ClientVfxCodec.SCENE_PATCH);
         synchronized (LOCK) {
             if (total == 0) {
                 STAGING.remove(key);
+                if (patch) return replyBool(out, outCap, SCENES.containsKey(key));
                 if (!canFitSceneLocked(slot, key, 0, append)) return replyBool(out, outCap, false);
                 if (!append) {
                     commitSceneLocked(slot, sceneId, key, keepFlags, 0,
@@ -406,7 +505,11 @@ final class Mc264BlockScene {
             StagingUpload st;
             if (offset == 0) {
                 STAGING.remove(key);
-                if (!canFitSceneLocked(slot, key, total, append)) return replyBool(out, outCap, false);
+                if (patch) {
+                    if (!SCENES.containsKey(key)) return replyBool(out, outCap, false);
+                } else if (!canFitSceneLocked(slot, key, total, append)) {
+                    return replyBool(out, outCap, false);
+                }
                 st = new StagingUpload(flags, total);
                 if (chunk < total) STAGING.put(key, st);
             } else {
@@ -432,12 +535,185 @@ final class Mc264BlockScene {
             st.received = offset + chunk;
             if (st.received == total) {
                 STAGING.remove(key);
+                if (patch) {
+                    RetainedScene existing = SCENES.get(key);
+                    if (existing == null) return replyBool(out, outCap, false);
+                    boolean ok = applyPatchLocked(existing, total, st.xs, st.ys, st.zs, st.stateIds, st.tints);
+                    return replyBool(out, outCap, ok);
+                }
                 if (!canFitSceneLocked(slot, key, total, append)) return replyBool(out, outCap, false);
                 commitSceneLocked(slot, sceneId, key, keepFlags, total,
                     st.xs, st.ys, st.zs, st.stateIds, st.tints, append);
             }
             return replyBool(out, outCap, true);
         }
+    }
+
+    /**
+     * Atomically applies a {@code SCENE_PATCH} batch to {@code sc} (last write wins for duplicate
+     * coordinates in the batch; {@code state_id == 0} removes). Preserves {@code sc.flags} and
+     * leaves {@code sc} untouched when the net block count would exceed per-scene or global caps.
+     */
+    private static boolean applyPatchLocked(
+        RetainedScene sc, int patchCount,
+        short[] pXs, short[] pYs, short[] pZs, int[] pStateIds, int[] pTints
+    ) {
+        Long2IntLinkedOpenHashMap dedup = new Long2IntLinkedOpenHashMap(Math.max(4, patchCount));
+        dedup.defaultReturnValue(-1);
+        for (int i = 0; i < patchCount; i++) {
+            dedup.put(packLocalPos(pXs[i], pYs[i], pZs[i]), i);
+        }
+        Long2IntOpenHashMap index = sc.ensurePosIndex();
+        int oldCount = sc.count;
+        if (sc.hasDuplicateCoords) {
+            int removedExisting = 0;
+            for (int i = 0; i < oldCount; i++) {
+                if (dedup.containsKey(packLocalPos(sc.xs[i], sc.ys[i], sc.zs[i]))) {
+                    removedExisting++;
+                }
+            }
+            int addedNew = 0;
+            ObjectIterator<Long2IntMap.Entry> it = dedup.long2IntEntrySet().fastIterator();
+            while (it.hasNext()) {
+                if (pStateIds[it.next().getIntValue()] != 0) addedNew++;
+            }
+            long newCount = (long) oldCount - removedExisting + addedNew;
+            if (newCount < 0 || newCount > ClientVfxCodec.BLOCK_SCENE_MAX_BLOCKS
+                || (long) (totalBlocks - oldCount) + newCount > ClientVfxCodec.BLOCK_SCENE_MAX_TOTAL_BLOCKS) {
+                return false;
+            }
+            if (removedExisting == 0 && addedNew == 0) return true;
+            int nc = (int) newCount;
+            short[] nxs = new short[nc];
+            short[] nys = new short[nc];
+            short[] nzs = new short[nc];
+            int[] nst = new int[nc];
+            int[] nti = new int[nc];
+            int dst = 0;
+            for (int i = 0; i < oldCount; i++) {
+                if (!dedup.containsKey(packLocalPos(sc.xs[i], sc.ys[i], sc.zs[i]))) {
+                    nxs[dst] = sc.xs[i];
+                    nys[dst] = sc.ys[i];
+                    nzs[dst] = sc.zs[i];
+                    nst[dst] = sc.stateIds[i];
+                    nti[dst] = sc.tints[i];
+                    dst++;
+                } else {
+                    sc.markSectionDirtyForBlock(sc.xs[i], sc.ys[i], sc.zs[i]);
+                }
+            }
+            ObjectIterator<Long2IntMap.Entry> it2 = dedup.long2IntEntrySet().fastIterator();
+            while (it2.hasNext()) {
+                int pi = it2.next().getIntValue();
+                if (pStateIds[pi] != 0) {
+                    nxs[dst] = pXs[pi];
+                    nys[dst] = pYs[pi];
+                    nzs[dst] = pZs[pi];
+                    nst[dst] = pStateIds[pi];
+                    nti[dst] = pTints[pi];
+                    dst++;
+                    sc.markSectionDirtyForBlock(pXs[pi], pYs[pi], pZs[pi]);
+                }
+            }
+            sc.xs = nxs;
+            sc.ys = nys;
+            sc.zs = nzs;
+            sc.stateIds = nst;
+            sc.tints = nti;
+            sc.count = nc;
+            sc.posIndex = null;
+            sc.hasDuplicateCoords = false;
+            sc.recomputeBounds();
+            sc.enqueueGpuClose();
+            sc.dirty = true;
+            sc.revision++;
+            totalBlocks = totalBlocks - oldCount + nc;
+            return true;
+        }
+
+        int delta = 0;
+        ObjectIterator<Long2IntMap.Entry> countIt = dedup.long2IntEntrySet().fastIterator();
+        while (countIt.hasNext()) {
+            Long2IntMap.Entry e = countIt.next();
+            boolean exists = index.containsKey(e.getLongKey());
+            boolean remove = pStateIds[e.getIntValue()] == 0;
+            if (exists && remove) delta--;
+            else if (!exists && !remove) delta++;
+        }
+        long newCount = (long) oldCount + delta;
+        if (newCount < 0 || newCount > ClientVfxCodec.BLOCK_SCENE_MAX_BLOCKS
+            || (long) (totalBlocks - oldCount) + newCount > ClientVfxCodec.BLOCK_SCENE_MAX_TOTAL_BLOCKS) {
+            return false;
+        }
+
+        boolean changed = false;
+        boolean needRecomputeBounds = false;
+        ObjectIterator<Long2IntMap.Entry> applyIt = dedup.long2IntEntrySet().fastIterator();
+        while (applyIt.hasNext()) {
+            Long2IntMap.Entry e = applyIt.next();
+            long posKey = e.getLongKey();
+            int pi = e.getIntValue();
+            int newState = pStateIds[pi];
+            int newTint = pTints[pi];
+            short x = pXs[pi];
+            short y = pYs[pi];
+            short z = pZs[pi];
+            int idx = index.get(posKey);
+            if (newState == 0) {
+                if (idx < 0) continue;
+                boolean wasVis = sc.stateIds[idx] != 0 && (sc.tints[idx] & 0xFF) != 0;
+                if (wasVis && sc.isOnBounds(x, y, z)) needRecomputeBounds = true;
+                int last = sc.count - 1;
+                if (idx != last) {
+                    sc.xs[idx] = sc.xs[last];
+                    sc.ys[idx] = sc.ys[last];
+                    sc.zs[idx] = sc.zs[last];
+                    sc.stateIds[idx] = sc.stateIds[last];
+                    sc.tints[idx] = sc.tints[last];
+                    index.put(packLocalPos(sc.xs[idx], sc.ys[idx], sc.zs[idx]), idx);
+                }
+                index.remove(posKey);
+                sc.count = last;
+                changed = true;
+                sc.markSectionDirtyForBlock(x, y, z);
+            } else if (idx >= 0) {
+                if (sc.stateIds[idx] == newState && sc.tints[idx] == newTint) continue;
+                boolean wasVis = sc.stateIds[idx] != 0 && (sc.tints[idx] & 0xFF) != 0;
+                boolean nowVis = (newTint & 0xFF) != 0;
+                if (wasVis && !nowVis && sc.isOnBounds(x, y, z)) {
+                    needRecomputeBounds = true;
+                } else if (nowVis && !needRecomputeBounds) {
+                    sc.expandBounds(x, y, z);
+                }
+                sc.stateIds[idx] = newState;
+                sc.tints[idx] = newTint;
+                changed = true;
+                sc.markSectionDirtyForBlock(x, y, z);
+            } else {
+                sc.ensureCapacity(sc.count + 1);
+                int dst = sc.count;
+                sc.xs[dst] = x;
+                sc.ys[dst] = y;
+                sc.zs[dst] = z;
+                sc.stateIds[dst] = newState;
+                sc.tints[dst] = newTint;
+                index.put(posKey, dst);
+                sc.count = dst + 1;
+                if ((newTint & 0xFF) != 0 && !needRecomputeBounds) {
+                    sc.expandBounds(x, y, z);
+                }
+                changed = true;
+                sc.markSectionDirtyForBlock(x, y, z);
+            }
+        }
+        if (changed) {
+            if (needRecomputeBounds) sc.recomputeBounds();
+            sc.enqueueGpuClose();
+            sc.dirty = true;
+            sc.revision++;
+            totalBlocks = totalBlocks - oldCount + sc.count;
+        }
+        return true;
     }
 
     private static boolean canFitSceneLocked(int slot, long key, int addCount, boolean append) {
@@ -627,6 +903,84 @@ final class Mc264BlockScene {
     static int retainedTotalBlocks() {
         synchronized (LOCK) {
             return totalBlocks;
+        }
+    }
+
+    static int sceneBlockCount(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            return sc != null ? sc.count : -1;
+        }
+    }
+
+    static int sceneFlags(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            return sc != null ? sc.flags : -1;
+        }
+    }
+
+    static int sceneBlockState(int slot, int sceneId, int x, int y, int z) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null) return 0;
+            int found = 0;
+            for (int i = 0; i < sc.count; i++) {
+                if (sc.xs[i] == x && sc.ys[i] == y && sc.zs[i] == z) found = sc.stateIds[i];
+            }
+            return found;
+        }
+    }
+
+    static int sceneBlockTint(int slot, int sceneId, int x, int y, int z) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null) return 0;
+            int found = 0;
+            for (int i = 0; i < sc.count; i++) {
+                if (sc.xs[i] == x && sc.ys[i] == y && sc.zs[i] == z) found = sc.tints[i];
+            }
+            return found;
+        }
+    }
+
+    static long sceneRevision(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            return sc != null ? sc.revision : -1L;
+        }
+    }
+
+    static boolean sceneAllSectionsDirty(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            return sc != null && sc.allSectionsDirty;
+        }
+    }
+
+    /** Clears and returns the scene's dirty 16x16x16 section keys (also clears {@code allSectionsDirty}). */
+    static long[] drainDirtySections(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null) return new long[0];
+            long[] out = sc.dirtySections.toLongArray();
+            sc.dirtySections.clear();
+            sc.allSectionsDirty = false;
+            return out;
+        }
+    }
+
+    static boolean scenePreviewDirty(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            return sc != null && sc.dirty;
+        }
+    }
+
+    static void clearScenePreviewDirtyForTest(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc != null) sc.dirty = false;
         }
     }
 

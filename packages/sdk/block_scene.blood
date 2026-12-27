@@ -84,12 +84,21 @@ pub const SCENE_APPEND: u32 = 1u32 << 2u32
 pub const SCENE_NO_FLUID: u32 = 1u32 << 3u32
 /// `Gpu.block_scene_upsert` flag: enable smooth ambient occlusion during `ModelBlockRenderer` baking.
 pub const SCENE_AMBIENT_OCCLUSION: u32 = 1u32 << 4u32
+/// `Gpu.block_scene_upsert` flag: replace single blocks of an existing scene.
+///
+/// Each entry replaces the block at the same `(x, y, z)` (last write wins for duplicates in the same
+/// call), and `state_id == 0` removes it (no-op if absent). All other blocks and the scene's stored
+/// flags stay. Returns `false` without mutating the scene for an unknown `scene_id`, when combined
+/// with `SCENE_APPEND`, or when the net block count would exceed `BLOCK_SCENE_MAX_BLOCKS` or
+/// `BLOCK_SCENE_MAX_TOTAL_BLOCKS`.
+pub const SCENE_PATCH: u32 = 1u32 << 5u32
 /// Bitmask of all valid `SCENE_*` upsert flags.
 pub const SCENE_UPSERT_FLAGS_MASK: u32 = SCENE_CULL_NEIGHBORS
     | SCENE_BIOME_TINT
     | SCENE_APPEND
     | SCENE_NO_FLUID
     | SCENE_AMBIENT_OCCLUSION
+    | SCENE_PATCH
 
 /// `Gpu.block_scene_draw` flag: apply polygon depth bias toward the camera.
 pub const SCENE_DRAW_DEPTH_BIAS: u32 = 1u32 << 0u32
@@ -218,7 +227,11 @@ pub fn world_block_instance_valid(inst: WorldBlockInstance) -> bool {
 /// Returns `true` when `Gpu.block_scene_upsert` arguments are valid.
 @budget(max_heap_allocs: 0)
 pub fn block_scene_upsert_args_ok(scene_id: u32, count: u64, flags: u32) -> bool {
-    scene_id != 0u32 && count <= BLOCK_SCENE_MAX_BLOCKS && (flags & (~SCENE_UPSERT_FLAGS_MASK)) == 0u32
+    let both_mode: u32 = SCENE_APPEND | SCENE_PATCH
+    scene_id != 0u32
+        && count <= BLOCK_SCENE_MAX_BLOCKS
+        && (flags & (~SCENE_UPSERT_FLAGS_MASK)) == 0u32
+        && (flags & both_mode) != both_mode
 }
 
 /// Returns `true` when `Gpu.block_scene_draw` arguments are valid.
@@ -408,7 +421,7 @@ pub struct SimBlockSceneEntry {
     pub scene_id: u32
     /// Stored block count.
     pub block_count: u32
-    /// Last `SCENE_*` flags (excluding `SCENE_APPEND`).
+    /// Last `SCENE_*` flags (excluding `SCENE_APPEND` and `SCENE_PATCH`).
     pub flags: u32
 }
 
@@ -458,6 +471,8 @@ pub struct SimUiBlockSceneDraw {
 pub struct SimBlockSceneState {
     /// Retained scene metadata keyed by `(mod_slot, scene_id)`.
     pub scenes: Vec<SimBlockSceneEntry>
+    /// Retained `SceneBlock` payloads aligned 1:1 with `scenes` (empty for count-only upserts).
+    pub scene_blocks: Vec<Vec<SceneBlock>>
     /// Total blocks across `scenes`.
     pub total_blocks: u64
     /// Immediate `WorldBlockInstance` entries recorded since the last `sim_block_scene_clear_frame`.
@@ -472,6 +487,7 @@ pub struct SimBlockSceneState {
 pub fn sim_block_scene_state_new() -> SimBlockSceneState {
     SimBlockSceneState {
         scenes: Vec.new<SimBlockSceneEntry>(),
+        scene_blocks: Vec.new<Vec<SceneBlock>>(),
         total_blocks: 0u64,
         world_blocks: Vec.new<WorldBlockInstance>(),
         scene_draws: Vec.new<SimBlockSceneDraw>(),
@@ -514,6 +530,13 @@ pub fn sim_world_block_draw_locked(mut st: SimBlockSceneState, instances: [World
     added
 }
 
+@budget(max_heap_allocs: 0)
+priv fn bs_pack_local(x: i16, y: i16, z: i16) -> u64 {
+    (bs_i16_to_u16(x).to_u64() << 32u64)
+        | (bs_i16_to_u16(y).to_u64() << 16u64)
+        | bs_i16_to_u16(z).to_u64()
+}
+
 /// Locked `SimState` implementation of `Gpu.block_scene_upsert` (tracks count and enforces caps).
 pub fn sim_block_scene_upsert_count_locked(
     mut st: SimBlockSceneState,
@@ -524,18 +547,25 @@ pub fn sim_block_scene_upsert_count_locked(
 ) -> bool {
     if !block_scene_upsert_args_ok(scene_id, count, flags) { return false }
     let append: bool = (flags & SCENE_APPEND) != 0u32
-    let keep_flags: u32 = flags & (~SCENE_APPEND)
+    let patch: bool = (flags & SCENE_PATCH) != 0u32
+    let keep_flags: u32 = flags & (~(SCENE_APPEND | SCENE_PATCH))
     if sim_bs_find(st, slot, scene_id) is .Some(idx) {
         let old_c: u64 = st.scenes[idx].block_count.to_u64()
-        let new_c: u64 = if append { old_c + count } else { count }
+        let new_c: u64 = if append || patch { old_c + count } else { count }
         if new_c > BLOCK_SCENE_MAX_BLOCKS { return false }
         let base_total: u64 = st.total_blocks - old_c
         if base_total + new_c > BLOCK_SCENE_MAX_TOTAL_BLOCKS { return false }
         st.scenes[idx].block_count = new_c.to_u32()
-        st.scenes[idx].flags = keep_flags
+        if !patch {
+            st.scenes[idx].flags = keep_flags
+        }
+        if !append && !patch {
+            st.scene_blocks[idx].clear()
+        }
         st.total_blocks = base_total + new_c
         return true
     }
+    if patch { return false }
     let slot_cnt: u64 = 0u64
     let i: u64 = 0u64
     while i < st.scenes.len() {
@@ -551,8 +581,130 @@ pub fn sim_block_scene_upsert_count_locked(
         block_count: count.to_u32(),
         flags: keep_flags,
     })
+    st.scene_blocks.push(Vec.new<SceneBlock>())
     st.total_blocks += count
     true
+}
+
+/// Locked `SimState` implementation of `Gpu.block_scene_upsert` with full block and `SCENE_PATCH` parity.
+pub fn sim_block_scene_upsert_locked(
+    mut st: SimBlockSceneState,
+    slot: u32,
+    scene_id: u32,
+    blocks: [SceneBlock],
+    flags: u32,
+) -> bool {
+    let count: u64 = blocks.len()
+    if !block_scene_upsert_args_ok(scene_id, count, flags) { return false }
+    let vi: u64 = 0u64
+    while vi < count {
+        if blocks[vi].pad != 0u16 { return false }
+        vi += 1u64
+    }
+    let patch: bool = (flags & SCENE_PATCH) != 0u32
+    if patch {
+        let .Some(idx) = sim_bs_find(st, slot, scene_id) else { return false }
+        if count == 0u64 { return true }
+        let dedup: Map<u64, u64> = Map.new<u64, u64>()
+        let order: Vec<u64> = Vec.new<u64>()
+        let pi: u64 = 0u64
+        while pi < count {
+            let b: SceneBlock = blocks[pi]
+            let k: u64 = bs_pack_local(b.x, b.y, b.z)
+            if (dedup.get(k) ?? count) == count {
+                order.push(k)
+            }
+            dedup.insert(k, pi)
+            pi += 1u64
+        }
+        let removed_existing: u64 = 0u64
+        let existing_len: u64 = st.scene_blocks[idx].len()
+        let ei: u64 = 0u64
+        while ei < existing_len {
+            let eb: SceneBlock = st.scene_blocks[idx][ei]
+            if (dedup.get(bs_pack_local(eb.x, eb.y, eb.z)) ?? count) < count {
+                removed_existing += 1u64
+            }
+            ei += 1u64
+        }
+        let added_new: u64 = 0u64
+        let oi: u64 = 0u64
+        while oi < order.len() {
+            let bi: u64 = dedup.get(order[oi]) ?? count
+            if bi < count && blocks[bi].state_id != 0u32 {
+                added_new += 1u64
+            }
+            oi += 1u64
+        }
+        let old_c: u64 = st.scenes[idx].block_count.to_u64()
+        let new_c: u64 = (old_c - removed_existing) + added_new
+        if new_c > BLOCK_SCENE_MAX_BLOCKS { return false }
+        let base_total: u64 = st.total_blocks - old_c
+        if base_total + new_c > BLOCK_SCENE_MAX_TOTAL_BLOCKS { return false }
+
+        let next: Vec<SceneBlock> = Vec.new<SceneBlock>()
+        let ci: u64 = 0u64
+        while ci < existing_len {
+            let eb: SceneBlock = st.scene_blocks[idx][ci]
+            if (dedup.get(bs_pack_local(eb.x, eb.y, eb.z)) ?? count) == count {
+                next.push(eb)
+            }
+            ci += 1u64
+        }
+        let ai: u64 = 0u64
+        while ai < order.len() {
+            let bi: u64 = dedup.get(order[ai]) ?? count
+            if bi < count && blocks[bi].state_id != 0u32 {
+                next.push(blocks[bi])
+            }
+            ai += 1u64
+        }
+        st.scene_blocks[idx] = move next
+        st.scenes[idx].block_count = new_c.to_u32()
+        st.total_blocks = base_total + new_c
+        return true
+    }
+    let append: bool = (flags & SCENE_APPEND) != 0u32
+    if append && count == 0u64 {
+        if sim_bs_find(st, slot, scene_id) is .Some(_) {
+            return true
+        }
+    }
+    if !sim_block_scene_upsert_count_locked(mut st, slot, scene_id, count, flags) {
+        return false
+    }
+    if sim_bs_find(st, slot, scene_id) is .Some(idx) {
+        let bi: u64 = 0u64
+        while bi < count {
+            st.scene_blocks[idx].push(blocks[bi])
+            bi += 1u64
+        }
+    }
+    true
+}
+
+/// Returns the last stored `SceneBlock` at `(x, y, z)` in `(slot, scene_id)`, if present.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_scene_get_block(
+    st: SimBlockSceneState,
+    slot: u32,
+    scene_id: u32,
+    x: i16,
+    y: i16,
+    z: i16,
+) -> Option<SceneBlock> {
+    let .Some(idx) = sim_bs_find(st, slot, scene_id) else { return .None }
+    let found: Option<SceneBlock> = .None
+    let i: u64 = 0u64
+    let n: u64 = st.scene_blocks[idx].len()
+    while i < n {
+        let b: SceneBlock = st.scene_blocks[idx][i]
+        if b.x == x && b.y == y && b.z == z {
+            found = .Some(b)
+        }
+        i += 1u64
+    }
+    found
 }
 
 /// Locked `SimState` implementation of `Gpu.block_scene_draw`.
@@ -589,6 +741,7 @@ pub fn sim_block_scene_free_locked(mut st: SimBlockSceneState, slot: u32, scene_
     }
     let .Some(idx) = sim_bs_find(st, slot, scene_id) else { return false }
     let removed: SimBlockSceneEntry = st.scenes.swap_remove(idx) ?? SimBlockSceneEntry { mod_slot: 0u32, scene_id: 0u32, block_count: 0u32, flags: 0u32 }
+    let _ = st.scene_blocks.swap_remove(idx) ?? Vec.new<SceneBlock>()
     let rc: u64 = removed.block_count.to_u64()
     st.total_blocks = if st.total_blocks >= rc { st.total_blocks - rc } else { 0u64 }
     true
@@ -602,6 +755,7 @@ pub fn sim_block_scene_clear_slot_locked(mut st: SimBlockSceneState, slot: u32) 
     while i < st.scenes.len() {
         if st.scenes[i].mod_slot == slot {
             let removed: SimBlockSceneEntry = st.scenes.swap_remove(i) ?? SimBlockSceneEntry { mod_slot: 0u32, scene_id: 0u32, block_count: 0u32, flags: 0u32 }
+            let _ = st.scene_blocks.swap_remove(i) ?? Vec.new<SceneBlock>()
             let rc: u64 = removed.block_count.to_u64()
             st.total_blocks = if st.total_blocks >= rc { st.total_blocks - rc } else { 0u64 }
             removed_n += 1u32

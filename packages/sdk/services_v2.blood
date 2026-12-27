@@ -3752,11 +3752,15 @@ pub shareable service Gpu {
     /// vertical clipping (`WORLD_BLOCK_CLIP_UV_ADJUST` for `GROWUP`, `WORLD_BLOCK_CLIP_UV_BOTTOM_UP`
     /// for `RISEUP`). Returns the number of accepted instances. Client-only.
     fn world_block_draw(instances: [WorldBlockInstance]) -> u32
-    /// Creates, replaces, or (with `SCENE_APPEND`) appends to a mod-slot-scoped retained `BlockState`
-    /// + `FluidState` scene (`scene_id != 0`, up to `BLOCK_SCENE_MAX_BLOCKS = 100_000` blocks/scene,
-    /// `64` scenes/slot). Baked lazily on the render thread with `ModelBlockRenderer` + `FluidRenderer`
-    /// into cached Renderpearl `GpuBuffer`s and auto-invalidated on `F3+T` resource reload. Auto-freed
-    /// on mod disable, reload, unload, quarantine, disconnect, and shutdown. Client-only.
+    /// Creates, replaces, appends to (`SCENE_APPEND`), or patches single blocks of (`SCENE_PATCH`) a
+    /// mod-slot-scoped retained `BlockState` + `FluidState` scene (`scene_id != 0`, up to
+    /// `BLOCK_SCENE_MAX_BLOCKS = 100_000` blocks/scene, `64` scenes/slot). With `SCENE_PATCH`, each
+    /// entry replaces the block at the same `(x, y, z)` (`state_id == 0` removes it, last write wins
+    /// for duplicates) while keeping all other blocks and stored flags; returns `false` without
+    /// mutating for an unknown scene, with `SCENE_APPEND`, or on cap overflow. Baked lazily on the
+    /// render thread with `ModelBlockRenderer` + `FluidRenderer` into cached Renderpearl `GpuBuffer`s
+    /// and auto-invalidated on `F3+T` resource reload. Auto-freed on mod disable, reload, unload,
+    /// quarantine, disconnect, and shutdown. Client-only.
     fn block_scene_upsert(scene_id: u32, blocks: [SceneBlock], flags: u32) -> bool
     /// Queues a retained `block_scene` draw in world space at `origin` with per-axis `scale`, Y-axis
     /// rotation `yaw_deg` (around local `(0,0,0)` or scene AABB center with `SCENE_DRAW_ROTATE_CENTER`),

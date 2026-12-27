@@ -510,8 +510,10 @@ public final class ClientVfxCodec {
     public static final int SCENE_APPEND = 1 << 2;
     public static final int SCENE_NO_FLUID = 1 << 3;
     public static final int SCENE_AMBIENT_OCCLUSION = 1 << 4;
+    public static final int SCENE_PATCH = 1 << 5;
     public static final int SCENE_UPSERT_FLAGS_MASK =
-        SCENE_CULL_NEIGHBORS | SCENE_BIOME_TINT | SCENE_APPEND | SCENE_NO_FLUID | SCENE_AMBIENT_OCCLUSION;
+        SCENE_CULL_NEIGHBORS | SCENE_BIOME_TINT | SCENE_APPEND | SCENE_NO_FLUID | SCENE_AMBIENT_OCCLUSION
+            | SCENE_PATCH;
 
     public static final int SCENE_DRAW_DEPTH_BIAS = 1 << 0;
     public static final int SCENE_DRAW_NO_DEPTH = 1 << 1;
@@ -530,6 +532,13 @@ public final class ClientVfxCodec {
     public static boolean isValidWorldBlockFlags(int flags) {
         if ((flags & ~WORLD_BLOCK_FLAGS_MASK) != 0) return false;
         int both = WORLD_BLOCK_CLIP_UV_ADJUST | WORLD_BLOCK_CLIP_UV_BOTTOM_UP;
+        return (flags & both) != both;
+    }
+
+    /** Returns {@code true} when {@code flags} is a valid {@code SCENE_*} upsert combination. */
+    public static boolean isValidSceneUpsertFlags(int flags) {
+        if ((flags & ~SCENE_UPSERT_FLAGS_MASK) != 0) return false;
+        int both = SCENE_APPEND | SCENE_PATCH;
         return (flags & both) != both;
     }
 

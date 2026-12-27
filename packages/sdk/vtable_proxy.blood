@@ -4886,7 +4886,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
-            sim_block_scene_upsert_count_locked(mut st.block_scene, slot, scene_id, blocks.len(), flags)
+            sim_block_scene_upsert_locked(mut st.block_scene, slot, scene_id, blocks, flags)
         })
     }
     fn block_scene_draw(scene_id: u32, origin: [f64; 3], scale: [f32; 3], yaw_deg: f32, tint_rgba: u32, flags: u32) -> bool {

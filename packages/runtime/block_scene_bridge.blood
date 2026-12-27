@@ -153,8 +153,24 @@ pub fn rt_dispatch_gpu_block_scene_raw(
             if rt_bridge_uses_live_world(b_sl[0u64]) {
                 return bs_reply_bool(out_ptr, out_cap, false)
             }
-            let ok: bool = marrow.sim_block_scene_upsert_count_locked(
-                mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, count, flags)
+            let decoded: Vec<marrow.SceneBlock> = Vec.new<marrow.SceneBlock>()
+            if count > 0u64 {
+                let dbytes: u64 = count * marrow.SCENE_BLOCK_BYTES
+                let raw: Vec<u8> = Vec.filled<u8>(dbytes, 0u8)
+                let rm: [u8] = raw.view_of_mut()
+                sys.SysC.msys_mem_copy(in_ptr + marrow.BLOCK_SCENE_UPSERT_HDR_BYTES, mut rm)
+                let rv: [u8] = raw.view_of()
+                let di: u64 = 0u64
+                while di < count {
+                    let .Some(sb) = marrow.decode_scene_block(rv, di * marrow.SCENE_BLOCK_BYTES) else {
+                        return bs_reply_bool(out_ptr, out_cap, false)
+                    }
+                    decoded.push(sb)
+                    di += 1u64
+                }
+            }
+            let ok: bool = marrow.sim_block_scene_upsert_locked(
+                mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, decoded.view_of(), flags)
             if ok { bs_mark_slot_active(mut b_sl[0u64], mod_slot) }
             return bs_reply_bool(out_ptr, out_cap, ok)
         }

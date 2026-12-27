@@ -51,7 +51,11 @@ test "block_scene_codecs_and_validators" {
     sbuf[6u64] = 1u8
     assert decode_scene_block(sbuf, 0u64) is .None
 
+    assert SCENE_PATCH == (1u32 << 5u32)
     assert block_scene_upsert_args_ok(1u32, BLOCK_SCENE_MAX_BLOCKS, SCENE_CULL_NEIGHBORS | SCENE_BIOME_TINT)
+    assert block_scene_upsert_args_ok(1u32, 1u64, SCENE_PATCH)
+    assert !block_scene_upsert_args_ok(1u32, 1u64, SCENE_PATCH | SCENE_APPEND)
+    assert !block_scene_upsert_args_ok(1u32, 1u64, 1u32 << 6u32)
     assert !block_scene_upsert_args_ok(0u32, 1u64, 0u32)
     assert !block_scene_upsert_args_ok(1u32, BLOCK_SCENE_MAX_BLOCKS + 1u64, 0u32)
     assert !block_scene_upsert_args_ok(1u32, 1u64, 1u32 << 30u32)
@@ -90,4 +94,64 @@ test "block_scene_sim_host_lifecycle_and_slot_isolation" {
     assert sim_block_scene_free_locked(mut st, 2u32, 0u32)
     assert st.total_blocks == 0u64
     assert st.scenes.len() == 0u64
+    assert st.scene_blocks.len() == 0u64
+}
+
+test "block_scene_sim_host_patch_semantics" {
+    let st: SimBlockSceneState = sim_block_scene_state_new()
+    let empty: [SceneBlock; 0] = []
+    assert !sim_block_scene_upsert_locked(mut st, 1u32, 5u32, empty, SCENE_PATCH)
+    let one: [SceneBlock; 1] = [scene_block(0i16, 0i16, 0i16, 10u32)]
+    assert !sim_block_scene_upsert_locked(mut st, 1u32, 5u32, one, SCENE_PATCH)
+
+    let init_flags: u32 = SCENE_CULL_NEIGHBORS | SCENE_AMBIENT_OCCLUSION
+    let init: [SceneBlock; 2] = [
+        scene_block(0i16, 0i16, 0i16, 10u32),
+        scene_block(-1i16, 2i16, 3i16, 11u32),
+    ]
+    assert sim_block_scene_upsert_locked(mut st, 1u32, 5u32, init, init_flags)
+    assert sim_block_scene_upsert_locked(mut st, 1u32, 5u32, empty, SCENE_PATCH)
+
+    // Wrong slot, PATCH|APPEND, and unknown flag rejected without mutation.
+    assert !sim_block_scene_upsert_locked(mut st, 2u32, 5u32, one, SCENE_PATCH)
+    assert !sim_block_scene_upsert_locked(mut st, 1u32, 5u32, one, SCENE_PATCH | SCENE_APPEND)
+    assert !sim_block_scene_upsert_locked(mut st, 1u32, 5u32, one, SCENE_PATCH | (1u32 << 6u32))
+
+    // Replace, remove existing, remove absent, add new, and last-write-wins duplicates.
+    let patch: [SceneBlock; 6] = [
+        scene_block(0i16, 0i16, 0i16, 0u32),
+        scene_block(0i16, 0i16, 0i16, 22u32),
+        scene_block(-1i16, 2i16, 3i16, 0u32),
+        scene_block(9i16, 9i16, 9i16, 0u32),
+        scene_block(4i16, 4i16, 4i16, 30u32),
+        scene_block(4i16, 4i16, 4i16, 31u32),
+    ]
+    assert sim_block_scene_upsert_locked(mut st, 1u32, 5u32, patch, SCENE_PATCH | SCENE_NO_FLUID)
+    assert st.scenes[0u64].flags == init_flags
+    assert st.scenes[0u64].block_count == 2u32
+    assert st.total_blocks == 2u64
+    assert sim_block_scene_get_block(st, 1u32, 5u32, 0i16, 0i16, 0i16) == .Some(scene_block(0i16, 0i16, 0i16, 22u32))
+    assert sim_block_scene_get_block(st, 1u32, 5u32, -1i16, 2i16, 3i16) is .None
+    assert sim_block_scene_get_block(st, 1u32, 5u32, 4i16, 4i16, 4i16) == .Some(scene_block(4i16, 4i16, 4i16, 31u32))
+
+    // Cap check uses net count and leaves scene untouched on overflow.
+    assert sim_block_scene_upsert_count_locked(mut st, 1u32, 5u32, BLOCK_SCENE_MAX_BLOCKS - 2u64, SCENE_APPEND | init_flags)
+    assert st.scenes[0u64].block_count == BLOCK_SCENE_MAX_BLOCKS.to_u32()
+    let overflow: [SceneBlock; 2] = [
+        scene_block(0i16, 0i16, 0i16, 99u32),
+        scene_block(7i16, 7i16, 7i16, 88u32),
+    ]
+    assert !sim_block_scene_upsert_locked(mut st, 1u32, 5u32, overflow, SCENE_PATCH)
+    assert sim_block_scene_get_block(st, 1u32, 5u32, 0i16, 0i16, 0i16) == .Some(scene_block(0i16, 0i16, 0i16, 22u32))
+    assert sim_block_scene_get_block(st, 1u32, 5u32, 7i16, 7i16, 7i16) is .None
+    let net_zero: [SceneBlock; 3] = [
+        scene_block(0i16, 0i16, 0i16, 99u32),
+        scene_block(4i16, 4i16, 4i16, 0u32),
+        scene_block(7i16, 7i16, 7i16, 88u32),
+    ]
+    assert sim_block_scene_upsert_locked(mut st, 1u32, 5u32, net_zero, SCENE_PATCH)
+    assert st.scenes[0u64].block_count == BLOCK_SCENE_MAX_BLOCKS.to_u32()
+    assert sim_block_scene_get_block(st, 1u32, 5u32, 0i16, 0i16, 0i16) == .Some(scene_block(0i16, 0i16, 0i16, 99u32))
+    assert sim_block_scene_get_block(st, 1u32, 5u32, 4i16, 4i16, 4i16) is .None
+    assert sim_block_scene_get_block(st, 1u32, 5u32, 7i16, 7i16, 7i16) == .Some(scene_block(7i16, 7i16, 7i16, 88u32))
 }
