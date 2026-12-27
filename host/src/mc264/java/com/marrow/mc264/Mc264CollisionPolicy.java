@@ -32,10 +32,14 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.AirBlock;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.EntityCollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
@@ -91,11 +95,18 @@ public final class Mc264CollisionPolicy {
         SOLID_INSET
     }
 
+    private static final long HASH_AIR = Xxh64.hash("minecraft:air");
+    private static final long HASH_CAVE_AIR = Xxh64.hash("minecraft:cave_air");
+    private static final long HASH_VOID_AIR = Xxh64.hash("minecraft:void_air");
+
     private static final Object BLOCK_TYPE_LOCK = new Object();
+    private static final Object REMOTE_BLOCK_TYPE_LOCK = new Object();
+    private static final Object FLAG_LOCK = new Object();
     private static final ConcurrentHashMap<PolicyKey, Policy> POLICIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, Integer> POLICY_COUNT_BY_SLOT = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<DimPos, PolicyKey> BLOCK_POLICIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, PolicyKey> BLOCK_TYPE_POLICIES = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, PolicyKey> VANILLA_TYPE_POLICIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Integer, Integer> BLOCK_TYPE_COUNT_BY_SLOT = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<DimPos, BlastEntry> BLAST_OVERRIDES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Block, Long> BASE_BLOCK_HASHES = new ConcurrentHashMap<>();
@@ -103,7 +114,10 @@ public final class Mc264CollisionPolicy {
     private static final ConcurrentHashMap<PolicyKey, Policy> REMOTE_POLICIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<DimPos, PolicyKey> REMOTE_BLOCK_POLICIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, PolicyKey> REMOTE_BLOCK_TYPE_POLICIES = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Block, PolicyKey> REMOTE_VANILLA_TYPE_POLICIES = new ConcurrentHashMap<>();
 
+    /** Immutable-after-publish {@code xxh64("minecraft:path", 0) -> Block} index for non-air vanilla blocks. */
+    private static volatile Long2ObjectOpenHashMap<Block> vanillaBlocksByHash;
     /** Immutable-after-publish {@code xxh64("ns:path", 0) -> TagKey} indexes; {@code null} until built or after reload. */
     private static volatile Long2ObjectOpenHashMap<TagKey<EntityType<?>>> entityTagsByHash;
     private static volatile Long2ObjectOpenHashMap<TagKey<Item>> itemTagsByHash;
@@ -112,13 +126,19 @@ public final class Mc264CollisionPolicy {
     private static volatile int remoteBlockPolicyCount;
     private static volatile int blockTypePolicyCount;
     private static volatile int remoteBlockTypePolicyCount;
+    private static volatile int vanillaTypePolicyCount;
+    private static volatile int remoteVanillaTypePolicyCount;
     private static volatile boolean anyBlockPolicies;
+    private static volatile boolean hasVanillaTypePolicies;
     private static volatile int blastCount;
     private static volatile int noEntityDestroyCount;
 
     private static void refreshActiveFlag() {
-        anyBlockPolicies = (blockPolicyCount | remoteBlockPolicyCount
-            | blockTypePolicyCount | remoteBlockTypePolicyCount) != 0;
+        synchronized (FLAG_LOCK) {
+            anyBlockPolicies = (blockPolicyCount | remoteBlockPolicyCount
+                | blockTypePolicyCount | remoteBlockTypePolicyCount) != 0;
+            hasVanillaTypePolicies = (vanillaTypePolicyCount | remoteVanillaTypePolicyCount) != 0;
+        }
     }
 
     private Mc264CollisionPolicy() {}
@@ -145,12 +165,24 @@ public final class Mc264CollisionPolicy {
         return anyBlockPolicies;
     }
 
+    /** Returns {@code true} when any server or remote-client vanilla block-type collision policy is active. */
+    public static boolean hasVanillaTypePolicies() {
+        return hasVanillaTypePolicies;
+    }
+
+    /** Returns {@code true} when {@code blockHash} is {@code minecraft:air}, {@code cave_air}, or {@code void_air}. */
+    static boolean isVanillaAirHash(long blockHash) {
+        return blockHash == HASH_AIR || blockHash == HASH_CAVE_AIR || blockHash == HASH_VOID_AIR;
+    }
+
     static int serverPolicyCount() { return POLICIES.size(); }
     static int serverBlockPolicyCount() { return blockPolicyCount; }
     static int serverBlockTypePolicyCount() { return blockTypePolicyCount; }
+    static int serverVanillaTypePolicyCount() { return vanillaTypePolicyCount; }
     static int remotePolicyCount() { return REMOTE_POLICIES.size(); }
     static int remoteBlockPolicyCount() { return remoteBlockPolicyCount; }
     static int remoteBlockTypePolicyCount() { return remoteBlockTypePolicyCount; }
+    static int remoteVanillaTypePolicyCount() { return remoteVanillaTypePolicyCount; }
     static int blastOverrideCount() { return blastCount; }
 
     /** Clears all server and remote-client collision policies and blast-resistance overrides. */
@@ -160,9 +192,12 @@ public final class Mc264CollisionPolicy {
         BLOCK_POLICIES.clear();
         synchronized (BLOCK_TYPE_LOCK) {
             BLOCK_TYPE_POLICIES.clear();
+            VANILLA_TYPE_POLICIES.clear();
             BLOCK_TYPE_COUNT_BY_SLOT.clear();
             blockTypePolicyCount = 0;
+            vanillaTypePolicyCount = 0;
         }
+        vanillaBlocksByHash = null;
         BASE_BLOCK_HASHES.clear();
         BLAST_OVERRIDES.clear();
         blockPolicyCount = 0;
@@ -180,9 +215,13 @@ public final class Mc264CollisionPolicy {
     public static void resetRemoteClient() {
         REMOTE_POLICIES.clear();
         REMOTE_BLOCK_POLICIES.clear();
-        REMOTE_BLOCK_TYPE_POLICIES.clear();
+        synchronized (REMOTE_BLOCK_TYPE_LOCK) {
+            REMOTE_BLOCK_TYPE_POLICIES.clear();
+            REMOTE_VANILLA_TYPE_POLICIES.clear();
+            remoteBlockTypePolicyCount = 0;
+            remoteVanillaTypePolicyCount = 0;
+        }
         remoteBlockPolicyCount = 0;
-        remoteBlockTypePolicyCount = 0;
         refreshActiveFlag();
         Mc264BlockExtras.resetRemoteClient();
         Mc264BlockLifecycle.resetRemoteClient();
@@ -262,6 +301,9 @@ public final class Mc264CollisionPolicy {
                 && keyHi != 0L) {
                 return null;
             }
+            if (kind == HostCallCodec.COLL_MATCH_VEHICLE && (keyHi != 0L || keyLo != 0L)) {
+                return null;
+            }
             rules[i] = new Rule(kind, solid == 1, keyHi, keyLo);
         }
         return rules;
@@ -276,6 +318,9 @@ public final class Mc264CollisionPolicy {
             if (r == null || r.matchKind() < 0 || r.matchKind() > HostCallCodec.COLL_MATCH_MAX) return false;
             if ((r.matchKind() == HostCallCodec.COLL_MATCH_ENTITY_TAG
                 || r.matchKind() == HostCallCodec.COLL_MATCH_ITEM_TAG) && r.keyHi() != 0L) {
+                return false;
+            }
+            if (r.matchKind() == HostCallCodec.COLL_MATCH_VEHICLE && (r.keyHi() != 0L || r.keyLo() != 0L)) {
                 return false;
             }
         }
@@ -300,6 +345,10 @@ public final class Mc264CollisionPolicy {
                         }
                     }
                     if (removed > 0) {
+                        if (vanillaTypePolicyCount > 0) {
+                            VANILLA_TYPE_POLICIES.entrySet().removeIf(e -> key.equals(e.getValue()));
+                            vanillaTypePolicyCount = VANILLA_TYPE_POLICIES.size();
+                        }
                         final int dec = removed;
                         BLOCK_TYPE_COUNT_BY_SLOT.computeIfPresent(slot, (_, c) -> c <= dec ? null : c - dec);
                         blockTypePolicyCount = BLOCK_TYPE_POLICIES.size();
@@ -389,21 +438,89 @@ public final class Mc264CollisionPolicy {
         if (slot < 0 || blockHash == 0L) return HostCallCodec.HC_ERR_BAD_ARG;
         MinecraftServer srv = ad != null ? ad.server() : null;
         if (srv == null || !srv.isSameThread()) return replyBool(out, outCap, false);
-        Block target = resolveMarrowBlock(ad, blockHash);
         PolicyKey before = BLOCK_TYPE_POLICIES.get(Long.valueOf(blockHash));
-        if (target == null) {
-            // Allow clearing a slot's own stale binding after a pack swap; reject vanilla and unknown blocks otherwise.
-            if (policyId != 0 || before == null || before.ownerSlot() != slot) {
-                return replyBool(out, outCap, false);
-            }
-        } else if (!(target instanceof MarrowBlock)) {
-            BASE_BLOCK_HASHES.put(target, Long.valueOf(blockHash));
-        }
-        boolean ok = setBlockTypePolicyServer(slot, blockHash, policyId);
+        boolean ok = applyBlockTypePolicyServer(ad, slot, blockHash, policyId);
         if (ok && (policyId != 0 || before != null) && hasRemotePlayers(ad, srv)) {
             broadcastToRemote(ad, srv, encodeBlockTypePolicySet(slot, blockHash, policyId));
         }
         return replyBool(out, outCap, ok);
+    }
+
+    /**
+     * Resolves {@code blockHash} against registered {@link MarrowBlockBases.MarrowBlockRef} and
+     * non-air vanilla {@code minecraft:*} blocks and applies the server-side block-type binding.
+     */
+    static boolean applyBlockTypePolicyServer(Mc264Adapter ad, int slot, long blockHash, int policyId) {
+        if (slot < 0 || blockHash == 0L || isVanillaAirHash(blockHash)) return false;
+        Block target = resolvePolicyTargetBlock(ad, blockHash);
+        PolicyKey before = BLOCK_TYPE_POLICIES.get(Long.valueOf(blockHash));
+        if (target == null) {
+            // Allow clearing a slot's own stale binding after a pack swap; reject air and unknown blocks otherwise.
+            if (policyId != 0 || before == null || before.ownerSlot() != slot) {
+                return false;
+            }
+        } else if (target instanceof MarrowBlockBases.MarrowBlockRef && !(target instanceof MarrowBlock)) {
+            BASE_BLOCK_HASHES.put(target, Long.valueOf(blockHash));
+        }
+        return setBlockTypePolicyServer(slot, blockHash, policyId, target);
+    }
+
+    private static boolean isAirBlock(Block block) {
+        return block == null
+            || block instanceof AirBlock
+            || block == Blocks.AIR
+            || block == Blocks.CAVE_AIR
+            || block == Blocks.VOID_AIR
+            || block.defaultBlockState().isAir();
+    }
+
+    private static Block lookupCachedVanillaBlock(long blockHash) {
+        Long2ObjectOpenHashMap<Block> map = vanillaBlocksByHash;
+        return map != null ? map.get(blockHash) : null;
+    }
+
+    /** Resolves {@code blockHash} to a registered non-air vanilla {@code minecraft:*} {@link Block}, or {@code null}. */
+    static Block resolveVanillaBlock(long blockHash) {
+        if (blockHash == 0L || isVanillaAirHash(blockHash)) return null;
+        Long2ObjectOpenHashMap<Block> map = vanillaBlocksByHash;
+        if (map == null) {
+            Long2ObjectOpenHashMap<Block> built = new Long2ObjectOpenHashMap<>();
+            for (Block b : BuiltInRegistries.BLOCK) {
+                if (b == null || b instanceof MarrowBlockBases.MarrowBlockRef || isAirBlock(b)) continue;
+                Identifier id = BuiltInRegistries.BLOCK.getKey(b);
+                if (id == null || !"minecraft".equals(id.getNamespace())) continue;
+                long h = Xxh64.hash(id.toString());
+                if (h != 0L && !isVanillaAirHash(h)) {
+                    built.putIfAbsent(h, b);
+                }
+            }
+            if (built.isEmpty()) return null;
+            vanillaBlocksByHash = built;
+            map = built;
+        }
+        return map.get(blockHash);
+    }
+
+    /**
+     * Resolves {@code blockHash} to a registered {@link MarrowBlockBases.MarrowBlockRef} or a
+     * non-air vanilla {@code minecraft:*} {@link Block}, or {@code null} for {@code 0}, air, or unknown hashes.
+     */
+    static Block resolvePolicyTargetBlock(Mc264Adapter ad, long blockHash) {
+        if (blockHash == 0L || isVanillaAirHash(blockHash)) return null;
+        if (ad != null) {
+            Block b = ad.registeredBlockByHash(blockHash);
+            if (b != null) {
+                return b instanceof MarrowBlockBases.MarrowBlockRef ? b : null;
+            }
+        }
+        Block vanilla = resolveVanillaBlock(blockHash);
+        if (vanilla != null) return vanilla;
+        return resolveMarrowBlock(null, blockHash);
+    }
+
+    /** Returns {@code true} when {@code blockHash} is accepted by {@code set_block_type_collision_policy}. */
+    static boolean isSupportedBlockTypeHash(Mc264Adapter ad, long blockHash) {
+        return resolvePolicyTargetBlock(ad, blockHash) != null;
     }
 
     /** Resolves {@code blockHash} to a registered {@link MarrowBlockBases.MarrowBlockRef}, or {@code null}. */
@@ -447,10 +564,22 @@ public final class Mc264CollisionPolicy {
 
     /**
      * Binds, replaces, or clears ({@code policyId == 0}, idempotent when unbound) the server-side
-     * default collision policy for {@code blockHash}. Caller validates {@code MarrowBlockRef} on live host calls.
+     * default collision policy for {@code blockHash} without touching {@link BuiltInRegistries}
+     * (for compile-only-classpath tests and {@code MarrowBlockRef} callers).
      */
     static boolean setBlockTypePolicyServer(int slot, long blockHash, int policyId) {
-        if (slot < 0 || blockHash == 0L) return false;
+        return setBlockTypePolicyServer(slot, blockHash, policyId, null);
+    }
+
+    /**
+     * Binds, replaces, or clears ({@code policyId == 0}, idempotent when unbound) the server-side
+     * default collision policy for {@code blockHash}, indexing {@code resolvedTarget} in
+     * {@link #VANILLA_TYPE_POLICIES} when it is a non-air vanilla block.
+     */
+    static boolean setBlockTypePolicyServer(int slot, long blockHash, int policyId, Block resolvedTarget) {
+        if (slot < 0 || blockHash == 0L || isVanillaAirHash(blockHash)) return false;
+        boolean isVanilla = resolvedTarget != null && !(resolvedTarget instanceof MarrowBlockBases.MarrowBlockRef);
+        if (isVanilla && isAirBlock(resolvedTarget)) return false;
         PolicyKey pk = policyId != 0 ? new PolicyKey(slot, policyId) : null;
         if (pk != null && !POLICIES.containsKey(pk)) return false;
         Long key = Long.valueOf(blockHash);
@@ -460,6 +589,10 @@ public final class Mc264CollisionPolicy {
                 if (cur == null) return true;
                 if (cur.ownerSlot() != slot) return false;
                 if (BLOCK_TYPE_POLICIES.remove(key, cur)) {
+                    Block vb = isVanilla ? resolvedTarget : lookupCachedVanillaBlock(blockHash);
+                    if (vb != null && VANILLA_TYPE_POLICIES.remove(vb, cur)) {
+                        vanillaTypePolicyCount = VANILLA_TYPE_POLICIES.size();
+                    }
                     BLOCK_TYPE_COUNT_BY_SLOT.computeIfPresent(slot, (_, c) -> c <= 1 ? null : c - 1);
                     blockTypePolicyCount = BLOCK_TYPE_POLICIES.size();
                     refreshActiveFlag();
@@ -469,11 +602,20 @@ public final class Mc264CollisionPolicy {
             if (cur != null) {
                 if (cur.ownerSlot() != slot) return false;
                 BLOCK_TYPE_POLICIES.put(key, pk);
+                if (isVanilla) {
+                    VANILLA_TYPE_POLICIES.put(resolvedTarget, pk);
+                    vanillaTypePolicyCount = VANILLA_TYPE_POLICIES.size();
+                    refreshActiveFlag();
+                }
                 return true;
             }
             int slotCount = BLOCK_TYPE_COUNT_BY_SLOT.getOrDefault(slot, 0);
             if (slotCount >= HostCallCodec.COLL_POLICY_MAX_BLOCK_TYPES_PER_SLOT) return false;
             BLOCK_TYPE_POLICIES.put(key, pk);
+            if (isVanilla) {
+                VANILLA_TYPE_POLICIES.put(resolvedTarget, pk);
+                vanillaTypePolicyCount = VANILLA_TYPE_POLICIES.size();
+            }
             BLOCK_TYPE_COUNT_BY_SLOT.put(slot, slotCount + 1);
             blockTypePolicyCount = BLOCK_TYPE_POLICIES.size();
             refreshActiveFlag();
@@ -551,6 +693,10 @@ public final class Mc264CollisionPolicy {
         synchronized (BLOCK_TYPE_LOCK) {
             if (blockTypePolicyCount > 0
                 && BLOCK_TYPE_POLICIES.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot)) {
+                if (vanillaTypePolicyCount > 0) {
+                    VANILLA_TYPE_POLICIES.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+                    vanillaTypePolicyCount = VANILLA_TYPE_POLICIES.size();
+                }
                 blockTypePolicyCount = BLOCK_TYPE_POLICIES.size();
                 refreshActiveFlag();
                 changed = true;
@@ -628,8 +774,7 @@ public final class Mc264CollisionPolicy {
         if (!anyBlockPolicies) return Verdict.NONE;
         Level lvl = levelOf(getter);
         if (lvl == null) return Verdict.NONE;
-        boolean remote = lvl.isClientSide()
-            && (remoteBlockPolicyCount > 0 || remoteBlockTypePolicyCount > 0 || !REMOTE_POLICIES.isEmpty());
+        boolean remote = isRemoteLevel(lvl);
         boolean checkPos = pos != null && (remote ? remoteBlockPolicyCount > 0 : blockPolicyCount > 0);
         int dim = checkPos ? Mc264Adapter.dimensionId(lvl) : 0;
         long posLong = checkPos ? pos.asLong() : 0L;
@@ -712,8 +857,95 @@ public final class Mc264CollisionPolicy {
             case HostCallCodec.COLL_MATCH_ENTITY_TAG -> matchesEntityTag(entity, r.keyLo());
             case HostCallCodec.COLL_MATCH_ITEM_TAG ->
                 entity instanceof ItemEntity ie && matchesItemTag(ie, r.keyLo());
+            case HostCallCodec.COLL_MATCH_VEHICLE -> entity.getControllingPassenger() != null;
             default -> false;
         };
+    }
+
+    private static boolean isRemoteLevel(Level lvl) {
+        return lvl.isClientSide()
+            && (remoteBlockPolicyCount > 0 || remoteBlockTypePolicyCount > 0 || !REMOTE_POLICIES.isEmpty());
+    }
+
+    private static Policy lookupVanillaTypePolicy(Level lvl, Block block) {
+        if (isRemoteLevel(lvl)) {
+            if (remoteVanillaTypePolicyCount == 0) return null;
+            PolicyKey pk = REMOTE_VANILLA_TYPE_POLICIES.get(block);
+            return pk != null ? REMOTE_POLICIES.get(pk) : null;
+        }
+        if (vanillaTypePolicyCount == 0) return null;
+        PolicyKey pk = VANILLA_TYPE_POLICIES.get(block);
+        return pk != null ? POLICIES.get(pk) : null;
+    }
+
+    /**
+     * {@code headOverrideRef} hook on
+     * {@code BlockBehaviour$BlockStateBase.getCollisionShape(BlockGetter, BlockPos, CollisionContext)}.
+     * Returns {@link Shapes#empty()} when a bound vanilla block-type policy evaluates to
+     * {@link Verdict#PASS}, {@link #insetShape()} for {@link Verdict#SOLID_INSET}, or {@code null}
+     * to keep the block's own collision shape. {@link MarrowBlockBases.MarrowBlockRef} blocks are
+     * skipped so their own overrides preserve per-position policy precedence.
+     */
+    public static VoxelShape overrideVanillaCollisionShape(
+        BlockBehaviour.BlockStateBase self, BlockGetter getter, BlockPos pos, CollisionContext ctx
+    ) {
+        if (!hasVanillaTypePolicies) return null;
+        Block block = self.getBlock();
+        if (block instanceof MarrowBlockBases.MarrowBlockRef) return null;
+        Level lvl = levelOf(getter);
+        if (lvl == null) return null;
+        Policy policy = lookupVanillaTypePolicy(lvl, block);
+        if (policy == null) return null;
+        Entity entity = ctx instanceof EntityCollisionContext ecc ? ecc.getEntity() : null;
+        Verdict v = evaluatePolicy(policy, entity);
+        if (v == Verdict.PASS) return Shapes.empty();
+        if (v == Verdict.SOLID_INSET) return insetShape();
+        return null;
+    }
+
+    static boolean isPassableForEntity(BlockState state, BlockGetter getter, BlockPos pos, Entity entity) {
+        Block block = state.getBlock();
+        if (block instanceof MarrowBlockBases.MarrowBlockRef) {
+            Level lvl = levelOf(getter);
+            if (lvl == null) return false;
+            boolean remote = isRemoteLevel(lvl);
+            boolean checkPos = pos != null && (remote ? remoteBlockPolicyCount > 0 : blockPolicyCount > 0);
+            int dim = checkPos ? Mc264Adapter.dimensionId(lvl) : 0;
+            long posLong = checkPos ? pos.asLong() : 0L;
+            Policy policy = lookupPolicy(remote, checkPos, dim, posLong, blockHashOf(block));
+            return policy != null && evaluatePolicy(policy, entity) == Verdict.PASS;
+        }
+        if (!hasVanillaTypePolicies) return false;
+        Level lvl = levelOf(getter);
+        if (lvl == null) return false;
+        Policy policy = lookupVanillaTypePolicy(lvl, block);
+        return policy != null && evaluatePolicy(policy, entity) == Verdict.PASS;
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code BlockState.isSuffocating(BlockGetter, BlockPos)}
+     * inside {@code Entity.lambda$isInWall$0}. Skips suffocation only when an active collision
+     * policy makes {@code state} passable for {@code entity}.
+     */
+    public static boolean isSuffocatingForEntity(
+        BlockState state, BlockGetter getter, BlockPos pos, Entity entity
+    ) {
+        if (!state.isSuffocating(getter, pos)) return false;
+        if (!anyBlockPolicies || entity == null) return true;
+        return !isPassableForEntity(state, getter, pos, entity);
+    }
+
+    /**
+     * {@code redirectInvoke} hook replacing {@code BlockState.isViewBlocking(BlockGetter, BlockPos, AABB)}
+     * inside {@code LevelExtractor.lambda$getViewBlockingState$1}. Hides the in-block suffocation
+     * overlay only when an active collision policy makes {@code state} passable for {@code entity}.
+     */
+    public static boolean isViewBlockingForEntity(
+        BlockState state, BlockGetter getter, BlockPos pos, AABB box, Entity entity
+    ) {
+        if (!state.isViewBlocking(getter, pos, box)) return false;
+        if (!anyBlockPolicies || entity == null) return true;
+        return !isPassableForEntity(state, getter, pos, entity);
     }
 
     /** Invalidates cached {@code xxh64("ns:path", 0) -> TagKey} indexes after a tag bind or reload. */
@@ -1123,9 +1355,13 @@ public final class Mc264CollisionPolicy {
                 int slot = HostCallCodec.getLe32(data, 8);
                 REMOTE_POLICIES.keySet().removeIf(k -> k.ownerSlot() == slot);
                 REMOTE_BLOCK_POLICIES.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
-                REMOTE_BLOCK_TYPE_POLICIES.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+                synchronized (REMOTE_BLOCK_TYPE_LOCK) {
+                    REMOTE_BLOCK_TYPE_POLICIES.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+                    REMOTE_VANILLA_TYPE_POLICIES.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+                    remoteBlockTypePolicyCount = REMOTE_BLOCK_TYPE_POLICIES.size();
+                    remoteVanillaTypePolicyCount = REMOTE_VANILLA_TYPE_POLICIES.size();
+                }
                 remoteBlockPolicyCount = REMOTE_BLOCK_POLICIES.size();
-                remoteBlockTypePolicyCount = REMOTE_BLOCK_TYPE_POLICIES.size();
                 refreshActiveFlag();
                 Mc264BlockExtras.clearRemoteImitatesBySlot(slot);
                 Mc264BlockLifecycle.clearRemoteFlagOverridesBySlot(slot);
@@ -1148,9 +1384,13 @@ public final class Mc264CollisionPolicy {
                 if (cnt == 0) {
                     REMOTE_POLICIES.remove(pk);
                     REMOTE_BLOCK_POLICIES.entrySet().removeIf(e -> pk.equals(e.getValue()));
-                    REMOTE_BLOCK_TYPE_POLICIES.entrySet().removeIf(e -> pk.equals(e.getValue()));
+                    synchronized (REMOTE_BLOCK_TYPE_LOCK) {
+                        REMOTE_BLOCK_TYPE_POLICIES.entrySet().removeIf(e -> pk.equals(e.getValue()));
+                        REMOTE_VANILLA_TYPE_POLICIES.entrySet().removeIf(e -> pk.equals(e.getValue()));
+                        remoteBlockTypePolicyCount = REMOTE_BLOCK_TYPE_POLICIES.size();
+                        remoteVanillaTypePolicyCount = REMOTE_VANILLA_TYPE_POLICIES.size();
+                    }
                     remoteBlockPolicyCount = REMOTE_BLOCK_POLICIES.size();
-                    remoteBlockTypePolicyCount = REMOTE_BLOCK_TYPE_POLICIES.size();
                     refreshActiveFlag();
                     return true;
                 }
@@ -1191,22 +1431,39 @@ public final class Mc264CollisionPolicy {
                 int slot = HostCallCodec.getLe32(data, 8);
                 long blockHash = HostCallCodec.getLe64(data, 12);
                 int policyId = HostCallCodec.getLe32(data, 20);
-                if (slot < 0 || blockHash == 0L) return false;
-                Long key = Long.valueOf(blockHash);
-                if (policyId == 0) {
-                    PolicyKey cur = REMOTE_BLOCK_TYPE_POLICIES.get(key);
-                    if (cur != null && cur.ownerSlot() == slot) {
-                        REMOTE_BLOCK_TYPE_POLICIES.remove(key, cur);
-                    }
-                } else {
-                    if (!REMOTE_BLOCK_TYPE_POLICIES.containsKey(key)
-                        && REMOTE_BLOCK_TYPE_POLICIES.size() >= MAX_REMOTE_BLOCK_TYPE_POLICIES) {
-                        return false;
-                    }
-                    REMOTE_BLOCK_TYPE_POLICIES.put(key, new PolicyKey(slot, policyId));
+                if (slot < 0 || blockHash == 0L || isVanillaAirHash(blockHash)) return false;
+                Block target = null;
+                boolean isVanilla = false;
+                if (ad != null) {
+                    target = resolvePolicyTargetBlock(ad, blockHash);
+                    if (policyId != 0 && target == null) return false;
+                    isVanilla = target != null && !(target instanceof MarrowBlockBases.MarrowBlockRef);
                 }
-                remoteBlockTypePolicyCount = REMOTE_BLOCK_TYPE_POLICIES.size();
-                refreshActiveFlag();
+                Long key = Long.valueOf(blockHash);
+                synchronized (REMOTE_BLOCK_TYPE_LOCK) {
+                    if (policyId == 0) {
+                        PolicyKey cur = REMOTE_BLOCK_TYPE_POLICIES.get(key);
+                        if (cur != null && cur.ownerSlot() == slot && REMOTE_BLOCK_TYPE_POLICIES.remove(key, cur)) {
+                            Block vb = isVanilla ? target : lookupCachedVanillaBlock(blockHash);
+                            if (vb != null) {
+                                REMOTE_VANILLA_TYPE_POLICIES.remove(vb, cur);
+                            }
+                        }
+                    } else {
+                        if (!REMOTE_BLOCK_TYPE_POLICIES.containsKey(key)
+                            && REMOTE_BLOCK_TYPE_POLICIES.size() >= MAX_REMOTE_BLOCK_TYPE_POLICIES) {
+                            return false;
+                        }
+                        PolicyKey pk = new PolicyKey(slot, policyId);
+                        REMOTE_BLOCK_TYPE_POLICIES.put(key, pk);
+                        if (isVanilla) {
+                            REMOTE_VANILLA_TYPE_POLICIES.put(target, pk);
+                        }
+                    }
+                    remoteBlockTypePolicyCount = REMOTE_BLOCK_TYPE_POLICIES.size();
+                    remoteVanillaTypePolicyCount = REMOTE_VANILLA_TYPE_POLICIES.size();
+                    refreshActiveFlag();
+                }
                 return true;
             }
             case HostCallCodec.MBS1_IMITATE_SET -> {

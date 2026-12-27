@@ -87,7 +87,8 @@ test "block_policy_codecs_flags_and_simhost" {
 test "issue_910_collision_policy_tag_matchers_and_block_type_defaults" {
     assert COLL_MATCH_ENTITY_TAG == 9u8
     assert COLL_MATCH_ITEM_TAG == 10u8
-    assert COLL_MATCH_MAX == 10u8
+    assert COLL_MATCH_VEHICLE == 11u8
+    assert COLL_MATCH_MAX == 11u8
     assert COLL_POLICY_MAX_BLOCK_TYPES_PER_SLOT == 4096u64
 
     let ent_tag_h: u64 = std.hash.xxh64("example:can_pass_leaves", 0u64)
@@ -106,7 +107,7 @@ test "issue_910_collision_policy_tag_matchers_and_block_type_defaults" {
     let r_item: CollisionRule = collision_rule_keyed(COLL_MATCH_ITEM_TAG, false, 0u64, item_tag_h)
     let r_bad_ent: CollisionRule = collision_rule_keyed(COLL_MATCH_ENTITY_TAG, false, 1u64, ent_tag_h)
     let r_bad_item: CollisionRule = collision_rule_keyed(COLL_MATCH_ITEM_TAG, false, 1u64, item_tag_h)
-    let r_bad_kind: CollisionRule = collision_rule(11u8, false)
+    let r_bad_kind: CollisionRule = collision_rule(12u8, false)
     assert collision_rule_valid(r_ent)
     assert collision_rule_valid(r_item)
     assert !collision_rule_valid(r_bad_ent)
@@ -124,7 +125,7 @@ test "issue_910_collision_policy_tag_matchers_and_block_type_defaults" {
     wire.put_u64_le(mut buf, 8u64, 1u64)
     assert decode_collision_rule(buf, 0u64) is .None
     wire.put_u64_le(mut buf, 8u64, 0u64)
-    buf[0u64] = 11u8
+    buf[0u64] = 12u8
     assert decode_collision_rule(buf, 0u64) is .None
 
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
@@ -231,5 +232,55 @@ test "issue_910_collision_policy_tag_matchers_and_block_type_defaults" {
     assert st.type_bindings.len() == 1u64
     assert st.type_bindings[0u64].owner_slot == 4u32
 
+    std.sync.Shared.release_mutex<SimState>(move s)
+}
+
+test "issue_1372_coll_match_vehicle_and_vanilla_block_type_simhost" {
+    assert COLL_MATCH_VEHICLE == 11u8
+    assert COLL_MATCH_MAX == 11u8
+
+    let r_veh: CollisionRule = collision_rule(COLL_MATCH_VEHICLE, false)
+    let r_veh_hi: CollisionRule = collision_rule_keyed(COLL_MATCH_VEHICLE, false, 1u64, 0u64)
+    let r_veh_lo: CollisionRule = collision_rule_keyed(COLL_MATCH_VEHICLE, false, 0u64, 1u64)
+    assert collision_rule_valid(r_veh)
+    assert !collision_rule_valid(r_veh_hi)
+    assert !collision_rule_valid(r_veh_lo)
+    assert !collision_rule_valid(collision_rule(12u8, false))
+
+    let buf: [u8; 24] = [0u8; 24]
+    assert encode_collision_rule(mut buf, 0u64, r_veh)
+    assert decode_collision_rule(buf, 0u64) == .Some(r_veh)
+    assert !encode_collision_rule(mut buf, 0u64, r_veh_hi)
+    assert !encode_collision_rule(mut buf, 0u64, r_veh_lo)
+    wire.put_u64_le(mut buf, 16u64, 9u64)
+    assert decode_collision_rule(buf, 0u64) is .None
+    wire.put_u64_le(mut buf, 16u64, 0u64)
+    wire.put_u64_le(mut buf, 8u64, 1u64)
+    assert decode_collision_rule(buf, 0u64) is .None
+
+    let oak_leaves_h: u64 = std.hash.xxh64("minecraft:oak_leaves", 0u64)
+    let air_h: u64 = std.hash.xxh64("minecraft:air", 0u64)
+    let cave_air_h: u64 = std.hash.xxh64("minecraft:cave_air", 0u64)
+    let void_air_h: u64 = std.hash.xxh64("minecraft:void_air", 0u64)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        let rules: [CollisionRule; 1] = [r_veh]
+        assert WorldWrite.set_collision_policy(1u32, COLL_POLICY_DEFAULT_SOLID, rules)
+        let bad_rules: [CollisionRule; 1] = [r_veh_lo]
+        assert !WorldWrite.set_collision_policy(2u32, COLL_POLICY_DEFAULT_SOLID, bad_rules)
+
+        assert !WorldWrite.set_block_type_collision_policy(air_h, 1u32)
+        assert !WorldWrite.set_block_type_collision_policy(cave_air_h, 1u32)
+        assert !WorldWrite.set_block_type_collision_policy(void_air_h, 1u32)
+        assert !WorldWrite.set_block_type_collision_policy(air_h, 0u32)
+        assert WorldWrite.set_block_type_collision_policy(oak_leaves_h, 1u32)
+
+        assert sim_eval_collision_policy_ex(s, 0i32, 0i32, 64i32, 0i32, oak_leaves_h, COLL_MATCH_VEHICLE, 0u64, 0u64, 0u64, 0u64) == .Some((false, false))
+        assert sim_eval_collision_policy_ex(s, 0i32, 0i32, 64i32, 0i32, oak_leaves_h, COLL_MATCH_PASSIVE, 0u64, 0u64, 0u64, 0u64) == .Some((true, false))
+        assert sim_eval_collision_policy_ex(s, 0i32, 0i32, 64i32, 0i32, oak_leaves_h, COLL_MATCH_PLAYER, 0u64, 0u64, 0u64, 0u64) == .Some((true, false))
+        assert WorldWrite.set_block_type_collision_policy(oak_leaves_h, 0u32)
+        assert sim_block_type_collision_policy(s, oak_leaves_h) is .None
+    }
     std.sync.Shared.release_mutex<SimState>(move s)
 }

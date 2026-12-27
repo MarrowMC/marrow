@@ -295,7 +295,8 @@ public final class Mc264PillarOPr1Test {
     private static void testIssue910TagMatchersAndBlockTypePolicy() {
         checkEq(9, HostCallCodec.COLL_MATCH_ENTITY_TAG, "COLL_MATCH_ENTITY_TAG");
         checkEq(10, HostCallCodec.COLL_MATCH_ITEM_TAG, "COLL_MATCH_ITEM_TAG");
-        checkEq(10, HostCallCodec.COLL_MATCH_MAX, "COLL_MATCH_MAX");
+        checkEq(11, HostCallCodec.COLL_MATCH_VEHICLE, "COLL_MATCH_VEHICLE");
+        checkEq(11, HostCallCodec.COLL_MATCH_MAX, "COLL_MATCH_MAX");
         checkEq(4096, HostCallCodec.COLL_POLICY_MAX_BLOCK_TYPES_PER_SLOT, "COLL_POLICY_MAX_BLOCK_TYPES_PER_SLOT");
         checkEq(171, HostCallCodec.HC_SET_BLOCK_TYPE_COLLISION_POLICY, "HC_SET_BLOCK_TYPE_COLLISION_POLICY");
         checkEq(9, HostCallCodec.MBS1_BLOCK_TYPE_POLICY_SET, "MBS1_BLOCK_TYPE_POLICY_SET");
@@ -306,8 +307,8 @@ public final class Mc264PillarOPr1Test {
         long leavesA = Xxh64.hash("example:oak_leaves");
         long leavesB = Xxh64.hash("example:birch_leaves");
 
-        // decodeRules accepts COLL_MATCH_ENTITY_TAG (9) and COLL_MATCH_ITEM_TAG (10) with keyHi == 0,
-        // rejects keyHi != 0 and matchKind == 11.
+        // decodeRules accepts COLL_MATCH_ENTITY_TAG (9), COLL_MATCH_ITEM_TAG (10) with keyHi == 0,
+        // and COLL_MATCH_VEHICLE (11) with keyHi == 0 && keyLo == 0; rejects matchKind == 12.
         byte[] raw = new byte[HostCallCodec.COLL_RULE_BYTES * 2];
         raw[0] = (byte) HostCallCodec.COLL_MATCH_ENTITY_TAG;
         raw[1] = 0;
@@ -328,8 +329,35 @@ public final class Mc264PillarOPr1Test {
         HostCallCodec.putLe64(raw, 32, 1L);
         check(Mc264CollisionPolicy.decodeRules(raw, 0, 2) == null, "reject item tag keyHi != 0");
         HostCallCodec.putLe64(raw, 32, 0L);
-        raw[0] = 11;
-        check(Mc264CollisionPolicy.decodeRules(raw, 0, 2) == null, "reject matchKind 11");
+        raw[0] = 12;
+        check(Mc264CollisionPolicy.decodeRules(raw, 0, 2) == null, "reject matchKind 12");
+        byte[] vehRaw = new byte[HostCallCodec.COLL_RULE_BYTES];
+        vehRaw[0] = (byte) HostCallCodec.COLL_MATCH_VEHICLE;
+        Mc264CollisionPolicy.Rule[] vehDec = Mc264CollisionPolicy.decodeRules(vehRaw, 0, 1);
+        check(vehDec != null && vehDec.length == 1 && vehDec[0].matchKind() == HostCallCodec.COLL_MATCH_VEHICLE
+            && !vehDec[0].solid(), "decode COLL_MATCH_VEHICLE");
+        HostCallCodec.putLe64(vehRaw, 8, 1L);
+        check(Mc264CollisionPolicy.decodeRules(vehRaw, 0, 1) == null, "reject COLL_MATCH_VEHICLE keyHi != 0");
+        HostCallCodec.putLe64(vehRaw, 8, 0L);
+        HostCallCodec.putLe64(vehRaw, 16, 1L);
+        check(Mc264CollisionPolicy.decodeRules(vehRaw, 0, 1) == null, "reject COLL_MATCH_VEHICLE keyLo != 0");
+        check(!Mc264CollisionPolicy.setPolicyServer(1, 55, 0, new Mc264CollisionPolicy.Rule[] {
+            new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_VEHICLE, false, 0L, 1L)
+        }), "setPolicyServer rejects COLL_MATCH_VEHICLE keyLo != 0");
+        check(Mc264CollisionPolicy.isVanillaAirHash(Xxh64.hash("minecraft:air")), "isVanillaAirHash air");
+        check(Mc264CollisionPolicy.isVanillaAirHash(Xxh64.hash("minecraft:cave_air")), "isVanillaAirHash cave_air");
+        check(Mc264CollisionPolicy.isVanillaAirHash(Xxh64.hash("minecraft:void_air")), "isVanillaAirHash void_air");
+        check(!Mc264CollisionPolicy.isVanillaAirHash(Xxh64.hash("minecraft:oak_leaves")), "isVanillaAirHash oak_leaves false");
+        check(!Mc264CollisionPolicy.onClientPayload(null,
+            Mc264CollisionPolicy.encodeBlockTypePolicySet(1, Xxh64.hash("minecraft:air"), 1)),
+            "remote MBS1 rejects minecraft:air");
+        check(!Mc264CollisionPolicy.onClientPayload(null,
+            Mc264CollisionPolicy.encodeBlockTypePolicySet(1, Xxh64.hash("minecraft:cave_air"), 1)),
+            "remote MBS1 rejects minecraft:cave_air");
+        check(!Mc264CollisionPolicy.onClientPayload(null,
+            Mc264CollisionPolicy.encodeBlockTypePolicySet(1, Xxh64.hash("minecraft:void_air"), 1)),
+            "remote MBS1 rejects minecraft:void_air");
+        check(!Mc264CollisionPolicy.hasVanillaTypePolicies(), "no vanilla type policies initially");
 
         Mc264CollisionPolicy.reset();
         try {
@@ -615,11 +643,19 @@ public final class Mc264PillarOPr1Test {
             }
         }
 
+        private static final class StubCollisionContext extends net.minecraft.world.phys.shapes.EntityCollisionContext {
+            StubCollisionContext(net.minecraft.world.entity.Entity entity) {
+                super(false, false, 64.0, net.minecraft.world.item.ItemStack.EMPTY, false, entity);
+            }
+        }
+
         private static final class StubLiving extends net.minecraft.world.entity.decoration.ArmorStand {
             Level lvl;
             BlockPos atPos;
             BlockPos belowPos;
             boolean grounded;
+            boolean hasPassenger;
+            net.minecraft.world.entity.LivingEntity controller;
 
             StubLiving() {
                 super(null, null);
@@ -648,6 +684,16 @@ public final class Mc264PillarOPr1Test {
             @Override
             public boolean isInLiquid() {
                 return false;
+            }
+
+            @Override
+            public boolean isVehicle() {
+                return hasPassenger || controller != null;
+            }
+
+            @Override
+            public net.minecraft.world.entity.LivingEntity getControllingPassenger() {
+                return controller;
             }
         }
 
@@ -1367,6 +1413,296 @@ public final class Mc264PillarOPr1Test {
             Mc264BlockOps.setClientLookup(null);
         }
 
+        private static void testIssue1372VanillaCollisionPolicy(
+            Object unsafe, Mc264Adapter adapter, MarrowBlock facade, Block gratePane
+        ) throws Exception {
+            Mc264CollisionPolicy.reset();
+            var alloc = Class.forName("sun.misc.Unsafe").getMethod("allocateInstance", Class.class);
+
+            long oakLeavesH = Xxh64.hash("minecraft:oak_leaves");
+            long stoneH = Xxh64.hash("minecraft:stone");
+            long wartH = Xxh64.hash("minecraft:nether_wart_block");
+            long slabH = Xxh64.hash("minecraft:oak_slab");
+            long airH = Xxh64.hash("minecraft:air");
+            long caveAirH = Xxh64.hash("minecraft:cave_air");
+            long voidAirH = Xxh64.hash("minecraft:void_air");
+            long unknownH = Xxh64.hash("minecraft:definitely_not_a_block");
+            long facadeH = facade.blockHash();
+            long paneH = Xxh64.hash("example:grate_pane");
+
+            // 1. Target resolution: accepts MarrowBlockRef and non-air vanilla; rejects air variants, unknown, 0.
+            check(Mc264CollisionPolicy.resolvePolicyTargetBlock(adapter, oakLeavesH) == Blocks.OAK_LEAVES,
+                "i1372 resolves oak_leaves");
+            check(Mc264CollisionPolicy.resolvePolicyTargetBlock(adapter, stoneH) == Blocks.STONE,
+                "i1372 resolves stone");
+            check(Mc264CollisionPolicy.resolvePolicyTargetBlock(adapter, facadeH) == facade,
+                "i1372 resolves MarrowBlock");
+            check(Mc264CollisionPolicy.resolvePolicyTargetBlock(adapter, paneH) == gratePane,
+                "i1372 resolves MarrowPaneBlock");
+            check(Mc264CollisionPolicy.isSupportedBlockTypeHash(adapter, oakLeavesH), "i1372 oak_leaves supported");
+            check(!Mc264CollisionPolicy.isMarrowBlockHash(adapter, oakLeavesH), "i1372 oak_leaves not MarrowBlockRef");
+            check(!Mc264CollisionPolicy.isSupportedBlockTypeHash(adapter, airH), "i1372 rejects air");
+            check(!Mc264CollisionPolicy.isSupportedBlockTypeHash(adapter, caveAirH), "i1372 rejects cave_air");
+            check(!Mc264CollisionPolicy.isSupportedBlockTypeHash(adapter, voidAirH), "i1372 rejects void_air");
+            check(!Mc264CollisionPolicy.isSupportedBlockTypeHash(adapter, unknownH), "i1372 rejects unknown");
+            check(!Mc264CollisionPolicy.isSupportedBlockTypeHash(adapter, 0L), "i1372 rejects 0");
+
+            StubLevel srvLvl = makeLevel(unsafe, Level.OVERWORLD, false);
+            StubLevel cliLvl = makeLevel(unsafe, Level.OVERWORLD, true);
+            BlockPos pos = new BlockPos(0, 65, 0);
+            BlockState leaves = Blocks.OAK_LEAVES.defaultBlockState();
+            BlockState stone = Blocks.STONE.defaultBlockState();
+            BlockState wart = Blocks.NETHER_WART_BLOCK.defaultBlockState();
+            BlockState dirt = Blocks.DIRT.defaultBlockState();
+            BlockState slab = Blocks.OAK_SLAB.defaultBlockState();
+            BlockState facadeState = facade.defaultBlockState();
+
+            StubLiving rider = (StubLiving) alloc.invoke(unsafe, StubLiving.class);
+            rider.lvl = srvLvl;
+            StubLiving mount = (StubLiving) alloc.invoke(unsafe, StubLiving.class);
+            mount.lvl = srvLvl;
+            mount.controller = rider;
+            StubLiving passiveCarrier = (StubLiving) alloc.invoke(unsafe, StubLiving.class);
+            passiveCarrier.lvl = srvLvl;
+            passiveCarrier.hasPassenger = true;
+            passiveCarrier.controller = null;
+            net.minecraft.world.entity.item.ItemEntity itemEnt =
+                (net.minecraft.world.entity.item.ItemEntity) alloc.invoke(unsafe, net.minecraft.world.entity.item.ItemEntity.class);
+
+            CollisionContext riderCtx = new StubCollisionContext(rider);
+            CollisionContext mountCtx = new StubCollisionContext(mount);
+            CollisionContext carrierCtx = new StubCollisionContext(passiveCarrier);
+            CollisionContext itemCtx = new StubCollisionContext(itemEnt);
+            CollisionContext emptyCtx = CollisionContext.empty();
+            CollisionContext posCtx = CollisionContext.positionContext(65.0);
+
+            // 2. Policies: pass-all (flags=0), living-only (Passable Foliage), vehicle-only (Leaf Me Alone), inset.
+            check(Mc264CollisionPolicy.setPolicyServer(1, 1, 0, new Mc264CollisionPolicy.Rule[] {
+                new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_ALL, false, 0L, 0L),
+            }), "i1372 pass-all policy");
+            check(Mc264CollisionPolicy.setPolicyServer(1, 2, HostCallCodec.COLL_POLICY_DEFAULT_SOLID,
+                new Mc264CollisionPolicy.Rule[] {
+                    new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_NON_LIVING, true, 0L, 0L),
+                    new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_ALL, false, 0L, 0L),
+                }), "i1372 living-only policy");
+            check(Mc264CollisionPolicy.setPolicyServer(1, 3, HostCallCodec.COLL_POLICY_DEFAULT_SOLID,
+                new Mc264CollisionPolicy.Rule[] {
+                    new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_VEHICLE, false, 0L, 0L),
+                }), "i1372 vehicle-only policy");
+            check(Mc264CollisionPolicy.setPolicyServer(1, 4,
+                HostCallCodec.COLL_POLICY_DEFAULT_SOLID | HostCallCodec.COLL_POLICY_INSET_CONTACT,
+                new Mc264CollisionPolicy.Rule[] {
+                    new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_VEHICLE, false, 0L, 0L),
+                }), "i1372 vehicle-pass solid-inset policy");
+
+            // Binding only a MarrowBlock keeps hasVanillaTypePolicies == false.
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, facadeH, 1), "i1372 bind facade");
+            check(Mc264CollisionPolicy.hasAnyBlockPolicies(), "i1372 anyBlockPolicies true for facade");
+            check(!Mc264CollisionPolicy.hasVanillaTypePolicies(), "i1372 hasVanillaTypePolicies stays false for MarrowBlock");
+            checkEq(0, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 vanilla count 0");
+
+            // Reject air variants and unknown hashes via applyBlockTypePolicyServer.
+            check(!Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, airH, 1), "i1372 apply rejects air");
+            check(!Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, caveAirH, 1), "i1372 apply rejects cave_air");
+            check(!Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, voidAirH, 1), "i1372 apply rejects void_air");
+            check(!Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, unknownH, 1), "i1372 apply rejects unknown");
+            check(!Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, unknownH, 0), "i1372 apply rejects unbound unknown clear");
+            check(!Mc264CollisionPolicy.setBlockTypePolicyServer(1, oakLeavesH, 1, Blocks.AIR), "i1372 rejects AIR Block");
+
+            // 3. Smallest example from #1372: pass-all (flags=0) on minecraft:oak_leaves.
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, oakLeavesH, 1), "i1372 bind oak_leaves pass-all");
+            check(Mc264CollisionPolicy.hasVanillaTypePolicies(), "i1372 hasVanillaTypePolicies true");
+            checkEq(1, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 vanilla count 1");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, riderCtx) == Shapes.empty(),
+                "i1372 oak_leaves pass-all living");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, emptyCtx) == Shapes.empty(),
+                "i1372 oak_leaves flags=0 empty ctx uses defaultSolid=false");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, posCtx) == Shapes.empty(),
+                "i1372 oak_leaves flags=0 non-EntityCollisionContext uses defaultSolid=false");
+            // EmptyBlockGetter (e.g. BlockStateBase.initCache) is never overridden.
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(
+                leaves, net.minecraft.world.level.EmptyBlockGetter.INSTANCE, pos, emptyCtx) == null,
+                "i1372 EmptyBlockGetter stays null");
+            // Unbound vanilla block and MarrowBlockRef return null from vanilla override hook.
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(dirt, srvLvl, pos, riderCtx) == null,
+                "i1372 unbound dirt stays null");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(facadeState, srvLvl, pos, riderCtx) == null,
+                "i1372 MarrowBlock skipped by vanilla hook");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(gratePane.defaultBlockState(), srvLvl, pos, riderCtx) == null,
+                "i1372 MarrowBlockRef skipped by vanilla hook");
+            // Integrated-server client level (no remote entries) shares server vanilla table.
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, cliLvl, pos, riderCtx) == Shapes.empty(),
+                "i1372 integrated client sees server vanilla policy");
+            // LevelChunk BlockGetter resolves owning Level.
+            StubLevelChunk srvChunk = (StubLevelChunk) alloc.invoke(unsafe, StubLevelChunk.class);
+            srvChunk.owner = srvLvl;
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvChunk, pos, riderCtx) == Shapes.empty(),
+                "i1372 LevelChunk getter resolves Level");
+
+            // 4. Passable Foliage: living passes, ItemEntity and empty/position contexts stay solid (null).
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, oakLeavesH, 2), "i1372 replace with living-only");
+            checkEq(1, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 replace keeps count 1");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, riderCtx) == Shapes.empty(),
+                "i1372 living passes leaves");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, itemCtx) == null,
+                "i1372 ItemEntity blocked by leaves");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, emptyCtx) == null,
+                "i1372 DEFAULT_SOLID empty ctx stays solid");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, posCtx) == null,
+                "i1372 DEFAULT_SOLID position ctx stays solid");
+
+            // 5. Leaf Me Alone: COLL_MATCH_VEHICLE matches ONLY entities with getControllingPassenger() != null.
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, oakLeavesH, 3), "i1372 replace with vehicle-only");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, mountCtx) == Shapes.empty(),
+                "i1372 mount with controlling passenger passes");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, carrierCtx) == null,
+                "i1372 vehicle with non-controlling passenger stays solid");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, riderCtx) == null,
+                "i1372 unmounted rider stays solid");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, itemCtx) == null,
+                "i1372 item stays solid");
+            // SOLID_INSET and non-full slab (SOLID keeps vanilla shape).
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, slabH, 3), "i1372 bind slab");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(slab, srvLvl, pos, riderCtx) == null,
+                "i1372 slab SOLID preserves vanilla shape");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(slab, srvLvl, pos, mountCtx) == Shapes.empty(),
+                "i1372 slab PASS returns empty");
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, oakLeavesH, 4), "i1372 bind inset");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, riderCtx)
+                == Mc264CollisionPolicy.insetShape(), "i1372 SOLID_INSET returns insetShape");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, mountCtx) == Shapes.empty(),
+                "i1372 SOLID_INSET policy still lets vehicle pass");
+
+            // Cross-slot ownership guard.
+            check(!Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 2, oakLeavesH, 0),
+                "i1372 slot 2 cannot clear slot 1 vanilla binding");
+
+            // 6. Suffocation and view-blocking suppression only for entities allowed to pass.
+            //    In 26.4.1, default isSuffocating checks BlockTags.CAUSES_SUFFOCATION (datapack-bound).
+            Field fr = MappedRegistry.class.getDeclaredField("frozen");
+            fr.setAccessible(true);
+            fr.setBoolean(BuiltInRegistries.BLOCK, true);
+            BuiltInRegistries.BLOCK.prepareTagReload(
+                new net.minecraft.tags.TagLoader.LoadResult<>(
+                    net.minecraft.core.registries.Registries.BLOCK,
+                    Map.of(net.minecraft.tags.BlockTags.CAUSES_SUFFOCATION, List.of(
+                        BuiltInRegistries.BLOCK.get(net.minecraft.resources.Identifier.parse("minecraft:stone")).orElseThrow(),
+                        BuiltInRegistries.BLOCK.get(net.minecraft.resources.Identifier.parse("minecraft:nether_wart_block")).orElseThrow(),
+                        BuiltInRegistries.BLOCK.get(net.minecraft.resources.Identifier.parse("minecraft:dirt")).orElseThrow(),
+                        BuiltInRegistries.BLOCK.get(net.minecraft.resources.Identifier.parse("xnet_test:facade")).orElseThrow()
+                    )))).apply();
+            AABB headBox = new AABB(pos);
+            check(stone.isSuffocating(srvLvl, pos), "i1372 stone isSuffocating baseline");
+            check(facadeState.isSuffocating(srvLvl, pos), "i1372 facade isSuffocating baseline");
+            check(wart.isSuffocating(srvLvl, pos), "i1372 nether_wart_block isSuffocating baseline");
+            check(!leaves.isSuffocating(srvLvl, pos), "i1372 oak_leaves not suffocating baseline");
+            check(stone.isViewBlocking(srvLvl, pos, headBox), "i1372 stone isViewBlocking baseline");
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, stoneH, 3), "i1372 bind stone vehicle-only");
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, wartH, 2), "i1372 bind wart living-only");
+            check(!Mc264CollisionPolicy.isSuffocatingForEntity(stone, srvLvl, pos, mount),
+                "i1372 controlled mount does not suffocate in passable stone");
+            check(Mc264CollisionPolicy.isSuffocatingForEntity(stone, srvLvl, pos, rider),
+                "i1372 unmounted rider still suffocates in stone");
+            check(Mc264CollisionPolicy.isSuffocatingForEntity(stone, srvLvl, pos, passiveCarrier),
+                "i1372 uncontrolled carrier still suffocates in stone");
+            check(Mc264CollisionPolicy.isSuffocatingForEntity(stone, srvLvl, pos, null),
+                "i1372 null entity still suffocates in stone");
+            check(Mc264CollisionPolicy.isSuffocatingForEntity(dirt, srvLvl, pos, mount),
+                "i1372 unbound dirt still suffocates mount");
+            check(!Mc264CollisionPolicy.isSuffocatingForEntity(wart, srvLvl, pos, rider),
+                "i1372 living does not suffocate in passable nether_wart_block");
+            check(!Mc264CollisionPolicy.isSuffocatingForEntity(facadeState, srvLvl, pos, rider),
+                "i1372 passable MarrowBlock does not suffocate");
+            check(!Mc264CollisionPolicy.isViewBlockingForEntity(stone, srvLvl, pos, headBox, mount),
+                "i1372 view overlay hidden for passable entity");
+            check(Mc264CollisionPolicy.isViewBlockingForEntity(stone, srvLvl, pos, headBox, rider),
+                "i1372 view overlay kept for blocked entity");
+            check(Mc264CollisionPolicy.isViewBlockingForEntity(stone, srvLvl, pos, headBox, null),
+                "i1372 view overlay kept for null entity");
+
+            // In-place policy update takes effect immediately without rebinding.
+            check(Mc264CollisionPolicy.setPolicyServer(1, 3, HostCallCodec.COLL_POLICY_DEFAULT_SOLID,
+                new Mc264CollisionPolicy.Rule[] {
+                    new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_ALL, false, 0L, 0L),
+                }), "i1372 update policy 3 in place");
+            check(!Mc264CollisionPolicy.isSuffocatingForEntity(stone, srvLvl, pos, rider),
+                "i1372 in-place update makes stone passable for rider");
+
+            // 7. Cleanup paths: explicit clear, policy delete, clearSlot.
+            checkEq(4, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 4 vanilla bindings");
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, wartH, 0), "i1372 clear wart");
+            checkEq(3, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 3 after clear");
+            check(Mc264CollisionPolicy.setPolicyServer(1, 3, 0, new Mc264CollisionPolicy.Rule[0]), "i1372 delete policy 3");
+            checkEq(1, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 1 after deleting policy 3 (stone+slab)");
+            check(Mc264CollisionPolicy.isSuffocatingForEntity(stone, srvLvl, pos, mount),
+                "i1372 stone suffocates again after policy delete");
+            Mc264CollisionPolicy.clearSlot(adapter, 1);
+            checkEq(0, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 0 after clearSlot");
+            check(!Mc264CollisionPolicy.hasVanillaTypePolicies(), "i1372 hasVanillaTypePolicies false after clearSlot");
+
+            // 8. Remote-client MBS1 sync and strict server/remote isolation.
+            check(Mc264CollisionPolicy.setPolicyServer(1, 9, 0, new Mc264CollisionPolicy.Rule[] {
+                new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_ALL, false, 0L, 0L),
+            }), "i1372 server policy 9");
+            check(Mc264CollisionPolicy.applyBlockTypePolicyServer(adapter, 1, stoneH, 9), "i1372 server binds stone");
+
+            Mc264CollisionPolicy.Rule[] vehRules = {
+                new Mc264CollisionPolicy.Rule(HostCallCodec.COLL_MATCH_VEHICLE, false, 0L, 0L),
+            };
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodePolicySet(2, 5, HostCallCodec.COLL_POLICY_DEFAULT_SOLID, vehRules)),
+                "i1372 remote policy 5 with COLL_MATCH_VEHICLE");
+            // Remote rejects air and unknown hashes when adapter is present.
+            check(!Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodeBlockTypePolicySet(2, airH, 5)), "i1372 remote rejects air");
+            check(!Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodeBlockTypePolicySet(2, unknownH, 5)), "i1372 remote rejects unknown");
+            // Remote with only a remote policy does NOT leak server's stone binding.
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(stone, cliLvl, pos, riderCtx) == null,
+                "i1372 remote client does not leak server stone policy");
+            // Remote binds oak_leaves -> vehicle-only; server does NOT see remote's oak_leaves.
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodeBlockTypePolicySet(2, oakLeavesH, 5)), "i1372 remote binds oak_leaves");
+            checkEq(1, Mc264CollisionPolicy.remoteVanillaTypePolicyCount(), "i1372 remote vanilla count 1");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, cliLvl, pos, mountCtx) == Shapes.empty(),
+                "i1372 remote mount passes oak_leaves");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, cliLvl, pos, riderCtx) == null,
+                "i1372 remote rider blocked by oak_leaves");
+            check(Mc264CollisionPolicy.overrideVanillaCollisionShape(leaves, srvLvl, pos, mountCtx) == null,
+                "i1372 server does not see remote oak_leaves policy");
+            // Remote explicit clear, policy delete, clearSlot, and disconnect reset.
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodeBlockTypePolicySet(2, oakLeavesH, 0)), "i1372 remote clears oak_leaves");
+            checkEq(0, Mc264CollisionPolicy.remoteVanillaTypePolicyCount(), "i1372 remote vanilla 0 after clear");
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodeBlockTypePolicySet(2, oakLeavesH, 5)), "i1372 remote rebinds oak_leaves");
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodePolicySet(2, 5, 0, new Mc264CollisionPolicy.Rule[0])),
+                "i1372 remote deletes policy 5");
+            checkEq(0, Mc264CollisionPolicy.remoteVanillaTypePolicyCount(), "i1372 remote vanilla 0 after policy delete");
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodePolicySet(2, 5, HostCallCodec.COLL_POLICY_DEFAULT_SOLID, vehRules)),
+                "i1372 remote re-adds policy 5");
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodeBlockTypePolicySet(2, oakLeavesH, 5)), "i1372 remote rebinds for clearSlot");
+            check(Mc264CollisionPolicy.onClientPayload(adapter, Mc264CollisionPolicy.encodeClearSlot(2)),
+                "i1372 remote MBS1_CLEAR_SLOT");
+            checkEq(0, Mc264CollisionPolicy.remoteVanillaTypePolicyCount(), "i1372 remote vanilla 0 after clearSlot");
+            // Server still has stone, so hasVanillaTypePolicies remains true until server reset.
+            check(Mc264CollisionPolicy.hasVanillaTypePolicies(), "i1372 server stone keeps flag true");
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodePolicySet(2, 5, HostCallCodec.COLL_POLICY_DEFAULT_SOLID, vehRules)),
+                "i1372 remote re-adds for disconnect");
+            check(Mc264CollisionPolicy.onClientPayload(adapter,
+                Mc264CollisionPolicy.encodeBlockTypePolicySet(2, oakLeavesH, 5)), "i1372 remote rebinds for disconnect");
+            Mc264CollisionPolicy.resetRemoteClient();
+            checkEq(0, Mc264CollisionPolicy.remoteVanillaTypePolicyCount(), "i1372 remote vanilla 0 after disconnect");
+            checkEq(1, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 server stone untouched by disconnect");
+            Mc264CollisionPolicy.reset();
+            checkEq(0, Mc264CollisionPolicy.serverVanillaTypePolicyCount(), "i1372 server vanilla 0 after reset");
+            check(!Mc264CollisionPolicy.hasVanillaTypePolicies(), "i1372 hasVanillaTypePolicies false after reset");
+        }
+
         private static boolean setImitate(
             Mc264Adapter ad, int dim, BlockPos pos, int stateId, int flags, int ownerSlot
         ) {
@@ -1753,6 +2089,9 @@ public final class Mc264PillarOPr1Test {
 
                 // --- Issue #1325: IMITATE_LIGHT and IMITATE_FRICTION ---
                 testIssue1325ImitateLightAndFriction(unsafe, adapter, facade, cl, resolver);
+
+                // --- Issue #1372: vanilla block-type collision policies, no suffocation, COLL_MATCH_VEHICLE ---
+                testIssue1372VanillaCollisionPolicy(unsafe, adapter, facade, gratePane);
             } finally {
                 Mc264BlockOps.setClientLookup(null);
                 Mc264BlockExtras.reset();

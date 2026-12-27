@@ -3713,6 +3713,14 @@ public final class Mc264HooksTest {
                 c.aload(0).getfield(cdEntity, "sneaking", ConstantDescs.CD_boolean).ireturn());
             cb.withMethodBody("isInRain", MethodTypeDesc.ofDescriptor("()Z"), pub, c -> c.iconst_0().ireturn());
             cb.withMethodBody("isInWall", MethodTypeDesc.ofDescriptor("()Z"), pub, c -> c.iconst_0().ireturn());
+            ClassDesc cdBlockState = ClassDesc.ofInternalName("net/minecraft/world/level/block/state/BlockState");
+            cb.withMethodBody("lambda$isInWall$0",
+                MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/phys/AABB;Lnet/minecraft/core/BlockPos;)Z"),
+                ClassFile.ACC_PRIVATE, c ->
+                    c.aconst_null().aconst_null().aconst_null()
+                        .invokevirtual(cdBlockState, "isSuffocating",
+                            MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Z"))
+                        .ireturn());
             cb.withMethodBody("getGravity", MethodTypeDesc.ofDescriptor("()D"), pub | ClassFile.ACC_FINAL,
                 c -> c.dconst_0().dreturn());
             ClassDesc cdBlock = ClassDesc.ofInternalName("net/minecraft/world/level/block/Block");
@@ -11202,6 +11210,13 @@ public final class Mc264HooksTest {
                                 && !taInv.contains("net/minecraft/world/level/block/Block.getFriction"),
                             "patched 26.4.1 LivingEntity.travelInAir redirects Block.getFriction: " + taInv);
                     }
+                    if (Mc264Hooks.CLS_LEVEL_EXTRACTOR.equals(internal)) {
+                        Set<String> vbInv = methodInvokes(patched, "lambda$getViewBlockingState$1",
+                            "(Lnet/minecraft/client/player/LocalPlayer;Lnet/minecraft/world/phys/AABB;Lorg/apache/commons/lang3/mutable/MutableObject;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/util/Continuation;");
+                        check(vbInv.contains(Mc264Hooks.COLLISION_POLICY + ".isViewBlockingForEntity")
+                                && !vbInv.contains("net/minecraft/world/level/block/state/BlockState.isViewBlocking"),
+                            "patched 26.4.1 LevelExtractor.lambda$getViewBlockingState$1 redirects isViewBlocking: " + vbInv);
+                    }
                     if (Mc264Hooks.CLS_ENTITY.equals(internal)) {
                         Set<String> inv = methodInvokes(patched, "startRiding", "(Lnet/minecraft/world/entity/Entity;ZZ)Z");
                         check(inv.contains(Mc264Hooks.ADAPTER + ".canEntityAcceptServerRider")
@@ -11222,6 +11237,11 @@ public final class Mc264HooksTest {
                         check(jmpInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockJumpFactor")
                                 && !jmpInv.contains("net/minecraft/world/level/block/Block.getJumpFactor"),
                             "patched 26.4.1 Entity.getBlockJumpFactor redirects both Block.getJumpFactor calls: " + jmpInv);
+                        Set<String> wallInv = methodInvokes(patched, "lambda$isInWall$0",
+                            "(Lnet/minecraft/world/phys/AABB;Lnet/minecraft/core/BlockPos;)Z");
+                        check(wallInv.contains(Mc264Hooks.COLLISION_POLICY + ".isSuffocatingForEntity")
+                                && !wallInv.contains("net/minecraft/world/level/block/state/BlockState.isSuffocating"),
+                            "patched 26.4.1 Entity.lambda$isInWall$0 redirects isSuffocating: " + wallInv);
                     } else if (Mc264Hooks.CLS_BLOCK_LIGHT_ENGINE.equals(internal)) {
                         Set<String> emInv = methodInvokes(patched, "getEmission",
                             "(JLnet/minecraft/world/level/block/state/BlockState;)I");
@@ -11519,12 +11539,19 @@ public final class Mc264HooksTest {
                                 "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Lnet/minecraft/world/item/ItemStack;")
                                 .contains(Mc264Hooks.CRAFT_BLOCK_OPS + ".overrideBaseCloneItemStack"),
                             "patched 26.4.1 BlockStateBase.getCloneItemStack calls overrideBaseCloneItemStack");
+                        String csDesc = "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;";
+                        check(methodInvokes(patched, "getCollisionShape", csDesc)
+                                .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaCollisionShape"),
+                            "patched 26.4.1 BlockStateBase.getCollisionShape calls overrideVanillaCollisionShape");
                         check(Mc264Hooks.patchBlockStateLightAccess(patched, resolver) == null,
                             "BlockStateBase light-access patch is idempotent");
                         byte[] srvPatched = Mc264Hooks.patchClass(internal, raw, true, resolver);
                         check(srvPatched != null && ClassFile.of().parse(srvPatched).interfaces().stream()
                                 .anyMatch(ie -> Mc264Hooks.IFACE_BLOCK_STATE_LIGHT_ACCESS.equals(ie.asInternalName())),
                             "dedicated-server 26.4.1 BlockStateBase implements MarrowBlockStateLightAccess");
+                        check(methodInvokes(srvPatched, "getCollisionShape", csDesc)
+                                .contains(Mc264Hooks.COLLISION_POLICY + ".overrideVanillaCollisionShape"),
+                            "dedicated-server 26.4.1 BlockStateBase.getCollisionShape calls overrideVanillaCollisionShape");
                     } else if (Mc264Hooks.CLS_PALETTED_CONTAINER.equals(internal)) {
                         check(ClassFile.of().parse(patched).interfaces().stream()
                                 .anyMatch(ie -> Mc264Hooks.IFACE_PALETTED_CONTAINER_ACCESS.equals(ie.asInternalName())),

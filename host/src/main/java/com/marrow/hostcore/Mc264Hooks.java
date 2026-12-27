@@ -1946,6 +1946,17 @@ public final class Mc264Hooks {
                 ENTITY_TRAITS, "shouldSkipInWall",
                 "(Lnet/minecraft/world/entity/Entity;)Z",
                 Arg.THIS),
+            // Skip suffocation only for blocks whose active collision policy lets this entity pass.
+            Hook.redirectInvoke(
+                "lambda$isInWall$0",
+                "(Lnet/minecraft/world/phys/AABB;Lnet/minecraft/core/BlockPos;)Z",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/block/state/BlockState",
+                    "isSuffocating",
+                    "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;)Z"),
+                COLLISION_POLICY, "isSuffocatingForEntity",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)Z",
+                Arg.THIS),
             Hook.redirectInvoke(
                 "checkFallDamage",
                 "(ZLnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V",
@@ -2969,7 +2980,14 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Z)Lnet/minecraft/world/item/ItemStack;",
                 CRAFT_BLOCK_OPS, "overrideBaseCloneItemStack",
                 "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;)Lnet/minecraft/world/item/ItemStack;",
-                Arg.THIS)
+                Arg.THIS),
+            // Per-entity selective collision policies bound to non-air vanilla block types.
+            Hook.headOverrideRef(
+                "getCollisionShape",
+                "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;",
+                COLLISION_POLICY, "overrideVanillaCollisionShape",
+                "(Lnet/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/shapes/CollisionContext;)Lnet/minecraft/world/phys/shapes/VoxelShape;",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.aload(3))
         )),
         Map.entry(CLS_VEGETATION_BLOCK, List.of(
             Hook.tailFilterReturn(
@@ -3713,6 +3731,16 @@ public final class Mc264Hooks {
             Hook.headVeto("getViewBlockingState",
                 "(Lnet/minecraft/client/player/LocalPlayer;Lnet/minecraft/client/renderer/culling/Frustum;)Lnet/minecraft/world/level/block/state/BlockState;",
                 DETACHED_CAM, "shouldHideInBlockOverlay", "()Z"),
+            Hook.redirectInvoke(
+                "lambda$getViewBlockingState$1",
+                "(Lnet/minecraft/client/player/LocalPlayer;Lnet/minecraft/world/phys/AABB;Lorg/apache/commons/lang3/mutable/MutableObject;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/util/Continuation;",
+                InvokeMatch.first(
+                    "net/minecraft/world/level/block/state/BlockState",
+                    "isViewBlocking",
+                    "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/AABB;)Z"),
+                COLLISION_POLICY, "isViewBlockingForEntity",
+                "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/phys/AABB;Lnet/minecraft/world/entity/Entity;)Z",
+                Arg.aload(0)),
             Hook.tail(
                 "extract",
                 "(Lnet/minecraft/client/DeltaTracker;Lnet/minecraft/client/Camera;F)V",

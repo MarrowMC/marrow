@@ -203,6 +203,103 @@ test "issue_910_block_type_collision_policy_dispatch_and_reload_order" {
     }
 }
 
+test "issue_1372_coll_match_vehicle_and_vanilla_block_type_dispatch" {
+    assert marrow.COLL_MATCH_VEHICLE == 11u8
+    assert marrow.COLL_MATCH_MAX == 11u8
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        let p_in: u64 = RtC.mrt_alloc_zero(64u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64 && spy_mem != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+        defer RtC.mrt_free(spy_mem)
+
+        let b0: HostBridge = HostBridge.new()
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        // 12-byte header (policy_id=3, flags=DEFAULT_SOLID, rcnt=1) + 24-byte CollisionRule.
+        let pol: [u8; 36] = [0u8; 36]
+        wire.put_u32_le(mut pol, 0u64, 3u32)
+        wire.put_u32_le(mut pol, 4u64, marrow.COLL_POLICY_DEFAULT_SOLID)
+        wire.put_u32_le(mut pol, 8u64, 1u32)
+        assert marrow.encode_collision_rule(mut pol, 12u64, marrow.collision_rule(marrow.COLL_MATCH_VEHICLE, false))
+
+        // Reject match_kind=12 and non-zero key_hi / key_lo for COLL_MATCH_VEHICLE.
+        let bad: [u8; 36] = pol
+        bad[12u64] = 12u8
+        sys.SysC.msys_mem_write(p_in, bad)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        bad[12u64] = marrow.COLL_MATCH_VEHICLE
+        wire.put_u64_le(mut bad, 20u64, 1u64)
+        sys.SysC.msys_mem_write(p_in, bad)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_u64_le(mut bad, 20u64, 0u64)
+        wire.put_u64_le(mut bad, 28u64, 1u64)
+        sys.SysC.msys_mem_write(p_in, bad)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Offline sim accepts COLL_MATCH_VEHICLE and minecraft:oak_leaves, rejects air variants.
+        let out_b: [u8; 1] = [0u8; 1]
+        sys.SysC.msys_mem_write(p_in, pol)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 1u8
+
+        let bt: [u8; 12] = [0u8; 12]
+        wire.put_u32_le(mut bt, 8u64, 3u32)
+        let airs: [u64; 3] = [
+            std.hash.xxh64("minecraft:air", 0u64),
+            std.hash.xxh64("minecraft:cave_air", 0u64),
+            std.hash.xxh64("minecraft:void_air", 0u64),
+        ]
+        let ai: u64 = 0u64
+        while ai < 3u64 {
+            wire.put_u64_le(mut bt, 0u64, airs[ai])
+            sys.SysC.msys_mem_write(p_in, bt)
+            assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_BLOCK_TYPE_COLLISION_POLICY, p_in, 12u32, p_out, 1u32) == 1i32
+            sys.SysC.msys_mem_copy(p_out, mut out_b)
+            assert out_b[0u64] == 0u8
+            ai += 1u64
+        }
+        wire.put_u64_le(mut bt, 0u64, std.hash.xxh64("minecraft:oak_leaves", 0u64))
+        sys.SysC.msys_mem_write(p_in, bt)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_BLOCK_TYPE_COLLISION_POLICY, p_in, 12u32, p_out, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut out_b)
+        assert out_b[0u64] == 1u8
+
+        // Live host-sync forwarding for COLL_MATCH_VEHICLE and minecraft:oak_leaves.
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+        let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
+        assert spy_fn != 0u64
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].host_sync_call_fn = spy_fn
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, bad)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+
+        sys.SysC.msys_mem_write(p_in, pol)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_COLLISION_POLICY, p_in, 36u32, p_out, 1u32) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, HC_SET_COLLISION_POLICY)
+
+        tlt_spy_reset(spy_mem)
+        sys.SysC.msys_mem_write(p_in, bt)
+        assert rt_dispatch_ww_block_policy_raw(bh, 2u32, marrow.OP_WW_SET_BLOCK_TYPE_COLLISION_POLICY, p_in, 12u32, p_out, 1u32) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, HC_SET_BLOCK_TYPE_COLLISION_POLICY)
+    }
+}
+
 test "issue_1006_chunk_ticket_dispatch_gates_and_reload_order" {
     assert rt_is_ww_block_policy_op(marrow.OP_WW_CHUNK_TICKET)
     assert HC_CHUNK_TICKET == 173u32

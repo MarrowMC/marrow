@@ -1118,7 +1118,8 @@ public final class HostCallCodec {
     public static final int COLL_MATCH_PROJECTILE = 8;
     public static final int COLL_MATCH_ENTITY_TAG = 9;
     public static final int COLL_MATCH_ITEM_TAG = 10;
-    public static final int COLL_MATCH_MAX = 10;
+    public static final int COLL_MATCH_VEHICLE = 11;
+    public static final int COLL_MATCH_MAX = 11;
     public static final int COLL_POLICY_DEFAULT_SOLID = 1 << 0;
     public static final int COLL_POLICY_INSET_CONTACT = 1 << 1;
     public static final int COLL_POLICY_FLAGS_MASK = COLL_POLICY_DEFAULT_SOLID | COLL_POLICY_INSET_CONTACT;

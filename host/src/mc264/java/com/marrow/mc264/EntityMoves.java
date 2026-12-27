@@ -142,7 +142,7 @@ public final class EntityMoves {
     }
 
     private static Vec3 collideEnabled(Entity entity, Vec3 move) {
-        if (!(entity.level() instanceof ServerLevel level)) {
+        if (Mc264CollisionPolicy.hasVanillaTypePolicies() || !(entity.level() instanceof ServerLevel level)) {
             return null;
         }
         MinecraftServer srv = level.getServer();
