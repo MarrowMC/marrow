@@ -39,6 +39,7 @@ final class Mc264ThrownItem {
     record Entry(int defId, long typeHash, EntityType<MarrowThrownItemEntity> type, EntityBase base) {}
 
     private static final ConcurrentHashMap<Integer, Entry> BY_DEF_ID = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, Entry> BY_TYPE_HASH = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, Entry> BY_ITEM_HASH = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, Item> ITEM_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Long, SoundEvent> SOUND_CACHE = new ConcurrentHashMap<>();
@@ -48,6 +49,7 @@ final class Mc264ThrownItem {
 
     static void reset() {
         BY_DEF_ID.clear();
+        BY_TYPE_HASH.clear();
         BY_ITEM_HASH.clear();
         ITEM_CACHE.clear();
         SOUND_CACHE.clear();
@@ -107,10 +109,16 @@ final class Mc264ThrownItem {
         EntityType<MarrowThrownItemEntity> type = Registry.register(BuiltInRegistries.ENTITY_TYPE, key, built);
         Entry entry = new Entry(defId, typeHash, type, base);
         BY_DEF_ID.put(Integer.valueOf(defId), entry);
+        BY_TYPE_HASH.put(Long.valueOf(typeHash), entry);
         if (base.autoDispense() && base.defaultItemHash != 0L) {
             BY_ITEM_HASH.putIfAbsent(Long.valueOf(base.defaultItemHash), entry);
         }
         return type;
+    }
+
+    /** Looks up a registered {@code THROWN_ITEM} entry by {@code typeHash} (when non-zero) or {@code defId}. */
+    static Entry find(long typeHash, int defId) {
+        return typeHash != 0L ? BY_TYPE_HASH.get(Long.valueOf(typeHash)) : BY_DEF_ID.get(Integer.valueOf(defId));
     }
 
     static boolean spawnAt(ServerLevel lvl, int defId, double x, double y, double z) {

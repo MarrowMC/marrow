@@ -380,6 +380,25 @@ public final class Mc264Projectiles {
             }
             return 8;
         }
+
+        Mc264ThrownItem.Entry te = Mc264ThrownItem.find(typeHash, defId);
+        if (te != null) {
+            ItemStack st = itemStack;
+            if (st == null || st.isEmpty()) {
+                Item defIt = Mc264ThrownItem.resolveItem(te.base().defaultItemHash);
+                st = new ItemStack((defIt != null && defIt != Items.AIR) ? defIt : Items.SNOWBALL);
+            }
+            MarrowThrownItemEntity ent = new MarrowThrownItemEntity(
+                te.type(), x, y, z, lvl, st, te.defId(), te.typeHash(), te.base());
+            if (owner != null) ent.setOwner(owner);
+            if ((flags & CombatEntityCodec.PROJ_SPAWN_NO_GRAVITY) != 0) ent.setNoGravity(true);
+            if (fireSecs > 0) ent.igniteForSeconds(fireSecs);
+            applyVelocity(ent, vx, vy, vz, inaccuracy, owner, addOwnerMovement);
+            if (lvl.addFreshEntity(ent)) {
+                PlayerOpsCodec.putLe64(out, 0, Mc264Adapter.liveEntityId(ent.getId()));
+            }
+            return 8;
+        }
         return 8;
     }
 

@@ -258,6 +258,20 @@ public final class Mc264PillarMPr3Test {
         check(callsKnown && callsOnGround && callsAddDelta,
             "addOwnerKnownMovement uses getKnownMovement, onGround, and addDeltaMovement");
 
+        // #1629: syncSpawnProjectileEx looks up THROWN_ITEM entries via Mc264ThrownItem.find.
+        boolean callsThrownFind = false;
+        for (java.lang.classfile.CodeElement el : findMethod(proj, "syncSpawnProjectileEx").code().orElseThrow()) {
+            if (el instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                && inv.owner().asInternalName().equals("com/marrow/mc264/Mc264ThrownItem")
+                && inv.name().equalsString("find")) {
+                callsThrownFind = true;
+            }
+        }
+        check(callsThrownFind, "i1629: syncSpawnProjectileEx calls Mc264ThrownItem.find");
+        Mc264ThrownItem.reset();
+        check(Mc264ThrownItem.find(123L, 0) == null && Mc264ThrownItem.find(0L, 1) == null,
+            "i1629: Mc264ThrownItem.find empty -> null");
+
         // Pure delta math checks (Vec3).
         check(Mc264Projectiles.ownerMovementDelta(null, false) == Vec3.ZERO, "ownerMovementDelta null -> ZERO");
         Vec3 gnd = Mc264Projectiles.ownerMovementDelta(new Vec3(0.5, -0.4, 1.25), true);
@@ -355,7 +369,8 @@ public final class Mc264PillarMPr3Test {
             @Override public net.minecraft.world.entity.Entity getEntity(int id) {
                 return entitiesById != null ? entitiesById.get(Integer.valueOf(id)) : null;
             }
-            @Override public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
+            boolean rejectAdd;
+            @Override public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) { if (rejectAdd) return false;
                 if (spawned != null) spawned.add(entity);
                 return true;
             }
@@ -702,8 +717,80 @@ public final class Mc264PillarMPr3Test {
                     check(rc == 8 && PlayerOpsCodec.le64(out, 0) == 0L && level.spawned.size() == before,
                         "i1296: unknown flags 0x" + Integer.toHexString(badFlags) + " rejected");
                 }
+                // 10. #1629: THROWN_ITEM (set_entity_thrown_item) spawns via syncSpawnProjectileEx.
+                long thrownHash = Xxh64.hash("splashmilk:milk_bottle");
+                EntityBase thrownBase = new EntityBase(
+                    EntityBase.KIND_THROWN_ITEM, 0, 0, 0.0f, 0.05f, 1.0f, Xxh64.hash("minecraft:milk_bucket"), 0L);
+                var thrownEntry = new Mc264ThrownItem.Entry(13, thrownHash, snowballType(), thrownBase);
+                java.lang.reflect.Field byDefF = Mc264ThrownItem.class.getDeclaredField("BY_DEF_ID");
+                byDefF.setAccessible(true);
+                java.lang.reflect.Field byHashF = Mc264ThrownItem.class.getDeclaredField("BY_TYPE_HASH");
+                byHashF.setAccessible(true);
+                ((java.util.Map<Integer, Mc264ThrownItem.Entry>) byDefF.get(null)).put(Integer.valueOf(13), thrownEntry);
+                ((java.util.Map<Long, Mc264ThrownItem.Entry>) byHashF.get(null)).put(Long.valueOf(thrownHash), thrownEntry);
+                check(Mc264ThrownItem.find(thrownHash, 0) == thrownEntry, "i1629: find by typeHash");
+                check(Mc264ThrownItem.find(0L, 13) == thrownEntry, "i1629: find by defId");
+
+                // 10a. By typeHash with default item fallback, owner, NO_GRAVITY, fireSecs, and ADD_OWNER_MOVEMENT.
+                owner.knownMovement = new Vec3(0.4, -0.2, 0.5);
+                setField(owner, net.minecraft.world.entity.Entity.class, "onGround", Boolean.FALSE);
+                byte[] tSpec = encodeSpawnSpec(thrownHash, ownerBits, 0.0, 0.0, 1.5,
+                    CombatEntityCodec.PROJ_SPAWN_NO_GRAVITY | CombatEntityCodec.PROJ_SPAWN_ADD_OWNER_MOVEMENT);
+                tSpec[120] = 5; tSpec[121] = 0; // fireSecs = 5
+                int beforeT = level.spawned.size();
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd, tSpec, 128, out, 8);
+                long gotId = PlayerOpsCodec.le64(out, 0);
+                check(rc == 8 && gotId != 0L && level.spawned.size() == beforeT + 1, "i1629: thrown item spawns by hash");
+                var spawnedT = (MarrowThrownItemEntity) level.spawned.get(beforeT);
+                check(gotId == Mc264Adapter.liveEntityId(spawnedT.getId()), "i1629: returns live EntityId");
+                check(spawnedT.defId() == 13 && spawnedT.typeHash() == thrownHash, "i1629: defId/typeHash");
+                check(spawnedT.getOwner() == owner, "i1629: owner set");
+                check(spawnedT.isNoGravity(), "i1629: NO_GRAVITY set");
+                check(spawnedT.getRemainingFireTicks() > 0, "i1629: fireSecs applied");
+                check(spawnedT.getItem().is(net.minecraft.world.item.Items.MILK_BUCKET), "i1629: default item fallback");
+                Vec3 tv = spawnedT.getDeltaMovement();
+                check(near(tv.x, 0.4) && near(tv.y, -0.2) && near(tv.z, 2.0), "i1629: owner movement added " + tv);
+
+                // 10b. By defId (typeHash == 0) with explicit itemHash (splash_potion) + custom_name component meta_id.
+                var customStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SPLASH_POTION);
+                customStack.set(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                    net.minecraft.network.chat.Component.literal("Splash Milk"));
+                setField(stubSrv, net.minecraft.server.MinecraftServer.class, "registries",
+                    net.minecraft.server.RegistryLayer.createRegistryAccess());
+                Mc264Adapter realAd = new Mc264Adapter(stubAd.runtime());
+                setField(realAd, Mc264Adapter.class, "server", stubSrv);
+                stubAd.runtime().setComponentSerializer(realAd.stackSerializer());
+                int metaId = realAd.internItemStackMeta(customStack);
+                check(metaId != com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID && metaId != 0,
+                    "i1629: interned meta_id");
+                byte[] dSpec = encodeSpawnSpec(0L, 0L, 1.0, 0.0, 0.0, 0);
+                PlayerOpsCodec.putLe32(dSpec, 0, 13);
+                PlayerOpsCodec.putLe64(dSpec, 72, Xxh64.hash("minecraft:splash_potion"));
+                PlayerOpsCodec.putLe32(dSpec, 96, metaId);
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, realAd, dSpec, 128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) != 0L && level.spawned.size() == beforeT + 2,
+                    "i1629: thrown item spawns by defId");
+                var spawnedD = (MarrowThrownItemEntity) level.spawned.get(beforeT + 1);
+                check(spawnedD.getItem().is(net.minecraft.world.item.Items.SPLASH_POTION), "i1629: explicit item");
+                var cname = spawnedD.getItem().get(net.minecraft.core.component.DataComponents.CUSTOM_NAME);
+                check(cname != null && "Splash Milk".equals(cname.getString()), "i1629: component meta_id preserved");
+
+                // 10c. Refusal from addFreshEntity returns 0; unknown typeHash returns 0; reset clears BY_TYPE_HASH.
+                level.rejectAdd = true;
+                try {
+                    rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd, tSpec, 128, out, 8);
+                    check(rc == 8 && PlayerOpsCodec.le64(out, 0) == 0L, "i1629: addFreshEntity false -> 0");
+                } finally {
+                    level.rejectAdd = false;
+                }
+                Mc264ThrownItem.reset();
+                check(Mc264ThrownItem.find(thrownHash, 0) == null && Mc264ThrownItem.find(0L, 13) == null,
+                    "i1629: reset clears BY_TYPE_HASH and BY_DEF_ID");
+                rc = Mc264Projectiles.syncSpawnProjectileEx(stubSrv, stubAd, tSpec, 128, out, 8);
+                check(rc == 8 && PlayerOpsCodec.le64(out, 0) == 0L, "i1629: unregistered -> 0");
             } finally {
                 Mc264Projectiles.reset();
+                Mc264ThrownItem.reset();
             }
         }
         static void run(net.minecraft.core.HolderLookup.Provider worldLookup) {
