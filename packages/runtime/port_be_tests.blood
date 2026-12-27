@@ -452,6 +452,103 @@ priv fn mrt_pbe_be_sync_mock(op: i32, in_addr: u64, in_len: i32, out_addr: u64, 
             sys.SysC.msys_mem_write(out_addr, absent)
             return 1i32
         }
+        if op == HC_PLAYER_DEBUG_PERMISSIONS.to_i32() {
+            if in_addr == 0u64 || in_len != 4i32 || out_addr == 0u64 || out_cap < 1i32 { return -2i32 }
+            let preq: [u8; 4] = [0u8; 4]
+            sys.SysC.msys_mem_copy(in_addr, mut preq)
+            let pid: u32 = wire.get_u32_le(preq, 0u64)
+            if pid == 0u32 || pid == 42u32 {
+                if out_cap < 2i32 { return -4i32 }
+                let r: [u8; 2] = [1u8, 3u8]
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 2i32
+            }
+            if pid == 20u32 {
+                if out_cap < 2i32 { return -4i32 }
+                let r: [u8; 2] = [1u8, 1u8]
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 2i32
+            }
+            let absent: [u8; 1] = [0u8]
+            sys.SysC.msys_mem_write(out_addr, absent)
+            return 1i32
+        }
+        if op == HC_BLOCK_LOOT_TABLE.to_i32() {
+            if in_addr == 0u64 || in_len != 20i32 || out_addr == 0u64 || out_cap < 1i32 { return -2i32 }
+            let breq: [u8; 20] = [0u8; 20]
+            sys.SysC.msys_mem_copy(in_addr, mut breq)
+            let pid: u32 = wire.get_u32_le(breq, 0u64)
+            let x: i32 = wire.get_i32_le(breq, 8u64)
+            if pid == 42u32 && x == 1i32 {
+                let r: [u8; 525] = [0u8; 525]
+                let n: u64 = marrow.encode_block_loot_table_resp(
+                    marrow.BlockLootTableInfo { id: "minecraft:chests/end_city_treasure", seed: -12345i64 },
+                    mut r,
+                )
+                if out_cap.to_u64() < n { return -4i32 }
+                sys.SysC.msys_mem_write(out_addr, r[0u64..n])
+                return n.to_i32()
+            }
+            if x == 6i32 { return 999i32 }
+            let absent: [u8; 1] = [0u8]
+            sys.SysC.msys_mem_write(out_addr, absent)
+            return 1i32
+        }
+        if op == HC_ENTITY_LOOT_TABLE.to_i32() {
+            if in_addr == 0u64 || in_len != 12i32 || out_addr == 0u64 || out_cap < 1i32 { return -2i32 }
+            let ereq: [u8; 12] = [0u8; 12]
+            sys.SysC.msys_mem_copy(in_addr, mut ereq)
+            let pid: u32 = wire.get_u32_le(ereq, 0u64)
+            let lo: u32 = wire.get_u32_le(ereq, 4u64)
+            if pid == 42u32 && lo == 7u32 {
+                let r: [u8; 517] = [0u8; 517]
+                let n: u64 = marrow.encode_entity_loot_table_resp("minecraft:entities/zombie", mut r)
+                if out_cap.to_u64() < n { return -4i32 }
+                sys.SysC.msys_mem_write(out_addr, r[0u64..n])
+                return n.to_i32()
+            }
+            let absent: [u8; 1] = [0u8]
+            sys.SysC.msys_mem_write(out_addr, absent)
+            return 1i32
+        }
+        if op == HC_COMMAND_BLOCK_PREVIEW.to_i32() {
+            if in_addr == 0u64 || in_len != 20i32 || out_addr == 0u64 || out_cap < 1i32 { return -2i32 }
+            let creq: [u8; 20] = [0u8; 20]
+            sys.SysC.msys_mem_copy(in_addr, mut creq)
+            let pid: u32 = wire.get_u32_le(creq, 0u64)
+            let x: i32 = wire.get_i32_le(creq, 8u64)
+            if pid == 42u32 && x == 1i32 {
+                let r: [u8; 125] = [0u8; 125]
+                let n: u64 = marrow.encode_command_block_preview_resp("say hi", mut r)
+                if out_cap.to_u64() < n { return -4i32 }
+                sys.SysC.msys_mem_write(out_addr, r[0u64..n])
+                return n.to_i32()
+            }
+            if pid == 42u32 && x == 2i32 {
+                let r: [u8; 5] = [1u8, 0u8, 0u8, 0u8, 0u8]
+                if out_cap < 5i32 { return -4i32 }
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 5i32
+            }
+            let absent: [u8; 1] = [0u8]
+            sys.SysC.msys_mem_write(out_addr, absent)
+            return 1i32
+        }
+        if op == HC_ENTITY_HAS_PENDING_LOOT.to_i32() {
+            if in_addr == 0u64 || in_len != 8i32 || out_addr == 0u64 || out_cap < 1i32 { return -2i32 }
+            let hreq: [u8; 8] = [0u8; 8]
+            sys.SysC.msys_mem_copy(in_addr, mut hreq)
+            let lo: u32 = wire.get_u32_le(hreq, 0u64)
+            if lo == 60u32 || lo == 61u32 {
+                if out_cap < 2i32 { return -4i32 }
+                let r: [u8; 2] = [1u8, if lo == 60u32 { 1u8 } else { 0u8 }]
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 2i32
+            }
+            let absent: [u8; 1] = [0u8]
+            sys.SysC.msys_mem_write(out_addr, absent)
+            return 1i32
+        }
         if op != HC_BLOCK_ENTITIES.to_i32() || in_addr == 0u64 || in_len != 20i32 || out_addr == 0u64 || out_cap < 4i32 {
             return -2i32
         }
@@ -1517,6 +1614,205 @@ test "issue_1207_vtable_and_live_sync_comparator_output_signal" {
             b_sl[0u64].is_server_hook = true
             b_sl[0u64].host_sync_call_fn = 0u64
             assert rtw_comparator_output_signal(b_sl[0u64], 0i32, 2i32, 64i32, 0i32) is .None
+        }
+    }
+}
+
+test "issue_1222_vtable_and_live_sync_debug_inspect_and_pending_loot" {
+    assert HC_PLAYER_DEBUG_PERMISSIONS == 187u32
+    assert HC_BLOCK_LOOT_TABLE == 188u32
+    assert HC_ENTITY_LOOT_TABLE == 189u32
+    assert HC_COMMAND_BLOCK_PREVIEW == 190u32
+    assert HC_ENTITY_HAS_PENDING_LOOT == 191u32
+    assert rt_host_sync_op_is_read_only(HC_PLAYER_DEBUG_PERMISSIONS)
+    assert rt_host_sync_op_is_read_only(HC_BLOCK_LOOT_TABLE)
+    assert rt_host_sync_op_is_read_only(HC_ENTITY_LOOT_TABLE)
+    assert rt_host_sync_op_is_read_only(HC_COMMAND_BLOCK_PREVIEW)
+    assert rt_host_sync_op_is_read_only(HC_ENTITY_HAS_PENDING_LOOT)
+    assert !rt_host_sync_op_is_mutating(HC_PLAYER_DEBUG_PERMISSIONS)
+    assert !rt_host_sync_op_is_mutating(HC_BLOCK_LOOT_TABLE)
+    assert !rt_host_sync_op_is_mutating(HC_ENTITY_LOOT_TABLE)
+    assert !rt_host_sync_op_is_mutating(HC_COMMAND_BLOCK_PREVIEW)
+    assert !rt_host_sync_op_is_mutating(HC_ENTITY_HAS_PENDING_LOOT)
+
+    provide { sys.SysC, RtC, PbeBeSyncMockSym } {
+        let prev_bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)
+        let e7: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+        let c60: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 60u64 }
+        let c61: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 61u64 }
+        let b0: HostBridge = HostBridge.new()
+        b0.sim.port_be.debug_permissions.push(marrow.SimDebugPermEntry {
+            player_id: 42u32,
+            perms: marrow.DebugPermissions { commands_gamemaster: true, game_master_blocks: true },
+        })
+        b0.sim.port_be.block_loot_tables.push(marrow.SimBlockLootTableEntry {
+            dim: 0i32, x: 10i32, y: 64i32, z: 0i32, id: "minecraft:chests/spawn_bonus_chest", seed: 5i64,
+        })
+        b0.sim.port_be.entity_loot_tables.insert(e7.bits, "minecraft:entities/cow")
+        b0.sim.port_be.command_block_previews.push(marrow.SimCommandBlockEntry {
+            dim: 0i32, x: 10i32, y: 64i32, z: 0i32, preview: "say sim",
+        })
+        b0.sim.port_be.entity_pending_loot.insert(c60.bits, true)
+        let bh: u64 = rt_slot_new_local<HostBridge>(move b0)
+        RtC.mrt_slot_set(SLOT_BRIDGE, bh)
+        defer {
+            RtC.mrt_slot_set(SLOT_BRIDGE, prev_bh)
+            let _drop_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        }
+
+        let slot_wr: u32 = 29u32
+        let slot_nocap: u32 = 30u32
+        let wr_caps: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ
+        RtC.mrt_slot_caps_set(slot_wr, wr_caps, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(slot_nocap, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        defer {
+            RtC.mrt_slot_caps_set(slot_wr, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(slot_nocap, 0u64, 0u32)
+        }
+
+        let req_p: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req_p, 0u64, 42u32)
+        let req_b: [u8; 20] = [0u8; 20]
+        wire.put_u32_le(mut req_b, 0u64, 42u32)
+        wire.put_i32_le(mut req_b, 8u64, 10i32)
+        wire.put_i32_le(mut req_b, 12u64, 64i32)
+        let req_e: [u8; 12] = [0u8; 12]
+        wire.put_u32_le(mut req_e, 0u64, 42u32)
+        wire.put_u64_le(mut req_e, 4u64, e7.bits)
+        let req_h: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req_h, 0u64, c60.bits)
+        let out0: [u8; 0] = []
+        let out1: [u8; 1] = [9u8]
+        let out_big: [u8; 525] = [0u8; 525]
+
+        // Capability, bad-arg, and too-small checks.
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_nocap, marrow.OP_WR_PLAYER_DEBUG_PERMISSIONS, req_p, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_nocap, marrow.OP_WR_BLOCK_LOOT_TABLE, req_b, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_nocap, marrow.OP_WR_ENTITY_LOOT_TABLE, req_e, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_nocap, marrow.OP_WR_COMMAND_BLOCK_PREVIEW, req_b, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_nocap, marrow.OP_WR_ENTITY_HAS_PENDING_LOOT, req_h, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_PLAYER_DEBUG_PERMISSIONS, [0u8; 3], mut out_big) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_BLOCK_LOOT_TABLE, [0u8; 19], mut out_big) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_ENTITY_LOOT_TABLE, [0u8; 11], mut out_big) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_COMMAND_BLOCK_PREVIEW, [0u8; 21], mut out_big) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_ENTITY_HAS_PENDING_LOOT, [0u8; 7], mut out_big) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_PLAYER_DEBUG_PERMISSIONS, req_p, mut out0) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_BLOCK_LOOT_TABLE, req_b, mut out1) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_ENTITY_LOOT_TABLE, req_e, mut out1) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_COMMAND_BLOCK_PREVIEW, req_b, mut out1) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_ENTITY_HAS_PENDING_LOOT, req_h, mut out1) == abi_vtable.SVC_ERR_TOO_SMALL
+
+        // Non-live bridge delegates to b.sim; player_id == 0 returns 1 B absent on raw vtable.
+        let req_b0: [u8; 20] = [0u8; 20]
+        wire.put_i32_le(mut req_b0, 8u64, 10i32)
+        wire.put_i32_le(mut req_b0, 12u64, 64i32)
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_BLOCK_LOOT_TABLE, req_b0, mut out1) == 1i32 && out1[0u64] == 0u8
+        let ctx_wr: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000u64, host_ctx: 0u64, mod_slot: slot_wr, granted_caps: wr_caps,
+        }
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.WorldRead = marrow.BmodWorldReadLayer(ctx_wr) } {
+                assert marrow.WorldRead.block_loot_table(42u32, 0i32, 10i32, 64i32, 0i32)
+                    == .Some(marrow.BlockLootTableInfo { id: "minecraft:chests/spawn_bonus_chest", seed: 5i64 })
+                assert marrow.WorldRead.entity_loot_table(42u32, e7) == .Some("minecraft:entities/cow")
+                assert marrow.WorldRead.command_block_preview(42u32, 0i32, 10i32, 64i32, 0i32) == .Some("say sim")
+                assert marrow.WorldRead.entity_has_pending_loot(c60) == .Some(true)
+            }
+        }
+
+        // Live-world server hook calls HC 187..191 and never falls back to b.sim or wildcards 0.
+        let mock_fn: u64 = std.ffi.CFn.raw(PbeBeSyncMockSym.entry())
+        assert mock_fn != 0u64
+        rt_sim_sink_reset()
+        defer rt_sim_sink_reset()
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].world_borrowed = true
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].local_player_entity_id = (1u64 << 32u64) | 42u64
+            b_sl[0u64].host_sync_call_fn = mock_fn
+        }
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.WorldRead = marrow.BmodWorldReadLayer(ctx_wr) } {
+                assert marrow.WorldRead.player_debug_permissions(0u32) is .None
+                assert marrow.WorldRead.player_debug_permissions(20u32)
+                    == .Some(marrow.DebugPermissions { commands_gamemaster: true, game_master_blocks: false })
+                assert marrow.WorldRead.player_debug_permissions(42u32)
+                    == .Some(marrow.DebugPermissions { commands_gamemaster: true, game_master_blocks: true })
+                assert marrow.WorldRead.block_loot_table(42u32, 0i32, 1i32, 64i32, 0i32)
+                    == .Some(marrow.BlockLootTableInfo { id: "minecraft:chests/end_city_treasure", seed: -12345i64 })
+                assert marrow.WorldRead.block_loot_table(42u32, 0i32, 6i32, 64i32, 0i32) is .None
+                assert marrow.WorldRead.block_loot_table(42u32, 0i32, 10i32, 64i32, 0i32) is .None
+                assert marrow.WorldRead.entity_loot_table(42u32, e7) == .Some("minecraft:entities/zombie")
+                assert marrow.WorldRead.command_block_preview(42u32, 0i32, 1i32, 64i32, 0i32) == .Some("say hi")
+                assert marrow.WorldRead.command_block_preview(42u32, 0i32, 2i32, 64i32, 0i32) == .Some("")
+                assert marrow.WorldRead.entity_has_pending_loot(c60) == .Some(true)
+                assert marrow.WorldRead.entity_has_pending_loot(c61) == .Some(false)
+                assert marrow.WorldRead.entity_has_pending_loot(e7) is .None
+            }
+        }
+        provide { RuntimeWorldRead(bh) } {
+            assert marrow.WorldRead.entity_has_pending_loot(c60) == .Some(true)
+            assert marrow.WorldRead.command_block_preview(42u32, 0i32, 2i32, 64i32, 0i32) == .Some("")
+        }
+
+        // Forecast mode permits all 5 read-only ops with zero suppressions.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rt_sim_sink_begin()
+            rt_sim_sink_enter(mut b_sl[0u64], SIM_CMD_FORECAST)
+            assert rtw_player_debug_permissions(b_sl[0u64], 42u32) is .Some(_)
+            assert rtw_block_loot_table(b_sl[0u64], 42u32, 0i32, 1i32, 64i32, 0i32) is .Some(_)
+            assert rtw_entity_loot_table(b_sl[0u64], 42u32, e7) is .Some(_)
+            assert rtw_command_block_preview(b_sl[0u64], 42u32, 0i32, 1i32, 64i32, 0i32) is .Some(_)
+            assert rtw_entity_has_pending_loot(b_sl[0u64], c60) == .Some(true)
+            assert rt_sim_sink_stats().suppressed == 0u64
+            rt_sim_sink_leave(mut b_sl[0u64])
+        }
+
+        // Remote session denies all 4 server-only ops with SVC_ERR_DENIED and hides server perms.
+        wire.put_i32_le(mut req_b, 8u64, 1i32)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = true
+            assert rtw_player_debug_permissions(b_sl[0u64], 42u32) is .None
+        }
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_BLOCK_LOOT_TABLE, req_b, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_ENTITY_LOOT_TABLE, req_e, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_COMMAND_BLOCK_PREVIEW, req_b, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_ENTITY_HAS_PENDING_LOOT, req_h, mut out_big) == abi_vtable.SVC_ERR_DENIED
+
+        // Live client hook (including remote_session): allows local-player hint (0 or 42), hides other player (20),
+        // and denies all 4 server-only ops with SVC_ERR_DENIED.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = false
+            assert rtw_player_debug_permissions(b_sl[0u64], 0u32)
+                == .Some(marrow.DebugPermissions { commands_gamemaster: true, game_master_blocks: true })
+            assert rtw_player_debug_permissions(b_sl[0u64], 42u32)
+                == .Some(marrow.DebugPermissions { commands_gamemaster: true, game_master_blocks: true })
+            assert rtw_player_debug_permissions(b_sl[0u64], 20u32) is .None
+            b_sl[0u64].mod_cfg.remote_session = false
+        }
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_BLOCK_LOOT_TABLE, req_b, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_ENTITY_LOOT_TABLE, req_e, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_COMMAND_BLOCK_PREVIEW, req_b, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        assert lt_raw_mrt_call(abi_vtable.SVC_WORLD_READ, slot_wr, marrow.OP_WR_ENTITY_HAS_PENDING_LOOT, req_h, mut out_big) == abi_vtable.SVC_ERR_DENIED
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.WorldRead = marrow.BmodWorldReadLayer(ctx_wr) } {
+                assert marrow.WorldRead.block_loot_table(42u32, 0i32, 1i32, 64i32, 0i32) is .None
+                assert marrow.WorldRead.entity_loot_table(42u32, e7) is .None
+                assert marrow.WorldRead.command_block_preview(42u32, 0i32, 1i32, 64i32, 0i32) is .None
+                assert marrow.WorldRead.entity_has_pending_loot(c60) is .None
+            }
         }
     }
 }

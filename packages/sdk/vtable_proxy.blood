@@ -7363,6 +7363,31 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_comparator_output_signal_locked(st, dim, x, y, z)
         })
     }
+    fn player_debug_permissions(player_id: u32) -> Option<DebugPermissions> {
+        std.sync.Shared.with_mutex<SimState, Option<DebugPermissions>>(s, |mut st: SimState| -> Option<DebugPermissions> {
+            sim_player_debug_permissions_locked(st, player_id)
+        })
+    }
+    fn block_loot_table(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<BlockLootTableInfo> {
+        std.sync.Shared.with_mutex<SimState, Option<BlockLootTableInfo>>(s, |mut st: SimState| -> Option<BlockLootTableInfo> {
+            sim_block_loot_table_locked(st, player_id, dim, x, y, z)
+        })
+    }
+    fn entity_loot_table(player_id: u32, entity: ai.EntityId) -> Option<str> {
+        std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
+            sim_entity_loot_table_locked(st, player_id, entity)
+        })
+    }
+    fn command_block_preview(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<str> {
+        std.sync.Shared.with_mutex<SimState, Option<str>>(s, |mut st: SimState| -> Option<str> {
+            sim_command_block_preview_locked(st, player_id, dim, x, y, z)
+        })
+    }
+    fn entity_has_pending_loot(entity: ai.EntityId) -> Option<bool> {
+        std.sync.Shared.with_mutex<SimState, Option<bool>>(s, |mut st: SimState| -> Option<bool> {
+            sim_entity_has_pending_loot_locked(st, entity)
+        })
+    }
     fn sign_is_waxed(dim: i32, x: i32, y: i32, z: i32) -> Option<bool> {
         std.sync.Shared.with_mutex<SimState, Option<bool>>(s, |mut st: SimState| -> Option<bool> {
             sim_sign_is_waxed_locked(st, dim, x, y, z)
@@ -10259,6 +10284,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 let _ = st.ei.pose_info.remove(resolved.bits)
                 let _ = st.ei.copper_golem_state.remove(resolved.bits)
                 let _ = st.ei.mannequin_descriptions.remove(resolved.bits)
+                let _ = st.port_be.entity_loot_tables.remove(resolved.bits)
+                let _ = st.port_be.entity_pending_loot.remove(resolved.bits)
                 let _ = st.ei.effects.remove(resolved.bits)
                 let _ = st.ei.effects_ex.remove(resolved.bits)
                 let _ = st.ei.drop_timers.remove(resolved.bits)

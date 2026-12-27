@@ -80,6 +80,11 @@ final class Mc264PortBeOps {
             case HostCallCodec.HC_CAMPFIRE_INFO -> hcCampfireInfo(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_TRIAL_SPAWNER_COOLDOWN_TICKS -> hcTrialSpawnerCooldownTicks(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_COMPARATOR_OUTPUT_SIGNAL -> hcComparatorOutputSignal(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_PLAYER_DEBUG_PERMISSIONS,
+                 HostCallCodec.HC_BLOCK_LOOT_TABLE,
+                 HostCallCodec.HC_ENTITY_LOOT_TABLE,
+                 HostCallCodec.HC_COMMAND_BLOCK_PREVIEW,
+                 HostCallCodec.HC_ENTITY_HAS_PENDING_LOOT -> Mc264DebugInspect.handleHostCall(ad, op, in, inLen, out, outCap);
             case HostCallCodec.HC_SIGN_IS_WAXED -> hcSignIsWaxed(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_CONTAINER_SLOT_GET -> hcContainerSlotGet(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_CONTAINER_SLOT_NAME -> hcContainerSlotName(ad, in, inLen, out, outCap);

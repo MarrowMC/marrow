@@ -339,6 +339,7 @@ public final class Mc264WorldOpsTest {
         testCampfireInfoPure();
         testTrialSpawnerCooldownPure();
         testComparatorOutputSignalPure();
+        testDebugInspectPure();
         testSignIsWaxedPure();
         testChunkTicketsPure();
         testPlayerItemCooldownPure();
@@ -356,6 +357,7 @@ public final class Mc264WorldOpsTest {
             CampfireInfoBootstrapChecks.run();
             TrialSpawnerCooldownBootstrapChecks.run();
             ComparatorOutputSignalBootstrapChecks.run();
+            DebugInspectBootstrapChecks.run();
             BlockDestroyInfoBootstrapChecks.run();
             ClientClipBootstrapChecks.run();
             BlockPropertiesBootstrapChecks.run();
@@ -6612,6 +6614,810 @@ public final class Mc264WorldOpsTest {
                 rt.shutdown();
                 try {
                     java.nio.file.Files.deleteIfExists(tmpDir);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+            }
+        }
+    }
+
+    private static byte[] diPermReq(int pid) {
+        byte[] b = new byte[4];
+        com.marrow.hostcore.HostCallCodec.putLe32(b, 0, pid);
+        return b;
+    }
+
+    private static byte[] diBlockReq(int pid, int dim, int x, int y, int z) {
+        byte[] b = new byte[20];
+        com.marrow.hostcore.HostCallCodec.putLe32(b, 0, pid);
+        com.marrow.hostcore.HostCallCodec.putLe32(b, 4, dim);
+        com.marrow.hostcore.HostCallCodec.putLe32(b, 8, x);
+        com.marrow.hostcore.HostCallCodec.putLe32(b, 12, y);
+        com.marrow.hostcore.HostCallCodec.putLe32(b, 16, z);
+        return b;
+    }
+
+    private static byte[] diEntityReq(int pid, long eid) {
+        byte[] b = new byte[12];
+        com.marrow.hostcore.HostCallCodec.putLe32(b, 0, pid);
+        com.marrow.hostcore.HostCallCodec.putLe64(b, 4, eid);
+        return b;
+    }
+
+    private static byte[] diPendingReq(long eid) {
+        byte[] b = new byte[8];
+        com.marrow.hostcore.HostCallCodec.putLe64(b, 0, eid);
+        return b;
+    }
+
+    private static void testDebugInspectPure() {
+        final int opPerm = com.marrow.hostcore.HostCallCodec.HC_PLAYER_DEBUG_PERMISSIONS;
+        final int opBlt = com.marrow.hostcore.HostCallCodec.HC_BLOCK_LOOT_TABLE;
+        final int opElt = com.marrow.hostcore.HostCallCodec.HC_ENTITY_LOOT_TABLE;
+        final int opCbp = com.marrow.hostcore.HostCallCodec.HC_COMMAND_BLOCK_PREVIEW;
+        final int opEhpl = com.marrow.hostcore.HostCallCodec.HC_ENTITY_HAS_PENDING_LOOT;
+        checkEq(187, opPerm, "DI opPerm == 187");
+        checkEq(188, opBlt, "DI opBlt == 188");
+        checkEq(189, opElt, "DI opElt == 189");
+        checkEq(190, opCbp, "DI opCbp == 190");
+        checkEq(191, opEhpl, "DI opEhpl == 191");
+
+        int[][] specs = { { opPerm, 4 }, { opBlt, 20 }, { opElt, 12 }, { opCbp, 20 }, { opEhpl, 8 } };
+        byte[] out = new byte[525];
+        for (int[] sp : specs) {
+            int op = sp[0];
+            int reqLen = sp[1];
+            byte[] req = new byte[reqLen];
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264PortBeOps.handleHostCall(null, op, null, reqLen, out, out.length), "DI null in " + op);
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264PortBeOps.handleHostCall(null, op, req, reqLen, null, out.length), "DI null out " + op);
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264PortBeOps.handleHostCall(null, op, req, reqLen - 1, out, out.length), "DI short in " + op);
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264PortBeOps.handleHostCall(null, op, new byte[reqLen + 1], reqLen + 1, out, out.length), "DI long in " + op);
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264PortBeOps.handleHostCall(null, op, new byte[reqLen - 1], reqLen, out, out.length), "DI short backing " + op);
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264PortBeOps.handleHostCall(null, op, req, reqLen, out, 0), "DI outCap 0 " + op);
+            checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264PortBeOps.handleHostCall(null, op, req, reqLen, new byte[1], 2), "DI short out backing " + op);
+            out[0] = 9;
+            checkEq(1, Mc264PortBeOps.handleHostCall(null, op, req, reqLen, out, out.length), "DI null ad len " + op);
+            checkEq(0, out[0] & 0xFF, "DI null ad absent " + op);
+        }
+
+        // Bytecode audit on Mc264DebugInspect.class: zero reflection, zero client refs, zero chunk loads,
+        // zero loot unpacking/slot reads/chest combining, zero command exec/mutation/output/NBT.
+        try (java.io.InputStream is = Mc264DebugInspect.class.getResourceAsStream("Mc264DebugInspect.class")) {
+            check(is != null, "DI Mc264DebugInspect.class readable");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            java.util.Set<String> forbidden = java.util.Set.of(
+                "getChunk", "getChunkAt", "unpackLootTable", "unpackChestVehicleLootTable",
+                "getItemStacks", "getItem", "getChestVehicleItem", "isChestVehicleEmpty",
+                "getContainerLootTableSeed", "setLootTable", "setLootTableSeed",
+                "setContainerLootTable", "setContainerLootTableSeed", "combine", "createMenu",
+                "canOpen", "performCommand", "setCommand", "getLastOutput", "setLastOutput",
+                "getSuccessCount", "setSuccessCount", "createCommandSourceStack", "onUpdated",
+                "markConditionMet", "setPowered", "setAutomatic", "setTrackOutput", "isTrackOutput",
+                "getUpdateTag", "getUpdatePacket", "save", "load", "saveAdditional", "loadAdditional",
+                "saveWithoutId", "tryLoadLootTable", "trySaveLootTable", "setChanged", "findServerPlayer"
+            );
+            boolean sawGetChunkNow = false;
+            boolean sawCheck = false;
+            boolean sawHasPerm = false;
+            boolean sawCanUseGmb = false;
+            boolean sawContainerLt = false;
+            boolean sawInvis = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                for (java.lang.classfile.CodeElement ce : mm.code().orElseThrow()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                        String owner = ii.owner().asInternalName();
+                        String name = ii.name().stringValue();
+                        check(!owner.startsWith("java/lang/reflect/"), "DI no reflection in " + mn + ": " + owner);
+                        check(!owner.startsWith("net/minecraft/client/"), "DI no client ref in " + mn + ": " + owner);
+                        check(!forbidden.contains(name)
+                                && !name.startsWith("saveCustom")
+                                && !name.startsWith("saveWith"),
+                            "DI forbidden call in " + mn + ": " + owner + "." + name);
+                        if ("isEmpty".equals(name)) {
+                            check("net/minecraft/world/level/chunk/LevelChunk".equals(owner)
+                                    || "java/util/Optional".equals(owner),
+                                "DI isEmpty only on LevelChunk/Optional, saw " + owner);
+                        }
+                        if ("getChunkNow".equals(name)) sawGetChunkNow = true;
+                        if ("hasPermission".equals(name)) sawHasPerm = true;
+                        if ("canUseGameMasterBlocks".equals(name)
+                            && "net/minecraft/world/entity/player/Player".equals(owner)) sawCanUseGmb = true;
+                        if ("getContainerLootTable".equals(name)) sawContainerLt = true;
+                        if ("isInvisibleTo".equals(name)) sawInvis = true;
+                    } else if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+                        check(!fi.owner().asInternalName().startsWith("net/minecraft/client/"),
+                            "DI no client field in " + mn);
+                        if ("net/minecraft/world/level/chunk/LevelChunk$EntityCreationType"
+                                .equals(fi.owner().asInternalName())) {
+                            check("CHECK".equals(fi.name().stringValue()),
+                                "DI must only use EntityCreationType.CHECK");
+                            sawCheck = true;
+                        }
+                    }
+                }
+            }
+            check(sawGetChunkNow && sawCheck && sawHasPerm && sawCanUseGmb && sawContainerLt && sawInvis,
+                "DI expected vanilla calls present");
+        } catch (java.io.IOException e) {
+            throw new AssertionError("[Mc264WorldOpsTest] DI bytecode audit failed", e);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never loads authlib, LocalPlayer, or Bootstrap. */
+    private static final class DebugInspectBootstrapChecks {
+        private DebugInspectBootstrapChecks() {}
+
+        private static final class GuardedChest extends net.minecraft.world.level.block.entity.ChestBlockEntity {
+            GuardedChest(net.minecraft.core.BlockPos pos, BlockState state) {
+                super(pos, state);
+            }
+
+            @Override
+            public void unpackLootTable(net.minecraft.world.entity.player.Player player) {
+                throw new AssertionError("DI must never unpackLootTable");
+            }
+
+            @Override
+            public net.minecraft.world.item.ItemStack getItem(int slot) {
+                throw new AssertionError("DI must never call getItem");
+            }
+
+            @Override
+            public boolean isEmpty() {
+                throw new AssertionError("DI must never call Container.isEmpty");
+            }
+        }
+
+        private static final class GuardedMinecartChest
+            extends net.minecraft.world.entity.vehicle.minecart.MinecartChest {
+            GuardedMinecartChest() {
+                super(null, null);
+            }
+
+            @Override
+            public net.minecraft.core.NonNullList<net.minecraft.world.item.ItemStack> getItemStacks() {
+                throw new AssertionError("DI entity_has_pending_loot must never call getItemStacks");
+            }
+
+            @Override
+            public void unpackChestVehicleLootTable(net.minecraft.world.entity.player.Player player) {
+                throw new AssertionError("DI entity_has_pending_loot must never unpackChestVehicleLootTable");
+            }
+
+            @Override
+            public boolean isInvisible() {
+                return false;
+            }
+
+            @Override
+            public net.minecraft.world.scores.PlayerTeam getTeam() {
+                return null;
+            }
+        }
+
+        private static final class StubZombie extends net.minecraft.world.entity.monster.zombie.Zombie {
+            boolean invis;
+
+            StubZombie() {
+                super(null, null);
+            }
+
+            @Override
+            public boolean isInvisible() {
+                return invis;
+            }
+
+            @Override
+            public net.minecraft.world.scores.PlayerTeam getTeam() {
+                return null;
+            }
+        }
+
+        private static final class StubChunk extends net.minecraft.world.level.chunk.LevelChunk {
+            Map<net.minecraft.core.BlockPos, BlockState> states;
+            Map<net.minecraft.core.BlockPos, net.minecraft.world.level.block.entity.BlockEntity> bes;
+            boolean empty;
+            int checkCalls;
+
+            StubChunk() {
+                super(null, null);
+            }
+
+            @Override public boolean isEmpty() { return empty; }
+
+            @Override
+            public BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return states.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            }
+
+            @Override
+            public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(
+                net.minecraft.core.BlockPos pos,
+                net.minecraft.world.level.chunk.LevelChunk.EntityCreationType type
+            ) {
+                check(type == net.minecraft.world.level.chunk.LevelChunk.EntityCreationType.CHECK,
+                    "DI must use EntityCreationType.CHECK");
+                checkCalls++;
+                return bes.get(pos);
+            }
+        }
+
+        private static final class StubChunkCache extends net.minecraft.server.level.ServerChunkCache {
+            Map<Long, net.minecraft.world.level.chunk.LevelChunk> loaded;
+
+            StubChunkCache() {
+                super(null, null, null, null, null, null, 0, 0, false, null);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkNow(int cx, int cz) {
+                return loaded.get(net.minecraft.world.level.ChunkPos.pack(cx, cz));
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.ChunkAccess getChunk(
+                int cx, int cz, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load
+            ) {
+                throw new AssertionError("DI unexpected synchronous getChunk(" + cx + ", " + cz + ")");
+            }
+        }
+
+        private static final class StubLevel extends net.minecraft.server.level.ServerLevel {
+            StubChunkCache cache;
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimKey;
+            Map<Integer, net.minecraft.world.entity.Entity> entities;
+
+            StubLevel() {
+                super(null, null, null, null, null, null, null, false);
+            }
+
+            @Override public net.minecraft.server.level.ServerChunkCache getChunkSource() { return cache; }
+            @Override public net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension() { return dimKey; }
+            @Override public int getMinY() { return -64; }
+            @Override public int getHeight() { return 384; }
+            @Override public net.minecraft.world.entity.Entity getEntity(int id) { return entities.get(id); }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkAt(net.minecraft.core.BlockPos pos) {
+                throw new AssertionError("DI unexpected getChunkAt(" + pos + ")");
+            }
+        }
+
+        private static final class StubServer extends net.minecraft.server.dedicated.DedicatedServer {
+            Map<java.util.UUID, net.minecraft.server.permissions.LevelBasedPermissionSet> permsByUuid;
+
+            StubServer() {
+                super(null, null, null, null, java.util.Optional.empty(), null, null, null, null, null);
+            }
+
+            @Override
+            public net.minecraft.server.permissions.LevelBasedPermissionSet getProfilePermissions(
+                net.minecraft.server.players.NameAndId nameAndId
+            ) {
+                return permsByUuid.getOrDefault(
+                    nameAndId.id(), net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.ALL));
+            }
+        }
+
+        private static net.minecraft.server.level.ServerPlayer makePlayer(
+            Object unsafe,
+            StubServer srv,
+            StubLevel level,
+            int id,
+            java.util.UUID uuid,
+            net.minecraft.world.level.GameType mode,
+            boolean instabuild,
+            net.minecraft.server.permissions.LevelBasedPermissionSet perms
+        ) throws Exception {
+            net.minecraft.server.level.ServerPlayer sp =
+                ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            BlockDestroyInfoBootstrapChecks.initPlayer(sp, id, level);
+            sp.getAbilities().instabuild = instabuild;
+            // Construct GameProfile reflectively so mc264-test stays on the 18-JAR compile-only CP (no authlib).
+            Object gp = Class.forName("com.mojang.authlib.GameProfile")
+                .getConstructor(java.util.UUID.class, String.class)
+                .newInstance(uuid, "p" + id);
+            ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.player.Player.class, "gameProfile", gp);
+            ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "server", srv);
+            ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class,
+                "position", new net.minecraft.world.phys.Vec3(0.0d, 63.0d, 0.0d));
+            ContainerInUseBootstrapChecks.setField(sp, net.minecraft.world.entity.Entity.class, "eyeHeight", 1.5f);
+            net.minecraft.server.level.ServerPlayerGameMode gm =
+                ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.server.level.ServerPlayerGameMode.class);
+            ContainerInUseBootstrapChecks.setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class,
+                "gameModeForPlayer", mode);
+            ContainerInUseBootstrapChecks.setField(sp, net.minecraft.server.level.ServerPlayer.class, "gameMode", gm);
+            srv.permsByUuid.put(uuid, perms);
+            return sp;
+        }
+
+        private static void initEntity(
+            net.minecraft.world.entity.Entity e,
+            int id,
+            net.minecraft.world.entity.EntityType<?> type,
+            net.minecraft.world.level.Level level,
+            net.minecraft.core.BlockPos bp,
+            net.minecraft.world.phys.AABB bb
+        ) throws Exception {
+            ContainerInUseBootstrapChecks.setField(e, net.minecraft.world.entity.Entity.class, "id", id);
+            ContainerInUseBootstrapChecks.setField(e, net.minecraft.world.entity.Entity.class, "type", type);
+            ContainerInUseBootstrapChecks.setField(e, net.minecraft.world.entity.Entity.class, "level", level);
+            ContainerInUseBootstrapChecks.setField(e, net.minecraft.world.entity.Entity.class, "blockPosition", bp);
+            ContainerInUseBootstrapChecks.setField(e, net.minecraft.world.entity.Entity.class, "bb", bb);
+            ContainerInUseBootstrapChecks.setField(e, net.minecraft.world.entity.Entity.class, "removalReason", null);
+        }
+
+        private static void checkAbsentNoLeak(Mc264Adapter ad, int op, byte[] req, String label) {
+            byte[] out = new byte[64];
+            java.util.Arrays.fill(out, (byte) 0x5A);
+            int rc = Mc264BlockOps.handleHostCall(ad, op, req, req.length, out, out.length);
+            checkEq(1, rc, label + " rc");
+            checkEq(0, out[0] & 0xFF, label + " absent tag");
+            for (int i = 1; i < out.length; i++) {
+                checkEq(0x5A, out[i] & 0xFF, label + " no leak at " + i);
+            }
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] DebugInspectBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            final int opPerm = com.marrow.hostcore.HostCallCodec.HC_PLAYER_DEBUG_PERMISSIONS;
+            final int opBlt = com.marrow.hostcore.HostCallCodec.HC_BLOCK_LOOT_TABLE;
+            final int opElt = com.marrow.hostcore.HostCallCodec.HC_ENTITY_LOOT_TABLE;
+            final int opCbp = com.marrow.hostcore.HostCallCodec.HC_COMMAND_BLOCK_PREVIEW;
+            final int opEhpl = com.marrow.hostcore.HostCallCodec.HC_ENTITY_HAS_PENDING_LOOT;
+            final Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+
+            // Sanity-check vanilla LevelBasedPermissionSet constants.
+            check(!net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.ALL)
+                    .hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER),
+                "DI ALL (level 0) lacks COMMANDS_GAMEMASTER");
+            check(!net.minecraft.server.permissions.LevelBasedPermissionSet.MODERATOR
+                    .hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER),
+                "DI MODERATOR (level 1) lacks COMMANDS_GAMEMASTER");
+            check(net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER
+                    .hasPermission(net.minecraft.server.permissions.Permissions.COMMANDS_GAMEMASTER),
+                "DI GAMEMASTER (level 2) has COMMANDS_GAMEMASTER");
+
+            StubChunk chunk00 = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+            chunk00.states = new HashMap<>();
+            chunk00.bes = new HashMap<>();
+            StubChunk chunk30 = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+            chunk30.states = new HashMap<>();
+            chunk30.bes = new HashMap<>();
+            StubChunk chunk40 = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+            chunk40.states = new HashMap<>();
+            chunk40.bes = new HashMap<>();
+            StubChunk emptyChunk = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+            emptyChunk.states = new HashMap<>();
+            emptyChunk.bes = new HashMap<>();
+            emptyChunk.empty = true;
+
+            StubChunkCache cache = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunkCache.class);
+            cache.loaded = new HashMap<>();
+            cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(0, 0), chunk00);
+            cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(3, 0), chunk30);
+            cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(4, 0), chunk40);
+            cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(2, 0), emptyChunk);
+
+            StubLevel overworld = ContainerInUseBootstrapChecks.alloc(unsafe, StubLevel.class);
+            overworld.cache = cache;
+            overworld.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+            overworld.entities = new HashMap<>();
+
+            StubLevel nether = ContainerInUseBootstrapChecks.alloc(unsafe, StubLevel.class);
+            nether.cache = cache;
+            nether.dimKey = net.minecraft.world.level.Level.NETHER;
+            nether.entities = new HashMap<>();
+
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> dungeonKey =
+                net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.LOOT_TABLE,
+                    net.minecraft.resources.Identifier.fromNamespaceAndPath("minecraft", "chests/simple_dungeon"));
+            net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable> customMobKey =
+                net.minecraft.resources.ResourceKey.create(
+                    net.minecraft.core.registries.Registries.LOOT_TABLE,
+                    net.minecraft.resources.Identifier.fromNamespaceAndPath("example", "entities/boss"));
+
+            // Double chest: LEFT (2,64,3) has loot table + Long.MIN_VALUE seed; RIGHT (3,64,3) has none.
+            net.minecraft.core.BlockPos leftPos = new net.minecraft.core.BlockPos(2, 64, 3);
+            net.minecraft.core.BlockPos rightPos = new net.minecraft.core.BlockPos(3, 64, 3);
+            BlockState leftState = Blocks.CHEST.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.ChestBlock.TYPE,
+                    net.minecraft.world.level.block.state.properties.ChestType.LEFT);
+            BlockState rightState = Blocks.CHEST.defaultBlockState()
+                .setValue(net.minecraft.world.level.block.ChestBlock.TYPE,
+                    net.minecraft.world.level.block.state.properties.ChestType.RIGHT);
+            GuardedChest leftChest = new GuardedChest(leftPos, leftState);
+            leftChest.setLootTable(dungeonKey, Long.MIN_VALUE);
+            GuardedChest rightChest = new GuardedChest(rightPos, rightState);
+            chunk00.states.put(leftPos, leftState);
+            chunk00.bes.put(leftPos, leftChest);
+            chunk00.states.put(rightPos, rightState);
+            chunk00.bes.put(rightPos, rightChest);
+
+            // DecoratedPotBlockEntity (also RandomizableContainer) with seed 0.
+            net.minecraft.core.BlockPos potPos = new net.minecraft.core.BlockPos(4, 64, 3);
+            BlockState potState = Blocks.DECORATED_POT.defaultBlockState();
+            net.minecraft.world.level.block.entity.DecoratedPotBlockEntity pot =
+                new net.minecraft.world.level.block.entity.DecoratedPotBlockEntity(potPos, potState);
+            pot.setLootTable(dungeonKey, 0L);
+            chunk00.states.put(potPos, potState);
+            chunk00.bes.put(potPos, pot);
+
+            // Removed chest + stone + command blocks (long, empty, surrogate-split, repeating, chain).
+            net.minecraft.core.BlockPos remChestPos = new net.minecraft.core.BlockPos(5, 64, 3);
+            GuardedChest remChest = new GuardedChest(remChestPos, Blocks.CHEST.defaultBlockState());
+            remChest.setLootTable(dungeonKey, 7L);
+            remChest.setRemoved();
+            chunk00.states.put(remChestPos, Blocks.CHEST.defaultBlockState());
+            chunk00.bes.put(remChestPos, remChest);
+            chunk00.states.put(new net.minecraft.core.BlockPos(6, 64, 3), Blocks.STONE.defaultBlockState());
+
+            net.minecraft.core.BlockPos cmdLongPos = new net.minecraft.core.BlockPos(7, 64, 3);
+            net.minecraft.world.level.block.entity.CommandBlockEntity cmdLong =
+                new net.minecraft.world.level.block.entity.CommandBlockEntity(
+                    cmdLongPos, Blocks.COMMAND_BLOCK.defaultBlockState());
+            String longComment = "# harmless comment 012345678901234567890123456789";
+            cmdLong.getCommandBlock().setCommand(longComment);
+            cmdLong.getCommandBlock().setLastOutput(net.minecraft.network.chat.Component.literal("SECRET_OUTPUT"));
+            chunk00.states.put(cmdLongPos, Blocks.COMMAND_BLOCK.defaultBlockState());
+            chunk00.bes.put(cmdLongPos, cmdLong);
+
+            net.minecraft.core.BlockPos cmdEmptyPos = new net.minecraft.core.BlockPos(8, 64, 3);
+            net.minecraft.world.level.block.entity.CommandBlockEntity cmdEmpty =
+                new net.minecraft.world.level.block.entity.CommandBlockEntity(
+                    cmdEmptyPos, Blocks.REPEATING_COMMAND_BLOCK.defaultBlockState());
+            chunk00.states.put(cmdEmptyPos, Blocks.REPEATING_COMMAND_BLOCK.defaultBlockState());
+            chunk00.bes.put(cmdEmptyPos, cmdEmpty);
+
+            net.minecraft.core.BlockPos cmdSurrPos = new net.minecraft.core.BlockPos(9, 64, 3);
+            net.minecraft.world.level.block.entity.CommandBlockEntity cmdSurr =
+                new net.minecraft.world.level.block.entity.CommandBlockEntity(
+                    cmdSurrPos, Blocks.CHAIN_COMMAND_BLOCK.defaultBlockState());
+            cmdSurr.getCommandBlock().setCommand("a".repeat(36) + "\uD83D\uDE00" + "xyz");
+            chunk00.states.put(cmdSurrPos, Blocks.CHAIN_COMMAND_BLOCK.defaultBlockState());
+            chunk00.bes.put(cmdSurrPos, cmdSurr);
+
+            // Reach boundary blocks: eye is (0.0, 64.5, 0.0). (63,64,0) dist=63 < 64; (64,64,0) dist=64 >= 64.
+            net.minecraft.core.BlockPos nearEdge = new net.minecraft.core.BlockPos(63, 64, 0);
+            GuardedChest nearChest = new GuardedChest(nearEdge, Blocks.CHEST.defaultBlockState());
+            nearChest.setLootTable(dungeonKey, 63L);
+            chunk30.states.put(nearEdge, Blocks.CHEST.defaultBlockState());
+            chunk30.bes.put(nearEdge, nearChest);
+
+            net.minecraft.core.BlockPos farEdge = new net.minecraft.core.BlockPos(64, 64, 0);
+            GuardedChest farChest = new GuardedChest(farEdge, Blocks.CHEST.defaultBlockState());
+            farChest.setLootTable(dungeonKey, 64L);
+            chunk40.states.put(farEdge, Blocks.CHEST.defaultBlockState());
+            chunk40.bes.put(farEdge, farChest);
+
+            // Entities: default zombie (101), custom-loot zombie (102), invisible zombie (103),
+            // item entity without loot table (104), far zombie at dist 64 (105), near-edge zombie at 63.5 (106),
+            // unloaded-chunk zombie (107), nether zombie (108), unopened & empty chest minecarts (201, 202),
+            // unloaded chest minecart (203), removed chest minecart (204).
+            StubZombie zDef = ContainerInUseBootstrapChecks.alloc(unsafe, StubZombie.class);
+            initEntity(zDef, 101, net.minecraft.world.entity.EntityTypes.ZOMBIE, overworld,
+                new net.minecraft.core.BlockPos(2, 64, 0), new net.minecraft.world.phys.AABB(2, 64, 0, 3, 66, 1));
+            ContainerInUseBootstrapChecks.setField(zDef, net.minecraft.world.entity.Mob.class, "lootTable", java.util.Optional.empty());
+            overworld.entities.put(101, zDef);
+
+            StubZombie zCustom = ContainerInUseBootstrapChecks.alloc(unsafe, StubZombie.class);
+            initEntity(zCustom, 102, net.minecraft.world.entity.EntityTypes.ZOMBIE, overworld,
+                new net.minecraft.core.BlockPos(2, 64, 0), new net.minecraft.world.phys.AABB(2, 64, 0, 3, 66, 1));
+            ContainerInUseBootstrapChecks.setField(zCustom, net.minecraft.world.entity.Mob.class, "lootTable", java.util.Optional.of(customMobKey));
+            overworld.entities.put(102, zCustom);
+
+            StubZombie zInvis = ContainerInUseBootstrapChecks.alloc(unsafe, StubZombie.class);
+            initEntity(zInvis, 103, net.minecraft.world.entity.EntityTypes.ZOMBIE, overworld,
+                new net.minecraft.core.BlockPos(2, 64, 0), new net.minecraft.world.phys.AABB(2, 64, 0, 3, 66, 1));
+            ContainerInUseBootstrapChecks.setField(zInvis, net.minecraft.world.entity.Mob.class, "lootTable", java.util.Optional.empty());
+            zInvis.invis = true;
+            overworld.entities.put(103, zInvis);
+
+            StubZombie noLt = ContainerInUseBootstrapChecks.alloc(unsafe, StubZombie.class);
+            initEntity(noLt, 104, net.minecraft.world.entity.EntityTypes.ITEM, overworld,
+                new net.minecraft.core.BlockPos(2, 64, 0), new net.minecraft.world.phys.AABB(2, 64, 0, 3, 65, 1));
+            ContainerInUseBootstrapChecks.setField(noLt, net.minecraft.world.entity.Mob.class, "lootTable", java.util.Optional.empty());
+            overworld.entities.put(104, noLt);
+
+            StubZombie zFar = ContainerInUseBootstrapChecks.alloc(unsafe, StubZombie.class);
+            initEntity(zFar, 105, net.minecraft.world.entity.EntityTypes.ZOMBIE, overworld,
+                new net.minecraft.core.BlockPos(64, 64, 0), new net.minecraft.world.phys.AABB(64.0, 64, -0.5, 65.0, 66, 0.5));
+            ContainerInUseBootstrapChecks.setField(zFar, net.minecraft.world.entity.Mob.class, "lootTable", java.util.Optional.empty());
+            overworld.entities.put(105, zFar);
+
+            StubZombie zNear = ContainerInUseBootstrapChecks.alloc(unsafe, StubZombie.class);
+            initEntity(zNear, 106, net.minecraft.world.entity.EntityTypes.ZOMBIE, overworld,
+                new net.minecraft.core.BlockPos(63, 64, 0), new net.minecraft.world.phys.AABB(63.5, 64, -0.5, 64.5, 66, 0.5));
+            ContainerInUseBootstrapChecks.setField(zNear, net.minecraft.world.entity.Mob.class, "lootTable", java.util.Optional.empty());
+            overworld.entities.put(106, zNear);
+
+            StubZombie zUnloaded = ContainerInUseBootstrapChecks.alloc(unsafe, StubZombie.class);
+            initEntity(zUnloaded, 107, net.minecraft.world.entity.EntityTypes.ZOMBIE, overworld,
+                new net.minecraft.core.BlockPos(16, 64, 0), new net.minecraft.world.phys.AABB(16, 64, 0, 17, 66, 1));
+            ContainerInUseBootstrapChecks.setField(zUnloaded, net.minecraft.world.entity.Mob.class, "lootTable", java.util.Optional.empty());
+            overworld.entities.put(107, zUnloaded);
+
+            StubZombie zNether = ContainerInUseBootstrapChecks.alloc(unsafe, StubZombie.class);
+            initEntity(zNether, 108, net.minecraft.world.entity.EntityTypes.ZOMBIE, nether,
+                new net.minecraft.core.BlockPos(2, 64, 0), new net.minecraft.world.phys.AABB(2, 64, 0, 3, 66, 1));
+            ContainerInUseBootstrapChecks.setField(zNether, net.minecraft.world.entity.Mob.class, "lootTable", java.util.Optional.empty());
+            nether.entities.put(108, zNether);
+
+            GuardedMinecartChest cartUnopened = ContainerInUseBootstrapChecks.alloc(unsafe, GuardedMinecartChest.class);
+            initEntity(cartUnopened, 201, net.minecraft.world.entity.EntityTypes.CHEST_MINECART, overworld,
+                new net.minecraft.core.BlockPos(2, 64, 0), new net.minecraft.world.phys.AABB(2, 64, 0, 3, 65, 1));
+            cartUnopened.setContainerLootTable(dungeonKey);
+            cartUnopened.setContainerLootTableSeed(-42L);
+            overworld.entities.put(201, cartUnopened);
+
+            GuardedMinecartChest cartEmpty = ContainerInUseBootstrapChecks.alloc(unsafe, GuardedMinecartChest.class);
+            initEntity(cartEmpty, 202, net.minecraft.world.entity.EntityTypes.CHEST_MINECART, overworld,
+                new net.minecraft.core.BlockPos(3, 64, 0), new net.minecraft.world.phys.AABB(3, 64, 0, 4, 65, 1));
+            overworld.entities.put(202, cartEmpty);
+
+            GuardedMinecartChest cartUnloaded = ContainerInUseBootstrapChecks.alloc(unsafe, GuardedMinecartChest.class);
+            initEntity(cartUnloaded, 203, net.minecraft.world.entity.EntityTypes.CHEST_MINECART, overworld,
+                new net.minecraft.core.BlockPos(16, 64, 0), new net.minecraft.world.phys.AABB(16, 64, 0, 17, 65, 1));
+            cartUnloaded.setContainerLootTable(dungeonKey);
+            overworld.entities.put(203, cartUnloaded);
+
+            GuardedMinecartChest cartRemoved = ContainerInUseBootstrapChecks.alloc(unsafe, GuardedMinecartChest.class);
+            initEntity(cartRemoved, 204, net.minecraft.world.entity.EntityTypes.CHEST_MINECART, overworld,
+                new net.minecraft.core.BlockPos(4, 64, 0), new net.minecraft.world.phys.AABB(4, 64, 0, 5, 65, 1));
+            cartRemoved.setContainerLootTable(dungeonKey);
+            ContainerInUseBootstrapChecks.setField(cartRemoved, net.minecraft.world.entity.Entity.class,
+                "removalReason", net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+            overworld.entities.put(204, cartRemoved);
+
+            StubServer srv = ContainerInUseBootstrapChecks.alloc(unsafe, StubServer.class);
+            srv.permsByUuid = new HashMap<>();
+            java.util.UUID u10 = new java.util.UUID(0, 10);
+            java.util.UUID u11 = new java.util.UUID(0, 11);
+            java.util.UUID u20 = new java.util.UUID(0, 20);
+            java.util.UUID u30 = new java.util.UUID(0, 30);
+            java.util.UUID u40 = new java.util.UUID(0, 40);
+            java.util.UUID u50 = new java.util.UUID(0, 50);
+            net.minecraft.server.level.ServerPlayer sp10 = makePlayer(unsafe, srv, overworld, 10, u10,
+                net.minecraft.world.level.GameType.SURVIVAL, false, net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.ALL));
+            net.minecraft.server.level.ServerPlayer sp11 = makePlayer(unsafe, srv, overworld, 11, u11,
+                net.minecraft.world.level.GameType.CREATIVE, true, net.minecraft.server.permissions.LevelBasedPermissionSet.MODERATOR);
+            net.minecraft.server.level.ServerPlayer sp20 = makePlayer(unsafe, srv, overworld, 20, u20,
+                net.minecraft.world.level.GameType.SURVIVAL, false, net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER);
+            net.minecraft.server.level.ServerPlayer sp30 = makePlayer(unsafe, srv, overworld, 30, u30,
+                net.minecraft.world.level.GameType.CREATIVE, true, net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER);
+            net.minecraft.server.level.ServerPlayer sp40 = makePlayer(unsafe, srv, overworld, 40, u40,
+                net.minecraft.world.level.GameType.SPECTATOR, false, net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER);
+            net.minecraft.server.level.ServerPlayer sp50 = makePlayer(unsafe, srv, overworld, 50, u50,
+                net.minecraft.world.level.GameType.CREATIVE, true, net.minecraft.server.permissions.LevelBasedPermissionSet.OWNER);
+            ContainerInUseBootstrapChecks.setField(sp50, net.minecraft.server.level.ServerPlayer.class, "disconnected", true);
+
+            net.minecraft.server.dedicated.DedicatedPlayerList plist =
+                ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.server.dedicated.DedicatedPlayerList.class);
+            ContainerInUseBootstrapChecks.setField(plist, net.minecraft.server.players.PlayerList.class,
+                "players", List.of(sp30, sp10, sp11, sp20, sp40, sp50));
+            ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class, "playerList", plist);
+            ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                "levels", Map.of(
+                    net.minecraft.world.level.Level.OVERWORLD, overworld,
+                    net.minecraft.world.level.Level.NETHER, nether));
+            ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                "serverThread", new Thread("marrow-di-other-thread"));
+
+            java.nio.file.Path tmpClient = java.nio.file.Files.createTempDirectory("marrow-wops-di-c-");
+            java.nio.file.Path tmpDed = java.nio.file.Files.createTempDirectory("marrow-wops-di-d-");
+            HostCoreRuntime clientRt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpClient, HostAbi.MC_26_4_1, true, false, false);
+            HostCoreRuntime dedRt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpDed, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter clientAd = new Mc264Adapter(clientRt);
+                Mc264Adapter dedAd = new Mc264Adapter(dedRt);
+                ContainerInUseBootstrapChecks.setField(clientAd, Mc264Adapter.class, "server", srv);
+                ContainerInUseBootstrapChecks.setField(dedAd, Mc264Adapter.class, "server", srv);
+
+                // Client hint: LocalPlayer 10 spoofed with ALL_PERMISSIONS + instabuild on client thread.
+                net.minecraft.client.player.LocalPlayer lp =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.client.player.LocalPlayer.class);
+                BlockDestroyInfoBootstrapChecks.initPlayer(lp, 10, overworld);
+                lp.getAbilities().instabuild = true;
+                ContainerInUseBootstrapChecks.setField(lp, net.minecraft.client.player.LocalPlayer.class,
+                    "permissions", net.minecraft.server.permissions.PermissionSet.ALL_PERMISSIONS);
+                final boolean[] onClient = { true };
+                final int[] clCalls = { 0 };
+                Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
+                    @Override public net.minecraft.world.level.Level levelForDim(int dim) { return null; }
+                    @Override public net.minecraft.world.entity.player.Player localPlayer() { clCalls[0]++; return lp; }
+                    @Override public boolean isClientThread() { clCalls[0]++; return onClient[0]; }
+                });
+
+                byte[] out = new byte[525];
+                checkEq(2, Mc264BlockOps.handleHostCall(clientAd, opPerm, diPermReq(0), 4, out, 2), "DI cl hint 0");
+                checkEq(3, out[1] & 0xFF, "DI cl hint 0 flags");
+                checkEq(2, Mc264BlockOps.handleHostCall(clientAd, opPerm, diPermReq(10), 4, out, 2), "DI cl hint 10");
+                checkEq(3, out[1] & 0xFF, "DI cl hint 10 flags");
+                checkAbsentNoLeak(clientAd, opPerm, diPermReq(30), "DI cl hides sp30");
+                // Dedicated server off-thread never touches ClientLookup.
+                int beforeCl = clCalls[0];
+                checkAbsentNoLeak(dedAd, opPerm, diPermReq(0), "DI ded off-thread perm");
+                checkEq(beforeCl, clCalls[0], "DI ded never calls ClientLookup");
+                // All 4 server-only ops fail closed on client/off-thread even with spoofed LocalPlayer.
+                checkAbsentNoLeak(clientAd, opBlt, diBlockReq(30, 0, 2, 64, 3), "DI cl blt denied");
+                checkAbsentNoLeak(clientAd, opElt, diEntityReq(30, (1L << 32) | 101L), "DI cl elt denied");
+                checkAbsentNoLeak(clientAd, opCbp, diBlockReq(30, 0, 7, 64, 3), "DI cl cbp denied");
+                checkAbsentNoLeak(clientAd, opEhpl, diPendingReq((1L << 32) | 201L), "DI cl ehpl denied");
+
+                // Switch to server thread (note sp30 is FIRST in PlayerList to verify 0 is never wildcarded!).
+                onClient[0] = false;
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", Thread.currentThread());
+
+                checkAbsentNoLeak(dedAd, opPerm, diPermReq(0), "DI srv perm 0 no wildcard");
+                checkAbsentNoLeak(dedAd, opPerm, diPermReq(50), "DI srv perm disconnected");
+                checkAbsentNoLeak(dedAd, opPerm, diPermReq(999), "DI srv perm unknown");
+                checkEq(2, Mc264BlockOps.handleHostCall(dedAd, opPerm, diPermReq(10), 4, out, 2), "DI srv perm 10");
+                checkEq(0, out[1] & 0xFF, "DI srv perm 10 ordinary (ignores client hint)");
+                checkEq(2, Mc264BlockOps.handleHostCall(dedAd, opPerm, diPermReq(11), 4, out, 2), "DI srv perm 11");
+                checkEq(0, out[1] & 0xFF, "DI srv perm 11 creative moderator = 0");
+                checkEq(2, Mc264BlockOps.handleHostCall(dedAd, opPerm, diPermReq(20), 4, out, 2), "DI srv perm 20");
+                checkEq(1, out[1] & 0xFF, "DI srv perm 20 surv gm = 1");
+                checkEq(2, Mc264BlockOps.handleHostCall(dedAd, opPerm, diPermReq(30), 4, out, 2), "DI srv perm 30");
+                checkEq(3, out[1] & 0xFF, "DI srv perm 30 crea gm = 3");
+
+                // Denied callers never even probe the chunk's block entities and never leak bytes.
+                int checksBefore = chunk00.checkCalls;
+                for (int deniedPid : new int[] { 0, 10, 11, 50, 999 }) {
+                    checkAbsentNoLeak(dedAd, opBlt, diBlockReq(deniedPid, 0, 2, 64, 3), "DI blt denied " + deniedPid);
+                    checkAbsentNoLeak(dedAd, opElt, diEntityReq(deniedPid, (1L << 32) | 101L), "DI elt denied " + deniedPid);
+                    checkAbsentNoLeak(dedAd, opCbp, diBlockReq(deniedPid, 0, 7, 64, 3), "DI cbp denied " + deniedPid);
+                }
+                // Authorized survival (20) is denied command_block_preview.
+                checkAbsentNoLeak(dedAd, opCbp, diBlockReq(20, 0, 7, 64, 3), "DI cbp denied surv gm");
+                checkEq(checksBefore, chunk00.checkCalls, "DI denied callers never touch chunk BEs");
+
+                // Authorized survival (20): single-block loot table (LEFT yes, RIGHT no, pot yes, seed preserved).
+                int bn = Mc264BlockOps.handleHostCall(dedAd, opBlt, diBlockReq(20, 0, 2, 64, 3), 20, out, out.length);
+                String expDungeon = "minecraft:chests/simple_dungeon";
+                checkEq(13 + expDungeon.length(), bn, "DI blt left len");
+                checkEq(1, out[0] & 0xFF, "DI blt left tag");
+                checkEq(Long.MIN_VALUE, com.marrow.hostcore.HostCallCodec.getLe64(out, 1), "DI blt left seed");
+                check(expDungeon.equals(new String(out, 13, expDungeon.length(), java.nio.charset.StandardCharsets.UTF_8)),
+                    "DI blt left id");
+                check(leftChest.getLootTable() == dungeonKey, "DI blt left chest still unopened");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 3, 64, 3), "DI blt right half not combined");
+                int pn = Mc264BlockOps.handleHostCall(dedAd, opBlt, diBlockReq(20, 0, 4, 64, 3), 20, out, out.length);
+                checkEq(13 + expDungeon.length(), pn, "DI blt pot len");
+                checkEq(0L, com.marrow.hostcore.HostCallCodec.getLe64(out, 1), "DI blt pot seed 0");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 5, 64, 3), "DI blt removed");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 6, 64, 3), "DI blt stone");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 7, 64, 3), "DI blt cmd block");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 32, 64, 0), "DI blt empty chunk");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 16, 64, 0), "DI blt unloaded chunk");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 2, -65, 3), "DI blt oob y");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, -1, 2, 64, 3), "DI blt wrong dim");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 999, 2, 64, 3), "DI blt unknown dim");
+                // Reach boundary: 63 allowed, 64 denied.
+                checkEq(13 + expDungeon.length(),
+                    Mc264BlockOps.handleHostCall(dedAd, opBlt, diBlockReq(20, 0, 63, 64, 0), 20, out, out.length),
+                    "DI blt reach 63 ok");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 64, 64, 0), "DI blt reach 64 denied");
+
+                // Entity loot table: default, custom, invisible (hidden from 20, visible to spectator 40), no-LT, reach, unloaded, wrong dim, bad handle.
+                String expZombie = "minecraft:entities/zombie";
+                int en = Mc264BlockOps.handleHostCall(dedAd, opElt, diEntityReq(20, (1L << 32) | 101L), 12, out, out.length);
+                checkEq(5 + expZombie.length(), en, "DI elt zombie len");
+                check(expZombie.equals(new String(out, 5, expZombie.length(), java.nio.charset.StandardCharsets.UTF_8)),
+                    "DI elt zombie id");
+                String expBoss = "example:entities/boss";
+                int cn = Mc264BlockOps.handleHostCall(dedAd, opElt, diEntityReq(20, (1L << 32) | 102L), 12, out, out.length);
+                checkEq(5 + expBoss.length(), cn, "DI elt custom len");
+                check(expBoss.equals(new String(out, 5, expBoss.length(), java.nio.charset.StandardCharsets.UTF_8)),
+                    "DI elt custom id");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, (1L << 32) | 103L), "DI elt invis hidden from surv");
+                checkEq(5 + expZombie.length(),
+                    Mc264BlockOps.handleHostCall(dedAd, opElt, diEntityReq(40, (1L << 32) | 103L), 12, out, out.length),
+                    "DI elt invis visible to spectator gm");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, (1L << 32) | 104L), "DI elt item no loot table");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, (1L << 32) | 105L), "DI elt reach 64 denied");
+                checkEq(5 + expZombie.length(),
+                    Mc264BlockOps.handleHostCall(dedAd, opElt, diEntityReq(20, (1L << 32) | 106L), 12, out, out.length),
+                    "DI elt reach 63.5 ok");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, (1L << 32) | 107L), "DI elt unloaded chunk");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, (1L << 32) | 108L), "DI elt wrong dim");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, 101L), "DI elt gen 0 rejected");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, (2L << 32) | 101L), "DI elt bad gen rejected");
+                // Unopened chest minecart's container loot table is NOT exposed via entity_loot_table.
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, (1L << 32) | 201L), "DI elt ignores container loot table");
+
+                // Command block preview for authorized creative (30): long truncated, empty "", surrogate split, no lastOutput leak.
+                String expLong = longComment.substring(0, 37) + "...";
+                int k1 = Mc264BlockOps.handleHostCall(dedAd, opCbp, diBlockReq(30, 0, 7, 64, 3), 20, out, out.length);
+                checkEq(5 + expLong.length(), k1, "DI cbp long len");
+                String gotLong = new String(out, 5, expLong.length(), java.nio.charset.StandardCharsets.UTF_8);
+                check(expLong.equals(gotLong) && !gotLong.contains("SECRET_OUTPUT"), "DI cbp long preview");
+                check(longComment.equals(cmdLong.getCommandBlock().getCommand()), "DI cbp backing cmd untouched");
+                int k2 = Mc264BlockOps.handleHostCall(dedAd, opCbp, diBlockReq(30, 0, 8, 64, 3), 20, out, out.length);
+                checkEq(5, k2, "DI cbp empty len");
+                checkEq(1, out[0] & 0xFF, "DI cbp empty tag");
+                checkEq(0, com.marrow.hostcore.HostCallCodec.getLe32(out, 1), "DI cbp empty slen");
+                String expSurr = "a".repeat(36) + "...";
+                int k3 = Mc264BlockOps.handleHostCall(dedAd, opCbp, diBlockReq(30, 0, 9, 64, 3), 20, out, out.length);
+                checkEq(5 + expSurr.length(), k3, "DI cbp surrogate len");
+                check(expSurr.equals(new String(out, 5, expSurr.length(), java.nio.charset.StandardCharsets.UTF_8)),
+                    "DI cbp surrogate preview");
+                checkAbsentNoLeak(dedAd, opCbp, diBlockReq(30, 0, 2, 64, 3), "DI cbp chest absent");
+
+                // Non-finite player eye position fails closed.
+                ContainerInUseBootstrapChecks.setField(sp30, net.minecraft.world.entity.Entity.class,
+                    "position", new net.minecraft.world.phys.Vec3(Double.NaN, 63.0d, 0.0d));
+                checkAbsentNoLeak(dedAd, opCbp, diBlockReq(30, 0, 7, 64, 3), "DI cbp NaN pos denied");
+                ContainerInUseBootstrapChecks.setField(sp30, net.minecraft.world.entity.Entity.class,
+                    "position", new net.minecraft.world.phys.Vec3(0.0d, 63.0d, 0.0d));
+
+                // Live revocation: drop instabuild -> cbp denied, blt still allowed; drop GAMEMASTER -> both denied.
+                sp30.getAbilities().instabuild = false;
+                checkAbsentNoLeak(dedAd, opCbp, diBlockReq(30, 0, 7, 64, 3), "DI revoke instabuild denies cbp");
+                checkEq(13 + expDungeon.length(),
+                    Mc264BlockOps.handleHostCall(dedAd, opBlt, diBlockReq(30, 0, 2, 64, 3), 20, out, out.length),
+                    "DI revoke instabuild keeps blt");
+                srv.permsByUuid.put(u30, net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(net.minecraft.server.permissions.PermissionLevel.ALL));
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(30, 0, 2, 64, 3), "DI revoke gm denies blt");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(30, (1L << 32) | 101L), "DI revoke gm denies elt");
+                checkEq(2, Mc264BlockOps.handleHostCall(dedAd, opPerm, diPermReq(30), 4, out, 2), "DI revoke perm read");
+                checkEq(0, out[1] & 0xFF, "DI revoke perm flags 0");
+
+                // entity_has_pending_loot: unopened vs empty chest minecart (both untouched, no ID/seed/slots!).
+                checkEq(2, Mc264BlockOps.handleHostCall(dedAd, opEhpl, diPendingReq((1L << 32) | 201L), 8, out, 2), "DI ehpl unopened len");
+                checkEq(1, out[0] & 0xFF, "DI ehpl unopened tag");
+                checkEq(1, out[1] & 0xFF, "DI ehpl unopened true");
+                checkEq(2, Mc264BlockOps.handleHostCall(dedAd, opEhpl, diPendingReq((1L << 32) | 202L), 8, out, 2), "DI ehpl empty len");
+                checkEq(1, out[0] & 0xFF, "DI ehpl empty tag");
+                checkEq(0, out[1] & 0xFF, "DI ehpl empty false");
+                check(cartUnopened.getContainerLootTable() == dungeonKey, "DI ehpl unopened lootTable untouched");
+                checkEq(-42L, cartUnopened.getContainerLootTableSeed(), "DI ehpl unopened seed untouched");
+                check(cartEmpty.getContainerLootTable() == null, "DI ehpl empty lootTable untouched");
+                checkEq(0L, cartEmpty.getContainerLootTableSeed(), "DI ehpl empty seed untouched");
+                checkAbsentNoLeak(dedAd, opEhpl, diPendingReq((1L << 32) | 101L), "DI ehpl zombie absent");
+                checkAbsentNoLeak(dedAd, opEhpl, diPendingReq((1L << 32) | 203L), "DI ehpl unloaded cart absent");
+                checkAbsentNoLeak(dedAd, opEhpl, diPendingReq((1L << 32) | 204L), "DI ehpl removed cart absent");
+                checkAbsentNoLeak(dedAd, opEhpl, diPendingReq(201L), "DI ehpl gen 0 absent");
+                checkAbsentNoLeak(dedAd, opEhpl, diPendingReq((1L << 32) | 999L), "DI ehpl missing absent");
+
+                // Stopping and stopped server -> all 5 absent.
+                ContainerInUseBootstrapChecks.setField(dedAd, Mc264Adapter.class, "serverStopping", true);
+                checkAbsentNoLeak(dedAd, opPerm, diPermReq(20), "DI stopping perm");
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 2, 64, 3), "DI stopping blt");
+                checkAbsentNoLeak(dedAd, opElt, diEntityReq(20, (1L << 32) | 101L), "DI stopping elt");
+                checkAbsentNoLeak(dedAd, opCbp, diBlockReq(20, 0, 7, 64, 3), "DI stopping cbp");
+                checkAbsentNoLeak(dedAd, opEhpl, diPendingReq((1L << 32) | 201L), "DI stopping ehpl");
+                ContainerInUseBootstrapChecks.setField(dedAd, Mc264Adapter.class, "serverStopping", false);
+                ContainerInUseBootstrapChecks.setField(dedAd, Mc264Adapter.class, "serverStopped", true);
+                checkAbsentNoLeak(dedAd, opBlt, diBlockReq(20, 0, 2, 64, 3), "DI stopped blt");
+                checkAbsentNoLeak(dedAd, opEhpl, diPendingReq((1L << 32) | 201L), "DI stopped ehpl");
+            } finally {
+                Mc264BlockOps.setClientLookup(null);
+                clientRt.shutdown();
+                dedRt.shutdown();
+                try {
+                    java.nio.file.Files.deleteIfExists(tmpClient);
+                    java.nio.file.Files.deleteIfExists(tmpDed);
                 } catch (java.io.IOException ignored) {
                     // Best-effort temp directory cleanup.
                 }

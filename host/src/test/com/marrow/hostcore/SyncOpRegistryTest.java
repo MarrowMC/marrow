@@ -338,6 +338,11 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_PROPERTIES), "block_properties routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_PICK_INFO), "client_pick_info routed to hostCall");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK), "client_block_render_stack routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_DEBUG_PERMISSIONS), "player_debug_permissions routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LOOT_TABLE), "block_loot_table routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENTITY_LOOT_TABLE), "entity_loot_table routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_COMMAND_BLOCK_PREVIEW), "command_block_preview routed to hostCall");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENTITY_HAS_PENDING_LOOT), "entity_has_pending_loot routed to hostCall");
         check(!HostCallCodec.isHostCallOp(300), "op 300 not swallowed by hostCall range");
 
         // 3. Sibling internal opcode namespaces stay collision-free.
@@ -448,6 +453,11 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("HC_BLOCK_PROPERTIES"), "block_properties must stay read-only");
         check(readOnlyOps.contains("HC_CLIENT_PICK_INFO"), "client_pick_info must stay read-only");
         check(readOnlyOps.contains("HC_CLIENT_BLOCK_RENDER_STACK"), "client_block_render_stack must stay read-only");
+        check(readOnlyOps.contains("HC_PLAYER_DEBUG_PERMISSIONS"), "player_debug_permissions must stay read-only");
+        check(readOnlyOps.contains("HC_BLOCK_LOOT_TABLE"), "block_loot_table must stay read-only");
+        check(readOnlyOps.contains("HC_ENTITY_LOOT_TABLE"), "entity_loot_table must stay read-only");
+        check(readOnlyOps.contains("HC_COMMAND_BLOCK_PREVIEW"), "command_block_preview must stay read-only");
+        check(readOnlyOps.contains("HC_ENTITY_HAS_PENDING_LOOT"), "entity_has_pending_loot must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_DAMAGE_EVENTS"), "client_damage_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_BLOCK_EVENTS"), "client_block_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_ENTITY_EVENTS"), "client_entity_events is a read-only ring read");

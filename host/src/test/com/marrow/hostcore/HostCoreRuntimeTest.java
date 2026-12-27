@@ -17327,7 +17327,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-785.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xEC7CF56B61E84BB6L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1223: prior 785-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 168, "i1223: at least 168 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-786.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xDB7D9784D657825AL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1222: prior 786-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 169, "i1222: at least 169 compatible ABI v4 hashes");
         checkEq(47, PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION, "i1209: SYNC_OP_MANNEQUIN_DESCRIPTION == 47");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_MANNEQUIN_DESCRIPTION), "i1209: 47 in playerOps range");
         checkEq(8, PlayerOpsCodec.MANNEQUIN_DESCRIPTION_REQ_BYTES, "i1209: req == 8");
@@ -17490,6 +17493,91 @@ public final class HostCoreRuntimeTest {
         }
         checkEq(186, HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK, "i1223: HC_CLIENT_BLOCK_RENDER_STACK == 186");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_BLOCK_RENDER_STACK), "i1223: in hostCall range");
+        checkEq(187, HostCallCodec.HC_PLAYER_DEBUG_PERMISSIONS, "i1222: HC_PLAYER_DEBUG_PERMISSIONS == 187");
+        checkEq(188, HostCallCodec.HC_BLOCK_LOOT_TABLE, "i1222: HC_BLOCK_LOOT_TABLE == 188");
+        checkEq(189, HostCallCodec.HC_ENTITY_LOOT_TABLE, "i1222: HC_ENTITY_LOOT_TABLE == 189");
+        checkEq(190, HostCallCodec.HC_COMMAND_BLOCK_PREVIEW, "i1222: HC_COMMAND_BLOCK_PREVIEW == 190");
+        checkEq(191, HostCallCodec.HC_ENTITY_HAS_PENDING_LOOT, "i1222: HC_ENTITY_HAS_PENDING_LOOT == 191");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENTITY_HAS_PENDING_LOOT), "i1222: 191 in range");
+        checkEq(8, HostCallCodec.ENTITY_HAS_PENDING_LOOT_REQ_WIRE_BYTES, "i1222: ehpl req == 8");
+        checkEq(2, HostCallCodec.ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES, "i1222: ehpl resp == 2");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_DEBUG_PERMISSIONS), "i1222: 187 in range");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LOOT_TABLE), "i1222: 188 in range");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_ENTITY_LOOT_TABLE), "i1222: 189 in range");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_COMMAND_BLOCK_PREVIEW), "i1222: 190 in range");
+        checkEq(4, HostCallCodec.PLAYER_DEBUG_PERMISSIONS_REQ_WIRE_BYTES, "i1222: perm req == 4");
+        checkEq(2, HostCallCodec.PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES, "i1222: perm resp == 2");
+        checkEq(1, HostCallCodec.DEBUG_PERM_FLAG_COMMANDS_GAMEMASTER, "i1222: flag gm == 1");
+        checkEq(2, HostCallCodec.DEBUG_PERM_FLAG_GAME_MASTER_BLOCKS, "i1222: flag gmb == 2");
+        checkEq(20, HostCallCodec.BLOCK_LOOT_TABLE_REQ_WIRE_BYTES, "i1222: blt req == 20");
+        checkEq(13, HostCallCodec.BLOCK_LOOT_TABLE_HDR_WIRE_BYTES, "i1222: blt hdr == 13");
+        checkEq(512, HostCallCodec.DEBUG_LOOT_TABLE_ID_MAX_BYTES, "i1222: lt max id == 512");
+        checkEq(525, HostCallCodec.BLOCK_LOOT_TABLE_MAX_RESP_WIRE_BYTES, "i1222: blt max resp == 525");
+        checkEq(12, HostCallCodec.ENTITY_LOOT_TABLE_REQ_WIRE_BYTES, "i1222: elt req == 12");
+        checkEq(5, HostCallCodec.ENTITY_LOOT_TABLE_HDR_WIRE_BYTES, "i1222: elt hdr == 5");
+        checkEq(517, HostCallCodec.ENTITY_LOOT_TABLE_MAX_RESP_WIRE_BYTES, "i1222: elt max resp == 517");
+        checkEq(20, HostCallCodec.COMMAND_BLOCK_PREVIEW_REQ_WIRE_BYTES, "i1222: cbp req == 20");
+        checkEq(5, HostCallCodec.COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES, "i1222: cbp hdr == 5");
+        checkEq(40, HostCallCodec.COMMAND_BLOCK_PREVIEW_MAX_UTF16, "i1222: cbp max utf16 == 40");
+        checkEq(37, HostCallCodec.COMMAND_BLOCK_PREVIEW_PREFIX_UTF16, "i1222: cbp prefix utf16 == 37");
+        checkEq(120, HostCallCodec.COMMAND_BLOCK_PREVIEW_MAX_BYTES, "i1222: cbp max bytes == 120");
+        checkEq(125, HostCallCodec.COMMAND_BLOCK_PREVIEW_MAX_RESP_WIRE_BYTES, "i1222: cbp max resp == 125");
+        check(HostCallCodec.DEBUG_INSPECT_MAX_REACH == 64.0d, "i1222: max reach == 64.0");
+        {
+            check(HostCallCodec.formatCommandBlockPreview(null) == null, "i1222: fmt null");
+            check("".equals(HostCallCodec.formatCommandBlockPreview("")), "i1222: fmt empty");
+            String s40 = "a".repeat(40);
+            String s41 = "a".repeat(41);
+            check(s40.equals(HostCallCodec.formatCommandBlockPreview(s40)), "i1222: fmt 40 exact");
+            check(("a".repeat(37) + "...").equals(HostCallCodec.formatCommandBlockPreview(s41)), "i1222: fmt 41 trunc");
+            String emoji = "\uD83D\uDE00";
+            // Surrogate pair at indices 36..37 must cut at 36 (no dangling high surrogate).
+            String split = "a".repeat(36) + emoji + "bbb";
+            check(("a".repeat(36) + "...").equals(HostCallCodec.formatCommandBlockPreview(split)), "i1222: fmt surrogate split");
+            // Surrogate pair at indices 35..36 fits inside 37.
+            String fit = "a".repeat(35) + emoji + "bbbb";
+            check(("a".repeat(35) + emoji + "...").equals(HostCallCodec.formatCommandBlockPreview(fit)), "i1222: fmt surrogate fit");
+            // 40 BMP 3-byte chars = 120 UTF-8 bytes; 41 truncates to 37 + "..." = 114 bytes.
+            byte[] cbuf = new byte[HostCallCodec.COMMAND_BLOCK_PREVIEW_MAX_RESP_WIRE_BYTES];
+            checkEq(125, HostCallCodec.encodeCommandBlockPreview(cbuf, cbuf.length, "\u4E2D".repeat(40)), "i1222: cbp 40 cjk");
+            checkEq(119, HostCallCodec.encodeCommandBlockPreview(cbuf, cbuf.length, "\u4E2D".repeat(41)), "i1222: cbp 41 cjk");
+            checkEq(5, HostCallCodec.encodeCommandBlockPreview(cbuf, cbuf.length, ""), "i1222: cbp empty 5B");
+            checkEq(1, cbuf[0] & 0xFF, "i1222: cbp empty tag");
+            checkEq(0, HostCallCodec.getLe32(cbuf, 1), "i1222: cbp empty len");
+            checkEq(1, HostCallCodec.encodeCommandBlockPreview(cbuf, cbuf.length, null), "i1222: cbp null absent");
+            checkEq(0, cbuf[0] & 0xFF, "i1222: cbp null tag");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeCommandBlockPreview(cbuf, 4, ""), "i1222: cbp too small");
+
+            byte[] pbuf = new byte[2];
+            checkEq(2, HostCallCodec.encodeDebugPermissions(pbuf, 2, true, false), "i1222: perm gm only");
+            checkEq(1, pbuf[1] & 0xFF, "i1222: perm gm bits");
+            checkEq(2, HostCallCodec.encodeDebugPermissions(pbuf, 2, true, true), "i1222: perm both");
+            checkEq(3, pbuf[1] & 0xFF, "i1222: perm both bits");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeDebugPermissions(pbuf, 1, false, false), "i1222: perm too small");
+
+            byte[] lbuf = new byte[HostCallCodec.BLOCK_LOOT_TABLE_MAX_RESP_WIRE_BYTES];
+            String id = "minecraft:chests/simple_dungeon";
+            int ln = HostCallCodec.encodeBlockLootTable(lbuf, lbuf.length, id, Long.MIN_VALUE);
+            checkEq(13 + id.length(), ln, "i1222: blt len");
+            checkEq(Long.MIN_VALUE, HostCallCodec.getLe64(lbuf, 1), "i1222: blt neg seed");
+            checkEq(id.length(), HostCallCodec.getLe32(lbuf, 9), "i1222: blt id len");
+            checkEq(1, HostCallCodec.encodeBlockLootTable(lbuf, lbuf.length, "", 0L), "i1222: blt empty absent");
+            checkEq(1, HostCallCodec.encodeBlockLootTable(lbuf, lbuf.length, "a".repeat(513), 0L), "i1222: blt >512 absent");
+            checkEq(525, HostCallCodec.encodeBlockLootTable(lbuf, lbuf.length, "a".repeat(512), 42L), "i1222: blt 512 ok");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeBlockLootTable(lbuf, 12 + id.length(), id, 1L), "i1222: blt too small");
+            checkEq(1, HostCallCodec.encodeEntityLootTable(lbuf, lbuf.length, "a".repeat(513)), "i1222: elt >512 absent");
+            checkEq(517, HostCallCodec.encodeEntityLootTable(lbuf, lbuf.length, "a".repeat(512)), "i1222: elt 512 ok");
+            checkEq(1, HostCallCodec.encodeEntityLootTable(lbuf, lbuf.length, null), "i1222: elt null absent");
+        }
+        {
+            byte[] eb = new byte[2];
+            checkEq(2, HostCallCodec.encodeEntityHasPendingLoot(eb, 2, true), "i1222: ehpl true len");
+            checkEq(1, eb[0] & 0xFF, "i1222: ehpl true tag");
+            checkEq(1, eb[1] & 0xFF, "i1222: ehpl true val");
+            checkEq(2, HostCallCodec.encodeEntityHasPendingLoot(eb, 2, false), "i1222: ehpl false len");
+            checkEq(0, eb[1] & 0xFF, "i1222: ehpl false val");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeEntityHasPendingLoot(eb, 1, true), "i1222: ehpl too small");
+        }
         checkEq(12, HostCallCodec.CLIENT_RENDER_STACK_REQ_WIRE_BYTES, "i1223: req == 12");
         checkEq(23, HostCallCodec.CLIENT_RENDER_STACK_RESP_WIRE_BYTES, "i1223: resp == 23");
         checkEq(1, HostCallCodec.CLIENT_RENDER_STACK_DECORATED_POT, "i1223: kind pot == 1");

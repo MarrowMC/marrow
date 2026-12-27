@@ -1049,3 +1049,251 @@ test "issue_1207_comparator_output_signal_codec_and_sim_host" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn pbe_debug_perms_roundtrip_no_alloc(p: Option<DebugPermissions>) -> Option<DebugPermissions> {
+    let buf: [u8; 2] = [0u8; 2]
+    let n: u64 = encode_debug_permissions_resp(p, mut buf)
+    if n == 0u64 { return .None }
+    decode_debug_permissions_resp(buf[0u64..n])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pbe_pending_loot_roundtrip_no_alloc(p: Option<bool>) -> Option<bool> {
+    let buf: [u8; 2] = [0u8; 2]
+    let n: u64 = encode_entity_has_pending_loot_resp(p, mut buf)
+    if n == 0u64 { return .None }
+    decode_entity_has_pending_loot_resp(buf[0u64..n])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pbe_encode_cbp_no_alloc(cmd: str, mut out: [u8]) -> u64 {
+    encode_command_block_preview_resp(cmd, mut out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pbe_encode_blt_no_alloc(info: BlockLootTableInfo, mut out: [u8]) -> u64 {
+    encode_block_loot_table_resp(info, mut out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pbe_encode_elt_no_alloc(id: str, mut out: [u8]) -> u64 {
+    encode_entity_loot_table_resp(id, mut out)
+}
+
+priv fn pbe_repeat_str(unit: str, count: u64) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < count {
+        out.push(unit)
+        i += 1u64
+    }
+    out
+}
+
+test "issue_1222_debug_inspect_and_pending_loot_codecs_and_sim_host" {
+    assert OP_WR_PLAYER_DEBUG_PERMISSIONS == 0x07C8u32
+    assert OP_WR_BLOCK_LOOT_TABLE == 0x07C9u32
+    assert OP_WR_ENTITY_LOOT_TABLE == 0x07CAu32
+    assert OP_WR_COMMAND_BLOCK_PREVIEW == 0x07CBu32
+    assert OP_WR_ENTITY_HAS_PENDING_LOOT == 0x07CCu32
+    assert PLAYER_DEBUG_PERMISSIONS_REQ_WIRE_BYTES == 4u64
+    assert PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES == 2u64
+    assert BLOCK_LOOT_TABLE_REQ_WIRE_BYTES == 20u64
+    assert BLOCK_LOOT_TABLE_MAX_RESP_WIRE_BYTES == 525u64
+    assert ENTITY_LOOT_TABLE_REQ_WIRE_BYTES == 12u64
+    assert ENTITY_LOOT_TABLE_MAX_RESP_WIRE_BYTES == 517u64
+    assert COMMAND_BLOCK_PREVIEW_REQ_WIRE_BYTES == 20u64
+    assert COMMAND_BLOCK_PREVIEW_MAX_UTF16 == 40u64
+    assert COMMAND_BLOCK_PREVIEW_PREFIX_UTF16 == 37u64
+    assert COMMAND_BLOCK_PREVIEW_MAX_BYTES == 120u64
+    assert COMMAND_BLOCK_PREVIEW_MAX_RESP_WIRE_BYTES == 125u64
+    assert ENTITY_HAS_PENDING_LOOT_REQ_WIRE_BYTES == 8u64
+    assert ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES == 2u64
+    assert DEBUG_INSPECT_MAX_REACH == 64.0f64
+
+    // 1. DebugPermissions codec (including forward-compat unknown flag bits 2..7).
+    let out0: [u8; 0] = []
+    let out1: [u8; 1] = [9u8]
+    let p_none: DebugPermissions = debug_permissions_none()
+    let p_surv: DebugPermissions = DebugPermissions { commands_gamemaster: true, game_master_blocks: false }
+    let p_crea: DebugPermissions = DebugPermissions { commands_gamemaster: true, game_master_blocks: true }
+    let p_gmb: DebugPermissions = DebugPermissions { commands_gamemaster: false, game_master_blocks: true }
+    assert encode_debug_permissions_resp(.None, mut out0) == 0u64
+    assert encode_debug_permissions_resp(.None, mut out1) == 1u64 && out1[0u64] == 0u8
+    assert encode_debug_permissions_resp(.Some(p_none), mut out1) == 0u64
+    assert pbe_debug_perms_roundtrip_no_alloc(.None) is .None
+    assert pbe_debug_perms_roundtrip_no_alloc(.Some(p_none)) == .Some(p_none)
+    assert pbe_debug_perms_roundtrip_no_alloc(.Some(p_surv)) == .Some(p_surv)
+    assert pbe_debug_perms_roundtrip_no_alloc(.Some(p_crea)) == .Some(p_crea)
+    assert pbe_debug_perms_roundtrip_no_alloc(.Some(p_gmb)) == .Some(p_gmb)
+    assert decode_debug_permissions_resp([1u8, 0xFDu8]) == .Some(p_surv)
+    assert decode_debug_permissions_resp([]) is .None
+    assert decode_debug_permissions_resp([1u8]) is .None
+    assert decode_debug_permissions_resp([2u8, 3u8]) is .None
+    assert decode_debug_permissions_resp([1u8, 3u8, 0u8]) is .None
+
+    // 2. BlockLootTableInfo & entity_loot_table codecs (signed seeds, 512 B bound, bad UTF-8).
+    let lbuf: [u8; 525] = [0u8; 525]
+    let i64_min: i64 = std.i64.MIN
+    let i64_max: i64 = std.i64.MAX
+    let blt: BlockLootTableInfo = BlockLootTableInfo { id: "minecraft:chests/simple_dungeon", seed: i64_min }
+    let bn: u64 = pbe_encode_blt_no_alloc(blt, mut lbuf)
+    assert bn == 13u64 + 31u64
+    assert decode_block_loot_table_resp(lbuf[0u64..bn]) == .Some(block_loot_table_info_clone(blt))
+    assert decode_block_loot_table_resp(lbuf[0u64..(bn - 1u64)]) is .None
+    assert decode_block_loot_table_resp(lbuf[0u64..(bn + 1u64)]) is .None
+    let blt_max: BlockLootTableInfo = BlockLootTableInfo { id: pbe_repeat_str("a", 512u64), seed: i64_max }
+    assert pbe_encode_blt_no_alloc(blt_max, mut lbuf) == 525u64
+    assert decode_block_loot_table_resp(lbuf) == .Some(block_loot_table_info_clone(blt_max))
+    let blt_over: BlockLootTableInfo = BlockLootTableInfo { id: pbe_repeat_str("a", 513u64), seed: 0i64 }
+    assert pbe_encode_blt_no_alloc(blt_over, mut lbuf) == 1u64 && lbuf[0u64] == 0u8
+    let blt_empty: BlockLootTableInfo = BlockLootTableInfo { id: "", seed: 0i64 }
+    assert pbe_encode_blt_no_alloc(blt_empty, mut lbuf) == 1u64 && lbuf[0u64] == 0u8
+    let bad_blt: [u8; 14] = [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0xFFu8]
+    assert decode_block_loot_table_resp(bad_blt) is .None
+    assert decode_block_loot_table_resp([1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]) is .None
+
+    let ebuf: [u8; 517] = [0u8; 517]
+    let en: u64 = pbe_encode_elt_no_alloc("minecraft:entities/zombie", mut ebuf)
+    assert en == 5u64 + 25u64
+    assert decode_entity_loot_table_resp(ebuf[0u64..en]) == .Some("minecraft:entities/zombie")
+    assert decode_entity_loot_table_resp(ebuf[0u64..(en + 1u64)]) is .None
+    assert pbe_encode_elt_no_alloc("", mut ebuf) == 1u64 && ebuf[0u64] == 0u8
+    assert pbe_encode_elt_no_alloc(pbe_repeat_str("b", 513u64), mut ebuf) == 1u64 && ebuf[0u64] == 0u8
+    assert decode_entity_loot_table_resp([1u8, 0u8, 0u8, 0u8, 0u8]) is .None
+    assert decode_entity_loot_table_resp([1u8, 1u8, 0u8, 0u8, 0u8, 0xFFu8]) is .None
+
+    // 3. Command block preview UTF-16 truncation (exact 40, 41, surrogate-pair split/fit, CJK, empty).
+    let cbuf: [u8; 125] = [0u8; 125]
+    assert format_command_block_preview("") == ""
+    let a40: str = pbe_repeat_str("a", 40u64)
+    let a41: str = pbe_repeat_str("a", 41u64)
+    let a37_dots: str = pbe_repeat_str("a", 37u64)
+    a37_dots.push("...")
+    assert format_command_block_preview(a40) == a40
+    assert format_command_block_preview(a41) == a37_dots
+    let split_in: str = pbe_repeat_str("a", 36u64)
+    split_in.push("\u{1F600}bbb")
+    let split_want: str = pbe_repeat_str("a", 36u64)
+    split_want.push("...")
+    assert format_command_block_preview(split_in) == split_want
+    let fit_in: str = pbe_repeat_str("a", 35u64)
+    fit_in.push("\u{1F600}bbbb")
+    let fit_want: str = pbe_repeat_str("a", 35u64)
+    fit_want.push("\u{1F600}...")
+    assert format_command_block_preview(fit_in) == fit_want
+    let cjk40: str = pbe_repeat_str("\u{4E2D}", 40u64)
+    let cjk41: str = pbe_repeat_str("\u{4E2D}", 41u64)
+    assert pbe_encode_cbp_no_alloc(cjk40, mut cbuf) == 125u64
+    assert decode_command_block_preview_resp(cbuf) == .Some(cjk40)
+    let cn41: u64 = pbe_encode_cbp_no_alloc(cjk41, mut cbuf)
+    assert cn41 == 119u64
+    assert decode_command_block_preview_resp(cbuf[0u64..cn41]) == .Some(format_command_block_preview(cjk41))
+    let cns: u64 = pbe_encode_cbp_no_alloc(split_in, mut cbuf)
+    assert decode_command_block_preview_resp(cbuf[0u64..cns]) == .Some(split_want)
+    let cn0: u64 = pbe_encode_cbp_no_alloc("", mut cbuf)
+    assert cn0 == 5u64
+    assert decode_command_block_preview_resp(cbuf[0u64..cn0]) == .Some("")
+    assert decode_command_block_preview_resp([0u8]) is .None
+    // Reject a raw 41-ASCII-char wire payload (<= 120 B, but > 40 UTF-16 units).
+    let raw41: [u8; 46] = ['x'; 46]
+    raw41[0u64] = 1u8
+    wire.put_u32_le(mut raw41, 1u64, 41u32)
+    assert decode_command_block_preview_resp(raw41) is .None
+
+    // 4. entity_has_pending_loot codec.
+    assert pbe_pending_loot_roundtrip_no_alloc(.None) is .None
+    assert pbe_pending_loot_roundtrip_no_alloc(.Some(false)) == .Some(false)
+    assert pbe_pending_loot_roundtrip_no_alloc(.Some(true)) == .Some(true)
+    assert decode_entity_has_pending_loot_resp([1u8, 2u8]) is .None
+    assert decode_entity_has_pending_loot_resp([1u8]) is .None
+    assert decode_entity_has_pending_loot_resp([0u8, 1u8]) is .None
+
+    // 5. SimHost fixtures: grants, denials, client hint isolation, revocation, truncation, empty, despawn, pending loot.
+    let s = sim_new()
+    let mob: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 50u64 }
+    let cart_unopened: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 60u64 }
+    let cart_empty: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 61u64 }
+    sim_set_player_debug_permissions(s, LOCAL_PLAYER_ID, p_crea)
+    sim_set_player_debug_permissions(s, 10u32, p_none)
+    sim_set_player_debug_permissions(s, 20u32, p_surv)
+    sim_set_player_debug_permissions(s, 30u32, p_crea)
+    sim_set_block_loot_table(s, 0i32, 1i32, 64i32, 2i32, "minecraft:chests/simple_dungeon", -99i64)
+    sim_set_entity_loot_table(s, mob, "minecraft:entities/zombie")
+    sim_set_command_block_preview(s, 0i32, 3i32, 64i32, 2i32, a41)
+    sim_set_command_block_preview(s, 0i32, 4i32, 64i32, 2i32, "")
+    sim_set_entity_pending_loot(s, cart_unopened, true)
+    sim_set_entity_pending_loot(s, cart_empty, false)
+
+    provide { SimHost(s) } {
+        // Client hint is readable on LOCAL_PLAYER_ID, yet NEVER authorizes server reads.
+        assert WorldRead.player_debug_permissions(LOCAL_PLAYER_ID) == .Some(p_crea)
+        assert WorldRead.block_loot_table(LOCAL_PLAYER_ID, 0i32, 1i32, 64i32, 2i32) is .None
+        assert WorldRead.entity_loot_table(LOCAL_PLAYER_ID, mob) is .None
+        assert WorldRead.command_block_preview(LOCAL_PLAYER_ID, 0i32, 3i32, 64i32, 2i32) is .None
+
+        // Unset (99) and ordinary (10) players are denied all three privileged reads.
+        assert WorldRead.player_debug_permissions(99u32) is .None
+        assert WorldRead.player_debug_permissions(10u32) == .Some(p_none)
+        assert WorldRead.block_loot_table(10u32, 0i32, 1i32, 64i32, 2i32) is .None
+        assert WorldRead.entity_loot_table(10u32, mob) is .None
+        assert WorldRead.command_block_preview(10u32, 0i32, 3i32, 64i32, 2i32) is .None
+        assert WorldRead.block_loot_table(99u32, 0i32, 1i32, 64i32, 2i32) is .None
+
+        // Authorized survival (20): loot tables allowed, command block denied.
+        assert WorldRead.block_loot_table(20u32, 0i32, 1i32, 64i32, 2i32)
+            == .Some(BlockLootTableInfo { id: "minecraft:chests/simple_dungeon", seed: -99i64 })
+        assert WorldRead.block_loot_table(20u32, -1i32, 1i32, 64i32, 2i32) is .None
+        assert WorldRead.entity_loot_table(20u32, mob) == .Some("minecraft:entities/zombie")
+        assert WorldRead.entity_loot_table(20u32, ai.ENTITY_NULL) is .None
+        assert WorldRead.command_block_preview(20u32, 0i32, 3i32, 64i32, 2i32) is .None
+
+        // Authorized creative (30): all three allowed, including truncated and empty command.
+        assert WorldRead.command_block_preview(30u32, 0i32, 3i32, 64i32, 2i32) == .Some(a37_dots)
+        assert WorldRead.command_block_preview(30u32, 0i32, 4i32, 64i32, 2i32) == .Some("")
+        assert WorldRead.command_block_preview(30u32, 0i32, 9i32, 64i32, 2i32) is .None
+
+        // Container-entity pending loot (not gated on COMMANDS_GAMEMASTER).
+        assert WorldRead.entity_has_pending_loot(cart_unopened) == .Some(true)
+        assert WorldRead.entity_has_pending_loot(cart_empty) == .Some(false)
+        assert WorldRead.entity_has_pending_loot(mob) is .None
+        assert WorldRead.entity_has_pending_loot(ai.ENTITY_NULL) is .None
+    }
+
+    // Revocation takes effect immediately (creative -> survival -> cleared).
+    sim_set_player_debug_permissions(s, 30u32, p_surv)
+    provide { SimHost(s) } {
+        assert WorldRead.command_block_preview(30u32, 0i32, 3i32, 64i32, 2i32) is .None
+        assert WorldRead.block_loot_table(30u32, 0i32, 1i32, 64i32, 2i32) is .Some(_)
+    }
+    sim_clear_player_debug_permissions(s, 30u32)
+    provide { SimHost(s) } {
+        assert WorldRead.player_debug_permissions(30u32) is .None
+        assert WorldRead.block_loot_table(30u32, 0i32, 1i32, 64i32, 2i32) is .None
+        assert WorldRead.entity_loot_table(30u32, mob) is .None
+    }
+
+    // Clear helpers + entity_despawn cleanup.
+    sim_clear_block_loot_table(s, 0i32, 1i32, 64i32, 2i32)
+    sim_clear_entity_loot_table(s, mob)
+    sim_clear_command_block_preview(s, 0i32, 4i32, 64i32, 2i32)
+    sim_clear_entity_pending_loot(s, cart_unopened)
+    let spawned: ai.EntityId = provide { SimHost(s) } {
+        WorldWrite.spawn_entity(1u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.3f32, 1.8f32, 20.0f32)
+    }
+    sim_set_entity_loot_table(s, spawned, "minecraft:entities/pig")
+    sim_set_entity_pending_loot(s, spawned, true)
+    provide { SimHost(s) } {
+        assert WorldRead.block_loot_table(20u32, 0i32, 1i32, 64i32, 2i32) is .None
+        assert WorldRead.entity_loot_table(20u32, mob) is .None
+        assert WorldRead.entity_has_pending_loot(cart_unopened) is .None
+        assert WorldRead.entity_has_pending_loot(cart_empty) == .Some(false)
+        assert WorldRead.entity_loot_table(20u32, spawned) == .Some("minecraft:entities/pig")
+        assert WorldRead.entity_has_pending_loot(spawned) == .Some(true)
+        assert WorldWrite.entity_despawn(spawned)
+        assert WorldRead.entity_loot_table(20u32, spawned) is .None
+        assert WorldRead.entity_has_pending_loot(spawned) is .None
+    }
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

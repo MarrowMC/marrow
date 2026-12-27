@@ -7370,6 +7370,55 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_COMPARATOR_OUTPUT_SIGNAL, req, mut resp) else { return .None }
         decode_comparator_output_signal_resp(resp[0u64..n])
     }
+    fn player_debug_permissions(player_id: u32) -> Option<DebugPermissions> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        let resp: [u8; 2] = [0u8; 2]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_DEBUG_PERMISSIONS, req, mut resp) else { return .None }
+        decode_debug_permissions_resp(resp[0u64..n])
+    }
+    fn block_loot_table(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<BlockLootTableInfo> {
+        if player_id == LOCAL_PLAYER_ID || !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        wire.put_i32_le(mut req, 4u64, dim)
+        wire.put_i32_le(mut req, 8u64, x)
+        wire.put_i32_le(mut req, 12u64, y)
+        wire.put_i32_le(mut req, 16u64, z)
+        let resp: [u8; 525] = [0u8; 525]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_LOOT_TABLE, req, mut resp) else { return .None }
+        decode_block_loot_table_resp(resp[0u64..n])
+    }
+    fn entity_loot_table(player_id: u32, entity: ai.EntityId) -> Option<str> {
+        if player_id == LOCAL_PLAYER_ID || ai.EntityId.is_null(entity) || !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        wire.put_u64_le(mut req, 4u64, entity.bits)
+        let resp: [u8; 517] = [0u8; 517]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_LOOT_TABLE, req, mut resp) else { return .None }
+        decode_entity_loot_table_resp(resp[0u64..n])
+    }
+    fn command_block_preview(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<str> {
+        if player_id == LOCAL_PLAYER_ID || !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_u32_le(mut req, 0u64, player_id)
+        wire.put_i32_le(mut req, 4u64, dim)
+        wire.put_i32_le(mut req, 8u64, x)
+        wire.put_i32_le(mut req, 12u64, y)
+        wire.put_i32_le(mut req, 16u64, z)
+        let resp: [u8; 125] = [0u8; 125]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_COMMAND_BLOCK_PREVIEW, req, mut resp) else { return .None }
+        decode_command_block_preview_resp(resp[0u64..n])
+    }
+    fn entity_has_pending_loot(entity: ai.EntityId) -> Option<bool> {
+        if ai.EntityId.is_null(entity) || !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 2] = [0u8; 2]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_HAS_PENDING_LOOT, req, mut resp) else { return .None }
+        decode_entity_has_pending_loot_resp(resp[0u64..n])
+    }
     fn sign_is_waxed(dim: i32, x: i32, y: i32, z: i32) -> Option<bool> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 16] = [0u8; 16]

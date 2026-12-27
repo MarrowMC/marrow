@@ -5005,6 +5005,8 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
                 let _ = b_sl35[0u64].sim.ei.pose_info.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.ei.copper_golem_state.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.ei.mannequin_descriptions.remove(resolved.bits)
+                let _ = b_sl35[0u64].sim.port_be.entity_loot_tables.remove(resolved.bits)
+                let _ = b_sl35[0u64].sim.port_be.entity_pending_loot.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.ei.effects.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.ei.effects_ex.remove(resolved.bits)
                 let _ = b_sl35[0u64].sim.ei.drop_timers.remove(resolved.bits)
@@ -6525,6 +6527,36 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_comparator_output_signal(b_sl[0u64], dim, x, y, z)
+    }
+    fn player_debug_permissions(player_id: u32) -> Option<marrow.DebugPermissions> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_player_debug_permissions(b_sl[0u64], player_id)
+    }
+    fn block_loot_table(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<marrow.BlockLootTableInfo> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_block_loot_table(b_sl[0u64], player_id, dim, x, y, z)
+    }
+    fn entity_loot_table(player_id: u32, entity: ai.EntityId) -> Option<str> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_loot_table(b_sl[0u64], player_id, entity)
+    }
+    fn command_block_preview(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<str> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_command_block_preview(b_sl[0u64], player_id, dim, x, y, z)
+    }
+    fn entity_has_pending_loot(entity: ai.EntityId) -> Option<bool> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_has_pending_loot(b_sl[0u64], entity)
     }
     fn sign_is_waxed(dim: i32, x: i32, y: i32, z: i32) -> Option<bool> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

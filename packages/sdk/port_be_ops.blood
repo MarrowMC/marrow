@@ -91,6 +91,47 @@ pub const COMPARATOR_OUTPUT_SIGNAL_REQ_WIRE_BYTES: u64 = 16u64
 pub const COMPARATOR_OUTPUT_SIGNAL_RESP_WIRE_BYTES: u64 = 2u64
 /// Maximum redstone output signal returned by `WorldRead.comparator_output_signal` (`15`).
 pub const COMPARATOR_OUTPUT_SIGNAL_MAX: u8 = 15u8
+/// Fixed little-endian request size for `OP_WR_PLAYER_DEBUG_PERMISSIONS` (`player_id: u32`).
+pub const PLAYER_DEBUG_PERMISSIONS_REQ_WIRE_BYTES: u64 = 4u64
+/// Fixed little-endian wire size of a present `OP_WR_PLAYER_DEBUG_PERMISSIONS` reply (`present: u8 = 1`, `flags: u8`).
+pub const PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES: u64 = 2u64
+/// `DebugPermissions` wire flag bit 0: `Player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)`.
+pub const DEBUG_PERM_FLAG_COMMANDS_GAMEMASTER: u8 = 1u8 << 0u8
+/// `DebugPermissions` wire flag bit 1: `Player.canUseGameMasterBlocks()`.
+pub const DEBUG_PERM_FLAG_GAME_MASTER_BLOCKS: u8 = 1u8 << 1u8
+/// Fixed little-endian request size for `OP_WR_BLOCK_LOOT_TABLE` (`player_id: u32, dim/x/y/z: i32`).
+pub const BLOCK_LOOT_TABLE_REQ_WIRE_BYTES: u64 = 20u64
+/// Present header wire size for `OP_WR_BLOCK_LOOT_TABLE` (`present: u8 = 1, seed: i64, id_len: u32`).
+pub const BLOCK_LOOT_TABLE_HDR_WIRE_BYTES: u64 = 13u64
+/// Maximum UTF-8 byte length accepted for a loot table identifier in `block_loot_table` and `entity_loot_table`.
+pub const DEBUG_LOOT_TABLE_ID_MAX_BYTES: u64 = 512u64
+/// Maximum present wire size for `OP_WR_BLOCK_LOOT_TABLE` (`13 + 512`).
+pub const BLOCK_LOOT_TABLE_MAX_RESP_WIRE_BYTES: u64 = 525u64
+/// Fixed little-endian request size for `OP_WR_ENTITY_LOOT_TABLE` (`player_id: u32, entity: u64`).
+pub const ENTITY_LOOT_TABLE_REQ_WIRE_BYTES: u64 = 12u64
+/// Present header wire size for `OP_WR_ENTITY_LOOT_TABLE` (`present: u8 = 1, id_len: u32`).
+pub const ENTITY_LOOT_TABLE_HDR_WIRE_BYTES: u64 = 5u64
+/// Maximum present wire size for `OP_WR_ENTITY_LOOT_TABLE` (`5 + 512`).
+pub const ENTITY_LOOT_TABLE_MAX_RESP_WIRE_BYTES: u64 = 517u64
+/// Fixed little-endian request size for `OP_WR_COMMAND_BLOCK_PREVIEW` (`player_id: u32, dim/x/y/z: i32`).
+pub const COMMAND_BLOCK_PREVIEW_REQ_WIRE_BYTES: u64 = 20u64
+/// Present header wire size for `OP_WR_COMMAND_BLOCK_PREVIEW` (`present: u8 = 1, len: u32`).
+pub const COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES: u64 = 5u64
+/// Maximum Java UTF-16 code units kept by `format_command_block_preview` (`40`).
+pub const COMMAND_BLOCK_PREVIEW_MAX_UTF16: u64 = 40u64
+/// Prefix Java UTF-16 code units kept before `"..."` when truncating a command over `40` units (`37`).
+pub const COMMAND_BLOCK_PREVIEW_PREFIX_UTF16: u64 = 37u64
+/// Maximum UTF-8 byte length of a formatted command block preview (`40 * 3 = 120`).
+pub const COMMAND_BLOCK_PREVIEW_MAX_BYTES: u64 = 120u64
+/// Maximum present wire size for `OP_WR_COMMAND_BLOCK_PREVIEW` (`5 + 120`).
+pub const COMMAND_BLOCK_PREVIEW_MAX_RESP_WIRE_BYTES: u64 = 125u64
+/// Exclusive maximum eye-to-target-AABB distance in blocks enforced by server-side debug inspection
+/// reads (`block_loot_table`, `entity_loot_table`, `command_block_preview`), matching `CLIENT_CLIP_MAX_DIST`.
+pub const DEBUG_INSPECT_MAX_REACH: f64 = 64.0f64
+/// Fixed little-endian request size for `OP_WR_ENTITY_HAS_PENDING_LOOT` (`entity: u64`).
+pub const ENTITY_HAS_PENDING_LOOT_REQ_WIRE_BYTES: u64 = 8u64
+/// Fixed little-endian wire size of a present `OP_WR_ENTITY_HAS_PENDING_LOOT` reply (`present: u8 = 1`, `pending: u8 = 0 | 1`).
+pub const ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES: u64 = 2u64
 /// Fixed little-endian request size for `OP_WR_SIGN_IS_WAXED` (`dim, x, y, z: i32`).
 pub const SIGN_IS_WAXED_REQ_WIRE_BYTES: u64 = 16u64
 /// Fixed little-endian wire size of a present `OP_WR_SIGN_IS_WAXED` reply (`present: u8 = 1`, `waxed: u8 = 0 | 1`).
@@ -417,6 +458,281 @@ pub fn decode_comparator_output_signal_resp(src: [u8]) -> Option<u8> {
         return .None
     }
     .Some(sig)
+}
+
+/// Distinct vanilla debug-inspection permission predicates returned by `WorldRead.player_debug_permissions`.
+/// On client hooks this is an advisory UI eligibility hint only and never authorizes a server read.
+@derive(Copy, Eq)
+pub struct DebugPermissions {
+    /// `Player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)` (true for authorized survival and creative players).
+    pub commands_gamemaster: bool
+    /// `Player.canUseGameMasterBlocks()` (`abilities.instabuild` and `COMMANDS_GAMEMASTER`).
+    pub game_master_blocks: bool
+}
+
+/// Returns a `DebugPermissions` with both predicates `false`.
+@budget(max_heap_allocs: 0)
+pub fn debug_permissions_none() -> DebugPermissions {
+    DebugPermissions { commands_gamemaster: false, game_master_blocks: false }
+}
+
+/// Unopened loot table identifier and signed 64-bit seed on a single `RandomizableContainer` block entity.
+@derive(Eq)
+pub struct BlockLootTableInfo {
+    /// Canonical `ResourceKey<LootTable>` identifier (for example `"minecraft:chests/simple_dungeon"`).
+    pub id: str
+    /// Signed 64-bit `RandomizableContainer.getLootTableSeed()` (including `0` and negative seeds).
+    pub seed: i64
+}
+
+/// Returns an owned copy of `info`.
+pub fn block_loot_table_info_clone(info: BlockLootTableInfo) -> BlockLootTableInfo {
+    BlockLootTableInfo { id: info.id.clone(), seed: info.seed }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spbe_utf8_step(raw: [u8], i: u64) -> (u64, u64) {
+    let b: u8 = raw[i]
+    if b < 0x80u8 { return (1u64, 1u64) }
+    if b < 0xE0u8 { return (2u64, 1u64) }
+    if b < 0xF0u8 { return (3u64, 1u64) }
+    (4u64, 2u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spbe_utf16_scan(raw: [u8], prefix_limit: u64) -> (u64, u64) {
+    let i: u64 = 0u64
+    let units: u64 = 0u64
+    let cut_byte: u64 = 0u64
+    while i < raw.len() {
+        let (blen, ulen) = spbe_utf8_step(raw, i)
+        if i + blen > raw.len() {
+            break
+        }
+        units += ulen
+        i += blen
+        if units <= prefix_limit {
+            cut_byte = i
+        }
+    }
+    (units, cut_byte)
+}
+
+/// Formats a command block string into a bounded plain preview matching Java UTF-16 code-unit
+/// truncation: strings of at most `40` UTF-16 units are returned unchanged (including `""`);
+/// longer strings keep the first `37` UTF-16 units (or `36` when a supplementary scalar value
+/// would split a surrogate pair at index `36..37`) followed by `"..."`.
+pub fn format_command_block_preview(command: str) -> str {
+    let raw: [u8] = command
+    let (units, cut_byte) = spbe_utf16_scan(raw, COMMAND_BLOCK_PREVIEW_PREFIX_UTF16)
+    if units <= COMMAND_BLOCK_PREVIEW_MAX_UTF16 {
+        return command.clone()
+    }
+    let out: str = try { std.text.from_utf8_slice(raw[0u64..cut_byte])? } catch { std.Malformed { .. } => "" }
+    out.push("...")
+    out
+}
+
+/// Encodes an `OP_WR_PLAYER_DEBUG_PERMISSIONS` response into `out` (`0` = `1` B for `.None`,
+/// `1, flags: u8` = `2` B for `.Some`). Returns `0` when `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_debug_permissions_resp(perms: Option<DebugPermissions>, mut out: [u8]) -> u64 {
+    let .Some(p) = perms else {
+        if out.len() < 1u64 { return 0u64 }
+        out[0u64] = 0u8
+        return 1u64
+    }
+    if out.len() < PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES { return 0u64 }
+    let flags: u8 = (if p.commands_gamemaster { DEBUG_PERM_FLAG_COMMANDS_GAMEMASTER } else { 0u8 })
+        | (if p.game_master_blocks { DEBUG_PERM_FLAG_GAME_MASTER_BLOCKS } else { 0u8 })
+    out[0u64] = 1u8
+    out[1u64] = flags
+    PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES
+}
+
+/// Decodes an `OP_WR_PLAYER_DEBUG_PERMISSIONS` response (`0` for `.None`, exact `2` B with tag `1`
+/// for `.Some`). Ignores unknown future `flags` bits `2..7` for forward compatibility.
+@budget(max_heap_allocs: 0)
+pub fn decode_debug_permissions_resp(src: [u8]) -> Option<DebugPermissions> {
+    if src.len() != PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES || src[0u64] != 1u8 {
+        return .None
+    }
+    let flags: u8 = src[1u64]
+    .Some(DebugPermissions {
+        commands_gamemaster: (flags & DEBUG_PERM_FLAG_COMMANDS_GAMEMASTER) != 0u8,
+        game_master_blocks: (flags & DEBUG_PERM_FLAG_GAME_MASTER_BLOCKS) != 0u8,
+    })
+}
+
+/// Encodes a present `OP_WR_BLOCK_LOOT_TABLE` response into `out` (`1, seed: i64, id_len: u32, id_utf8`),
+/// or `0` (`1` B absent) when `info.id` is empty or exceeds `DEBUG_LOOT_TABLE_ID_MAX_BYTES`.
+/// Returns `0` when `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_loot_table_resp(info: BlockLootTableInfo, mut out: [u8]) -> u64 {
+    let raw: [u8] = info.id
+    if raw.is_empty() || raw.len() > DEBUG_LOOT_TABLE_ID_MAX_BYTES {
+        if out.len() < 1u64 { return 0u64 }
+        out[0u64] = 0u8
+        return 1u64
+    }
+    let need: u64 = BLOCK_LOOT_TABLE_HDR_WIRE_BYTES + raw.len()
+    if out.len() < need { return 0u64 }
+    out[0u64] = 1u8
+    wire.put_i64_le(mut out, 1u64, info.seed)
+    wire.put_u32_le(mut out, 9u64, raw.len().to_u32())
+    let i: u64 = 0u64
+    while i < raw.len() {
+        out[BLOCK_LOOT_TABLE_HDR_WIRE_BYTES + i] = raw[i]
+        i += 1u64
+    }
+    need
+}
+
+/// Decodes an `OP_WR_BLOCK_LOOT_TABLE` response (`0` for `.None`, exact `13 + id_len` B with tag `1`
+/// and `1 <= id_len <= DEBUG_LOOT_TABLE_ID_MAX_BYTES` for `.Some`). Returns `.None` on absent,
+/// malformed, oversized, empty-ID, or invalid UTF-8 payloads.
+pub fn decode_block_loot_table_resp(src: [u8]) -> Option<BlockLootTableInfo> {
+    if src.len() < BLOCK_LOOT_TABLE_HDR_WIRE_BYTES || src[0u64] != 1u8 {
+        return .None
+    }
+    let seed: i64 = wire.get_i64_le(src, 1u64)
+    let id_len: u64 = wire.get_u32_le(src, 9u64).to_u64()
+    if id_len == 0u64 || id_len > DEBUG_LOOT_TABLE_ID_MAX_BYTES {
+        return .None
+    }
+    if src.len() != BLOCK_LOOT_TABLE_HDR_WIRE_BYTES + id_len {
+        return .None
+    }
+    let id: str = try {
+        std.text.from_utf8_slice(src[BLOCK_LOOT_TABLE_HDR_WIRE_BYTES..(BLOCK_LOOT_TABLE_HDR_WIRE_BYTES + id_len)])?
+    } catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(BlockLootTableInfo { id, seed })
+}
+
+/// Encodes a present `OP_WR_ENTITY_LOOT_TABLE` response into `out` (`1, id_len: u32, id_utf8`),
+/// or `0` (`1` B absent) when `id` is empty or exceeds `DEBUG_LOOT_TABLE_ID_MAX_BYTES`.
+/// Returns `0` when `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_loot_table_resp(id: str, mut out: [u8]) -> u64 {
+    let raw: [u8] = id
+    if raw.is_empty() || raw.len() > DEBUG_LOOT_TABLE_ID_MAX_BYTES {
+        if out.len() < 1u64 { return 0u64 }
+        out[0u64] = 0u8
+        return 1u64
+    }
+    let need: u64 = ENTITY_LOOT_TABLE_HDR_WIRE_BYTES + raw.len()
+    if out.len() < need { return 0u64 }
+    out[0u64] = 1u8
+    wire.put_u32_le(mut out, 1u64, raw.len().to_u32())
+    let i: u64 = 0u64
+    while i < raw.len() {
+        out[ENTITY_LOOT_TABLE_HDR_WIRE_BYTES + i] = raw[i]
+        i += 1u64
+    }
+    need
+}
+
+/// Decodes an `OP_WR_ENTITY_LOOT_TABLE` response (`0` for `.None`, exact `5 + id_len` B with tag `1`
+/// and `1 <= id_len <= DEBUG_LOOT_TABLE_ID_MAX_BYTES` for `.Some`). Returns `.None` on absent,
+/// malformed, oversized, empty-ID, or invalid UTF-8 payloads.
+pub fn decode_entity_loot_table_resp(src: [u8]) -> Option<str> {
+    if src.len() < ENTITY_LOOT_TABLE_HDR_WIRE_BYTES || src[0u64] != 1u8 {
+        return .None
+    }
+    let id_len: u64 = wire.get_u32_le(src, 1u64).to_u64()
+    if id_len == 0u64 || id_len > DEBUG_LOOT_TABLE_ID_MAX_BYTES {
+        return .None
+    }
+    if src.len() != ENTITY_LOOT_TABLE_HDR_WIRE_BYTES + id_len {
+        return .None
+    }
+    try {
+        .Some(std.text.from_utf8_slice(src[ENTITY_LOOT_TABLE_HDR_WIRE_BYTES..(ENTITY_LOOT_TABLE_HDR_WIRE_BYTES + id_len)])?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+}
+
+/// Encodes a present `OP_WR_COMMAND_BLOCK_PREVIEW` response into `out` (`1, len: u32, utf8`),
+/// applying the same `40` UTF-16 code-unit truncation rule as `format_command_block_preview`
+/// without heap allocation (preserving empty `""` as `5` B). Returns `0` when `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_command_block_preview_resp(command: str, mut out: [u8]) -> u64 {
+    let raw: [u8] = command
+    let (units, cut_byte) = spbe_utf16_scan(raw, COMMAND_BLOCK_PREVIEW_PREFIX_UTF16)
+    let trunc: bool = units > COMMAND_BLOCK_PREVIEW_MAX_UTF16
+    let copy_len: u64 = if trunc { cut_byte } else { raw.len() }
+    let total_len: u64 = if trunc { copy_len + 3u64 } else { copy_len }
+    if total_len > COMMAND_BLOCK_PREVIEW_MAX_BYTES {
+        if out.len() < 1u64 { return 0u64 }
+        out[0u64] = 0u8
+        return 1u64
+    }
+    let need: u64 = COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + total_len
+    if out.len() < need { return 0u64 }
+    out[0u64] = 1u8
+    wire.put_u32_le(mut out, 1u64, total_len.to_u32())
+    let i: u64 = 0u64
+    while i < copy_len {
+        out[COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + i] = raw[i]
+        i += 1u64
+    }
+    if trunc {
+        out[COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + copy_len] = '.'
+        out[COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + copy_len + 1u64] = '.'
+        out[COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + copy_len + 2u64] = '.'
+    }
+    need
+}
+
+/// Decodes an `OP_WR_COMMAND_BLOCK_PREVIEW` response (`0` for `.None`, exact `5 + len` B with tag `1`,
+/// `len <= COMMAND_BLOCK_PREVIEW_MAX_BYTES`, valid UTF-8, and at most `40` UTF-16 code units for
+/// `.Some`). Distinguishes an empty command `.Some("")` from unavailable `.None`.
+pub fn decode_command_block_preview_resp(src: [u8]) -> Option<str> {
+    if src.len() < COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES || src[0u64] != 1u8 {
+        return .None
+    }
+    let slen: u64 = wire.get_u32_le(src, 1u64).to_u64()
+    if slen > COMMAND_BLOCK_PREVIEW_MAX_BYTES || src.len() != COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + slen {
+        return .None
+    }
+    let body: [u8] = src[COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES..(COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + slen)]
+    let text: str = try { std.text.from_utf8_slice(body)? } catch { std.Malformed { .. } => return .None }
+    let (units, _cut) = spbe_utf16_scan(text, COMMAND_BLOCK_PREVIEW_PREFIX_UTF16)
+    if units > COMMAND_BLOCK_PREVIEW_MAX_UTF16 {
+        return .None
+    }
+    .Some(text)
+}
+
+/// Encodes an `OP_WR_ENTITY_HAS_PENDING_LOOT` response into `out` (`0` = `1` B for `.None`, `1, 0 | 1` = `2` B for `.Some`).
+/// Returns `0` when `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_has_pending_loot_resp(pending: Option<bool>, mut out: [u8]) -> u64 {
+    let .Some(p) = pending else {
+        if out.len() < 1u64 { return 0u64 }
+        out[0u64] = 0u8
+        return 1u64
+    }
+    if out.len() < ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES { return 0u64 }
+    out[0u64] = 1u8
+    out[1u64] = if p { 1u8 } else { 0u8 }
+    ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES
+}
+
+/// Decodes an `OP_WR_ENTITY_HAS_PENDING_LOOT` response (`0` for `.None`, exact `2` B `1, 0 | 1` for `.Some`).
+/// Returns `.None` when absent, wrong length, `present != 1`, or `pending` is not `0` or `1`.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_has_pending_loot_resp(src: [u8]) -> Option<bool> {
+    if src.len() != ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES || src[0u64] != 1u8 {
+        return .None
+    }
+    let b: u8 = src[1u64]
+    if b == 0u8 { return .Some(false) }
+    if b == 1u8 { return .Some(true) }
+    .None
 }
 
 /// Snapshot of one slot exposed by a `PortBus` endpoint (`WorldRead.port_slots_query` / `port_io_reply`).
@@ -903,6 +1219,45 @@ pub struct SimPortIoReply {
     pub slots: Vec<PortSlotView>
 }
 
+/// One simulated `DebugPermissions` record keyed by `player_id`.
+@derive(Copy, Eq)
+pub struct SimDebugPermEntry {
+    /// Player entity ID (`LOCAL_PLAYER_ID` = `0` for client-side hint fixtures only).
+    pub player_id: u32
+    /// Simulated debug-inspection permission predicates.
+    pub perms: DebugPermissions
+}
+
+/// One simulated single-block `RandomizableContainer` loot table entry at `(dim, x, y, z)`.
+pub struct SimBlockLootTableEntry {
+    /// Dimension identifier.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Canonical loot table identifier (`1..=512` UTF-8 bytes).
+    pub id: str
+    /// Signed 64-bit loot table seed.
+    pub seed: i64
+}
+
+/// One simulated `CommandBlockEntity` preview entry at `(dim, x, y, z)`.
+pub struct SimCommandBlockEntry {
+    /// Dimension identifier.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Bounded plain preview string (formatted via `format_command_block_preview`).
+    pub preview: str
+}
+
 /// Simulated container, block-entity, comparator, sided-redstone, and `.PortIo` state on `SimState`.
 pub struct SimPortBeState {
     /// Simulated vanilla containers.
@@ -915,6 +1270,16 @@ pub struct SimPortBeState {
     pub trial_spawner_cooldowns: Vec<SimPosI32Entry>
     /// Simulated stored `ComparatorBlockEntity` output signals (`0..=15`).
     pub comparator_outputs: Vec<SimPosI32Entry>
+    /// Simulated `DebugPermissions` records keyed by `player_id`.
+    pub debug_permissions: Vec<SimDebugPermEntry>
+    /// Simulated single-block `RandomizableContainer` loot tables and signed seeds.
+    pub block_loot_tables: Vec<SimBlockLootTableEntry>
+    /// Simulated `Entity.getLootTable()` identifiers keyed by `EntityId.bits`.
+    pub entity_loot_tables: Map<u64, str>
+    /// Simulated `CommandBlockEntity` bounded plain previews.
+    pub command_block_previews: Vec<SimCommandBlockEntry>
+    /// Simulated `ContainerEntity` pending-loot flags keyed by `EntityId.bits`.
+    pub entity_pending_loot: Map<u64, bool>
     /// Simulated standing, wall, and hanging sign wax states.
     pub sign_waxed: Vec<SimSignWaxedEntry>
     /// Simulated beacon active levels (`0..=4`).
@@ -937,6 +1302,11 @@ pub fn SimPortBeState.new() -> SimPortBeState {
         campfires: Vec.new<SimCampfireEntry>(),
         trial_spawner_cooldowns: Vec.new<SimPosI32Entry>(),
         comparator_outputs: Vec.new<SimPosI32Entry>(),
+        debug_permissions: Vec.new<SimDebugPermEntry>(),
+        block_loot_tables: Vec.new<SimBlockLootTableEntry>(),
+        entity_loot_tables: Map.new<u64, str>(),
+        command_block_previews: Vec.new<SimCommandBlockEntry>(),
+        entity_pending_loot: Map.new<u64, bool>(),
         sign_waxed: Vec.new<SimSignWaxedEntry>(),
         beacons: Vec.new<SimPosI32Entry>(),
         redstone_sided: Vec.new<SimRedstoneSidedEntry>(),
@@ -1398,6 +1768,270 @@ pub fn sim_clear_comparator_output_signal(
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn spbe_find_debug_perm(st: SimPortBeState, player_id: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.debug_permissions.len() {
+        if st.debug_permissions[i].player_id == player_id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Sets or replaces the simulated `DebugPermissions` for `player_id`.
+/// Setting `LOCAL_PLAYER_ID` (`0`) provides a client-side hint only and never authorizes
+/// `block_loot_table`, `entity_loot_table`, or `command_block_preview` in `SimHost`.
+pub fn sim_set_player_debug_permissions(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+    perms: DebugPermissions,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if spbe_find_debug_perm(st.port_be, player_id) is .Some(idx) {
+            st.port_be.debug_permissions[idx].perms = perms
+            return
+        }
+        st.port_be.debug_permissions.push(SimDebugPermEntry { player_id, perms })
+    })
+}
+
+/// Removes any simulated `DebugPermissions` entry for `player_id` (revoking access and returning `.None`).
+pub fn sim_clear_player_debug_permissions(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    player_id: u32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if spbe_find_debug_perm(st.port_be, player_id) is .None {
+            return
+        }
+        let kept: Vec<SimDebugPermEntry> = Vec.with_capacity<SimDebugPermEntry>(st.port_be.debug_permissions.len() - 1u64)
+        let i: u64 = 0u64
+        while i < st.port_be.debug_permissions.len() {
+            let e: SimDebugPermEntry = st.port_be.debug_permissions[i]
+            if e.player_id != player_id {
+                kept.push(e)
+            }
+            i += 1u64
+        }
+        st.port_be.debug_permissions = move kept
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spbe_find_block_loot_table(st: SimPortBeState, dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.block_loot_tables.len() {
+        if st.block_loot_tables[i].dim == dim
+            && st.block_loot_tables[i].x == x
+            && st.block_loot_tables[i].y == y
+            && st.block_loot_tables[i].z == z
+        {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn spbe_remove_block_loot_table(mut st: SimPortBeState, dim: i32, x: i32, y: i32, z: i32) {
+    if spbe_find_block_loot_table(st, dim, x, y, z) is .None {
+        return
+    }
+    let kept: Vec<SimBlockLootTableEntry> = Vec.with_capacity<SimBlockLootTableEntry>(st.block_loot_tables.len() - 1u64)
+    let i: u64 = 0u64
+    while i < st.block_loot_tables.len() {
+        if !(st.block_loot_tables[i].dim == dim
+            && st.block_loot_tables[i].x == x
+            && st.block_loot_tables[i].y == y
+            && st.block_loot_tables[i].z == z)
+        {
+            kept.push(SimBlockLootTableEntry {
+                dim: st.block_loot_tables[i].dim,
+                x: st.block_loot_tables[i].x,
+                y: st.block_loot_tables[i].y,
+                z: st.block_loot_tables[i].z,
+                id: st.block_loot_tables[i].id.clone(),
+                seed: st.block_loot_tables[i].seed,
+            })
+        }
+        i += 1u64
+    }
+    st.block_loot_tables = move kept
+}
+
+/// Sets or replaces the simulated single-block `RandomizableContainer` loot table and signed seed
+/// at `(dim, x, y, z)`. Empty or overlong (`> 512` UTF-8 bytes) `id` clears any existing entry.
+pub fn sim_set_block_loot_table(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    id: str,
+    seed: i64,
+) {
+    let owned: str = id.clone()
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if owned.is_empty() || owned.len() > DEBUG_LOOT_TABLE_ID_MAX_BYTES {
+            spbe_remove_block_loot_table(mut st.port_be, dim, x, y, z)
+            return
+        }
+        if spbe_find_block_loot_table(st.port_be, dim, x, y, z) is .Some(idx) {
+            st.port_be.block_loot_tables[idx].id = owned.clone()
+            st.port_be.block_loot_tables[idx].seed = seed
+            return
+        }
+        st.port_be.block_loot_tables.push(SimBlockLootTableEntry { dim, x, y, z, id: owned.clone(), seed })
+    })
+}
+
+/// Removes any simulated single-block loot table entry at `(dim, x, y, z)`.
+pub fn sim_clear_block_loot_table(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        spbe_remove_block_loot_table(mut st.port_be, dim, x, y, z)
+    })
+}
+
+/// Sets or replaces the simulated `Entity.getLootTable()` identifier for `entity`.
+/// Empty or overlong (`> 512` UTF-8 bytes) `id` removes any existing entry. Ignores null handles.
+/// Cleared automatically on `WorldWrite.entity_despawn`.
+pub fn sim_set_entity_loot_table(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    id: str,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let owned: str = id.clone()
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        if owned.is_empty() || owned.len() > DEBUG_LOOT_TABLE_ID_MAX_BYTES {
+            let _ = st.port_be.entity_loot_tables.remove(resolved.bits)
+            return
+        }
+        st.port_be.entity_loot_tables.insert(resolved.bits, owned.clone())
+    })
+}
+
+/// Removes any simulated `Entity.getLootTable()` identifier for `entity`.
+pub fn sim_clear_entity_loot_table(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let _ = st.port_be.entity_loot_tables.remove(resolved.bits)
+    })
+}
+
+@budget(max_heap_allocs: 0)
+priv fn spbe_find_command_block(st: SimPortBeState, dim: i32, x: i32, y: i32, z: i32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.command_block_previews.len() {
+        if st.command_block_previews[i].dim == dim
+            && st.command_block_previews[i].x == x
+            && st.command_block_previews[i].y == y
+            && st.command_block_previews[i].z == z
+        {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Sets or replaces the simulated `CommandBlockEntity` command at `(dim, x, y, z)`, storing the
+/// bounded plain preview from `format_command_block_preview(command)` (including empty `""`).
+pub fn sim_set_command_block_preview(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    command: str,
+) {
+    let preview: str = format_command_block_preview(command)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if spbe_find_command_block(st.port_be, dim, x, y, z) is .Some(idx) {
+            st.port_be.command_block_previews[idx].preview = preview.clone()
+            return
+        }
+        st.port_be.command_block_previews.push(SimCommandBlockEntry { dim, x, y, z, preview: preview.clone() })
+    })
+}
+
+/// Removes any simulated `CommandBlockEntity` preview entry at `(dim, x, y, z)`.
+pub fn sim_clear_command_block_preview(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if spbe_find_command_block(st.port_be, dim, x, y, z) is .None {
+            return
+        }
+        let kept: Vec<SimCommandBlockEntry> = Vec.with_capacity<SimCommandBlockEntry>(st.port_be.command_block_previews.len() - 1u64)
+        let i: u64 = 0u64
+        while i < st.port_be.command_block_previews.len() {
+            if !(st.port_be.command_block_previews[i].dim == dim
+                && st.port_be.command_block_previews[i].x == x
+                && st.port_be.command_block_previews[i].y == y
+                && st.port_be.command_block_previews[i].z == z)
+            {
+                kept.push(SimCommandBlockEntry {
+                    dim: st.port_be.command_block_previews[i].dim,
+                    x: st.port_be.command_block_previews[i].x,
+                    y: st.port_be.command_block_previews[i].y,
+                    z: st.port_be.command_block_previews[i].z,
+                    preview: st.port_be.command_block_previews[i].preview.clone(),
+                })
+            }
+            i += 1u64
+        }
+        st.port_be.command_block_previews = move kept
+    })
+}
+
+/// Sets or replaces the simulated `ContainerEntity` pending-loot flag (`getContainerLootTable() != null`)
+/// for `entity`. Ignores null handles. Cleared automatically on `WorldWrite.entity_despawn`.
+pub fn sim_set_entity_pending_loot(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    pending: bool,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        st.port_be.entity_pending_loot.insert(resolved.bits, pending)
+    })
+}
+
+/// Removes any simulated `ContainerEntity` pending-loot flag for `entity`.
+pub fn sim_clear_entity_pending_loot(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let _ = st.port_be.entity_pending_loot.remove(resolved.bits)
+    })
+}
+
 /// Sets the simulated active beacon level at `(dim, x, y, z)` (`-1` removes, else clamped `0..=4`).
 pub fn sim_set_beacon_level(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
@@ -1741,6 +2375,78 @@ pub fn sim_comparator_output_signal_locked(st: SimState, dim: i32, x: i32, y: i3
         return .Some(raw.to_u8())
     }
     .None
+}
+
+/// Locked `SimHost` implementation of `WorldRead.player_debug_permissions`.
+@budget(max_heap_allocs: 0)
+pub fn sim_player_debug_permissions_locked(st: SimState, player_id: u32) -> Option<DebugPermissions> {
+    if spbe_find_debug_perm(st.port_be, player_id) is .Some(idx) {
+        return .Some(st.port_be.debug_permissions[idx].perms)
+    }
+    .None
+}
+
+/// Locked `SimHost` implementation of `WorldRead.block_loot_table`.
+/// Fails closed when `player_id == LOCAL_PLAYER_ID` or lacks `commands_gamemaster`.
+pub fn sim_block_loot_table_locked(
+    st: SimState,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<BlockLootTableInfo> {
+    if player_id == LOCAL_PLAYER_ID { return .None }
+    let .Some(perms) = sim_player_debug_permissions_locked(st, player_id) else { return .None }
+    if !perms.commands_gamemaster { return .None }
+    let .Some(idx) = spbe_find_block_loot_table(st.port_be, dim, x, y, z) else { return .None }
+    let id_len: u64 = st.port_be.block_loot_tables[idx].id.len()
+    if id_len == 0u64 || id_len > DEBUG_LOOT_TABLE_ID_MAX_BYTES { return .None }
+    .Some(BlockLootTableInfo {
+        id: st.port_be.block_loot_tables[idx].id.clone(),
+        seed: st.port_be.block_loot_tables[idx].seed,
+    })
+}
+
+/// Locked `SimHost` implementation of `WorldRead.entity_loot_table`.
+/// Fails closed when `player_id == LOCAL_PLAYER_ID`, `entity` is null, or `player_id` lacks `commands_gamemaster`.
+pub fn sim_entity_loot_table_locked(st: SimState, player_id: u32, entity: ai.EntityId) -> Option<str> {
+    if player_id == LOCAL_PLAYER_ID || ai.EntityId.is_null(entity) { return .None }
+    let .Some(perms) = sim_player_debug_permissions_locked(st, player_id) else { return .None }
+    if !perms.commands_gamemaster { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    let .Some(v) = st.port_be.entity_loot_tables.get_view(resolved.bits) else { return .None }
+    if v.is_empty() || v.len() > DEBUG_LOOT_TABLE_ID_MAX_BYTES { return .None }
+    let owned: str = ""
+    owned.push(v)
+    .Some(owned)
+}
+
+/// Locked `SimHost` implementation of `WorldRead.command_block_preview`.
+/// Fails closed when `player_id == LOCAL_PLAYER_ID` or lacks `game_master_blocks`.
+pub fn sim_command_block_preview_locked(
+    st: SimState,
+    player_id: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<str> {
+    if player_id == LOCAL_PLAYER_ID { return .None }
+    let .Some(perms) = sim_player_debug_permissions_locked(st, player_id) else { return .None }
+    if !perms.game_master_blocks { return .None }
+    let .Some(idx) = spbe_find_command_block(st.port_be, dim, x, y, z) else { return .None }
+    .Some(format_command_block_preview(st.port_be.command_block_previews[idx].preview))
+}
+
+/// Locked `SimHost` implementation of `WorldRead.entity_has_pending_loot`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_has_pending_loot_locked(st: SimState, entity: ai.EntityId) -> Option<bool> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    st.port_be.entity_pending_loot.lookup(resolved.bits)
 }
 
 /// Locked `SimHost` implementation of `WorldRead.block_entity_info`.

@@ -22,7 +22,7 @@ public final class HostCallCodec {
     // Enforced across Java and Blood by SyncOpRegistryTest; keep ranges strictly disjoint:
     //   1..49    PlayerOpsCodec     (1..2 player ops, 3..6 XP orb/entity data, 7..12 entity inspect, 13..19 bee/nav/anger, 20..30 world/SNBT/item/shape/menu/container/team ops, 31 open menu, 32 spawn entity NBT, 33 player set game mode, 34 entity eye height, 35 player use block, 36 player respawn, 37 villager info, 38 villager restock, 39 entity effects ex, 40 entity drop timer, 41 entity block state, 42 zombie villager converting, 43 zombie villager conversion ticks, 44 entity pose info, 45 copper golem weather state, 46 copper golem is waxed, 47 mannequin description; 48..49 reserved)
     //   50..99   PublishedSlotTable (50..54 published container slots; 55..99 reserved)
-    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info, 186 client block render stack; 187..199 reserved)
+    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip, 183 comparator output signal, 184 block properties, 185 client pick info, 186 client block render stack, 187 player debug permissions, 188 block loot table, 189 entity loot table, 190 command block preview, 191 entity has pending loot; 192..199 reserved)
     //   200..299 DebugScreenCodec   (200..210 client-only F3 debug screen & options, 211..212 clipboard, 213..214 chat input; 215..299 reserved)
     //   300..399 WearablesCodec     (300..304 client wearables/mount, 305..314 attrs/traits/equip/trigger/dispense/trait-scalar, 315 client held-item tint, 316 attr base value; 317..399 reserved)
     //   400..499 ClientVfxCodec     (400..409 client particles/filter/tint/events/weather/wind, 410..413 heightmap/climate/visual/item-attr, 414..418 client world-block/block-scene, 419 client particle wind field, 420 client weather lean, 421 block tint batch, 422 world entity draw, 423 entity glow overrides, 424 client entity events, 425 client sound events, 426 entity age ticks, 427 entity hidden overrides, 428 sky override; 429..499 reserved)
@@ -627,6 +627,227 @@ public final class HostCallCodec {
         putLe64(dst, off + 7, itemHash);
         putLe64(dst, off + 15, renderKey);
         return CLIENT_RENDER_STACK_RESP_WIRE_BYTES;
+    }
+
+    /**
+     * Common (server and client thread), read-only: read a player's distinct vanilla debug
+     * inspection permission predicates ({@code Permissions.COMMANDS_GAMEMASTER} and
+     * {@code Player.canUseGameMasterBlocks()}) ({@code 4 B -> 1 B | 2 B}). On client threads this
+     * reads strictly the local player as an advisory UI hint and never authorizes a server read.
+     */
+    public static final int HC_PLAYER_DEBUG_PERMISSIONS = 187;
+    /** Exact request byte length for {@link #HC_PLAYER_DEBUG_PERMISSIONS} ({@code player_id: u32} LE). */
+    public static final int PLAYER_DEBUG_PERMISSIONS_REQ_WIRE_BYTES = 4;
+    /** Exact present response byte length for {@link #HC_PLAYER_DEBUG_PERMISSIONS} ({@code present:u8=1, flags:u8}). */
+    public static final int PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES = 2;
+    /** {@link #HC_PLAYER_DEBUG_PERMISSIONS} flag bit 0: {@code hasPermission(Permissions.COMMANDS_GAMEMASTER)}. */
+    public static final int DEBUG_PERM_FLAG_COMMANDS_GAMEMASTER = 1 << 0;
+    /** {@link #HC_PLAYER_DEBUG_PERMISSIONS} flag bit 1: {@code Player.canUseGameMasterBlocks()}. */
+    public static final int DEBUG_PERM_FLAG_GAME_MASTER_BLOCKS = 1 << 1;
+
+    /**
+     * Server-only, read-only, permission-gated ({@code Permissions.COMMANDS_GAMEMASTER}): read a
+     * single loaded {@code RandomizableContainer} block entity's unopened loot table identifier and
+     * signed 64-bit seed without opening it or combining double-chest halves ({@code 20 B -> 1 B | 13+len B}).
+     */
+    public static final int HC_BLOCK_LOOT_TABLE = 188;
+    /** Exact request byte length for {@link #HC_BLOCK_LOOT_TABLE} ({@code player_id: u32, dim/x/y/z: i32} LE). */
+    public static final int BLOCK_LOOT_TABLE_REQ_WIRE_BYTES = 20;
+    /** Present header byte length for {@link #HC_BLOCK_LOOT_TABLE} ({@code present:u8=1, seed:i64, id_len:u32} LE). */
+    public static final int BLOCK_LOOT_TABLE_HDR_WIRE_BYTES = 13;
+    /** Maximum UTF-8 byte length accepted for a loot table identifier in {@link #HC_BLOCK_LOOT_TABLE} and {@link #HC_ENTITY_LOOT_TABLE}. */
+    public static final int DEBUG_LOOT_TABLE_ID_MAX_BYTES = 512;
+    /** Maximum present response byte length for {@link #HC_BLOCK_LOOT_TABLE} ({@code 13 + 512}). */
+    public static final int BLOCK_LOOT_TABLE_MAX_RESP_WIRE_BYTES =
+        BLOCK_LOOT_TABLE_HDR_WIRE_BYTES + DEBUG_LOOT_TABLE_ID_MAX_BYTES;
+
+    /**
+     * Server-only, read-only, permission-gated ({@code Permissions.COMMANDS_GAMEMASTER}): read a
+     * loaded, visible entity's {@code Entity.getLootTable()} identifier ({@code 12 B -> 1 B | 5+len B}).
+     */
+    public static final int HC_ENTITY_LOOT_TABLE = 189;
+    /** Exact request byte length for {@link #HC_ENTITY_LOOT_TABLE} ({@code player_id: u32, entity: u64} LE). */
+    public static final int ENTITY_LOOT_TABLE_REQ_WIRE_BYTES = 12;
+    /** Present header byte length for {@link #HC_ENTITY_LOOT_TABLE} ({@code present:u8=1, id_len:u32} LE). */
+    public static final int ENTITY_LOOT_TABLE_HDR_WIRE_BYTES = 5;
+    /** Maximum present response byte length for {@link #HC_ENTITY_LOOT_TABLE} ({@code 5 + 512}). */
+    public static final int ENTITY_LOOT_TABLE_MAX_RESP_WIRE_BYTES =
+        ENTITY_LOOT_TABLE_HDR_WIRE_BYTES + DEBUG_LOOT_TABLE_ID_MAX_BYTES;
+
+    /**
+     * Server-only, read-only, permission-gated ({@code Player.canUseGameMasterBlocks()}): read a
+     * bounded plain preview of a loaded {@code CommandBlockEntity}'s command string
+     * ({@code 20 B -> 1 B | 5+len B}).
+     */
+    public static final int HC_COMMAND_BLOCK_PREVIEW = 190;
+    /** Exact request byte length for {@link #HC_COMMAND_BLOCK_PREVIEW} ({@code player_id: u32, dim/x/y/z: i32} LE). */
+    public static final int COMMAND_BLOCK_PREVIEW_REQ_WIRE_BYTES = 20;
+    /** Present header byte length for {@link #HC_COMMAND_BLOCK_PREVIEW} ({@code present:u8=1, len:u32} LE). */
+    public static final int COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES = 5;
+    /** Maximum Java UTF-16 code units kept by {@link #formatCommandBlockPreview(String)}. */
+    public static final int COMMAND_BLOCK_PREVIEW_MAX_UTF16 = 40;
+    /** Prefix Java UTF-16 code units kept before {@code "..."} when truncating a command over 40 units. */
+    public static final int COMMAND_BLOCK_PREVIEW_PREFIX_UTF16 = 37;
+    /**
+     * Maximum UTF-8 byte length of a formatted command block preview ({@code 40 * 3 = 120}; BMP
+     * code units take at most 3 UTF-8 bytes and surrogate pairs take 4 bytes per 2 UTF-16 units).
+     */
+    public static final int COMMAND_BLOCK_PREVIEW_MAX_BYTES = 120;
+    /** Maximum present response byte length for {@link #HC_COMMAND_BLOCK_PREVIEW} ({@code 5 + 120}). */
+    public static final int COMMAND_BLOCK_PREVIEW_MAX_RESP_WIRE_BYTES =
+        COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + COMMAND_BLOCK_PREVIEW_MAX_BYTES;
+
+    /**
+     * Exclusive maximum eye-to-target-AABB distance in blocks enforced by server-side debug
+     * inspection reads ({@link #HC_BLOCK_LOOT_TABLE}, {@link #HC_ENTITY_LOOT_TABLE},
+     * {@link #HC_COMMAND_BLOCK_PREVIEW}), matching {@link #CLIENT_CLIP_MAX_DIST} and vanilla's
+     * {@code minecraft:block_interaction_range} attribute maximum.
+     */
+    public static final double DEBUG_INSPECT_MAX_REACH = 64.0d;
+
+    /**
+     * Formats a command block string into a bounded plain preview: strings of at most 40 Java
+     * UTF-16 code units are returned unchanged (including {@code ""}); longer strings are cut to
+     * the first 37 UTF-16 code units (or 36 if index 36/37 splits a surrogate pair) plus
+     * {@code "..."}. Returns {@code null} when {@code command} is {@code null}.
+     */
+    public static String formatCommandBlockPreview(String command) {
+        if (command == null) {
+            return null;
+        }
+        if (command.length() <= COMMAND_BLOCK_PREVIEW_MAX_UTF16) {
+            return command;
+        }
+        int cut = COMMAND_BLOCK_PREVIEW_PREFIX_UTF16;
+        if (Character.isHighSurrogate(command.charAt(cut - 1))
+            && Character.isLowSurrogate(command.charAt(cut))) {
+            cut--;
+        }
+        return command.substring(0, cut) + "...";
+    }
+
+    /** Encodes a present 2-byte {@link #HC_PLAYER_DEBUG_PERMISSIONS} response into {@code out}. */
+    public static int encodeDebugPermissions(
+        byte[] out, int outCap, boolean commandsGamemaster, boolean gameMasterBlocks
+    ) {
+        if (out == null || outCap < PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES || out.length < outCap) {
+            return HC_ERR_TOO_SMALL;
+        }
+        int flags = (commandsGamemaster ? DEBUG_PERM_FLAG_COMMANDS_GAMEMASTER : 0)
+            | (gameMasterBlocks ? DEBUG_PERM_FLAG_GAME_MASTER_BLOCKS : 0);
+        out[0] = 1;
+        out[1] = (byte) flags;
+        return PLAYER_DEBUG_PERMISSIONS_RESP_WIRE_BYTES;
+    }
+
+    /**
+     * Encodes an {@link #HC_BLOCK_LOOT_TABLE} response into {@code out}: {@code 0} (1 B) when
+     * {@code id} is null, empty, or exceeds {@link #DEBUG_LOOT_TABLE_ID_MAX_BYTES} UTF-8 bytes;
+     * otherwise {@code 1, seed:i64, id_len:u32, id_utf8[id_len]} LE.
+     */
+    public static int encodeBlockLootTable(byte[] out, int outCap, String id, long seed) {
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HC_ERR_TOO_SMALL;
+        }
+        if (id == null || id.isEmpty()) {
+            out[0] = 0;
+            return 1;
+        }
+        byte[] utf8 = id.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (utf8.length == 0 || utf8.length > DEBUG_LOOT_TABLE_ID_MAX_BYTES) {
+            out[0] = 0;
+            return 1;
+        }
+        int need = BLOCK_LOOT_TABLE_HDR_WIRE_BYTES + utf8.length;
+        if (outCap < need) {
+            return HC_ERR_TOO_SMALL;
+        }
+        out[0] = 1;
+        putLe64(out, 1, seed);
+        putLe32(out, 9, utf8.length);
+        System.arraycopy(utf8, 0, out, BLOCK_LOOT_TABLE_HDR_WIRE_BYTES, utf8.length);
+        return need;
+    }
+
+    /**
+     * Encodes an {@link #HC_ENTITY_LOOT_TABLE} response into {@code out}: {@code 0} (1 B) when
+     * {@code id} is null, empty, or exceeds {@link #DEBUG_LOOT_TABLE_ID_MAX_BYTES} UTF-8 bytes;
+     * otherwise {@code 1, id_len:u32, id_utf8[id_len]} LE.
+     */
+    public static int encodeEntityLootTable(byte[] out, int outCap, String id) {
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HC_ERR_TOO_SMALL;
+        }
+        if (id == null || id.isEmpty()) {
+            out[0] = 0;
+            return 1;
+        }
+        byte[] utf8 = id.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (utf8.length == 0 || utf8.length > DEBUG_LOOT_TABLE_ID_MAX_BYTES) {
+            out[0] = 0;
+            return 1;
+        }
+        int need = ENTITY_LOOT_TABLE_HDR_WIRE_BYTES + utf8.length;
+        if (outCap < need) {
+            return HC_ERR_TOO_SMALL;
+        }
+        out[0] = 1;
+        putLe32(out, 1, utf8.length);
+        System.arraycopy(utf8, 0, out, ENTITY_LOOT_TABLE_HDR_WIRE_BYTES, utf8.length);
+        return need;
+    }
+
+    /**
+     * Encodes an {@link #HC_COMMAND_BLOCK_PREVIEW} response into {@code out}: {@code 0} (1 B) when
+     * {@code command} is null; otherwise {@code 1, len:u32, utf8[len]} LE for
+     * {@link #formatCommandBlockPreview(String)} (preserving empty {@code ""} as 5 B).
+     */
+    public static int encodeCommandBlockPreview(byte[] out, int outCap, String command) {
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HC_ERR_TOO_SMALL;
+        }
+        String preview = formatCommandBlockPreview(command);
+        if (preview == null) {
+            out[0] = 0;
+            return 1;
+        }
+        byte[] utf8 = preview.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (utf8.length > COMMAND_BLOCK_PREVIEW_MAX_BYTES) {
+            out[0] = 0;
+            return 1;
+        }
+        int need = COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES + utf8.length;
+        if (outCap < need) {
+            return HC_ERR_TOO_SMALL;
+        }
+        out[0] = 1;
+        putLe32(out, 1, utf8.length);
+        if (utf8.length > 0) {
+            System.arraycopy(utf8, 0, out, COMMAND_BLOCK_PREVIEW_HDR_WIRE_BYTES, utf8.length);
+        }
+        return need;
+    }
+
+    /**
+     * Server-only, read-only (not gated on {@code COMMANDS_GAMEMASTER}): report whether a loaded
+     * {@code ContainerEntity} (for example a chest minecart or chest boat) has an unopened container
+     * loot table ({@code getContainerLootTable() != null}), without exposing its ID or seed,
+     * unpacking loot, or reading backing slots ({@code 8 B -> 1 B | 2 B}).
+     */
+    public static final int HC_ENTITY_HAS_PENDING_LOOT = 191;
+    /** Exact request byte length for {@link #HC_ENTITY_HAS_PENDING_LOOT} ({@code entity: u64} LE). */
+    public static final int ENTITY_HAS_PENDING_LOOT_REQ_WIRE_BYTES = 8;
+    /** Exact present response byte length for {@link #HC_ENTITY_HAS_PENDING_LOOT} ({@code present:u8=1, pending:u8=0|1}). */
+    public static final int ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES = 2;
+
+    /** Encodes a present 2-byte {@link #HC_ENTITY_HAS_PENDING_LOOT} response into {@code out}. */
+    public static int encodeEntityHasPendingLoot(byte[] out, int outCap, boolean pending) {
+        if (out == null || outCap < ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES || out.length < outCap) {
+            return HC_ERR_TOO_SMALL;
+        }
+        out[0] = 1;
+        out[1] = (byte) (pending ? 1 : 0);
+        return ENTITY_HAS_PENDING_LOOT_RESP_WIRE_BYTES;
     }
 
     /** Exact request byte length for {@link #HC_CHUNK_TICKET} ({@code slot: u32} + 20 B SDK payload). */

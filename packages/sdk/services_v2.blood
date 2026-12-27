@@ -4552,6 +4552,58 @@ pub shareable service WorldRead {
     /// missing or removed block entities, unloaded or empty chunks, out-of-bounds coordinates, unknown dimensions,
     /// client hooks, remote sessions, off-thread calls, or stopping/stopped servers.
     fn comparator_output_signal(dim: i32, x: i32, y: i32, z: i32) -> Option<u8>
+    /// Returns the distinct, live-evaluated vanilla debug-inspection permission predicates
+    /// (`Permissions.COMMANDS_GAMEMASTER` and `Player.canUseGameMasterBlocks()`) for `player_id`.
+    /// Common (server and client hooks, dedicated-server safe): on client hooks, accepts strictly
+    /// `LOCAL_PLAYER_ID` (`0`) or the local player's entity ID and returns an advisory UI hint only
+    /// (it NEVER authorizes a server read). On server hooks, rejects `LOCAL_PLAYER_ID` (`0`, never
+    /// wildcarded) and reads the exact live, connected `ServerPlayer` so revocations and game-mode
+    /// changes take effect immediately. Returns `.None` when missing, removed, disconnected,
+    /// another player on a client hook, off-thread, or while the server is stopping or stopped.
+    fn player_debug_permissions(player_id: u32) -> Option<DebugPermissions>
+    /// Server-only, permission-gated read of a single loaded `RandomizableContainer` block entity's
+    /// unopened loot table identifier and signed 64-bit seed at `(dim, x, y, z)` (never combining
+    /// double-chest halves, never opening/unpacking loot, never loading chunks, and never reading NBT).
+    /// Pass the host-authenticated `sender_id` from `Net.recv` / `Net.recv_lossy` / `Net.peek_at`
+    /// (or server event `ev.player_id`), never a client-selected payload ID; `LOCAL_PLAYER_ID` (`0`)
+    /// is always rejected. Requires `player_id` to be a live, connected `ServerPlayer` in `dim` with
+    /// `Permissions.COMMANDS_GAMEMASTER` and eye-to-block-AABB distance strictly under
+    /// `DEBUG_INSPECT_MAX_REACH` (`64.0` blocks; callers may enforce a tighter reach beforehand).
+    /// Returns `.None` (and `SVC_ERR_DENIED` on live client-hook or `remote_session` vtable calls)
+    /// without leaking private fields when denied, out of reach, wrong dimension, unloaded/empty,
+    /// out of bounds, wrong/removed block entity, already opened, off-thread, or stopping/stopped.
+    fn block_loot_table(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<BlockLootTableInfo>
+    /// Server-only, permission-gated read of a loaded, visible entity's `Entity.getLootTable()`
+    /// identifier (does not read `ContainerEntity.getContainerLootTable()`, roll loot, load chunks,
+    /// or serialize NBT). Pass the host-authenticated `sender_id` from `Net.recv` (or server event
+    /// `ev.player_id`), never a client-selected payload ID; `LOCAL_PLAYER_ID` (`0`) is always rejected.
+    /// Requires `player_id` to be a live, connected `ServerPlayer` with `Permissions.COMMANDS_GAMEMASTER`,
+    /// and `entity` to be a non-removed entity in the same `ServerLevel` and a loaded non-empty chunk,
+    /// strictly within `DEBUG_INSPECT_MAX_REACH` (`64.0` blocks, eye to entity `AABB`), and not
+    /// invisible to `player_id` (`!entity.isInvisibleTo(player)`). Returns `.None` (and
+    /// `SVC_ERR_DENIED` on live client-hook or `remote_session` vtable calls) otherwise.
+    fn entity_loot_table(player_id: u32, entity: ai.EntityId) -> Option<str>
+    /// Server-only, permission-gated read of a bounded plain preview of a loaded `CommandBlockEntity`'s
+    /// command string at `(dim, x, y, z)` (impulse, repeating, or chain). Strings over `40` Java UTF-16
+    /// code units become the first `37` units (or `36` to avoid splitting a surrogate pair) plus `"..."`;
+    /// an empty command returns `.Some("")`. Never executes or mutates the command block, never reads
+    /// output history or raw NBT, and never loads chunks. Pass the host-authenticated `sender_id` from
+    /// `Net.recv` (or server event `ev.player_id`), never a client-selected payload ID;
+    /// `LOCAL_PLAYER_ID` (`0`) is always rejected. Requires `player_id` to be a live, connected
+    /// `ServerPlayer` in `dim` passing `Player.canUseGameMasterBlocks()` and strictly within
+    /// `DEBUG_INSPECT_MAX_REACH` (`64.0` blocks, eye to block `AABB`). Returns `.None` (and
+    /// `SVC_ERR_DENIED` on live client-hook or `remote_session` vtable calls) otherwise.
+    fn command_block_preview(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<str>
+    /// Server-only, read-only check for whether a loaded `ContainerEntity` (such as a chest minecart or
+    /// chest boat) has an unopened container loot table (`ContainerEntity.getContainerLootTable() != null`).
+    /// Distinct from the privileged `entity_loot_table` (`Entity.getLootTable()`): this is gated only on
+    /// `.WorldRead` (not `Permissions.COMMANDS_GAMEMASTER`), exposes no loot table ID or seed, never calls
+    /// `unpackChestVehicleLootTable`, never accesses backing item slots (`getItemStacks()`), and never loads
+    /// chunks. Returns `.Some(true)` for an unopened container vehicle, `.Some(false)` for an opened/empty
+    /// one, and `.None` (with `SVC_ERR_DENIED` on live client-hook or `remote_session` vtable calls) for
+    /// non-`ContainerEntity`, null/invalid/missing/removed/unloaded entities, off-thread calls, or
+    /// stopping/stopped servers.
+    fn entity_has_pending_loot(entity: ai.EntityId) -> Option<bool>
     /// Returns the synced wax flag (`SignBlockEntity.isWaxed()`) for a loaded standing, wall, or
     /// hanging sign (`HangingSignBlockEntity`) at `(dim, x, y, z)` on both server and client hooks
     /// without loading chunks, reading NBT or sign text, or mutating state. Returns `.Some(false)`

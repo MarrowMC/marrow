@@ -2495,7 +2495,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 107] = [
+        let read_ops: [u32; 112] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2597,6 +2597,11 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             HC_BLOCK_PROPERTIES,
             HC_CLIENT_PICK_INFO,
             HC_CLIENT_BLOCK_RENDER_STACK,
+            HC_PLAYER_DEBUG_PERMISSIONS,
+            HC_BLOCK_LOOT_TABLE,
+            HC_ENTITY_LOOT_TABLE,
+            HC_COMMAND_BLOCK_PREVIEW,
+            HC_ENTITY_HAS_PENDING_LOOT,
             SYNC_OP_CLIPBOARD_GET,
             SYNC_OP_CHAT_INPUT_GET,
             SYNC_OP_SAMPLE_GEN_COLUMNS,

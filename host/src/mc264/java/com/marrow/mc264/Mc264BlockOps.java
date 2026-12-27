@@ -167,6 +167,10 @@ public final class Mc264BlockOps {
         clientLookup = lookup;
     }
 
+    static ClientLookup clientLookup() {
+        return clientLookup;
+    }
+
     static void clearCaches() {
         cachedLootIndex = null;
         CLIENT_RENDER_STACKS.clear();
