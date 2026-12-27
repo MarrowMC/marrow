@@ -6309,6 +6309,10 @@ priv fn svc_dispatch_ui_bytes_aux(
         let .Some((sprite_key, src, dst, tint, transform)) = sp_opt else {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
+        let in_hud_phase: bool = rt_hud_phase_is_active(bh)
+        if (transform & marrow.SPRITE_BLEND_INVERT) != 0u8 && !in_hud_phase {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
         if is_ex && (sprite_key == 0u64 || !hp_rect_finite(src) || !hp_rect_finite(dst)) {
             return svc_reply_bool(out_ptr, out_cap, false)
         }
@@ -6323,7 +6327,7 @@ priv fn svc_dispatch_ui_bytes_aux(
         }
         let ok: bool = if !loaded {
             false
-        } else if rt_hud_phase_is_active(bh) {
+        } else if in_hud_phase {
             rt_hud_phase_emit_sprite(bh, sprite_key, src, dst, tint, transform)
             true
         } else {

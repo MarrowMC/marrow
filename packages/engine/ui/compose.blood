@@ -1063,8 +1063,9 @@ pub fn draw_sprite_subrect(
 }
 
 /// Variant of `draw_sprite_subrect` applying a `marrow.SPRITE_*` quarter-turn clockwise
-/// rotation and/or flip bitmask (`transform & marrow.SPRITE_TRANSFORM_MASK`) in `aux1`
-/// bits `1..=4`. Returns `false` when `sprite_key` is `0`/unloaded or `transform` has reserved bits.
+/// rotation and/or flip bitmask (`SPRITE_ROT_MASK | SPRITE_FLIP_X | SPRITE_FLIP_Y`) in `aux1`
+/// bits `1..=4`. Returns `false` when `sprite_key` is `0`/unloaded, `transform` has reserved bits,
+/// or `marrow.SPRITE_BLEND_INVERT` is set (`ui48` only supports `BlendFunction.TRANSLUCENT`).
 pub fn draw_sprite_subrect_ex(
     mut ctx: UiContext,
     sprite_key: u64,
@@ -1076,7 +1077,8 @@ pub fn draw_sprite_subrect_ex(
     tint: u32,
     transform: u8,
 ) -> bool {
-    if sprite_key == 0u64 || (transform & (~marrow.SPRITE_TRANSFORM_MASK)) != 0u8 {
+    let ui48_mask: u8 = marrow.SPRITE_ROT_MASK | marrow.SPRITE_FLIP_X | marrow.SPRITE_FLIP_Y
+    if sprite_key == 0u64 || (transform & (~ui48_mask)) != 0u8 {
         return false
     }
     let idx: u32 = match ctx.sprite_map.lookup(sprite_key) {
@@ -1130,7 +1132,7 @@ pub fn draw_sprite_subrect_ex(
             flags: FLAG_ITEM_TEX
             rgba1: 0u32
             aux0: entry.layer
-            aux1: ITEM_AUX1_SPRITE_ARRAY | ((transform & marrow.SPRITE_TRANSFORM_MASK) << ITEM_AUX1_TRANSFORM_SHIFT)
+            aux1: ITEM_AUX1_SPRITE_ARRAY | ((transform & ui48_mask) << ITEM_AUX1_TRANSFORM_SHIFT)
             aux2: 0u8
             aux3: 0u8
         },

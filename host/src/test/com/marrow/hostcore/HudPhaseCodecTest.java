@@ -239,9 +239,17 @@ public final class HudPhaseCodecTest {
         checkEq(6, HudPhaseCodec.validateStream(buf, p, 6), "valid 6-cmd stream");
         checkEq(-1, HudPhaseCodec.validateStream(buf, p, 5), "count mismatch rejected");
         checkEq(-1, HudPhaseCodec.validateStream(buf, p - 1, 6), "truncated stream rejected");
-        // Reserved sprite transform bit rejected.
-        buf[HudPhaseCodec.CMD_FILL_BYTES + 1] = 0x10;
-        checkEq(-1, HudPhaseCodec.validateStream(buf, p, 6), "bad sprite transform rejected");
+        // SPRITE_BLEND_INVERT (0x10) and full mask (0x1F) accepted; reserved bits (0x20+) rejected.
+        checkEq(0x10, HudPhaseCodec.SPRITE_BLEND_INVERT, "SPRITE_BLEND_INVERT == 0x10");
+        checkEq(0x1F, HudPhaseCodec.SPRITE_TRANSFORM_MASK, "SPRITE_TRANSFORM_MASK == 0x1F");
+        buf[HudPhaseCodec.CMD_FILL_BYTES + 1] = (byte) HudPhaseCodec.SPRITE_BLEND_INVERT;
+        checkEq(6, HudPhaseCodec.validateStream(buf, p, 6), "SPRITE_BLEND_INVERT accepted");
+        buf[HudPhaseCodec.CMD_FILL_BYTES + 1] = (byte) HudPhaseCodec.SPRITE_TRANSFORM_MASK;
+        checkEq(6, HudPhaseCodec.validateStream(buf, p, 6), "full SPRITE_TRANSFORM_MASK accepted");
+        buf[HudPhaseCodec.CMD_FILL_BYTES + 1] = 0x20;
+        checkEq(-1, HudPhaseCodec.validateStream(buf, p, 6), "bad sprite transform 0x20 rejected");
+        buf[HudPhaseCodec.CMD_FILL_BYTES + 1] = (byte) 0x80;
+        checkEq(-1, HudPhaseCodec.validateStream(buf, p, 6), "bad sprite transform 0x80 rejected");
         buf[HudPhaseCodec.CMD_FILL_BYTES + 1] = 0x01;
         // Non-zero header pad rejected.
         buf[2] = 1;

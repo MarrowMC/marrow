@@ -864,3 +864,90 @@ test "rt_hud_crosshair_offset_ownership_gates_and_lifecycle" {
         assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, op, in_s, 8u32, out_s, 1u32) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "rt_hud_phase_sprite_ex_blend_invert" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        ensure_slots()
+        let bh: u64 = bridge_handle()
+        let uh: u64 = ui_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let prev_u: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        defer {
+            let _db: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+            let _du: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+            rt_slot_put<ui.UiContext>(uh, move prev_u)
+        }
+
+        let ph_addr: u64 = RtC.mrt_alloc_zero(HUD_PHASE_REGION_BYTES)
+        let in_s: u64 = RtC.mrt_alloc_zero(256u64)
+        let out_s: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(ph_addr)
+        defer RtC.mrt_free(in_s)
+        defer RtC.mrt_free(out_s)
+
+        let sa: u32 = BUILTIN_MOD_COUNT
+        RtC.mrt_slot_caps_set(sa, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(sa, 0u64, 0u32)
+
+        let nb: HostBridge = HostBridge.new()
+        nb.hud_phase.phase_addr = ph_addr
+        nb.hud_phase.phase_len = HUD_PHASE_REGION_BYTES
+        rt_slot_put<HostBridge>(bh, move nb)
+
+        let nu: ui.UiContext = ui.UiContext.new()
+        let px: [u8; 16] = [255u8; 16]
+        let key: u64 = 0x7777u64
+        assert ui.queue_sprite_rgba8(mut nu, key, px, 2u32, 2u32)
+        ui.begin_frame(mut nu, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+        rt_slot_put<ui.UiContext>(uh, move nu)
+
+        let sr: marrow.Rect = marrow.rect(0.0f32, 0.0f32, 2.0f32, 2.0f32)
+        let dr: marrow.Rect = marrow.rect(10.0f32, 20.0f32, 16.0f32, 16.0f32)
+        let xf: u8 = marrow.SPRITE_BLEND_INVERT | marrow.SPRITE_ROT_90_CW | marrow.SPRITE_FLIP_X
+        let req: [u8; 48] = [0u8; 48]
+        assert marrow.encode_ui_sprite_ex_req(mut req, key, sr, dr, 0xFF00_0080u32, xf)
+        sys.SysC.msys_mem_write(in_s, req)
+
+        // 1. Outside HOOK_HUD_PHASE (HOOK_HUD_2D / ui48): fails closed with SVC_ERR_BAD_ARG, emits 0 quads.
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, marrow.OP_UI_SPRITE_EX, in_s, 48u32, out_s, 1u32)
+            == abi_vtable.SVC_ERR_BAD_ARG
+        let u_chk: ui.UiContext = rt_slot_take<ui.UiContext>(uh)
+        assert u_chk.inst_count == 0u32
+        rt_slot_put<ui.UiContext>(uh, move u_chk)
+
+        // 2. Inside HOOK_HUD_PHASE: emits MHP_CMD_SPRITE with SPRITE_BLEND_INVERT and tint forced to 0xFFFFFFFF.
+        let b_on: HostBridge = rt_slot_take<HostBridge>(bh)
+        b_on.hud_phase.current_ctx = .Some(marrow.hud_phase_context_empty(marrow.HUD_PHASE_PRE_HUD))
+        rt_slot_put<HostBridge>(bh, move b_on)
+
+        let ob: [u8; 1] = [0u8; 1]
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, marrow.OP_UI_SPRITE_EX, in_s, 48u32, out_s, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_s, mut ob)
+        assert ob[0u64] == 1u8
+
+        // tint == 0 is also ignored (still emitted as 0xFFFFFFFF) when SPRITE_BLEND_INVERT is set.
+        assert marrow.encode_ui_sprite_ex_req(mut req, key, sr, dr, 0u32, marrow.SPRITE_BLEND_INVERT)
+        sys.SysC.msys_mem_write(in_s, req)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, marrow.OP_UI_SPRITE_EX, in_s, 48u32, out_s, 1u32) == 1i32
+
+        // Reserved bit 0x20 is still rejected inside HOOK_HUD_PHASE.
+        req[44u64] = 0x20u8
+        sys.SysC.msys_mem_write(in_s, req)
+        assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sa, marrow.OP_UI_SPRITE_EX, in_s, 48u32, out_s, 1u32)
+            == abi_vtable.SVC_ERR_BAD_ARG
+
+        let b_res: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b_res.hud_phase.stream_count == 2u32 && b_res.hud_phase.stream_bytes == 104u64
+        rt_slot_put<HostBridge>(bh, move b_res)
+
+        let rec0: [u8; 52] = [0u8; 52]
+        let rec1: [u8; 52] = [0u8; 52]
+        sys.SysC.msys_mem_copy(ph_addr + MHP1_STREAM_DATA_OFF, mut rec0)
+        sys.SysC.msys_mem_copy(ph_addr + MHP1_STREAM_DATA_OFF + 52u64, mut rec1)
+        assert rec0[0u64] == MHP_CMD_SPRITE && rec0[1u64] == xf
+        assert wire.get_u32_le(rec0, 48u64) == 0xFFFF_FFFFu32
+        assert rec1[0u64] == MHP_CMD_SPRITE && rec1[1u64] == marrow.SPRITE_BLEND_INVERT
+        assert wire.get_u32_le(rec1, 48u64) == 0xFFFF_FFFFu32
+    }
+}

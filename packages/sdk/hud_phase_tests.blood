@@ -104,7 +104,8 @@ test "hud_phase_codecs_roundtrip_validation_and_zero_alloc" {
     // Sprite transform reserved bits rejected.
     let sbuf: [u8; 48] = [0u8; 48]
     let r: Rect = Rect { x: 0.0f32, y: 0.0f32, w: 16.0f32, h: 16.0f32 }
-    assert !encode_ui_sprite_ex_req(mut sbuf, 1u64, r, r, 0xFFFF_FFFFu32, 0x10u8)
+    assert encode_ui_sprite_ex_req(mut sbuf, 1u64, r, r, 0xFFFF_FFFFu32, SPRITE_BLEND_INVERT)
+    assert !encode_ui_sprite_ex_req(mut sbuf, 1u64, r, r, 0xFFFF_FFFFu32, 0x20u8)
     assert encode_ui_sprite_ex_req(mut sbuf, 1u64, r, r, 0xFFFF_FFFFu32, SPRITE_ROT_270_CW)
     sbuf[45u64] = 1u8
     assert decode_ui_sprite_ex_req(sbuf) is .None
@@ -851,4 +852,44 @@ test "sprite_require_validation_and_sim_host" {
     provide { SimHost(s) } {
         assert !Ui.sprite_require(orb)
     }
+}
+
+test "sprite_ex_blend_invert_codec_and_sim_host" {
+    assert SPRITE_BLEND_INVERT == 0x10u8
+    assert SPRITE_TRANSFORM_MASK == 0x1Fu8
+    let r: Rect = Rect { x: 0.0f32, y: 0.0f32, w: 16.0f32, h: 16.0f32 }
+    let sbuf: [u8; 48] = [0u8; 48]
+    let full_xf: u8 = SPRITE_ROT_90_CW | SPRITE_FLIP_X | SPRITE_FLIP_Y | SPRITE_BLEND_INVERT
+    assert encode_ui_sprite_ex_req(mut sbuf, 0x42u64, r, r, 0xFF00_0080u32, full_xf)
+    let .Some((sk, _, _, ti, xf)) = decode_ui_sprite_ex_req(sbuf) else { assert false; return }
+    assert sk == 0x42u64 && ti == 0xFF00_0080u32 && xf == full_xf
+    assert !encode_ui_sprite_ex_req(mut sbuf, 0x42u64, r, r, 0xFFFF_FFFFu32, 0x20u8)
+    assert !encode_ui_sprite_ex_req(mut sbuf, 0x42u64, r, r, 0xFFFF_FFFFu32, 0x80u8)
+    sbuf[44u64] = 0x20u8
+    assert decode_ui_sprite_ex_req(sbuf) is .None
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    // Outside HOOK_HUD_PHASE (HOOK_HUD_2D), SPRITE_BLEND_INVERT fails closed (even when tint == 0).
+    provide { SimHost(s) } {
+        assert !Ui.sprite_ex(0x42u64, r, r, 0xFFFF_FFFFu32, SPRITE_BLEND_INVERT)
+        assert !Ui.sprite_ex(0x42u64, r, r, 0u32, SPRITE_BLEND_INVERT)
+        assert Ui.sprite_ex(0x42u64, r, r, 0xFFFF_FFFFu32, SPRITE_ROT_180)
+    }
+    // Inside HOOK_HUD_PHASE, SPRITE_BLEND_INVERT is accepted, composes with rot/flip, and ignores tint.
+    sim_set_hud_phase_context(s, .Some(hud_phase_context_empty(HUD_PHASE_PRE_HUD)))
+    provide { SimHost(s) } {
+        assert Ui.sprite_ex(0x42u64, r, r, 0xFF00_0080u32, full_xf)
+        assert Ui.sprite_ex(0x43u64, r, r, 0u32, SPRITE_BLEND_INVERT)
+        assert !Ui.sprite_ex(0x42u64, r, r, 0xFFFF_FFFFu32, 0x20u8)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        assert st.sprite_draws.len() == 3u64
+        assert st.sprite_draws[0u64].transform == SPRITE_ROT_180
+        assert st.sprite_draws[1u64].transform == full_xf && st.sprite_draws[1u64].tint == 0xFFFF_FFFFu32
+        assert st.sprite_draws[2u64].transform == SPRITE_BLEND_INVERT && st.sprite_draws[2u64].tint == 0xFFFF_FFFFu32
+        assert st.hud_phase_draws.len() == 2u64
+        assert st.hud_phase_draws[0u64].flags == full_xf && st.hud_phase_draws[0u64].rgba == 0xFFFF_FFFFu32
+        assert st.hud_phase_draws[1u64].flags == SPRITE_BLEND_INVERT && st.hud_phase_draws[1u64].rgba == 0xFFFF_FFFFu32
+    })
 }

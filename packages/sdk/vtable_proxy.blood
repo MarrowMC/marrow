@@ -9162,18 +9162,23 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if sprite_key == 0u64 || !rect_is_finite(src) || !rect_is_finite(dst) {
             return false
         }
-        if (tint & 0xFFu32) == 0u32 {
+        let invert: bool = (transform & SPRITE_BLEND_INVERT) != 0u8
+        if !invert && (tint & 0xFFu32) == 0u32 {
             return true
         }
+        let eff_tint: u32 = if invert { 0xFFFF_FFFFu32 } else { tint }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
                 return false
             }
-            st.sprite_draws.push(SpriteDraw { sprite_key, src, dst, tint, layer: st.current_layer, transform })
+            if invert && st.hud_phase_ctx.is_none() {
+                return false
+            }
+            st.sprite_draws.push(SpriteDraw { sprite_key, src, dst, tint: eff_tint, layer: st.current_layer, transform })
             if st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
                     phase: pc.phase, kind: HUD_PHASE_DRAW_SPRITE, flags: transform,
-                    key: sprite_key, rect: dst, rgba: tint,
+                    key: sprite_key, rect: dst, rgba: eff_tint,
                 })
             }
             true

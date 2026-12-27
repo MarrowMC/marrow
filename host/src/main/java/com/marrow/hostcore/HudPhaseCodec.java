@@ -215,7 +215,9 @@ public final class HudPhaseCodec {
     public static final int SPRITE_ROT_MASK = 0x03;
     public static final int SPRITE_FLIP_X = 1 << 2;
     public static final int SPRITE_FLIP_Y = 1 << 3;
-    public static final int SPRITE_TRANSFORM_MASK = 0x0F;
+    /** {@code Ui.sprite_ex} flag bit 4: invert-blend via {@code GuiPipeline.CROSSHAIR} ({@code HOOK_HUD_PHASE} only; ignores tint). */
+    public static final int SPRITE_BLEND_INVERT = 1 << 4;
+    public static final int SPRITE_TRANSFORM_MASK = 0x1F;
 
     // ---- Client-side sound source & local message constants ----
 

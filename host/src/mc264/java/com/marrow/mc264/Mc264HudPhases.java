@@ -1983,6 +1983,46 @@ public final class Mc264HudPhases {
         }
     }
 
+    /** Minimal zero-allocation sprite replay target so {@link #replaySprite} is testable directly. */
+    interface SpriteReplaySink {
+        Matrix3x2fStack pose();
+        void blit(
+            GuiPipeline pipeline,
+            Identifier textureId,
+            int x,
+            int y,
+            float u,
+            float v,
+            int width,
+            int height,
+            int uWidth,
+            int vHeight,
+            int texW,
+            int texH,
+            int argb
+        );
+    }
+
+    private static final class GuiSpriteReplaySink implements SpriteReplaySink {
+        GuiGraphicsExtractor g;
+
+        @Override public Matrix3x2fStack pose() { return g.pose(); }
+        @Override public void blit(
+            GuiPipeline pipeline, Identifier textureId, int x, int y, float u, float v,
+            int width, int height, int uWidth, int vHeight, int texW, int texH, int argb
+        ) {
+            g.blit(pipeline, textureId, x, y, u, v, width, height, uWidth, vHeight, texW, texH, argb);
+        }
+    }
+
+    private static final GuiSpriteReplaySink GUI_SPRITE_REPLAY_SINK = new GuiSpriteReplaySink();
+
+    static GuiPipeline spritePipeline(int transform) {
+        return (transform & HudPhaseCodec.SPRITE_BLEND_INVERT) != 0
+            ? GuiPipeline.CROSSHAIR
+            : GuiPipeline.TEXTURED;
+    }
+
     private static void replaySprite(
         GuiGraphicsExtractor g,
         HostCoreRuntime rt,
@@ -1991,7 +2031,38 @@ public final class Mc264HudPhases {
         int pos,
         int transform
     ) {
+        if ((transform & ~HudPhaseCodec.SPRITE_TRANSFORM_MASK) != 0) {
+            return;
+        }
+        boolean invert = (transform & HudPhaseCodec.SPRITE_BLEND_INVERT) != 0;
+        int tintRgba = le32(buf, pos + 48);
+        if (!invert && (tintRgba & 0xFF) == 0) {
+            return;
+        }
         long spriteKey = le64(buf, pos + 8);
+        SpriteRef ref = resolveSprite(rt, mc, spriteKey);
+        if (ref == null) {
+            return;
+        }
+        GuiGraphicsExtractor prev = GUI_SPRITE_REPLAY_SINK.g;
+        GUI_SPRITE_REPLAY_SINK.g = g;
+        try {
+            replaySprite(GUI_SPRITE_REPLAY_SINK, ref, buf, pos, transform);
+        } finally {
+            GUI_SPRITE_REPLAY_SINK.g = prev;
+        }
+    }
+
+    static void replaySprite(
+        SpriteReplaySink out,
+        SpriteRef ref,
+        byte[] buf,
+        int pos,
+        int transform
+    ) {
+        if (ref == null || (transform & ~HudPhaseCodec.SPRITE_TRANSFORM_MASK) != 0) {
+            return;
+        }
         float srcX = Float.intBitsToFloat(le32(buf, pos + 16));
         float srcY = Float.intBitsToFloat(le32(buf, pos + 20));
         float srcW = Float.intBitsToFloat(le32(buf, pos + 24));
@@ -2001,11 +2072,11 @@ public final class Mc264HudPhases {
         float dstW = Float.intBitsToFloat(le32(buf, pos + 40));
         float dstH = Float.intBitsToFloat(le32(buf, pos + 44));
         int tintRgba = le32(buf, pos + 48);
-        if ((tintRgba & 0xFF) == 0 || dstW <= 0.0f || dstH <= 0.0f || srcW <= 0.0f || srcH <= 0.0f) {
-            return;
-        }
-        SpriteRef ref = resolveSprite(rt, mc, spriteKey);
-        if (ref == null) {
+        boolean invert = (transform & HudPhaseCodec.SPRITE_BLEND_INVERT) != 0;
+        if ((!invert && (tintRgba & 0xFF) == 0)
+            || !Float.isFinite(srcX) || !Float.isFinite(srcY) || !Float.isFinite(srcW) || !Float.isFinite(srcH)
+            || !Float.isFinite(dstX) || !Float.isFinite(dstY) || !Float.isFinite(dstW) || !Float.isFinite(dstH)
+            || dstW <= 0.0f || dstH <= 0.0f || srcW <= 0.0f || srcH <= 0.0f) {
             return;
         }
         float sx0 = Math.clamp(srcX, 0.0f, (float) ref.width());
@@ -2031,15 +2102,17 @@ public final class Mc264HudPhases {
         if (flipY) vHeight = -vHeight;
         int texW = ref.width() * uvScale;
         int texH = ref.height() * uvScale;
-        int argb = HudPhaseCodec.rgbaToArgb(tintRgba);
+        // Match vanilla Hud.extractCrosshair: GuiPipeline.CROSSHAIR is always drawn untinted (-1 / 0xFFFFFFFF).
+        GuiPipeline pipeline = spritePipeline(transform);
+        int argb = invert ? -1 : HudPhaseCodec.rgbaToArgb(tintRgba);
 
         boolean exactDst = isExactInt(dstX) && isExactInt(dstY) && isExactInt(rw) && isExactInt(rh);
         if (rot == 0 && exactDst) {
-            g.blit(GuiPipeline.TEXTURED, ref.textureId(),
+            out.blit(pipeline, ref.textureId(),
                 (int) dstX, (int) dstY, u, v, (int) rw, (int) rh, uWidth, vHeight, texW, texH, argb);
             return;
         }
-        Matrix3x2fStack pose = g.pose();
+        Matrix3x2fStack pose = out.pose();
         pose.pushMatrix();
         try {
             switch (rot) {
@@ -2067,7 +2140,7 @@ public final class Mc264HudPhases {
                 drawH = Math.max(1, Math.round(rh));
                 pose.scale(rw / (float) drawW, rh / (float) drawH);
             }
-            g.blit(GuiPipeline.TEXTURED, ref.textureId(),
+            out.blit(pipeline, ref.textureId(),
                 0, 0, u, v, drawW, drawH, uWidth, vHeight, texW, texH, argb);
         } finally {
             pose.popMatrix();

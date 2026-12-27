@@ -1759,11 +1759,16 @@ pub shareable service Ui {
     /// accepts `UI_SCENE_ORTHO` and `UI_SCENE_GRAYSCALE`. Capped at `UI_BLOCK_SCENE_MAX_PER_FRAME = 16`.
     fn block_scene(id: str, scene_id: u32, rect: Rect, yaw_deg: f32, pitch_deg: f32, pan_x: f32, pan_y: f32, zoom: f32, flags: u32) -> bool
     /// Blits sub-rectangle `src` (in sprite texels) of `sprite_key` into `dst` tinted by
-    /// `0xRRGGBBAA` `tint` with optional quarter-turn clockwise rotation and flip bits
-    /// (`SPRITE_ROT_*`, `SPRITE_FLIP_X`, `SPRITE_FLIP_Y`; flips apply before rotation).
-    /// Returns `false` when `sprite_key` is `0`, unknown, or either rect is non-finite.
-    /// Fails with `SVC_ERR_BAD_ARG` when `transform` sets bits outside `SPRITE_TRANSFORM_MASK`.
-    /// Works in both `HOOK_HUD_2D` (`ui48`) and `HOOK_HUD_PHASE` (`GuiGraphicsExtractor`).
+    /// `0xRRGGBBAA` `tint` with optional quarter-turn clockwise rotation, flip, and blend bits
+    /// (`SPRITE_ROT_*`, `SPRITE_FLIP_X`, `SPRITE_FLIP_Y`, `SPRITE_BLEND_INVERT`; flips apply
+    /// before rotation). Returns `false` when `sprite_key` is `0`, unknown, or either rect is
+    /// non-finite. Fails with `SVC_ERR_BAD_ARG` when `transform` sets bits outside
+    /// `SPRITE_TRANSFORM_MASK`, or when `SPRITE_BLEND_INVERT` is passed outside
+    /// `HOOK_HUD_PHASE` (`ui48` only supports `BlendFunction.TRANSLUCENT`, so it fails closed
+    /// instead of drawing plain white). Inside `HOOK_HUD_PHASE`, `SPRITE_BLEND_INVERT` blits
+    /// with `GuiPipeline.CROSSHAIR` and ignores `tint` (always `0xFFFFFFFF`, including when
+    /// `tint` is `0`). Works in both `HOOK_HUD_2D` (`ui48`, rotation/flip only) and
+    /// `HOOK_HUD_PHASE` (`GuiGraphicsExtractor`).
     fn sprite_ex(sprite_key: u64, src: Rect, dst: Rect, tint: u32, transform: u8) -> bool
     /// Registers a `ResourceManager` PNG texture (such as
     /// `"minecraft:textures/entity/experience/experience_orb.png"`) for on-demand indexing so

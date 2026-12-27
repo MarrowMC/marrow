@@ -743,15 +743,17 @@ pub fn rt_hud_phase_emit_sprite(
     tint: u32,
     transform: u8,
 ) needs { sys.SysC } {
+    let eff_tint: u32 = if (transform & marrow.SPRITE_BLEND_INVERT) != 0u8 { 0xFFFF_FFFFu32 } else { tint }
     if bh == 0u64
         || sprite_key == 0u64
+        || (transform & (~marrow.SPRITE_TRANSFORM_MASK)) != 0u8
         || !hp_rect_finite(src)
         || !hp_rect_finite(dst_r)
         || !(src.w > 0.0f32)
         || !(src.h > 0.0f32)
         || !(dst_r.w > 0.0f32)
         || !(dst_r.h > 0.0f32)
-        || (tint & 0xFFu32) == 0u32
+        || (eff_tint & 0xFFu32) == 0u32
     {
         return
     }
@@ -770,7 +772,7 @@ pub fn rt_hud_phase_emit_sprite(
     wire.put_u32_le(mut buf, 36u64, dst_r.y.to_bits())
     wire.put_u32_le(mut buf, 40u64, dst_r.w.to_bits())
     wire.put_u32_le(mut buf, 44u64, dst_r.h.to_bits())
-    wire.put_u32_le(mut buf, 48u64, tint)
+    wire.put_u32_le(mut buf, 48u64, eff_tint)
     sys.SysC.msys_mem_write(dst, buf)
 }
 

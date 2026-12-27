@@ -774,7 +774,7 @@ pub struct SpriteDraw {
     pub tint: u32
     /// Z-layer active when the sprite was recorded.
     pub layer: UiLayer
-    /// Quarter-turn rotation and flip bitmask (`SPRITE_TRANSFORM_MASK`; `0` for `Ui.sprite`).
+    /// Quarter-turn rotation, flip, and blend bitmask (`SPRITE_TRANSFORM_MASK`; `0` for `Ui.sprite`).
     pub transform: u8
 }
 

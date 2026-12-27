@@ -61,7 +61,8 @@ test "draw_sprite_subrect_ex_encodes_transform_and_item_glint_animates" {
     let dst: marrow.Rect = marrow.rect(10.0f32, 12.0f32, 22.0f32, 82.0f32)
     let xf: u8 = marrow.SPRITE_ROT_90_CW | marrow.SPRITE_FLIP_Y
     assert draw_sprite_subrect_ex(mut ctx, 77u64, 0.0f32, 0.0f32, 2.0f32, 2.0f32, dst, 0xFFFF_FFFFu32, xf)
-    assert !draw_sprite_subrect_ex(mut ctx, 77u64, 0.0f32, 0.0f32, 2.0f32, 2.0f32, dst, 0xFFFF_FFFFu32, 0x10u8)
+    assert !draw_sprite_subrect_ex(mut ctx, 77u64, 0.0f32, 0.0f32, 2.0f32, 2.0f32, dst, 0xFFFF_FFFFu32, marrow.SPRITE_BLEND_INVERT)
+    assert !draw_sprite_subrect_ex(mut ctx, 77u64, 0.0f32, 0.0f32, 2.0f32, 2.0f32, dst, 0xFFFF_FFFFu32, 0x20u8)
     assert !draw_sprite_subrect_ex(mut ctx, 999u64, 0.0f32, 0.0f32, 2.0f32, 2.0f32, dst, 0xFFFF_FFFFu32, 0u8)
     assemble_layers(mut ctx)
     assert ctx.inst_count == 1u32

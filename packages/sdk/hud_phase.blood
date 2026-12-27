@@ -22,8 +22,18 @@ pub const SPRITE_ROT_MASK: u8 = 0x03u8
 pub const SPRITE_FLIP_X: u8 = 1u8 << 2u8
 /// Flip vertically in source UV space before applying `SPRITE_ROT_*`.
 pub const SPRITE_FLIP_Y: u8 = 1u8 << 3u8
-/// Bitmask of all valid `Ui.sprite_ex` transform bits (`0..=3`).
-pub const SPRITE_TRANSFORM_MASK: u8 = 0x0Fu8
+/// Blend the sprite with Minecraft's inverting crosshair pipeline (`GuiPipeline.CROSSHAIR`,
+/// `BlendFunction.INVERT`) so it stays readable over bright and dark backgrounds.
+///
+/// Supported only inside `HOOK_HUD_PHASE` (works for GUI sprites, mod textures, and
+/// `Ui.sprite_require` textures, and composes with `SPRITE_ROT_*` and `SPRITE_FLIP_*`).
+/// `tint` is ignored and passed as `0xFFFFFFFF` to match vanilla's crosshair (including when
+/// `tint` is `0`; skip the call to hide the sprite). Rejected with `SVC_ERR_BAD_ARG` (returns
+/// `false`, draws nothing) in `HOOK_HUD_2D` because the batched `ui48` pipeline uses
+/// `BlendFunction.TRANSLUCENT` only.
+pub const SPRITE_BLEND_INVERT: u8 = 1u8 << 4u8
+/// Bitmask of all valid `Ui.sprite_ex` transform bits (`0..=4`).
+pub const SPRITE_TRANSFORM_MASK: u8 = 0x1Fu8
 /// Fixed wire byte length of an `OP_UI_SPRITE_EX` request (`44 B` sprite req + `transform: u8` + `3 B` pad).
 pub const UI_SPRITE_EX_REQ_WIRE_BYTES: u64 = 48u64
 

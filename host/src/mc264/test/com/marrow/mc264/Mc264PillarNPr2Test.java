@@ -100,6 +100,7 @@ public final class Mc264PillarNPr2Test {
         testClientSessionGuards();
         testReplayFillGradients();
         testCrosshairOffsetBlit();
+        testReplaySpriteBlendInvert();
         System.out.println("[Mc264PillarNPr2Test] PASS (" + checks + " checks)");
     }
 
@@ -767,5 +768,109 @@ public final class Mc264PillarNPr2Test {
         captured.transformPosition(0f, 0f, p);
         check(p.x == 2048.0f && p.y == -2048.0f, "oversized offset clamped before translate");
         check(stack.equals(identity, 1e-6f), "pose restored on exception");
+    }
+
+    private static byte[] encodeMhpSprite(
+        float sx, float sy, float sw, float sh,
+        float dx, float dy, float dw, float dh,
+        int tintRgba, int transform
+    ) {
+        byte[] buf = new byte[HudPhaseCodec.CMD_SPRITE_BYTES];
+        ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
+        bb.put(0, (byte) HudPhaseCodec.CMD_SPRITE);
+        bb.put(1, (byte) transform);
+        bb.putInt(4, HudPhaseCodec.CMD_SPRITE_BYTES);
+        bb.putLong(8, 0x1234L);
+        bb.putFloat(16, sx);
+        bb.putFloat(20, sy);
+        bb.putFloat(24, sw);
+        bb.putFloat(28, sh);
+        bb.putFloat(32, dx);
+        bb.putFloat(36, dy);
+        bb.putFloat(40, dw);
+        bb.putFloat(44, dh);
+        bb.putInt(48, tintRgba);
+        return buf;
+    }
+
+    private static void testReplaySpriteBlendInvert() {
+        // Verify 26.4.1 GuiPipeline.CROSSHAIR is textured and uses BlendFunction.INVERT.
+        var cv = net.minecraft.client.renderer.pipeline.variant.GuiRenderPipelineVariant.CROSSHAIR;
+        check(cv.isTextured(), "CROSSHAIR variant is textured");
+        check(cv.colorTargetState().blendFunction().equals(
+                java.util.Optional.of(com.mojang.renderpearl.api.pipeline.BlendFunction.INVERT)),
+            "CROSSHAIR variant uses BlendFunction.INVERT");
+        check(net.minecraft.client.gui.GuiPipeline.CROSSHAIR != net.minecraft.client.gui.GuiPipeline.TEXTURED,
+            "CROSSHAIR != TEXTURED");
+        check(net.minecraft.client.gui.GuiPipeline.CROSSHAIR != net.minecraft.client.gui.GuiPipeline.INVERT,
+            "CROSSHAIR != untextured INVERT");
+
+        record BlitCall(
+            net.minecraft.client.gui.GuiPipeline pipeline,
+            int x, int y, float u, float v, int w, int h, int uw, int vh, int tw, int th, int argb,
+            org.joml.Matrix3x2f pose
+        ) {}
+        org.joml.Matrix3x2fStack stack = new org.joml.Matrix3x2fStack(8);
+        org.joml.Matrix3x2f identity = new org.joml.Matrix3x2f();
+        java.util.List<BlitCall> calls = new java.util.ArrayList<>();
+        Mc264HudPhases.SpriteReplaySink sink = new Mc264HudPhases.SpriteReplaySink() {
+            @Override public org.joml.Matrix3x2fStack pose() { return stack; }
+            @Override public void blit(
+                net.minecraft.client.gui.GuiPipeline pipeline,
+                net.minecraft.resources.Identifier textureId,
+                int x, int y, float u, float v, int w, int h, int uw, int vh, int tw, int th, int argb
+            ) {
+                calls.add(new BlitCall(pipeline, x, y, u, v, w, h, uw, vh, tw, th, argb, new org.joml.Matrix3x2f(stack)));
+            }
+        };
+        Mc264HudPhases.SpriteRef ref = new Mc264HudPhases.SpriteRef(null, 16, 16);
+        int inv = HudPhaseCodec.SPRITE_BLEND_INVERT;
+
+        // 1. Default sprite uses GuiPipeline.TEXTURED and respects tint (including alpha-0 skip).
+        byte[] norm = encodeMhpSprite(0f, 0f, 16f, 16f, 10f, 20f, 16f, 16f, 0xFF000080, 0);
+        checkEq(1, HudPhaseCodec.validateStream(norm, norm.length, 1), "normal sprite valid");
+        Mc264HudPhases.replaySprite(sink, ref, norm, 0, 0);
+        checkEq(1, calls.size(), "normal sprite emits 1 blit");
+        check(calls.get(0).pipeline() == net.minecraft.client.gui.GuiPipeline.TEXTURED, "normal uses TEXTURED");
+        checkEq(0x80FF0000, calls.get(0).argb(), "normal preserves tint");
+
+        calls.clear();
+        byte[] normZero = encodeMhpSprite(0f, 0f, 16f, 16f, 10f, 20f, 16f, 16f, 0xFF000000, 0);
+        Mc264HudPhases.replaySprite(sink, ref, normZero, 0, 0);
+        checkEq(0, calls.size(), "normal alpha-0 skipped");
+
+        // 2. SPRITE_BLEND_INVERT uses GuiPipeline.CROSSHAIR and ignores tint (always -1 / 0xFFFFFFFF), even when tint == 0.
+        for (int tint : new int[] { 0xFFFFFFFF, 0xFF000080, 0x00000000 }) {
+            calls.clear();
+            byte[] b = encodeMhpSprite(0f, 0f, 16f, 16f, 10f, 20f, 16f, 16f, tint, inv);
+            checkEq(1, HudPhaseCodec.validateStream(b, b.length, 1), "invert sprite valid");
+            Mc264HudPhases.replaySprite(sink, ref, b, 0, inv);
+            checkEq(1, calls.size(), "invert sprite emits 1 blit (tint=" + Integer.toHexString(tint) + ")");
+            check(calls.get(0).pipeline() == net.minecraft.client.gui.GuiPipeline.CROSSHAIR, "invert uses CROSSHAIR");
+            checkEq(-1, calls.get(0).argb(), "invert forces argb -1");
+            check(calls.get(0).x() == 10 && calls.get(0).y() == 20 && calls.get(0).w() == 16 && calls.get(0).h() == 16,
+                "invert exact rect");
+        }
+
+        // 3. Composes cleanly with rotation, flips, and fractional destination (rotated/scaled branch).
+        calls.clear();
+        int xf = inv | 1 | HudPhaseCodec.SPRITE_FLIP_X | HudPhaseCodec.SPRITE_FLIP_Y; // 90 CW + flip X/Y + invert
+        byte[] rot = encodeMhpSprite(0f, 0f, 16f, 4f, 10.5f, 20.5f, 8f, 32f, 0x11223344, xf);
+        checkEq(1, HudPhaseCodec.validateStream(rot, rot.length, 1), "invert+rot+flip valid");
+        Mc264HudPhases.replaySprite(sink, ref, rot, 0, xf);
+        checkEq(1, calls.size(), "invert+rot+flip emits 1 blit");
+        BlitCall rc = calls.get(0);
+        check(rc.pipeline() == net.minecraft.client.gui.GuiPipeline.CROSSHAIR, "rotated invert uses CROSSHAIR");
+        checkEq(-1, rc.argb(), "rotated invert forces argb -1");
+        check(rc.u() == 16f && rc.uw() == -16 && rc.v() == 4f && rc.vh() == -4, "flips preserved with invert");
+        check(rc.w() == 32 && rc.h() == 8 && rc.pose().determinant() > 0f, "90 CW dims and winding preserved");
+        check(stack.equals(identity, 1e-6f), "pose restored after rotated invert");
+
+        // 4. Reserved bit 0x20 is rejected fail-closed.
+        calls.clear();
+        byte[] bad = encodeMhpSprite(0f, 0f, 16f, 16f, 0f, 0f, 16f, 16f, 0xFFFFFFFF, 0x20);
+        checkEq(-1, HudPhaseCodec.validateStream(bad, bad.length, 1), "0x20 rejected by validateStream");
+        Mc264HudPhases.replaySprite(sink, ref, bad, 0, 0x20);
+        checkEq(0, calls.size(), "0x20 rejected by replaySprite");
     }
 }
