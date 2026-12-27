@@ -1101,3 +1101,66 @@ test "issue_1885_check_assets_warns_on_untinted_dust_only" {
         assert car_test_has_item(rep, false, "untinted_dust_particle", "ct:untinted_torch")
     }
 }
+
+test "check_assets_warns_on_block_states_the_block_does_not_have" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root: str = pjoin(std.sys.temp_dir(), "marrow-car-block-states-tmp")
+        fs_remove_tree_quiet(root)
+        defer fs_remove_tree_quiet(root)
+
+        let mdir: str = pjoin(root, "mod")
+        car_test_write_mod_shell(mdir, "bs", "namespace bs\n")
+        let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+        let bd: content.BlockDef = content.BlockDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+            hardness: 0.0f32, blast_res: 0.0f32,
+            light_level: 0u8, min_tool_tier: 0u8,
+            tool_kind_mask: 0u16, render_layer: content.RENDER_SOLID,
+            flags: 0u32, state_bits: content.STATE_FACING | content.STATE_LIT,
+            model_id: 0u32, loot_table_id: 0u32, map_color: 0u32,
+        }
+        let sp: content.StatePropSpec = content.StatePropSpec {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+            kind: content.PROP_ENUM, bit_width: 1u8, value_count: 2u16, min_val: 0i16, default_val: 0u16,
+        }
+        b.add_state_prop("bs", "lamp/mode", "idle,fast", sp)
+        b.add_state_prop("bs", "lamp/level", "", content.StatePropSpec { kind: content.PROP_INT, bit_width: 2u8, value_count: 3u16, min_val: 1i16, ..sp })
+        b.add_block_with_state_props("bs", "lamp", bd, [content.id_hash("bs", "lamp/mode"), content.id_hash("bs", "lamp/level")])
+        b.add_block_with_base("bs", "slab", content.BlockDef { state_bits: 0u16, ..bd }, .Slab)
+        b.add_block_with_base("bs", "fence", content.BlockDef { state_bits: 0u16, ..bd }, .Fence)
+        let .Ok(mcnt) = b.finish_checked() else { assert false; return }
+        assert fs_write_bytes(pjoin(mdir, "content.mcnt"), mcnt.view_of())
+
+        let states: str = pjoin(mdir, "assets/bs/blockstates")
+        let loot: str = pjoin(mdir, "data/bs/loot_table/blocks")
+        assert fs_mkdir_all(states) && fs_mkdir_all(loot)
+        let m: str = "{\"model\":\"minecraft:block/stone\"}"
+
+        // Everything the blocks really have: no warning.
+        assert fs_write_text(pjoin(states, "lamp.json"), "{\"variants\":{\"facing=north,lit=true,mode=idle\":${m},\"facing=east,level=3\":${m},\"\":${m}}}")
+        assert fs_write_text(pjoin(states, "slab.json"), "{\"variants\":{\"type=double,waterlogged=true\":${m}}}")
+        assert fs_write_text(pjoin(states, "fence.json"), "{\"multipart\":[{\"apply\":${m}},{\"when\":{\"OR\":[{\"north\":\"true\"},{\"east\":\"true|false\"}]},\"apply\":${m}}]}")
+        let drop_head: str = "{\"pools\":[{\"rolls\":1,\"entries\":[{\"type\":\"minecraft:item\",\"name\":\"minecraft:stick\",\"conditions\":["
+        let drop_tail: str = "]}]}]}"
+        assert fs_write_text(pjoin(loot, "slab.json"), "${drop_head}{\"condition\":\"minecraft:block_state_property\",\"block\":\"bs:slab\",\"properties\":{\"type\":\"double\"}},{\"condition\":\"minecraft:block_state_property\",\"block\":\"minecraft:wheat\",\"properties\":{\"age\":\"7\"}}${drop_tail}")
+        let good: AssetRefReport = car_test_run(mdir)
+        assert car_test_count_rule(good, "unknown_block_state") == 0u64
+
+        // Unknown names and values, each named once per file.
+        assert fs_write_text(pjoin(states, "lamp.json"), "{\"variants\":{\"facing=up,lti=true\":${m},\"facing=north,lti=false\":${m},\"mode=slow\":${m},\"level=4\":${m}}}")
+        assert fs_write_text(pjoin(states, "fence.json"), "{\"multipart\":[{\"when\":{\"OR\":[{\"north\":\"low|tall\"},{\"up\":true}]},\"apply\":${m}}]}")
+        assert fs_write_text(pjoin(loot, "slab.json"), "${drop_head}{\"condition\":\"minecraft:inverted\",\"term\":{\"condition\":\"minecraft:block_state_property\",\"block\":\"bs:slab\",\"properties\":{\"half\":\"top\"}}},{\"type\":\"minecraft:match_block\",\"blocks\":\"bs:slab\",\"state\":{\"type\":\"both\"}}${drop_tail}")
+        let bad: AssetRefReport = car_test_run(mdir)
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:lamp[facing=up]")
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:lamp[lti]")
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:lamp[mode=slow]")
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:lamp[level=4]")
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:fence[north=low]")
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:fence[north=tall]")
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:fence[up]")
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:slab[half]")
+        assert car_test_has_item(bad, false, "unknown_block_state", "bs:slab[type=both]")
+        assert car_test_count_rule(bad, "unknown_block_state") == 9u64
+        assert bad.error_count == good.error_count
+    }
+}

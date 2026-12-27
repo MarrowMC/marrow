@@ -201,6 +201,9 @@ priv struct CarCtx {
     pub item_def_referenced_models: Map<str, bool>
     pub used_as_parent: Map<str, bool>
     pub mcnt_blocks: Map<str, bool>
+    /// Block ID to its `car_block_props`.
+    pub mcnt_block_props: Map<str, str>
+    pub bad_states_seen: Map<str, bool>
     pub mcnt_base_blocks: Map<str, bool>
     pub mcnt_drops_self_blocks: Vec<str>
     pub mcnt_drops_self_seen: Map<str, bool>
@@ -245,6 +248,8 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         item_def_referenced_models: Map.new<str, bool>()
         used_as_parent: Map.new<str, bool>()
         mcnt_blocks: Map.new<str, bool>()
+        mcnt_block_props: Map.new<str, str>()
+        bad_states_seen: Map.new<str, bool>()
         mcnt_base_blocks: Map.new<str, bool>()
         mcnt_drops_self_blocks: Vec.new<str>()
         mcnt_drops_self_seen: Map.new<str, bool>()
@@ -605,6 +610,256 @@ priv fn car_report_missing_file(
 // Input collection (mod_dir, --assets-dir trees, content.mcnt, *.clot)
 // ---------------------------------------------------------------------------
 
+priv fn car_int_values(first: i64, count: i64) -> str {
+    let out: str = "${first}"
+    let i: i64 = 1i64
+    while i < count {
+        out = "${out}|${first + i}"
+        i += 1i64
+    }
+    out
+}
+
+/// Returns the block-state properties of a registered block as `;name=value|value` entries, the
+/// same set as `VirtualPackV2.allowedBlockProperties`, or `.None` for an unknown block base.
+/// An entry without values accepts any value.
+priv fn car_block_props(view: content.ContentPackView, raw: [u8], block_idx: u32, state_bits: u16) -> Option<str> {
+    let facing4: str = ";facing=north|south|west|east"
+    let facing6: str = "${facing4}|up|down"
+    let half: str = ";half=upper|lower"
+    let open: str = ";open=false|true"
+    let powered: str = ";powered=false|true"
+    let water: str = ";waterlogged=false|true"
+    if view.block_base(raw, block_idx) is .Some(base) {
+        let k: u8 = base.kind
+        if k == content.BLOCK_BASE_STAIRS {
+            return .Some("${facing4};half=top|bottom;shape=straight|inner_left|inner_right|outer_left|outer_right${water}")
+        }
+        if k == content.BLOCK_BASE_SLAB { return .Some(";type=top|bottom|double${water}") }
+        if k == content.BLOCK_BASE_WALL {
+            let side: str = "none|low|tall"
+            return .Some(";up=false|true;north=${side};east=${side};south=${side};west=${side}${water}")
+        }
+        let sides: str = ";north=false|true;east=false|true;south=false|true;west=false|true"
+        if k == content.BLOCK_BASE_FENCE || k == content.BLOCK_BASE_PANE { return .Some("${sides}${water}") }
+        if k == content.BLOCK_BASE_VINE { return .Some("${sides};up=false|true") }
+        if k == content.BLOCK_BASE_FENCE_GATE { return .Some("${facing4}${open}${powered};in_wall=false|true") }
+        if k == content.BLOCK_BASE_DOOR { return .Some("${facing4}${half};hinge=left|right${open}${powered}") }
+        if k == content.BLOCK_BASE_TRAPDOOR { return .Some("${facing4};half=top|bottom${open}${powered}${water}") }
+        if k == content.BLOCK_BASE_BUTTON { return .Some(";face=floor|wall|ceiling${facing4}${powered}") }
+        if k == content.BLOCK_BASE_PRESSURE_PLATE { return .Some(powered) }
+        if k == content.BLOCK_BASE_PILLAR { return .Some(";axis=x|y|z") }
+        let rotation: str = ";rotation=${car_int_values(0i64, 16i64)}"
+        if k == content.BLOCK_BASE_STANDING_SIGN { return .Some("${rotation}${water}") }
+        if k == content.BLOCK_BASE_CEILING_HANGING_SIGN { return .Some("${rotation};attached=false|true${water}") }
+        if k == content.BLOCK_BASE_WALL_SIGN || k == content.BLOCK_BASE_WALL_HANGING_SIGN {
+            return .Some("${facing4}${water}")
+        }
+        if k == content.BLOCK_BASE_SKULL { return .Some("${rotation}${powered}") }
+        if k == content.BLOCK_BASE_WALL_SKULL { return .Some("${facing4}${powered}") }
+        if k == content.BLOCK_BASE_CHEST { return .Some("${facing4};type=single|left|right${water}") }
+        if k == content.BLOCK_BASE_SHULKER_BOX { return .Some(facing6) }
+        if k == content.BLOCK_BASE_BARREL { return .Some("${facing6}${open}") }
+        if k == content.BLOCK_BASE_CROP { return .Some(";age=${car_int_values(0i64, base.param.to_i64() + 1i64)}") }
+        if k == content.BLOCK_BASE_BERRY_BUSH { return .Some(";age=0|1|2|3") }
+        if k == content.BLOCK_BASE_GROWING_PLANT { return .Some(";age=${car_int_values(0i64, 26i64)}") }
+        if k == content.BLOCK_BASE_DOUBLE_PLANT { return .Some(half) }
+        if k == content.BLOCK_BASE_LEAVES {
+            return .Some(";distance=${car_int_values(1i64, 7i64)};persistent=false|true${water}")
+        }
+        if k == content.BLOCK_BASE_TORCH || k == content.BLOCK_BASE_WALL_TORCH {
+            let wall: str = if k == content.BLOCK_BASE_WALL_TORCH { facing4 } else { "" }
+            let wet: str = if (base.param & content.BLOCK_BASE_TORCH_WATERLOGGABLE) != 0u8 { water } else { "" }
+            return .Some("${wall}${wet}")
+        }
+        if k == content.BLOCK_BASE_FLOWER_POT || k == content.BLOCK_BASE_FALLING || k == content.BLOCK_BASE_GROWING_PLANT_BODY {
+            return .Some("")
+        }
+        if k != content.BLOCK_BASE_NONE { return .None }
+    }
+    let out: str = ""
+    if (state_bits & content.STATE_FACING_6) != 0u16 {
+        out = facing6
+    } else if (state_bits & content.STATE_FACING) != 0u16 {
+        out = facing4
+    }
+    if (state_bits & content.STATE_LIT) != 0u16 { out = "${out};lit=false|true" }
+    if (state_bits & content.STATE_TIER) != 0u16 { out = "${out};tier=0|1|2|3" }
+    if (state_bits & content.STATE_AXIS) != 0u16 { out = "${out};axis=x|y|z" }
+    if (state_bits & content.STATE_OPEN) != 0u16 { out = "${out}${open}" }
+    if (state_bits & content.STATE_POWERED) != 0u16 { out = "${out}${powered}" }
+    if (state_bits & content.STATE_WATERLOGGED) != 0u16 { out = "${out}${water}" }
+    if (state_bits & content.STATE_ACTIVE) != 0u16 { out = "${out};active=false|true" }
+    if (state_bits & content.STATE_DOUBLE_HALF) != 0u16 { out = "${out}${half}" }
+    if view.block_state_props(raw, block_idx) is .Some(span) {
+        let i: u8 = 0u8
+        while i < span.prop_count {
+            if view.linked_state_prop(raw, span, i) is .Some(p) {
+                let id: str = std.text.from_utf8_lossy(view.read_str(raw, p.name_off, p.name_len))
+                let at: u64 = id.len()
+                while at > 0u64 && id.byte(at - 1u64) != '/' && id.byte(at - 1u64) != ':' {
+                    at -= 1u64
+                }
+                let values: str = if p.kind == content.PROP_BOOL {
+                    "false|true"
+                } else if p.kind == content.PROP_INT {
+                    car_int_values(p.min_val.to_i64(), p.value_count.to_i64())
+                } else if p.kind == content.PROP_DIR {
+                    "north|south|west|east|up|down"
+                } else if p.kind == content.PROP_AXIS {
+                    "x|y|z"
+                } else {
+                    std.text.from_utf8_lossy(view.read_str(raw, p.values_off, p.values_len)).replace(",", "|")
+                }
+                out = "${out};${id[at..id.len()]}=${values}"
+            }
+            i += 1u8
+        }
+    }
+    .Some(out)
+}
+
+/// Warns once per file about a property, or a `|`-separated value of it (`!` negates), that `block` lacks.
+/// Blocks outside the checked content are skipped.
+priv fn car_check_state_term(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    source_path: str,
+    block: str,
+    name: str,
+    values: str,
+) {
+    let props: str = match ctx.mcnt_block_props.get_view(block) {
+        .Some(p) => p.to_owned(),
+        .None => return,
+    }
+    let has: str = ""
+    let known: Option<str> = .None
+    for prop in props.split(";") {
+        let kv: Vec<str> = prop.split("=")
+        if kv.len() == 2u64 {
+            if kv[0u64] == name && known is .None {
+                known = .Some(kv[1u64].clone())
+            }
+            has = if has.len() == 0u64 { kv[0u64].clone() } else { "${has}, ${kv[0u64]}" }
+        }
+    }
+    let .Some(legal) = known else {
+        let hint: str = if has.len() == 0u64 { "it has none" } else { "it has ${has}" }
+        car_push_bad_state(mut ctx, mut report, source_path, "${block}[${name}]", "block '${block}' has no state property '${name}' (${hint})")
+        return
+    }
+    if legal.len() == 0u64 || values.len() == 0u64 {
+        return
+    }
+    for raw_value in values.split("|") {
+        let value: str = if raw_value.starts_with("!") { raw_value[1u64..raw_value.len()].clone() } else { raw_value.clone() }
+        if !"|${legal}|".contains("|${value}|") {
+            let hint: str = legal.replace("|", ", ")
+            car_push_bad_state(mut ctx, mut report, source_path, "${block}[${name}=${value}]", "state property '${name}' of block '${block}' has no value '${value}' (only ${hint})")
+        }
+    }
+}
+
+priv fn car_push_bad_state(mut ctx: CarCtx, mut report: AssetRefReport, source_path: str, target: str, message: str) {
+    let key: str = "${source_path} ${target}"
+    if ctx.bad_states_seen.contains(key) {
+        return
+    }
+    ctx.bad_states_seen.insert(move key, true)
+    let prefix: str = ctx.path_prefix.clone()
+    car_push_item(mut report, prefix, false, "unknown_block_state", source_path, target, message)
+}
+
+/// Checks each `name: value` field of `node`. Values other than strings and booleans, such as
+/// `{"min": 1}` ranges, only have their name checked.
+priv fn car_check_state_fields(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    source_path: str,
+    block: str,
+    node: std.json.DocNode,
+) {
+    let it: std.json.DocFields = node.fields()
+    loop {
+        let .Some(f) = it.next(node) else {
+            break
+        }
+        let name: str = f.key_str()
+        if (name == "OR" || name == "AND") && f.value.is_array() {
+            let i: u64 = 0u64
+            while i < f.value.len() {
+                if f.value.at(i) is .Some(child) {
+                    if child.is_object() {
+                        car_check_state_fields(mut ctx, mut report, source_path, block, child)
+                    }
+                }
+                i += 1u64
+            }
+        } else {
+            let values: str = if f.value.as_str() is .Some(s) {
+                s
+            } else if f.value.as_bool() is .Some(b) {
+                "${b}"
+            } else {
+                ""
+            }
+            car_check_state_term(mut ctx, mut report, source_path, block, name, values)
+        }
+    }
+}
+
+/// Checks every `block_state_property` and `match_block` condition below `node`.
+priv fn car_walk_state_conditions(
+    mut ctx: CarCtx,
+    mut report: AssetRefReport,
+    source_path: str,
+    node: std.json.DocNode,
+    depth: u64,
+) {
+    if depth > CAR_MAX_JSON_WALK_DEPTH {
+        return
+    }
+    if node.is_array() {
+        let i: u64 = 0u64
+        while i < node.len() {
+            if node.at(i) is .Some(child) {
+                car_walk_state_conditions(mut ctx, mut report, source_path, child, depth + 1u64)
+            }
+            i += 1u64
+        }
+        return
+    }
+    if !node.is_object() {
+        return
+    }
+    let tag: Option<std.json.DocNode> = if node.get("condition") is .Some(c) && c.is_str() { .Some(c) } else { node.get("type") }
+    if tag is .Some(tn) {
+        if tn.as_str() is .Some(raw_kind) {
+            let kind: str = car_strip_mc_prefix(raw_kind)
+            let old: bool = kind == "block_state_property"
+            if old || kind == "match_block" {
+                if node.get(if old { "block" } else { "blocks" }) is .Some(bn) {
+                    if node.get(if old { "properties" } else { "state" }) is .Some(props) {
+                        if bn.as_str() is .Some(block) {
+                            if props.is_object() {
+                                car_check_state_fields(mut ctx, mut report, source_path, block, props)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let it: std.json.DocFields = node.fields()
+    loop {
+        let .Some(f) = it.next(node) else {
+            break
+        }
+        car_walk_state_conditions(mut ctx, mut report, source_path, f.value, depth + 1u64)
+    }
+}
+
 priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
     if mcnt_bytes.len() == 0u64 {
         return false
@@ -621,6 +876,12 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
         if content.block_at(mcnt_bytes, i) is .Some(d) {
             fuse_insert_mcnt_name(view, mcnt_bytes, d.name_off, d.name_len, mut ctx.mcnt_blocks)
             let drops_self: bool = (d.flags & content.BLK_DROPS_SELF) != 0u32
+            let props_of: str = std.text.from_utf8_lossy(view.read_str(mcnt_bytes, d.name_off, d.name_len))
+            if !ctx.mcnt_block_props.contains(props_of) {
+                if car_block_props(view, mcnt_bytes, i, d.state_bits) is .Some(props) {
+                    ctx.mcnt_block_props.insert(move props_of, move props)
+                }
+            }
             if has_bases || has_mbmd || drops_self {
                 let nb: [u8] = view.read_str(mcnt_bytes, d.name_off, d.name_len)
                 if nb.len() > 0u64 {
@@ -1098,12 +1359,22 @@ priv fn car_check_blockstate(
         car_push_item(mut report, prefix, true, "invalid_json", pack_path, "", "invalid blockstate JSON (expected a JSON object)")
         return
     }
+    let block: str = match car_split_pack_ns(pack_path, "assets/") {
+        .Some((ns, rest)) => "${ns}:${rest[12u64..(rest.len() - 5u64)]}",
+        .None => "",
+    }
     if root.get("variants") is .Some(vars) {
         if vars.is_object() {
             let it: std.json.DocFields = vars.fields()
             loop {
                 let .Some(f) = it.next(vars) else {
                     break
+                }
+                for term in f.key_str().split(",") {
+                    let kv: Vec<str> = term.split("=")
+                    if kv.len() == 2u64 {
+                        car_check_state_term(mut ctx, mut report, pack_path, block, kv[0u64], kv[1u64])
+                    }
                 }
                 car_check_variant_node(mut ctx, mut report, pack_path, f.value)
             }
@@ -1116,6 +1387,11 @@ priv fn car_check_blockstate(
             while i < n {
                 if mp.at(i) is .Some(part) {
                     if part.is_object() {
+                        if part.get("when") is .Some(when) {
+                            if when.is_object() {
+                                car_check_state_fields(mut ctx, mut report, pack_path, block, when)
+                            }
+                        }
                         if part.get("apply") is .Some(app) {
                             car_check_variant_node(mut ctx, mut report, pack_path, app)
                         }
@@ -3047,6 +3323,7 @@ priv fn car_check_loot_table(
         return
     }
     car_walk_loot_table_obj(mut ctx, mut report, pack_path, root, 0u64)
+    car_walk_state_conditions(mut ctx, mut report, pack_path, root, 0u64)
 }
 
 priv fn car_check_tag(
