@@ -135,6 +135,7 @@ public final class HostCoreRuntimeTest {
             testIssue1375TradePricesDispatch(tmp);
             testIssue1362ClientSoundDispatch(tmp);
             testIssue1420BlockBreakCommittedDispatch(tmp);
+            testIssue1429ItemLostDispatch(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -19614,6 +19615,87 @@ public final class HostCoreRuntimeTest {
             } finally {
                 rt.shutdown();
             }
+        }
+    }
+
+    private static void testIssue1429ItemLostDispatch(Path tmp) throws Exception {
+        checkEq(29, HostCoreRuntime.EXT_HOOK_ID_ITEM_LOST, "i1429: ext hook id 29");
+        checkEq(0x314C_494D, HostCoreRuntime.ITEM_LOST_MAGIC, "i1429: MIL1 magic");
+        checkEq(1, HostCoreRuntime.ITEM_LOST_VERSION, "i1429: MIL1 version");
+        checkEq(80, HostCoreRuntime.ITEM_LOST_BYTES, "i1429: MIL1 bytes");
+        check(HostCoreRuntime.ITEM_LOST_BYTES <= HostAbi.HF_COMBAT_LOOT_MAILBOX_BYTES, "i1429: fits mailbox");
+        final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_LOST;
+        final long ilBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_LOST);
+        checkEq(1L << 28, ilBit, "i1429: ilBit == 1<<28");
+
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            be, Files.createDirectories(tmp.resolve("i1429-rt")), HostAbi.MC_26_4_1, true, false, true
+        );
+        try {
+            check(rt.init(0L), "i1429: init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            long eid = (1L << 32) | 55L;
+            int before = be.dispatchedHooks.size();
+
+            rt.dispatchItemLost(eid, 0, 1.0, 2.0, 3.0, HostCoreRuntime.ITEM_LOST_AGE, 0L, 0L, 0x11L, 1, 0);
+            checkEq(before, be.dispatchedHooks.size(), "i1429: unsubscribed skips");
+
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, be.hooksMask);
+            rt.extHooksMaskRegion().storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP));
+            rt.syncHooksMask();
+            rt.dispatchItemLost(eid, 0, 1.0, 2.0, 3.0, HostCoreRuntime.ITEM_LOST_AGE, 0L, 0L, 0x11L, 1, 0);
+            checkEq(before, be.dispatchedHooks.size(), "i1429: unrelated skips");
+
+            rt.extHooksMaskRegion().storeLongRelease(0L, ilBit);
+            rt.syncHooksMask();
+            // Invalid arguments skipped.
+            rt.dispatchItemLost(eid, 0, 1.0, 2.0, 3.0, -1, 0L, 0L, 0x11L, 1, 0);
+            rt.dispatchItemLost(eid, 0, 1.0, 2.0, 3.0, 3, 0L, 0L, 0x11L, 1, 0);
+            rt.dispatchItemLost(eid, 0, 1.0, 2.0, 3.0, 0, 0L, 0L, 0L, 1, 0);
+            rt.dispatchItemLost(eid, 0, 1.0, 2.0, 3.0, 0, 0L, 0L, 0x11L, 0, 0);
+            rt.dispatchItemLost(eid, 0, Double.NaN, 2.0, 3.0, 0, 0L, 0L, 0x11L, 1, 0);
+            checkEq(before, be.dispatchedHooks.size(), "i1429: invalid args skipped");
+
+            for (int i = 0; i < 11; i++) {
+                frame.putLong(base + i * 8L, 0x6600_0000_0000_0000L | i);
+            }
+            AtomicInteger seen = new AtomicInteger();
+            be.onDispatchHook = (fa, hb) -> {
+                if (hb == word) {
+                    seen.incrementAndGet();
+                    checkEq(HostCoreRuntime.ITEM_LOST_MAGIC, frame.getInt(base), "i1429: magic");
+                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1429: ver");
+                    checkEq(HostCoreRuntime.ITEM_LOST_DAMAGE, frame.getByte(base + 6L) & 0xFF, "i1429: reason");
+                    checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1429: rsv0");
+                    checkEq(-1, frame.getInt(base + 8L), "i1429: dim");
+                    checkEq(12, frame.getInt(base + 12L), "i1429: count");
+                    checkEq(eid, frame.getLong(base + 16L), "i1429: entity");
+                    checkEq(0L, frame.getLong(base + 24L), "i1429: -0.0 normalized");
+                    checkEq(Double.doubleToRawLongBits(31.5), frame.getLong(base + 32L), "i1429: y");
+                    checkEq(Double.doubleToRawLongBits(-9.25), frame.getLong(base + 40L), "i1429: z");
+                    checkEq(0x1111L, frame.getLong(base + 48L), "i1429: throwerHi");
+                    checkEq(0x2222L, frame.getLong(base + 56L), "i1429: throwerLo");
+                    checkEq(0xCAFEL, frame.getLong(base + 64L), "i1429: itemHash");
+                    checkEq(0, frame.getInt(base + 72L), "i1429: META_ID_INVALID sanitized");
+                    checkEq(0, frame.getInt(base + 76L), "i1429: rsv1");
+                    checkEq(0x6600_0000_0000_000AL, frame.getLong(base + 80L), "i1429: past 80 B untouched");
+                    rt.dispatchItemLost(eid, 0, 0, 0, 0, 0, 0, 0, 1L, 1, 0);
+                    checkEq(12, frame.getInt(base + 12L), "i1429: re-entry skipped");
+                    return HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+                }
+                return 0L;
+            };
+            rt.dispatchItemLost(eid, -1, -0.0, 31.5, -9.25, HostCoreRuntime.ITEM_LOST_DAMAGE,
+                0x1111L, 0x2222L, 0xCAFEL, 12, ComponentInternBridge.META_ID_INVALID);
+            checkEq(1, seen.get(), "i1429: dispatched once");
+            for (int i = 0; i < 11; i++) {
+                checkEq(0x6600_0000_0000_0000L | i, frame.getLong(base + i * 8L), "i1429: mailbox restored " + i);
+            }
+        } finally {
+            rt.shutdown();
         }
     }
 

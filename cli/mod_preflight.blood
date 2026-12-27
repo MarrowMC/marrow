@@ -1637,6 +1637,20 @@ test "cli_mod_preflight_hook_caps_and_examples" {
         mpf_write_case(d_bbc_ok, ".WorldRead, .WorldWrite", ".BlockBreakCommitted", "namespace demo\npub fn on_block_break_committed(_ev: marrow.BlockBreakCommittedEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
         assert check_mod_dir_manifest_hooks(d_bbc_ok) is .Ok
 
+        // 9f11. .ItemLost (server) requires .WorldRead, 1-arg signature, and server-scoped services.
+        let d_il_nc: str = pjoin(base, "il-nocap")
+        mpf_write_case(d_il_nc, "", ".ItemLost", "namespace demo\npub fn on_item_lost(_ev: marrow.ItemLostEvent) {}\n")
+        assert check_mod_dir_manifest_hooks(d_il_nc) is .Err
+        let d_il_ar: str = pjoin(base, "il-arity")
+        mpf_write_case(d_il_ar, ".WorldRead", ".ItemLost", "namespace demo\npub fn on_item_lost() {}\n")
+        assert check_mod_dir_manifest_hooks(d_il_ar) is .Err
+        let d_il_ui: str = pjoin(base, "il-ui")
+        mpf_write_case(d_il_ui, ".WorldRead, .Hud", ".ItemLost", "namespace demo\npub fn on_item_lost(_ev: marrow.ItemLostEvent) needs { marrow.Ui } {}\n")
+        assert check_mod_dir_manifest_hooks(d_il_ui) is .Err
+        let d_il_ok: str = pjoin(base, "il-ok")
+        mpf_write_case(d_il_ok, ".WorldRead, .WorldWrite", ".ItemLost", "namespace demo\npub fn on_item_lost(_ev: marrow.ItemLostEvent) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {}\n")
+        assert check_mod_dir_manifest_hooks(d_il_ok) is .Ok
+
         // 9g. .AudioTick validates on_audio_tick(dt_ms: u32) and restricts needs to Core/Audio/Mic/Net.
         let d_at_miss: str = pjoin(base, "at-miss")
         mpf_write_case(d_at_miss, ".Audio", ".AudioTick", "namespace demo\n")

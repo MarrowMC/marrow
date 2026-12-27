@@ -13,7 +13,15 @@ import java.util.Map;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityReference;
 import net.minecraft.stats.Stats;
 import net.minecraft.world.Container;
 import net.minecraft.world.effect.MobEffect;
@@ -661,5 +669,203 @@ public final class Mc264PickupAnvil {
     static long le64(byte[] b, int off) {
         return Integer.toUnsignedLong(le32(b, off))
             | (Integer.toUnsignedLong(le32(b, off + 4)) << 32);
+    }
+
+    // -----------------------------------------------------------------------
+    // .ItemLost (EXT_HOOK_ID_ITEM_LOST, MIL1, 80 B)
+    // -----------------------------------------------------------------------
+
+    private record PendingItemLoss(
+        ItemEntity entity,
+        long entityBits,
+        int dim,
+        double x,
+        double y,
+        double z,
+        int reason,
+        long throwerHi,
+        long throwerLo,
+        long itemHash,
+        int count,
+        int metaId
+    ) {}
+
+    private static final AtomicInteger ACTIVE_DAMAGE_LOSSES = new AtomicInteger();
+    private static final ThreadLocal<java.util.ArrayDeque<PendingItemLoss>> PENDING_DAMAGE_LOSS =
+        ThreadLocal.withInitial(java.util.ArrayDeque::new);
+
+    private static PendingItemLoss captureItemLoss(
+        Mc264Adapter ad, ItemEntity self, ServerLevel level, ItemStack stack, int reason
+    ) {
+        if (ad == null || self == null || level == null || self.isRemoved()) {
+            return null;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ITEM_LOST)
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
+            return null;
+        }
+        MinecraftServer srv = level.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return null;
+        }
+        if (stack == null || stack.isEmpty()) {
+            return null;
+        }
+        int count = stack.getCount();
+        if (count <= 0) {
+            return null;
+        }
+        double x = self.getX();
+        double y = self.getY();
+        double z = self.getZ();
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            return null;
+        }
+        long itemHash = Mc264PortBeOps.itemHashOf(stack.getItem());
+        if (itemHash == 0L) {
+            return null;
+        }
+        int metaId = stack.getComponentsPatch().isEmpty()
+            ? ComponentInternBridge.META_ID_EMPTY
+            : ad.internItemStackMeta(stack);
+        if (metaId == ComponentInternBridge.META_ID_INVALID) {
+            metaId = ComponentInternBridge.META_ID_EMPTY;
+        }
+        long throwerHi = 0L;
+        long throwerLo = 0L;
+        if (self instanceof ItemEntityAccess acc) {
+            EntityReference<Entity> ref = acc.marrow$getThrower();
+            if (ref != null) {
+                UUID u = ref.getUUID();
+                if (u != null) {
+                    throwerHi = u.getMostSignificantBits();
+                    throwerLo = u.getLeastSignificantBits();
+                }
+            }
+        }
+        return new PendingItemLoss(
+            self,
+            Mc264Adapter.liveEntityId(self.getId()),
+            Mc264Adapter.dimensionId(level),
+            x, y, z,
+            reason,
+            throwerHi, throwerLo,
+            itemHash, count, metaId
+        );
+    }
+
+    private static void emitItemLoss(Mc264Adapter ad, PendingItemLoss loss) {
+        if (ad == null || loss == null || !loss.entity().isRemoved()) {
+            return;
+        }
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null) {
+            return;
+        }
+        rt.dispatchItemLost(
+            loss.entityBits(), loss.dim(), loss.x(), loss.y(), loss.z(),
+            loss.reason(), loss.throwerHi(), loss.throwerLo(),
+            loss.itemHash(), loss.count(), loss.metaId()
+        );
+    }
+
+    /**
+     * Redirects the end-of-lifetime ({@code age >= 6000}, ordinal 1) {@code ItemEntity.discard()}
+     * inside {@code ItemEntity.tick()}. Does not hook the ordinal-0 {@code getItem().isEmpty()} discard.
+     */
+    public static void onItemEntityAgeDiscard(ItemEntity self) {
+        if (self == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        PendingItemLoss loss = (ad != null && self.level() instanceof ServerLevel sl)
+            ? captureItemLoss(ad, self, sl, self.getItem(), HostCoreRuntime.ITEM_LOST_AGE)
+            : null;
+        self.discard();
+        if (loss != null) {
+            emitItemLoss(ad, loss);
+        }
+    }
+
+    /**
+     * Redirects {@code ItemStack.onDestroyed(ItemEntity)} inside {@code ItemEntity.hurtServer}
+     * (reached only when {@code health <= 0}) to snapshot the stack and components before
+     * {@code onDestroyed} can mutate or clear them. Skips {@link DamageTypes#GENERIC_KILL}.
+     */
+    public static void onItemEntityBeforeDamageDestroy(
+        ItemStack stack, ItemEntity self, ServerLevel level, DamageSource source
+    ) {
+        PendingItemLoss loss = null;
+        if (source == null || !source.is(DamageTypes.GENERIC_KILL)) {
+            Mc264Adapter ad = Mc264Adapter.activeAdapter();
+            if (ad != null) {
+                loss = captureItemLoss(ad, self, level, stack, HostCoreRuntime.ITEM_LOST_DAMAGE);
+            }
+        }
+        if (loss != null) {
+            PENDING_DAMAGE_LOSS.get().addLast(loss);
+            ACTIVE_DAMAGE_LOSSES.incrementAndGet();
+        }
+        try {
+            if (stack != null) {
+                stack.onDestroyed(self);
+            }
+        } catch (Throwable t) {
+            if (loss != null) {
+                popPendingDamageLoss(self);
+            }
+            throw t;
+        }
+    }
+
+    /**
+     * Redirects {@code ItemEntity.discard()} inside {@code ItemEntity.hurtServer} right after
+     * {@code ItemStack.onDestroyed(ItemEntity)}, dispatching {@code ITEM_LOST_DAMAGE} once after
+     * the entity is actually removed.
+     */
+    public static void onItemEntityDamageDiscard(ItemEntity self) {
+        if (self == null) {
+            return;
+        }
+        PendingItemLoss loss = ACTIVE_DAMAGE_LOSSES.get() > 0 ? popPendingDamageLoss(self) : null;
+        self.discard();
+        if (loss != null) {
+            emitItemLoss(Mc264Adapter.activeAdapter(), loss);
+        }
+    }
+
+    private static PendingItemLoss popPendingDamageLoss(ItemEntity self) {
+        java.util.ArrayDeque<PendingItemLoss> q = PENDING_DAMAGE_LOSS.get();
+        PendingItemLoss top = q.peekLast();
+        if (top != null && top.entity() == self) {
+            q.removeLast();
+            ACTIVE_DAMAGE_LOSSES.decrementAndGet();
+            return top;
+        }
+        return null;
+    }
+
+    /**
+     * Redirects {@code Entity.discard()} inside {@code Entity.onBelowWorld()}. Emits
+     * {@code ITEM_LOST_VOID} once for server-side non-empty {@link ItemEntity} instances that were
+     * not already removed before {@code discard()}.
+     */
+    public static void onEntityBelowWorldDiscard(Entity self) {
+        if (self == null) {
+            return;
+        }
+        if (!(self instanceof ItemEntity ie)) {
+            self.discard();
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        PendingItemLoss loss = (ad != null && ie.level() instanceof ServerLevel sl)
+            ? captureItemLoss(ad, ie, sl, ie.getItem(), HostCoreRuntime.ITEM_LOST_VOID)
+            : null;
+        ie.discard();
+        if (loss != null) {
+            emitItemLoss(ad, loss);
+        }
     }
 }

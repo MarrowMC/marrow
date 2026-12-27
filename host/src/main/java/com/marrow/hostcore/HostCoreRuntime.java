@@ -820,6 +820,22 @@ public final class HostCoreRuntime {
     /** Bitmask of all valid {@code MBB1} {@code flags} bits. */
     public static final int BLOCK_BREAK_COMMITTED_FLAGS_MASK =
         BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST;
+    /** 1-based extended hook ID for server-side {@code .ItemLost} ({@code on_item_lost}). */
+    public static final int EXT_HOOK_ID_ITEM_LOST = 29;
+    /** Little-endian {@code "MIL1"} magic for {@code .ItemLost} mailbox payloads (80 B). */
+    public static final int ITEM_LOST_MAGIC = 0x314C_494D;
+    /** Wire format version for {@code MIL1} {@code .ItemLost} mailbox payloads. */
+    public static final int ITEM_LOST_VERSION = 1;
+    /** Fixed byte size of one {@code MIL1} {@code .ItemLost} mailbox payload ({@code 80} bytes). */
+    public static final int ITEM_LOST_BYTES = 80;
+    /** {@code MIL1} reason: {@code ItemEntity} expired at end of lifetime in {@code ItemEntity.tick}. */
+    public static final int ITEM_LOST_AGE = 0;
+    /** {@code MIL1} reason: {@code ItemEntity} destroyed by damage in {@code ItemEntity.hurtServer}. */
+    public static final int ITEM_LOST_DAMAGE = 1;
+    /** {@code MIL1} reason: {@code ItemEntity} fell below the world in {@code Entity.onBelowWorld}. */
+    public static final int ITEM_LOST_VOID = 2;
+    /** Highest valid {@code MIL1} reason code. */
+    public static final int ITEM_LOST_REASON_MAX = 2;
     private static final int BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META = 1 << 4;
     private static final int BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT = 8;
     /** Result returned by {@link #dispatchEffectApply}. */
@@ -8213,7 +8229,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_INVENTORY_ADD
             || id == EXT_HOOK_ID_FARMLAND_TRAMPLE
             || id == EXT_HOOK_ID_TRADE_PRICES
-            || id == EXT_HOOK_ID_BLOCK_BREAK_COMMITTED;
+            || id == EXT_HOOK_ID_BLOCK_BREAK_COMMITTED
+            || id == EXT_HOOK_ID_ITEM_LOST;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -10975,6 +10992,101 @@ public final class HostCoreRuntime {
         }
         drainDeferredPostDispatch();
         drainServerCommandsForActor(Integer.toUnsignedLong(safePlayer));
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .ItemLost} extended hook
+     * ({@link #EXT_HOOK_ID_ITEM_LOST}, {@code MIL1}, 80 B) once after a non-empty {@code ItemEntity}
+     * is permanently removed by lifetime expiry ({@link #ITEM_LOST_AGE}), damage
+     * ({@link #ITEM_LOST_DAMAGE}), or falling below the world ({@link #ITEM_LOST_VOID}).
+     * Ignores any cancellation flags returned by handlers.
+     */
+    public void dispatchItemLost(
+        long entityBits,
+        int dimId,
+        double x,
+        double y,
+        double z,
+        int reason,
+        long throwerHi,
+        long throwerLo,
+        long itemHash,
+        int count,
+        int metaId
+    ) {
+        if (reason < 0 || reason > ITEM_LOST_REASON_MAX
+            || count <= 0 || itemHash == 0L
+            || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+            || shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_ITEM_LOST)) {
+            return;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_ITEM_LOST", EXT_HOOK_ACTIVE_BIT)) {
+            return;
+        }
+        final int safeMeta = metaId == ComponentInternBridge.META_ID_INVALID
+            ? ComponentInternBridge.META_ID_EMPTY
+            : metaId;
+        final double nx = x == 0.0 ? 0.0 : x;
+        final double ny = y == 0.0 ? 0.0 : y;
+        final double nz = z == 0.0 ? 0.0 : z;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ITEM_LOST)) {
+                return;
+            }
+            serverDimensionId = dimId;
+            boolean prevActive = serverDimensionDispatchActive;
+            int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            long s4 = frame.getLong(base + 32L);
+            long s5 = frame.getLong(base + 40L);
+            long s6 = frame.getLong(base + 48L);
+            long s7 = frame.getLong(base + 56L);
+            long s8 = frame.getLong(base + 64L);
+            long s9 = frame.getLong(base + 72L);
+            serverDimensionDispatchActive = true;
+            try {
+                frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
+                frame.putInt(base, ITEM_LOST_MAGIC);
+                frame.putShort(base + 4L, (short) ITEM_LOST_VERSION);
+                frame.putByte(base + 6L, (byte) reason);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putInt(base + 8L, dimId);
+                frame.putInt(base + 12L, count);
+                frame.putLong(base + 16L, entityBits);
+                frame.putLong(base + 24L, Double.doubleToRawLongBits(nx));
+                frame.putLong(base + 32L, Double.doubleToRawLongBits(ny));
+                frame.putLong(base + 40L, Double.doubleToRawLongBits(nz));
+                frame.putLong(base + 48L, throwerHi);
+                frame.putLong(base + 56L, throwerLo);
+                frame.putLong(base + 64L, itemHash);
+                frame.putInt(base + 72L, safeMeta);
+                frame.putInt(base + 76L, 0);
+                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ITEM_LOST));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                frame.putLong(base + 32L, s4);
+                frame.putLong(base + 40L, s5);
+                frame.putLong(base + 48L, s6);
+                frame.putLong(base + 56L, s7);
+                frame.putLong(base + 64L, s8);
+                frame.putLong(base + 72L, s9);
+                serverDimensionDispatchActive = prevActive;
+                if (prevActive || !dedicatedServer) {
+                    int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
+                    frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                }
+            }
+        }
+        drainDeferredPostDispatch();
+        drainServerCommandsForActor(0L);
     }
 
     /**

@@ -3723,6 +3723,10 @@ public final class Mc264HooksTest {
                         .ireturn());
             cb.withMethodBody("getGravity", MethodTypeDesc.ofDescriptor("()D"), pub | ClassFile.ACC_FINAL,
                 c -> c.dconst_0().dreturn());
+            cb.withMethodBody("discard", MethodTypeDesc.ofDescriptor("()V"), pub | ClassFile.ACC_FINAL,
+                c -> c.return_());
+            cb.withMethodBody("onBelowWorld", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PROTECTED,
+                c -> c.aload(0).invokevirtual(cdEntity, "discard", MethodTypeDesc.ofDescriptor("()V")).return_());
             ClassDesc cdBlock = ClassDesc.ofInternalName("net/minecraft/world/level/block/Block");
             cb.withMethodBody("getBlockSpeedFactor", MethodTypeDesc.ofDescriptor("()F"), ClassFile.ACC_PROTECTED, c ->
                 c.aconst_null().invokevirtual(cdBlock, "getSpeedFactor", MethodTypeDesc.ofDescriptor("()F"))
@@ -11482,6 +11486,26 @@ public final class Mc264HooksTest {
                             check(mwInv.contains(Mc264Hooks.SERVER_POLICY + ".inflateItemMergeBox")
                                     && !mwInv.contains("net/minecraft/world/phys/AABB.inflate"),
                                 "i1374: ItemEntity.mergeWithNeighbours redirects AABB.inflate: " + mwInv);
+                            // #1429: ItemEntity.tick keeps ordinal-0 empty-stack discard and redirects ordinal-1 age discard.
+                            check(invokesBefore(patched, "tick", "()V",
+                                    Mc264Hooks.CLS_ITEM_ENTITY + ".discard",
+                                    Mc264Hooks.PICKUP_ANVIL + ".onItemEntityAgeDiscard"),
+                                "i1429: ItemEntity.tick keeps empty discard before onItemEntityAgeDiscard");
+                            Set<String> hsInv = methodInvokes(patched, "hurtServer",
+                                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z");
+                            check(hsInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityBeforeDamageDestroy")
+                                    && hsInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityDamageDiscard")
+                                    && !hsInv.contains("net/minecraft/world/item/ItemStack.onDestroyed")
+                                    && !hsInv.contains(Mc264Hooks.CLS_ITEM_ENTITY + ".discard"),
+                                "i1429: ItemEntity.hurtServer redirects onDestroyed and discard: " + hsInv);
+                            Set<String> ptInv = methodInvokes(patched, "playerTouch", "(Lnet/minecraft/world/entity/player/Player;)V");
+                            check(!ptInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityAgeDiscard")
+                                    && !ptInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onItemEntityDamageDiscard"),
+                                "i1429: ItemEntity.playerTouch untouched by .ItemLost");
+                            ClassModel ieCm = ClassFile.of().parse(patched);
+                            check(ieCm.interfaces().stream().anyMatch(ci -> Mc264Hooks.ITEM_ENTITY_ACCESS.equals(ci.asInternalName()))
+                                    && ieCm.methods().stream().anyMatch(mm -> "marrow$getThrower".equals(mm.methodName().stringValue())),
+                                "i1429: patched ItemEntity implements ItemEntityAccess.marrow$getThrower");
                         }
                     }
                     if (Mc264Hooks.CLS_LIVING_ENTITY.equals(internal)) {
@@ -11525,6 +11549,13 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "getGravity", "()D")
                                 .contains(Mc264Hooks.ENTITY_CARRIER + ".isCarried"),
                             "patched 26.4.1 Entity.getGravity vetoes via Mc264EntityCarrier.isCarried");
+                        Set<String> obwInv = methodInvokes(patched, "onBelowWorld", "()V");
+                        check(obwInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onEntityBelowWorldDiscard")
+                                && !obwInv.contains(Mc264Hooks.CLS_ENTITY + ".discard"),
+                            "i1429: Entity.onBelowWorld redirects discard to onEntityBelowWorldDiscard");
+                        Set<String> killInv = methodInvokes(patched, "kill", "(Lnet/minecraft/server/level/ServerLevel;)V");
+                        check(!killInv.contains(Mc264Hooks.PICKUP_ANVIL + ".onEntityBelowWorldDiscard"),
+                            "i1429: Entity.kill untouched by .ItemLost");
                         Set<String> spdInv = methodInvokes(patched, "getBlockSpeedFactor", "()F");
                         check(spdInv.contains(Mc264Hooks.BLOCK_EXTRAS + ".getBlockSpeedFactor")
                                 && !spdInv.contains("net/minecraft/world/level/block/Block.getSpeedFactor"),

@@ -2834,6 +2834,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_PLAYER_SLEEP
                 && hid != HOOK_ID_TRADE_PRICES
                 && hid != HOOK_ID_BLOCK_BREAK_COMMITTED
+                && hid != HOOK_ID_ITEM_LOST
             {
                 st.event_cancelled = true
             }

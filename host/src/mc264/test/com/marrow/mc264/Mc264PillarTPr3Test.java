@@ -73,6 +73,7 @@ public final class Mc264PillarTPr3Test {
         testPlayerSleepContract();
         testFarmlandTrampleContract();
         testBlockBreakCommittedContract();
+        testItemLostContract();
         testScreenMetaCreateWorldAndModConfig();
         testServerExportsAndConfigJson();
         if (runtimeCp) {
@@ -396,6 +397,70 @@ public final class Mc264PillarTPr3Test {
         }
         checkEq(3, audited, "i1348: audited all 3 .PlayerSleep methods");
     }
+
+    private static void testItemLostContract() throws IOException {
+        checkEq(29, HostCoreRuntime.EXT_HOOK_ID_ITEM_LOST, "i1429: EXT_HOOK_ID_ITEM_LOST");
+        checkEq(0x314C_494D, HostCoreRuntime.ITEM_LOST_MAGIC, "i1429: MIL1 magic");
+        checkEq(1, HostCoreRuntime.ITEM_LOST_VERSION, "i1429: MIL1 version");
+        checkEq(80, HostCoreRuntime.ITEM_LOST_BYTES, "i1429: MIL1 bytes");
+        for (boolean dedi : new boolean[] { true, false }) {
+            var ieHooks = Mc264Hooks.hooksFor(Mc264Hooks.CLS_ITEM_ENTITY, dedi);
+            check(ieHooks.stream().anyMatch(h -> "tick".equals(h.methodName()) && "onItemEntityAgeDiscard".equals(h.targetName())),
+                "i1429: ItemEntity.tick age discard hook dedi=" + dedi);
+            check(ieHooks.stream().anyMatch(h -> "hurtServer".equals(h.methodName()) && "onItemEntityBeforeDamageDestroy".equals(h.targetName())),
+                "i1429: ItemEntity.hurtServer onDestroyed hook dedi=" + dedi);
+            check(ieHooks.stream().anyMatch(h -> "hurtServer".equals(h.methodName()) && "onItemEntityDamageDiscard".equals(h.targetName())),
+                "i1429: ItemEntity.hurtServer discard hook dedi=" + dedi);
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_ENTITY, dedi).stream()
+                    .anyMatch(h -> "onBelowWorld".equals(h.methodName()) && "onEntityBelowWorldDiscard".equals(h.targetName())),
+                "i1429: Entity.onBelowWorld discard hook dedi=" + dedi);
+        }
+        try (var is = Mc264PillarTPr3Test.class.getClassLoader().getResourceAsStream("com/marrow/mc264/Mc264PickupAnvil.class")) {
+            check(is != null, "i1429: Mc264PickupAnvil.class readable");
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            int audited = 0;
+            for (var mm : cm.methods()) {
+                String mn = mm.methodName().stringValue();
+                if (!"onItemEntityAgeDiscard".equals(mn) && !"onItemEntityBeforeDamageDestroy".equals(mn)
+                    && !"onItemEntityDamageDiscard".equals(mn) && !"onEntityBelowWorldDiscard".equals(mn)
+                    && !"captureItemLoss".equals(mn)) {
+                    continue;
+                }
+                audited++;
+                if (mm.code().isEmpty()) continue;
+                for (var ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("java/lang/reflect/"), "i1429: no reflection in " + mn);
+                        check(!owner.startsWith("net/minecraft/client/"), "i1429: no client ref in " + mn);
+                    }
+                }
+            }
+            checkEq(5, audited, "i1429: audited 5 ItemLost methods");
+        }
+    }
+
+    private static final class StubItemEntity extends net.minecraft.world.entity.item.ItemEntity implements ItemEntityAccess {
+        net.minecraft.world.item.ItemStack stubStack;
+        net.minecraft.world.entity.EntityReference<net.minecraft.world.entity.Entity> stubThrower;
+        int removeCalls;
+
+        StubItemEntity() {
+            super(null, null);
+        }
+
+        @Override public net.minecraft.world.item.ItemStack getItem() { return stubStack; }
+        @Override public net.minecraft.world.entity.EntityReference<net.minecraft.world.entity.Entity> marrow$getThrower() { return stubThrower; }
+        @Override public void remove(net.minecraft.world.entity.Entity.RemovalReason reason) {
+            removeCalls++;
+            setRemoved(reason);
+        }
+    }
+
+    private record CapturedLoss(
+        int reason, int dim, int count, long entityBits, double x, double y, double z,
+        long throwerHi, long throwerLo, long itemHash, int metaId
+    ) {}
 
     private static void testBlockBreakCommittedContract() throws IOException {
         checkEq(28, HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED, "i1420: EXT_HOOK_ID_BLOCK_BREAK_COMMITTED");
@@ -993,6 +1058,101 @@ public final class Mc264PillarTPr3Test {
                             check(Mc264Adapter.onBeforeDestroyBlock(bsl, bsp, bp, net.minecraft.world.level.GameType.SURVIVAL), "i1420/bs: vetoed by .BlockBreak");
                             checkEq(0, breaks.size(), "i1420/bs: cancelled break does not fire");
                             checkEq(0, rt.playerDestroyScopeDepth(), "i1420/bs: vetoed break leaves scope depth 0");
+
+                            // Issue #1429: .ItemLost age, damage (pre-onDestroyed capture + GENERIC_KILL skip), void, and dedup.
+                            final long ilWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_LOST;
+                            final long ilBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_LOST);
+                            final long diaHash = com.marrow.hostcore.Xxh64.hash("minecraft:diamond");
+                            final java.util.UUID throwerUuid = new java.util.UUID(0x0102_0304_0506_0708L, 0x1112_1314_1516_1718L);
+                            java.util.List<CapturedLoss> losses = new java.util.ArrayList<>();
+                            be.onDispatch = hb -> {
+                                if (hb == ilWord) {
+                                    var f = rt.hostFrame();
+                                    long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                                    losses.add(new CapturedLoss(
+                                        f.getByte(base + 6L) & 0xFF, f.getInt(base + 8L), f.getInt(base + 12L),
+                                        f.getLong(base + 16L),
+                                        Double.longBitsToDouble(f.getLong(base + 24L)),
+                                        Double.longBitsToDouble(f.getLong(base + 32L)),
+                                        Double.longBitsToDouble(f.getLong(base + 40L)),
+                                        f.getLong(base + 48L), f.getLong(base + 56L),
+                                        f.getLong(base + 64L), f.getInt(base + 72L)));
+                                    return com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT;
+                                }
+                                return 0;
+                            };
+                            java.util.function.IntFunction<StubItemEntity> mkItem = id -> {
+                                try {
+                                    StubItemEntity ie = (StubItemEntity) alloc.invoke(unsafe, StubItemEntity.class);
+                                    setField(ie, net.minecraft.world.entity.Entity.class, "id", id);
+                                    setField(ie, net.minecraft.world.entity.Entity.class, "level", bsl);
+                                    setField(ie, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(3.5, 64.25, -7.75));
+                                    setField(ie, net.minecraft.world.entity.Entity.class, "removalReason", null);
+                                    setField(ie, net.minecraft.world.entity.Entity.class, "levelCallback", net.minecraft.world.level.entity.EntityInLevelCallback.NULL);
+                                    setField(ie, net.minecraft.world.entity.Entity.class, "passengers", com.google.common.collect.ImmutableList.of());
+                                    ie.stubStack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND, 5);
+                                    ie.stubThrower = net.minecraft.world.entity.EntityReference.of(throwerUuid);
+                                    return ie;
+                                } catch (Exception ex) {
+                                    throw new RuntimeException(ex);
+                                }
+                            };
+
+                            // 1. Unsubscribed -> discards, no dispatch.
+                            setExtMask(rt, 0L, 0L);
+                            StubItemEntity ie0 = mkItem.apply(101);
+                            Mc264PickupAnvil.onItemEntityAgeDiscard(ie0);
+                            check(ie0.isRemoved() && losses.isEmpty(), "i1429/bs: unsub discards without dispatch");
+
+                            // 2. AGE with offline thrower UUID, plus empty stack skip and already-removed skip.
+                            setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, ilBit);
+                            StubItemEntity ieAge = mkItem.apply(102);
+                            Mc264PickupAnvil.onItemEntityAgeDiscard(ieAge);
+                            check(ieAge.isRemoved() && losses.size() == 1, "i1429/bs: age fires once");
+                            checkEq(new CapturedLoss(HostCoreRuntime.ITEM_LOST_AGE, 0, 5, Mc264Adapter.liveEntityId(102),
+                                3.5, 64.25, -7.75, throwerUuid.getMostSignificantBits(), throwerUuid.getLeastSignificantBits(), diaHash, 0),
+                                losses.get(0), "i1429/bs: age payload + offline thrower UUID");
+                            Mc264PickupAnvil.onItemEntityAgeDiscard(ieAge);
+                            StubItemEntity ieEmpty = mkItem.apply(103);
+                            ieEmpty.stubStack = net.minecraft.world.item.ItemStack.EMPTY;
+                            Mc264PickupAnvil.onItemEntityAgeDiscard(ieEmpty);
+                            checkEq(1, losses.size(), "i1429/bs: already-removed and empty stack skipped");
+
+                            // 3. DAMAGE captures stack before onDestroyed/mutation and fires after discard; GENERIC_KILL skipped.
+                            var dtLookup = wl.lookupOrThrow(net.minecraft.core.registries.Registries.DAMAGE_TYPE);
+                            var lavaSrc = new net.minecraft.world.damagesource.DamageSource(
+                                dtLookup.getOrThrow(net.minecraft.world.damagesource.DamageTypes.LAVA));
+                            var killSrc = new net.minecraft.world.damagesource.DamageSource(
+                                dtLookup.getOrThrow(net.minecraft.world.damagesource.DamageTypes.GENERIC_KILL));
+                            StubItemEntity ieDmg = mkItem.apply(104);
+                            Mc264PickupAnvil.onItemEntityBeforeDamageDestroy(ieDmg.stubStack, ieDmg, bsl, lavaSrc);
+                            ieDmg.stubStack.setCount(0); // simulate onDestroyed emptying stack
+                            checkEq(1, losses.size(), "i1429/bs: damage not fired before discard");
+                            Mc264PickupAnvil.onItemEntityDamageDiscard(ieDmg);
+                            check(ieDmg.isRemoved() && losses.size() == 2 && losses.get(1).reason() == HostCoreRuntime.ITEM_LOST_DAMAGE
+                                && losses.get(1).count() == 5, "i1429/bs: damage captured pre-onDestroyed count=5");
+                            StubItemEntity ieKill = mkItem.apply(105);
+                            Mc264PickupAnvil.onItemEntityBeforeDamageDestroy(ieKill.stubStack, ieKill, bsl, killSrc);
+                            Mc264PickupAnvil.onItemEntityDamageDiscard(ieKill);
+                            check(ieKill.isRemoved() && losses.size() == 2, "i1429/bs: GENERIC_KILL skipped");
+
+                            // 4. VOID fires once; subsequent age discard on same tick does not double-fire.
+                            StubItemEntity ieVoid = mkItem.apply(106);
+                            ieVoid.stubThrower = null;
+                            Mc264PickupAnvil.onEntityBelowWorldDiscard(ieVoid);
+                            Mc264PickupAnvil.onEntityBelowWorldDiscard(ieVoid);
+                            Mc264PickupAnvil.onItemEntityAgeDiscard(ieVoid);
+                            check(ieVoid.isRemoved() && losses.size() == 3
+                                && losses.get(2).reason() == HostCoreRuntime.ITEM_LOST_VOID
+                                && losses.get(2).throwerHi() == 0L && losses.get(2).throwerLo() == 0L,
+                                "i1429/bs: void fires once with zero thrower");
+
+                            // 5. Off-thread skipped.
+                            StubItemEntity ieOff = mkItem.apply(107);
+                            setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", new Thread("il-other"));
+                            Mc264PickupAnvil.onEntityBelowWorldDiscard(ieOff);
+                            setField(srv, net.minecraft.server.MinecraftServer.class, "serverThread", Thread.currentThread());
+                            check(ieOff.isRemoved() && losses.size() == 3, "i1429/bs: off-thread skipped");
                         } finally {
                             ad.uninstall();
                         }

@@ -489,6 +489,9 @@ pub const HOOK_ID_TRADE_PRICES: u16 = 1027u16
 /// Extended hook identifier of `.BlockBreakCommitted` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED`) stored in `EventContext.hook_id`.
 /// Fires on the server once after a block is actually removed (player or passive); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_BLOCK_BREAK_COMMITTED: u16 = 1028u16
+/// Extended hook identifier of `.ItemLost` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_ITEM_LOST`) stored in `EventContext.hook_id`.
+/// Fires on the server once after a dropped `ItemEntity` is permanently lost (age, damage, or void); `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_ITEM_LOST: u16 = 1029u16
 /// Bit shift of the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).
 pub const ENTITY_EVENT_KIND_SHIFT: u32 = 24u32
 /// Bitmask covering the 4-bit `ENTITY_EVENT_*` kind inside `EventContext.flags` (bits `24..27`).

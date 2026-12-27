@@ -860,3 +860,170 @@ pub fn sim_raise_block_break_committed(
         st.event_cancelled = false
     })
 }
+
+/// Fixed little-endian byte size of one `MIL1` `.ItemLost` mailbox payload (`80` bytes).
+pub const ITEM_LOST_BYTES: u64 = wire.ITEM_LOST_BYTES
+/// `ItemLostEvent.reason`: `ItemEntity` expired at the end of its lifetime (`age >= 6000`) in `ItemEntity.tick`.
+pub const ITEM_LOST_AGE: u8 = wire.ITEM_LOST_AGE
+/// `ItemLostEvent.reason`: `ItemEntity` was destroyed by damage (`health <= 0`) in `ItemEntity.hurtServer` (fire, lava, cactus, explosions, anvils; excludes `generic_kill` and `/kill`).
+pub const ITEM_LOST_DAMAGE: u8 = wire.ITEM_LOST_DAMAGE
+/// `ItemLostEvent.reason`: `ItemEntity` fell below the world in `Entity.onBelowWorld`.
+pub const ITEM_LOST_VOID: u8 = wire.ITEM_LOST_VOID
+/// Highest valid `ItemLostEvent.reason` value.
+pub const ITEM_LOST_REASON_MAX: u8 = wire.ITEM_LOST_REASON_MAX
+
+/// Typed server-side event passed to `pub fn on_item_lost(ev: marrow.ItemLostEvent)`.
+///
+/// Fires once on the server thread after a non-empty `ItemEntity` is actually removed (`isRemoved()`)
+/// for one of three permanent loss reasons: `ITEM_LOST_AGE` (`0`, end-of-lifetime discard in
+/// `ItemEntity.tick`, never the empty-stack discard), `ITEM_LOST_DAMAGE` (`1`, `ItemEntity.hurtServer`
+/// when `health <= 0`, excluding `DamageTypes.GENERIC_KILL`), or `ITEM_LOST_VOID` (`2`,
+/// `Entity.onBelowWorld`). Never fires for player pickup, hopper/fox/allay extraction, stack merge,
+/// chunk unload, `/kill`, or a mod's own `despawn`.
+///
+/// `item_hash`, `count`, and `meta_id` are captured and interned before `ItemStack.onDestroyed` and
+/// `discard()` run (matching `ItemPickupEvent` / `ItemPickupTakenEvent`). `thrower_hi` and
+/// `thrower_lo` hold the throwing entity UUID's most- and least-significant 64 bits (read from
+/// `ItemEntity.thrower` without resolving the entity, so offline players stay populated; `0, 0` when
+/// absent). Non-cancellable: `Core.cancel_event()` is a no-op.
+@derive(Copy)
+pub struct ItemLostEvent {
+    /// Removed `ItemEntity` handle.
+    pub entity: ai.EntityId
+    /// Dimension ID where the item was lost (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// World X position of the `ItemEntity` (finite).
+    pub x: f64
+    /// World Y position of the `ItemEntity` (finite).
+    pub y: f64
+    /// World Z position of the `ItemEntity` (finite).
+    pub z: f64
+    /// Loss reason: `ITEM_LOST_AGE` (`0`), `ITEM_LOST_DAMAGE` (`1`), or `ITEM_LOST_VOID` (`2`).
+    pub reason: u8
+    /// Most-significant 64 bits of the thrower's UUID (`0` when absent).
+    pub thrower_hi: u64
+    /// Least-significant 64 bits of the thrower's UUID (`0` when absent).
+    pub thrower_lo: u64
+    /// Canonical `xxh64("ns:path", 0)` hash of the lost stack's item (`!= 0`).
+    pub item_hash: u64
+    /// Lost stack count (`>= 1`), captured before `onDestroyed` / `discard`.
+    pub count: u32
+    /// Interned `MCP1` component `meta_id` (`0` when unpatched), captured before `onDestroyed` / `discard`.
+    pub meta_id: u32
+}
+
+/// Encodes `ev` as an 80-byte little-endian `MIL1` `.ItemLost` mailbox payload.
+/// Returns `false` without writing on short `out`, unknown `reason`, `count == 0`, `item_hash == 0`,
+/// `meta_id == META_ID_INVALID`, or non-finite coordinates. Normalizes `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_item_lost_event(mut out: [u8], ev: ItemLostEvent) -> bool {
+    if out.len() < ITEM_LOST_BYTES
+        || ev.reason > ITEM_LOST_REASON_MAX
+        || ev.count == 0u32
+        || ev.item_hash == 0u64
+        || ev.meta_id == META_ID_INVALID
+        || !std.f64.is_finite(ev.x)
+        || !std.f64.is_finite(ev.y)
+        || !std.f64.is_finite(ev.z)
+    {
+        return false
+    }
+    let nx: f64 = if ev.x == 0.0f64 { 0.0f64 } else { ev.x }
+    let ny: f64 = if ev.y == 0.0f64 { 0.0f64 } else { ev.y }
+    let nz: f64 = if ev.z == 0.0f64 { 0.0f64 } else { ev.z }
+    wire.put_u32_le(mut out, 0u64, wire.ITEM_LOST_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.ITEM_LOST_VERSION)
+    out[6u64] = ev.reason
+    out[7u64] = 0u8
+    wire.put_i32_le(mut out, 8u64, ev.dim)
+    wire.put_u32_le(mut out, 12u64, ev.count)
+    wire.put_u64_le(mut out, 16u64, ev.entity.bits)
+    wire.put_f64_le(mut out, 24u64, nx)
+    wire.put_f64_le(mut out, 32u64, ny)
+    wire.put_f64_le(mut out, 40u64, nz)
+    wire.put_u64_le(mut out, 48u64, ev.thrower_hi)
+    wire.put_u64_le(mut out, 56u64, ev.thrower_lo)
+    wire.put_u64_le(mut out, 64u64, ev.item_hash)
+    wire.put_u32_le(mut out, 72u64, ev.meta_id)
+    wire.put_u32_le(mut out, 76u64, 0u32)
+    true
+}
+
+/// Strictly decodes and validates an 80-byte little-endian `MIL1` `.ItemLost` mailbox payload.
+/// Returns `.None` on truncated input, wrong magic/version, non-zero reserved bytes, unknown `reason`,
+/// `count == 0`, `item_hash == 0`, `meta_id == META_ID_INVALID`, or non-finite coordinates.
+@budget(max_heap_allocs: 0)
+pub fn decode_item_lost_event(src: [u8]) -> Option<ItemLostEvent> {
+    if src.len() < ITEM_LOST_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.ITEM_LOST_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.ITEM_LOST_VERSION
+        || src[7u64] != 0u8
+        || wire.get_u32_le(src, 76u64) != 0u32
+    {
+        return .None
+    }
+    let reason: u8 = src[6u64]
+    let count: u32 = wire.get_u32_le(src, 12u64)
+    let rx: f64 = wire.get_f64_le(src, 24u64)
+    let ry: f64 = wire.get_f64_le(src, 32u64)
+    let rz: f64 = wire.get_f64_le(src, 40u64)
+    let item_hash: u64 = wire.get_u64_le(src, 64u64)
+    let meta_id: u32 = wire.get_u32_le(src, 72u64)
+    if reason > ITEM_LOST_REASON_MAX
+        || count == 0u32
+        || item_hash == 0u64
+        || meta_id == META_ID_INVALID
+        || !std.f64.is_finite(rx)
+        || !std.f64.is_finite(ry)
+        || !std.f64.is_finite(rz)
+    {
+        return .None
+    }
+    .Some(ItemLostEvent {
+        entity: ai.EntityId { bits: wire.get_u64_le(src, 16u64) }
+        dim: wire.get_i32_le(src, 8u64)
+        x: if rx == 0.0f64 { 0.0f64 } else { rx }
+        y: if ry == 0.0f64 { 0.0f64 } else { ry }
+        z: if rz == 0.0f64 { 0.0f64 } else { rz }
+        reason: reason
+        thrower_hi: wire.get_u64_le(src, 48u64)
+        thrower_lo: wire.get_u64_le(src, 56u64)
+        item_hash: item_hash
+        count: count
+        meta_id: meta_id
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_item_lost` runs.
+@budget(max_heap_allocs: 0)
+pub fn item_lost_event_context(ev: ItemLostEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_ITEM_LOST
+    ctx.dim = ev.dim
+    ctx.x = pl_floor_i32(ev.x)
+    ctx.y = pl_floor_i32(ev.y)
+    ctx.z = pl_floor_i32(ev.z)
+    ctx.cx = pl_floor_div16(ctx.x)
+    ctx.cz = pl_floor_div16(ctx.z)
+    ctx.item_hash = ev.item_hash
+    if ev.meta_id != META_ID_EMPTY && ev.meta_id != META_ID_INVALID {
+        ctx.meta_id = ev.meta_id
+        ctx.flags = EV_FLAG_ITEM_META
+    }
+    ctx
+}
+
+/// Installs a simulated `.ItemLost` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// Because `.ItemLost` is non-cancellable, `Core.cancel_event()` is a no-op while active.
+pub fn sim_raise_item_lost(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: ItemLostEvent,
+) {
+    let next_ev: EventContext = item_lost_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

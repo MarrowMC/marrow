@@ -112,6 +112,7 @@ public final class Mc264Hooks {
     public static final String ITEM_COMPONENTS = "com/marrow/mc264/Mc264ItemComponents";
     public static final String XP_ORB_BRIDGE = "com/marrow/mc264/Mc264XpOrbBridge";
     public static final String IFACE_XP_ORB_ACCESS = "com/marrow/bridge/MarrowXpOrbAccess";
+    public static final String ITEM_ENTITY_ACCESS = "com/marrow/mc264/ItemEntityAccess";
     public static final String IFACE_PALETTED_CONTAINER_ACCESS = "com/marrow/bridge/MarrowPalettedContainerAccess";
     public static final String IFACE_BLOCK_STATE_LIGHT_ACCESS = "com/marrow/bridge/MarrowBlockStateLightAccess";
     public static final String ITEM_DISPLAY = "com/marrow/mc264/Mc264ItemDisplay";
@@ -1154,6 +1155,31 @@ public final class Mc264Hooks {
                 SERVER_POLICY, "inflateItemMergeBox",
                 "(Lnet/minecraft/world/phys/AABB;DDDLnet/minecraft/world/entity/item/ItemEntity;)Lnet/minecraft/world/phys/AABB;",
                 Arg.THIS),
+            // Opt-in .ItemLost (ITEM_LOST_DAMAGE): capture stack before ItemStack.onDestroyed can
+            // mutate/clear it, then dispatch once after discard() completes.
+            Hook.redirectInvoke(
+                "hurtServer",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+                InvokeMatch.first(
+                    "net/minecraft/world/item/ItemStack",
+                    "onDestroyed",
+                    "(Lnet/minecraft/world/entity/item/ItemEntity;)V"),
+                PICKUP_ANVIL, "onItemEntityBeforeDamageDestroy",
+                "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/item/ItemEntity;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;)V",
+                Arg.aload(1), Arg.aload(2)),
+            Hook.redirectInvoke(
+                "hurtServer",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+                InvokeMatch.first(CLS_ITEM_ENTITY, "discard", "()V"),
+                PICKUP_ANVIL, "onItemEntityDamageDiscard",
+                "(Lnet/minecraft/world/entity/item/ItemEntity;)V"),
+            // Opt-in .ItemLost (ITEM_LOST_AGE): ordinal 1 is the `age >= 6000` discard at the end
+            // of ItemEntity.tick; ordinal 0 is the `getItem().isEmpty()` discard and stays untouched.
+            Hook.redirectInvoke(
+                "tick", "()V",
+                new InvokeMatch(CLS_ITEM_ENTITY, "discard", "()V", 1),
+                PICKUP_ANVIL, "onItemEntityAgeDiscard",
+                "(Lnet/minecraft/world/entity/item/ItemEntity;)V"),
             Hook.tail(
                 "tick", "()V",
                 ENTITY_CONTROL, "onItemEntityTick",
@@ -2042,6 +2068,12 @@ public final class Mc264Hooks {
                 "(ZLnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V",
                 InvokeMatch.first(CLS_ENTITY, "resetFallDistance", "()V"),
                 BLOCK_LIFECYCLE, "onCheckFallReset",
+                "(Lnet/minecraft/world/entity/Entity;)V"),
+            // Opt-in .ItemLost (ITEM_LOST_VOID): ItemEntity inherits Entity.onBelowWorld().
+            Hook.redirectInvoke(
+                "onBelowWorld", "()V",
+                InvokeMatch.first(CLS_ENTITY, "discard", "()V"),
+                PICKUP_ANVIL, "onEntityBelowWorldDiscard",
                 "(Lnet/minecraft/world/entity/Entity;)V"),
             // Zero gravity for active moving-platform carriers without mutating DATA_NO_GRAVITY or NBT.
             Hook.headVeto(
@@ -5763,6 +5795,18 @@ public final class Mc264Hooks {
                     new ClassFileHooker.FieldAccessor("health", "I", "marrow$getHealth", "marrow$setHealth")
                 ),
                 List.of(new ClassFileHooker.MethodInvoker("setValue", "(I)V", "marrow$setValue")),
+                resolver
+            );
+            return next != null ? next : patched;
+        }
+        if (CLS_ITEM_ENTITY.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = ClassFileHooker.implementFieldAccessors(
+                base,
+                ITEM_ENTITY_ACCESS,
+                List.of(new ClassFileHooker.FieldAccessor(
+                    "thrower", "Lnet/minecraft/world/entity/EntityReference;", "marrow$getThrower", null)),
+                List.of(),
                 resolver
             );
             return next != null ? next : patched;

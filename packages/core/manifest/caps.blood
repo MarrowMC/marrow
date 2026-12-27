@@ -193,7 +193,7 @@ pub const HOOK_ENTITY_SPAWN: u64 = 1u64 << 54u64
 pub const HOOK_SCREEN_LIFECYCLE: u64 = 1u64 << 55u64
 
 /// Number of assigned extended hooks dispatched through `wire.BMOD_OP_EXT_HOOK` (0 canonical `HOOK_*` bits).
-pub const EXT_HOOK_COUNT: u32 = 28u32
+pub const EXT_HOOK_COUNT: u32 = 29u32
 /// Extended hook bit `0`: server-side player death (`on_player_death(ev: marrow.PlayerDeathEvent)`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = wire.EXT_HOOK_PLAYER_DEATH
 /// Extended hook bit `1`: server-side player respawn (`on_player_respawn(ev: marrow.PlayerRespawnEvent)`).
@@ -250,10 +250,12 @@ pub const EXT_HOOK_CLIENT_SOUND: u64 = wire.EXT_HOOK_CLIENT_SOUND
 pub const EXT_HOOK_TRADE_PRICES: u64 = wire.EXT_HOOK_TRADE_PRICES
 /// Extended hook bit `27`: server-side post-removal block break (`on_block_break_committed(ev: marrow.BlockBreakCommittedEvent)`).
 pub const EXT_HOOK_BLOCK_BREAK_COMMITTED: u64 = wire.EXT_HOOK_BLOCK_BREAK_COMMITTED
+/// Extended hook bit `28`: server-side permanent dropped-item loss (`on_item_lost(ev: marrow.ItemLostEvent)`).
+pub const EXT_HOOK_ITEM_LOST: u64 = wire.EXT_HOOK_ITEM_LOST
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = wire.EXT_HOOK_VALID_MASK
 /// Extended hook bits whose canonical domain is `.Server`.
-pub const EXT_HOOK_SERVER_MASK: u64 = EXT_HOOK_PLAYER_DEATH | EXT_HOOK_PLAYER_RESPAWN | EXT_HOOK_ENTITY_EVENT | EXT_HOOK_ENTITY_TRACK | EXT_HOOK_PORT_IO | EXT_HOOK_CRAFT_EVAL | EXT_HOOK_BLOCK_EVENT | EXT_HOOK_DISPENSE | EXT_HOOK_REDSTONE_WIRE | EXT_HOOK_LIVING_DAMAGED | EXT_HOOK_PROJECTILE_EVENT | EXT_HOOK_ITEM_PICKUP | EXT_HOOK_ANVIL_EVAL | EXT_HOOK_FEATURE_PLACE | EXT_HOOK_EXPLOSION_DETONATE | EXT_HOOK_WORLD_SPAWN | EXT_HOOK_EFFECT_APPLY | EXT_HOOK_BLOCK_INTERACT_COMMITTED | EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED
+pub const EXT_HOOK_SERVER_MASK: u64 = EXT_HOOK_PLAYER_DEATH | EXT_HOOK_PLAYER_RESPAWN | EXT_HOOK_ENTITY_EVENT | EXT_HOOK_ENTITY_TRACK | EXT_HOOK_PORT_IO | EXT_HOOK_CRAFT_EVAL | EXT_HOOK_BLOCK_EVENT | EXT_HOOK_DISPENSE | EXT_HOOK_REDSTONE_WIRE | EXT_HOOK_LIVING_DAMAGED | EXT_HOOK_PROJECTILE_EVENT | EXT_HOOK_ITEM_PICKUP | EXT_HOOK_ANVIL_EVAL | EXT_HOOK_FEATURE_PLACE | EXT_HOOK_EXPLOSION_DETONATE | EXT_HOOK_WORLD_SPAWN | EXT_HOOK_EFFECT_APPLY | EXT_HOOK_BLOCK_INTERACT_COMMITTED | EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED | EXT_HOOK_ITEM_LOST
 /// Extended hook bits whose canonical domain is `.Client`.
 pub const EXT_HOOK_CLIENT_MASK: u64 = EXT_HOOK_CLIENT_BLOCK_BREAK | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_CLIENT_SOUND
 
@@ -449,6 +451,8 @@ pub fn ext_hook_from_name(name: str) -> Option<u64> {
         .Some(EXT_HOOK_TRADE_PRICES)
     } else if bytes_eq(key, "BlockBreakCommitted") {
         .Some(EXT_HOOK_BLOCK_BREAK_COMMITTED)
+    } else if bytes_eq(key, "ItemLost") {
+        .Some(EXT_HOOK_ITEM_LOST)
     } else {
         .None
     }
@@ -485,6 +489,7 @@ pub fn ext_hook_name(bit: u32) -> str {
         25u32 => "ClientSound",
         26u32 => "TradePrices",
         27u32 => "BlockBreakCommitted",
+        28u32 => "ItemLost",
         _ => "",
     }
 }
@@ -520,6 +525,7 @@ pub fn ext_hook_fn_name(bit: u32) -> str {
         25u32 => "on_client_sound",
         26u32 => "on_trade_prices",
         27u32 => "on_block_break_committed",
+        28u32 => "on_item_lost",
         _ => "",
     }
 }
@@ -555,6 +561,7 @@ pub fn ext_hook_param_sig(bit: u32) -> str {
         25u32 => "ev: marrow.ClientSoundPlayEvent",
         26u32 => "ev: marrow.TradePricesEvent",
         27u32 => "ev: marrow.BlockBreakCommittedEvent",
+        28u32 => "ev: marrow.ItemLostEvent",
         _ => "",
     }
 }
@@ -590,6 +597,7 @@ pub fn ext_hook_required_caps(bit: u32) -> u64 {
         25u32 => CAP_HUD,
         26u32 => CAP_WORLD_WRITE,
         27u32 => CAP_WORLD_READ,
+        28u32 => CAP_WORLD_READ,
         _ => 0u64,
     }
 }
@@ -597,7 +605,7 @@ pub fn ext_hook_required_caps(bit: u32) -> u64 {
 /// Returns the bitmask of extended hooks dispatched by the live host for packed Minecraft version `mc_code`.
 pub fn host_dispatched_ext_hooks_mask(mc_code: u32) -> u64 {
     if mc_code == wire.MC_26_4_1 {
-        EXT_HOOK_PLAYER_DEATH | EXT_HOOK_PLAYER_RESPAWN | EXT_HOOK_ENTITY_EVENT | EXT_HOOK_ENTITY_TRACK | EXT_HOOK_PORT_IO | EXT_HOOK_CRAFT_EVAL | EXT_HOOK_BLOCK_EVENT | EXT_HOOK_DISPENSE | EXT_HOOK_CLIENT_BLOCK_BREAK | EXT_HOOK_REDSTONE_WIRE | EXT_HOOK_LIVING_DAMAGED | EXT_HOOK_PROJECTILE_EVENT | EXT_HOOK_ITEM_PICKUP | EXT_HOOK_ANVIL_EVAL | EXT_HOOK_FEATURE_PLACE | EXT_HOOK_EXPLOSION_DETONATE | EXT_HOOK_WORLD_SPAWN | EXT_HOOK_EFFECT_APPLY | EXT_HOOK_BLOCK_INTERACT_COMMITTED | EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED
+        EXT_HOOK_PLAYER_DEATH | EXT_HOOK_PLAYER_RESPAWN | EXT_HOOK_ENTITY_EVENT | EXT_HOOK_ENTITY_TRACK | EXT_HOOK_PORT_IO | EXT_HOOK_CRAFT_EVAL | EXT_HOOK_BLOCK_EVENT | EXT_HOOK_DISPENSE | EXT_HOOK_CLIENT_BLOCK_BREAK | EXT_HOOK_REDSTONE_WIRE | EXT_HOOK_LIVING_DAMAGED | EXT_HOOK_PROJECTILE_EVENT | EXT_HOOK_ITEM_PICKUP | EXT_HOOK_ANVIL_EVAL | EXT_HOOK_FEATURE_PLACE | EXT_HOOK_EXPLOSION_DETONATE | EXT_HOOK_WORLD_SPAWN | EXT_HOOK_EFFECT_APPLY | EXT_HOOK_BLOCK_INTERACT_COMMITTED | EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED | EXT_HOOK_ITEM_LOST
     } else {
         0u64
     }

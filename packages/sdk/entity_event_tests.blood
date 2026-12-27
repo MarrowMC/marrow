@@ -1206,3 +1206,89 @@ test "block_break_committed_mbb1_codec_and_sim_host_parity" {
     }
     assert !sim_event_cancelled(sim)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn il_eq(a: ItemLostEvent, b: ItemLostEvent) -> bool {
+    a.entity.bits == b.entity.bits
+        && a.dim == b.dim
+        && a.x.to_bits() == b.x.to_bits()
+        && a.y.to_bits() == b.y.to_bits()
+        && a.z.to_bits() == b.z.to_bits()
+        && a.reason == b.reason
+        && a.thrower_hi == b.thrower_hi
+        && a.thrower_lo == b.thrower_lo
+        && a.item_hash == b.item_hash
+        && a.count == b.count
+        && a.meta_id == b.meta_id
+}
+
+@budget(max_heap_allocs: 0)
+priv fn il_round_trip_zero_alloc(ev: ItemLostEvent, want: ItemLostEvent) -> bool {
+    let buf: [u8; 80] = [0u8; 80]
+    if !encode_item_lost_event(mut buf, ev) {
+        return false
+    }
+    let .Some(dec) = decode_item_lost_event(buf) else { return false }
+    il_eq(dec, want)
+}
+
+test "item_lost_mil1_codec_and_sim_host_parity" {
+    assert HOOK_ID_ITEM_LOST == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_ITEM_LOST.to_u16()
+    assert HOOK_ID_ITEM_LOST == 1029u16
+    assert ITEM_LOST_BYTES == 80u64
+    assert ITEM_LOST_AGE == 0u8 && ITEM_LOST_DAMAGE == 1u8 && ITEM_LOST_VOID == 2u8
+
+    let base: ItemLostEvent = ItemLostEvent {
+        entity: ai.EntityId { bits: (1u64 << 32u64) | 88u64 },
+        dim: -1i32,
+        x: -16.25f64,
+        y: 31.5f64,
+        z: 0.0f64,
+        reason: ITEM_LOST_DAMAGE,
+        thrower_hi: 0x0123_4567_89AB_CDEFu64,
+        thrower_lo: 0xFEDC_BA98_7654_3210u64,
+        item_hash: 0x1122_3344_5566_7788u64,
+        count: 17u32,
+        meta_id: 0x8000_0042u32,
+    }
+    assert il_round_trip_zero_alloc(base, base)
+    let neg_z: ItemLostEvent = ItemLostEvent { z: -0.0f64, reason: ITEM_LOST_VOID, ..base }
+    let want_z: ItemLostEvent = ItemLostEvent { z: 0.0f64, reason: ITEM_LOST_VOID, ..base }
+    assert il_round_trip_zero_alloc(neg_z, want_z)
+    let age_ev: ItemLostEvent = ItemLostEvent { reason: ITEM_LOST_AGE, thrower_hi: 0u64, thrower_lo: 0u64, meta_id: 0u32, ..base }
+    assert il_round_trip_zero_alloc(age_ev, age_ev)
+
+    let buf: [u8; 80] = [0u8; 80]
+    assert !encode_item_lost_event(mut buf[0u64..79u64], base)
+    assert encode_item_lost_event(mut buf, base)
+    assert decode_item_lost_event(buf[0u64..79u64]).is_none()
+
+    let bad: [u8; 80] = buf
+    wire.put_u32_le(mut bad, 0u64, 0u32)
+    assert decode_item_lost_event(bad).is_none()
+    bad = buf; wire.put_u16_le(mut bad, 4u64, 2u16); assert decode_item_lost_event(bad).is_none()
+    bad = buf; bad[6u64] = 3u8; assert decode_item_lost_event(bad).is_none()
+    bad = buf; bad[7u64] = 1u8; assert decode_item_lost_event(bad).is_none()
+    bad = buf; wire.put_u32_le(mut bad, 12u64, 0u32); assert decode_item_lost_event(bad).is_none()
+    bad = buf; wire.put_u64_le(mut bad, 24u64, 0x7FF8_0000_0000_0000u64); assert decode_item_lost_event(bad).is_none()
+    bad = buf; wire.put_u64_le(mut bad, 32u64, 0x7FF0_0000_0000_0000u64); assert decode_item_lost_event(bad).is_none()
+    bad = buf; wire.put_u64_le(mut bad, 64u64, 0u64); assert decode_item_lost_event(bad).is_none()
+    bad = buf; wire.put_u32_le(mut bad, 72u64, META_ID_INVALID); assert decode_item_lost_event(bad).is_none()
+    bad = buf; wire.put_u32_le(mut bad, 76u64, 1u32); assert decode_item_lost_event(bad).is_none()
+
+    let ctx: EventContext = item_lost_event_context(base)
+    assert ctx.hook_id == HOOK_ID_ITEM_LOST && ctx.dim == -1i32
+    assert ctx.x == -17i32 && ctx.y == 31i32 && ctx.z == 0i32 && ctx.cx == -2i32 && ctx.cz == 0i32
+    assert ctx.item_hash == base.item_hash && ctx.meta_id == base.meta_id && ctx.flags == EV_FLAG_ITEM_META
+
+    let sim = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move sim)
+    sim_set_event_cancelled(sim, true)
+    sim_raise_item_lost(sim, base)
+    assert !sim_event_cancelled(sim)
+    provide { SimHost(sim) } {
+        assert Core.event_context() == ctx
+        Core.cancel_event()
+    }
+    assert !sim_event_cancelled(sim)
+}

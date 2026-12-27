@@ -8578,6 +8578,12 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.block_break_committed_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_ITEM_LOST {
+        let imbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.ITEM_LOST_BYTES)]
+        match marrow.decode_item_lost_event(imbox) {
+            .Some(ev) => .Some(marrow.item_lost_event_context(ev)),
+            .None => .None,
+        }
     } else {
         .None
     }
@@ -8599,6 +8605,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_PLAYER_SLEEP
         || ext_id == wire.EXT_HOOK_ID_TRADE_PRICES
         || ext_id == wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED
+        || ext_id == wire.EXT_HOOK_ID_ITEM_LOST
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {
