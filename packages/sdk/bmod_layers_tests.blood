@@ -1985,6 +1985,18 @@ priv fn mock_dispatch(
             let _ = encode_game_event_info(mut out[4u64..68u64], ev)
             mock_finish(lm, 68u64)
         },
+        0x07DEu32 => {
+            if in_bytes.len() != ENTITY_RIDING_POS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < ENTITY_RIDING_POS_RESP_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let _ = encode_entity_riding_position_resp(Vec3d { x: 1.5f64, y: 65.0f64, z: -2.5f64 }, mut out)
+            mock_finish(lm, ENTITY_RIDING_POS_RESP_WIRE_BYTES)
+        },
+        0x07DFu32 => {
+            if in_bytes.len() != ENTITY_PARTS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < ENTITY_PARTS_HDR_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let nb: u64 = encode_entity_parts_resp([-1.0f64, 2.0f64, 3.0f64, 4.0f64, 5.0f64, 6.0f64], 1u32, mut out)
+            mock_finish(lm, nb)
+        },
         0x07D8u32 => {
             if in_bytes.len() != ENTITY_MAX_HEALTH_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             out[0u64] = 1u8
@@ -13083,6 +13095,39 @@ test "issue_1637_bmod_set_boat_friction_wire_and_gates" {
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_no) } {
             assert !WorldWrite.set_boat_friction(0xBEEFu64, 0.6f32)
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1658_bmod_entity_riding_position_and_parts_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 42u64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            let .Some(rp) = WorldRead.entity_riding_position(e1) else { assert false; return }
+            assert rp.x == 1.5f64 && rp.y == 65.0f64 && rp.z == -2.5f64
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_RIDING_POSITION)
+            let before_null: u64 = mock_call_count(s)
+            assert WorldRead.entity_riding_position(ai.ENTITY_NULL).is_none()
+            let tiny: [f64; 5] = [0.0f64; 5]
+            assert WorldRead.entity_parts(e1, mut tiny) == 0u32
+            assert WorldRead.entity_parts(ai.ENTITY_NULL, mut tiny) == 0u32
+            assert mock_call_count(s) == before_null
+
+            let out: [f64; 12] = [0.0f64; 12]
+            assert WorldRead.entity_parts(e1, mut out) == 1u32
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_PARTS)
+            assert out[0u64] == -1.0f64 && out[5u64] == 6.0f64
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.entity_riding_position(e1).is_none()
+            let out: [f64; 12] = [0.0f64; 12]
+            assert WorldRead.entity_parts(e1, mut out) == 0u32
         }
         assert mock_call_count(s) == before_no
     }

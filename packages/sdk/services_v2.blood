@@ -5326,6 +5326,22 @@ pub shareable service WorldRead {
     /// unloaded, or non-living entities, off-thread calls, or non-finite/negative values (`-0.0`
     /// folds to `+0.0`). In `SimHost`, reads `sim_set_entity_max_health` then `sim_set_entity_details`.
     fn entity_max_health(entity: ai.EntityId) -> Option<f32>
+    /// Returns `entity`'s current passenger riding position on its vehicle
+    /// (`entity.getVehicle().getPassengerRidingPosition(entity)`), read strictly on the calling
+    /// side (server reads the server entity; client reads `ClientLevel` even in singleplayer).
+    /// Returns `.None` when `entity` is null, missing, removed, not riding a non-removed vehicle,
+    /// or produces any non-finite coordinate. Folds `-0.0` to `+0.0`.
+    /// In `SimHost`, reads `sim_set_entity_riding_position`.
+    fn entity_riding_position(entity: ai.EntityId) -> Option<Vec3d>
+    /// Writes world-space axis-aligned bounding boxes for `entity`'s sub-parts (currently
+    /// `EnderDragon.getSubEntities()`, 8 parts in vanilla) into `out` as 6 `f64`s per part
+    /// (`[minX, minY, minZ, maxX, maxY, maxZ]`), read strictly on the calling side (server reads
+    /// the server entity; client reads `ClientLevel` even in singleplayer). Writes at most
+    /// `min(part_count, out.len() / 6, ENTITY_PARTS_MAX)` (`ENTITY_PARTS_MAX = 16`) finite boxes,
+    /// folding `-0.0` to `+0.0`, and returns the number of parts **written** (`0` for null,
+    /// missing, removed, or single-part entities, or when `out.len() < 6`).
+    /// In `SimHost`, reads `sim_set_entity_parts`.
+    fn entity_parts(entity: ai.EntityId, mut out: [f64]) -> u32
     /// Returns the live owning entity of `entity` on both server and client hooks, without
     /// reflection or chunk loads. Checks `FishingHook.getPlayerOwner()`, `TraceableEntity.getOwner()`
     /// (projectiles, primed TNT, evoker fangs, area effect clouds, vexes), and

@@ -6924,6 +6924,30 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_max_health_locked(st, entity)
         })
     }
+    fn entity_riding_position(entity: ai.EntityId) -> Option<Vec3d> {
+        std.sync.Shared.with_mutex<SimState, Option<Vec3d>>(s, |mut st: SimState| -> Option<Vec3d> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
+            sim_entity_riding_position_locked(st, entity)
+        })
+    }
+    fn entity_parts(entity: ai.EntityId, mut out: [f64]) -> u32 {
+        let cap: u64 = out.len() / ENTITY_PART_FLOATS
+        if cap == 0u64 || ai.EntityId.is_null(entity) { return 0u32 }
+        let (cnt, tmp): (u32, [f64; 96]) = std.sync.Shared.with_mutex<SimState, (u32, [f64; 96])>(s, |mut st: SimState| -> (u32, [f64; 96]) {
+            let buf: [f64; 96] = [0.0f64; 96]
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return (0u32, buf) }
+            let n: u32 = sim_entity_parts_locked(st, entity, mut buf)
+            (n, buf)
+        })
+        let n: u64 = if cnt.to_u64() > cap { cap } else { cnt.to_u64() }
+        let total: u64 = n * ENTITY_PART_FLOATS
+        let i: u64 = 0u64
+        while i < total {
+            out[i] = tmp[i]
+            i += 1u64
+        }
+        n.to_u32()
+    }
     fn entity_allied(a: ai.EntityId, b: ai.EntityId) -> bool {
         if a.bits == 0u64 || b.bits == 0u64 { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

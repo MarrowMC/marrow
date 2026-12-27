@@ -7156,6 +7156,16 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         rtw_entity_max_health(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity)
     }
+    fn entity_riding_position(entity: ai.EntityId) -> Option<marrow.Vec3d> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        rtw_entity_riding_position(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity)
+    }
+    fn entity_parts(entity: ai.EntityId, mut out: [f64]) -> u32 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        rtw_entity_parts(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity, mut out)
+    }
     fn entity_allied(a: ai.EntityId, b: ai.EntityId) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

@@ -1274,6 +1274,10 @@ pub struct SimEntityInspectState {
     pub eye_heights: Map<u64, f32>
     /// Simulated `LivingEntity.getMaxHealth()` overrides keyed by `EntityId.bits`.
     pub max_healths: Map<u64, f32>
+    /// Simulated `WorldRead.entity_riding_position` values keyed by `EntityId.bits`.
+    pub riding_positions: Map<u64, Vec3d>
+    /// Simulated `WorldRead.entity_parts` AABB lists keyed by `EntityId.bits`.
+    pub parts: Map<u64, SimEntityParts>
     /// Simulated owning entity IDs (`WorldRead.entity_owner`) keyed by `EntityId.bits`.
     pub owners: Map<u64, ai.EntityId>
     /// Simulated current-tick `EntityPlacement` overrides (`WorldRead.entity_placement`) keyed by `EntityId.bits`.
@@ -1354,6 +1358,8 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         details: Map.new<u64, EntityDetails>(),
         eye_heights: Map.new<u64, f32>(),
         max_healths: Map.new<u64, f32>(),
+        riding_positions: Map.new<u64, Vec3d>(),
+        parts: Map.new<u64, SimEntityParts>(),
         owners: Map.new<u64, ai.EntityId>(),
         placements: Map.new<u64, EntityPlacement>(),
         prev_placements: Map.new<u64, EntityPlacement>(),
@@ -4098,4 +4104,246 @@ pub fn sim_entity_navigation_locked(
         })
     }
     .Some(entity_navigation_idle())
+}
+
+/// Wire byte length of an `OP_WR_ENTITY_RIDING_POSITION` request (`entity: u64` LE).
+pub const ENTITY_RIDING_POS_REQ_WIRE_BYTES: u64 = 8u64
+/// Wire byte length of a present `OP_WR_ENTITY_RIDING_POSITION` response (`present: u8`, `x/y/z: f64` LE).
+pub const ENTITY_RIDING_POS_RESP_WIRE_BYTES: u64 = 25u64
+/// Wire byte length of an `OP_WR_ENTITY_PARTS` request (`entity: u64` LE).
+pub const ENTITY_PARTS_REQ_WIRE_BYTES: u64 = 8u64
+/// Fixed header byte length of an `OP_WR_ENTITY_PARTS` response (`count: u32` LE).
+pub const ENTITY_PARTS_HDR_WIRE_BYTES: u64 = 4u64
+/// Number of `f64` coordinates written per sub-part AABB (`[minX, minY, minZ, maxX, maxY, maxZ]`).
+pub const ENTITY_PART_FLOATS: u64 = 6u64
+/// Wire byte length of one sub-part AABB (`6 * 8 = 48` bytes, little-endian `f64`).
+pub const ENTITY_PART_WIRE_BYTES: u64 = 48u64
+/// Maximum number of entity sub-part AABBs returned by `WorldRead.entity_parts` (vanilla `EnderDragon` has 8).
+pub const ENTITY_PARTS_MAX: u64 = 16u64
+/// Maximum wire byte length of an `OP_WR_ENTITY_PARTS` response (`4 + 16 * 48 = 772` bytes).
+pub const ENTITY_PARTS_MAX_RESP_WIRE_BYTES: u64 = 772u64
+
+/// Fixed-capacity simulated sub-part AABB list for `WorldRead.entity_parts` (zero-allocation copy).
+@derive(Copy)
+pub struct SimEntityParts {
+    /// Number of valid sub-part AABBs stored in `boxes` (`0..=16`).
+    pub count: u32
+    /// Packed `[minX, minY, minZ, maxX, maxY, maxZ]` coordinates for up to `16` parts.
+    pub boxes: [f64; 96]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ei_fold_f64_zero(v: f64) -> f64 {
+    if v == 0.0f64 { 0.0f64 } else { v }
+}
+
+/// Validates a candidate riding position, returning `.None` if any coordinate is non-finite and
+/// folding `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn sanitize_entity_riding_position(pos: Vec3d) -> Option<Vec3d> {
+    if !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z) {
+        return .None
+    }
+    .Some(Vec3d {
+        x: ei_fold_f64_zero(pos.x),
+        y: ei_fold_f64_zero(pos.y),
+        z: ei_fold_f64_zero(pos.z),
+    })
+}
+
+/// Encodes a present 25-byte `OP_WR_ENTITY_RIDING_POSITION` response into `out`.
+/// Returns `false` if `out` is too small or `pos` has a non-finite coordinate.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_riding_position_resp(pos: Vec3d, mut out: [u8]) -> bool {
+    if out.len() < ENTITY_RIDING_POS_RESP_WIRE_BYTES { return false }
+    let .Some(clean) = sanitize_entity_riding_position(pos) else { return false }
+    out[0u64] = 1u8
+    wire.put_f64_le(mut out, 1u64, clean.x)
+    wire.put_f64_le(mut out, 9u64, clean.y)
+    wire.put_f64_le(mut out, 17u64, clean.z)
+    true
+}
+
+/// Decodes a 25-byte `OP_WR_ENTITY_RIDING_POSITION` response (`present: u8`, `x/y/z: f64` LE).
+/// Returns `.None` when absent, truncated, malformed, or non-finite; folds `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_riding_position(raw: [u8]) -> Option<Vec3d> {
+    if raw.len() < ENTITY_RIDING_POS_RESP_WIRE_BYTES || raw[0u64] != 1u8 {
+        return .None
+    }
+    sanitize_entity_riding_position(Vec3d {
+        x: wire.get_f64_le(raw, 1u64),
+        y: wire.get_f64_le(raw, 9u64),
+        z: wire.get_f64_le(raw, 17u64),
+    })
+}
+
+/// Encodes up to `min(count, ENTITY_PARTS_MAX, (out.len() - 4) / 48)` finite sub-part AABBs from
+/// `boxes` (6 `f64`s each) into `out` as `count: u32` LE + `count * 48` bytes. Returns bytes written
+/// (`0` when `out.len() < 4`).
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_parts_resp(boxes: [f64], count: u32, mut out: [u8]) -> u64 {
+    if out.len() < ENTITY_PARTS_HDR_WIRE_BYTES { return 0u64 }
+    let cap_out: u64 = (out.len() - ENTITY_PARTS_HDR_WIRE_BYTES) / ENTITY_PART_WIRE_BYTES
+    let cap_src: u64 = boxes.len() / ENTITY_PART_FLOATS
+    let lim: u64 = count.to_u64()
+    if lim > ENTITY_PARTS_MAX { lim = ENTITY_PARTS_MAX }
+    if lim > cap_src { lim = cap_src }
+    let written: u64 = 0u64
+    let i: u64 = 0u64
+    while i < lim && written < cap_out {
+        let base: u64 = i * ENTITY_PART_FLOATS
+        let ok: bool = std.f64.is_finite(boxes[base])
+            && std.f64.is_finite(boxes[base + 1u64])
+            && std.f64.is_finite(boxes[base + 2u64])
+            && std.f64.is_finite(boxes[base + 3u64])
+            && std.f64.is_finite(boxes[base + 4u64])
+            && std.f64.is_finite(boxes[base + 5u64])
+        if ok {
+            let dst: u64 = ENTITY_PARTS_HDR_WIRE_BYTES + written * ENTITY_PART_WIRE_BYTES
+            let k: u64 = 0u64
+            while k < ENTITY_PART_FLOATS {
+                wire.put_f64_le(mut out, dst + k * 8u64, ei_fold_f64_zero(boxes[base + k]))
+                k += 1u64
+            }
+            written += 1u64
+        }
+        i += 1u64
+    }
+    wire.put_u32_le(mut out, 0u64, written.to_u32())
+    ENTITY_PARTS_HDR_WIRE_BYTES + written * ENTITY_PART_WIRE_BYTES
+}
+
+/// Decodes an `OP_WR_ENTITY_PARTS` response into `out` (6 `f64`s per part), returning the number
+/// of valid finite parts written (`0..=min(ENTITY_PARTS_MAX, out.len() / 6)`). Folds `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_parts(raw: [u8], mut out: [f64]) -> u32 {
+    if raw.len() < ENTITY_PARTS_HDR_WIRE_BYTES { return 0u32 }
+    let cnt: u64 = wire.get_u32_le(raw, 0u64).to_u64()
+    if cnt == 0u64 || cnt > ENTITY_PARTS_MAX { return 0u32 }
+    let avail: u64 = (raw.len() - ENTITY_PARTS_HDR_WIRE_BYTES) / ENTITY_PART_WIRE_BYTES
+    if avail < cnt { return 0u32 }
+    let cap: u64 = out.len() / ENTITY_PART_FLOATS
+    let written: u64 = 0u64
+    let i: u64 = 0u64
+    while i < cnt && written < cap {
+        let src: u64 = ENTITY_PARTS_HDR_WIRE_BYTES + i * ENTITY_PART_WIRE_BYTES
+        let v0: f64 = wire.get_f64_le(raw, src)
+        let v1: f64 = wire.get_f64_le(raw, src + 8u64)
+        let v2: f64 = wire.get_f64_le(raw, src + 16u64)
+        let v3: f64 = wire.get_f64_le(raw, src + 24u64)
+        let v4: f64 = wire.get_f64_le(raw, src + 32u64)
+        let v5: f64 = wire.get_f64_le(raw, src + 40u64)
+        if std.f64.is_finite(v0) && std.f64.is_finite(v1) && std.f64.is_finite(v2)
+            && std.f64.is_finite(v3) && std.f64.is_finite(v4) && std.f64.is_finite(v5)
+        {
+            let dst: u64 = written * ENTITY_PART_FLOATS
+            out[dst] = ei_fold_f64_zero(v0)
+            out[dst + 1u64] = ei_fold_f64_zero(v1)
+            out[dst + 2u64] = ei_fold_f64_zero(v2)
+            out[dst + 3u64] = ei_fold_f64_zero(v3)
+            out[dst + 4u64] = ei_fold_f64_zero(v4)
+            out[dst + 5u64] = ei_fold_f64_zero(v5)
+            written += 1u64
+        }
+        i += 1u64
+    }
+    written.to_u32()
+}
+
+/// Reads a simulated `WorldRead.entity_riding_position` from a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_riding_position_locked(st: SimState, entity: ai.EntityId) -> Option<Vec3d> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    if st.ei.riding_positions.lookup(resolved.bits) is .Some(pos) {
+        return sanitize_entity_riding_position(pos)
+    }
+    .None
+}
+
+/// Reads simulated `WorldRead.entity_parts` AABBs into `out` from a locked `SimState`,
+/// returning the number of parts written.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_parts_locked(st: SimState, entity: ai.EntityId, mut out: [f64]) -> u32 {
+    if ai.EntityId.is_null(entity) { return 0u32 }
+    let cap: u64 = out.len() / ENTITY_PART_FLOATS
+    if cap == 0u64 { return 0u32 }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return 0u32 }
+    let .Some(ep) = st.ei.parts.lookup(resolved.bits) else { return 0u32 }
+    let n: u64 = ep.count.to_u64()
+    if n > ENTITY_PARTS_MAX { n = ENTITY_PARTS_MAX }
+    if n > cap { n = cap }
+    let total: u64 = n * ENTITY_PART_FLOATS
+    let i: u64 = 0u64
+    while i < total {
+        out[i] = ep.boxes[i]
+        i += 1u64
+    }
+    n.to_u32()
+}
+
+/// Sets or clears a simulated `WorldRead.entity_riding_position` for `entity` on `SimHost`.
+/// Non-finite positions clear any existing entry; `-0.0` is folded to `+0.0`.
+pub fn sim_set_entity_riding_position(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    pos: Option<Vec3d>,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let clean: Option<Vec3d> = match pos {
+        .Some(p) => sanitize_entity_riding_position(p),
+        .None => .None,
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        match clean {
+            .Some(v) => { st.ei.riding_positions.insert(resolved.bits, v) },
+            .None => { let _ = st.ei.riding_positions.remove(resolved.bits) },
+        }
+    })
+}
+
+/// Sets or clears simulated `WorldRead.entity_parts` AABBs (`[minX, minY, minZ, maxX, maxY, maxZ]`
+/// per part, up to `ENTITY_PARTS_MAX = 16`) for `entity` on `SimHost`. Passing fewer than 6
+/// elements (or only non-finite boxes) clears the entry; `-0.0` is folded to `+0.0`.
+pub fn sim_set_entity_parts(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    boxes: [f64],
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let ep: SimEntityParts = SimEntityParts { count: 0u32, boxes: [0.0f64; 96] }
+    let n_in: u64 = boxes.len() / ENTITY_PART_FLOATS
+    let i: u64 = 0u64
+    let w: u64 = 0u64
+    while i < n_in && w < ENTITY_PARTS_MAX {
+        let base: u64 = i * ENTITY_PART_FLOATS
+        if std.f64.is_finite(boxes[base]) && std.f64.is_finite(boxes[base + 1u64])
+            && std.f64.is_finite(boxes[base + 2u64]) && std.f64.is_finite(boxes[base + 3u64])
+            && std.f64.is_finite(boxes[base + 4u64]) && std.f64.is_finite(boxes[base + 5u64])
+        {
+            let dst: u64 = w * ENTITY_PART_FLOATS
+            let k: u64 = 0u64
+            while k < ENTITY_PART_FLOATS {
+                ep.boxes[dst + k] = ei_fold_f64_zero(boxes[base + k])
+                k += 1u64
+            }
+            w += 1u64
+        }
+        i += 1u64
+    }
+    ep.count = w.to_u32()
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        if ep.count == 0u32 {
+            let _ = st.ei.parts.remove(resolved.bits)
+        } else {
+            st.ei.parts.insert(resolved.bits, ep)
+        }
+    })
 }

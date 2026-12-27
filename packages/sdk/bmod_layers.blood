@@ -9474,6 +9474,28 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_MAX_HEALTH_RESP_WIRE_BYTES { return .None }
         decode_entity_max_health(resp)
     }
+    fn entity_riding_position(entity: ai.EntityId) -> Option<Vec3d> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 25] = [0u8; 25]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_RIDING_POSITION, req, mut resp) else { return .None }
+        if n < ENTITY_RIDING_POS_RESP_WIRE_BYTES { return .None }
+        decode_entity_riding_position(resp)
+    }
+    fn entity_parts(entity: ai.EntityId, mut out: [f64]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return 0u32 }
+        let want: u64 = out.len() / ENTITY_PART_FLOATS
+        if want == 0u64 { return 0u32 }
+        let capped: u64 = if want > ENTITY_PARTS_MAX { ENTITY_PARTS_MAX } else { want }
+        let rcap: u64 = ENTITY_PARTS_HDR_WIRE_BYTES + capped * ENTITY_PART_WIRE_BYTES
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 772] = [0u8; 772]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_PARTS, req, mut resp[0u64..rcap]) else { return 0u32 }
+        if n < ENTITY_PARTS_HDR_WIRE_BYTES || n > rcap { return 0u32 }
+        decode_entity_parts(resp[0u64..n], mut out)
+    }
     fn entity_allied(a: ai.EntityId, b: ai.EntityId) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || a.bits == 0u64 || b.bits == 0u64 {
             return false

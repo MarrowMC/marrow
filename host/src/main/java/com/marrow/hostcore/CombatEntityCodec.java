@@ -101,6 +101,24 @@ public final class CombatEntityCodec {
     public static final int ENTITY_MAX_HEALTH_REQ_BYTES = 8;
     /** Exact present response byte length for {@link #SYNC_OP_ENTITY_MAX_HEALTH} ({@code present: u8, max_health: f32} LE). */
     public static final int ENTITY_MAX_HEALTH_RESP_BYTES = 5;
+    /** Read an entity's {@code getVehicle().getPassengerRidingPosition(entity)} on the calling side (read-only). */
+    public static final int SYNC_OP_ENTITY_RIDING_POSITION = 551;
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_RIDING_POSITION} ({@code entity: u64} LE). */
+    public static final int ENTITY_RIDING_POS_REQ_BYTES = 8;
+    /** Exact present response byte length for {@link #SYNC_OP_ENTITY_RIDING_POSITION} ({@code present: u8, x/y/z: f64} LE). */
+    public static final int ENTITY_RIDING_POS_RESP_BYTES = 25;
+    /** Read an entity's sub-part AABBs (e.g. {@code EnderDragon.getSubEntities()}) on the calling side (read-only). */
+    public static final int SYNC_OP_ENTITY_PARTS = 552;
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_PARTS} ({@code entity: u64} LE). */
+    public static final int ENTITY_PARTS_REQ_BYTES = 8;
+    /** Fixed response header byte length for {@link #SYNC_OP_ENTITY_PARTS} ({@code count: u32} LE). */
+    public static final int ENTITY_PARTS_HDR_BYTES = 4;
+    /** Byte length of one sub-part AABB ({@code 6 * f64} LE). */
+    public static final int ENTITY_PART_BYTES = 48;
+    /** Maximum number of sub-part AABBs returned by {@link #SYNC_OP_ENTITY_PARTS}. */
+    public static final int ENTITY_PARTS_MAX = 16;
+    /** Maximum response byte length for {@link #SYNC_OP_ENTITY_PARTS} ({@code 4 + 16 * 48 = 772}). */
+    public static final int ENTITY_PARTS_MAX_RESP_BYTES = ENTITY_PARTS_HDR_BYTES + ENTITY_PARTS_MAX * ENTITY_PART_BYTES;
     /** Vanilla {@code Arrow.NO_EFFECT_COLOR} sentinel returned by {@code Arrow.getColor()} when no potion is set. */
     public static final int ARROW_NO_EFFECT_COLOR = -1;
 

@@ -405,6 +405,50 @@ public final class Mc264PillarOPr4Test {
         checkEq(5, Mc264EntityInspect.encodeEntityMaxHealthRaw(-0.0f, mhOut), "mh -0.0 len");
         checkEq(0, PlayerOpsCodec.le32(mhOut, 1), "mh -0.0 folded to +0.0");
         checkEq(5, Mc264EntityInspect.encodeEntityMaxHealthRaw(26.0f, mhOut), "mh 26.0 len");
+
+        // #1658: SYNC_OP_ENTITY_RIDING_POSITION (551) and SYNC_OP_ENTITY_PARTS (552), both-side read-only.
+        checkEq(551, CombatEntityCodec.SYNC_OP_ENTITY_RIDING_POSITION, "i1658: riding pos op");
+        checkEq(552, CombatEntityCodec.SYNC_OP_ENTITY_PARTS, "i1658: parts op");
+        checkEq(25, CombatEntityCodec.ENTITY_RIDING_POS_RESP_BYTES, "i1658: riding pos resp");
+        checkEq(772, CombatEntityCodec.ENTITY_PARTS_MAX_RESP_BYTES, "i1658: parts max resp");
+        byte[] rpReq = new byte[8];
+        byte[] rpOut = new byte[25];
+        checkEq(-1, Mc264EntityInspect.syncEntityRidingPosition(null, null, null, 8, rpOut, 25), "i1658: rp null in");
+        checkEq(-1, Mc264EntityInspect.syncEntityRidingPosition(null, null, rpReq, 7, rpOut, 25), "i1658: rp short in");
+        checkEq(-1, Mc264EntityInspect.syncEntityRidingPosition(null, null, rpReq, 8, rpOut, 24), "i1658: rp short out");
+        for (long badId : new long[]{0L, 42L, 1L << 32, (1L << 32) | 42L}) {
+            PlayerOpsCodec.putLe64(rpReq, 0, badId);
+            rpOut[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_RIDING_POSITION, rpReq, 8, rpOut, 25), "i1658: rp routed " + badId);
+            checkEq(0, rpOut[0], "i1658: rp absent " + badId);
+        }
+        checkEq(1, Mc264EntityInspect.encodeEntityRidingPosition(null, rpOut), "i1658: rp null entity");
+        checkEq(1, Mc264EntityInspect.encodeEntityRidingPositionRaw(Double.NaN, 0.0, 0.0, rpOut), "i1658: rp NaN");
+        checkEq(1, Mc264EntityInspect.encodeEntityRidingPositionRaw(0.0, Double.NEGATIVE_INFINITY, 0.0, rpOut), "i1658: rp -Inf");
+        checkEq(25, Mc264EntityInspect.encodeEntityRidingPositionRaw(-0.0, 64.5, -3.25, rpOut), "i1658: rp valid len");
+        checkEq(1, rpOut[0], "i1658: rp present");
+        checkEq(0L, PlayerOpsCodec.le64(rpOut, 1), "i1658: rp -0.0 folded");
+        checkEq(Double.doubleToRawLongBits(64.5), PlayerOpsCodec.le64(rpOut, 9), "i1658: rp y");
+        checkEq(Double.doubleToRawLongBits(-3.25), PlayerOpsCodec.le64(rpOut, 17), "i1658: rp z");
+
+        byte[] epOut = new byte[772];
+        checkEq(-1, Mc264EntityInspect.syncEntityParts(null, null, null, 8, epOut, 772), "i1658: ep null in");
+        checkEq(-1, Mc264EntityInspect.syncEntityParts(null, null, rpReq, 7, epOut, 772), "i1658: ep short in");
+        checkEq(-1, Mc264EntityInspect.syncEntityParts(null, null, rpReq, 8, epOut, 3), "i1658: ep short out");
+        checkEq(4, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_PARTS, rpReq, 8, epOut, 772), "i1658: ep routed absent");
+        checkEq(0, PlayerOpsCodec.le32(epOut, 0), "i1658: ep count 0");
+        net.minecraft.world.phys.AABB[] sample = new net.minecraft.world.phys.AABB[20];
+        sample[0] = new net.minecraft.world.phys.AABB(-0.0, 1.0, 2.0, 3.0, 4.0, 5.0);
+        sample[1] = new net.minecraft.world.phys.AABB(Double.NaN, 0.0, 0.0, 1.0, 1.0, 1.0);
+        for (int i = 2; i < 20; i++) {
+            sample[i] = new net.minecraft.world.phys.AABB(i, 0.0, 0.0, i + 1, 1.0, 1.0);
+        }
+        checkEq(772, Mc264EntityInspect.encodeEntityPartBoxes(sample, epOut, 772), "i1658: ep capped at 16");
+        checkEq(16, PlayerOpsCodec.le32(epOut, 0), "i1658: ep count 16");
+        checkEq(0L, PlayerOpsCodec.le64(epOut, 4), "i1658: ep -0.0 folded");
+        checkEq(Double.doubleToRawLongBits(2.0), PlayerOpsCodec.le64(epOut, 52), "i1658: ep skipped NaN box");
+        checkEq(52, Mc264EntityInspect.encodeEntityPartBoxes(sample, epOut, 60), "i1658: ep clamped to outCap");
+        checkEq(1, PlayerOpsCodec.le32(epOut, 0), "i1658: ep count 1");
         checkEq(1, mhOut[0], "mh 26.0 present");
         checkEq(Float.floatToRawIntBits(26.0f), PlayerOpsCodec.le32(mhOut, 1), "mh 26.0 bits");
         checkEq(5, Mc264EntityInspect.encodeArrowColorRaw(0x00FF_FFFF, acOut), "encodeArrowColorRaw white len");

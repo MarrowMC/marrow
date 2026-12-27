@@ -4779,3 +4779,62 @@ test "issue_1522_arrow_color_dispatch_readonly_and_server_denial" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, fl, 0u64, 1u32, op, p_in, 8u32, p_out, 5u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_1658_entity_riding_position_and_parts_runtime_dispatch" {
+    assert SYNC_OP_ENTITY_RIDING_POSITION == 551u32
+    assert SYNC_OP_ENTITY_PARTS == 552u32
+    assert rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_RIDING_POSITION)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_RIDING_POSITION)
+    assert rt_host_sync_op_is_read_only(SYNC_OP_ENTITY_PARTS)
+    assert !rt_host_sync_op_is_mutating(SYNC_OP_ENTITY_PARTS)
+
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(16u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(800u64)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let e1: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+        let b: HostBridge = HostBridge.new()
+        b.sim.ei.riding_positions.insert(e1.bits, marrow.Vec3d { x: 4.0f64, y: 66.5f64, z: -8.0f64 })
+        let ep: marrow.SimEntityParts = marrow.SimEntityParts { count: 2u32, boxes: [0.0f64; 96] }
+        ep.boxes[0u64] = 1.0f64; ep.boxes[5u64] = 2.0f64
+        ep.boxes[6u64] = 3.0f64; ep.boxes[11u64] = 4.0f64
+        b.sim.ei.parts.insert(e1.bits, ep)
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, e1.bits)
+        sys.SysC.msys_mem_write(p_in, req)
+        let req9: [u8; 9] = [0u8; 9]
+
+        // Bounds and cap gates.
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_RIDING_POSITION, req[0u64..7u64], p_out, 25u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_RIDING_POSITION, req9, p_out, 25u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_RIDING_POSITION, req, p_out, 24u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_PARTS, req[0u64..7u64], p_out, 772u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_wr_entity_inspect(bh, marrow.OP_WR_ENTITY_PARTS, req, p_out, 3u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_RIDING_POSITION, p_in, 8u32, p_out, 25u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, 0u64, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_PARTS, p_in, 8u32, p_out, 772u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+
+        // Client and server hooks both allowed (read-only, both-side).
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_RIDING_POSITION, p_in, 8u32, p_out, 25u32, 0u64, bh) == 25i32
+        let rbuf: [u8; 25] = [0u8; 25]
+        sys.SysC.msys_mem_copy(p_out, mut rbuf)
+        let .Some(rp) = marrow.decode_entity_riding_position(rbuf) else { assert false; return }
+        assert rp.x == 4.0f64 && rp.y == 66.5f64 && rp.z == -8.0f64
+
+        // Parts: full buffer -> 2 parts (100 B); 52 B buffer -> 1 part (52 B).
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_PARTS, p_in, 8u32, p_out, 772u32, 0u64, bh) == 100i32
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_PARTS, p_in, 8u32, p_out, 52u32, 0u64, bh) == 52i32
+
+        {
+            let bx: HostBridge = rt_slot_take<HostBridge>(bh)
+            bx.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_RIDING_POSITION, p_in, 8u32, p_out, 25u32, 0u64, bh) == 25i32
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_READ, abi_vtable.SVC_BIT_WORLD_READ, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_WR_ENTITY_PARTS, p_in, 8u32, p_out, 772u32, 0u64, bh) == 100i32
+    }
+}

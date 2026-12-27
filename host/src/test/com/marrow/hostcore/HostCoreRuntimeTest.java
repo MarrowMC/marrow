@@ -20469,6 +20469,12 @@ public final class HostCoreRuntimeTest {
         checkEq(20, ClientVfxCodec.UI_MAP_SDK_REQ_BYTES, "i1641: sdk req == 20");
         checkEq(36, ClientVfxCodec.UI_MAP_SYNC_BYTES, "i1641: sync req == 36");
         checkEq(64, ClientVfxCodec.UI_MAP_MAX_PER_FRAME, "i1641: max/frame == 64");
+        check(VersionPolicy.checkClotCompat("prev-919.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9EE8C8891396F8CFL, 0L, 5141, "0.3.16"),
+            HostAbi.MC_26_4_1, true).ok(), "i1658: prior 919-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 273, "i1658: at least 273 compatible ABI v4 hashes");
+        checkEq(551, CombatEntityCodec.SYNC_OP_ENTITY_RIDING_POSITION, "i1658: SYNC_OP_ENTITY_RIDING_POSITION == 551");
+        checkEq(552, CombatEntityCodec.SYNC_OP_ENTITY_PARTS, "i1658: SYNC_OP_ENTITY_PARTS == 552");
         checkEq(924, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, "i1630: sync op");
         checkEq(319, WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET, "i1635: SYNC_OP_FIRST_PERSON_ITEM_OFFSET == 319");
         check(WearablesCodec.isClientSyncOp(319) && !WearablesCodec.isAttrSyncOp(319), "i1635: 319 client-only wearables");

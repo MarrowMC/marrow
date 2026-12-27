@@ -157,6 +157,42 @@ pub fn rtw_entity_max_health(b: HostBridge, entity: ai.EntityId) -> Option<f32> 
     marrow.sim_entity_max_health_locked(b.sim, entity)
 }
 
+/// Runtime implementation of `WorldRead.entity_riding_position` (server and client hooks, side-local).
+@budget(max_heap_allocs: 0)
+pub fn rtw_entity_riding_position(b: HostBridge, entity: ai.EntityId) -> Option<marrow.Vec3d> needs { sys.SysC } {
+    if ai.EntityId.is_null(entity) { return .None }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 25] = [0u8; 25]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_RIDING_POSITION, req, mut resp)
+        if rc != 25i32 { return .None }
+        return marrow.decode_entity_riding_position(resp)
+    }
+    marrow.sim_entity_riding_position_locked(b.sim, entity)
+}
+
+/// Runtime implementation of `WorldRead.entity_parts` (server and client hooks, side-local).
+@budget(max_heap_allocs: 0)
+pub fn rtw_entity_parts(b: HostBridge, entity: ai.EntityId, mut out: [f64]) -> u32 needs { sys.SysC } {
+    if ai.EntityId.is_null(entity) { return 0u32 }
+    let want: u64 = out.len() / marrow.ENTITY_PART_FLOATS
+    if want == 0u64 { return 0u32 }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 { return 0u32 }
+        let capped: u64 = if want > marrow.ENTITY_PARTS_MAX { marrow.ENTITY_PARTS_MAX } else { want }
+        let rcap: u64 = marrow.ENTITY_PARTS_HDR_WIRE_BYTES + capped * marrow.ENTITY_PART_WIRE_BYTES
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 772] = [0u8; 772]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_PARTS, req, mut resp[0u64..rcap])
+        if rc < 4i32 || rc.to_u64() > rcap { return 0u32 }
+        return marrow.decode_entity_parts(resp[0u64..rc.to_u64()], mut out)
+    }
+    marrow.sim_entity_parts_locked(b.sim, entity, mut out)
+}
+
 /// Runtime implementation of `WorldRead.entity_owner` (server and client hooks).
 @budget(max_heap_allocs: 0)
 pub fn rtw_entity_owner(b: HostBridge, entity: ai.EntityId) -> Option<ai.EntityId> needs { sys.SysC } {
@@ -898,6 +934,42 @@ priv fn svc_wr_entity_inspect(
         let v: Option<f32> = rtw_entity_max_health(b_sl[0u64], eid)
         rt_box_put<HostBridge>(bh, move b_bx)
         rtp_reply_opt_f32(out_ptr, out_cap, v)
+    } else if op == marrow.OP_WR_ENTITY_RIDING_POSITION {
+        if in_bytes.len() != marrow.ENTITY_RIDING_POS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.ENTITY_RIDING_POS_RESP_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let v: Option<marrow.Vec3d> = rtw_entity_riding_position(b_sl[0u64], eid)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        match v {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some(pos) => {
+                let buf: [u8; 25] = [0u8; 25]
+                if marrow.encode_entity_riding_position_resp(pos, mut buf) {
+                    svc_reply_bytes(out_ptr, out_cap, buf)
+                } else {
+                    svc_reply_u8(out_ptr, out_cap, 0u8)
+                }
+            },
+        }
+    } else if op == marrow.OP_WR_ENTITY_PARTS {
+        if in_bytes.len() != marrow.ENTITY_PARTS_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < marrow.ENTITY_PARTS_HDR_WIRE_BYTES.to_u32() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let max_p: u64 = (out_cap.to_u64() - marrow.ENTITY_PARTS_HDR_WIRE_BYTES) / marrow.ENTITY_PART_WIRE_BYTES
+        let capped: u64 = if max_p > marrow.ENTITY_PARTS_MAX { marrow.ENTITY_PARTS_MAX } else { max_p }
+        let boxes: [f64; 96] = [0.0f64; 96]
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let cnt: u32 = if capped == 0u64 { 0u32 } else { rtw_entity_parts(b_sl[0u64], eid, mut boxes[0u64..(capped * marrow.ENTITY_PART_FLOATS)]) }
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let buf: [u8; 772] = [0u8; 772]
+        let rcap: u64 = marrow.ENTITY_PARTS_HDR_WIRE_BYTES + capped * marrow.ENTITY_PART_WIRE_BYTES
+        let nb: u64 = marrow.encode_entity_parts_resp(boxes, cnt, mut buf[0u64..rcap])
+        svc_reply_bytes(out_ptr, out_cap, buf[0u64..nb])
     } else if op == marrow.OP_WR_ENTITY_OWNER {
         if in_bytes.len() != marrow.ENTITY_OWNER_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 9u32 { return abi_vtable.SVC_ERR_TOO_SMALL }

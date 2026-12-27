@@ -86,6 +86,7 @@ import net.minecraft.world.entity.animal.panda.Panda;
 import net.minecraft.world.entity.animal.sniffer.Sniffer;
 import net.minecraft.world.entity.animal.wolf.Wolf;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragon;
+import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.item.FallingBlockEntity;
@@ -114,6 +115,7 @@ import net.minecraft.world.level.block.sounds.BlockSoundSet;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.scores.Team;
 
@@ -1313,6 +1315,183 @@ public final class Mc264EntityInspect {
         out[0] = 1;
         PlayerOpsCodec.putLe32(out, 1, Float.floatToRawIntBits(clean));
         return CombatEntityCodec.ENTITY_MAX_HEALTH_RESP_BYTES;
+    }
+
+    /**
+     * Resolves {@code rawId} strictly on the calling side: server thread reads the server entity;
+     * client thread reads {@code ClientLevel} via
+     * {@link Mc264BiomeClimate#clientEntityOnClientThread(int)} without ever falling back to the
+     * server entity (even in singleplayer), loading client classes on a dedicated server, or using
+     * reflection.
+     */
+    private static Entity resolveSideLocalEntity(MinecraftServer srv, Mc264Adapter adapter, long rawId) {
+        long gen = rawId >>> 32;
+        int lowId = (int) rawId;
+        if (rawId == 0L || gen == 0L || lowId == 0) {
+            return null;
+        }
+        if (srv != null && srv.isSameThread()) {
+            if (adapter == null || adapter.isServerStoppingOrStopped()
+                || (gen != 1L && gen != EntityAliasCodec.TRANSIENT_ENTITY_GEN)) {
+                return null;
+            }
+            Entity e = adapter.resolveTargetEntity(srv, rawId, lowId);
+            return (e == null || e.level() == null || e.level().isClientSide()) ? null : e;
+        }
+        if (gen != 1L || adapter == null) {
+            return null;
+        }
+        HostCoreRuntime rt = adapter.hostRuntime();
+        if (rt == null || rt.isDedicatedServer()) {
+            return null;
+        }
+        return Mc264BiomeClimate.clientEntityOnClientThread(lowId);
+    }
+
+    private static double foldZero(double v) {
+        return v == 0.0 ? 0.0 : v;
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_RIDING_POSITION}
+     * ({@code WorldRead.entity_riding_position}) on the calling side only (8 B -> 1 B absent or
+     * 25 B {@code present:u8, x:f64, y:f64, z:f64} LE).
+     */
+    static int syncEntityRidingPosition(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_RIDING_POS_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_RIDING_POS_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ENTITY_RIDING_POS_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_RIDING_POS_RESP_BYTES) {
+            return -1;
+        }
+        Entity e = resolveSideLocalEntity(srv, adapter, PlayerOpsCodec.le64(in, 0));
+        return encodeEntityRidingPosition(e, out);
+    }
+
+    /** Encodes {@code e.getVehicle().getPassengerRidingPosition(e)} for a non-removed riding entity. */
+    static int encodeEntityRidingPosition(Entity e, byte[] out) {
+        if (e == null || e.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity vehicle = e.getVehicle();
+        if (vehicle == null || vehicle.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        Vec3 pos = vehicle.getPassengerRidingPosition(e);
+        if (pos == null) {
+            out[0] = 0;
+            return 1;
+        }
+        return encodeEntityRidingPositionRaw(pos.x, pos.y, pos.z, out);
+    }
+
+    /** Encodes a raw riding position, rejecting non-finite values and folding {@code -0.0} to {@code +0.0}. */
+    static int encodeEntityRidingPositionRaw(double x, double y, double z, byte[] out) {
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = 1;
+        PlayerOpsCodec.putLe64(out, 1, Double.doubleToRawLongBits(foldZero(x)));
+        PlayerOpsCodec.putLe64(out, 9, Double.doubleToRawLongBits(foldZero(y)));
+        PlayerOpsCodec.putLe64(out, 17, Double.doubleToRawLongBits(foldZero(z)));
+        return CombatEntityCodec.ENTITY_RIDING_POS_RESP_BYTES;
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_PARTS} ({@code WorldRead.entity_parts}) on
+     * the calling side only (8 B -> {@code 4 + written * 48} B, capped at
+     * {@link CombatEntityCodec#ENTITY_PARTS_MAX}).
+     */
+    static int syncEntityParts(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_PARTS_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_PARTS_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ENTITY_PARTS_HDR_BYTES
+            || out.length < CombatEntityCodec.ENTITY_PARTS_HDR_BYTES) {
+            return -1;
+        }
+        int effCap = Math.min(outCap, out.length);
+        Entity e = resolveSideLocalEntity(srv, adapter, PlayerOpsCodec.le64(in, 0));
+        return encodeEntityParts(e, out, effCap);
+    }
+
+    /** Encodes sub-part AABBs for a non-removed {@link EnderDragon} (0 parts for all other entities). */
+    static int encodeEntityParts(Entity e, byte[] out, int outCap) {
+        if (!(e instanceof EnderDragon dragon) || dragon.isRemoved()) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return CombatEntityCodec.ENTITY_PARTS_HDR_BYTES;
+        }
+        EnderDragonPart[] parts = dragon.getSubEntities();
+        if (parts == null || parts.length == 0) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return CombatEntityCodec.ENTITY_PARTS_HDR_BYTES;
+        }
+        int maxWrite = Math.min(
+            CombatEntityCodec.ENTITY_PARTS_MAX,
+            (outCap - CombatEntityCodec.ENTITY_PARTS_HDR_BYTES) / CombatEntityCodec.ENTITY_PART_BYTES);
+        int written = 0;
+        for (int i = 0; i < parts.length && written < maxWrite; i++) {
+            EnderDragonPart part = parts[i];
+            if (part == null || part.isRemoved()) {
+                continue;
+            }
+            if (writePartAabb(part.getBoundingBox(), out,
+                CombatEntityCodec.ENTITY_PARTS_HDR_BYTES + written * CombatEntityCodec.ENTITY_PART_BYTES)) {
+                written++;
+            }
+        }
+        PlayerOpsCodec.putLe32(out, 0, written);
+        return CombatEntityCodec.ENTITY_PARTS_HDR_BYTES + written * CombatEntityCodec.ENTITY_PART_BYTES;
+    }
+
+    /** Encodes an array of {@link AABB}s for unit testing, matching {@link #encodeEntityParts}. */
+    static int encodeEntityPartBoxes(AABB[] boxes, byte[] out, int outCap) {
+        if (boxes == null || boxes.length == 0) {
+            PlayerOpsCodec.putLe32(out, 0, 0);
+            return CombatEntityCodec.ENTITY_PARTS_HDR_BYTES;
+        }
+        int maxWrite = Math.min(
+            CombatEntityCodec.ENTITY_PARTS_MAX,
+            (outCap - CombatEntityCodec.ENTITY_PARTS_HDR_BYTES) / CombatEntityCodec.ENTITY_PART_BYTES);
+        int written = 0;
+        for (int i = 0; i < boxes.length && written < maxWrite; i++) {
+            if (writePartAabb(boxes[i], out,
+                CombatEntityCodec.ENTITY_PARTS_HDR_BYTES + written * CombatEntityCodec.ENTITY_PART_BYTES)) {
+                written++;
+            }
+        }
+        PlayerOpsCodec.putLe32(out, 0, written);
+        return CombatEntityCodec.ENTITY_PARTS_HDR_BYTES + written * CombatEntityCodec.ENTITY_PART_BYTES;
+    }
+
+    private static boolean writePartAabb(AABB bb, byte[] out, int off) {
+        if (bb == null || !Double.isFinite(bb.minX) || !Double.isFinite(bb.minY) || !Double.isFinite(bb.minZ)
+            || !Double.isFinite(bb.maxX) || !Double.isFinite(bb.maxY) || !Double.isFinite(bb.maxZ)) {
+            return false;
+        }
+        PlayerOpsCodec.putLe64(out, off, Double.doubleToRawLongBits(foldZero(bb.minX)));
+        PlayerOpsCodec.putLe64(out, off + 8, Double.doubleToRawLongBits(foldZero(bb.minY)));
+        PlayerOpsCodec.putLe64(out, off + 16, Double.doubleToRawLongBits(foldZero(bb.minZ)));
+        PlayerOpsCodec.putLe64(out, off + 24, Double.doubleToRawLongBits(foldZero(bb.maxX)));
+        PlayerOpsCodec.putLe64(out, off + 32, Double.doubleToRawLongBits(foldZero(bb.maxY)));
+        PlayerOpsCodec.putLe64(out, off + 40, Double.doubleToRawLongBits(foldZero(bb.maxZ)));
+        return true;
     }
 
         /**

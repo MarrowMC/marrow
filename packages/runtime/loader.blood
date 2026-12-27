@@ -8098,6 +8098,8 @@ priv fn svc_dispatch_world_read(
         || (op >= marrow.OP_WR_BLOCK_STATE_PROP && op <= marrow.OP_WR_BEE_INFO)
         || op == marrow.OP_WR_ENTITY_EYE_HEIGHT
         || op == marrow.OP_WR_ENTITY_MAX_HEALTH
+        || op == marrow.OP_WR_ENTITY_RIDING_POSITION
+        || op == marrow.OP_WR_ENTITY_PARTS
         || op == marrow.OP_WR_ENTITY_OWNER
         || op == marrow.OP_WR_ENTITY_PLACEMENT
         || op == marrow.OP_WR_ARROW_COLOR

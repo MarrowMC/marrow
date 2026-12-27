@@ -2923,3 +2923,84 @@ test "issue_1602_entity_max_health_sim_host_and_codec" {
         assert WorldRead.entity_max_health(horse) == .Some(26.0f32)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i1658_codecs_zero_alloc() -> bool {
+    let nz: f64 = std.f64.from_bits(0x8000_0000_0000_0000u64)
+    let nan: f64 = std.f64.from_bits(0x7FF8_0000_0000_0000u64)
+    let inf: f64 = std.f64.from_bits(0x7FF0_0000_0000_0000u64)
+    let rbuf: [u8; 25] = [0u8; 25]
+    if !encode_entity_riding_position_resp(Vec3d { x: nz, y: 64.5f64, z: -12.25f64 }, mut rbuf) { return false }
+    let .Some(dec) = decode_entity_riding_position(rbuf) else { return false }
+    if dec.x.to_bits() != 0u64 || dec.y != 64.5f64 || dec.z != -12.25f64 { return false }
+    if encode_entity_riding_position_resp(Vec3d { x: nan, y: 0.0f64, z: 0.0f64 }, mut rbuf) { return false }
+    if encode_entity_riding_position_resp(Vec3d { x: 0.0f64, y: inf, z: 0.0f64 }, mut rbuf) { return false }
+    if decode_entity_riding_position(rbuf[0u64..24u64]).is_some() { return false }
+    rbuf[0u64] = 0u8
+    if decode_entity_riding_position(rbuf).is_some() { return false }
+
+    let boxes: [f64; 18] = [
+        nz, 1.0f64, 2.0f64, 3.0f64, 4.0f64, 5.0f64,
+        nan, 0.0f64, 0.0f64, 1.0f64, 1.0f64, 1.0f64,
+        -1.0f64, -2.0f64, -3.0f64, 1.0f64, 2.0f64, 3.0f64,
+    ]
+    let pbuf: [u8; 772] = [0u8; 772]
+    let nb: u64 = encode_entity_parts_resp(boxes, 3u32, mut pbuf)
+    if nb != 100u64 { return false } // 4 + 2 * 48 (NaN box skipped)
+    let out: [f64; 12] = [0.0f64; 12]
+    let w: u32 = decode_entity_parts(pbuf[0u64..nb], mut out)
+    if w != 2u32 || out[0u64].to_bits() != 0u64 || out[5u64] != 5.0f64 || out[6u64] != -1.0f64 || out[11u64] != 3.0f64 {
+        return false
+    }
+    let one: [f64; 6] = [0.0f64; 6]
+    if decode_entity_parts(pbuf[0u64..nb], mut one) != 1u32 { return false }
+    if decode_entity_parts(pbuf[0u64..99u64], mut out) != 0u32 { return false }
+    true
+}
+
+test "issue_1658_entity_riding_position_and_parts_sim_host_and_codec" {
+    assert OP_WR_ENTITY_RIDING_POSITION == 0x07DEu32
+    assert OP_WR_ENTITY_PARTS == 0x07DFu32
+    assert ENTITY_RIDING_POS_REQ_WIRE_BYTES == 8u64
+    assert ENTITY_RIDING_POS_RESP_WIRE_BYTES == 25u64
+    assert ENTITY_PARTS_MAX == 16u64
+    assert ENTITY_PARTS_MAX_RESP_WIRE_BYTES == 772u64
+    assert i1658_codecs_zero_alloc()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let rider: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 10u64 }
+    let dragon: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 20u64 }
+    let nz: f64 = std.f64.from_bits(0x8000_0000_0000_0000u64)
+    let nan: f64 = std.f64.from_bits(0x7FF8_0000_0000_0000u64)
+
+    sim_set_entity_riding_position(s, rider, .Some(Vec3d { x: nz, y: 70.25f64, z: 3.5f64 }))
+    sim_set_entity_parts(s, dragon, [
+        nz, 60.0f64, -1.0f64, 1.0f64, 62.0f64, 1.0f64,
+        2.0f64, 60.0f64, -2.0f64, 4.0f64, 63.0f64, 2.0f64,
+    ])
+    provide { SimHost(s) } {
+        assert WorldRead.entity_riding_position(ai.ENTITY_NULL).is_none()
+        assert WorldRead.entity_riding_position(dragon).is_none()
+        let .Some(rp) = WorldRead.entity_riding_position(rider) else { assert false; return }
+        assert rp.x.to_bits() == 0u64 && rp.y == 70.25f64 && rp.z == 3.5f64
+
+        let out: [f64; 48] = [0.0f64; 48]
+        assert WorldRead.entity_parts(ai.ENTITY_NULL, mut out) == 0u32
+        assert WorldRead.entity_parts(rider, mut out) == 0u32
+        let tiny: [f64; 5] = [0.0f64; 5]
+        assert WorldRead.entity_parts(dragon, mut tiny) == 0u32
+        let one: [f64; 6] = [0.0f64; 6]
+        assert WorldRead.entity_parts(dragon, mut one) == 1u32
+        assert one[0u64].to_bits() == 0u64 && one[4u64] == 62.0f64
+        assert WorldRead.entity_parts(dragon, mut out) == 2u32
+        assert out[6u64] == 2.0f64 && out[11u64] == 2.0f64
+    }
+    sim_set_entity_riding_position(s, rider, .Some(Vec3d { x: nan, y: 0.0f64, z: 0.0f64 }))
+    sim_set_entity_parts(s, dragon, [])
+    provide { SimHost(s) } {
+        assert WorldRead.entity_riding_position(rider).is_none()
+        let out: [f64; 12] = [0.0f64; 12]
+        assert WorldRead.entity_parts(dragon, mut out) == 0u32
+    }
+}
