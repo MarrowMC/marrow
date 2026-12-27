@@ -17857,7 +17857,8 @@ public final class HostCoreRuntimeTest {
         checkEq(-32768, ServerEventCodec.ITEM_ENTITY_INFINITE_LIFETIME, "i1070: ITEM_ENTITY_INFINITE_LIFETIME == -32768");
         checkEq(426, ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS, "i1070: SYNC_OP_ENTITY_AGE_TICKS == 426");
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
-        checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1070: ENTITY_HIDDEN_MAX_PER_SLOT == 256");
+        checkEq(4096, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1730: ENTITY_HIDDEN_MAX_PER_SLOT == 4096");
+        checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "i1730: ENTITY_GLOW_MAX_PER_SLOT stays 256");
         check(!ClientVfxCodec.isClientSyncOp(454) && !ClientVfxCodec.isCommonSyncOp(454), "i1070: 449 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");

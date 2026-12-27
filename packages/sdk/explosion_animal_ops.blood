@@ -34,7 +34,7 @@ pub const ENTITY_PANIC_MAX_TRACKED: u64 = 4096u64
 /// Maximum entity IDs per mod slot in `Gpu.set_entity_glow_overrides`.
 pub const ENTITY_GLOW_MAX_PER_SLOT: u64 = 256u64
 /// Maximum entity IDs per mod slot in `Gpu.set_entity_hidden_overrides`.
-pub const ENTITY_HIDDEN_MAX_PER_SLOT: u64 = 256u64
+pub const ENTITY_HIDDEN_MAX_PER_SLOT: u64 = 4096u64
 /// Maximum entity IDs per mod slot per `invisible` set in `Gpu.set_entity_invisible_overrides`.
 pub const ENTITY_INVISIBLE_MAX_PER_SLOT: u64 = 256u64
 /// Fixed vtable request header byte length for `OP_GPU_SET_ENTITY_INVISIBLE_OVERRIDES` (`invisible: u8`, `reserved: u8[7]`).

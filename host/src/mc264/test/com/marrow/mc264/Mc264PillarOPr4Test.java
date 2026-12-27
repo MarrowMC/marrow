@@ -134,7 +134,7 @@ public final class Mc264PillarOPr4Test {
         checkEq(512, ClientVfxCodec.ENTITY_TEXTURE_MAX_PER_SLOT, "ENTITY_TEXTURE_MAX_PER_SLOT");
         checkEq(2048, ClientVfxCodec.ENTITY_TEXTURE_MAX_GLOBAL, "ENTITY_TEXTURE_MAX_GLOBAL");
         checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "ENTITY_GLOW_MAX_PER_SLOT");
-        checkEq(256, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "ENTITY_HIDDEN_MAX_PER_SLOT");
+        checkEq(4096, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "ENTITY_HIDDEN_MAX_PER_SLOT");
         checkEq(256, ClientVfxCodec.ENTITY_INVISIBLE_MAX_PER_SLOT, "ENTITY_INVISIBLE_MAX_PER_SLOT");
         checkEq(16, ClientVfxCodec.ENTITY_INVISIBLE_SYNC_HEADER_BYTES, "ENTITY_INVISIBLE_SYNC_HEADER_BYTES");
 
@@ -1003,7 +1003,47 @@ public final class Mc264PillarOPr4Test {
             ByteBuffer bNegSlot = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
             bNegSlot.putInt(-1).putInt(0);
             checkEq(-1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, bNegSlot.array(), 8, r, 1), "hide neg slot");
-            checkEq(-1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, bOver.array(), 8, r, 1), "hide over cap");
+            ByteBuffer bOver4097 = ByteBuffer.allocate(8 + 4097 * 8).order(ByteOrder.LITTLE_ENDIAN);
+            bOver4097.putInt(3).putInt(4097);
+            for (int i = 0; i < 4097; i++) {
+                bOver4097.putLong((1L << 32) | (10_000L + i));
+            }
+            checkEq(-1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, bOver4097.array(), bOver4097.capacity(), r, 1), "i1730: hide 4097 rejected");
+            // #1730: 1,000 and 4,096 accepted; identical sorted ID list is a zero-rebuild no-op.
+            ByteBuffer b1000 = ByteBuffer.allocate(8 + 1000 * 8).order(ByteOrder.LITTLE_ENDIAN);
+            b1000.putInt(3).putInt(1000);
+            for (int i = 0; i < 1000; i++) {
+                b1000.putLong((1L << 32) | (20_000L + i));
+            }
+            checkEq(1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, b1000.array(), b1000.capacity(), r, 1), "i1730: hide 1000");
+            checkEq(1, r[0], "i1730: hide 1000 ok");
+            checkEq(1000, Mc264EntityGlow.activeHiddenUnionSize(), "i1730: 1000 active");
+            check(Mc264EntityGlow.shouldHideId(20_000) && Mc264EntityGlow.shouldHideId(20_999) && !Mc264EntityGlow.shouldHideId(21_000), "i1730: 1000 bounds");
+            int[] snap1000 = Mc264EntityGlow.hiddenSnapshotForTest();
+            checkEq(1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, b1000.array(), b1000.capacity(), r, 1), "i1730: hide 1000 repeat");
+            check(Mc264EntityGlow.hiddenSnapshotForTest() == snap1000, "i1730: identical list skips snapshot rebuild");
+            ByteBuffer b1000Rev = ByteBuffer.allocate(8 + 1000 * 8).order(ByteOrder.LITTLE_ENDIAN);
+            b1000Rev.putInt(3).putInt(1000);
+            for (int i = 999; i >= 0; i--) {
+                b1000Rev.putLong((1L << 32) | (20_000L + i));
+            }
+            checkEq(1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, b1000Rev.array(), b1000Rev.capacity(), r, 1), "i1730: hide 1000 reversed");
+            check(Mc264EntityGlow.hiddenSnapshotForTest() == snap1000, "i1730: identical sorted set skips snapshot rebuild");
+            ByteBuffer b4096 = ByteBuffer.allocate(8 + 4096 * 8).order(ByteOrder.LITTLE_ENDIAN);
+            b4096.putInt(3).putInt(4096);
+            for (int i = 0; i < 4096; i++) {
+                b4096.putLong((1L << 32) | (30_000L + i));
+            }
+            checkEq(1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, b4096.array(), b4096.capacity(), r, 1), "i1730: hide 4096");
+            checkEq(1, r[0], "i1730: hide 4096 ok");
+            checkEq(4096, Mc264EntityGlow.activeHiddenUnionSize(), "i1730: 4096 active");
+            check(Mc264EntityGlow.hiddenSnapshotForTest() != snap1000, "i1730: changed list rebuilds snapshot");
+            check(Mc264EntityGlow.shouldHideId(30_000) && Mc264EntityGlow.shouldHideId(34_095) && !Mc264EntityGlow.shouldHideId(20_000), "i1730: 4096 bounds");
+            // 4097 rejected without clearing active 4096.
+            checkEq(-1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, bOver4097.array(), bOver4097.capacity(), r, 1), "i1730: 4097 still rejected");
+            checkEq(4096, Mc264EntityGlow.activeHiddenUnionSize(), "i1730: 4096 preserved after 4097 reject");
+            Mc264EntityGlow.clearSlot(3);
+            checkEq(0, Mc264EntityGlow.activeHiddenUnionSize(), "i1730: clearSlot after 4096");
             checkEq(-1, Mc264EntityGlow.syncSetEntityHiddenOverridesUnchecked(null, b1.array(), 16, r, 1), "hide bad len");
             checkEq(1, Mc264EntityGlow.syncSetEntityHiddenOverrides(null, null, b1.array(), b1.capacity(), r, 1), "hide null mc");
             checkEq(0, r[0], "hide null mc returns false");

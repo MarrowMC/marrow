@@ -86,6 +86,11 @@ public final class Mc264EntityGlow {
         return HIDDEN.containsId(mcEntityId);
     }
 
+    /** Returns the current immutable sorted hidden-entity union snapshot for unit-test identity checks. */
+    static int[] hiddenSnapshotForTest() {
+        return HIDDEN.unionSorted;
+    }
+
     /**
      * Lock-free, zero-allocation redirect target for {@code Entity.isInvisible()} in
      * {@code EntityRenderer.extractRenderState}. Does not mutate {@code entity}.
@@ -838,7 +843,11 @@ public final class Mc264EntityGlow {
                 clearSlotLocked(slot);
                 return;
             }
-            bySlot.put(Integer.valueOf(slot), sorted);
+            Integer key = Integer.valueOf(slot);
+            if (Arrays.equals(bySlot.get(key), sorted)) {
+                return;
+            }
+            bySlot.put(key, sorted);
             rebuildLocked();
         }
 

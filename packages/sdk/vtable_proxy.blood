@@ -5224,13 +5224,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
-            let resolved: [ai.EntityId; 256] = [ai.ENTITY_NULL; 256]
+            let resolved: Vec<ai.EntityId> = Vec.with_capacity<ai.EntityId>(entities.len())
             let i: u64 = 0u64
             while i < entities.len() {
-                resolved[i] = sim_resolve_entity_locked(st, entities[i])
+                resolved.push(sim_resolve_entity_locked(st, entities[i]))
                 i += 1u64
             }
-            sim_set_entity_hidden_locked(mut st.expl_animal, slot, resolved[0u64..entities.len()])
+            sim_set_entity_hidden_locked(mut st.expl_animal, slot, resolved.view_of())
         })
     }
     fn set_blocks_hidden(dim: i32, coords: [i32], hidden: bool) -> u32 {

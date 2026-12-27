@@ -4446,8 +4446,9 @@ pub shareable service Gpu {
     /// shutdown. Client-only.
     fn set_entity_glow_overrides(entities: [ai.EntityId]) -> bool
     /// Replaces the calling mod slot's client-side hidden entity override set (max
-    /// `ENTITY_HIDDEN_MAX_PER_SLOT = 256` IDs; empty slice clears; null IDs are ignored). Unioned
-    /// across active mod slots.
+    /// `ENTITY_HIDDEN_MAX_PER_SLOT = 4096` IDs; empty slice clears; null IDs are ignored). Unioned
+    /// across active mod slots. Submitting the same sorted ID set as the slot's current entry is a
+    /// no-op on the host and skips rebuilding the merged snapshot.
     ///
     /// Matching entities are skipped during `GameRenderer.extract` via
     /// `EntityRenderDispatcher.shouldRender` (skipping the entity, its shadow, and its name tag;

@@ -325,7 +325,7 @@ public final class ClientVfxCodec {
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_GLOW_OVERRIDES}. */
     public static final int ENTITY_GLOW_MAX_PER_SLOT = 256;
     /** Maximum entity IDs per mod slot in {@link #SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES}. */
-    public static final int ENTITY_HIDDEN_MAX_PER_SLOT = 256;
+    public static final int ENTITY_HIDDEN_MAX_PER_SLOT = 4096;
     /** Maximum entity IDs per mod slot per {@code invisible} set in {@link #SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES}. */
     public static final int ENTITY_INVISIBLE_MAX_PER_SLOT = 256;
     /** Fixed header byte size of a {@link #SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES} request ({@code slot: u32, count: u32, invisible: u8, reserved: u8[7]}). */

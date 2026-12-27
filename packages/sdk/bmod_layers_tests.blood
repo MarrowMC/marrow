@@ -8810,7 +8810,9 @@ test "issue_1070_bmod_entity_age_ticks_and_hidden_overrides_wire_and_gates" {
     let e_pos: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 43u64 }
     let e_miss: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 99u64 }
     let empty: [ai.EntityId; 0] = []
-    let over: [ai.EntityId; 257] = [e_pos; 257]
+    let v1000: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(1000u64, e_pos)
+    let v4096: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(4096u64, e_pos)
+    let over: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(4097u64, e_pos)
 
     provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
@@ -8832,8 +8834,12 @@ test "issue_1070_bmod_entity_age_ticks_and_hidden_overrides_wire_and_gates" {
             assert wire.get_u64_le(rh.view_of(), 8u64) == e_neg1.bits
             assert Gpu.set_entity_hidden_overrides(empty)
             assert mock_last_req(s).len() == 0u64
+            assert Gpu.set_entity_hidden_overrides(v1000.view_of())
+            assert mock_last_req(s).len() == 8000u64
+            assert Gpu.set_entity_hidden_overrides(v4096.view_of())
+            assert mock_last_req(s).len() == 32768u64
             let before_over: u64 = mock_call_count(s)
-            assert !Gpu.set_entity_hidden_overrides(over)
+            assert !Gpu.set_entity_hidden_overrides(over.view_of())
             assert mock_call_count(s) == before_over
         }
         let before_no: u64 = mock_call_count(s)

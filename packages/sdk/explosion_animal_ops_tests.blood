@@ -509,7 +509,8 @@ test "issue_1062_entity_panic_sim_host_parity" {
 }
 
 test "issue_1070_entity_hidden_overrides_sim_host_parity" {
-    assert ENTITY_HIDDEN_MAX_PER_SLOT == 256u64
+    assert ENTITY_HIDDEN_MAX_PER_SLOT == 4096u64
+    assert ENTITY_GLOW_MAX_PER_SLOT == 256u64
     assert OP_GPU_SET_ENTITY_HIDDEN_OVERRIDES == 0x065Bu32
 
     let sim = sim_new()
@@ -548,13 +549,19 @@ test "issue_1070_entity_hidden_overrides_sim_host_parity" {
     }
     assert sim_entity_is_hidden(sim, a) && !sim_entity_is_hidden(sim, b) && sim_entity_is_hidden(sim, c)
 
-    // Over-cap (257) is rejected without clearing slot 3; missing .Render cap is rejected.
-    let over: [ai.EntityId; 257] = [a; 257]
+    // Over-cap (4097) is rejected without clearing slot 3; 1000 and 4096 are accepted (#1730).
+    let over: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(4097u64, a)
+    let v1000: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(1000u64, a)
+    let v4096: Vec<ai.EntityId> = Vec.filled<ai.EntityId>(4096u64, a)
     std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
         st.active_mod_slot = 3u16
     })
     provide { SimHost(sim) } {
-        assert !Gpu.set_entity_hidden_overrides(over)
+        assert !Gpu.set_entity_hidden_overrides(over.view_of())
+        assert sim_entity_is_hidden(sim, a) && sim_entity_is_hidden(sim, c)
+        assert Gpu.set_entity_hidden_overrides(v1000.view_of())
+        assert Gpu.set_entity_hidden_overrides(v4096.view_of())
+        assert Gpu.set_entity_hidden_overrides([a, c])
     }
     assert sim_entity_is_hidden(sim, a) && sim_entity_is_hidden(sim, c)
 

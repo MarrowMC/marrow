@@ -6024,13 +6024,18 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
     }
     fn set_entity_hidden_overrides(entities: [ai.EntityId]) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || entities.len() > ENTITY_HIDDEN_MAX_PER_SLOT { return false }
-        let req: [u8; 2048] = [0u8; 2048]
+        if entities.is_empty() {
+            let empty: [u8; 0] = []
+            return bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_ENTITY_HIDDEN_OVERRIDES, empty)
+        }
+        let buf: Vec<u8> = Vec.filled<u8>(entities.len() * 8u64, 0u8)
+        let req: [u8] = buf.view_of_mut()
         let i: u64 = 0u64
         while i < entities.len() {
             wire.put_u64_le(mut req, i * 8u64, entities[i].bits)
             i += 1u64
         }
-        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_ENTITY_HIDDEN_OVERRIDES, req[0u64..(entities.len() * 8u64)])
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_ENTITY_HIDDEN_OVERRIDES, req)
     }
     fn set_blocks_hidden(dim: i32, coords: [i32], hidden: bool) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || (coords.len() % 3u64) != 0u64 { return 0u32 }
