@@ -278,6 +278,8 @@ pub fn rtw_projectile_watch(mut b: HostBridge, slot: u32, types: [u64]) -> bool 
 pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
 /// Synchronous host upcall opcode: query `Entity.isAlliedTo(Entity)` (read-only, server-only).
 pub const SYNC_OP_ENTITY_ALLIED: u32 = 549u32
+/// Host sync opcode: server-only, read-only `WorldRead.entity_can_take_effect`.
+pub const SYNC_OP_ENTITY_CAN_TAKE_EFFECT: u32 = 559u32
 /// Host sync opcode: read a client-tracked `Arrow`'s synced potion color (client-only, read-only).
 pub const SYNC_OP_ARROW_COLOR: u32 = 542u32
 /// Host sync opcode: read a loaded `LivingEntity`'s `getMaxHealth()` on the calling side (read-only).
@@ -1232,6 +1234,24 @@ pub fn rtw_player_use_state(b: HostBridge, player_id: u32) -> marrow.PlayerUseSt
     marrow.sim_player_use_state_locked(b.sim, player_id)
 }
 
+/// Runtime implementation of server-only, read-only `WorldRead.entity_can_take_effect` (`SYNC_OP_ENTITY_CAN_TAKE_EFFECT = 559`).
+pub fn rtw_entity_can_take_effect(b: HostBridge, entity: ai.EntityId, effect_hash: u64, amplifier: u8) -> bool needs { sys.SysC } {
+    if entity.bits == 0u64 || effect_hash == 0u64 || b.mod_cfg.remote_session {
+        return false
+    }
+    if rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64 {
+        if !b.is_server_hook || b.host_sync_call_fn == 0u64 {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !marrow.encode_entity_can_take_effect_req(mut req, entity, effect_hash, amplifier) { return false }
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_CAN_TAKE_EFFECT, req, mut resp)
+        return rc == 1i32 && resp[0u64] == 1u8
+    }
+    marrow.sim_entity_can_take_effect_locked(b.sim, entity, effect_hash, amplifier)
+}
+
 /// Runtime implementation of server-only, read-only `WorldRead.entity_allied` (`SYNC_OP_ENTITY_ALLIED = 549`).
 pub fn rtw_entity_allied(b: HostBridge, a: ai.EntityId, other: ai.EntityId) -> bool needs { sys.SysC } {
     if a.bits == 0u64 || other.bits == 0u64 || b.mod_cfg.remote_session {
@@ -1468,6 +1488,7 @@ priv fn rt_is_wr_entity_combat_op(op: u32) -> bool {
         || op == marrow.OP_WR_ENTITY_NAVIGATION
         || op == marrow.OP_WR_PLAYER_USE_STATE
         || op == marrow.OP_WR_ENTITY_ALLIED
+        || op == marrow.OP_WR_ENTITY_CAN_TAKE_EFFECT
         || op == marrow.OP_WR_TRADE_PRICE_OFFERS
         || op == marrow.OP_WR_PLAYER_SCORE
         || op == marrow.OP_WR_CHAT_MESSAGE_TEXT
@@ -1539,6 +1560,29 @@ priv fn rt_dispatch_wr_entity_combat(
         let buf: [u8; 4] = [0u8; 4]
         wire.put_u32_le(mut buf, 0u64, v.to_bits())
         return svc_reply_bytes(out_ptr, out_cap, buf)
+    }
+    if op == marrow.OP_WR_ENTITY_CAN_TAKE_EFFECT {
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64)
+                && !b_sl[0u64].is_server_hook)
+        {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let .Some((entity, effect_hash, amp)) = marrow.decode_entity_can_take_effect_req(in_bytes) else {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ok: bool = rtw_entity_can_take_effect(b_sl[0u64], entity, effect_hash, amp)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_u8(out_ptr, out_cap, if ok { 1u8 } else { 0u8 })
     }
     if op == marrow.OP_WR_ENTITY_ALLIED {
         if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }

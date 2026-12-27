@@ -5720,6 +5720,13 @@ pub shareable service WorldRead {
     /// chunk, or on an off-thread/stopping server. Server-only, read-only (`SVC_ERR_DENIED` on
     /// client hooks and `remote_session`).
     fn entity_allied(a: ai.EntityId, b: ai.EntityId) -> bool
+    /// Returns `true` when loaded `entity` is a live `LivingEntity` that would accept status effect
+    /// `effect_hash` (`xxh64("ns:path", 0)`) at `amplifier` right now, with no side effects. Checks
+    /// `LivingEntity.canBeAffected` (including `EntityTypeTags.IMMUNE_TO_*`) and also returns `false`
+    /// for `WitherBoss` and `EnderDragon` (which override `addEffect` to return `false` in `26.4.1`),
+    /// dead/dying/removed/unloaded/non-living entities, `ENTITY_NULL`, `effect_hash == 0`, and unknown
+    /// effects. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn entity_can_take_effect(entity: ai.EntityId, effect_hash: u64, amplifier: u8) -> bool
     /// Returns where `entity` is on the calling side, interpolated at `partial_tick`, or `.None`
     /// when that side does not have it. Server hooks read the server entity on the server thread;
     /// client hooks read `Minecraft.getInstance().level`'s client copy on the client thread, even
@@ -8481,6 +8488,8 @@ pub shareable service WorldWrite {
     /// Applies (`duration_ticks > 0`) or removes (`duration_ticks <= 0`) status effect `effect_hash` on
     /// `entity_id` with explicit `EFFECT_APPLY_*` flags (independent `showIcon`, `REPLACE_SHORTER`, and
     /// `BYPASS_HURT_TIME` for instantaneous effects). Removes vanilla-applied effects in live mode.
+    /// Returning `true` means the effect command was queued, not that the entity accepted the effect
+    /// (call `WorldRead.entity_can_take_effect` first to check immunity).
     fn entity_effect_ex(entity_id: u64, effect_hash: u64, duration_ticks: i32, amplifier: u8, flags: u8) -> bool
     /// Assigns (`table_id` non-empty `"ns:path"`, `<= 256` B) or clears (`""`) the `LootTable` and `seed`
     /// (`0` picks a random seed) on a `RandomizableContainer` block entity at `(dim, x, y, z)`. Queued after

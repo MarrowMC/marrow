@@ -7000,6 +7000,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         n.to_u32()
     }
+    fn entity_can_take_effect(entity: ai.EntityId, effect_hash: u64, amplifier: u8) -> bool {
+        if entity.bits == 0u64 || effect_hash == 0u64 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return false }
+            sim_entity_can_take_effect_locked(st, entity, effect_hash, amplifier)
+        })
+    }
     fn entity_allied(a: ai.EntityId, b: ai.EntityId) -> bool {
         if a.bits == 0u64 || b.bits == 0u64 { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

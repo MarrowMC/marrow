@@ -608,6 +608,22 @@ public final class Mc264PillarPPr3Test {
             Mc264EntityInspect.syncEntityAllied(null, null, eaReq, 16, out, 0), "entity_allied outCap 0");
         checkEq(1, Mc264EntityInspect.syncEntityAllied(null, null, eaReq, 16, out, 1), "entity_allied null srv 1B");
         checkEq(0, out[0], "entity_allied null srv -> false");
+        // --- #1843: WorldRead.entity_can_take_effect framing & null-server guards ---
+        checkEq(559, CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT, "i1843: op id");
+        checkEq(20, CombatEntityCodec.ENTITY_CAN_TAKE_EFFECT_REQ_BYTES, "i1843: req bytes");
+        byte[] ectReq = new byte[20];
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT, ectReq, 19, out, 1), "i1843: short in");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT, ectReq, 20, out, 0), "i1843: outCap 0");
+        ectReq[17] = 1;
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT, ectReq, 20, out, 1), "i1843: nonzero pad");
+        ectReq[17] = 0;
+        out[0] = 9;
+        checkEq(1,
+            Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT, ectReq, 20, out, 1), "i1843: null srv 1B");
+        checkEq(0, out[0], "i1843: null srv -> false");
         out[0] = 1;
         checkEq(1, Mc264EntityCombat.handleSyncCall(
             null, null, CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME, cnClear, 16, out, 1),
@@ -804,6 +820,38 @@ public final class Mc264PillarPPr3Test {
                 setField(mobLvl, Level.class, "random", RandomSource.create(2L));
                 setField(mobLvl, Level.class, "dimension", Level.OVERWORLD);
                 Zombie zombie = new Zombie(EntityTypes.ZOMBIE, mobLvl);
+                // #1843: real 26.4.1 entity_can_take_effect checks (Zombie, Spider, WitherBoss, EnderDragon, ItemFrame, dead).
+                long speedH = com.marrow.hostcore.Xxh64.hash("minecraft:speed");
+                long poisonH = com.marrow.hostcore.Xxh64.hash("minecraft:poison");
+                long unknownEffH = com.marrow.hostcore.Xxh64.hash("marrow_test:no_such_effect");
+                check(!Mc264EntityInspect.canEntityTakeEffect(null, speedH, 0), "i1843: null entity");
+                check(!Mc264EntityInspect.canEntityTakeEffect(frame, speedH, 0), "i1843: non-living ItemFrame");
+                check(!Mc264EntityInspect.canEntityTakeEffect(zombie, 0L, 0), "i1843: zero effect_hash");
+                check(!Mc264EntityInspect.canEntityTakeEffect(zombie, unknownEffH, 0), "i1843: unknown effect");
+                check(Mc264EntityInspect.canEntityTakeEffect(zombie, speedH, 1), "i1843: zombie takes speed");
+                var spider = new net.minecraft.world.entity.monster.spider.Spider(EntityTypes.SPIDER, mobLvl);
+                check(Mc264EntityInspect.canEntityTakeEffect(spider, speedH, 0), "i1843: spider takes speed");
+                var wither = alloc(net.minecraft.world.entity.boss.wither.WitherBoss.class);
+                check(!Mc264EntityInspect.canEntityTakeEffect(wither, speedH, 0), "i1843: wither refuses speed");
+                var dragon = alloc(net.minecraft.world.entity.boss.enderdragon.EnderDragon.class);
+                check(!Mc264EntityInspect.canEntityTakeEffect(dragon, speedH, 0), "i1843: dragon refuses speed");
+                Zombie deadZ = new Zombie(EntityTypes.ZOMBIE, mobLvl);
+                deadZ.setHealth(0.0f);
+                check(!Mc264EntityInspect.canEntityTakeEffect(deadZ, speedH, 0), "i1843: dead zombie refuses speed");
+                var etReg = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE;
+                etReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                    net.minecraft.core.registries.Registries.ENTITY_TYPE,
+                    java.util.Map.of(
+                        net.minecraft.tags.EntityTypeTags.IMMUNE_TO_POISON,
+                        java.util.List.of(etReg.wrapAsHolder(EntityTypes.ZOMBIE), etReg.wrapAsHolder(EntityTypes.SPIDER))))).apply();
+                try {
+                    check(!Mc264EntityInspect.canEntityTakeEffect(zombie, poisonH, 0), "i1843: zombie refuses poison");
+                    check(!Mc264EntityInspect.canEntityTakeEffect(spider, poisonH, 0), "i1843: spider refuses poison");
+                    check(Mc264EntityInspect.canEntityTakeEffect(zombie, speedH, 0), "i1843: zombie still takes speed");
+                } finally {
+                    etReg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(
+                        net.minecraft.core.registries.Registries.ENTITY_TYPE, java.util.Map.of())).apply();
+                }
                 zombie.setId(507);
                 check(Mc264EntityControl.applyEntityFlags(1, zombie, inv, 0), "Zombie set INVISIBLE");
                 check(zombie.isInvisible(), "Zombie isInvisible after set");

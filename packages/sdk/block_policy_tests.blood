@@ -1655,3 +1655,40 @@ test "issue_1789_set_minecart_max_speed_codec_and_simhost" {
     provide { SimHost(s) } { assert WorldWrite.entity_despawn(cart) }
     assert sim_minecart_max_speed(s, cart).is_none()
 }
+
+test "issue_1843_entity_can_take_effect_codec_and_simhost" {
+    let poison: u64 = std.hash.xxh64("minecraft:poison", 0u64)
+    let speed: u64 = std.hash.xxh64("minecraft:speed", 0u64)
+    let eid0: ai.EntityId = ai.EntityId { bits: 55u64 }
+    let buf: [u8; 20] = [0u8; 20]
+    assert !encode_entity_can_take_effect_req(mut buf, ai.ENTITY_NULL, poison, 0u8)
+    assert !encode_entity_can_take_effect_req(mut buf, eid0, 0u64, 0u8)
+    assert encode_entity_can_take_effect_req(mut buf, eid0, poison, 2u8)
+    assert decode_entity_can_take_effect_req(buf) == .Some((eid0, poison, 2u8))
+    buf[18u64] = 1u8
+    assert decode_entity_can_take_effect_req(buf).is_none()
+    assert decode_entity_can_take_effect_req(buf[0u64..19u64]).is_none()
+
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let mob: ai.EntityId = std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
+        ai.EntityWorld.spawn(mut st.entities, 1u32, 0i32, 0.0f64, 64.0f64, 0.0f64, 0.6f32, 1.95f32, 20.0f32)
+    })
+    provide { SimHost(s) } {
+        assert !WorldRead.entity_can_take_effect(ai.ENTITY_NULL, poison, 0u8)
+        assert !WorldRead.entity_can_take_effect(mob, 0u64, 0u8)
+        assert !WorldRead.entity_can_take_effect(ai.EntityId { bits: 0xDEADu64 }, poison, 0u8)
+        assert WorldRead.entity_can_take_effect(mob, poison, 0u8)
+        assert WorldRead.entity_can_take_effect(mob, speed, 1u8)
+    }
+    sim_set_entity_can_take_effect(s, mob, poison, false)
+    provide { SimHost(s) } {
+        assert !WorldRead.entity_can_take_effect(mob, poison, 0u8)
+        assert WorldRead.entity_can_take_effect(mob, speed, 1u8)
+        assert WorldWrite.entity_despawn(mob)
+        assert !WorldRead.entity_can_take_effect(mob, speed, 0u8)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.block_policy.entity_effect_immunities.is_empty()
+    })
+}

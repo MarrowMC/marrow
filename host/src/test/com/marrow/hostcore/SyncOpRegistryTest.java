@@ -394,6 +394,7 @@ public final class SyncOpRegistryTest {
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MERGE_NBT), "entity_merge_nbt routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "entity_owner routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_ALLIED), "entity_allied routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT), "entity_can_take_effect routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT), "entity_placement routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ARROW_COLOR), "arrow_color routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_MAX_HEALTH), "entity_max_health routed to combatEntity");
@@ -755,6 +756,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_ENTITY_EYE_HEIGHT"), "entity_eye_height must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_OWNER"), "entity_owner must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_ALLIED"), "entity_allied must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_ENTITY_CAN_TAKE_EFFECT"), "entity_can_take_effect must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_PLACEMENT"), "entity_placement must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ARROW_COLOR"), "arrow_color must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_MAX_HEALTH"), "entity_max_health must stay read-only");

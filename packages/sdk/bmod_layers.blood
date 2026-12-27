@@ -9681,6 +9681,14 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_PARTS_HDR_WIRE_BYTES || n > rcap { return 0u32 }
         decode_entity_parts(resp[0u64..n], mut out)
     }
+    fn entity_can_take_effect(entity: ai.EntityId, effect_hash: u64, amplifier: u8) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || entity.bits == 0u64 || effect_hash == 0u64 {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_entity_can_take_effect_req(mut req, entity, effect_hash, amplifier) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_CAN_TAKE_EFFECT, req)
+    }
     fn entity_allied(a: ai.EntityId, b: ai.EntityId) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || a.bits == 0u64 || b.bits == 0u64 {
             return false

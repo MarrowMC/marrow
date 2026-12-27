@@ -89,6 +89,10 @@ public final class CombatEntityCodec {
         PROJECTILE_WATCH_HDR_BYTES + PROJECTILE_WATCH_MAX_PER_SLOT * 8;
     /** Request byte size for {@link #SYNC_OP_ENTITY_ALLIED} ({@code a:u64, b:u64}). */
     public static final int ENTITY_ALLIED_REQ_BYTES = 16;
+    /** Server-only, read-only {@code WorldRead.entity_can_take_effect}: {@code entity:u64@0, effect_hash:u64@8, amplifier:u8@16, pad[3]=0@17 -> ok:u8}. */
+    public static final int SYNC_OP_ENTITY_CAN_TAKE_EFFECT = 559;
+    /** Exact request byte size for {@link #SYNC_OP_ENTITY_CAN_TAKE_EFFECT}. */
+    public static final int ENTITY_CAN_TAKE_EFFECT_REQ_BYTES = 20;
     /** Read a client-tracked {@code Arrow}'s synced potion color ({@code WorldRead.arrow_color}, client-only, read-only). */
     public static final int SYNC_OP_ARROW_COLOR = 542;
     /** Exact request byte length for {@link #SYNC_OP_ARROW_COLOR} ({@code entity: u64} LE). */

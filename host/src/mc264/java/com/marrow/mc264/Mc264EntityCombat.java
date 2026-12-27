@@ -191,6 +191,9 @@ final class Mc264EntityCombat {
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_ALLIED) {
             return Mc264EntityInspect.syncEntityAllied(srv, adapter, in, inLen, out, outCap);
         }
+        if (op == CombatEntityCodec.SYNC_OP_ENTITY_CAN_TAKE_EFFECT) {
+            return Mc264EntityInspect.syncEntityCanTakeEffect(srv, adapter, in, inLen, out, outCap);
+        }
         if (op == CombatEntityCodec.SYNC_OP_ENTITY_PLACEMENT) {
             return Mc264EntityInspect.syncEntityPlacement(srv, adapter, in, inLen, out, outCap);
         }

@@ -1598,7 +1598,82 @@ public final class Mc264EntityInspect {
         return true;
     }
 
-        /**
+    /**
+     * Server-only, read-only handler for {@link CombatEntityCodec#SYNC_OP_ENTITY_CAN_TAKE_EFFECT}
+     * ({@code WorldRead.entity_can_take_effect}, 20 B -> 1 B bool). Zero side effects.
+     */
+    static int syncEntityCanTakeEffect(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_CAN_TAKE_EFFECT_REQ_BYTES || in.length < inLen) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (in[17] != 0 || in[18] != 0 || in[19] != 0) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (srv == null || adapter == null || adapter.isServerStoppingOrStopped()
+            || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        long entityBits = PlayerOpsCodec.le64(in, 0);
+        long effectHash = PlayerOpsCodec.le64(in, 8);
+        int amplifier = in[16] & 0xFF;
+        if (entityBits == 0L || effectHash == 0L) {
+            return 1;
+        }
+        Entity e = adapter.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (e == null || e.isRemoved() || !(e.level() instanceof ServerLevel sl)
+            || !sl.hasChunk(e.getBlockX() >> 4, e.getBlockZ() >> 4)) {
+            return 1;
+        }
+        out[0] = canEntityTakeEffect(e, effectHash, amplifier) ? (byte) 1 : (byte) 0;
+        return 1;
+    }
+
+    /**
+     * Returns {@code true} when {@code e} is a live {@link LivingEntity} that accepts
+     * {@code effectHash} at {@code amplifier} ({@code 0..255}) without side effects. In
+     * Minecraft {@code 26.4.1}, {@code LivingEntity.canBeAffected} is {@code final} (checking
+     * {@code EntityTypeTags.IMMUNE_TO_*}), while {@code WitherBoss} and {@code EnderDragon} are
+     * the only subclasses overriding {@code addEffect(MobEffectInstance, Entity)} to return
+     * {@code false}.
+     */
+    static boolean canEntityTakeEffect(Entity e, long effectHash, int amplifier) {
+        if (effectHash == 0L || !(e instanceof LivingEntity living) || living.isRemoved()) {
+            return false;
+        }
+        if (living instanceof net.minecraft.world.entity.boss.wither.WitherBoss
+            || living instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon) {
+            return false;
+        }
+        if (living.isDeadOrDying()) {
+            return false;
+        }
+        MobEffect eff = Mc264SpawnHooks.resolveMobEffectByHash(effectHash);
+        if (eff == null) {
+            return false;
+        }
+        Holder<MobEffect> holder = BuiltInRegistries.MOB_EFFECT.wrapAsHolder(eff);
+        if (holder == null) {
+            return false;
+        }
+        try {
+            return living.canBeAffected(new MobEffectInstance(holder, 1, amplifier & 0xFF));
+        } catch (IllegalStateException unboundTags) {
+            return false;
+        }
+    }
+
+    /**
      * Server-only, read-only handler for {@link CombatEntityCodec#SYNC_OP_ENTITY_ALLIED}
      * ({@code WorldRead.entity_allied}, 16 B -> 1 B bool).
      */

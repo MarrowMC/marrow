@@ -7197,6 +7197,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         rtw_entity_parts(std.Box.view_of_mut<HostBridge>(mut b_bx)[0u64], entity, mut out)
     }
+    fn entity_can_take_effect(entity: ai.EntityId, effect_hash: u64, amplifier: u8) -> bool {
+        if h == 0u64 || entity.bits == 0u64 || effect_hash == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_can_take_effect(b_sl[0u64], entity, effect_hash, amplifier)
+    }
     fn entity_allied(a: ai.EntityId, b: ai.EntityId) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

@@ -318,6 +318,8 @@ pub struct SimBlockPolicyState {
     pub boat_frictions: Vec<SimBoatFriction>
     /// Active per-slot `WorldWrite.set_minecart_max_speed` overrides.
     pub minecart_max_speeds: Vec<SimMinecartMaxSpeed>
+    /// Simulated per-entity status-effect immunities for `WorldRead.entity_can_take_effect`.
+    pub entity_effect_immunities: Vec<SimEntityEffectImmunity>
     /// Active per-slot `WorldWrite.set_map_scan` overrides.
     pub map_scans: Vec<SimMapScan>
     /// Monotonic write counter for last-writer-wins `WorldWrite.set_map_scan` resolution.
@@ -666,6 +668,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         wear_scales: Vec.new<SimPlayerWearScale>(),
         boat_frictions: Vec.new<SimBoatFriction>(),
         minecart_max_speeds: Vec.new<SimMinecartMaxSpeed>(),
+        entity_effect_immunities: Vec.new<SimEntityEffectImmunity>(),
         map_scans: Vec.new<SimMapScan>(),
         map_scan_seq: 0u64,
         map_scans_for: Vec.new<SimMapScanFor>(),
@@ -5940,4 +5943,111 @@ pub fn sim_minecart_max_speed(s: std.sync.Shared<std.sync.Mutex<SimState>>, enti
         let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
         sim_minecart_max_speed_locked(st.block_policy, resolved.bits)
     })
+}
+
+/// Fixed little-endian request size for `WorldRead.entity_can_take_effect` (`20` bytes: `entity:u64, effect_hash:u64, amplifier:u8, pad[3]=0`).
+pub const ENTITY_CAN_TAKE_EFFECT_REQ_BYTES: u64 = 20u64
+
+/// Simulated per-entity status-effect immunity entry for `WorldRead.entity_can_take_effect` in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimEntityEffectImmunity {
+    /// Resolved entity handle bits.
+    pub entity_bits: u64
+    /// Refused status effect ID hash (`xxh64("ns:path", 0)`), non-zero.
+    pub effect_hash: u64
+}
+
+/// Encodes a 20-byte little-endian `WorldRead.entity_can_take_effect` request into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_entity_can_take_effect_req(mut out: [u8], entity: ai.EntityId, effect_hash: u64, amplifier: u8) -> bool {
+    if out.len() < ENTITY_CAN_TAKE_EFFECT_REQ_BYTES || entity.bits == 0u64 || effect_hash == 0u64 {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, entity.bits)
+    wire.put_u64_le(mut out, 8u64, effect_hash)
+    out[16u64] = amplifier
+    out[17u64] = 0u8
+    out[18u64] = 0u8
+    out[19u64] = 0u8
+    true
+}
+
+/// Decodes and validates an exact 20-byte `WorldRead.entity_can_take_effect` request.
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_can_take_effect_req(raw: [u8]) -> Option<(ai.EntityId, u64, u8)> {
+    if raw.len() != ENTITY_CAN_TAKE_EFFECT_REQ_BYTES { return .None }
+    if raw[17u64] != 0u8 || raw[18u64] != 0u8 || raw[19u64] != 0u8 { return .None }
+    let bits: u64 = wire.get_u64_le(raw, 0u64)
+    let effect_hash: u64 = wire.get_u64_le(raw, 8u64)
+    if bits == 0u64 || effect_hash == 0u64 { return .None }
+    .Some((ai.EntityId { bits }, effect_hash, raw[16u64]))
+}
+
+/// Removes all simulated effect immunities for `entity_bits` (called on `entity_despawn`).
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_effect_immunity_remove_entity_locked(mut st: SimBlockPolicyState, entity_bits: u64) {
+    let i: u64 = 0u64
+    while i < st.entity_effect_immunities.len() {
+        if st.entity_effect_immunities[i].entity_bits == entity_bits {
+            let cur: SimEntityEffectImmunity = st.entity_effect_immunities[i]
+            let _rm = st.entity_effect_immunities.swap_remove(i) ?? cur
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Sets whether `entity` accepts `effect_hash` in `SimHost` (`true` by default for alive entities).
+pub fn sim_set_entity_can_take_effect(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    effect_hash: u64,
+    can_take: bool,
+) {
+    if entity.bits == 0u64 || effect_hash == 0u64 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if resolved.bits == 0u64 { return }
+        let i: u64 = 0u64
+        while i < st.block_policy.entity_effect_immunities.len() {
+            let cur: SimEntityEffectImmunity = st.block_policy.entity_effect_immunities[i]
+            if cur.entity_bits == resolved.bits && cur.effect_hash == effect_hash {
+                if can_take {
+                    let _rm = st.block_policy.entity_effect_immunities.swap_remove(i) ?? cur
+                }
+                return
+            }
+            i += 1u64
+        }
+        if !can_take {
+            st.block_policy.entity_effect_immunities.push(SimEntityEffectImmunity {
+                entity_bits: resolved.bits,
+                effect_hash,
+            })
+        }
+    })
+}
+
+/// Locked `SimState` implementation of `WorldRead.entity_can_take_effect` (`true` by default for alive entities).
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_can_take_effect_locked(
+    st: SimState,
+    entity: ai.EntityId,
+    effect_hash: u64,
+    _amplifier: u8,
+) -> bool {
+    if entity.bits == 0u64 || effect_hash == 0u64 { return false }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if resolved.bits == 0u64 || !ai.EntityWorld.is_alive(st.entities, resolved) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < st.block_policy.entity_effect_immunities.len() {
+        let cur: SimEntityEffectImmunity = st.block_policy.entity_effect_immunities[i]
+        if cur.entity_bits == resolved.bits && cur.effect_hash == effect_hash {
+            return false
+        }
+        i += 1u64
+    }
+    true
 }

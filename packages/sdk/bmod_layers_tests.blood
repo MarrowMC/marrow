@@ -1964,6 +1964,11 @@ priv fn mock_dispatch(
             let _ = encode_u32_resp(mut out, fl)
             mock_finish(lm, 4u64)
         },
+        0x07E5u32 => {
+            if decode_entity_can_take_effect_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
+            let _ = encode_bool_resp(mut out, true)
+            mock_finish(lm, 1u64)
+        },
         0x07DDu32 => {
             if in_bytes.len() != 16u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -14059,5 +14064,29 @@ test "issue_1812_bmod_and_sim_ui_client_voice_state_and_pause" {
     provide { SimHost(sim) } {
         assert Ui.play_client_sound_voice(0u64, 9u64, SOUND_SOURCE_UI, 0.0f32, 1.0f32, SOUND_STOP, z)
         assert Ui.client_voice_state(9u64) == VOICE_NONE
+    }
+}
+
+test "issue_1843_bmod_entity_can_take_effect_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let mob: ai.EntityId = ai.EntityId { bits: 77u64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            assert WorldRead.entity_can_take_effect(mob, 0xCAFEu64, 3u8)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_CAN_TAKE_EFFECT)
+            assert decode_entity_can_take_effect_req(mock_last_req(s).view_of()) == .Some((mob, 0xCAFEu64, 3u8))
+            let before: u64 = mock_call_count(s)
+            assert !WorldRead.entity_can_take_effect(ai.ENTITY_NULL, 0xCAFEu64, 0u8)
+            assert !WorldRead.entity_can_take_effect(mob, 0u64, 0u8)
+            assert mock_call_count(s) == before
+        }
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert !WorldRead.entity_can_take_effect(mob, 0xCAFEu64, 0u8)
+        }
+        assert mock_call_count(s) == before_no
     }
 }
