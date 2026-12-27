@@ -364,6 +364,7 @@ public final class SyncOpRegistryTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_MENU_DATA), "player_menu_data routed to hostCall");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_NAVIGATION), "entity_navigation routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_SET_CUSTOM_NAME), "entity_set_custom_name routed to combatEntity");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "entity_owner routed to combatEntity");
         check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_FIREWORK_BURST), "firework_burst routed to combatEntity");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SET_MOVEMENT_CHECK),
             "player_set_movement_check routed to serverPolicy");
@@ -515,6 +516,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_CLIENT_SOUND_EVENTS"), "client_sound_events is a read-only ring read");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_OPEN_MENU"), "player_open_menu must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_EYE_HEIGHT"), "entity_eye_height must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_ENTITY_OWNER"), "entity_owner must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_STRUCTURES_AT"), "structures_at must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_WORLD_SPAWN"), "world_spawn must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_RESPAWN"), "player_respawn must stay read-only");

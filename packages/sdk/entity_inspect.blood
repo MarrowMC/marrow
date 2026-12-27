@@ -1272,6 +1272,8 @@ pub struct SimEntityInspectState {
     pub details: Map<u64, EntityDetails>
     /// Simulated `Entity.getEyeHeight()` overrides (in blocks) keyed by `EntityId.bits`.
     pub eye_heights: Map<u64, f32>
+    /// Simulated owning entity IDs (`WorldRead.entity_owner`) keyed by `EntityId.bits`.
+    pub owners: Map<u64, ai.EntityId>
     /// Simulated `Block.getId(BlockState)` values for `Display.BlockDisplay` and `FallingBlockEntity` keyed by `EntityId.bits`.
     pub block_states: Map<u64, u32>
     /// Simulated `VillagerInfo` snapshots keyed by `EntityId.bits`.
@@ -1343,6 +1345,7 @@ pub fn SimEntityInspectState.new() -> SimEntityInspectState {
         current_interact_event: .None,
         details: Map.new<u64, EntityDetails>(),
         eye_heights: Map.new<u64, f32>(),
+        owners: Map.new<u64, ai.EntityId>(),
         block_states: Map.new<u64, u32>(),
         villager_info: Map.new<u64, VillagerInfo>(),
         villager_restock: Map.new<u64, VillagerRestock>(),
@@ -1398,6 +1401,40 @@ pub const ENTITY_EYE_HEIGHT_REQ_WIRE_BYTES: u64 = 8u64
 
 /// Wire byte length of an `OP_WR_ENTITY_EYE_HEIGHT` response (`present: u8`, `eye_height: f32` LE).
 pub const ENTITY_EYE_HEIGHT_RESP_WIRE_BYTES: u64 = 5u64
+
+/// Wire byte length of an `OP_WR_ENTITY_OWNER` request (`entity: u64` LE).
+pub const ENTITY_OWNER_REQ_WIRE_BYTES: u64 = 8u64
+
+/// Wire byte length of a present `OP_WR_ENTITY_OWNER` response (`present: u8`, `owner: u64` LE).
+pub const ENTITY_OWNER_RESP_WIRE_BYTES: u64 = 9u64
+
+/// Decodes an `OP_WR_ENTITY_OWNER` response (`present: u8`, `owner: u64` LE).
+/// Returns `.None` when short, `present != 1`, or the decoded handle is null (`gen == 0`).
+@budget(max_heap_allocs: 0)
+pub fn decode_entity_owner(raw: [u8]) -> Option<ai.EntityId> {
+    if raw.len() < ENTITY_OWNER_RESP_WIRE_BYTES || raw[0u64] != 1u8 {
+        return .None
+    }
+    let id: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(raw, 1u64) }
+    if ai.EntityId.is_null(id) {
+        return .None
+    }
+    .Some(id)
+}
+
+/// Reads the simulated owner of `entity` (`WorldRead.entity_owner`) from a locked `SimState`.
+/// Returns `.None` for null, unknown, removed, or unowned entities.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_owner_locked(st: SimState, entity: ai.EntityId) -> Option<ai.EntityId> {
+    if ai.EntityId.is_null(entity) { return .None }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    if st.ei.owners.lookup(resolved.bits) is .Some(owner) {
+        if ai.EntityId.is_null(owner) { return .None }
+        return .Some(owner)
+    }
+    .None
+}
 
 /// Normalizes a candidate entity eye height in blocks, returning `.None` for non-finite or
 /// negative values and folding `-0.0` to `+0.0`.
@@ -1710,6 +1747,28 @@ pub fn sim_set_entity_eye_height(
         match clean {
             .Some(v) => { st.ei.eye_heights.insert(resolved.bits, v) },
             .None => { let _ = st.ei.eye_heights.remove(resolved.bits) },
+        }
+    })
+}
+
+/// Sets or clears the simulated owner returned by `WorldRead.entity_owner` for `entity` on `s`.
+/// Passing `.None` or a null (`gen == 0`) owner clears any existing entry.
+pub fn sim_set_entity_owner(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entity: ai.EntityId,
+    owner: Option<ai.EntityId>,
+) {
+    if ai.EntityId.is_null(entity) { return }
+    let clean: Option<ai.EntityId> = match owner {
+        .Some(o) => if ai.EntityId.is_null(o) { .None } else { .Some(o) },
+        .None => .None,
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        match clean {
+            .Some(o) => { st.ei.owners.insert(resolved.bits, o) },
+            .None => { let _ = st.ei.owners.remove(resolved.bits) },
         }
     })
 }

@@ -72,6 +72,13 @@ public final class CombatEntityCodec {
     public static final int SYNC_OP_ENTITY_SET_CUSTOM_NAME = 528;
     /** Server-only, read-only: read a {@code Mob}'s existing {@code PathNavigation} (12 B -> 1 B absent or 28 + 12*N B, N <= 128). */
     public static final int SYNC_OP_ENTITY_NAVIGATION = 529;
+    /** Common, read-only: resolve an entity's live owner ID (8 B -> 1 B absent or 9 B present + u64). */
+    public static final int SYNC_OP_ENTITY_OWNER = 531;
+
+    /** Exact request byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code entity: u64} LE). */
+    public static final int ENTITY_OWNER_REQ_BYTES = 8;
+    /** Exact present response byte length for {@link #SYNC_OP_ENTITY_OWNER} ({@code present: u8, owner: u64} LE). */
+    public static final int ENTITY_OWNER_RESP_BYTES = 9;
 
     // --- WorldRead.entity_navigation wire bounds & flags ---
     public static final int ENTITY_NAV_MAX_NODES = 128;

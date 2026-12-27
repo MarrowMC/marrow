@@ -2482,3 +2482,77 @@ test "issue_1376_entity_navigation_codec_and_sim_host_parity" {
         assert WorldRead.entity_navigation(zombie, mut e0) == .Some(entity_navigation_idle())
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn ei_owner_zero_alloc(st: SimState, e: ai.EntityId, raw: [u8]) -> (Option<ai.EntityId>, Option<ai.EntityId>) {
+    (sim_entity_owner_locked(st, e), decode_entity_owner(raw))
+}
+
+test "issue_1381_sim_entity_owner_and_codec" {
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let gen0: ai.EntityId = ai.EntityId { bits: 7u64 }
+    let bare_hook: ai.EntityId = ai.EntityId { bits: (2u64 << 32u64) | 41u64 }
+    let angler: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 9u64 }
+    let slot0: ai.EntityId = ai.EntityId { bits: 1u64 << 32u64 }
+    let hook: ai.EntityId = ai.ENTITY_NULL
+    provide { SimHost(s) } {
+        hook = WorldWrite.spawn_entity(1u32, 0i32, pos, 0.25f32, 0.25f32, 1.0f32)
+        assert !ai.EntityId.is_null(hook)
+        assert WorldRead.entity_owner(hook) is .None
+        assert WorldRead.entity_owner(bare_hook) is .None
+        assert WorldRead.entity_owner(ai.ENTITY_NULL) is .None
+        assert WorldRead.entity_owner(gen0) is .None
+    }
+
+    sim_set_entity_owner(s, ai.ENTITY_NULL, .Some(angler))
+    sim_set_entity_owner(s, gen0, .Some(angler))
+    sim_set_entity_owner(s, hook, .Some(angler))
+    sim_set_entity_owner(s, bare_hook, .Some(slot0))
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner(hook) == .Some(angler)
+        assert WorldRead.entity_owner(bare_hook) == .Some(slot0)
+        assert WorldRead.entity_owner(ai.ENTITY_NULL) is .None
+        assert WorldRead.entity_owner(gen0) is .None
+    }
+
+    // Null/gen-0 owner or .None clears the stored entry.
+    sim_set_entity_owner(s, bare_hook, .Some(gen0))
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner(bare_hook) is .None
+    }
+    sim_set_entity_owner(s, bare_hook, .Some(angler))
+    sim_set_entity_owner(s, bare_hook, .None)
+    provide { SimHost(s) } {
+        assert WorldRead.entity_owner(bare_hook) is .None
+    }
+
+    // Codec edge cases and zero-alloc check.
+    let buf: [u8; 9] = [0u8; 9]
+    buf[0u64] = 1u8
+    wire.put_u64_le(mut buf, 1u64, angler.bits)
+    assert decode_entity_owner(buf[0u64..8u64]) is .None
+    assert decode_entity_owner(buf) == .Some(angler)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert ei_owner_zero_alloc(st, hook, buf) == (.Some(angler), .Some(angler))
+        st.ei.owners.insert(bare_hook.bits, gen0)
+        assert sim_entity_owner_locked(st, bare_hook) is .None
+    })
+    buf[0u64] = 0u8
+    assert decode_entity_owner(buf) is .None
+    buf[0u64] = 2u8
+    assert decode_entity_owner(buf) is .None
+    buf[0u64] = 1u8
+    wire.put_u64_le(mut buf, 1u64, 9u64)
+    assert decode_entity_owner(buf) is .None
+
+    // Despawning clears the owner entry.
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_despawn(hook)
+        assert WorldRead.entity_owner(hook) is .None
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.ei.owners.lookup(hook.bits) is .None
+    })
+}

@@ -50,6 +50,8 @@ pub const SYNC_OP_ENTITY_SET_SIZE: u32 = 517u32
 pub const SYNC_OP_ENTITY_SET_CUSTOM_NAME: u32 = 528u32
 /// Host sync opcode: read a `Mob`'s existing `PathNavigation` (`WorldRead.entity_navigation`, read-only, server-only).
 pub const SYNC_OP_ENTITY_NAVIGATION: u32 = 529u32
+/// Synchronous host upcall opcode: read an entity's live owner ID (read-only, server and client).
+pub const SYNC_OP_ENTITY_OWNER: u32 = 531u32
 
 priv fn rt_entity_nav_denied(b: HostBridge) -> bool {
     b.mod_cfg.remote_session
@@ -83,6 +85,7 @@ pub fn rtw_entity_navigation(
     }
     marrow.decode_entity_navigation_resp(resp[0u64..rc.to_u64()], mut nodes)
 }
+
 
 /// Runtime implementation of `WorldRead.entity_save_nbt`.
 pub fn rtw_entity_save_nbt(b: HostBridge, entity: ai.EntityId, flags: u32, mut out: [u8]) -> i64 needs { sys.SysC } {
@@ -254,6 +257,10 @@ priv const RT_PLAYER_OP_RESET_ATTACK_STRENGTH: u16 = 29u16
 priv const MLM1_THIS_ENTITY_OFF: u64 = 12384u64
 /// Byte offset inside the 16 KiB `MLM1` mailbox for `LootActors.attacker_entity` (`u64`).
 priv const MLM1_ATTACKER_ENTITY_OFF: u64 = 12392u64
+/// Byte offset inside the 16 KiB `MLM1` mailbox for raw `LootEntities.attacker` (`u64`).
+priv const MLM1_RAW_ATTACKER_ENTITY_OFF: u64 = 12400u64
+/// Byte offset inside the 16 KiB `MLM1` mailbox for raw `LootEntities.last_damage_player` (`u64`).
+priv const MLM1_LAST_DAMAGE_PLAYER_OFF: u64 = 12408u64
 
 /// Runtime implementation of `WorldRead.match_cooking`.
 pub fn rtw_match_cooking(
@@ -346,6 +353,34 @@ pub fn rtw_loot_actors(b: HostBridge) -> Option<marrow.LootActors> needs { sys.S
     }
     if !rt_bridge_uses_live_world(b) {
         return b.sim.entity_combat.loot_actors
+    }
+    .None
+}
+
+/// Runtime implementation of `WorldWrite.loot_entities`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_loot_entities(b: HostBridge) -> Option<marrow.LootEntities> needs { sys.SysC } {
+    if rt_bridge_uses_live_world(b) && !b.is_server_hook {
+        return .None
+    }
+    if b.in_loot_modify && b.loot_mailbox_addr != 0u64 {
+        let hdr: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(b.loot_mailbox_addr, mut hdr)
+        if wire.get_u32_le(hdr, 0u64) != MLM1_MAGIC || wire.get_u32_le(hdr, 4u64) != MLM1_VERSION {
+            return .None
+        }
+        let raw: [u8; 32] = [0u8; 32]
+        sys.SysC.msys_mem_copy(b.loot_mailbox_addr + MLM1_THIS_ENTITY_OFF, mut raw)
+        let _ = MLM1_RAW_ATTACKER_ENTITY_OFF
+        let _ = MLM1_LAST_DAMAGE_PLAYER_OFF
+        return .Some(marrow.LootEntities {
+            this_entity: ai.EntityId { bits: wire.get_u64_le(raw, 0u64) }
+            attacker: ai.EntityId { bits: wire.get_u64_le(raw, 16u64) }
+            last_damage_player: ai.EntityId { bits: wire.get_u64_le(raw, 24u64) }
+        })
+    }
+    if !rt_bridge_uses_live_world(b) {
+        return b.sim.entity_combat.loot_entities
     }
     .None
 }
@@ -1043,6 +1078,7 @@ priv fn rt_is_ww_entity_combat_op(op: u32) -> bool {
         || (op >= marrow.OP_WW_ENTITY_SHEAR && op <= marrow.OP_WW_PLAYER_SPIN_ATTACK)
         || op == marrow.OP_WW_ENTITY_SET_CUSTOM_NAME
         || op == marrow.OP_WW_FIREWORK_BURST
+        || op == marrow.OP_WW_LOOT_ENTITIES
 }
 
 priv fn rt_dispatch_ww_entity_combat(
@@ -1121,6 +1157,31 @@ priv fn rt_dispatch_ww_entity_combat(
                 buf[0u64] = 1u8
                 wire.put_u64_le(mut buf, 1u64, a.this_entity.bits)
                 wire.put_u64_le(mut buf, 9u64, a.attacker_entity.bits)
+                svc_reply_bytes(out_ptr, out_cap, buf)
+            },
+        }
+    }
+    if op == marrow.OP_WW_LOOT_ENTITIES {
+        if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_bridge_uses_live_world(b_sl[0u64]) && !b_sl[0u64].is_server_hook {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let res: Option<marrow.LootEntities> = rtw_loot_entities(b_sl[0u64])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return match res {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some(e) => {
+                if out_cap < 25u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+                let buf: [u8; 25] = [0u8; 25]
+                buf[0u64] = 1u8
+                wire.put_u64_le(mut buf, 1u64, e.this_entity.bits)
+                wire.put_u64_le(mut buf, 9u64, e.attacker.bits)
+                wire.put_u64_le(mut buf, 17u64, e.last_damage_player.bits)
                 svc_reply_bytes(out_ptr, out_cap, buf)
             },
         }

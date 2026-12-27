@@ -20856,6 +20856,22 @@ public final class HostCoreRuntime {
         long thisEntityId,
         long attackerEntityId
     ) {
+        return dispatchLootModify(hdr, stacks, thisEntityId, attackerEntityId, attackerEntityId, 0L);
+    }
+
+    /**
+     * Dispatches {@link HostAbi#HOOK_LOOT_MODIFY} with {@code THIS_ENTITY}, fallback
+     * {@code attackerEntityId} (for {@code loot_actors}), and raw {@code ATTACKING_ENTITY} /
+     * {@code LAST_DAMAGE_PLAYER} IDs (for {@code loot_entities}).
+     */
+    public List<HostCallCodec.LootEditEntry> dispatchLootModify(
+        HostCallCodec.LootContextHeader hdr,
+        List<HostCallCodec.LootStackEntry> stacks,
+        long thisEntityId,
+        long attackerEntityId,
+        long rawAttackerEntityId,
+        long lastDamagePlayerId
+    ) {
         if (shutdownDone || hdr == null || (activeHooksMask & HostAbi.HOOK_LOOT_MODIFY) == 0L
                 || isInHostCall()
                 || skipIfInNativeDispatch("HOOK_LOOT_MODIFY", HostAbi.HOOK_LOOT_MODIFY)) {
@@ -20880,7 +20896,8 @@ public final class HostCoreRuntime {
                     return List.of();
                 }
             }
-            HostCallCodec.writeLootMailbox(reg, hdr, stacks, thisEntityId, attackerEntityId);
+            HostCallCodec.writeLootMailbox(
+                reg, hdr, stacks, thisEntityId, attackerEntityId, rawAttackerEntityId, lastDamagePlayerId);
             try {
                 dispatchIfActive(HostAbi.HOOK_LOOT_MODIFY);
                 edits = HostCallCodec.readLootEdits(reg);
@@ -20889,6 +20906,8 @@ public final class HostCoreRuntime {
                 reg.putInt(HostCallCodec.MLM1_EDIT_COUNT_OFF, 0);
                 reg.putLong(HostCallCodec.MLM1_THIS_ENTITY_OFF, 0L);
                 reg.putLong(HostCallCodec.MLM1_ATTACKER_ENTITY_OFF, 0L);
+                reg.putLong(HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF, 0L);
+                reg.putLong(HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF, 0L);
             }
         }
         drainDeferredPostDispatch();

@@ -362,6 +362,19 @@ public final class Mc264EntityInteractHookTest {
             }
 
             @Override
+            public Entity getEntityInAnyDimension(UUID uuid) {
+                if (entitiesById == null || uuid == null) {
+                    return null;
+                }
+                for (Entity e : entitiesById.values()) {
+                    if (e != null && uuid.equals(e.getUUID())) {
+                        return e;
+                    }
+                }
+                return null;
+            }
+
+            @Override
             public void playSeededSound(
                 Entity except, double x, double y, double z,
                 Holder<SoundEvent> sound, SoundSource source, float volume, float pitch, long seed
@@ -936,6 +949,183 @@ public final class Mc264EntityInteractHookTest {
                 } finally {
                     clientRt.shutdown();
                     clField.set(null, prevCl);
+                }
+
+                // #1381: SYNC_OP_ENTITY_OWNER (531) across FishingHook, TraceableEntity (PrimedTnt),
+                // and OwnableEntity (Parrot), plus server/client/off-thread/stopping/removed guards.
+                {
+                    int prevPid = player.getId();
+                    if (prevPid == 0) {
+                        player.setId(401);
+                    }
+                    int anglerId = player.getId();
+                    long wantAngler = Mc264Adapter.liveEntityId(anglerId);
+                    long wantZombie = Mc264Adapter.liveEntityId(eyeZombie.getId());
+
+                    net.minecraft.world.entity.projectile.FishingHook hook =
+                        alloc(net.minecraft.world.entity.projectile.FishingHook.class);
+                    setField(hook, Entity.class, "level", serverLevel);
+                    hook.setId(301);
+                    setField(hook, net.minecraft.world.entity.projectile.Projectile.class, "owner",
+                        net.minecraft.world.entity.EntityReference.of((Entity) player));
+
+                    net.minecraft.world.entity.item.PrimedTnt tnt =
+                        alloc(net.minecraft.world.entity.item.PrimedTnt.class);
+                    setField(tnt, Entity.class, "level", serverLevel);
+                    tnt.setId(302);
+                    setField(tnt, net.minecraft.world.entity.item.PrimedTnt.class, "owner",
+                        net.minecraft.world.entity.EntityReference.of((net.minecraft.world.entity.LivingEntity) eyeZombie));
+
+                    Parrot ownedPet = new Parrot(EntityTypes.PARROT, serverMob.level());
+                    ownedPet.setId(303);
+                    ownedPet.setOwner(player);
+
+                    Parrot unownedPet = new Parrot(EntityTypes.PARROT, serverMob.level());
+                    unownedPet.setId(304);
+
+                    net.minecraft.world.entity.projectile.FishingHook removedOwnerHook =
+                        alloc(net.minecraft.world.entity.projectile.FishingHook.class);
+                    setField(removedOwnerHook, Entity.class, "level", serverLevel);
+                    removedOwnerHook.setId(305);
+                    setField(removedOwnerHook, net.minecraft.world.entity.projectile.Projectile.class, "owner",
+                        net.minecraft.world.entity.EntityReference.of((Entity) removedSheep));
+
+                    net.minecraft.world.entity.projectile.FishingHook removedHook =
+                        alloc(net.minecraft.world.entity.projectile.FishingHook.class);
+                    setField(removedHook, Entity.class, "level", serverLevel);
+                    removedHook.setId(306);
+                    setField(removedHook, net.minecraft.world.entity.projectile.Projectile.class, "owner",
+                        net.minecraft.world.entity.EntityReference.of((Entity) player));
+                    setField(removedHook, Entity.class, "removalReason", Entity.RemovalReason.DISCARDED);
+
+                    Sheep zeroOwner = new Sheep(EntityTypes.SHEEP, serverMob.level());
+                    zeroOwner.setId(0);
+                    net.minecraft.world.entity.projectile.FishingHook zeroOwnerHook =
+                        alloc(net.minecraft.world.entity.projectile.FishingHook.class);
+                    setField(zeroOwnerHook, Entity.class, "level", serverLevel);
+                    zeroOwnerHook.setId(307);
+                    setField(zeroOwnerHook, net.minecraft.world.entity.projectile.Projectile.class, "owner",
+                        net.minecraft.world.entity.EntityReference.of((Entity) zeroOwner));
+
+                    net.minecraft.world.entity.projectile.FishingHook detachedHook =
+                        alloc(net.minecraft.world.entity.projectile.FishingHook.class);
+                    detachedHook.setId(308);
+                    setField(detachedHook, net.minecraft.world.entity.projectile.Projectile.class, "owner",
+                        net.minecraft.world.entity.EntityReference.of((Entity) player));
+
+                    serverLevel.entitiesById.put(301, hook);
+                    serverLevel.entitiesById.put(302, tnt);
+                    serverLevel.entitiesById.put(303, ownedPet);
+                    serverLevel.entitiesById.put(304, unownedPet);
+                    serverLevel.entitiesById.put(305, removedOwnerHook);
+                    serverLevel.entitiesById.put(306, removedHook);
+                    serverLevel.entitiesById.put(307, zeroOwnerHook);
+                    serverLevel.entitiesById.put(308, detachedHook);
+
+                    byte[] ownIn = new byte[8];
+                    byte[] ownOut = new byte[9];
+                    Field srvThreadField = MinecraftServer.class.getDeclaredField("serverThread");
+                    srvThreadField.setAccessible(true);
+                    Object prevSrvThread = srvThreadField.get(fakeSrv);
+                    Object prevCl2 = clField.get(null);
+                    boolean[] onCli2 = { true };
+                    int[] cliCalls2 = { 0 };
+                    Path cliTmp2 = Files.createDirectories(tmp.resolve("client-owner"));
+                    HostCoreRuntime cliRt2 = new HostCoreRuntime(mod, cliTmp2, HostAbi.MC_26_4_1, true, false, false);
+                    try {
+                        setField(fakeSrv, MinecraftServer.class, "serverThread", Thread.currentThread());
+                        int opOwn = com.marrow.hostcore.CombatEntityCodec.SYNC_OP_ENTITY_OWNER;
+
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(301));
+                        checkEq(9, Mc264EntityCombat.handleSyncCall(fakeSrv, adapter, opOwn, ownIn, 8, ownOut, 9),
+                            "i1381: FishingHook server hit");
+                        checkEq((byte) 1, ownOut[0], "i1381: FishingHook present");
+                        checkEq(wantAngler, PlayerOpsCodec.le64(ownOut, 1), "i1381: FishingHook angler id");
+
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(302));
+                        checkEq(9, Mc264EntityInspect.syncEntityOwner(fakeSrv, adapter, ownIn, 8, ownOut, 9),
+                            "i1381: PrimedTnt server hit");
+                        checkEq(wantZombie, PlayerOpsCodec.le64(ownOut, 1), "i1381: PrimedTnt owner id");
+
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(303));
+                        checkEq(9, Mc264EntityInspect.syncEntityOwner(fakeSrv, adapter, ownIn, 8, ownOut, 9),
+                            "i1381: Parrot server hit");
+                        checkEq(wantAngler, PlayerOpsCodec.le64(ownOut, 1), "i1381: Parrot owner id");
+
+                        long trHook = (EntityAliasCodec.TRANSIENT_ENTITY_GEN << 32) | 78L;
+                        adapter.bindTransientEntity(fakeSrv, trHook, 301);
+                        PlayerOpsCodec.putLe64(ownIn, 0, trHook);
+                        checkEq(9, Mc264EntityInspect.syncEntityOwner(fakeSrv, adapter, ownIn, 8, ownOut, 9),
+                            "i1381: transient hook hit");
+                        checkEq(wantAngler, PlayerOpsCodec.le64(ownOut, 1), "i1381: transient hook angler");
+
+                        for (long missId : new long[] {
+                            0L, 301L, 1L << 32, (2L << 32) | 301L,
+                            Mc264Adapter.liveEntityId(101), Mc264Adapter.liveEntityId(304),
+                            Mc264Adapter.liveEntityId(305), Mc264Adapter.liveEntityId(306),
+                            Mc264Adapter.liveEntityId(307), Mc264Adapter.liveEntityId(308),
+                            Mc264Adapter.liveEntityId(999)
+                        }) {
+                            PlayerOpsCodec.putLe64(ownIn, 0, missId);
+                            ownOut[0] = 9;
+                            checkEq(1, Mc264EntityInspect.syncEntityOwner(fakeSrv, adapter, ownIn, 8, ownOut, 9),
+                                "i1381: server miss len id=" + missId);
+                            checkEq((byte) 0, ownOut[0], "i1381: server miss absent id=" + missId);
+                        }
+
+                        // Stopping server returns absent.
+                        setField(adapter, Mc264Adapter.class, "serverStopping", true);
+                        try {
+                            PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(301));
+                            ownOut[0] = 9;
+                            checkEq(1, Mc264EntityInspect.syncEntityOwner(fakeSrv, adapter, ownIn, 8, ownOut, 9),
+                                "i1381: stopping server absent len");
+                            checkEq((byte) 0, ownOut[0], "i1381: stopping server absent");
+                        } finally {
+                            setField(adapter, Mc264Adapter.class, "serverStopping", false);
+                        }
+
+                        // Client-thread lookup, dedicated-server refusal, and off-thread refusal.
+                        Mc264BiomeClimate.setClientLookup(new Mc264BiomeClimate.ClientLookup() {
+                            @Override public boolean isClientThread() { return onCli2[0]; }
+                            @Override public Level clientLevelForDim(int dim) { return null; }
+                            @Override public Entity clientEntityById(int mcId) {
+                                cliCalls2[0]++;
+                                return mcId == 301 ? hook : null;
+                            }
+                            @Override public int[] sampleBlendedBiomeColors(int dim, net.minecraft.core.BlockPos pos) { return null; }
+                            @Override public boolean isNearLocalPlayer(int dim, int x, int y, int z, double maxDistSq) { return false; }
+                        });
+                        setField(fakeSrv, MinecraftServer.class, "serverThread", new Thread("other-server-owner"));
+                        PlayerOpsCodec.putLe64(ownIn, 0, Mc264Adapter.liveEntityId(301));
+                        checkEq(1, Mc264EntityInspect.syncEntityOwner(fakeSrv, adapter, ownIn, 8, ownOut, 9),
+                            "i1381: dedicated server off-thread absent");
+                        checkEq(0, cliCalls2[0], "i1381: dedicated server skips client lookup");
+
+                        Mc264Adapter cliAd2 = alloc(Mc264Adapter.class);
+                        setField(cliAd2, Mc264Adapter.class, "runtime", cliRt2);
+                        checkEq(9, Mc264EntityCombat.handleSyncCall(fakeSrv, cliAd2, opOwn, ownIn, 8, ownOut, 9),
+                            "i1381: client thread hit via Mc264EntityCombat");
+                        checkEq((byte) 1, ownOut[0], "i1381: client thread present");
+                        checkEq(wantAngler, PlayerOpsCodec.le64(ownOut, 1), "i1381: client thread angler");
+                        checkEq(1, cliCalls2[0], "i1381: client lookup called once");
+
+                        onCli2[0] = false;
+                        int beforeOff2 = cliCalls2[0];
+                        checkEq(1, Mc264EntityInspect.syncEntityOwner(fakeSrv, cliAd2, ownIn, 8, ownOut, 9),
+                            "i1381: off-thread absent");
+                        checkEq(beforeOff2, cliCalls2[0], "i1381: off-thread skips client lookup");
+                    } finally {
+                        cliRt2.shutdown();
+                        clField.set(null, prevCl2);
+                        srvThreadField.set(fakeSrv, prevSrvThread);
+                        for (int id = 301; id <= 308; id++) {
+                            serverLevel.entitiesById.remove(id);
+                        }
+                        if (prevPid == 0) {
+                            player.setId(0);
+                        }
+                    }
                 }
 
                 // #1051: client-only ENTITY_FLAG_INVISIBLE_TO_LOCAL, ENTITY_FLAG_NAME_TAG_HIDDEN,

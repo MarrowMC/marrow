@@ -9056,6 +9056,15 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < ENTITY_EYE_HEIGHT_RESP_WIRE_BYTES { return .None }
         decode_entity_eye_height(resp)
     }
+    fn entity_owner(entity: ai.EntityId) -> Option<ai.EntityId> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 9] = [0u8; 9]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_OWNER, req, mut resp) else { return .None }
+        if n < ENTITY_OWNER_RESP_WIRE_BYTES { return .None }
+        decode_entity_owner(resp)
+    }
     fn entity_block_state(entity: ai.EntityId) -> Option<u32> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
         let req: [u8; 8] = [0u8; 8]
@@ -11709,6 +11718,15 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
             this_entity: ai.EntityId { bits: wire.get_u64_le(resp, 1u64) }
             attacker_entity: ai.EntityId { bits: wire.get_u64_le(resp, 9u64) }
         })
+    }
+    fn loot_entities() -> Option<LootEntities> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return .None }
+        let resp: [u8; 25] = [0u8; 25]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_LOOT_ENTITIES, "", mut resp) else {
+            return .None
+        }
+        if n < LOOT_ENTITIES_RESP_WIRE_BYTES { return .None }
+        decode_loot_entities(resp)
     }
     fn emit_game_event(dim: i32, pos: Vec3d, event_hash: u64, source_entity: ai.EntityId) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)

@@ -85,6 +85,35 @@ pub struct LootActors {
     pub attacker_entity: ai.EntityId
 }
 
+/// Raw entity IDs from the active `HOOK_LOOT_MODIFY` `LootContext`.
+/// Unlike `LootActors`, `attacker` does not fall back to `last_damage_player`.
+@derive(Copy, Eq)
+pub struct LootEntities {
+    /// `LootContextParams.THIS_ENTITY` (`ai.ENTITY_NULL` when absent). For fishing loot this is the `FishingHook` bobber; pass it to `WorldRead.entity_owner` to resolve the angler.
+    pub this_entity: ai.EntityId
+    /// `LootContextParams.ATTACKING_ENTITY` (`ai.ENTITY_NULL` when absent).
+    pub attacker: ai.EntityId
+    /// `LootContextParams.LAST_DAMAGE_PLAYER` (`ai.ENTITY_NULL` when absent).
+    pub last_damage_player: ai.EntityId
+}
+
+/// Wire byte length of a present `OP_WW_LOOT_ENTITIES` response (`present: u8`, three `u64` LE IDs).
+pub const LOOT_ENTITIES_RESP_WIRE_BYTES: u64 = 25u64
+
+/// Decodes a 25-byte `OP_WW_LOOT_ENTITIES` response (`present: u8`, `this_entity`, `attacker`, `last_damage_player`).
+/// Returns `.None` when short or `present != 1`.
+@budget(max_heap_allocs: 0)
+pub fn decode_loot_entities(raw: [u8]) -> Option<LootEntities> {
+    if raw.len() < LOOT_ENTITIES_RESP_WIRE_BYTES || raw[0u64] != 1u8 {
+        return .None
+    }
+    .Some(LootEntities {
+        this_entity: ai.EntityId { bits: wire.get_u64_le(raw, 1u64) }
+        attacker: ai.EntityId { bits: wire.get_u64_le(raw, 9u64) }
+        last_damage_player: ai.EntityId { bits: wire.get_u64_le(raw, 17u64) }
+    })
+}
+
 /// Encodes a `CookingMatch` into `24` little-endian bytes.
 @budget(max_heap_allocs: 0)
 pub fn encode_cooking_match(m: CookingMatch, mut dst: [u8]) -> bool {
@@ -243,6 +272,8 @@ pub struct SimEntityCombatState {
     pub cooking_recipes: Vec<SimCookingRecipe>
     /// Active `HOOK_LOOT_MODIFY` actor IDs (`.None` outside a simulated loot hook).
     pub loot_actors: Option<LootActors>
+    /// Active `HOOK_LOOT_MODIFY` raw entity IDs (`.None` outside a simulated loot hook).
+    pub loot_entities: Option<LootEntities>
     /// Recorded `set_container_loot_table` calls.
     pub loot_tables: Vec<SimContainerLootTable>
     /// Recorded `emit_game_event` calls.
@@ -292,6 +323,7 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
     SimEntityCombatState {
         cooking_recipes: Vec.new<SimCookingRecipe>()
         loot_actors: .None
+        loot_entities: .None
         loot_tables: Vec.new<SimContainerLootTable>()
         game_events: Vec.new<SimGameEventEmit>()
         entity_aabbs: Vec.new<SimEntityAabb>()
@@ -335,6 +367,16 @@ pub fn sim_set_loot_actors(
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.entity_combat.loot_actors = actors
+    })
+}
+
+/// Sets or clears the simulated `HOOK_LOOT_MODIFY` entity IDs returned by `WorldWrite.loot_entities`.
+pub fn sim_set_loot_entities(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    entities: Option<LootEntities>,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.entity_combat.loot_entities = entities
     })
 }
 

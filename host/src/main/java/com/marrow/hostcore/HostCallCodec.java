@@ -26,7 +26,7 @@ public final class HostCallCodec {
     //   200..299 DebugScreenCodec   (200..210 client-only F3 debug screen & options, 211..212 clipboard, 213..214 chat input; 215..299 reserved)
     //   300..399 WearablesCodec     (300..304 client wearables/mount, 305..314 attrs/traits/equip/trigger/dispense/trait-scalar, 315 client held-item tint, 316 attr base value, 317 client slot tint; 318..399 reserved)
     //   400..499 ClientVfxCodec     (400..409 client particles/filter/tint/events/weather/wind, 410..413 heightmap/climate/visual/item-attr, 414..418 client world-block/block-scene, 419 client particle wind field, 420 client weather lean, 421 block tint batch, 422 world entity draw, 423 entity glow overrides, 424 client entity events, 425 client sound events, 426 entity age ticks, 427 entity hidden overrides, 428 sky override, 429 entity invisible overrides, 430 hurt tilt, 431 entity hitboxes; 432..499 reserved)
-    //   500..599 CombatEntityCodec  (500..510 cooking/default-snbt/explode/projectiles/attack-strength/start-use/anvil/use-state/potions, 511..516 entity-save-nbt/tick-be/entity-flags/entity-target/air-supply/break-speed-mult, 517 entity-set-size, 518..527 xp-reward/brewing/potion-effects/biome-mobs/fireworks/shear/roll-loot/enchant-random/destroy-progress/spin-attack, 528 entity-set-custom-name; 529 entity-navigation; 530 firework-burst; 531..599 reserved for entity/combat/projectile/brewing ops)
+    //   500..599 CombatEntityCodec  (500..510 cooking/default-snbt/explode/projectiles/attack-strength/start-use/anvil/use-state/potions, 511..516 entity-save-nbt/tick-be/entity-flags/entity-target/air-supply/break-speed-mult, 517 entity-set-size, 518..527 xp-reward/brewing/potion-effects/biome-mobs/fireworks/shear/roll-loot/enchant-random/destroy-progress/spin-attack, 528 entity-set-custom-name; 529 entity-navigation; 530 firework-burst; 531 entity-owner; 532..599 reserved for entity/combat/projectile/brewing ops)
     //   600..699 ClientMediaCodec   (600..616 client media/capture/canvas/potion tint/narrate/drop-held/movement-held/sprite-require/use-block/item-marks/show-toast; 650..651 lectern get/set; rest reserved)
     //   700..799 WorldGenCodec      (700..706 staged chunk-gen, column sampling, structure refs, world spawn, staged reads/loot/spawner, 707 set biome, 708 set sign text, 709 structures at, 710 world spawn; 711..799 reserved)
     //   800..899 Command ops        (CommandResults 800..804 exec_cmd_req reserve/release/take/clear-slot/clear-all, CommandSuggestions 805..808 set/clear-slot/clear-all/clear-server; 809..899 reserved)
@@ -1485,6 +1485,10 @@ public final class HostCallCodec {
     public static final int MLM1_THIS_ENTITY_OFF = 12_384;
     /** Trailing {@code MLM1} offset for {@code ATTACKING_ENTITY} (or {@code LAST_DAMAGE_PLAYER}) ID. */
     public static final int MLM1_ATTACKER_ENTITY_OFF = 12_392;
+    /** Trailing {@code MLM1} offset for raw {@code LootContextParams.ATTACKING_ENTITY} ID (no fallback). */
+    public static final int MLM1_RAW_ATTACKER_ENTITY_OFF = 12_400;
+    /** Trailing {@code MLM1} offset for raw {@code LootContextParams.LAST_DAMAGE_PLAYER} ID. */
+    public static final int MLM1_LAST_DAMAGE_PLAYER_OFF = 12_408;
 
     public static final int LOOT_FLAG_ENTITY_ON_FIRE = 1 << 0;
     public static final int LOOT_FLAG_KILLER_IS_PLAYER = 1 << 1;
@@ -1537,6 +1541,22 @@ public final class HostCallCodec {
         long thisEntityId,
         long attackerEntityId
     ) {
+        writeLootMailbox(region, hdr, stacks, thisEntityId, attackerEntityId, attackerEntityId, 0L);
+    }
+
+    /**
+     * Writes an {@code MLM1} v1 input payload plus both legacy {@code loot_actors} and raw
+     * {@code loot_entities} IDs into {@code region}.
+     */
+    public static void writeLootMailbox(
+        OffHeapRegion region,
+        LootContextHeader hdr,
+        List<LootStackEntry> stacks,
+        long thisEntityId,
+        long attackerEntityId,
+        long rawAttackerEntityId,
+        long lastDamagePlayerId
+    ) {
         int stackCount = stacks == null ? 0 : Math.min(stacks.size(), LOOT_MAX_STACKS);
         region.putInt(0L, MLM1_MAGIC);
         region.putInt(4L, MLM1_VERSION);
@@ -1559,6 +1579,8 @@ public final class HostCallCodec {
         region.putInt(MLM1_OUT_FLAGS_OFF, 0);
         region.putLong(MLM1_THIS_ENTITY_OFF, thisEntityId);
         region.putLong(MLM1_ATTACKER_ENTITY_OFF, attackerEntityId);
+        region.putLong(MLM1_RAW_ATTACKER_ENTITY_OFF, rawAttackerEntityId);
+        region.putLong(MLM1_LAST_DAMAGE_PLAYER_OFF, lastDamagePlayerId);
         for (int i = 0; i < stackCount; i++) {
             LootStackEntry s = stacks.get(i);
             long off = MLM1_STACKS_OFF + (long) i * 16L;

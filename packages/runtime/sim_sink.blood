@@ -1403,6 +1403,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_BIOME_MOBS_AT
         || op == SYNC_OP_ITEM_FIREWORKS_INFO
         || op == SYNC_OP_ENTITY_NAVIGATION
+        || op == SYNC_OP_ENTITY_OWNER
         || op == HC_BLOCK_ENTITY_NBT_GET
         || op == HC_BLOCK_CAN_SURVIVE
         || op == HC_BLOCK_STATE_TRANSFORM

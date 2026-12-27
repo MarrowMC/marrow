@@ -4711,6 +4711,13 @@ pub shareable service WorldRead {
     /// Returns `.None` for null, invalid, unknown, or removed entities, off-thread calls, or
     /// non-finite/negative values.
     fn entity_eye_height(entity: ai.EntityId) -> Option<f32>
+    /// Returns the live owning entity of `entity` on both server and client hooks, without
+    /// reflection or chunk loads. Checks `FishingHook.getPlayerOwner()`, `TraceableEntity.getOwner()`
+    /// (projectiles, primed TNT, evoker fangs, area effect clouds, vexes), and
+    /// `OwnableEntity.getOwner()` (tamed pets, horses, and other ownable mobs) in that order.
+    /// Returns `.None` for null, invalid, unknown, removed, or unowned entities, when the owner is
+    /// unloaded or removed, on off-thread calls, or on a stopping/stopped server.
+    fn entity_owner(entity: ai.EntityId) -> Option<ai.EntityId>
     /// Returns the numeric `Block.getId(BlockState)` displayed by a loaded `Display.BlockDisplay`
     /// or carried by a loaded `FallingBlockEntity` on both server and client hooks, matching
     /// `get_block`, `block_facts`, `block_state_*`, and `block_to_item`, without loading chunks or
@@ -7094,6 +7101,12 @@ pub shareable service WorldWrite {
     /// Returns the `THIS_ENTITY` and `ATTACKING_ENTITY` (or `LAST_DAMAGE_PLAYER`) IDs for the active
     /// `HOOK_LOOT_MODIFY` dispatch, or `.None` outside that hook.
     fn loot_actors() -> Option<LootActors>
+    /// Returns the raw `THIS_ENTITY`, `ATTACKING_ENTITY`, and `LAST_DAMAGE_PLAYER` IDs for the active
+    /// `HOOK_LOOT_MODIFY` dispatch (with `ai.ENTITY_NULL` for absent fields), or `.None` outside that
+    /// hook. Unlike `loot_actors`, `attacker` does not fall back to `last_damage_player`. For fishing
+    /// loot, `this_entity` is the `FishingHook` bobber; pass it to `WorldRead.entity_owner` to get the
+    /// angler.
+    fn loot_entities() -> Option<LootEntities>
     /// Emits a vanilla or custom (`MGEV`) `GameEvent` at `(dim, pos)` with optional `source_entity`.
     fn emit_game_event(dim: i32, pos: Vec3d, event_hash: u64, source_entity: ai.EntityId) -> bool
     /// Sets (or clears when all six coordinates are `0.0`) a synced, persisted custom bounding box relative

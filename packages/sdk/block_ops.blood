@@ -2254,6 +2254,36 @@ pub fn sim_begin_loot_modify(s: std.sync.Shared<std.sync.Mutex<SimState>>, info:
         st.block_ops.loot_ctx = .Some(ci)
         st.block_ops.loot_stacks = move owned
         st.block_ops.loot_edits.clear()
+        if st.entity_combat.loot_entities is .None {
+            st.entity_combat.loot_entities = .Some(LootEntities {
+                this_entity: ai.ENTITY_NULL
+                attacker: ai.ENTITY_NULL
+                last_damage_player: ai.ENTITY_NULL
+            })
+        }
+    })
+}
+
+/// Begins a simulated `HOOK_LOOT_MODIFY` context with `info`, initial `stacks`, and `entities`.
+/// Also populates `WorldWrite.loot_actors` with `attacker` falling back to `last_damage_player`.
+pub fn sim_begin_loot_modify_with_entities(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    info: LootContextInfo,
+    stacks: [LootStack],
+    entities: LootEntities,
+) {
+    sim_begin_loot_modify(s, info, stacks)
+    let atk: ai.EntityId = if !ai.EntityId.is_null(entities.attacker) {
+        entities.attacker
+    } else {
+        entities.last_damage_player
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.entity_combat.loot_entities = .Some(entities)
+        st.entity_combat.loot_actors = .Some(LootActors {
+            this_entity: entities.this_entity
+            attacker_entity: atk
+        })
     })
 }
 
@@ -2264,6 +2294,7 @@ pub fn sim_finish_loot_modify(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> V
         let cur: Vec<LootStack> = std.mem.replace<Vec<LootStack>>(mut st.block_ops.loot_stacks, Vec.new<LootStack>())
         let edits: Vec<LootEdit> = std.mem.replace<Vec<LootEdit>>(mut st.block_ops.loot_edits, Vec.new<LootEdit>())
         st.block_ops.loot_ctx = .None
+        st.entity_combat.loot_entities = .None
         let ei: u64 = 0u64
         while ei < edits.len() {
             let e: LootEdit = edits[ei]

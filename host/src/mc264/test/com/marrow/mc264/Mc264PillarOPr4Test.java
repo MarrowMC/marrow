@@ -1,6 +1,7 @@
 package com.marrow.mc264;
 
 import com.marrow.hostcore.ClientVfxCodec;
+import com.marrow.hostcore.CombatEntityCodec;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
@@ -297,6 +298,32 @@ public final class Mc264PillarOPr4Test {
         checkEq(1, Mc264EntityInspect.encodeEntityEyeHeight(null, eyeOut), "encodeEntityEyeHeight null len");
         checkEq(0, eyeOut[0], "encodeEntityEyeHeight null absent");
         verifyEntityInspectEyeHeightBytecode();
+
+        // #1381: SYNC_OP_ENTITY_OWNER (531, common, read-only): 8 B -> 1 B (0) or 9 B (1, u64 LE).
+        checkEq(531, CombatEntityCodec.SYNC_OP_ENTITY_OWNER, "SYNC_OP_ENTITY_OWNER");
+        checkEq(8, CombatEntityCodec.ENTITY_OWNER_REQ_BYTES, "ENTITY_OWNER_REQ_BYTES");
+        checkEq(9, CombatEntityCodec.ENTITY_OWNER_RESP_BYTES, "ENTITY_OWNER_RESP_BYTES");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "isCombatEntitySyncOp 531");
+        byte[] ownReq = new byte[8];
+        PlayerOpsCodec.putLe64(ownReq, 0, (1L << 32) | 42L);
+        byte[] ownOut = new byte[9];
+        checkEq(-1, Mc264EntityInspect.syncEntityOwner(null, null, null, 8, ownOut, 9), "entity_owner null in");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwner(null, null, ownReq, 7, ownOut, 9), "entity_owner short inLen");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwner(null, null, new byte[9], 9, ownOut, 9), "entity_owner long inLen");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwner(null, null, new byte[4], 8, ownOut, 9), "entity_owner short in array");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwner(null, null, ownReq, 8, null, 9), "entity_owner null out");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwner(null, null, ownReq, 8, ownOut, 8), "entity_owner short outCap");
+        checkEq(-1, Mc264EntityInspect.syncEntityOwner(null, null, ownReq, 8, new byte[8], 9), "entity_owner short out array");
+        for (long badId : new long[] { 0L, 42L, 1L << 32, (2L << 32) | 42L, (0x8000_0000L << 32) | 42L, (1L << 32) | 42L }) {
+            PlayerOpsCodec.putLe64(ownReq, 0, badId);
+            ownOut[0] = 9;
+            checkEq(1, Mc264EntityCombat.handleSyncCall(null, null, CombatEntityCodec.SYNC_OP_ENTITY_OWNER, ownReq, 8, ownOut, 9),
+                "entity_owner routed via Mc264EntityCombat for id=" + badId);
+            checkEq(0, ownOut[0], "entity_owner absent for null srv/adapter id=" + badId);
+        }
+        ownOut[0] = 9;
+        checkEq(1, Mc264EntityInspect.encodeEntityOwner(null, ownOut), "encodeEntityOwner null len");
+        checkEq(0, ownOut[0], "encodeEntityOwner null absent");
 
         // #1154: SYNC_OP_VILLAGER_INFO (37, common) and SYNC_OP_VILLAGER_RESTOCK (38, server-only).
         checkEq(37, PlayerOpsCodec.SYNC_OP_VILLAGER_INFO, "SYNC_OP_VILLAGER_INFO");

@@ -836,3 +836,100 @@ test "issue_1267_sim_host_player_effects_reflect_entity_effect_ex_and_player_eff
         assert WorldRead.player_effects(1u32, mut big) == PLAYER_MAX_EFFECTS - 1u32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn eco_decode_loot_entities_zero_alloc(raw: [u8]) -> Option<LootEntities> {
+    decode_loot_entities(raw)
+}
+
+test "issue_1381_sim_loot_entities_and_fishing_owner" {
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let bobber: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 101u64 }
+    let angler: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 7u64 }
+    let wolf: ai.EntityId = ai.EntityId { bits: (1u64 << 32u64) | 55u64 }
+    let empty_stacks: [LootStack; 0] = []
+    let info: LootContextInfo = loot_context_info_empty()
+
+    // Outside .LootModify -> .None.
+    provide { SimHost(s) } {
+        assert WorldWrite.loot_entities() is .None
+    }
+
+    // Default sim_begin_loot_modify provides all-null LootEntities and clears on finish.
+    sim_begin_loot_modify(s, info, empty_stacks)
+    provide { SimHost(s) } {
+        assert WorldWrite.loot_entities() == .Some(LootEntities {
+            this_entity: ai.ENTITY_NULL
+            attacker: ai.ENTITY_NULL
+            last_damage_player: ai.ENTITY_NULL
+        })
+    }
+    let _ = sim_finish_loot_modify(s)
+    provide { SimHost(s) } {
+        assert WorldWrite.loot_entities() is .None
+    }
+
+    // Fishing loot: this_entity is the bobber, entity_owner resolves the angler.
+    sim_set_entity_owner(s, bobber, .Some(angler))
+    let fish_ents: LootEntities = LootEntities {
+        this_entity: bobber
+        attacker: ai.ENTITY_NULL
+        last_damage_player: ai.ENTITY_NULL
+    }
+    sim_begin_loot_modify_with_entities(s, info, empty_stacks, fish_ents)
+    provide { SimHost(s) } {
+        let .Some(le) = WorldWrite.loot_entities() else { assert false; return }
+        assert le == fish_ents
+        assert WorldRead.entity_owner(le.this_entity) == .Some(angler)
+        assert WorldWrite.loot_actors() == .Some(LootActors {
+            this_entity: bobber
+            attacker_entity: ai.ENTITY_NULL
+        })
+    }
+    let _ = sim_finish_loot_modify(s)
+    provide { SimHost(s) } {
+        assert WorldWrite.loot_entities() is .None
+    }
+
+    // Separate attacker vs last_damage_player (no fallback in loot_entities, fallback kept in loot_actors).
+    let lp_only: LootEntities = LootEntities {
+        this_entity: wolf
+        attacker: ai.ENTITY_NULL
+        last_damage_player: angler
+    }
+    sim_begin_loot_modify_with_entities(s, info, empty_stacks, lp_only)
+    provide { SimHost(s) } {
+        assert WorldWrite.loot_entities() == .Some(lp_only)
+        assert WorldWrite.loot_actors() == .Some(LootActors {
+            this_entity: wolf
+            attacker_entity: angler
+        })
+    }
+    let both: LootEntities = LootEntities {
+        this_entity: bobber
+        attacker: wolf
+        last_damage_player: angler
+    }
+    sim_set_loot_entities(s, .Some(both))
+    provide { SimHost(s) } {
+        assert WorldWrite.loot_entities() == .Some(both)
+    }
+    let _ = sim_finish_loot_modify(s)
+    provide { SimHost(s) } {
+        assert WorldWrite.loot_entities() is .None
+    }
+
+    // Codec round-trip and rejection of short/invalid tags.
+    let raw: [u8; 25] = [0u8; 25]
+    raw[0u64] = 1u8
+    wire.put_u64_le(mut raw, 1u64, bobber.bits)
+    wire.put_u64_le(mut raw, 9u64, wolf.bits)
+    wire.put_u64_le(mut raw, 17u64, angler.bits)
+    assert eco_decode_loot_entities_zero_alloc(raw) == .Some(both)
+    assert decode_loot_entities(raw[0u64..24u64]) is .None
+    raw[0u64] = 0u8
+    assert decode_loot_entities(raw) is .None
+    raw[0u64] = 2u8
+    assert decode_loot_entities(raw) is .None
+}

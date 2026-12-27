@@ -18367,7 +18367,38 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-825.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9D1CAF8414B79125L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1383: prior 825-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 200, "i1383: at least 200 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-826.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x206780A5CC32237AL, 0L, 5141, "0.3.15"),
+            HostAbi.MC_26_4_1, true).ok(), "i1381: prior 826-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 201, "i1381: at least 201 compatible ABI v4 hashes");
+        checkEq(531, CombatEntityCodec.SYNC_OP_ENTITY_OWNER, "i1381: SYNC_OP_ENTITY_OWNER == 531");
+        check(CombatEntityCodec.isCombatEntitySyncOp(CombatEntityCodec.SYNC_OP_ENTITY_OWNER), "i1381: 531 in range");
+        checkEq(8, CombatEntityCodec.ENTITY_OWNER_REQ_BYTES, "i1381: ENTITY_OWNER_REQ_BYTES == 8");
+        checkEq(9, CombatEntityCodec.ENTITY_OWNER_RESP_BYTES, "i1381: ENTITY_OWNER_RESP_BYTES == 9");
+        checkEq(12_400, HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF, "i1381: MLM1_RAW_ATTACKER_ENTITY_OFF == 12400");
+        checkEq(12_408, HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF, "i1381: MLM1_LAST_DAMAGE_PLAYER_OFF == 12408");
+        check(HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF + 8 <= HostCallCodec.LOOT_MAILBOX_BYTES, "i1381: MLM1 fits 16 KiB");
+        {
+            HeapRegion mlm = new HeapRegion(0x4000L, HostCallCodec.LOOT_MAILBOX_BYTES);
+            HostCallCodec.LootContextHeader hdr = new HostCallCodec.LootContextHeader(
+                1L, 2L, 3L, 0L, 0, HostCallCodec.LOOT_FLAG_HAS_ENTITY, 0, 0, 0, 0, 0.0f, 0.0, 64.0, 0.0);
+            long thisId = (1L << 32) | 101L;
+            long atkId = (1L << 32) | 202L;
+            long lpId = (1L << 32) | 303L;
+            HostCallCodec.writeLootMailbox(mlm, hdr, List.of(), thisId, lpId, 0L, lpId);
+            checkEq(thisId, mlm.getLong(HostCallCodec.MLM1_THIS_ENTITY_OFF), "i1381: MLM1 this_entity");
+            checkEq(lpId, mlm.getLong(HostCallCodec.MLM1_ATTACKER_ENTITY_OFF), "i1381: MLM1 legacy fallback attacker");
+            checkEq(0L, mlm.getLong(HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF), "i1381: MLM1 raw attacker stays 0");
+            checkEq(lpId, mlm.getLong(HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF), "i1381: MLM1 last_damage_player");
+            HostCallCodec.writeLootMailbox(mlm, hdr, List.of(), thisId, atkId);
+            checkEq(atkId, mlm.getLong(HostCallCodec.MLM1_ATTACKER_ENTITY_OFF), "i1381: 5-arg attacker");
+            checkEq(atkId, mlm.getLong(HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF), "i1381: 5-arg raw attacker");
+            checkEq(0L, mlm.getLong(HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF), "i1381: 5-arg clears last_damage_player");
+            HostCallCodec.writeLootMailbox(mlm, hdr, List.of());
+            checkEq(0L, mlm.getLong(HostCallCodec.MLM1_THIS_ENTITY_OFF), "i1381: 3-arg clears this_entity");
+            checkEq(0L, mlm.getLong(HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF), "i1381: 3-arg clears raw attacker");
+            checkEq(0L, mlm.getLong(HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF), "i1381: 3-arg clears last_damage_player");
+        }
         checkEq(199, HostCallCodec.HC_PLAYER_MENU_DATA, "i1383: HC_PLAYER_MENU_DATA == 199");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_PLAYER_MENU_DATA), "i1383: 199 in range");
         checkEq(12, HostCallCodec.PLAYER_MENU_DATA_REQ_WIRE_BYTES, "i1383: req == 12");

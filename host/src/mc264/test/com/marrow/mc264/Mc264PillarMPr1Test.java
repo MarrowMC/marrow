@@ -113,8 +113,12 @@ public final class Mc264PillarMPr1Test {
         check(PlayerOpsCodec.SUB_ENTITY_SET_PICK_ITEM == 27, "SUB_ENTITY_SET_PICK_ITEM");
         check(HostCallCodec.MLM1_EDITS_OFF + HostCallCodec.LOOT_MAX_EDITS * 32 <= HostCallCodec.MLM1_THIS_ENTITY_OFF,
             "MLM1 actor offsets do not overlap edits");
-        check(HostCallCodec.MLM1_ATTACKER_ENTITY_OFF + 8 <= HostCallCodec.LOOT_MAILBOX_BYTES,
-            "MLM1 actor offsets fit inside 16 KiB mailbox");
+        check(HostCallCodec.MLM1_ATTACKER_ENTITY_OFF + 8 <= HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF,
+            "MLM1 raw attacker offset follows legacy attacker slot");
+        check(HostCallCodec.MLM1_RAW_ATTACKER_ENTITY_OFF + 8 <= HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF,
+            "MLM1 last_damage_player offset follows raw attacker slot");
+        check(HostCallCodec.MLM1_LAST_DAMAGE_PLAYER_OFF + 8 <= HostCallCodec.LOOT_MAILBOX_BYTES,
+            "MLM1 actor/entity offsets fit inside 16 KiB mailbox");
 
         // SPAWN_KIND_FINALIZE round-trip.
         byte[] sbuf = new byte[ServerEventCodec.ENTITY_SPAWN_EVENT_BYTES];

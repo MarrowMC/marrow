@@ -62,6 +62,7 @@ import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.OwnableEntity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.TraceableEntity;
 import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -96,6 +97,7 @@ import net.minecraft.world.entity.npc.villager.VillagerDataHolder;
 import net.minecraft.world.entity.npc.villager.VillagerProfession;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.FishingHook;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -1233,6 +1235,113 @@ public final class Mc264EntityInspect {
         out[0] = 1;
         PlayerOpsCodec.putLe32(out, 1, Float.floatToRawIntBits(clean));
         return PlayerOpsCodec.ENTITY_EYE_HEIGHT_RESP_BYTES;
+    }
+
+    /**
+     * Handles {@link CombatEntityCodec#SYNC_OP_ENTITY_OWNER} ({@code WorldRead.entity_owner}) on
+     * either the server thread or the client thread (never loading client classes on a dedicated
+     * server, never using reflection, and never loading chunks). Returns {@code -1} on malformed
+     * buffers, {@code 1} with {@code out[0] == 0} when absent/invalid/removed/unowned/off-thread or
+     * when the server is stopping/stopped, or {@code 9} with {@code out[0] == 1} and the
+     * little-endian {@code u64} {@link Mc264Adapter#liveEntityId(int)} in {@code out[1..9]}.
+     */
+    static int syncEntityOwner(
+        MinecraftServer srv,
+        Mc264Adapter adapter,
+        byte[] in,
+        int inLen,
+        byte[] out,
+        int outCap
+    ) {
+        if (in == null || inLen != CombatEntityCodec.ENTITY_OWNER_REQ_BYTES
+            || in.length < CombatEntityCodec.ENTITY_OWNER_REQ_BYTES
+            || out == null || outCap < CombatEntityCodec.ENTITY_OWNER_RESP_BYTES
+            || out.length < CombatEntityCodec.ENTITY_OWNER_RESP_BYTES) {
+            return -1;
+        }
+        long rawId = PlayerOpsCodec.le64(in, 0);
+        long gen = rawId >>> 32;
+        int lowId = (int) rawId;
+        if (rawId == 0L || gen == 0L || lowId == 0) {
+            out[0] = 0;
+            return 1;
+        }
+        Entity e;
+        if (srv != null && srv.isSameThread()) {
+            if (adapter == null || adapter.isServerStoppingOrStopped()
+                || (gen != 1L && gen != EntityAliasCodec.TRANSIENT_ENTITY_GEN)) {
+                out[0] = 0;
+                return 1;
+            }
+            e = adapter.resolveTargetEntity(srv, rawId, lowId);
+        } else {
+            if (gen != 1L || adapter == null) {
+                out[0] = 0;
+                return 1;
+            }
+            HostCoreRuntime rt = adapter.hostRuntime();
+            if (rt == null || rt.isDedicatedServer()) {
+                out[0] = 0;
+                return 1;
+            }
+            e = Mc264BiomeClimate.clientEntityOnClientThread(lowId);
+        }
+        return encodeEntityOwner(e, out);
+    }
+
+    /**
+     * Resolves {@code e}'s live owner without reflection or chunk loads, checking
+     * {@link FishingHook#getPlayerOwner()}, {@link TraceableEntity#getOwner()}, and
+     * {@link OwnableEntity#getOwner()} in that order. Returns {@code null} when {@code e} or its
+     * owner is null, removed, or detached.
+     */
+    static Entity resolveEntityOwner(Entity e) {
+        if (e == null || e.isRemoved() || e.level() == null) {
+            return null;
+        }
+        Entity owner = null;
+        if (e instanceof FishingHook fh) {
+            owner = fh.getPlayerOwner();
+        }
+        if (owner == null && e instanceof TraceableEntity te) {
+            owner = te.getOwner();
+        }
+        if (owner == null && e instanceof OwnableEntity oe) {
+            owner = oe.getOwner();
+        }
+        if (owner == null || owner.isRemoved()) {
+            return null;
+        }
+        return owner;
+    }
+
+    /**
+     * Encodes {@link #resolveEntityOwner(Entity)} into {@code out} (at least
+     * {@link CombatEntityCodec#ENTITY_OWNER_RESP_BYTES} bytes). Returns {@code 1} with
+     * {@code out[0] == 0} when absent or before the owner has an assigned entity ID (26.4.1
+     * {@link Entity#getId()} throws {@link IllegalStateException} when {@code id == 0}), or
+     * {@code 9} with {@code out[0] == 1} and the live owner ID.
+     */
+    static int encodeEntityOwner(Entity e, byte[] out) {
+        Entity owner = resolveEntityOwner(e);
+        if (owner == null) {
+            out[0] = 0;
+            return 1;
+        }
+        int ownerId;
+        try {
+            ownerId = owner.getId();
+        } catch (IllegalStateException unassigned) {
+            out[0] = 0;
+            return 1;
+        }
+        if (ownerId == 0) {
+            out[0] = 0;
+            return 1;
+        }
+        out[0] = 1;
+        PlayerOpsCodec.putLe64(out, 1, Mc264Adapter.liveEntityId(ownerId));
+        return CombatEntityCodec.ENTITY_OWNER_RESP_BYTES;
     }
 
     /**
