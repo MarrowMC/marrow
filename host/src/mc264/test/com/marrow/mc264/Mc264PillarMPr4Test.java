@@ -180,6 +180,9 @@ public final class Mc264PillarMPr4Test {
         // 9. Issue #901: syncAnvilSetResult canonical veto, malformed-tuple rejection, and precedence.
         testAnvilEvalVetoSyncOp();
 
+        // 10. Issue #1320: bytecode contract for subscriber-gated refreshActingPlayer before pickup hooks.
+        testIssue1320PickupRefreshBytecode();
+
         if (hasBootstrapRuntimeDeps()) {
             BootstrapRunner.run();
             System.out.println("[Mc264PillarMPr4Test] PASS (" + checks + " checks, including bootstrap)");
@@ -292,6 +295,51 @@ public final class Mc264PillarMPr4Test {
         }
     }
 
+    private static List<String> invokedNames(java.lang.classfile.ClassModel cm, String methodName) {
+        List<String> out = new java.util.ArrayList<>();
+        for (java.lang.classfile.MethodModel mm : cm.methods()) {
+            if (!methodName.equals(mm.methodName().stringValue()) || mm.code().isEmpty()) continue;
+            for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                    out.add(inv.name().stringValue());
+                }
+            }
+        }
+        return out;
+    }
+
+    private static void testIssue1320PickupRefreshBytecode() throws Exception {
+        byte[] bytes;
+        try (java.io.InputStream in = Mc264PillarMPr4Test.class.getResourceAsStream("Mc264PickupAnvil.class")) {
+            check(in != null, "i1320: Mc264PickupAnvil.class readable");
+            bytes = in.readAllBytes();
+        }
+        java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(bytes);
+
+        List<String> ieCalls = invokedNames(cm, "handleItemEntityInventoryAdd");
+        int firstGate = ieCalls.indexOf("hasActiveExtHook");
+        int firstRefresh = ieCalls.indexOf("refreshActingPlayer");
+        int preDisp = ieCalls.indexOf("dispatchItemPickup");
+        check(firstGate >= 0 && firstRefresh > firstGate && preDisp > firstRefresh,
+            "i1320: handleItemEntityInventoryAdd gates on hasActiveExtHook and refreshes before dispatchItemPickup: " + ieCalls);
+        int takenCount = 0;
+        for (int i = 0; i < ieCalls.size(); i++) {
+            if ("dispatchItemPickupTaken".equals(ieCalls.get(i))) {
+                takenCount++;
+                check(i > 0 && "refreshActingPlayer".equals(ieCalls.get(i - 1)),
+                    "i1320: refreshActingPlayer immediately precedes dispatchItemPickupTaken at " + i + ": " + ieCalls);
+            }
+        }
+        check(takenCount == 2, "i1320: both dispatchItemPickupTaken sites guarded, got " + takenCount);
+
+        List<String> arrowCalls = invokedNames(cm, "onArrowPickup");
+        int aGate = arrowCalls.indexOf("hasActiveExtHook");
+        int aRefresh = arrowCalls.indexOf("refreshActingPlayer");
+        int aDisp = arrowCalls.indexOf("dispatchItemPickup");
+        check(aGate >= 0 && aRefresh > aGate && aDisp > aRefresh,
+            "i1320: onArrowPickup gates on hasActiveExtHook and refreshes before dispatchItemPickup: " + arrowCalls);
+    }
+
     private static void deleteDir(Path dir) throws IOException {
         if (dir == null || !Files.exists(dir)) return;
         try (Stream<Path> walk = Files.walk(dir)) {
@@ -335,6 +383,81 @@ public final class Mc264PillarMPr4Test {
             public int getNextEntityId() {
                 return 5000 + (++nextId);
             }
+
+            @Override
+            public net.minecraft.world.level.block.state.BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return net.minecraft.world.level.block.Blocks.AIR.defaultBlockState();
+            }
+
+            @Override
+            public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos pos) {
+                return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
+            }
+        }
+
+        private static final class PickupStubServer extends net.minecraft.server.dedicated.DedicatedServer {
+            PickupStubServer() {
+                super(null, null, null, null, java.util.Optional.empty(), null, null, null, null, null);
+            }
+
+            @Override
+            public net.minecraft.server.permissions.LevelBasedPermissionSet getProfilePermissions(
+                net.minecraft.server.players.NameAndId nameAndId
+            ) {
+                return net.minecraft.server.permissions.LevelBasedPermissionSet.forLevel(
+                    net.minecraft.server.permissions.PermissionLevel.ALL);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <T> void defineEntityAccessor(
+            net.minecraft.network.syncher.SynchedEntityData.Builder sb,
+            Class<?> owner, String fieldName, T value
+        ) throws Exception {
+            java.lang.reflect.Field f = owner.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            sb.define((net.minecraft.network.syncher.EntityDataAccessor<T>) f.get(null), value);
+        }
+
+        private static net.minecraft.network.syncher.SynchedEntityData buildPlayerSynchedData(
+            net.minecraft.server.level.ServerPlayer sp
+        ) throws Exception {
+            net.minecraft.network.syncher.SynchedEntityData.Builder sb =
+                new net.minecraft.network.syncher.SynchedEntityData.Builder(sp);
+            Class<?> ec = net.minecraft.world.entity.Entity.class;
+            defineEntityAccessor(sb, ec, "DATA_SHARED_FLAGS_ID", (byte) 0);
+            defineEntityAccessor(sb, ec, "DATA_AIR_SUPPLY_ID", 300);
+            defineEntityAccessor(sb, ec, "DATA_CUSTOM_NAME", java.util.Optional.empty());
+            defineEntityAccessor(sb, ec, "DATA_CUSTOM_NAME_VISIBLE", false);
+            defineEntityAccessor(sb, ec, "DATA_SILENT", false);
+            defineEntityAccessor(sb, ec, "DATA_NO_GRAVITY", false);
+            defineEntityAccessor(sb, ec, "DATA_POSE", net.minecraft.world.entity.Pose.STANDING);
+            defineEntityAccessor(sb, ec, "DATA_TICKS_FROZEN", 0);
+            java.lang.reflect.Method def = net.minecraft.world.entity.player.Player.class.getDeclaredMethod(
+                "defineSynchedData", net.minecraft.network.syncher.SynchedEntityData.Builder.class);
+            def.setAccessible(true);
+            def.invoke(sp, sb);
+            return sb.build();
+        }
+
+        private static long readPublishedSlotHash(HostCoreRuntime rt, int slot) {
+            OffHeapRegion reg = rt.playerInvRegion();
+            check(reg != null, "i1320/bs: playerInvRegion present");
+            return reg.getLong((long) slot * com.marrow.hostcore.PlayerInvSync.PLAYER_SLOT_BYTES);
+        }
+
+        private static int readPublishedSlotCount(HostCoreRuntime rt, int slot) {
+            OffHeapRegion reg = rt.playerInvRegion();
+            check(reg != null, "i1320/bs: playerInvRegion present");
+            return reg.getInt((long) slot * com.marrow.hostcore.PlayerInvSync.PLAYER_SLOT_BYTES + 8L);
+        }
+
+        private static void setExtMask(HostCoreRuntime rt, long hooksMask, long extMask) {
+            rt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, hooksMask);
+            OffHeapRegion extReg = rt.extHooksMaskRegion();
+            check(extReg != null, "extHooksMaskRegion present");
+            extReg.storeLongRelease(0L, extMask);
+            rt.syncHooksMask();
         }
 
         private static void setField(Object obj, Class<?> cls, String name, Object val) throws Exception {
@@ -411,8 +534,9 @@ public final class Mc264PillarMPr4Test {
                 be, Files.createDirectories(tmp.resolve("i1290")), HostAbi.MC_26_4_1, true, false, false);
             try {
                 check(rt.init(0L), "i1290/bs: init");
-                rt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
-                rt.syncHooksMask();
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT,
+                    HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP)
+                        | HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN));
                 Mc264Adapter ad = new Mc264Adapter(rt);
 
                 List<CapturedTaken> takenEvents = new java.util.ArrayList<>();
@@ -602,6 +726,304 @@ public final class Mc264PillarMPr4Test {
             }
         }
 
+        private static void runIssue1320RefreshChecks(Path tmp) throws Exception {
+            Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = unsafeCls.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            java.lang.reflect.Method alloc = unsafeCls.getMethod("allocateInstance", Class.class);
+
+            PickupStubServer srv = (PickupStubServer) alloc.invoke(unsafe, PickupStubServer.class);
+            PickupStubLevel level = (PickupStubLevel) alloc.invoke(unsafe, PickupStubLevel.class);
+            level.entities = new java.util.HashMap<>();
+            level.dimKey = net.minecraft.world.level.Level.OVERWORLD;
+            level.clientSide = false;
+            setField(level, net.minecraft.world.level.Level.class, "isClientSide", false);
+            setField(level, net.minecraft.world.level.Level.class, "random", net.minecraft.util.RandomSource.create(1320L));
+            setField(level, net.minecraft.world.level.Level.class, "dimension", net.minecraft.world.level.Level.OVERWORLD);
+
+            net.minecraft.server.level.ServerPlayer sp =
+                (net.minecraft.server.level.ServerPlayer) alloc.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+            java.util.UUID uuid = java.util.UUID.fromString("13201320-0000-4000-8000-000000000001");
+            Object profile = Class.forName("com.mojang.authlib.GameProfile")
+                .getConstructor(java.util.UUID.class, String.class)
+                .newInstance(uuid, "PickupTester");
+            setField(sp, net.minecraft.world.entity.Entity.class, "id", 51);
+            setField(sp, net.minecraft.world.entity.Entity.class, "uuid", uuid);
+            setField(sp, net.minecraft.world.entity.Entity.class, "type", net.minecraft.world.entity.EntityTypes.PLAYER);
+            setField(sp, net.minecraft.world.entity.Entity.class, "level", level);
+            setField(sp, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(1, 64, 2));
+            setField(sp, net.minecraft.world.entity.Entity.class, "blockPosition", new net.minecraft.core.BlockPos(1, 64, 2));
+            setField(sp, net.minecraft.world.entity.Entity.class, "deltaMovement", net.minecraft.world.phys.Vec3.ZERO);
+            setField(sp, net.minecraft.world.entity.Entity.class, "dimensions",
+                net.minecraft.world.entity.EntityDimensions.fixed(0.6f, 1.8f));
+            setField(sp, net.minecraft.world.entity.Entity.class, "eyeHeight", 1.62f);
+            setField(sp, net.minecraft.world.entity.Entity.class, "random", net.minecraft.util.RandomSource.create(1320L));
+            setField(sp, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            setField(sp, net.minecraft.world.entity.Entity.class, "fluidInteraction",
+                new net.minecraft.world.entity.EntityFluidInteraction());
+            setField(sp, net.minecraft.world.entity.Entity.class, "entityData", buildPlayerSynchedData(sp));
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "swingState",
+                alloc.invoke(unsafe, Class.forName("net.minecraft.world.entity.LivingEntity$SwingState")));
+            net.minecraft.world.entity.player.PlayerEquipment eq = new net.minecraft.world.entity.player.PlayerEquipment(sp);
+            net.minecraft.world.entity.player.Inventory inv = new net.minecraft.world.entity.player.Inventory(sp, eq);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "equipment", eq);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "useItem", ItemStack.EMPTY);
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "activeEffects", new java.util.HashMap<>());
+            setField(sp, net.minecraft.world.entity.LivingEntity.class, "attributes",
+                new net.minecraft.world.entity.ai.attributes.AttributeMap(
+                    net.minecraft.world.entity.player.Player.createAttributes().build()));
+            setField(sp, net.minecraft.world.entity.player.Player.class, "inventory", inv);
+            setField(sp, net.minecraft.world.entity.player.Player.class, "abilities",
+                new net.minecraft.world.entity.player.Abilities());
+            setField(sp, net.minecraft.world.entity.player.Player.class, "foodData", new net.minecraft.world.food.FoodData());
+            setField(sp, net.minecraft.world.entity.player.Player.class, "gameProfile", profile);
+            net.minecraft.world.inventory.InventoryMenu invMenu =
+                new net.minecraft.world.inventory.InventoryMenu(inv, false, sp);
+            setField(sp, net.minecraft.world.entity.player.Player.class, "inventoryMenu", invMenu);
+            sp.containerMenu = invMenu;
+            net.minecraft.server.level.ServerPlayerGameMode gm = new net.minecraft.server.level.ServerPlayerGameMode(sp);
+            setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
+                net.minecraft.world.level.GameType.SURVIVAL);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "gameMode", gm);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "server", srv);
+            setField(sp, net.minecraft.server.level.ServerPlayer.class, "lastClientInput",
+                net.minecraft.world.entity.player.Input.EMPTY);
+
+            net.minecraft.world.entity.projectile.arrow.Arrow arrow =
+                (net.minecraft.world.entity.projectile.arrow.Arrow) alloc.invoke(
+                    unsafe, net.minecraft.world.entity.projectile.arrow.Arrow.class);
+            setField(arrow, net.minecraft.world.entity.Entity.class, "id", 6001);
+            setField(arrow, net.minecraft.world.entity.Entity.class, "level", level);
+            setField(arrow, net.minecraft.world.entity.Entity.class, "position", new net.minecraft.world.phys.Vec3(1, 64, 2));
+            setField(arrow, net.minecraft.world.entity.Entity.class, "removalReason", null);
+            setField(arrow, net.minecraft.world.entity.projectile.arrow.AbstractArrow.class,
+                "pickupItemStack", new ItemStack(Items.ARROW, 1));
+            arrow.pickup = net.minecraft.world.entity.projectile.arrow.AbstractArrow.Pickup.ALLOWED;
+
+            final long preBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP);
+            final long takenBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN);
+            final long deathBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH);
+            final long preWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP;
+            final long takenWord = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN;
+            final long boxHash = Xxh64.hash("minecraft:shulker_box");
+            final long appleHash = Xxh64.hash("minecraft:apple");
+            final long dirtHash = Xxh64.hash("minecraft:dirt");
+            final long goldHash = Xxh64.hash("minecraft:gold_ingot");
+            final long spEid = Mc264Adapter.liveEntityId(sp.getId());
+
+            StubAnvilBackend be = new StubAnvilBackend(NativeBackend.create());
+            HostCoreRuntime rt = new HostCoreRuntime(
+                be, Files.createDirectories(tmp.resolve("i1320")), HostAbi.MC_26_4_1, true, false, false);
+            java.lang.reflect.Field activeField = Mc264Adapter.class.getDeclaredField("active");
+            activeField.setAccessible(true);
+            Object prevActive = activeField.get(null);
+            try {
+                check(rt.init(0L), "i1320/bs: init");
+                rt.hostFrame().putInt(0x1FCL, (int) (HostAbi.CAP_WORLD_READ | HostAbi.CAP_WORLD_WRITE));
+                rt.hostFrame().putLong(HostAbi.HF_LOCAL_PLAYER_ENTITY, spEid);
+                rt.syncHooksMask();
+                check(rt.isEntityMirrorActive(), "i1320/bs: entity mirror active");
+
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                activeField.set(null, ad);
+
+                // Seed stale end-of-last-tick snapshot: slot 40 = shulker_box, slot 0 = apple.
+                inv.setItem(40, new ItemStack(Items.SHULKER_BOX, 1));
+                inv.setItem(0, new ItemStack(Items.APPLE, 1));
+                Mc264Adapter.refreshActingPlayer(sp);
+                int gen0 = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                check(gen0 > 0 && readPublishedSlotHash(rt, 40) == boxHash && readPublishedSlotHash(rt, 0) == appleHash,
+                    "i1320/bs: baseline snapshot published");
+
+                // 1. Unsubscribed (0) and unrelated ext hook (.PlayerDeath): zero refresh, zero dispatch.
+                final int[] dispatches = { 0 };
+                be.onDispatch = hb -> { dispatches[0]++; return 0; };
+                setExtMask(rt, 0L, 0L);
+                net.minecraft.world.entity.item.ItemEntity ie0 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 1));
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie0.getItem(), ie0, sp), "i1320/bs: unsub add");
+                check(!Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1320/bs: unsub arrow");
+                check(rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == gen0 && dispatches[0] == 0,
+                    "i1320/bs: unsub does not refresh or dispatch");
+
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, deathBit);
+                net.minecraft.world.entity.item.ItemEntity ie0b =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 1));
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie0b.getItem(), ie0b, sp), "i1320/bs: other ext add");
+                check(!Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1320/bs: other ext arrow");
+                check(rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == gen0 && dispatches[0] == 0,
+                    "i1320/bs: unrelated ext hook does not refresh or dispatch");
+
+                // 2. .ItemPickup only: same-tick offhand swap (slot 40 <-> slot 0) is visible inside on_item_pickup,
+                //    and no second refresh happens after Inventory.add because .ItemPickupTaken is unsubscribed.
+                inv.clearContent();
+                inv.setItem(40, new ItemStack(Items.SHULKER_BOX, 1));
+                inv.setItem(0, new ItemStack(Items.APPLE, 1));
+                Mc264Adapter.refreshActingPlayer(sp);
+                int genBeforeSwap = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                // Swap without calling onServerTick.
+                inv.setItem(40, new ItemStack(Items.APPLE, 1));
+                inv.setItem(0, new ItemStack(Items.SHULKER_BOX, 1));
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, preBit);
+                final long[] seenPre40 = { 0L };
+                final long[] seenPre0 = { 0L };
+                final int[] seenPreGen = { 0 };
+                final int[] seenTaken = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb == preWord) {
+                        seenPreGen[0] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                        seenPre40[0] = readPublishedSlotHash(rt, 40);
+                        seenPre0[0] = readPublishedSlotHash(rt, 0);
+                    } else if (hb == takenWord) {
+                        seenTaken[0]++;
+                    }
+                    return 0;
+                };
+                net.minecraft.world.entity.item.ItemEntity ie1 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 5));
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie1.getItem(), ie1, sp), "i1320/bs: pre-only add");
+                check(seenPreGen[0] == genBeforeSwap + 1 && seenPre40[0] == appleHash && seenPre0[0] == boxHash,
+                    "i1320/bs: on_item_pickup sees swapped slot 40=apple, slot 0=shulker_box");
+                check(seenTaken[0] == 0 && rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == seenPreGen[0],
+                    "i1320/bs: no post-add refresh when .ItemPickupTaken unsubscribed");
+
+                // 3. .ItemPickupTaken only: skips pre-hook refresh, refreshes once after Inventory.add with new items.
+                int genBeforeTaken = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, takenBit);
+                final int[] seenPreCalls = { 0 };
+                final int[] seenTakenGen = { 0 };
+                final long[] seenTakenSlot1Hash = { 0L };
+                final int[] seenTakenSlot1Count = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb == preWord) seenPreCalls[0]++;
+                    if (hb == takenWord) {
+                        seenTakenGen[0] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                        seenTakenSlot1Hash[0] = readPublishedSlotHash(rt, 1);
+                        seenTakenSlot1Count[0] = readPublishedSlotCount(rt, 1);
+                    }
+                    return 0;
+                };
+                net.minecraft.world.entity.item.ItemEntity ie2 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 7));
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie2.getItem(), ie2, sp), "i1320/bs: taken-only add");
+                check(seenPreCalls[0] == 0 && seenTakenGen[0] == genBeforeTaken + 1,
+                    "i1320/bs: taken-only refreshes exactly once after add");
+                check(seenTakenSlot1Hash[0] == dirtHash && seenTakenSlot1Count[0] == 12,
+                    "i1320/bs: on_item_pickup_taken sees 5+7=12 dirt in slot 1, got " + seenTakenSlot1Count[0]);
+                // Arrow pickup is .ItemPickup-only, so .ItemPickupTaken-only must not refresh or dispatch.
+                check(!Mc264PickupAnvil.onArrowPickup(arrow, sp)
+                    && rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == seenTakenGen[0]
+                    && seenPreCalls[0] == 0,
+                    "i1320/bs: arrow ignores .ItemPickupTaken-only");
+
+                // 4. Both subscribed + partial consume: refreshes before .ItemPickup AND again before .ItemPickupTaken.
+                int genBeforeBoth = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, preBit | takenBit);
+                final int[] bothPreGen = { 0 };
+                final int[] bothTakenGen = { 0 };
+                final int[] bothTakenDirt = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb == preWord) {
+                        bothPreGen[0] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                        rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 4);
+                    } else if (hb == takenWord) {
+                        bothTakenGen[0] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                        bothTakenDirt[0] = readPublishedSlotCount(rt, 1);
+                    }
+                    return 0;
+                };
+                net.minecraft.world.entity.item.ItemEntity ie3 =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 10));
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie3.getItem(), ie3, sp), "i1320/bs: both partial add");
+                check(bothPreGen[0] == genBeforeBoth + 1 && bothTakenGen[0] == genBeforeBoth + 2 && bothTakenDirt[0] == 18,
+                    "i1320/bs: both hooks get distinct fresh snapshots (12+6=18), got " + bothTakenDirt[0]);
+
+                // 5. Same-tick double ItemEntity pickup after queued CMD_SET_PLAYER_SLOT in pickup #1.
+                check(rt.playerInvSync().registerPlayer(spEid), "i1320/bs: register player");
+                rt.setServerCommandListener(new HostCoreRuntime.ServerCommandListener() {
+                    @Override
+                    public boolean onApplyInventoryCommand(com.marrow.hostcore.PlayerInvSync.ValidatedCommand cmd) {
+                        if (cmd.opcode() == HostAbi.CMD_SET_PLAYER_SLOT && cmd.slot() == 40
+                            && cmd.itemHash() == goldHash) {
+                            inv.setItem(40, new ItemStack(Items.GOLD_INGOT, cmd.count()));
+                            return true;
+                        }
+                        return false;
+                    }
+                });
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, preBit);
+                final int[] dblStep = { 0 };
+                final long[] dbl2Slot40Hash = { 0L };
+                final int[] dbl2Slot40Count = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb == preWord) {
+                        dblStep[0]++;
+                        if (dblStep[0] == 1) {
+                            byte[] raw = com.marrow.hostcore.PlayerInvSync.encodeSetPlayerSlotCmd(
+                                40, 3, goldHash, spEid, 0);
+                            check(rt.rings().serverCmd.tryPush(
+                                HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_SET_PLAYER_SLOT, 0, raw, 0, raw.length)),
+                                "i1320/bs: enqueue CMD_SET_PLAYER_SLOT");
+                            rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 2);
+                        } else if (dblStep[0] == 2) {
+                            dbl2Slot40Hash[0] = readPublishedSlotHash(rt, 40);
+                            dbl2Slot40Count[0] = readPublishedSlotCount(rt, 40);
+                            rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 2);
+                        }
+                    }
+                    return 0;
+                };
+                net.minecraft.world.entity.item.ItemEntity ie4a =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 2));
+                net.minecraft.world.entity.item.ItemEntity ie4b =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 2));
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie4a.getItem(), ie4a, sp), "i1320/bs: dbl #1");
+                check(Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ie4b.getItem(), ie4b, sp), "i1320/bs: dbl #2");
+                check(dbl2Slot40Hash[0] == goldHash && dbl2Slot40Count[0] == 3,
+                    "i1320/bs: pickup #2 sees CMD_SET_PLAYER_SLOT drained from pickup #1");
+
+                // 6. onArrowPickup refreshes after same-tick swap before dispatching PICKUP_KIND_ARROW.
+                int genBeforeArrow = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                inv.setItem(40, new ItemStack(Items.SHULKER_BOX, 1));
+                inv.setItem(0, new ItemStack(Items.APPLE, 1));
+                final long[] arrowSlot40 = { 0L };
+                final int[] arrowKind = { -1 };
+                final int[] arrowGen = { 0 };
+                be.onDispatch = hb -> {
+                    if (hb == preWord) {
+                        arrowGen[0] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                        arrowKind[0] = rt.hostFrame().getByte(HostAbi.HF_COMBAT_LOOT_MAILBOX + 6L) & 0xFF;
+                        arrowSlot40[0] = readPublishedSlotHash(rt, 40);
+                        rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 1);
+                    }
+                    return 0;
+                };
+                check(Mc264PickupAnvil.onArrowPickup(arrow, sp), "i1320/bs: arrow consumed");
+                check(arrowKind[0] == CombatEntityCodec.PICKUP_KIND_ARROW
+                    && arrowGen[0] == genBeforeArrow + 1
+                    && arrowSlot40[0] == boxHash,
+                    "i1320/bs: onArrowPickup refreshes before dispatch");
+
+                // 7. Full inventory with .ItemPickupTaken only: taken == 0 -> zero refresh.
+                for (int i = 0; i < 36; i++) {
+                    inv.setItem(i, new ItemStack(Items.STONE, 64));
+                }
+                int genBeforeFull = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
+                setExtMask(rt, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT, takenBit);
+                dispatches[0] = 0;
+                be.onDispatch = hb -> { dispatches[0]++; return 0; };
+                net.minecraft.world.entity.item.ItemEntity ieFull =
+                    new net.minecraft.world.entity.item.ItemEntity(level, 1, 64, 2, new ItemStack(Items.DIRT, 4));
+                check(!Mc264PickupAnvil.onItemEntityInventoryAdd(inv, ieFull.getItem(), ieFull, sp), "i1320/bs: full");
+                check(rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN) == genBeforeFull && dispatches[0] == 0,
+                    "i1320/bs: full inv skips .ItemPickupTaken refresh");
+            } finally {
+                activeField.set(null, prevActive);
+                rt.shutdown();
+            }
+        }
+
         static void run() throws Exception {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
@@ -676,6 +1098,7 @@ public final class Mc264PillarMPr4Test {
                     rt.shutdown();
                 }
                 runIssue1290PickupChecks(tmp);
+                runIssue1320RefreshChecks(tmp);
             } finally {
                 deleteDir(tmp);
             }

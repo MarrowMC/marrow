@@ -925,3 +925,67 @@ test "rt_item_pickup_taken_and_client_item_pickup_dispatch_and_gates" {
         std.hot.box_put<IptDynState>(sh, move st_chk)
     }
 }
+
+test "rt_ext_hooks_mask_region_publishes_and_gates_per_hook" {
+    assert rt_is_host_only_cfg_key(CFG_EXT_HOOKS_MASK_REGION)
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let m_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(m_addr)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer rt_shutdown()
+
+        // Reject malformed, undersized, and misaligned descriptors.
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "bad") == -2i32
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "0:8") == -2i32
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:7") == -2i32
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr + 4u64}:8") == -2i32
+
+        // Valid descriptor writes 0 immediately when no ext hooks are subscribed, and is never stored in b.config.
+        sys.SysC.msys_atomic_store_u64_rel(m_addr, 0xFFFF_FFFF_FFFF_FFFFu64)
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == 0u64
+        let bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)
+        let b_chk: HostBridge = rt_slot_take<HostBridge>(bh)
+        assert b_chk.config.lookup(CFG_EXT_HOOKS_MASK_REGION).is_none()
+        rt_slot_put<HostBridge>(bh, move b_chk)
+
+        // Client/integrated host publishes both server and client ext hooks; dedicated server strips client-only bits.
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let c0: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        let want_all: u64 = wire.EXT_HOOK_ITEM_PICKUP | wire.EXT_HOOK_ITEM_PICKUP_TAKEN | wire.EXT_HOOK_CLIENT_ITEM_PICKUP
+        c0.loader.active_ext_hooks_mask = want_all
+        write_core_active_masks(c0, f_addr)
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == want_all
+
+        c0.host_flags = c0.host_flags | wire.HOST_FLAG_SERVER
+        write_core_active_masks(c0, f_addr)
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == (wire.EXT_HOOK_ITEM_PICKUP | wire.EXT_HOOK_ITEM_PICKUP_TAKEN)
+
+        // Updating mask via rt_refresh_active_hooks_mask reflects removal of .ItemPickup while .ItemPickupTaken stays set.
+        c0.loader.active_ext_hooks_mask = wire.EXT_HOOK_ITEM_PICKUP_TAKEN
+        rt_refresh_active_hooks_mask(mut c0, f_addr)
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == wire.EXT_HOOK_ITEM_PICKUP_TAKEN
+        rt_slot_put<RuntimeCore>(ch, move c0)
+
+        // Clearing descriptor stops further writes to m_addr; re-binding immediately publishes current mask.
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "") == 0i32
+        let c1: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        c1.loader.active_ext_hooks_mask = wire.EXT_HOOK_ITEM_PICKUP
+        write_core_active_masks(c1, f_addr)
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == wire.EXT_HOOK_ITEM_PICKUP_TAKEN
+        rt_slot_put<RuntimeCore>(ch, move c1)
+
+        assert test_set_cfg(0u64, CFG_EXT_HOOKS_MASK_REGION, "${m_addr}:8") == 0i32
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == wire.EXT_HOOK_ITEM_PICKUP
+
+        // Shutdown zeroes the published word and unbinds the address.
+        rt_shutdown()
+        assert sys.SysC.msys_atomic_load_u64_acq(m_addr) == 0u64
+    }
+}

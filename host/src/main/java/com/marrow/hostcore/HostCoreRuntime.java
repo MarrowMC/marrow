@@ -457,6 +457,10 @@ public final class HostCoreRuntime {
     /** Native config key carrying {@code "<addr>:<len>"} of the reusable 256 KiB {@code RWE1} v1 redstone wire buffer. */
     public static final String CFG_REDSTONE_WIRE_REGION = "marrow.redstone_wire_region";
 
+    /** Native config key carrying {@code "<addr>:<len>"} of the 8-byte effective extended-hook subscription mask region. */
+    public static final String CFG_EXT_HOOKS_MASK_REGION = "marrow.ext_hooks_mask_region";
+    static final int EXT_HOOKS_MASK_REGION_BYTES = 8;
+
     /** {@code MTAG} v1 header flag indicating a contiguous UTF-8 tag-name trailer after {@code members}. */
     public static final int MTAG_FLAG_NAMES = 1 << 3;
 
@@ -1460,6 +1464,8 @@ public final class HostCoreRuntime {
     private final RetainedRegion craftEvalRegion = new RetainedRegion(CFG_CRAFT_EVAL_REGION, "CRAFT_EVAL");
     private final RetainedRegion blockEventRegion = new RetainedRegion(CFG_BLOCK_EVENT_REGION, "BLOCK_EVENT");
     private final RetainedRegion redstoneWireRegion = new RetainedRegion(CFG_REDSTONE_WIRE_REGION, "REDSTONE_WIRE");
+    private final RetainedRegion extHooksMaskRegion = new RetainedRegion(CFG_EXT_HOOKS_MASK_REGION, "EXT_HOOKS_MASK");
+    private volatile OffHeapRegion extHooksMaskRef;
     private volatile Runnable redstoneWireResetHook;
     private final ThreadLocal<EventHitSnapshot> pendingEventHit = new ThreadLocal<>();
     private final ThreadLocal<Boolean> inHostCall = ThreadLocal.withInitial(() -> Boolean.FALSE);
@@ -2222,6 +2228,7 @@ public final class HostCoreRuntime {
 
     private volatile long activeHooksMask;
     private volatile long activeCapsMask;
+    private volatile long activeExtHooksMask;
     private volatile boolean initialized;
     private volatile boolean shutdownDone;
     private volatile boolean strictSchemaHash;
@@ -3506,6 +3513,7 @@ public final class HostCoreRuntime {
         if (!hasContentDefs) {
             contentLoaded = false;
         }
+        this.extHooksMaskRef = extHooksMaskRegion.ensureZeroed(EXT_HOOKS_MASK_REGION_BYTES, true);
         syncHooksMask();
         if (!dedicatedServer && hasGatedBlockAnimParticles) {
             refreshBlockAnimParticleConfig();
@@ -7874,6 +7882,9 @@ public final class HostCoreRuntime {
         craftEvalRegion.clearOnShutdown();
         blockEventRegion.clearOnShutdown();
         redstoneWireRegion.clearOnShutdown();
+        this.extHooksMaskRef = null;
+        this.activeExtHooksMask = 0L;
+        extHooksMaskRegion.clearOnShutdown();
         Runnable rweReset = this.redstoneWireResetHook;
         if (rweReset != null) {
             rweReset.run();
@@ -8068,6 +8079,30 @@ public final class HostCoreRuntime {
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
     public boolean hasActiveExtHooks() {
         return (activeHooksMask & EXT_HOOK_ACTIVE_BIT) != 0L;
+    }
+
+    /** Returns the 64-bit subscription bit for a 1-based extended hook ID ({@code 1..64}), or {@code 0L}. */
+    public static long extHookBit(int extHookId) {
+        return (extHookId >= 1 && extHookId <= 64) ? (1L << (extHookId - 1)) : 0L;
+    }
+
+    /** Returns the cached effective extended-hook subscription bitmask published by the runtime. */
+    public long activeExtHooksMask() {
+        return activeExtHooksMask;
+    }
+
+    /** Returns the retained 8-byte off-heap region backing {@link #CFG_EXT_HOOKS_MASK_REGION}, or {@code null}. */
+    public OffHeapRegion extHooksMaskRegion() {
+        return extHooksMaskRegion.current();
+    }
+
+    /**
+     * Returns {@code true} when at least one active, enabled, non-quarantined mod slot subscribes
+     * to the 1-based extended hook {@code extHookId} on this host side.
+     */
+    public boolean hasActiveExtHook(int extHookId) {
+        long bit = extHookBit(extHookId);
+        return bit != 0L && (activeHooksMask & EXT_HOOK_ACTIVE_BIT) != 0L && (activeExtHooksMask & bit) != 0L;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to {@code .BlockEvent}. */
@@ -10163,7 +10198,7 @@ public final class HostCoreRuntime {
         long itemHash, int metaId, int count, double x, double y, double z
     ) {
         if (count <= 0 || itemHash == 0L || shutdownDone || !initialized
-            || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+            || !hasActiveExtHook(EXT_HOOK_ID_ITEM_PICKUP)) {
             return 0;
         }
         if (skipIfInNativeDispatch("EXT_HOOK_ITEM_PICKUP", EXT_HOOK_ACTIVE_BIT)) {
@@ -10173,7 +10208,7 @@ public final class HostCoreRuntime {
         int consumed = 0;
         synchronized (eventContextLock) {
             OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ITEM_PICKUP)) {
                 return 0;
             }
             long[] saved = new long[9];
@@ -10217,7 +10252,7 @@ public final class HostCoreRuntime {
         long itemHash, int metaId, int taken, int remaining
     ) {
         if (taken <= 0 || itemHash == 0L || metaId == ComponentInternBridge.META_ID_INVALID
-            || shutdownDone || !initialized || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+            || shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_ITEM_PICKUP_TAKEN)) {
             return;
         }
         if (skipIfInNativeDispatch("EXT_HOOK_ITEM_PICKUP_TAKEN", EXT_HOOK_ACTIVE_BIT)) {
@@ -10258,7 +10293,8 @@ public final class HostCoreRuntime {
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         synchronized (eventContextLock) {
             OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+            if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L
+                || (extHookId == EXT_HOOK_ID_ITEM_PICKUP_TAKEN && !hasActiveExtHook(EXT_HOOK_ID_ITEM_PICKUP_TAKEN))) {
                 return false;
             }
             long s0 = frame.getLong(base);
@@ -12708,10 +12744,20 @@ public final class HostCoreRuntime {
         }
     }
 
-    /** Synchronizes {@code activeHooksMask} and {@code activeCapsMask} from {@code hostFrame} into this runtime and {@code MarrowBridge}. */
+    /** Synchronizes {@code activeHooksMask}, {@code activeCapsMask}, and {@code activeExtHooksMask} from off-heap state into this runtime and {@code MarrowBridge}. */
     public void syncHooksMask() {
         long mask = hostFrame.loadLongAcquire(HostAbi.HF_ACTIVE_HOOKS_MASK);
         long caps = Integer.toUnsignedLong(hostFrame.getInt(HF_ACTIVE_CAPS_MASK));
+        long extMask = 0L;
+        if ((mask & EXT_HOOK_ACTIVE_BIT) != 0L && this.extHooksMaskRef != null && !shutdownDone) {
+            synchronized (extHooksMaskRegion) {
+                OffHeapRegion cur = extHooksMaskRegion.current();
+                if (cur != null && cur.address() != 0L) {
+                    extMask = cur.loadLongAcquire(0L);
+                }
+            }
+        }
+        this.activeExtHooksMask = extMask;
         this.activeHooksMask = mask;
         this.activeCapsMask = caps;
         if (bridgeInstalled) {

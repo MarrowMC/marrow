@@ -2450,6 +2450,7 @@ priv fn ps_teardown_for_full_swap(mut core: RuntimeCore) needs { sys.SysC, RtC, 
     }
     write_right_excl_x(mut core, fa, 0i32)
     write_terrain_draw_pass_mask(mut core, fa, 0u32)
+    write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, 0u64)
     write_active_masks(fa, 0u64, 0u64)
     rt_audio_tick_sync_desired(core)
 }
@@ -2468,7 +2469,7 @@ priv fn ps_sync_tables_and_masks(mut core: RuntimeCore) needs { sys.SysC, RtC } 
         rt_box_put<HostBridge>(bh, move b_bx)
     }
     let fa: u64 = core.frame_addr
-    write_active_masks(fa, core.active_hooks_mask, core.active_caps_mask)
+    write_core_active_masks(core, fa)
     if fa != 0u64 {
         raw_write_u32(fa + wire.HF_MOD_COUNT, core.mod_count)
         raw_write_u32(fa + wire.HF_QUARANTINED_COUNT, core.agent.traps.quarantined_count)
@@ -2836,6 +2837,7 @@ priv fn ps_abort_staging_reset(mut core: RuntimeCore) needs { sys.SysC, RtC } {
         rt_box_put<HostBridge>(bh, move b_bx)
     }
     let fa: u64 = core.frame_addr
+    write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, 0u64)
     write_active_masks(fa, 0u64, 0u64)
     if fa != 0u64 {
         raw_write_u32(fa + wire.HF_MOD_COUNT, BUILTIN_MOD_COUNT)

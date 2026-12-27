@@ -172,6 +172,11 @@ pub const CFG_GPU_META_RING: str = "marrow.gpu_meta_ring"
 /// `RetainedRegion` descriptor formatted as `"<unsigned_addr>:<unsigned_len>"` (empty clears).
 pub const CFG_RENDERED_SECTIONS_REGION: str = "marrow.rendered_sections_region"
 
+/// Host-only config key carrying the 8-byte aligned off-heap `RetainedRegion` descriptor
+/// (`"<unsigned_addr>:<unsigned_len>"`, empty clears) where the runtime publishes the effective
+/// 64-bit extended-hook subscription mask (`compute_active_ext_hooks`).
+pub const CFG_EXT_HOOKS_MASK_REGION: str = "marrow.ext_hooks_mask_region"
+
 /// Config key carrying the unsigned decimal `abi_vtable.SVC_BIT_*` mask advertised by the
 /// active host adapter for `Core.host_caps_mask` (empty resets to the `host_flags` default).
 pub const CFG_HOST_SVC_CAPS_MASK: str = "marrow.host_svc_caps_mask"
@@ -1814,6 +1819,8 @@ pub struct RuntimeCore {
     pub active_hooks_mask: u64
     /// Cached union of active engine capability bits (`wire.ABI_CAP_*`) written to `HF_ACTIVE_CAPS_MASK`.
     pub active_caps_mask: u64
+    /// Optional 8-byte aligned off-heap address receiving `compute_active_ext_hooks` (`0` when unset).
+    pub ext_hooks_mask_addr: u64
     /// Total loaded mod count (`>= BUILTIN_MOD_COUNT`).
     pub mod_count: u32
     /// 512-bit bitmap of currently held keys.
@@ -3541,6 +3548,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         frame: zero_host_frame(),
         active_hooks_mask: 0u64,
         active_caps_mask: 0u64,
+        ext_hooks_mask_addr: 0u64,
         mod_count: BUILTIN_MOD_COUNT,
         keys_down: [0u64; 8],
         keys_tapped_tick: [0u64; 8],
@@ -11553,6 +11561,16 @@ pub fn rt_has_pending_dirty_saves(core: RuntimeCore) -> bool {
     rt_has_pending_dirty_saves_in(core.world_dir, core.save_blobs, core.dirty_saves)
 }
 
+/// Computes the effective 64-bit extended-hook subscription mask for the current host side,
+/// masking out client-only extended hooks on dedicated servers.
+pub fn compute_active_ext_hooks(core: RuntimeCore) -> u64 {
+    if (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32 {
+        core.loader.active_ext_hooks_mask
+    } else {
+        core.loader.active_ext_hooks_mask & (~manifest.EXT_HOOK_CLIENT_MASK)
+    }
+}
+
 /// Computes the union of enabled, non-quarantined hook bits across built-in and dynamic mods.
 pub fn compute_active_hooks(
     core: RuntimeCore,
@@ -11600,11 +11618,7 @@ pub fn compute_active_hooks(
     if !is_client {
         mask = mask & (~(wire.HOOK_CLIENT_COMMAND | wire.HOOK_SCREEN_MOUSE | wire.HOOK_HUD_PHASE | wire.HOOK_ITEM_TOOLTIP | wire.HOOK_DEBUG_KEY | wire.HOOK_SCREEN_LIFECYCLE))
     }
-    let eff_ext: u64 = if is_client {
-        core.loader.active_ext_hooks_mask
-    } else {
-        core.loader.active_ext_hooks_mask & (~manifest.EXT_HOOK_CLIENT_MASK)
-    }
+    let eff_ext: u64 = compute_active_ext_hooks(core)
     if eff_ext != 0u64 {
         mask = mask | wire.EXT_HOOK_ACTIVE_BIT
     }

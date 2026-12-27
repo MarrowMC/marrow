@@ -18949,8 +18949,25 @@ public final class HostCoreRuntimeTest {
             rt.dispatchClientItemPickup(7, -1, (1L << 32) | 99L, 0x1122L, 3, 20, 44, 1);
             checkEq(before, be.dispatchedHooks.size(), "i1290: unsubscribed skips both");
 
+            check(rt.extHooksMaskRegion() != null, "i1320: extHooksMaskRegion allocated on init");
+            check(be.configs.get(HostCoreRuntime.CFG_EXT_HOOKS_MASK_REGION) != null, "i1320: extHooksMaskRegion cfg published");
+            checkEq(0L, HostCoreRuntime.extHookBit(0), "i1320: extHookBit(0)==0");
+            checkEq(0L, HostCoreRuntime.extHookBit(65), "i1320: extHookBit(65)==0");
+            checkEq(1L << 12, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP), "i1320: extHookBit(13)");
+            checkEq(1L << 19, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN), "i1320: extHookBit(20)");
             be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
             frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            // Unrelated ext hook (.PlayerDeath) does not arm .ItemPickup or .ItemPickupTaken.
+            rt.extHooksMaskRegion().storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH));
+            rt.syncHooksMask();
+            check(rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_PLAYER_DEATH), "i1320: .PlayerDeath active");
+            check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP), "i1320: .ItemPickup inactive");
+            check(!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN), "i1320: .ItemPickupTaken inactive");
+            checkEq(0, rt.dispatchItemPickup(0, 7, 7L, 0, 99L, 0x1122L, 0, 5, 0, 64, 0), "i1320: pickup skipped for unrelated ext hook");
+            rt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0x1122L, 0, 5, 0);
+            checkEq(before, be.dispatchedHooks.size(), "i1320: unrelated ext hook skips pickup & taken");
+            rt.extHooksMaskRegion().storeLongRelease(0L,
+                HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN));
             rt.syncHooksMask();
 
             // Invalid taken / itemHash / metaId skipped.
@@ -19018,6 +19035,8 @@ public final class HostCoreRuntimeTest {
             check(drt.init(0L), "i1290/ded: init");
             dbe.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
             drt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            drt.extHooksMaskRegion().storeLongRelease(0L,
+                HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN));
             drt.syncHooksMask();
             AtomicInteger ds = new AtomicInteger();
             AtomicInteger dc = new AtomicInteger();
@@ -19033,6 +19052,8 @@ public final class HostCoreRuntimeTest {
         } finally {
             drt.shutdown();
         }
+        checkEq("", dbe.configs.get(HostCoreRuntime.CFG_EXT_HOOKS_MASK_REGION), "i1320: extHooksMaskRegion cleared on shutdown");
+        checkEq(0L, drt.activeExtHooksMask(), "i1320: activeExtHooksMask cleared on shutdown");
     }
 
     private static void testIssue1091BlockInteractCommittedDispatch(Path tmp) throws Exception {

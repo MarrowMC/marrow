@@ -168,6 +168,35 @@ priv fn write_active_masks(frame_addr: u64, hooks_mask: u64, caps_mask: u64) nee
     }
 }
 
+priv fn write_ext_hooks_mask_raw(addr: u64, ext_mask: u64) needs { sys.SysC } {
+    if addr != 0u64 {
+        sys.SysC.msys_atomic_store_u64_rel(addr, ext_mask)
+    }
+}
+
+priv fn write_core_active_masks(core: RuntimeCore, frame_addr: u64) needs { sys.SysC } {
+    // Publish the per-hook extended mask before HF_ACTIVE_HOOKS_MASK so readers observing
+    // EXT_HOOK_ACTIVE_BIT also observe the matching extended-hook subscription bits.
+    write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
+    write_active_masks(frame_addr, core.active_hooks_mask, core.active_caps_mask)
+}
+
+priv fn rt_apply_ext_hooks_mask_region(mut core: RuntimeCore, val: str) -> bool needs { sys.SysC } {
+    if val.len() == 0u64 || val == "0" {
+        core.ext_hooks_mask_addr = 0u64
+        return true
+    }
+    let .Some((addr, slen)) = rt_parse_ring_desc(val) else {
+        return false
+    }
+    if slen < 8u64 || (addr & 7u64) != 0u64 {
+        return false
+    }
+    core.ext_hooks_mask_addr = addr
+    write_ext_hooks_mask_raw(addr, compute_active_ext_hooks(core))
+    true
+}
+
 priv fn write_fog_override(mut core: RuntimeCore, frame_addr: u64) needs { sys.SysC } {
     wire.put_u32_le(mut core.frame.bytes, wire.HF_OUT_FOG_RGBA, core.fog_override_rgba)
     if frame_addr != 0u64 {
@@ -1545,8 +1574,8 @@ priv fn sync_clot_mod_tables_locked(mut core: RuntimeCore) needs { sys.SysC, RtC
         core.active_caps_mask = compute_active_caps(core, b_sl5[0u64].mods)
         rt_box_put<HostBridge>(bh, move b_bx5)
     }
+    write_core_active_masks(core, core.frame_addr)
     if core.frame_addr != 0u64 {
-        write_active_masks(core.frame_addr, core.active_hooks_mask, core.active_caps_mask)
         raw_write_u32(core.frame_addr + wire.HF_MOD_COUNT, core.mod_count)
     }
     rt_audio_tick_sync_desired(core)
@@ -2106,7 +2135,7 @@ priv fn try_load_clot_bmod_post_init_with_dyn(
             core.active_caps_mask = compute_active_caps(core, b_sl8[0u64].mods)
             rt_box_put<HostBridge>(bh, move b_bx8)
         }
-        write_active_masks(core.frame_addr, core.active_hooks_mask, core.active_caps_mask)
+        write_core_active_masks(core, core.frame_addr)
         if core.frame_addr != 0u64 {
             raw_write_u32(core.frame_addr + wire.HF_MOD_COUNT, core.mod_count)
         }
@@ -2187,6 +2216,7 @@ priv fn write_telemetry_fields_ex(
     if write_client_outputs {
         write_fog_override(mut core, frame_addr)
     }
+    write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
     if frame_addr == 0u64 {
         return
     }
@@ -5406,7 +5436,7 @@ priv fn reload_slot_with_dyn(
         rt_flush_pending_dev_events_from_bridge(mut core, mut b_sl32[0u64])
         core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl32[0u64])
         core.active_caps_mask = compute_active_caps(core, b_sl32[0u64].mods)
-        write_active_masks(core.frame_addr, core.active_hooks_mask, core.active_caps_mask)
+        write_core_active_masks(core, core.frame_addr)
         if core.frame_addr != 0u64 {
             raw_write_u32(core.frame_addr + wire.HF_QUARANTINED_COUNT, core.agent.traps.quarantined_count)
         }
@@ -6223,6 +6253,7 @@ priv fn drain_agent_actions(
             && ck != CFG_CRAFT_EVAL_REGION
             && ck != CFG_BLOCK_EVENT_REGION
             && ck != CFG_REDSTONE_WIRE_REGION
+            && ck != CFG_EXT_HOOKS_MASK_REGION
             && ck != CFG_BLOCK_APPEARANCE_REGION
             && ck != CFG_BIOME_TINTS_REGION
             && ck != CFG_TOOL_TABLE_REGION
@@ -6270,7 +6301,7 @@ priv fn drain_agent_actions(
         sync_mod_tables(mut core, mut b_sl36[0u64])
         core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl36[0u64])
         core.active_caps_mask = compute_active_caps(core, b_sl36[0u64].mods)
-        write_active_masks(core.frame_addr, core.active_hooks_mask, core.active_caps_mask)
+        write_core_active_masks(core, core.frame_addr)
         rt_audio_tick_sync_desired(core)
     }
     if any_mod_cfg_bump {
@@ -6697,6 +6728,7 @@ priv fn flush_bridge_outputs(
         ti += 1u64
     }
     if toggles.len() > 0u64 {
+        write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
         rt_audio_tick_sync_desired(core)
     }
     if !toggles.is_empty() {
@@ -6899,6 +6931,7 @@ priv fn rt_refresh_active_hooks_mask(mut core: RuntimeCore, frame_addr: u64) nee
         let empty_mods: Vec<ModMeta> = Vec.new<ModMeta>()
         core.active_hooks_mask = rt_compute_active_hooks(core, empty_mods)
     }
+    write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
     write_active_mask(frame_addr, core.active_hooks_mask)
 }
 
@@ -7088,6 +7121,7 @@ priv fn rt_dispatch_config_reload_with(mut core: RuntimeCore) needs { sys.SysC, 
             let _lf: u64 = rt_flush_pending_lod(mut b_sl45[0u64])
             core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl45[0u64])
             core.active_caps_mask = compute_active_caps(core, b_sl45[0u64].mods)
+            write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
             if frame_addr != 0u64 {
                 write_active_masks(frame_addr, core.active_hooks_mask, core.active_caps_mask)
                 raw_write_u32(frame_addr + wire.HF_TRAP_COUNT, core.agent.traps.total_traps)
@@ -7135,6 +7169,7 @@ priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
         || key == CFG_CRAFT_EVAL_REGION
         || key == CFG_BLOCK_EVENT_REGION
         || key == CFG_REDSTONE_WIRE_REGION
+        || key == CFG_EXT_HOOKS_MASK_REGION
     {
         return false
     }
@@ -8169,6 +8204,7 @@ priv fn rt_sync_after_dyn_quarantine(mut core: RuntimeCore, frame_addr: u64) nee
         core.active_hooks_mask = rt_compute_active_hooks_for_bridge(core, b_sl49[0u64])
         core.active_caps_mask = compute_active_caps(core, b_sl49[0u64].mods)
     }
+    write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
     if frame_addr != 0u64 {
         write_active_masks(frame_addr, core.active_hooks_mask, core.active_caps_mask)
         raw_write_u32(frame_addr + wire.HF_TRAP_COUNT, core.agent.traps.total_traps)
@@ -10982,7 +11018,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
     core_sl56[0u64].deferred_agent_reload = false
     core_sl56[0u64].pending_cfg_reload = false
     if core_sl56[0u64].initialized {
-        write_active_masks(frame_addr, core_sl56[0u64].active_hooks_mask, core_sl56[0u64].active_caps_mask)
+        write_core_active_masks(core_sl56[0u64], frame_addr)
         return 0i32
     }
 
@@ -11419,6 +11455,8 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     rt_fill_u64_vec(mut core_sl59[0u64].clot_gens, 0u64)
     core_sl59[0u64].active_hooks_mask = 0u64
     core_sl59[0u64].active_caps_mask = 0u64
+    write_ext_hooks_mask_raw(core_sl59[0u64].ext_hooks_mask_addr, 0u64)
+    core_sl59[0u64].ext_hooks_mask_addr = 0u64
     core_sl59[0u64].mod_count = BUILTIN_MOD_COUNT
     core_sl59[0u64].loader.failed_mod_ids.clear()
     core_sl59[0u64].active_dyn_slots.clear()
@@ -14333,7 +14371,7 @@ pub fn rt_on_resize(frame_addr: u64, w: i32, h: i32) needs { sys.SysC, RtC, std.
     let core_post_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
     let core_post_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_post_bx)
     core_post_sl[0u64].domain_in_flight_mask = core_post_sl[0u64].domain_in_flight_mask & (~1u8)
-    write_active_masks(frame_addr, core_post_sl[0u64].active_hooks_mask, core_post_sl[0u64].active_caps_mask)
+    write_core_active_masks(core_post_sl[0u64], frame_addr)
     rt_box_put<RuntimeCore>(ch, move core_post_bx)
     rt_bridge_end_domain_boxed(MRT_DOMAIN_CLIENT)
 }
@@ -15540,6 +15578,8 @@ priv fn apply_config_inner(
         return if rt_apply_block_event_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_REDSTONE_WIRE_REGION {
         return if rt_apply_redstone_wire_region(val) { 0i32 } else { -2i32 }
+    } else if key == CFG_EXT_HOOKS_MASK_REGION {
+        return if rt_apply_ext_hooks_mask_region(mut core, val) { 0i32 } else { -2i32 }
     } else if key == CFG_BLOCK_APPEARANCE_REGION {
         return if rt_apply_block_appearance_region(mut core, val) { 0i32 } else { -2i32 }
     } else if key == CFG_BIOME_TINTS_REGION {
@@ -16281,6 +16321,7 @@ priv fn rt_set_config_apply_locked(
         && key != CFG_CRAFT_EVAL_REGION
         && key != CFG_BLOCK_EVENT_REGION
         && key != CFG_REDSTONE_WIRE_REGION
+        && key != CFG_EXT_HOOKS_MASK_REGION
         && key != CFG_BLOCK_APPEARANCE_REGION
         && key != CFG_BIOME_TINTS_REGION
         && key != CFG_TOOL_TABLE_REGION
